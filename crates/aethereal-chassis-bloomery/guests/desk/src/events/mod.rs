@@ -476,10 +476,6 @@ impl Desk {
         self.select_stage(stage_id, turn)
     }
 
-    pub fn select_failed_stage_upgrade(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.select_failed_stage_upgrade_impl(index, turn)
-    }
-
     #[allow(clippy::unnecessary_wraps, reason = "events macro handler returns Result")]
     pub fn toggle_stage_upgrade_diagnostics(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.toggle_stage_upgrade_diagnostics_impl();

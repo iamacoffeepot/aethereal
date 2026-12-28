@@ -1,4 +1,4 @@
-//! Background stage-upgrade status tracking, disabled rebuilding tabs, and Tier 3 one-click agent port prompt
+//! Background stage-upgrade status tracking, quiet titlebar rebuilding status, and Tier 3 one-click agent port prompt
 //! dispatch for [`Desk`].
 
 use crate::Desk;
@@ -147,6 +147,12 @@ impl StageUpgradeWorkbench {
         })
     }
 
+    /// Number of stages currently rebuilding in the background.
+    #[must_use]
+    pub fn rebuilding_count(&self) -> usize {
+        self.entries.iter().filter(|entry| matches!(entry.status, StageUpgradeEntryStatus::Rebuilding)).count()
+    }
+
     fn upsert(&mut self, entry: StageUpgradeEntry) {
         if let Some(existing) = self.entries.iter_mut().find(|item| item.stage_name == entry.stage_name) {
             *existing = entry;
@@ -161,17 +167,6 @@ impl StageUpgradeWorkbench {
             .find(|entry| matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
             .map_or(SelectedUpgradeCard::None, |entry| SelectedUpgradeCard::Stage(entry.stage_name.clone()))
     }
-}
-
-/// View-model item rendered in `LensStrip` for one rebuilding or out-of-date stage.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StageUpgradeTabItem {
-    pub index: u64,
-    pub stage_name: Str,
-    pub label: Str,
-    pub rebuilding: bool,
-    pub selected: bool,
-    pub dot_colour: Colour,
 }
 
 /// One monospace line inside the collapsible/capped Sabi compiler diagnostics box.
@@ -245,39 +240,32 @@ impl Desk {
         self.drawer_cache.stage_upgrades.is_failed(stage_name)
     }
 
-    /// Builds stage-upgrade tabs rendered inside `LensStrip`.
+    /// Number of stages currently rebuilding in the background.
     #[must_use]
-    pub fn stage_upgrade_tab_items(&self) -> Vec<StageUpgradeTabItem> {
-        let palette = styles::chrome(self.theme);
-        let selected_name = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage_name.as_str());
-        self.drawer_cache
-            .stage_upgrades
-            .entries()
-            .iter()
-            .enumerate()
-            .map(|(idx, entry)| {
-                let rebuilding = matches!(entry.status, StageUpgradeEntryStatus::Rebuilding);
-                let label = if rebuilding {
-                    text!("{} · Rebuilding…", entry.stage_name)
-                } else {
-                    text!("{} · Out of date", entry.stage_name)
-                };
-                let selected = !rebuilding && selected_name == Some(entry.stage_name.as_str());
-                let dot_colour = if rebuilding {
-                    Colour { alpha: 0.65, ..palette.ink_muted }
-                } else {
-                    palette.dot_working
-                };
-                StageUpgradeTabItem {
-                    index: idx as u64,
-                    stage_name: entry.stage_name.clone(),
-                    label,
-                    rebuilding,
-                    selected,
-                    dot_colour,
-                }
-            })
-            .collect()
+    pub fn rebuilding_stages_count(&self) -> usize {
+        self.drawer_cache.stage_upgrades.rebuilding_count()
+    }
+
+    /// Whether one or more stages are currently rebuilding in the background.
+    #[must_use]
+    pub fn has_rebuilding_stages(&self) -> bool {
+        self.rebuilding_stages_count() > 0
+    }
+
+    /// Quiet non-interactive status label rendered in the titlebar while stages rebuild in the background.
+    #[must_use]
+    pub fn rebuilding_stages_label(&self) -> Str {
+        match self.rebuilding_stages_count() {
+            0 => Str::empty(),
+            1 => Str::from_static("Rebuilding 1 stage…"),
+            count => text!("Rebuilding {count} stages…"),
+        }
+    }
+
+    /// Muted status dot colour paired with [`Desk::rebuilding_stages_label`].
+    #[must_use]
+    pub fn rebuilding_stage_dot_colour(&self) -> Colour {
+        Colour { alpha: 0.65, ..styles::chrome(self.theme).ink_muted }
     }
 
     /// Whether the calm inline stage-upgrade failure card is visible in Desk's Chat pane.
@@ -391,24 +379,6 @@ impl Desk {
         }
     }
 
-    /// Opens the calm upgrade notice card for the failed stage tab at `index`.
-    pub fn select_failed_stage_upgrade_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let found = self
-            .drawer_cache
-            .stage_upgrades
-            .entries()
-            .get(idx)
-            .filter(|entry| matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
-            .map(|entry| entry.stage_name.clone());
-        let Some(stage_name) = found else {
-            return Ok(());
-        };
-        self.select_failed_stage_upgrade_by_name(&stage_name, turn)
-    }
-
     /// Opens the calm upgrade notice card for a failed stage by name and reveals the Chat pane.
     pub fn select_failed_stage_upgrade_by_name(
         &mut self,
@@ -490,5 +460,55 @@ impl Desk {
             return Ok(());
         }
         self.dispatch_queued_message(queued, turn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebuilding_count_tracks_only_rebuilding_entries_across_transitions() {
+        // Catches titlebar rebuilding counts counting failed upgrades or failing to drop back to zero on Ready.
+        let mut workbench = StageUpgradeWorkbench::default();
+        assert_eq!(workbench.rebuilding_count(), 0);
+
+        workbench.apply_notice(StageUpgradeNotice {
+            state: StageUpgradeState::Rebuilding {
+                stage_name: Str::from_static("arcade"),
+                kind: Str::from_static("bloomery.arcade"),
+                branch: Str::from_static("engine/main"),
+                crate_dir: Str::from_static("crates/arcade"),
+            },
+        });
+        assert_eq!(workbench.rebuilding_count(), 1);
+
+        workbench.apply_notice(StageUpgradeNotice {
+            state: StageUpgradeState::Rebuilding {
+                stage_name: Str::from_static("runner"),
+                kind: Str::from_static("bloomery.runner"),
+                branch: Str::from_static("engine/main"),
+                crate_dir: Str::from_static("crates/runner"),
+            },
+        });
+        assert_eq!(workbench.rebuilding_count(), 2);
+
+        workbench.apply_notice(StageUpgradeNotice {
+            state: StageUpgradeState::Failed {
+                stage_name: Str::from_static("arcade"),
+                kind: Str::from_static("bloomery.arcade"),
+                branch: Str::from_static("engine/main"),
+                crate_dir: Str::from_static("crates/arcade"),
+                diagnostics: Str::from_static("error[E0433]: unresolved import"),
+            },
+        });
+        assert_eq!(workbench.rebuilding_count(), 1);
+        assert_eq!(workbench.selected_failed().map(|entry| entry.stage_name.as_str()), Some("arcade"));
+
+        workbench.apply_notice(StageUpgradeNotice {
+            state: StageUpgradeState::Ready { stage_name: Str::from_static("runner") },
+        });
+        assert_eq!(workbench.rebuilding_count(), 0);
+        assert_eq!(workbench.selected_failed().map(|entry| entry.stage_name.as_str()), Some("arcade"));
     }
 }

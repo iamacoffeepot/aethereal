@@ -64,7 +64,7 @@ pub use thread::{ChatMessage, ChatRole, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
 pub use upgrade::{
     STAGE_UPGRADE_FAILED_PROMPT, StageUpgradeDiagnosticLine, StageUpgradeEntry, StageUpgradeEntryStatus,
-    StageUpgradeTabItem, build_stage_port_prompt,
+    build_stage_port_prompt,
 };
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
