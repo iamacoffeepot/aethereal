@@ -29,8 +29,8 @@ use aethereal_files::Files;
 use aethereal_lattice::controls::{
     Budget, ChipButton, Chosen, ChromeButton, ConfirmButton, ConfirmButtonProps, Confirmed, Disclosure, Dropdown,
     GripBar, InputBox, KeyValueRow, LabeledSlider, LabeledToggle, MeterBar, Options, PrimaryButton, RuleH, RuleV,
-    SectionHeader, Shape, StatusIcon, TabButton, TagBadge, TagEditor, TagEditorOut, TagEditorProps, TagSuggestion,
-    Tone, TooltipBox,
+    SectionHeader, Shape, Spinner, SpinnerSize, StatusIcon, TabButton, TagBadge, TagEditor, TagEditorOut,
+    TagEditorProps, TagSuggestion, Tone, TooltipBox,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
@@ -430,6 +430,10 @@ aethereal_ui::view! { Sampler, ui,
                             StatusIcon { style: icon_slot, shape: status.shape, colour: status.colour }
                             Text { style: mono_small(&self.palette, Ink::Text), "{status.label}" }
                         }
+                    }
+                    Row { style: row_bar,
+                        Spinner { .., size: SpinnerSize::Sm, colour: self.palette.ink(Ink::Dim) }
+                        Text { style: mono_small(&self.palette, Ink::Dim), "loading" }
                     }
                 }
 

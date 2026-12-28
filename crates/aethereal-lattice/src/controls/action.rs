@@ -5,7 +5,7 @@
 //! `Busy` or `Disabled`, and attaches a high-contrast [`Tooltip`] whenever a hint, icon label, or disabled reason is set.
 
 use super::Tone;
-use super::icon::BusySpinner;
+use super::spinner::{Spinner, SpinnerSize};
 use crate::icons::Icon;
 use crate::palette::{Ink, Palette, Surface};
 use crate::styles::{RADIUS_CONTROL_PIXELS, Spacing, button, mono_small, mono_wrap_small, surfaced};
@@ -22,9 +22,6 @@ const ICON_BUTTON_PIXELS: f32 = 28.0;
 
 /// Visual size of the icon rendered inside an [`IconButton`], in logical pixels.
 const ICON_GLYPH_PIXELS: f32 = 14.0;
-
-/// Visual size of the busy spinner icon inside [`ActionButton`], in logical pixels.
-const BUSY_MARK_PIXELS: f32 = 12.0;
 
 /// Restrained tactile press scale applied to interactive [`ActionButton`] controls.
 const ACTION_PRESS_SCALE: f32 = 0.985;
@@ -119,12 +116,6 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         gap: Spacing::Xs.gap_columns(),
-        shrink: 0.0,
-    }
-    busy_slot(p: &Palette, ink: Ink) {
-        width: Length::Pixels(BUSY_MARK_PIXELS),
-        height: Length::Pixels(BUSY_MARK_PIXELS),
-        colour: p.ink(ink),
         shrink: 0.0,
     }
     icon_glyph(p: &Palette, ink: Ink) {
@@ -247,12 +238,7 @@ impl<E: Event> Element for ActionButton<E> {
 
         let mut row_children = Vec::with_capacity(2);
         if state.is_busy() {
-            row_children.push(Element::styled(
-                BusySpinner::new(Icon::Refresh.source()),
-                Segment::Place(0),
-                busy_slot(&palette, label_ink),
-                Vec::new(),
-            ));
+            row_children.push(Element::node(Spinner::in_ink(palette, label_ink), Segment::Place(0), Vec::new()));
         }
         row_children.push(Element::styled(
             Text::new(text),
@@ -311,10 +297,9 @@ impl<E: Event> Element for IconButton<E> {
         };
 
         let glyph = if state.is_busy() {
-            Element::styled(
-                BusySpinner::new(Icon::Refresh.source()),
+            Element::node(
+                Spinner::in_ink(palette, ink).size(SpinnerSize::Pixels(ICON_GLYPH_PIXELS)),
                 Segment::Place(0),
-                icon_glyph(&palette, ink),
                 Vec::new(),
             )
         } else {

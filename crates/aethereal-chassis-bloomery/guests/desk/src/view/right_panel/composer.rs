@@ -15,6 +15,7 @@ use crate::styles::{
     swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, transport_icon_btn,
     transport_text, well_body,
 };
+use aethereal_lattice::controls::{Spinner, SpinnerSize};
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
@@ -331,12 +332,10 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     inside: Inside::Closes,
                                     style: model_effort_btn(self.theme),
                                     Row { style: stage_picker_row,
-                                        Svg {
+                                        Spinner { ..,
                                             show: self.is_loading_models(),
-                                            style: tiny_glyph_slot(self.muted_chevron_colour()),
-                                            source: self.model_spinner_icon(),
-                                            fit: PictureFit::Contain,
-                                            angle: self.model_spinner_angle(),
+                                            size: SpinnerSize::Xs,
+                                            colour: self.muted_chevron_colour(),
                                         }
                                         Text { style: model_primary_text(self.theme), "{self.composer_model_label()}" }
                                         Text {
@@ -358,11 +357,9 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                             name: model_loading_row,
                                             show: self.show_model_loading_row(),
                                             style: model_loading_row,
-                                            Svg {
-                                                style: tiny_glyph_slot(self.muted_chevron_colour()),
-                                                source: self.model_spinner_icon(),
-                                                fit: PictureFit::Contain,
-                                                angle: self.model_spinner_angle(),
+                                            Spinner { ..,
+                                                size: SpinnerSize::Xs,
+                                                colour: self.muted_chevron_colour(),
                                             }
                                             Text { style: model_loading_text(self.theme), "Loading models…" }
                                         }

@@ -7,7 +7,7 @@ use super::items::{
 };
 use super::live::DeskModelQuery;
 use super::{Desk, ModelProbeStatus};
-use aethereal_actor::{Answered, Fault, Tick, Turn, path};
+use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, ProfileModels, QueryProfileModels};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles;
@@ -19,7 +19,6 @@ use aethereal_bloomery_stage::{
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::SvgSource;
-use core::f32::consts::TAU;
 use core::mem;
 
 impl Desk {
@@ -89,12 +88,6 @@ impl Desk {
             .is_some_and(|(_, status)| matches!(status, ModelProbeStatus::Loading | ModelProbeStatus::AwaitingStream))
     }
 
-    /// Whether any live `QueryProfileModels` RPC is currently in flight to `AcpSessions` (drives spinner animation).
-    #[must_use]
-    pub fn has_in_flight_model_probe(&self) -> bool {
-        self.runtime_sync.model_probes.iter().any(|(_, status)| *status == ModelProbeStatus::Loading)
-    }
-
     /// Whether the model picker popover should display its quiet `"Loading models…"` spinner row.
     #[must_use]
     pub fn show_model_loading_row(&self) -> bool {
@@ -105,25 +98,6 @@ impl Desk {
     #[must_use]
     pub fn show_model_picker_list(&self) -> bool {
         !self.is_loading_models()
-    }
-
-    /// Minimal circular loading arc SVG shown beside `"Loading…"` while awaiting live ACP models.
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
-    pub fn model_spinner_icon(&self) -> SvgSource {
-        marks::spinner()
-    }
-
-    /// Quantized rotation angle in radians for the inline model-loading spinner (`1.0s` full turn at 8 Hz).
-    #[must_use]
-    pub fn model_spinner_angle(&self) -> f32 {
-        const SPINNER_CYCLE_NANOS: u64 = 1_000_000_000;
-        if !self.has_in_flight_model_probe() {
-            return 0.0;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let phase = (self.animation_nanos() % SPINNER_CYCLE_NANOS) as f32 / SPINNER_CYCLE_NANOS as f32;
-        phase * TAU
     }
 
     /// Clears any loading/unavailable probe status once live ACP models arrive for `profile`.
@@ -163,7 +137,6 @@ impl Desk {
             return Ok(());
         };
         self.set_profile_model_probe_status(&key, ModelProbeStatus::Loading);
-        turn.subscribe::<Tick>();
         turn.to(path::<AcpSessions>(()))
             .ask(&QueryProfileModels { profile: agent_profile }, &DeskModelQuery { profile: key })?;
         Ok(())
