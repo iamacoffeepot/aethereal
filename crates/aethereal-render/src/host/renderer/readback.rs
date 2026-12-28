@@ -113,6 +113,7 @@ impl Renderer {
             return Ok(Reply::Now(Inspected::Unshown));
         }
         windowed.probing.inspect(serial, [inspect.x, inspect.y]);
+        kept.mark_dirty();
         let (held, later) = turn.hold();
         self.owed.inspects.push((inspect.window, serial, held));
 
@@ -143,6 +144,7 @@ impl Renderer {
                         return Ok(Reply::Now(Pixels::Refused(ReadRefused::Unshown)));
                     }
                     Some(_) => {
+                        kept.mark_dirty();
                         let (held, later) = turn.hold();
                         self.owed.frames.push((window, OwedFrame { held, wait }));
                         return Ok(Reply::Later(later));
@@ -244,6 +246,7 @@ impl Renderer {
             return Ok(Reply::Now(Timed::Refused(TimingRefused::Unsupported)));
         }
         // Timed when the next frame is drawn.
+        turn.open(&mut self.kept)?.mark_dirty();
         let (held, later) = turn.hold();
         self.owed.timings.push(held);
 

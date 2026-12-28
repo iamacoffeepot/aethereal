@@ -188,7 +188,11 @@ impl Renderer {
                 if let Some(path) = sender_path.clone() {
                     kept.lists.set_meta(by, path, describer);
                 }
-                kept.listed(entries, by)
+                let listed = kept.listed(entries, by);
+                if listed.is_ok() {
+                    kept.mark_dirty();
+                }
+                listed
             })?,
             Err(why) => Err(why),
         };

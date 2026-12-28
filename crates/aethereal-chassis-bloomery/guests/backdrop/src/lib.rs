@@ -74,6 +74,9 @@ const LAST_GLYPH: u8 = 126;
 /// Monospace cell width divided by cell height (`0.54`, matching `MAPPER_WGSL`).
 const CELL_ASPECT: f32 = 0.54;
 
+/// Minimum interval between ambient ocean uniform pushes (`33 millis`, ~30 Hz aligned to both 60 Hz and 120 Hz grids).
+pub const AMBIENT_STEP_NANOS: u64 = 33_000_000;
+
 /// Printable ASCII characters (`32..=126`) requested from [`CreateGlyphAtlas`].
 fn printable_ascii() -> String {
     (FIRST_GLYPH..=LAST_GLYPH).map(char::from).collect()
@@ -266,8 +269,10 @@ pub struct VoidBackdrop {
     palette: Palette,
     style: BackdropStyle,
     dark_mode: bool,
+    visible: bool,
     range_per_cell: f32,
     elapsed_nanos: u64,
+    last_uniform_nanos: u64,
     pipeline: Pipeline,
 }
 
@@ -308,17 +313,48 @@ impl VoidBackdrop {
         self.dark_mode
     }
 
+    /// Whether the backdrop is visible (`true`) or paused behind an opaque center-stage overlay (`false`).
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Elapsed time in nanoseconds of the most recent uniform buffer upload.
+    #[must_use]
+    pub const fn last_uniform_nanos(&self) -> u64 {
+        self.last_uniform_nanos
+    }
+
     /// Encodes the 64-byte `Params` uniform block shared by Stage 1 and Stage 2.
     fn uniform_bytes(&self) -> Vec<u8> {
         encode_params(self.viewport, self.elapsed_nanos, self.style, self.range_per_cell, self.dark_mode)
     }
 
-    /// Writes current uniforms to the renderer once the pipeline is ready.
-    fn write_uniforms(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Publishes or clears the fullscreen mapper quad on `Interface` according to `self.visible`.
+    fn sync_draw_list(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Pipeline::Ready { made, .. } = self.pipeline else {
+            return Ok(());
+        };
+        let entries = if self.visible {
+            vec![Entry::Draw { placement: made.placement, pointer: Pointer::Ignores }]
+        } else {
+            Vec::new()
+        };
+        turn.to(path::<Renderer>(())).send(&DrawList { entries })?;
+
+        Ok(())
+    }
+
+    /// Writes current uniforms to the renderer once the pipeline is ready and visible.
+    fn write_uniforms(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.visible {
+            return Ok(());
+        }
         let Pipeline::Ready { made, .. } = self.pipeline else {
             return Ok(());
         };
         let uniforms = made.field.uniforms;
+        self.last_uniform_nanos = self.elapsed_nanos;
         if let Ok(bytes) = turn.put(self.uniform_bytes()) {
             turn.to(path::<Renderer>(())).send(&WriteUniforms { uniforms, first: 0, bytes })?;
         }
@@ -378,8 +414,10 @@ impl VoidBackdrop {
             palette: Palette::of(Theme::Bloom, Opacity::Solid),
             style: BackdropStyle::default(),
             dark_mode: true,
+            visible: true,
             range_per_cell: 0.14,
             elapsed_nanos: 0,
+            last_uniform_nanos: 0,
             pipeline: Pipeline::Making { recipe: RECIPE },
         })
     }
@@ -392,6 +430,13 @@ impl VoidBackdrop {
         self.elapsed_nanos = tick.elapsed_nanos;
         if self.pipeline.is_stale(RECIPE) {
             return self.remake(turn);
+        }
+        if !self.visible {
+            turn.unsubscribe::<Tick>();
+            return Ok(());
+        }
+        if self.elapsed_nanos.saturating_sub(self.last_uniform_nanos) < AMBIENT_STEP_NANOS {
+            return Ok(());
         }
 
         self.write_uniforms(turn)
@@ -411,14 +456,36 @@ impl VoidBackdrop {
         self.write_uniforms(turn)
     }
 
-    /// Synchronizes Sumi Dark / Washi Light void palette updates broadcast from [`StageBus`].
+    /// Synchronizes Sumi Dark / Washi Light theme and occlusion visibility updates broadcast from [`StageBus`].
     #[tell]
     fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let StageControl::SetThemeDark(dark) = control {
-            if self.dark_mode != dark {
-                self.dark_mode = dark;
-                self.write_uniforms(turn)?;
+        match control {
+            StageControl::SetThemeDark(dark) => {
+                if self.dark_mode != dark {
+                    self.dark_mode = dark;
+                    self.write_uniforms(turn)?;
+                }
             }
+            StageControl::SetBackdropVisible(visible) => {
+                if self.visible != visible {
+                    self.visible = visible;
+                    if self.visible {
+                        turn.subscribe::<Tick>();
+                        if self.pipeline.is_stale(RECIPE) {
+                            return self.remake(turn);
+                        }
+                        self.sync_draw_list(turn)?;
+                        self.write_uniforms(turn)?;
+                    } else {
+                        turn.unsubscribe::<Tick>();
+                        self.sync_draw_list(turn)?;
+                    }
+                }
+            }
+            StageControl::SetActiveStage(_)
+            | StageControl::SetPaused { .. }
+            | StageControl::StepFrames { .. }
+            | StageControl::TriggerAction { .. } => {}
         }
 
         Ok(())
@@ -725,8 +792,7 @@ impl VoidBackdrop {
             return Ok(());
         };
         self.pipeline = Pipeline::Ready { recipe: RECIPE, made: Made { field, mapper, placement } };
-        let entry = Entry::Draw { placement, pointer: Pointer::Ignores };
-        turn.to(path::<Renderer>(())).send(&DrawList { entries: vec![entry] })?;
+        self.sync_draw_list(turn)?;
         self.write_uniforms(turn)
     }
 }
@@ -746,8 +812,10 @@ impl Upgrades for VoidBackdrop {
             palette: Palette::of(Theme::Bloom, Opacity::Solid),
             style: old.form.style.ok().flatten().unwrap_or_default(),
             dark_mode: old.form.dark_mode.ok().flatten().unwrap_or(true),
+            visible: old.form.visible.ok().flatten().unwrap_or(true),
             range_per_cell: old.form.range_per_cell.ok().flatten().unwrap_or(0.14),
             elapsed_nanos: old.form.elapsed_nanos.ok().flatten().unwrap_or(0),
+            last_uniform_nanos: old.form.last_uniform_nanos.ok().flatten().unwrap_or(0),
             pipeline: old.form.pipeline.ok().flatten().unwrap_or(Pipeline::Unread),
         })
     }

@@ -155,10 +155,10 @@ impl Kept {
     /// for it. Just before a `fifo` present it tells winit, which then holds its next redraw until the compositor's
     /// frame callback for this frame, and asks for that redraw, which comes once the compositor does (ADR-0045). A
     /// window that held a frame from before was not drawn, and keeps it.
-    fn present(&mut self, asked: &[Present], presenting: Presenting, now: u64) {
+    fn present(&mut self, asked: &[Present], presenting: Presenting, now: u64) -> bool {
         let holding = matches!(self.redraw, Redraw::Drawn { .. });
         if holding {
-            return;
+            return false;
         }
         match self.redraw.drew() {
             Drew::Hold => {
@@ -166,6 +166,7 @@ impl Kept {
                 if held {
                     self.redraw = self.redraw.held();
                 }
+                held
             }
             Drew::Present => {
                 let native = &self.native;
@@ -183,6 +184,7 @@ impl Kept {
                 if awaits {
                     native.request_redraw();
                 }
+                presented
             }
         }
     }
@@ -212,6 +214,12 @@ impl Drawing {
         self.present
     }
 
+    /// Whether the renderer has pending visual mutations, readbacks, or dispatches that need a drawn frame.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.fronting.is_dirty()
+    }
+
     /// The window the window capability calls `window`: none when the chassis opened none it calls so.
     pub(crate) fn window_mut(&mut self, window: WindowId) -> Option<&mut Kept> {
         self.windows.iter_mut().find(|opened| opened.feed.window() == window)
@@ -229,6 +237,9 @@ impl Drawing {
         };
         opened.native.request_redraw();
         let sized = opened.sized();
+        if !occluded {
+            self.fronting.mark_dirty();
+        }
         self.sync_shown(window, sized);
     }
 
@@ -238,6 +249,7 @@ impl Drawing {
             return;
         };
         opened.resized(width, height);
+        self.fronting.mark_dirty();
         self.sync_shown(window, width > 0 && height > 0);
     }
 
@@ -291,12 +303,17 @@ impl Drawing {
     /// After the cycle, at `now` on the chassis's clock: presents each window's frame the renderer drew, once it asks,
     /// or holds it while the window awaits the compositor's ask for it, and starts mapping each buffer it asked for
     /// since the last frame.
-    pub(crate) fn serve(&mut self, now: u64) {
+    pub(crate) fn serve(&mut self, now: u64) -> bool {
         let asked = self.presents.take();
+        let mut presented = false;
         for opened in &mut self.windows {
-            opened.present(&asked, self.present, now);
+            if opened.present(&asked, self.present, now) {
+                presented = true;
+            }
         }
         self.map();
+
+        presented
     }
 
     /// Takes in that the compositor asked for `window`'s next frame, at `now`, as winit's redraw of it says: the frame
@@ -398,6 +415,7 @@ impl Drawing {
             let _ = self.surfacing.push(Surfaced::Closed { window });
             return;
         };
+        self.fronting.mark_dirty();
         self.routes.insert(native.id(), window);
         self.windows.push(Kept::new(native, feed, surface, Mode::Windowed));
     }

@@ -257,6 +257,11 @@ impl Probing {
         self.inspects.clear();
     }
 
+    /// Whether pinned press/release probes or pixel inspection requests are waiting to be sampled on the next frame.
+    pub fn has_pending(&self) -> bool {
+        !self.pinned.is_empty() || !self.inspects.is_empty()
+    }
+
     /// The probes of `window` the next frame draws, written for the GPU on `queue`, with the places pinned and
     /// fitting inspection pixels taken: none while neither pointer nor inspection probe is pending.
     pub fn take(&mut self, queue: &wgpu::Queue, window: WindowId) -> Option<(Probes, &wgpu::Buffer)> {

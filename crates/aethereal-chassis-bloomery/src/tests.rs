@@ -643,3 +643,32 @@ fn bundled_default_pins_match_expected_layers_and_carry_wasm_bytes() {
     assert_eq!(VoidBackdrop::NAME, aethereal_data::KindName::new("bloomery.void_backdrop"));
     assert_eq!(Desk::NAME, aethereal_data::KindName::new("bloomery.desk"));
 }
+
+/// Pumps one stepped cycle of `duration`, returning any `Present` asks issued by `Renderer` when running on a real GPU.
+pub fn pump_step(harness: &mut Harness<Bench>, duration: Duration) -> Vec<Present> {
+    if let Some(headless) = &harness.host().kept().gpu {
+        let gpu = headless.lock().expect("headless GPU lock");
+        gpu.handing.put(gpu.frame.clone());
+    }
+    harness.advance(duration);
+    harness.settle();
+    if let Some(headless) = &harness.host().kept().gpu {
+        let gpu = headless.lock().expect("headless GPU lock");
+        let presents = gpu.presents.take();
+        let requests = gpu.mapping_requests.take();
+        if !requests.is_empty() {
+            for mapping in requests {
+                let mapped = gpu.mapped.clone();
+                mapping.start(move |done| {
+                    let _ = mapped.push(done);
+                });
+            }
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            drop(gpu);
+            harness.settle();
+        }
+        return presents;
+    }
+
+    Vec::new()
+}

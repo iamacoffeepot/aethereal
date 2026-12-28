@@ -226,6 +226,8 @@ pub enum StageControl {
     TriggerAction { stage: Str, action: Str },
     /// Switches themed void/stage surfaces between Sumi Dark (`true`) and Washi Light (`false`).
     SetThemeDark(bool),
+    /// Tells the back-layer void backdrop whether it is visible (`true`) or fully occluded by an opaque stage overlay (`false`).
+    SetBackdropVisible(bool),
 }
 
 /// Commands sent from `Desk` to [`StageBus`].
@@ -271,6 +273,7 @@ pub enum StageBusCommand {
     },
     ReviewAudioPreview(ReviewAudioCommand),
     SetThemeDark(bool),
+    SetBackdropVisible(bool),
     Agent(StageAgentAction),
     Git(StageGitAction),
     Swarm(StageSwarmAction),
@@ -426,6 +429,7 @@ pub struct StageBus {
     title_overrides: Vec<(Str, Str)>,
     next_blank_stage: u32,
     theme_dark: bool,
+    backdrop_visible: bool,
 }
 
 impl StageBus {
@@ -684,6 +688,7 @@ impl StageBus {
             title_overrides: Vec::new(),
             next_blank_stage: 1,
             theme_dark: true,
+            backdrop_visible: true,
         })
     }
 
@@ -697,6 +702,7 @@ impl StageBus {
         if self.stages.subscribe(turn, who) {
             turn.to(who).send(&StageControl::SetActiveStage(self.effective_stage_target()))?;
             turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
+            turn.to(who).send(&StageControl::SetBackdropVisible(self.backdrop_visible))?;
         }
         Ok(())
     }
@@ -893,6 +899,12 @@ impl StageBus {
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;
                 turn.to(&self.stages).send(&StageControl::SetThemeDark(dark))?;
+            }
+            StageBusCommand::SetBackdropVisible(visible) => {
+                if self.backdrop_visible != visible {
+                    self.backdrop_visible = visible;
+                    turn.to(&self.stages).send(&StageControl::SetBackdropVisible(visible))?;
+                }
             }
             StageBusCommand::Agent(action) => {
                 self.dispatch_queue_action(StageQueueAction::Agent(action), turn)?;

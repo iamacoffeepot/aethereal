@@ -2916,3 +2916,79 @@ fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chr
 
     Ok(())
 }
+
+#[test]
+fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Result<(), Unheard> {
+    // Catches VoidBackdrop pushing GPU uniforms at 120 Hz instead of 30 Hz, failing to pause its draw list and uniform
+    // uploads when occluded by an opaque center-stage overlay (Swarm), or failing to resume when returning to Void.
+    use crate::tests::{program_gpu, pump_step};
+    use aethereal_bloomery_backdrop::AMBIENT_STEP_NANOS;
+    use core::time::Duration;
+
+    let (mut harness, has_gpu) = match program_gpu()? {
+        Some(harness) => (harness, true),
+        None => (program()?, false),
+    };
+    let void = void_of(&mut harness)?;
+
+    assert!(harness.state(void)?.is_ready(), "optimized VoidBackdrop shaders must compile and place cleanly");
+    assert!(harness.state(void)?.is_visible(), "VoidBackdrop starts visible on the Void canvas");
+
+    // Advance one full ambient interval so `last_uniform_nanos` lands cleanly on the current clock.
+    let _ = pump_step(&mut harness, Duration::from_nanos(AMBIENT_STEP_NANOS));
+    let baseline = harness.state(void)?.last_uniform_nanos();
+
+    // At 120 Hz (8.333 millis/frame), the first three ticks must skip uniform uploads (and GPU presents when idle).
+    let step_120hz = Duration::from_nanos(8_333_333);
+    for tick in 1..=3 {
+        let presents = pump_step(&mut harness, step_120hz);
+        assert_eq!(
+            harness.state(void)?.last_uniform_nanos(),
+            baseline,
+            "120 Hz tick {tick} is below 33 millis and must not push uniforms"
+        );
+        if has_gpu && tick > 1 {
+            assert!(presents.is_empty(), "idle 120 Hz tick {tick} between 30 Hz ocean updates must skip GPU present");
+        }
+    }
+
+    // Tick 4 reaches 33.33 millis >= 33 millis: VoidBackdrop advances time smoothly by accumulated elapsed nanos.
+    let fourth_presents = pump_step(&mut harness, step_120hz);
+    let pushed = harness.state(void)?.last_uniform_nanos();
+    assert_eq!(pushed, baseline + 4 * 8_333_333, "30 Hz update must preserve exact accumulated ocean time");
+    if has_gpu {
+        assert!(!fourth_presents.is_empty(), "30 Hz uniform upload must trigger a GPU frame present");
+    }
+
+    // Switch Desk into the opaque Swarm stage overlay via the Stage Lens Strip -> VoidBackdrop pauses completely.
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensSwarmTab).path())?;
+    let _ = pump_step(&mut harness, step_120hz);
+    assert!(!harness.state(void)?.is_visible(), "opaque Swarm overlay must pause VoidBackdrop");
+
+    let paused_at = harness.state(void)?.last_uniform_nanos();
+    // Settle one frame for the occlusion transition, then verify 8 subsequent idle ticks do zero work.
+    let _ = pump_step(&mut harness, step_120hz);
+    for tick in 1..=8 {
+        let presents = pump_step(&mut harness, step_120hz);
+        assert_eq!(
+            harness.state(void)?.last_uniform_nanos(),
+            paused_at,
+            "occluded VoidBackdrop must not push uniforms on tick {tick}"
+        );
+        if has_gpu {
+            assert!(presents.is_empty(), "idle occluded tick {tick} must submit zero GPU work and zero presents");
+        }
+    }
+
+    // Switch back to the Void lens -> VoidBackdrop resumes immediately and advances on the next tick.
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensGameTab).path())?;
+    let _ = pump_step(&mut harness, step_120hz);
+    assert!(harness.state(void)?.is_visible(), "returning to Void lens must resume VoidBackdrop");
+    let _ = pump_step(&mut harness, Duration::from_nanos(AMBIENT_STEP_NANOS));
+    assert!(
+        harness.state(void)?.last_uniform_nanos() > paused_at,
+        "resumed VoidBackdrop must advance ocean uniform time cleanly"
+    );
+
+    Ok(())
+}

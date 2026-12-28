@@ -88,6 +88,7 @@ impl Renderer {
         if execution.created_frame {
             self.log_frame_warnings(turn)?;
         }
+        turn.open(&mut self.kept)?.mark_dirty();
 
         Ok(Bundled::Made(BundleHandles::new(execution.outputs)))
     }

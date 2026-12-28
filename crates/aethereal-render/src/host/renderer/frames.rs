@@ -49,6 +49,7 @@ pub(super) struct Windowed {
     pub(super) own: Walk,
     pub(super) main: Main,
     pub(super) last: Last,
+    pub drawn_once: bool,
     pub(super) probing: Probing,
     pub(super) keys: Vec<KeysEntry>,
 }
@@ -114,6 +115,7 @@ impl Windowed {
             own,
             main: Main::Own,
             last: Last::Undrawn,
+            drawn_once: false,
             probing: Probing::new(device),
             keys: Vec::new(),
         })
@@ -166,7 +168,13 @@ impl Renderer {
             return Ok(Framed::Refused(why));
         }
 
-        let framed = self.kept_for(turn, |kept, maker| kept.frame(&device, create, maker))?;
+        let framed = self.kept_for(turn, |kept, maker| {
+            let framed = kept.frame(&device, create, maker);
+            if framed.is_ok() {
+                kept.mark_dirty();
+            }
+            framed
+        })?;
         let kept = turn.open(&mut self.kept)?;
         let (undrawn, unrun) = (kept.undrawn(), kept.unrun());
         for (placement, window, pass) in undrawn {
@@ -215,6 +223,7 @@ impl Renderer {
                 match Windowed::new(&device, window, format) {
                     Ok(windowed) => {
                         kept.opened(windowed);
+                        kept.mark_dirty();
                         turn.to(path::<Window>(window)).send(&SubscribeProbes)?;
                     }
                     Err(why) => turn.log(Level::Error, format_args!("window {window:?} is not drawn to: {why:?}")),
@@ -222,6 +231,9 @@ impl Renderer {
             }
             Surfaced::Closed { window } => {
                 let closed = kept.closed(window);
+                if closed {
+                    kept.mark_dirty();
+                }
                 let held = kept.reorder_after_release();
                 if !closed {
                     turn.log(Level::Warn, format_args!("window {window:?} was closed, and was not drawn to"));
@@ -238,6 +250,7 @@ impl Renderer {
             Surfaced::Shown { window } => {
                 if let Some(windowed) = kept.windowed_mut(window) {
                     windowed.shown = Shown::Shown;
+                    kept.mark_dirty();
                 }
             }
             Surfaced::Hidden { window } => {
@@ -306,6 +319,7 @@ impl Kept {
         for (window, frame) in frames {
             let windowed = self.windows.iter_mut().find(|windowed| windowed.window == *window);
             if let Some(windowed) = windowed {
+                windowed.drawn_once = true;
                 reweighed(&mut self.windows_memory, windowed, |windowed| windowed.last.keep(device, encoder, frame));
             }
         }

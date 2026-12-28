@@ -97,11 +97,13 @@ impl Renderer {
         };
         let gpu = turn.open(&mut self.gpu)?;
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
-        let Some(marked) = turn.open(&mut self.kept)?.mark((&device, &queue), maker, &field) else {
+        let kept = turn.open(&mut self.kept)?;
+        let Some(marked) = kept.mark((&device, &queue), maker, &field) else {
             return Ok(());
         };
         if let Marked::Made(_) = marked {
-            turn.open(&mut self.kept)?.mark_queue_write();
+            kept.mark_queue_write();
+            kept.mark_dirty();
             self.watch.uploaded(field.rgba.len());
         }
         turn.answer(held, &marked)?;

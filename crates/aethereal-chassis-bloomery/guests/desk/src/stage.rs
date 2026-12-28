@@ -212,7 +212,7 @@ impl Desk {
             let pin = now_scratchpad.then_some(Str::from_static("scratchpad"));
             self.send_stage_command(&StageBusCommand::SetLensPin(pin), turn)?;
         }
-        Ok(())
+        self.sync_backdrop_visibility(turn)
     }
 
     #[must_use]

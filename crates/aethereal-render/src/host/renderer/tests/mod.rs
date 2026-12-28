@@ -5,6 +5,7 @@ mod areas;
 mod bundle;
 mod compute_headless;
 mod compute_reads;
+mod idle;
 mod keys;
 pub(super) mod lists;
 mod mrt;
@@ -136,6 +137,7 @@ fn kept_for(device: &wgpu::Device, windows: &[WindowId]) -> Kept {
                 own,
                 main,
                 last: Last::Undrawn,
+                drawn_once: false,
                 probing,
                 keys: Vec::new(),
             }
