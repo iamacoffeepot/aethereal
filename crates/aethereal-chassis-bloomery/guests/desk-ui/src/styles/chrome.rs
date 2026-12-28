@@ -112,6 +112,23 @@ aethereal_ui::style! {
         },
         text_flow: Flow::Unbroken,
     }
+    /// Quiet non-interactive status row in the Studio Titlebar shown while background stage rebuilds run.
+    pub titlebar_rebuild_status {
+        height: Length::Pixels(22.0),
+        padding: pad(6.0, 4.0, 0.0, 0.0),
+        gap: gap(5.0, 0.0),
+        background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Muted monospace status text inside `titlebar_rebuild_status`.
+    pub titlebar_rebuild_status_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
     /// Subtle 1px vertical hairline separating Studio tools from OS window buttons in the titlebar.
     pub titlebar_sep(theme: WorkbenchTheme) {
         width: Length::Pixels(1.0),

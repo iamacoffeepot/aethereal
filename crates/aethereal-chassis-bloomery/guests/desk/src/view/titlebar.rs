@@ -6,9 +6,9 @@ use crate::styles::{
     HERO_STAMP, WorkbenchTheme, compact_glyph_slot, dropdown_caption, header_icon_btn, hero_blossom, horizontal_rim,
     prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, queue_badge_text,
     rail_chrome_cluster, stage_picker_row, stamp_layer, status_dot, studio_titlebar_row, studio_titlebar_shell,
-    tip_box, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep,
-    titlebar_status_pill, titlebar_status_text, titlebar_win_cluster, topbar_panel_toggle_btn,
-    topbar_panel_toggle_text, whole, win_ctrl_btn,
+    tip_box, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_rebuild_status,
+    titlebar_rebuild_status_text, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
+    topbar_panel_toggle_btn, topbar_panel_toggle_text, whole, win_ctrl_btn,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
@@ -75,6 +75,17 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                             show: self.other_stage_has_activity(),
                             style: status_dot(self.working_dot_colour()),
                         }
+                    }
+                }
+                Row {
+                    name: stage_rebuild_status,
+                    show: self.has_rebuilding_stages(),
+                    style: titlebar_rebuild_status,
+                    Column { style: status_dot(self.rebuilding_stage_dot_colour()) }
+                    Text {
+                        name: stage_rebuild_status_text,
+                        style: titlebar_rebuild_status_text(self.theme),
+                        "{self.rebuilding_stages_label()}"
                     }
                 }
             }
