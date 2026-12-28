@@ -18,11 +18,15 @@ use crate::styles::{
     queue_card_top_row, queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body,
     queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, remove_x_text, review_merge_btn, review_merge_text, right_panel_tab_body,
-    spacer, stamp_layer, stamp_slot, status_dot, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
-    thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_stack, tool_header_text, tool_list,
-    tool_name, tool_outcome_pill, tool_outcome_text, tool_pill, tool_pill_arrow, tool_pill_item, tool_pill_text,
-    tool_pill_trail, tool_row, tool_row_slot, tool_status_dot, tool_tip, tool_word, void_hero_blossom,
+    spacer, stage_upgrade_action_btn, stage_upgrade_action_row, stage_upgrade_action_text, stage_upgrade_card,
+    stage_upgrade_card_body, stage_upgrade_card_header, stage_upgrade_card_meta, stage_upgrade_card_title,
+    stage_upgrade_card_wrap, stage_upgrade_diag_line, stage_upgrade_diag_scroll, stage_upgrade_diag_toggle,
+    stage_upgrade_diag_toggle_text, stamp_layer, stamp_slot, status_dot, thinking_blossom, thinking_bubble,
+    thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box,
+    tip_detail, tip_text, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_stack,
+    tool_header_text, tool_list, tool_name, tool_outcome_pill, tool_outcome_text, tool_pill, tool_pill_arrow,
+    tool_pill_item, tool_pill_text, tool_pill_trail, tool_row, tool_row_slot, tool_status_dot, tool_tip, tool_word,
+    void_hero_blossom,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::{Markdown, MarkdownBlock};
@@ -425,6 +429,75 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             }
         }
     }
+        Column {
+            name: stage_upgrade_card_wrap,
+            show: self.show_stage_upgrade_card(),
+            style: stage_upgrade_card_wrap,
+            Column {
+                name: stage_upgrade_card,
+                style: stage_upgrade_card(self.theme),
+                Row { style: stage_upgrade_card_header,
+                    Column { style: status_dot(self.working_dot_colour()) }
+                    Text {
+                        name: stage_upgrade_card_title,
+                        style: stage_upgrade_card_title(self.theme),
+                        "{self.stage_upgrade_card_title()}"
+                    }
+                    Column { style: spacer }
+                    Button {
+                        name: stage_upgrade_diag_toggle_btn,
+                        show: self.stage_upgrade_has_diagnostics(),
+                        style: stage_upgrade_diag_toggle(self.theme) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_stage_upgrade_diagnostics(),
+                        Text {
+                            style: stage_upgrade_diag_toggle_text(self.theme),
+                            "{self.stage_upgrade_diagnostics_toggle_label()}"
+                        }
+                    }
+                }
+                Text {
+                    name: stage_upgrade_card_body,
+                    style: stage_upgrade_card_body(self.theme),
+                    "{self.stage_upgrade_card_prompt()}"
+                }
+                Text {
+                    show: self.stage_upgrade_has_meta(),
+                    style: stage_upgrade_card_meta(self.theme),
+                    "{self.stage_upgrade_card_meta()}"
+                }
+                Scroll { ..,
+                    name: stage_upgrade_diag_scroll,
+                    show: self.stage_upgrade_diagnostics_open(),
+                    style: stage_upgrade_diag_scroll(self.theme),
+                    selects: Selects::Texts,
+                    items: self.stage_upgrade_diagnostic_lines() as diag key diag.index,
+                    Text { style: stage_upgrade_diag_line(self.theme), text: diag.text }
+                }
+                Row { style: stage_upgrade_action_row,
+                    Button {
+                        name: stage_upgrade_port_btn,
+                        style: stage_upgrade_action_btn(self.theme) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.port_failed_stage_with_agent(),
+                        Text { style: stage_upgrade_action_text(self.theme, true), "Port & rebuild with agent" }
+                    }
+                    Button {
+                        name: stage_upgrade_dismiss_btn,
+                        style: stage_upgrade_action_btn(self.theme) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.dismiss_failed_stage_upgrade(),
+                        Text { style: stage_upgrade_action_text(self.theme, false), "Dismiss" }
+                    }
+                }
+            }
+        }
     Column { style: chat_zone(false),
         Column { show: self.show_docked_empty_state(), style: empty_state_wrap,
             Column { style: empty_state_card(self.theme),

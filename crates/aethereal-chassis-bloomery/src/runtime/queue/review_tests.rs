@@ -66,6 +66,16 @@ impl ReviewObserver {
     fn on_runtime_fault(&mut self, _: StageRuntimeFault, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         Ok(())
     }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn on_stage_upgrade(
+        &mut self,
+        _: aethereal_bloomery_stage::StageUpgradeNotice,
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 impl<H: Host> Bootstrap<H> for ReviewObserver {

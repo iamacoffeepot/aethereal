@@ -15,7 +15,7 @@ use aethereal_actor::{
     Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Turn, Upgrade, Upgrades, actor, path,
 };
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
-use aethereal_bloomery_stage::{StageBus, StageControl, SubscribeStage};
+use aethereal_bloomery_stage::{StageBus, StageControl, StageGuest, SubscribeStage};
 use aethereal_data::Bound;
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Font;
@@ -195,10 +195,10 @@ impl aethereal_ui::DefaultPin for Scratchpad {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_SCRATCHPAD_WASM"));
 }
 
-#[actor(parent = Anywhere, key = u64, depends(StageBus), with(aethereal_ui::screen))]
+#[actor(parent = Anywhere, key = u64, depends(StageBus: StageGuest), with(aethereal_ui::screen))]
 impl Scratchpad {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         Ok(Self { ui, theme_dark: true, active: false })
     }

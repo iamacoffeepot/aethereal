@@ -209,6 +209,7 @@ pub struct ProjectSidebarItem {
     pub id: Str,
     pub title: Str,
     pub active: bool,
+    pub disabled: bool,
     pub expanded: bool,
     pub can_archive: bool,
     pub dot_colour: Colour,

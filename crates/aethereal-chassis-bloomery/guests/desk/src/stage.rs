@@ -237,7 +237,7 @@ impl Desk {
                 && !self.is_stage_deleted(req.target_project.as_str())
                 && matches!(req.status, StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress)
         });
-        other_active_swarm || other_inbound_request
+        other_active_swarm || other_inbound_request || self.has_stage_upgrades()
     }
 
     #[must_use]
@@ -258,6 +258,12 @@ impl Desk {
                 continue;
             }
             entries.push((state.id.clone(), state.title.clone(), state.is_blank));
+        }
+        for upgrade in self.stage_upgrade_entries() {
+            if entries.iter().any(|(existing_id, _, _)| existing_id == &upgrade.stage_name) {
+                continue;
+            }
+            entries.push((upgrade.stage_name.clone(), upgrade.stage_name.clone(), false));
         }
         entries
     }
@@ -293,11 +299,17 @@ impl Desk {
             .filter(|(_, (id, _, _))| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
             .map(|(index, (id, title, is_blank))| {
                 let stage_index = index as u64;
-                let active = active_id == id.as_str();
-                let expanded = self.is_project_expanded(id.as_str());
+                let is_rebuilding = self.is_stage_rebuilding(id.as_str());
+                let is_upgrade_failed = self.is_stage_upgrade_failed(id.as_str());
+                let active = !is_rebuilding && active_id == id.as_str();
+                let expanded = !is_rebuilding && !is_upgrade_failed && self.is_project_expanded(id.as_str());
                 let badge = self.stage_activity_badge(id.as_str());
                 let has_activity = !badge.is_empty();
-                let meta = if has_activity {
+                let meta = if is_rebuilding {
+                    Str::from_static("Rebuilding…")
+                } else if is_upgrade_failed {
+                    Str::from_static("Out of date")
+                } else if has_activity {
                     badge
                 } else if is_void_stage(id.as_str()) {
                     Str::from_static("Studio")
@@ -337,18 +349,25 @@ impl Desk {
                         }
                     }
                 }
-                let dot_colour = self.project_dot_colour(active, has_activity);
+                let dot_colour = if is_rebuilding {
+                    Colour { alpha: 0.55, ..styles::chrome(self.theme).ink_muted }
+                } else if is_upgrade_failed {
+                    styles::chrome(self.theme).dot_working
+                } else {
+                    self.project_dot_colour(active, has_activity)
+                };
                 let agents = if expanded {
                     self.project_sidebar_agents(id.as_str())
                 } else {
                     Vec::new()
                 };
-                let can_archive = !is_void_stage(id.as_str());
+                let can_archive = !is_void_stage(id.as_str()) && !is_rebuilding && !is_upgrade_failed;
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
                     title,
                     active,
+                    disabled: is_rebuilding,
                     expanded,
                     can_archive,
                     dot_colour,

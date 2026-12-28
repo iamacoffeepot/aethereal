@@ -200,7 +200,8 @@ impl Desk {
             | StageBusCommand::SetLensPin(_)
             | StageBusCommand::SetStageRect(_)
             | StageBusCommand::SetThemeDark(_)
-            | StageBusCommand::SetBackdropVisible(_) => {}
+            | StageBusCommand::SetBackdropVisible(_)
+            | StageBusCommand::DismissStageUpgrade(_) => {}
         }
     }
 

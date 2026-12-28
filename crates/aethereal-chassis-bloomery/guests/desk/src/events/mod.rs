@@ -466,7 +466,32 @@ impl Desk {
         let Some(stage_id) = self.project_entry_id(index) else {
             return Ok(());
         };
+        if self.is_stage_rebuilding(stage_id.as_str()) {
+            return Ok(());
+        }
+        let is_live = self.stage_hub.stages.iter().any(|item| item.id == stage_id);
+        if self.is_stage_upgrade_failed(stage_id.as_str()) && !is_live {
+            return self.select_failed_stage_upgrade_by_name(&stage_id, turn);
+        }
         self.select_stage(stage_id, turn)
+    }
+
+    pub fn select_failed_stage_upgrade(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.select_failed_stage_upgrade_impl(index, turn)
+    }
+
+    #[allow(clippy::unnecessary_wraps, reason = "events macro handler returns Result")]
+    pub fn toggle_stage_upgrade_diagnostics(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.toggle_stage_upgrade_diagnostics_impl();
+        Ok(())
+    }
+
+    pub fn port_failed_stage_with_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.port_failed_stage_with_agent_impl(turn)
+    }
+
+    pub fn dismiss_failed_stage_upgrade(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.dismiss_failed_stage_upgrade_impl(turn)
     }
 
     pub fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

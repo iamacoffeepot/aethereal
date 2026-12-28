@@ -24,6 +24,7 @@ mod sabi_view;
 mod sandbox;
 mod stage;
 mod swarm;
+mod upgrade;
 mod view;
 mod xray;
 
@@ -61,6 +62,10 @@ pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatRole, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
+pub use upgrade::{
+    STAGE_UPGRADE_FAILED_PROMPT, StageUpgradeDiagnosticLine, StageUpgradeEntry, StageUpgradeEntryStatus,
+    StageUpgradeTabItem, build_stage_port_prompt,
+};
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
@@ -73,7 +78,8 @@ use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
-    PatchFileDiffLoaded, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, VOID_STAGE_ID,
+    PatchFileDiffLoaded, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice,
+    VOID_STAGE_ID,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
@@ -140,6 +146,7 @@ struct DrawerViewCache {
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
     swarm: swarm::SwarmWorkbenchState,
+    stage_upgrades: upgrade::StageUpgradeWorkbench,
     boot_stage_synced: bool,
 }
 
@@ -803,6 +810,11 @@ impl Desk {
         if self.is_waiting() {
             self.end_turn(Str::empty(), now_seconds);
         }
+    }
+
+    #[tell]
+    fn stage_upgrade_notice(&mut self, notice: StageUpgradeNotice, _: &mut Turn<'_, Self>) {
+        self.apply_stage_upgrade_notice(notice);
     }
 
     #[tell]

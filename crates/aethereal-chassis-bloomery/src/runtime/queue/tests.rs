@@ -68,6 +68,16 @@ impl Observer {
     }
 
     #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn on_stage_upgrade(
+        &mut self,
+        _: aethereal_bloomery_stage::StageUpgradeNotice,
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[tell]
     fn on_snapshot(&mut self, snapshot: StageHubSnapshot, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.latest = snapshot;
         Ok(())

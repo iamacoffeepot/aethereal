@@ -7,7 +7,7 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D arcade physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageState, SubscribeStage};
+use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageGuest, StageState, SubscribeStage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::{Align, Colour, Font};
@@ -253,7 +253,7 @@ impl Pong {
     }
 
     fn publish_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<StageBus>(())).send(&self.stage_state())?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&self.stage_state())?;
         Ok(())
     }
 
@@ -567,11 +567,11 @@ impl aethereal_ui::DefaultPin for Pong {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_PONG_WASM"));
 }
 
-#[actor(parent = Anywhere, key = u64, depends(StageBus), with(aethereal_ui::screen))]
+#[actor(parent = Anywhere, key = u64, depends(StageBus: StageGuest), with(aethereal_ui::screen))]
 impl Pong {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
-        turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let pong = Self {
             ui,
@@ -592,7 +592,7 @@ impl Pong {
             stage_paused: false,
             sim_tick: 0,
         };
-        turn.to(path::<StageBus>(())).send(&pong.stage_state())?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&pong.stage_state())?;
         Ok(pong)
     }
 
@@ -660,5 +660,31 @@ impl Pong {
     #[tell]
     fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) {
         turn.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pong;
+    use aethereal_actor::{Conforms, Declared, Listed};
+    use aethereal_bloomery_stage::{StageBus, StageGuest};
+    use aethereal_data::Kind;
+
+    #[test]
+    fn pong_depends_on_stage_bus_only_through_narrow_stage_guest_protocol() {
+        // Catches Pong drifting back to a concrete `depends(StageBus)` that freezes Desk/Queue/Upgrade handlers.
+        fn assert_conforms<T: Conforms<StageGuest>>() {}
+        assert_conforms::<StageBus>();
+
+        let declared = Declared::of::<Pong>();
+        let stage_dep = declared
+            .depends()
+            .find(|segment| segment.name == StageBus::NAME)
+            .expect("Pong declares a dependency on StageBus");
+        assert_eq!(
+            stage_dep.relying.as_slice(),
+            StageGuest::RELYING,
+            "Pong must freeze strictly StageGuest::RELYING, never StageBus's unrelated handlers"
+        );
     }
 }
