@@ -49,7 +49,7 @@ mod native {
         Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings,
         SabiSeed, SourceTools, SwarmDirector,
     };
-    use aethereal_chassis_bloomery::{Desk, Scratchpad, StageBus, VoidBackdrop};
+    use aethereal_chassis_bloomery::{BootSplash, Desk, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
@@ -227,6 +227,7 @@ mod native {
             .with_engine(engine)
             .root_with::<Windows>(WindowsSettings(vec![window]))
             .root::<Renderer>()
+            .root::<BootSplash>()
             .root::<Pacer>()
             .root::<Audio>()
             .root::<Files>()
@@ -267,7 +268,7 @@ mod native {
             >>()
             .root::<SwarmDirector>()
             .root_with::<Boot<StudioPins>>(runtime.boot)
-            .draws::<(StudioBoard,)>()
+            .draws::<(StudioBoard, BootSplash)>()
             .flags(|flags| {
                 flags
                     .flag("size", 's', WindowsSettings::FIRST_SIZE)

@@ -20,6 +20,7 @@ pub use source::{
     gunzip, load, seeded,
 };
 
+use crate::splash::{self, UpdateBootSplash};
 use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Held, Level, Reply, Top, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, SabiToolchain};
 use aethereal_bloomery_journal::{
@@ -380,6 +381,10 @@ impl SabiSeed {
                 waiters: Vec::new(),
             });
         };
+        splash::notify_beginning(
+            turn,
+            &UpdateBootSplash::seeding_sabi(Str::from_static("Preparing sysroot and base library bundles"), None),
+        )?;
         turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing)?;
 
         Ok(Self { stage: SeedStage::Preparing, settled: SettledRefs::Unset, waiters: Vec::new() })
@@ -482,6 +487,10 @@ impl SabiSeed {
             return self.finish(SeedOutcome::InPlace, laid.toolchain, laid.base, turn);
         }
 
+        splash::notify(
+            turn,
+            &UpdateBootSplash::seeding_sabi(Str::from_static("Ingesting sysroot and base library bundles"), None),
+        )?;
         self.stage = SeedStage::Keeping { laid, head, in_flight: 0 };
         self.keep_next(turn)
     }

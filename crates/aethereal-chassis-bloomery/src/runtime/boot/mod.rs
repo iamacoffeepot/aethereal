@@ -20,6 +20,7 @@ use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
     PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
 };
+use crate::splash::{self, UpdateBootSplash};
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Turn, actor, path};
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
@@ -441,12 +442,21 @@ impl<D: DefaultPins> Boot<D> {
         event: BoardEvent,
         turn: &mut Turn<'_, Self, ActorRef<CorkBoard<D>>>,
     ) -> Result<(), Fault> {
-        let BoardEvent::Ready { screens } = event else {
-            return Ok(());
-        };
         if self.stage != Stage::WaitingBoard {
             return Ok(());
         }
+        let screens = match event {
+            BoardEvent::Loading => {
+                splash::notify(turn, &UpdateBootSplash::compiling_runtime())?;
+                return Ok(());
+            }
+            BoardEvent::Ready { screens } => screens,
+            _ => return Ok(()),
+        };
+        splash::notify(
+            turn,
+            &UpdateBootSplash::opening_workspace(Str::from_static("Checking workspace journal and tools"), 0.65),
+        )?;
         self.default_screens = screens;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
         self.stage = Stage::SyncingTools;
@@ -469,6 +479,7 @@ impl<D: DefaultPins> Boot<D> {
                         Level::Error,
                         format_args!("booted was not appended: the tools did not list: {answered:?}"),
                     );
+                    splash::dismiss(turn)?;
                     self.stage = Stage::Done;
                     return Ok(());
                 };
@@ -554,6 +565,7 @@ impl<D: DefaultPins> Boot<D> {
             turn.log(Level::Error, format_args!("genesis preparer could not start; falling back to booted"));
             return self.append_booted(started_millis, head, turn);
         };
+        splash::notify(turn, &UpdateBootSplash::preparing_workspace())?;
         turn.to(preparer).ask(&req, &Preparing)?;
         self.stage = Stage::PreparingGenesis { started_millis, head };
 
@@ -652,6 +664,8 @@ impl<D: DefaultPins> Boot<D> {
                         blobs.len()
                     ),
                 );
+                let blob_count = blobs.len();
+                splash::notify(turn, &UpdateBootSplash::refreshing_modules(blob_count))?;
                 self.pending_blobs = blobs;
                 self.genesis_batch = GenesisBatch::Prepared(batch);
                 self.stage = Stage::StagingBundledRefresh { started_millis, head, in_flight: 0 };
@@ -714,13 +728,13 @@ impl<D: DefaultPins> Boot<D> {
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
-                        self.start_restore_or_finish(turn)?;
+                        self.begin_restore_or_finish(turn)?;
                     }
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_booted(started_millis, actual, turn)?,
                 refused => {
                     turn.log(Level::Error, format_args!("booted was not appended: {refused:?}"));
-                    self.start_restore_or_finish(turn)?;
+                    self.begin_restore_or_finish(turn)?;
                 }
             },
             Stage::AppendingGenesis { started_millis } => match answered {
@@ -733,7 +747,7 @@ impl<D: DefaultPins> Boot<D> {
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
-                        self.start_restore_or_finish(turn)?;
+                        self.begin_restore_or_finish(turn)?;
                     }
                 }
                 Answered::Yes(Appended::HeadMoved { .. }) => {
@@ -756,7 +770,7 @@ impl<D: DefaultPins> Boot<D> {
                         format_args!("bundled guests refreshed and booted committed seq={first:?}..={head:?}"),
                     );
                     self.genesis_batch = GenesisBatch::Empty;
-                    self.start_restore_or_finish(turn)?;
+                    self.begin_restore_or_finish(turn)?;
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => {
                     if let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() {
@@ -777,12 +791,12 @@ impl<D: DefaultPins> Boot<D> {
             Stage::Prewarming => match answered {
                 Answered::Yes(Appended::Committed { first, .. }) => {
                     turn.log(Level::Info, format_args!("desk prewarm appended seq={first:?}"));
-                    self.start_restore_or_finish(turn)?;
+                    self.begin_restore_or_finish(turn)?;
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_prewarm(actual, turn)?,
                 refused => {
                     turn.log(Level::Warn, format_args!("desk prewarm was not appended: {refused:?}"));
-                    self.start_restore_or_finish(turn)?;
+                    self.begin_restore_or_finish(turn)?;
                 }
             },
             _ => {}
@@ -834,7 +848,7 @@ impl<D: DefaultPins> Boot<D> {
                         turn.log(Level::Error, format_args!("startup .bloom bundle failed to import: {other:?}"));
                     }
                 }
-                self.start_rebuilds_or_finish(turn)
+                self.finish_foreground_boot(turn)
             }
             CallingTool::Rebuilding { generation, step } => {
                 self.handle_rebuild_tool_answered(generation, step, answered, turn)
@@ -874,11 +888,35 @@ impl<D: DefaultPins> Boot<D> {
 }
 
 impl<D: DefaultPins> Boot<D> {
+    /// Dismisses the native boot splash once Desk and foreground startup are ready, then hands off to any
+    /// background Sabi stage rebuilds.
+    fn finish_foreground_boot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        splash::dismiss(turn)?;
+
+        self.start_rebuilds_or_finish(turn)
+    }
+
+    /// Announces stage restoration on the boot splash when persisted stages are queued, then starts restore.
+    fn begin_restore_or_finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.pending_restores.is_empty() {
+            splash::notify(
+                turn,
+                &UpdateBootSplash::opening_workspace(Str::from_static("Restoring pinned Studio stages"), 0.9),
+            )?;
+        }
+
+        self.start_restore_or_finish(turn)
+    }
+
     /// Imports any startup `.bloom` bundle via `import_bloom`, or marks boot complete when none was requested.
     pub fn finish_or_open_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if matches!(self.open_bloom, OpenBloomPlan::None) {
-            return self.start_rebuilds_or_finish(turn);
+            return self.finish_foreground_boot(turn);
         }
+        splash::notify(
+            turn,
+            &UpdateBootSplash::opening_workspace(Str::from_static("Opening startup .bloom project"), 0.95),
+        )?;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
         self.stage = Stage::ListingToolsForBloom;
 
@@ -890,17 +928,17 @@ impl<D: DefaultPins> Boot<D> {
         let bundle_path = match mem::replace(&mut self.open_bloom, OpenBloomPlan::None) {
             OpenBloomPlan::Configured(path_str) => path_str,
             OpenBloomPlan::None => {
-                return self.start_rebuilds_or_finish(turn);
+                return self.finish_foreground_boot(turn);
             }
         };
         let Answered::Yes(sheets) = answered else {
             turn.log(Level::Error, format_args!("startup .bloom import skipped: Tools did not list sheets"));
-            return self.start_rebuilds_or_finish(turn);
+            return self.finish_foreground_boot(turn);
         };
         let encoded = to_bytes(&ImportBloom { path: bundle_path, activate: true })?;
         let Ok(input) = turn.put(encoded) else {
             turn.log(Level::Error, format_args!("startup .bloom import skipped: engine blob store full"));
-            return self.start_rebuilds_or_finish(turn);
+            return self.finish_foreground_boot(turn);
         };
         turn.to(path::<Tools>(())).ask(
             &CallTool { tool: text!("import_bloom"), revision: sheets.revision, input, caller: Caller::Owner },
@@ -999,7 +1037,7 @@ impl<D: DefaultPins> Boot<D> {
         let prewarm = DeskPrewarm { session: DeskSession::first(DeskId(Str::from_static("desk"))) };
         batch.event(&prewarm, Cause::Seed)?;
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
-            return self.start_restore_or_finish(turn);
+            return self.begin_restore_or_finish(turn);
         };
         turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending::Boot)?;
         self.stage = Stage::Prewarming;
