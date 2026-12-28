@@ -6,7 +6,7 @@ use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageState, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{AgentId, StageId, StageState, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
@@ -550,7 +550,7 @@ pub fn format_exact_utc(seconds: u64) -> Str {
     text!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
 }
 
-/// Short human-readable stage title for an id (`pong` -> `Pong`, `sandbox` -> `Particle Sandbox`).
+/// Short human-readable stage title from live [`StageState`], falling back to the project's deterministic codename.
 #[must_use]
 pub fn stage_display_name(stage: StageId, stages: &[StageState]) -> Str {
     if let Some(found) = stages.iter().find(|item| item.id == stage) {
@@ -560,8 +560,6 @@ pub fn stage_display_name(stage: StageId, stages: &[StageState]) -> Str {
     }
     match stage {
         StageId::Void => Str::from_static("Void"),
-        StageId::Project(ProjectId::PONG) => Str::from_static("Pong"),
-        StageId::Project(ProjectId::SANDBOX) => Str::from_static("Particle Sandbox"),
         StageId::Project(project) => project.codename(),
     }
 }
@@ -832,4 +830,26 @@ pub struct HistoryAgentItem {
     pub bucket_label: Str,
     pub archived: bool,
     pub dot_colour: Colour,
+}
+
+#[cfg(test)]
+mod stage_display_name_tests {
+    use super::stage_display_name;
+    use aethereal_bloomery_stage::{ProjectId, StageId, StageState};
+    use aethereal_data::Str;
+
+    #[test]
+    fn stage_display_name_never_hardcodes_pong_or_sandbox_for_project_ids() {
+        // Catches ProjectId(1) / ProjectId(2) ever showing hardcoded "Pong" / "Particle Sandbox" instead of
+        // the live StageState title or deterministic codename.
+        let custom = StageState {
+            id: StageId::Project(ProjectId::new(1)),
+            title: Str::from_static("LLM Sales Deck"),
+            ..StageState::default()
+        };
+        assert_eq!(stage_display_name(StageId::Project(ProjectId::new(1)), &[custom]).as_str(), "LLM Sales Deck");
+        assert_eq!(stage_display_name(StageId::Project(ProjectId::new(1)), &[]).as_str(), "Bubble Shiba");
+        assert_eq!(stage_display_name(StageId::Project(ProjectId::new(2)), &[]).as_str(), "Amber Kitsune");
+        assert_eq!(stage_display_name(StageId::Void, &[]).as_str(), "Void");
+    }
 }

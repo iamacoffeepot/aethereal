@@ -9,7 +9,7 @@ use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_bloomery_acp::{
     AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
 };
-use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
+use aethereal_bloomery_journal::{HeadRef, StageId};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
@@ -62,7 +62,7 @@ pub fn handle_spawn_agent(
         Err(reason) => return Ok(Reply::Now(Called::Refused(reason))),
     };
 
-    let scope = parse_agent_scope_boundary(request.scope.as_deref());
+    let scope = parse_agent_scope_boundary(bridge, request.scope.as_deref());
     let agent_id = bridge.alloc_agent_id();
     let worker_id = u64::from(agent_id.raw());
     let session = match agent_wire_session_id(agent_id.session(1)) {
@@ -771,18 +771,12 @@ const fn agent_scope_to_session_stage(scope: AgentScope) -> SessionStage {
     }
 }
 
-fn parse_agent_scope_boundary(raw: Option<&str>) -> AgentScope {
+fn parse_agent_scope_boundary(bridge: &QueueBridge, raw: Option<&str>) -> AgentScope {
     let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return AgentScope::General;
     };
-    if trimmed.eq_ignore_ascii_case("pong") {
-        return AgentScope::Project(ProjectId::PONG);
+    match bridge.resolve_stage_boundary(trimmed) {
+        StageId::Void => AgentScope::General,
+        StageId::Project(project) => AgentScope::Project(project),
     }
-    if trimmed.eq_ignore_ascii_case("sandbox") {
-        return AgentScope::Project(ProjectId::SANDBOX);
-    }
-    if let Ok(number) = trimmed.parse::<u32>() {
-        return AgentScope::from_project_number(Some(number));
-    }
-    AgentScope::General
 }

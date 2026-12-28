@@ -1253,6 +1253,116 @@ pub mod booting {
         Ok(())
     }
 
+    #[cfg(feature = "bundled")]
+    #[test]
+    fn host_assigned_project_id_stays_identical_across_cold_restarts_and_drives_bound_guest() -> Result<(), Unheard> {
+        // Catches a stage's ProjectId drifting across cold restarts or a guest (Pong) publishing a hardcoded
+        // ProjectId(1) instead of its durable host-assigned ProjectId(7).
+        use super::super::release::DEPLOYED_SOURCE;
+        use aethereal_bloomery_journal::{
+            Append, Appended, Batch, Cause, ProjectId, Stage as StageArtifact, StageId, StagePayload, Staged,
+        };
+        use aethereal_bloomery_stage::{ReadStageSnapshot, StageBus, StageBusCommand};
+        use aethereal_bloomery_tree::{Commit, Tree};
+        use aethereal_bloomery_views::{BuildDeployed, StagePinLayer, StagePinned};
+        use aethereal_data::{KindName, Str, text};
+        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+
+        let durable_id = ProjectId::new(7);
+        let expected_pin = durable_id.pin_label();
+        let vault = Arc::new(Memory::default());
+        let pong_wasm = crate::Pong::WASM.to_vec();
+
+        // Launch 1: persist StagePinned at durable host-assigned ProjectId(7) (explicitly NOT 1).
+        let mut harness = launch(Arc::clone(&vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let journal = harness.root::<Journal>();
+        let staged_blob = harness.put(pong_wasm.clone())?;
+        let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(staged_blob) })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+
+        let mut batch = Batch::new();
+        let tree = batch.stage(&Tree::new(BTreeMap::new()))?;
+        let commit = batch.stage(&Commit {
+            tree,
+            parents: Vec::new(),
+            message: text!("deploy pong at project 7"),
+            author: Some(text!("bloomery")),
+        })?;
+        let wasm_ref = batch.stage(&Blob(pong_wasm))?;
+        let kind = KindName::new("bloomery.pong");
+        batch.event(
+            &BuildDeployed {
+                commit,
+                tree,
+                builds: vec![Seq::new(42)],
+                modules: vec![wasm_ref],
+                publish: 1,
+                kinds: vec![kind.clone()],
+                promoted: true,
+            },
+            Cause::Seed,
+        )?;
+        batch.event(&DEPLOYED_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
+        batch.event(
+            &StagePinned {
+                stage: durable_id,
+                kind: kind.clone(),
+                layer: StagePinLayer::Board,
+                at: None,
+                modules: vec![wasm_ref],
+            },
+            Cause::Seed,
+        )?;
+        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let batch_bytes = harness.put(to_bytes(&batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        drop(harness);
+
+        // Launches 2 & 3: two consecutive cold restarts against the same persisted journal must keep the exact
+        // same ProjectId(7), bind Pong's actor to ProjectId(7) without any phantom ProjectId(1), and deliver
+        // targeted StageControl commands strictly to ProjectId(7).
+        for boot_time in [2_000_u64, 3_000_u64] {
+            let mut harness = launch(Arc::clone(&vault), boot_time)?;
+            assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+            let board = harness.root::<CorkBoard<Board>>();
+            let asked = harness.ask(board, &ListScreens)?;
+            let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+                panic!("CorkBoard answers ListScreens");
+            };
+            let restored = screens
+                .iter()
+                .find(|screen| screen.name.key().as_str() == expected_pin.as_str())
+                .expect("restored stage must keep exact durable pin label across restarts");
+            assert_eq!(restored.kind, kind);
+            assert_eq!(restored.layer, PinLayer::Board);
+
+            let bus = harness.root::<StageBus>();
+            harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(durable_id)))?;
+            harness.tell(
+                bus,
+                &StageBusCommand::TriggerAction { stage: durable_id, action: Str::from_static("playing") },
+            )?;
+            harness.tell(bus, &StageBusCommand::StepFrames(4))?;
+            for _ in 0..8 {
+                harness.step();
+            }
+
+            let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+            let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+                panic!("StageBus answers ReadStageSnapshot");
+            };
+            assert!(!snap.stages.iter().any(|s| s.id == StageId::Project(ProjectId::new(1))));
+            let live = snap.stages.iter().find(|s| s.id == StageId::Project(durable_id)).expect("durable ProjectId(7)");
+            assert_eq!(live.title.as_str(), "Pong");
+            assert!(live.active && live.tick >= 4, "targeted StepFrames advances bound Pong: {live:?}");
+            assert!(live.actions.iter().any(|a| a.id.as_str() == "playing" && a.active));
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn boot_recovers_legacy_deployed_user_stage_without_stage_pinned_event() -> Result<(), Unheard> {
         use super::super::release::DEPLOYED_SOURCE;

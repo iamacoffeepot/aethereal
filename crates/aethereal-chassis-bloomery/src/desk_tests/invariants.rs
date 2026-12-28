@@ -45,11 +45,11 @@ fn assert_clean_audit(report: &ScreenInspected, label: &str) {
 
 fn docked_snapshot() -> StageHubSnapshot {
     StageHubSnapshot {
-        active_stage: StageId::Project(ProjectId::PONG),
+        active_stage: StageId::Project(ProjectId::new(1)),
         stages: vec![
             void_stage_state(false),
             StageState {
-                id: StageId::Project(ProjectId::PONG),
+                id: StageId::Project(ProjectId::new(1)),
                 title: Str::from_static("Pong"),
                 summary: Str::from_static("Live pong"),
                 actions: Vec::new(),

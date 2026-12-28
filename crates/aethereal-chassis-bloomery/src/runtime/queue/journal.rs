@@ -12,8 +12,8 @@ use super::{
 use aethereal_acp::ProfileList;
 use aethereal_actor::{Answered, Fault, Held, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, DispatchOutcome, EntriesRead, Entry, HeadRef, Journal, ProjectId, ReadArtifact, ReadEntries,
-    ReadSchema, Ref, SchemaRead, Seq, StageId,
+    ArtifactRead, DispatchOutcome, EntriesRead, Entry, HeadRef, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
+    SchemaRead, Seq, StageId,
 };
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ViewQueried;
@@ -426,7 +426,7 @@ impl QueueBridge {
                 self.finish_enqueue_patch(held, request, parents, base_tree, clean, turn)
             }
             PendingEnqueue::LoadingSteerArtifacts { held, request } => {
-                let stage = parse_stage_boundary(request.stage.as_str());
+                let stage = self.resolve_stage_boundary(request.stage.as_str());
                 let outcome = self.sabi.evaluate_build_steering(stage, artifacts);
                 let bytes = to_bytes(&outcome)?;
                 let called = Called::output(turn, bytes);
@@ -462,7 +462,7 @@ impl QueueBridge {
                 aethereal_bloomery_views::AgentScope::Project(project) => StageId::Project(project),
             })
             .filter(|resolved| !resolved.is_void())
-            .unwrap_or_else(|| parse_stage_boundary(request.stage.as_str()));
+            .unwrap_or_else(|| self.resolve_stage_boundary(request.stage.as_str()));
         let commit_sha = format!("{}", request.commit.digest());
         let evaluation = self.sabi.evaluate_enqueue(&request, stage, &commit_sha);
         let (cost, attention, tracked_frames) = match evaluation {
@@ -569,22 +569,6 @@ impl QueueBridge {
         }
         Ok(())
     }
-}
-
-fn parse_stage_boundary(raw: &str) -> StageId {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("pong") {
-        return StageId::Project(ProjectId::PONG);
-    }
-    if trimmed.eq_ignore_ascii_case("sandbox") {
-        return StageId::Project(ProjectId::SANDBOX);
-    }
-    if let Ok(number) = trimmed.parse::<u32>() {
-        if number > 0 {
-            return StageId::Project(ProjectId::new(number));
-        }
-    }
-    StageId::Void
 }
 
 fn parse_head_ref_boundary(raw: &str) -> HeadRef {

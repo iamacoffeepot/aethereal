@@ -14,7 +14,7 @@ use aethereal_bloomery_bundle::{BloomInspection, BloomLayer};
 use aethereal_bloomery_journal::{
     Append, Appended, HeadRef, Journal, ProjectId, Seq, Stage as StageArtifact, StagePayload, Staged,
 };
-use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_stage::{AllocateProjectId, BindStageActor, BoardStage, StageBusCommand};
 use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, KeyName, Kind, KindName, Plain, Reader,
     Schema, Shape, Str, Writer, from_bytes, text, to_bytes,
@@ -43,6 +43,14 @@ pub struct BundleToolsConfig;
 #[kind(name = "bloomery.bundle.inspecting")]
 pub struct Inspecting {
     call: u64,
+}
+
+/// Context kept while waiting for `StageBus::AllocateProjectId`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.bundle.allocating_stage")]
+pub struct AllocatingStage {
+    call: u64,
+    path: Str,
 }
 
 /// Context kept while waiting for `BundleLoader`.
@@ -205,17 +213,13 @@ impl<D: DefaultPins> BundleTools<D> {
                     Err(why) => return Ok(Reply::Now(Called::Refused(text!("invalid import_bloom input: {why}")))),
                 };
                 let id = self.next_id();
-                let stage = self.next_stage;
-                self.next_stage = self.next_stage.next();
-                let Ok(worker) = turn.spawn::<BundleLoader>(&id, BundleLoaderConfig) else {
-                    return Ok(Reply::Now(Called::Refused(text!("could not spawn bundle loader"))));
-                };
+                let min_project = self.next_stage;
                 let (held, later) = turn.hold();
                 self.imports.insert(
                     id,
                     PendingImport {
                         held,
-                        stage,
+                        stage: min_project,
                         activate: req.activate,
                         inspection: None,
                         branch: None,
@@ -226,7 +230,8 @@ impl<D: DefaultPins> BundleTools<D> {
                         expect_head: Seq::ZERO,
                     },
                 );
-                turn.to(worker).ask(&LoadFile { path: req.path, stage }, &Loading { call: id })?;
+                turn.to(path::<StageBus>(()))
+                    .ask(&AllocateProjectId { min_project }, &AllocatingStage { call: id, path: req.path })?;
                 Ok(Reply::Later(later))
             }
             name if name == <ExportBloom as ToolSpec>::NAME => {
@@ -282,6 +287,30 @@ impl<D: DefaultPins> BundleTools<D> {
         };
         turn.answer(held, &called)?;
 
+        Ok(())
+    }
+
+    #[answer]
+    fn stage_allocated(
+        &mut self,
+        (answered, AllocatingStage { call, path }): (Answered<ProjectId>, AllocatingStage),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.imports.remove(&call) else {
+            return Ok(());
+        };
+        let stage = match answered {
+            Answered::Yes(allocated) => allocated,
+            Answered::No(_) => self.next_stage,
+        };
+        self.next_stage = self.next_stage.max(stage.next());
+        pending.stage = stage;
+        let Ok(worker) = turn.spawn::<BundleLoader>(&call, BundleLoaderConfig) else {
+            turn.answer(pending.held, &Called::Refused(text!("could not spawn bundle loader")))?;
+            return Ok(());
+        };
+        self.imports.insert(call, pending);
+        turn.to(worker).ask(&LoadFile { path, stage }, &Loading { call })?;
         Ok(())
     }
 
@@ -380,7 +409,14 @@ impl<D: DefaultPins> BundleTools<D> {
             return Ok(());
         };
         match answered {
-            Answered::Yes(BoardReply::Pinned(_) | BoardReply::Done) => {
+            Answered::Yes(BoardReply::Pinned(pinned)) => {
+                pending.pinned = true;
+                if pinned.layer == PinLayer::Board {
+                    turn.to(path::<StageBus>(()))
+                        .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(pending.stage) })?;
+                }
+            }
+            Answered::Yes(BoardReply::Done) => {
                 pending.pinned = true;
             }
             Answered::Yes(BoardReply::Refused(why)) => {
@@ -450,7 +486,7 @@ impl<D: DefaultPins> BundleTools<D> {
                     Level::Info,
                     format_args!("imported .bloom branch {branch_label} committed seq={first:?}..={head:?}"),
                 );
-                pending.source_imported = true;
+                pending.source_imported = pending.branch.is_some();
                 Self::finish_import(pending, turn)
             }
             Answered::Yes(Appended::HeadMoved { actual }) => {

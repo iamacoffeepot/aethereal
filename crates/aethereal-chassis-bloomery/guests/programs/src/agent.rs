@@ -17,7 +17,7 @@ pub struct SpawnAgent {
     /// Self-contained task instructions for the agent, including target files, X-Ray hints, and acceptance criteria.
     #[flag(position)]
     pub prompt: Str,
-    /// Optional project scope (`desk`, `pong`, `sandbox`, `scratchpad`, or `general`). Defaults to `general`.
+    /// Optional project scope (`general`, `void`, or a positive numeric project ID such as `1`). Defaults to `general`.
     #[flag(short = 's')]
     pub scope: Option<Str>,
     /// Optional ACP provider profile name (e.g. `agy`, `claude`, `codex`). Defaults to `agy`.

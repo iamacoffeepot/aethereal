@@ -5,20 +5,20 @@
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, diff, review};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
-use aethereal_bloomery_journal::{Blob, ProjectId, Ref, Seq, StageId};
+use aethereal_bloomery_journal::{Blob, Ref, Seq, StageId};
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, PlanCrateGraph, PublishBuild,
     RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{MergeStatus, StageQueueAction};
+use aethereal_bloomery_stage::{BindStageActor, BoardStage, MergeStatus, StageBus, StageQueueAction};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
 };
 use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, to_bytes};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
-use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, ScreenList, UnpinScreen};
+use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen, ScreenList, UnpinScreen};
 
 /// Timeout in milliseconds when rebuilding a clean 3-way merge commit before publishing.
 const MERGE_REBUILD_TIMEOUT_MILLIS: u32 = 120_000;
@@ -313,7 +313,7 @@ pub fn on_action_tool_answered(
         ActionStep::UnpinPreviousForPreview => after_unpin_previous_for_preview(bridge, turn),
         ActionStep::PublishPreview => after_publish_preview(bridge, answered, turn),
         ActionStep::ListScreensForPreview => after_list_screens_for_preview(bridge, answered, turn),
-        ActionStep::PinForPreview => after_pin_for_preview(bridge, &answered, turn),
+        ActionStep::PinForPreview => after_pin_for_preview(bridge, answered, turn),
         ActionStep::UnpinForRollback => dispatch_publish_rollback(bridge, turn),
         ActionStep::PublishRollback => after_publish_rollback(bridge, turn),
         ActionStep::UnpinPreviewForMerge => dispatch_merge_into_main(bridge, turn),
@@ -323,7 +323,7 @@ pub fn on_action_tool_answered(
         ActionStep::WaitMergeRebuild => after_wait_merge_rebuild(bridge, answered, turn),
         ActionStep::PublishMerged => after_publish_merged(bridge, answered, turn),
         ActionStep::ListScreensForMerge => after_list_screens_for_merge(bridge, answered, turn),
-        ActionStep::PinForMerge => after_pin_for_merge(bridge, turn),
+        ActionStep::PinForMerge => after_pin_for_merge(bridge, answered, turn),
     }
 }
 
@@ -587,9 +587,18 @@ fn after_list_screens_for_preview(
         return mark_previewing(bridge, ctx.patch_id, turn);
     };
 
-    let already_pinned = decode_tool_output::<ScreenList>(answered, turn)
-        .is_some_and(|list| list.screens.iter().any(|s| s.name == pin_spec.name && s.kind == kind));
-    if already_pinned {
+    let existing_screen = decode_tool_output::<ScreenList>(answered, turn)
+        .and_then(|list| list.screens.into_iter().find(|s| s.name == pin_spec.name && s.kind == kind));
+    if let Some(screen) = existing_screen {
+        if screen.layer == PinLayer::Board {
+            if let Some(project) =
+                bridge.patches.iter().find(|r| r.patch.id == ctx.patch_id).and_then(|r| r.patch.stage.project())
+            {
+                let _ = turn
+                    .to(path::<StageBus>(()))
+                    .send(&BindStageActor { actor: screen.actor, stage: BoardStage::Project(project) });
+            }
+        }
         return mark_previewing(bridge, ctx.patch_id, turn);
     }
 
@@ -609,14 +618,26 @@ fn after_list_screens_for_preview(
 
 fn after_pin_for_preview(
     bridge: &mut QueueBridge,
-    answered: &Answered<Called>,
+    answered: Answered<Called>,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let Some(ctx) = enter_preview_context(&bridge.action_state) else {
         return finish_action(bridge, turn);
     };
 
-    if matches!(answered, Answered::Yes(Called::Output(_))) {
+    let succeeded = matches!(answered, Answered::Yes(Called::Output(_)));
+    if let Some(pinned) = decode_tool_output::<PinnedScreen>(answered, turn) {
+        if pinned.layer == PinLayer::Board {
+            if let Some(project) =
+                bridge.patches.iter().find(|r| r.patch.id == ctx.patch_id).and_then(|r| r.patch.stage.project())
+            {
+                let _ = turn
+                    .to(path::<StageBus>(()))
+                    .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(project) });
+            }
+        }
+    }
+    if succeeded {
         if let (PreviewState::Active { pin: preview_pin, .. }, Some(pin_spec)) = (&mut bridge.preview_state, ctx.pin) {
             *preview_pin = PreviewPin::Pinned(pin_spec.name);
         }
@@ -852,9 +873,14 @@ fn after_list_screens_for_merge(
     };
 
     let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
-    let stage = ctx.stage.project().unwrap_or_else(|| match pin_spec.name.key().as_str() {
-        "sandbox" => ProjectId::SANDBOX,
-        _ => ProjectId::PONG,
+    let stage = ctx.stage.project().unwrap_or_else(|| {
+        bridge
+            .stage_pins
+            .values()
+            .find(|existing| {
+                existing.stage.pin_label().as_str() == pin_spec.name.key().as_str() || existing.kind == kind
+            })
+            .map_or_else(|| bridge.next_unused_project_id(), |existing| existing.stage)
     });
     let persisted = StagePinned {
         stage,
@@ -864,9 +890,14 @@ fn after_list_screens_for_merge(
         modules: published_modules,
     };
 
-    let already_pinned = decode_tool_output::<ScreenList>(answered, turn)
-        .is_some_and(|list| list.screens.iter().any(|s| s.name == pin_spec.name && s.kind == kind));
-    if already_pinned {
+    let existing_screen = decode_tool_output::<ScreenList>(answered, turn)
+        .and_then(|list| list.screens.into_iter().find(|s| s.name == pin_spec.name && s.kind == kind));
+    if let Some(screen) = existing_screen {
+        if screen.layer == PinLayer::Board {
+            let _ = turn
+                .to(path::<StageBus>(()))
+                .send(&BindStageActor { actor: screen.actor, stage: BoardStage::Project(stage) });
+        }
         record_stage_pinned(bridge, persisted, turn)?;
         return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
     }
@@ -876,7 +907,11 @@ fn after_list_screens_for_merge(
     call_tool(bridge, &req, ActionStep::PinForMerge, turn)
 }
 
-fn after_pin_for_merge(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
+fn after_pin_for_merge(
+    bridge: &mut QueueBridge,
+    answered: Answered<Called>,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
     let Some(ctx) = merge_context(&bridge.action_state) else {
         return finish_action(bridge, turn);
     };
@@ -884,6 +919,14 @@ fn after_pin_for_merge(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge
     let MergePhase::Pinning { merged_commit, stage_pin } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
+
+    if let Some(pinned) = decode_tool_output::<PinnedScreen>(answered, turn) {
+        if pinned.layer == PinLayer::Board {
+            let _ = turn
+                .to(path::<StageBus>(()))
+                .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(stage_pin.stage) });
+        }
+    }
 
     record_stage_pinned(bridge, stage_pin, turn)?;
     complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn)

@@ -513,7 +513,7 @@ fn desk_swarm_topology_board_lightbox_inspectors_and_files_branch_jump_audit_cle
     let stage_png = stage_swarm_png(&mut harness, [90, 180, 140, 255])?;
     let board_png = stage_swarm_png(&mut harness, [210, 120, 90, 255])?;
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let run_summary = sample_active_swarm(active_project, stage_png, board_png);
     harness.tell(
         bus,
@@ -794,7 +794,7 @@ fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visu
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let summary = build_visual_gatekeeping_atelier_summary(&mut harness, active_project)?;
     harness.tell(
         bus,
@@ -956,7 +956,7 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let stage_png = stage_swarm_png(&mut harness, [95, 165, 195, 255])?;
     let board_png = stage_swarm_png(&mut harness, [185, 130, 95, 255])?;
 
@@ -1093,7 +1093,7 @@ fn desk_swarm_horizontal_pipeline_unclipped_draft_blueprints_and_live_activity_a
     audit_all_four_themes(&mut harness, desk, "Swarm Draft blueprint bar & horizontal pipeline")?;
 
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let png_ref = stage_swarm_png(&mut harness, [64, 180, 120, 255])?;
     let mut run_summary = sample_active_swarm(active_project, png_ref, png_ref);
     run_summary.stages[0].status = Str::from_static("running");
@@ -1310,14 +1310,14 @@ fn desk_swarm_analysis_critique_labels_projects_dot_and_hairline_buttons_audit_f
     run(&mut harness, 3);
 
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let other_project = harness
         .state(desk)?
         .all_project_entries()
         .into_iter()
         .filter_map(|(id, _, _)| id.project())
         .find(|id| *id != active_project)
-        .unwrap_or(aethereal_bloomery_journal::ProjectId::SANDBOX);
+        .unwrap_or(aethereal_bloomery_journal::ProjectId::new(2));
 
     let mut state = build_council_analysis_state(active_project);
     verify_projects_dot_tracks_only_active_other_stage_swarms(
@@ -1486,7 +1486,7 @@ fn desk_swarm_tab_strip_four_tabs_zero_findings_and_disjoint_rects_across_four_t
     run(&mut harness, 3);
 
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let runs: Vec<StageSwarmSummary> = (1_u32..=4)
         .map(|idx| {
             make_council_tab_run(
@@ -1574,7 +1574,7 @@ fn desk_swarm_launch_auto_selects_newly_created_run_instead_of_older_run() -> Re
     run(&mut harness, 3);
 
     let active_project =
-        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::new(1));
     let run_one = make_council_tab_run(
         active_project,
         aethereal_bloomery_journal::SwarmRunId::new(1),

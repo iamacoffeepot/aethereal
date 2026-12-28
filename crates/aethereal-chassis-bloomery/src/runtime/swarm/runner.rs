@@ -598,15 +598,9 @@ fn parse_cli_stage(raw: &str) -> Result<WorkspaceStageId, String> {
     if trimmed.eq_ignore_ascii_case("void") {
         return Ok(WorkspaceStageId::Void);
     }
-    if trimmed.eq_ignore_ascii_case("pong") {
-        return Ok(WorkspaceStageId::Project(ProjectId::PONG));
-    }
-    if trimmed.eq_ignore_ascii_case("sandbox") {
-        return Ok(WorkspaceStageId::Project(ProjectId::SANDBOX));
-    }
-    let number = trimmed.parse::<u32>().map_err(|_| {
-        format!("invalid --project id `{trimmed}` (expected positive integer, `void`, `pong`, or `sandbox`)")
-    })?;
+    let number = trimmed
+        .parse::<u32>()
+        .map_err(|_| format!("invalid --project id `{trimmed}` (expected positive integer or `void`)"))?;
     if number == 0 {
         return Err(String::from("--project id must be greater than 0"));
     }

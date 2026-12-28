@@ -28,13 +28,14 @@ pub enum StageToolWorker {
     Active(ProtocolRef<Tooling>),
 }
 
-/// Registers or atomically replaces the live tools offered by `stage_id` on [`StageBus`](crate::StageBus).
+/// Registers or atomically replaces the live tools offered by the calling stage on [`StageBus`](crate::StageBus).
 ///
-/// Stages send this from `begin` and `upgrade` (or on mode changes). Answered with [`StageToolsOffered`].
+/// Stages send this from `begin` and `upgrade` (or on mode changes) without supplying a [`ProjectId`];
+/// [`StageBus`](crate::StageBus) stamps the authoritative host-assigned project bound to the sender actor.
+/// Answered with [`StageToolsOffered`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.stage.offer_tools")]
 pub struct OfferStageTools {
-    pub project: ProjectId,
     pub tools: Vec<ToolSheet>,
     pub worker: ProtocolRef<Tooling>,
 }
@@ -49,12 +50,10 @@ pub enum StageToolsOffered {
     Refused(Str),
 }
 
-/// Explicitly withdraws all live tools currently offered by `stage_id`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// Explicitly withdraws all live tools currently offered by the calling stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.withdraw_tools")]
-pub struct WithdrawStageTools {
-    pub project: ProjectId,
-}
+pub struct WithdrawStageTools;
 
 /// Subscribes the sender to live [`StageToolsChanged`] updates for `stage_id` alone.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -119,14 +118,15 @@ impl StageToolsRegistry {
         Self { entries: BTreeMap::new(), stage_subscribers: BTreeMap::new(), all_subscribers: Subscribers::new() }
     }
 
-    /// Validates and atomically replaces `offer.stage_id`'s offered tools, watches `offer.worker`, and notifies
-    /// subscribers of that stage.
+    /// Validates and atomically replaces `project`'s offered tools, watches `worker`, and notifies subscribers of that
+    /// stage.
     pub fn offer<A: Receives<Ended>>(
         &mut self,
-        offer: OfferStageTools,
+        project: ProjectId,
+        tools: Vec<ToolSheet>,
+        worker: ProtocolRef<Tooling>,
         turn: &mut Turn<'_, A>,
     ) -> Result<StageToolsOffered, Fault> {
-        let OfferStageTools { project, tools, worker } = offer;
         if let Err(reason) = validate_offer(project, &tools, worker) {
             return Ok(StageToolsOffered::Refused(reason));
         }
@@ -312,12 +312,15 @@ mod tests {
         OfferStageTools, ProjectId, StageToolWorker, StageToolsChanged, StageToolsOffered, SubscribeStageTools,
         UnsubscribeStageTools, WithdrawStageTools,
     };
-    use crate::{StageBus, StageBusConfig};
-    use aethereal_actor::{Actor, ActorRef, Answered, Beginning, Declared, Fault, Root, Table as _, Turn, actor, path};
-    use aethereal_data::{ActorPath, Bound, Budget, Json, PathSegment, Plain, Schema, SchemaNodes, Str};
+    use crate::{BindStageActor, BoardStage, StageBus, StageBusConfig, StageGuest};
+    use aethereal_actor::{
+        Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
+    };
+    use aethereal_data::{ActorPath, Bound, Budget, Json, PathSegment, Plain, Schema, SchemaNodes, Str, text};
     use aethereal_substrate::Engine;
     use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
     use aethereal_tools::{Call, Called, Output, ToolFlag, ToolInput, ToolSheet, Typed};
+    use core::mem;
     use std::num::NonZeroUsize;
 
     #[derive(Debug, Plain)]
@@ -341,21 +344,79 @@ mod tests {
     #[kind(name = "bloomery.stage.test.close_worker")]
     struct CloseWorker;
 
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.offer_now")]
+    struct OfferNow {
+        tools: Vec<ToolSheet>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.withdraw_now")]
+    struct WithdrawNow;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.offering_ctx")]
+    struct OfferingCtx;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.pending_offer")]
+    enum PendingOffer {
+        Idle,
+        Waiting(Held<StageToolsOffered>),
+    }
+
     #[derive(Bound)]
     #[kind(name = "bloomery.stage.test.worker")]
-    struct StageWorker;
+    struct StageWorker {
+        pending_offer: PendingOffer,
+    }
 
-    #[actor(key = u64)]
+    #[actor(key = u64, depends(StageBus: StageGuest))]
     impl StageWorker {
         #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
         fn begin(_: StageWorkerConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            Ok(Self)
+            Ok(Self { pending_offer: PendingOffer::Idle })
         }
 
         #[request]
         #[allow(clippy::unnecessary_wraps, reason = "actor request returns Result")]
         fn call(&mut self, _: Call) -> Result<Called, Fault> {
             Ok(Called::Refused(Str::from_static("test stub")))
+        }
+
+        #[request]
+        fn offer_now(
+            &mut self,
+            OfferNow { tools }: OfferNow,
+            turn: &mut Turn<'_, Self>,
+        ) -> Result<Reply<StageToolsOffered>, Fault> {
+            let (held, later) = turn.hold();
+            self.pending_offer = PendingOffer::Waiting(held);
+            let offer = OfferStageTools { tools, worker: turn.me().protocol() };
+            turn.to(path::<StageBus>(()).protocol::<StageGuest>()).ask(&offer, &OfferingCtx)?;
+            Ok(Reply::Later(later))
+        }
+
+        #[answer]
+        fn on_offered(
+            &mut self,
+            (answered, OfferingCtx): (Answered<StageToolsOffered>, OfferingCtx),
+            turn: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            if let PendingOffer::Waiting(held) = mem::replace(&mut self.pending_offer, PendingOffer::Idle) {
+                let reply = match answered {
+                    Answered::Yes(reply) => reply,
+                    Answered::No(why) => StageToolsOffered::Refused(text!("unanswered: {why:?}")),
+                };
+                turn.answer(held, &reply)?;
+            }
+            Ok(())
+        }
+
+        #[tell]
+        fn withdraw_now(&mut self, _: WithdrawNow, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&WithdrawStageTools)?;
+            Ok(())
         }
 
         #[tell]
@@ -404,8 +465,12 @@ mod tests {
         }
     }
 
+    fn keyed_root_path<T: Actor<Key = u64> + Root>(key: u64) -> ActorPath {
+        ActorPath::from_root(&PathSegment::new(T::NAME, &key))
+    }
+
     fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-        let actor_path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
+        let actor_path = keyed_root_path::<T>(key);
         let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().key()) else {
             panic!("missing keyed root {} ({key})", T::NAME);
         };
@@ -431,6 +496,16 @@ mod tests {
             .ready();
         let mut harness = Harness::bare(engine)?;
         harness.settle();
+        let bus = harness.root::<StageBus>();
+        harness.tell(
+            bus,
+            &BindStageActor { actor: keyed_root_path::<StageWorker>(1), stage: BoardStage::Project(ProjectId::new(1)) },
+        )?;
+        harness.tell(
+            bus,
+            &BindStageActor { actor: keyed_root_path::<StageWorker>(2), stage: BoardStage::Project(ProjectId::new(1)) },
+        )?;
+        harness.settle();
         Ok(harness)
     }
 
@@ -439,60 +514,39 @@ mod tests {
         // Catches invalid, empty, void, reserved-name, non-object, or bad-flag stage tool offers being accepted or
         // broadcasting updates to subscribers.
         let mut harness = bench_harness()?;
-        let bus = harness.root::<StageBus>();
         let worker1 = keyed_root::<StageWorker>(&mut harness, 1);
         let listener1 = keyed_root::<ToolsListener>(&mut harness, 1);
         assert_eq!(harness.state(listener1)?.updates.len(), 1);
 
         let bad_offers = vec![
-            OfferStageTools { project: ProjectId::new(1), tools: Vec::new(), worker: worker1.protocol() },
-            OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("list_stage_tools")],
-                worker: worker1.protocol(),
-            },
-            OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("call_stage_tool")],
-                worker: worker1.protocol(),
-            },
-            OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("bad name with spaces")],
-                worker: worker1.protocol(),
-            },
-            OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![ToolSheet {
-                    name: Str::from_static("scalar_input"),
-                    description: Str::from_static("Not an object."),
-                    input: ToolInput::JsonSchema(
-                        Json::parse(r#"{"type":"string"}"#, &mut Budget::new(1024)).expect("valid json"),
-                    ),
-                    flags: Vec::new(),
-                    output: Output::Json,
+            Vec::new(),
+            vec![note_sheet("list_stage_tools")],
+            vec![note_sheet("call_stage_tool")],
+            vec![note_sheet("bad name with spaces")],
+            vec![ToolSheet {
+                name: Str::from_static("scalar_input"),
+                description: Str::from_static("Not an object."),
+                input: ToolInput::JsonSchema(
+                    Json::parse(r#"{"type":"string"}"#, &mut Budget::new(1024)).expect("valid json"),
+                ),
+                flags: Vec::new(),
+                output: Output::Json,
+            }],
+            vec![ToolSheet {
+                name: Str::from_static("bad_flag_tool"),
+                description: Str::from_static("Mismatched flag."),
+                input: ToolInput::Schema(SchemaNodes::of(&NoteInput::SHAPE)),
+                flags: vec![ToolFlag {
+                    field: Str::from_static("nonexistent_field"),
+                    typed: Typed::Long { long: Str::from_static("bogus") },
+                    doc: Str::empty(),
                 }],
-                worker: worker1.protocol(),
-            },
-            OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![ToolSheet {
-                    name: Str::from_static("bad_flag_tool"),
-                    description: Str::from_static("Mismatched flag."),
-                    input: ToolInput::Schema(SchemaNodes::of(&NoteInput::SHAPE)),
-                    flags: vec![ToolFlag {
-                        field: Str::from_static("nonexistent_field"),
-                        typed: Typed::Long { long: Str::from_static("bogus") },
-                        doc: Str::empty(),
-                    }],
-                    output: Output::Json,
-                }],
-                worker: worker1.protocol(),
-            },
+                output: Output::Json,
+            }],
         ];
 
-        for offer in bad_offers {
-            let asked = harness.ask(bus, &offer)?;
+        for tools in bad_offers {
+            let asked = harness.ask(worker1, &OfferNow { tools })?;
             let answer = harness.answer(asked)?;
             assert!(matches!(answer, Answered::Yes(StageToolsOffered::Refused(_))), "must refuse: {answer:?}");
         }
@@ -505,7 +559,6 @@ mod tests {
         // Catches cross-stage subscriber leakage, old worker termination wiping out a hot-swapped worker's tools, or
         // ended active workers leaving stale tools registered on StageBus.
         let mut harness = bench_harness()?;
-        let bus = harness.root::<StageBus>();
         let worker1 = keyed_root::<StageWorker>(&mut harness, 1);
         let worker2 = keyed_root::<StageWorker>(&mut harness, 2);
         let listener1 = keyed_root::<ToolsListener>(&mut harness, 1);
@@ -516,14 +569,7 @@ mod tests {
         assert!(harness.state(listener1)?.updates[0].tools.is_empty());
         assert_eq!(harness.state(listener2)?.updates.len(), 1);
 
-        let asked = harness.ask(
-            bus,
-            &OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("piano_insert_note")],
-                worker: worker1.protocol(),
-            },
-        )?;
+        let asked = harness.ask(worker1, &OfferNow { tools: vec![note_sheet("piano_insert_note")] })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
         harness.settle();
 
@@ -533,14 +579,7 @@ mod tests {
         assert_eq!(harness.state(listener1)?.updates[1].worker, StageToolWorker::Active(worker1.protocol()));
         assert_eq!(harness.state(listener2)?.updates.len(), 1, "stage-2 listener must not see stage-1 tools");
 
-        let asked = harness.ask(
-            bus,
-            &OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("piano_transpose")],
-                worker: worker2.protocol(),
-            },
-        )?;
+        let asked = harness.ask(worker2, &OfferNow { tools: vec![note_sheet("piano_transpose")] })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageToolsOffered::Accepted { revision: 2 }));
         harness.settle();
 
@@ -560,10 +599,6 @@ mod tests {
         assert!(harness.state(listener1)?.updates[3].tools.is_empty());
         assert_eq!(harness.state(listener1)?.updates[3].worker, StageToolWorker::Absent);
 
-        harness.tell(bus, &WithdrawStageTools { project: ProjectId::new(1) })?;
-        harness.settle();
-        assert_eq!(harness.state(listener1)?.updates.len(), 4);
-
         harness.tell(listener1, &UnsubNow)?;
         harness.settle();
         Ok(())
@@ -573,22 +608,14 @@ mod tests {
     fn stage_bus_explicit_withdraw_clears_tools_and_increments_revision() -> Result<(), Unheard> {
         // Catches explicit WithdrawStageTools failing to bump revision or broadcast an empty snapshot.
         let mut harness = bench_harness()?;
-        let bus = harness.root::<StageBus>();
         let worker1 = keyed_root::<StageWorker>(&mut harness, 1);
         let listener1 = keyed_root::<ToolsListener>(&mut harness, 1);
 
-        let asked = harness.ask(
-            bus,
-            &OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("piano_play")],
-                worker: worker1.protocol(),
-            },
-        )?;
+        let asked = harness.ask(worker1, &OfferNow { tools: vec![note_sheet("piano_play")] })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
         harness.settle();
 
-        harness.tell(bus, &WithdrawStageTools { project: ProjectId::new(1) })?;
+        harness.tell(worker1, &WithdrawNow)?;
         harness.settle();
 
         let updates = &harness.state(listener1)?.updates;
@@ -598,14 +625,7 @@ mod tests {
         assert_eq!(updates[2].worker, StageToolWorker::Absent);
 
         // Re-registering after withdrawal continues incrementing monotonically (revision 3).
-        let asked = harness.ask(
-            bus,
-            &OfferStageTools {
-                project: ProjectId::new(1),
-                tools: vec![note_sheet("piano_stop")],
-                worker: worker1.protocol(),
-            },
-        )?;
+        let asked = harness.ask(worker1, &OfferNow { tools: vec![note_sheet("piano_stop")] })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageToolsOffered::Accepted { revision: 3 }));
         Ok(())
     }

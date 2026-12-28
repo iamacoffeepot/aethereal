@@ -7,7 +7,7 @@ use super::scan::{RestoredPin, RestoredStageGroup};
 use super::{Boot, PinningStage, PublishingStage, ReadingArtifact, Stage};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ProjectId, ReadArtifact};
-use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRuntimeFault};
+use aethereal_bloomery_stage::{BindStageActor, BoardStage, StageBus, StageBusCommand, StageRuntimeFault};
 use aethereal_data::{Bound, Str, text};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_ui::{BoardReply, CorkBoard, DefaultPins, PinLayer, PinScreen};
@@ -191,6 +191,11 @@ impl<D: DefaultPins> Boot<D> {
                         pinned.layer
                     ),
                 );
+                if pinned.layer == PinLayer::Board {
+                    let _ = turn
+                        .to(path::<StageBus>(()))
+                        .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(current.stage) });
+                }
                 Self::register_restored_board_stage(current.stage, pinned.layer, turn);
             }
             Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {

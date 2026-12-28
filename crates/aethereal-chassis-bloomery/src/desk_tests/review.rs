@@ -271,7 +271,7 @@ fn sample_domain_review_patch(blobs: &StagedReviewBlobs) -> QueuedPatch {
 
     QueuedPatch {
         id: 7,
-        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         title: Str::from_static("Character turntable & audio polish"),
         summary: Str::from_static("Refines character lighting, mesh budget, and stereo reverb tail."),
         branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("desk-turntable")),
@@ -560,7 +560,7 @@ fn enqueue_large_omitted_patch(harness: &mut Harness<Bench>) -> Result<u64, Unhe
         return Err(Unheard::Program(String::from("ListTools unanswered")));
     };
     let enqueue_input = EnqueuePatch {
-        stage: Str::from_static("pong"),
+        stage: Str::from_static("1"),
         title: Str::from_static("Add large lib.rs module"),
         summary: Str::from_static("Adds 1,150-line src/lib.rs plus supporting modules."),
         branch: Str::from_static("branch/large-lib"),

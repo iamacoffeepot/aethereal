@@ -756,7 +756,118 @@ fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
             "StageBus registers '{expected_stage}': {:?}",
             snap.stages
         );
+        assert!(
+            !snap.stages.iter().any(|stage| stage.id == StageId::Project(ProjectId::new(1))),
+            "imported sample must never publish under a hardcoded phantom ProjectId(1): {:?}",
+            snap.stages
+        );
     }
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn two_imported_pong_instances_run_independently_with_zero_id_collision() -> Result<(), Unheard> {
+    // Catches two live instances of the exact same guest module (Pong::WASM) colliding on a hardcoded ProjectId or
+    // bleeding targeted SetActive / SetPaused / StepFrames / TriggerAction controls into one another.
+    use aethereal_bloomery_journal::{ProjectId, StageId};
+    use aethereal_bloomery_stage::ReadStageSnapshot;
+
+    let temp = TempDir::new("multi-pong");
+    let bundle_path = temp.0.join("pong.bloom");
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root::<Toolbox<(BundleTools,), Tools>>()
+        .draws::<(CorkBoard,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services =
+        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 16);
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("ListTools did not answer");
+    };
+    let revision = sheets.revision;
+
+    let _exported: ExportBloomOutcome = call_tool(
+        &mut harness,
+        tools,
+        revision,
+        "export_bloom",
+        &ExportBloom {
+            project_dir: Str::empty(),
+            output_path: Str::copy_str(&bundle_path.to_string_lossy()),
+            wasm_path: None,
+            builtin_screen: Some(text!("pong")),
+            mode: None,
+        },
+    )?;
+
+    let first: ImportBloomOutcome = call_tool(
+        &mut harness,
+        tools,
+        revision,
+        "import_bloom",
+        &ImportBloom { path: Str::copy_str(&bundle_path.to_string_lossy()), activate: true },
+    )?;
+    let second: ImportBloomOutcome = call_tool(
+        &mut harness,
+        tools,
+        revision,
+        "import_bloom",
+        &ImportBloom { path: Str::copy_str(&bundle_path.to_string_lossy()), activate: false },
+    )?;
+    assert_ne!(first.stage, second.stage, "host must assign distinct durable ProjectIds");
+    assert_eq!(first.stage, ProjectId::new(100));
+    assert_eq!(second.stage, ProjectId::new(101));
+
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(first.stage)))?;
+    harness.tell(bus, &StageBusCommand::TriggerAction { stage: first.stage, action: Str::from_static("playing") })?;
+    harness.tell(bus, &StageBusCommand::SetPaused(true))?;
+    harness.tell(bus, &StageBusCommand::StepFrames(5))?;
+    run(&mut harness, 16);
+
+    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("StageBus answers ReadStageSnapshot");
+    };
+    assert!(
+        !snap.stages.iter().any(|s| s.id == StageId::Project(ProjectId::new(1))),
+        "neither Pong instance may publish under phantom ProjectId(1): {:?}",
+        snap.stages
+    );
+    let state_a = snap.stages.iter().find(|s| s.id == StageId::Project(first.stage)).expect("first Pong present");
+    let state_b = snap.stages.iter().find(|s| s.id == StageId::Project(second.stage)).expect("second Pong present");
+    assert!(state_a.active);
+    assert!(state_a.paused);
+    assert!(state_a.tick >= 5, "first Pong stepped 5 frames: {state_a:?}");
+    assert!(state_a.actions.iter().any(|a| a.id.as_str() == "playing" && a.active));
+
+    assert!(!state_b.active, "second Pong must remain parked");
+    assert!(!state_b.paused, "second Pong must not inherit first Pong's pause");
+    assert_eq!(state_b.tick, 0, "second Pong must not step when first Pong steps");
+    assert!(state_b.actions.iter().any(|a| a.id.as_str() == "title" && a.active));
 
     Ok(())
 }

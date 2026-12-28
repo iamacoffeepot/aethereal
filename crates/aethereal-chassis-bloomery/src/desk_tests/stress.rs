@@ -682,7 +682,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     let desk = desk_of(&mut harness)?;
 
     let mut snap = StageHubSnapshot {
-        active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
         ..StageHubSnapshot::default()
     };
@@ -691,7 +691,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     harness.tell(
         bus,
         &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
-            aethereal_bloomery_stage::ProjectId::PONG,
+            aethereal_bloomery_stage::ProjectId::new(1),
         )),
     )?;
     harness.tell(
@@ -797,11 +797,11 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
     let desk = desk_of(&mut harness)?;
 
     let snap = StageHubSnapshot {
-        active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        active_stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         stages: vec![
             void_stage_state(false),
             StageState {
-                id: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+                id: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
                 title: Str::from_static("Pong"),
                 summary: Str::from_static("Live pong"),
                 actions: Vec::new(),
@@ -868,11 +868,11 @@ fn sample_pr3_workbench_snapshot() -> aethereal_bloomery_stage::StageHubSnapshot
     };
 
     StageHubSnapshot {
-        active_stage: StageId::Project(ProjectId::PONG),
+        active_stage: StageId::Project(ProjectId::new(1)),
         stages: vec![
             void_stage_state(false),
             StageState {
-                id: StageId::Project(ProjectId::PONG),
+                id: StageId::Project(ProjectId::new(1)),
                 title: Str::from_static("Pong"),
                 summary: Str::from_static("Live pong"),
                 actions: Vec::new(),
@@ -886,7 +886,7 @@ fn sample_pr3_workbench_snapshot() -> aethereal_bloomery_stage::StageHubSnapshot
             StageAgentSummary {
                 id: AgentId::new(1),
                 role: StageAgentRole::Agent,
-                scope: StageAgentScope::Project(ProjectId::PONG),
+                scope: StageAgentScope::Project(ProjectId::new(1)),
                 title: Str::from_static("Paddle Physics"),
                 session: AgentId::new(1).session(1),
                 branch: HeadRef::Branch(Str::from_static("paddle-physics")),
@@ -907,7 +907,7 @@ fn sample_pr3_workbench_snapshot() -> aethereal_bloomery_stage::StageHubSnapshot
             StageAgentSummary {
                 id: AgentId::new(2),
                 role: StageAgentRole::Agent,
-                scope: StageAgentScope::Project(ProjectId::PONG),
+                scope: StageAgentScope::Project(ProjectId::new(1)),
                 title: Str::from_static("Old Archived Run"),
                 session: AgentId::new(2).session(1),
                 branch: HeadRef::Branch(Str::from_static("old-archived")),
@@ -1061,14 +1061,15 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-    harness.tell(bus, &super::demo_pong_stage_state())?;
-    harness.tell(bus, &super::demo_sandbox_stage_state())?;
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(super::demo_pong_stage_state()))?;
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(super::demo_sandbox_stage_state()))?;
 
     let sync = StageQueueSync {
         agents: vec![StageAgentSummary {
             id: aethereal_bloomery_stage::AgentId::new(10),
             role: StageAgentRole::Agent,
-            scope: StageAgentScope::Project(aethereal_bloomery_stage::ProjectId::PONG),
+            scope: StageAgentScope::Project(aethereal_bloomery_stage::ProjectId::new(1)),
             title: Str::from_static("Pong Main"),
             session: aethereal_bloomery_stage::AgentId::new(10).session(1),
             branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
@@ -1088,7 +1089,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         }],
         patches: vec![QueuedPatch {
             id: 42,
-            stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+            stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
             title: Str::from_static("Add spin physics"),
             summary: Str::from_static("Adds paddle spin"),
             branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
@@ -1231,7 +1232,7 @@ fn demo_pong_peer_agent(
     StageAgentSummary {
         id: aethereal_bloomery_stage::AgentId::new(10),
         role: StageAgentRole::Agent,
-        scope: StageAgentScope::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        scope: StageAgentScope::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         title: Str::from_static("Pong Main"),
         session: aethereal_bloomery_stage::AgentId::new(10).session(1),
         branch: aethereal_bloomery_stage::HeadRef::DeskAgent(aethereal_bloomery_stage::AgentId::new(10)),
@@ -1276,7 +1277,7 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-    harness.tell(bus, &super::demo_pong_stage_state())?;
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(super::demo_pong_stage_state()))?;
 
     let mut agent = demo_pong_peer_agent(StageAgentPhase::Running);
     let mut sync = StageQueueSync {

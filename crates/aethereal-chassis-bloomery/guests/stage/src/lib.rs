@@ -54,10 +54,13 @@ pub use tools::{
 };
 pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 
-use aethereal_actor::{Beginning, Conforms, Ended, Fault, Held, Reply, Speaks, Subscribers, Turn, actor, protocol};
-use aethereal_data::{Bound, Plain, Str};
+use aethereal_actor::{
+    Beginning, Conforms, Ended, Fault, Held, ProtocolRef, Reply, Speaks, Subscribers, Turn, actor, protocol,
+};
+use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str};
+use aethereal_tools::{ToolSheet, Tooling};
 use core::mem;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Constructs the built-in pinned Void [`StageState`] entry.
 #[must_use]
@@ -91,6 +94,39 @@ pub struct StageAction {
     pub id: Str,
     pub label: Str,
     pub active: bool,
+}
+
+/// Live state published by one hosted stage guest to [`StageBus`].
+///
+/// Guests never choose or supply a [`ProjectId`]; [`StageBus`] stamps the authoritative, host-assigned [`StageId`]
+/// bound to the sender actor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.publish_state")]
+pub struct PublishStageState {
+    pub title: Str,
+    pub summary: Str,
+    pub actions: Vec<StageAction>,
+    pub paused: bool,
+    pub active: bool,
+    pub tick: u64,
+    pub is_blank: bool,
+}
+
+impl PublishStageState {
+    /// Converts this guest-published report into a host-stamped [`StageState`] for `id`.
+    #[must_use]
+    pub fn into_stage_state(self, id: StageId) -> StageState {
+        StageState {
+            id,
+            title: self.title,
+            summary: self.summary,
+            actions: self.actions,
+            paused: self.paused,
+            active: self.active,
+            tick: self.tick,
+            is_blank: self.is_blank,
+        }
+    }
 }
 
 /// Live state reported by one hosted game or interactive stage.
@@ -212,18 +248,21 @@ impl Default for StageHubSnapshot {
     }
 }
 
-/// Control messages forwarded from [`StageBus`] to subscribed stages.
+/// Control messages routed from [`StageBus`] to subscribed stages.
+///
+/// Active, pause, frame-step, and action controls are targeted strictly to the stage actor bound to the destination
+/// [`BoardStage`]; theme changes broadcast to every subscribed stage.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.control")]
 pub enum StageControl {
-    /// Selects which `Board` target is foreground (`Void`, `Scratchpad`, or `Project(id)`).
-    SetActiveStage(BoardStage),
-    /// Pauses or resumes simulation and game hotkeys on `stage`.
-    SetPaused { stage: ProjectId, paused: bool },
-    /// Advances `stage` by `count` deterministic 1/60s frames.
-    StepFrames { stage: ProjectId, count: u32 },
-    /// Fires one project-declared [`StageAction`] on `stage`.
-    TriggerAction { stage: ProjectId, action: Str },
+    /// Tells this stage whether it is currently foreground (`true`) or parked in the background (`false`).
+    SetActive(bool),
+    /// Pauses or resumes simulation and game hotkeys on this stage.
+    SetPaused(bool),
+    /// Advances this stage by `count` deterministic 1/60s frames.
+    StepFrames(u32),
+    /// Fires one project-declared [`StageAction`] on this stage.
+    TriggerAction(Str),
     /// Switches themed void/stage surfaces between Sumi Dark (`true`) and Washi Light (`false`).
     SetThemeDark(bool),
 }
@@ -297,6 +336,27 @@ pub enum StageBusCommand {
     Swarm(StageSwarmAction),
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
+    /// Host/test-only state upsert for synthetic stage snapshots (not part of [`StageGuest`]).
+    UpsertStageState(StageState),
+}
+
+/// Host-authoritative binding mapping a live pinned screen's [`ActorPath`] to its durable [`BoardStage`].
+///
+/// Sent by `Boot`, `BundleTools`, `QueueBridge`, and `StageFrameBridge` whenever a stage screen is pinned onto
+/// `CorkBoard`. Not part of [`StageGuest`], so stage guests cannot forge or reassign project identity.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.bind_actor")]
+pub struct BindStageActor {
+    pub actor: ActorPath,
+    pub stage: BoardStage,
+}
+
+/// Host-only request asking [`StageBus`] to reserve the next unused [`ProjectId`] strictly above `min_project` and
+/// every stage known to the bus. Answered with [`ProjectId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.allocate_project_id")]
+pub struct AllocateProjectId {
+    pub min_project: ProjectId,
 }
 
 /// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `CorkBoard`.
@@ -390,7 +450,7 @@ type BackdropHearing = (BackdropControl,);
 /// pre-compiled user stage `.wasm` modules.
 #[protocol(
     SubscribeStage,
-    StageState,
+    PublishStageState,
     OfferStageTools(answers = StageToolsOffered),
     WithdrawStageTools,
 )]
@@ -432,11 +492,45 @@ struct PendingFileDiff {
     path: Str,
 }
 
+/// One subscribed stage actor currently bound to its host-assigned [`BoardStage`].
+#[derive(Bound)]
+#[kind(name = "bloomery.stage.bound_actor")]
+struct BoundStageActor {
+    stage: BoardStage,
+    actor: ProtocolRef<StageHearing>,
+    path: ActorPath,
+    last_active_sent: bool,
+}
+
+/// One subscribed stage actor waiting for the host's [`BindStageActor`] message to assign its [`BoardStage`].
+#[derive(Bound)]
+#[kind(name = "bloomery.stage.unbound_actor")]
+struct UnboundStageActor {
+    path: ActorPath,
+    actor: ProtocolRef<StageHearing>,
+}
+
+/// Held [`OfferStageTools`] request buffered until [`BindStageActor`] assigns the caller's [`ProjectId`].
+#[derive(Bound)]
+#[kind(name = "bloomery.stage.pending_tool_offer")]
+struct PendingToolOffer {
+    sender_id: ActorId,
+    held: Held<StageToolsOffered>,
+    tools: Vec<ToolSheet>,
+    worker: ProtocolRef<Tooling>,
+}
+
 /// Root pub-sub coordinator connecting `Desk`, hosted stages, and `CorkBoard` framing.
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bus")]
 pub struct StageBus {
     stages: Subscribers<StageHearing>,
+    actor_bindings: BTreeMap<ActorPath, BoardStage>,
+    bound_stages: Vec<BoundStageActor>,
+    unbound_stages: Vec<UnboundStageActor>,
+    pending_reports: BTreeMap<ActorPath, PublishStageState>,
+    pending_tool_offers: BTreeMap<ActorPath, PendingToolOffer>,
+    reserved_projects: BTreeSet<ProjectId>,
     backdrops: Subscribers<BackdropHearing>,
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
@@ -620,7 +714,79 @@ impl StageBus {
                 bump(project, &mut next);
             }
         }
+        for &stage in self.actor_bindings.values() {
+            if let BoardStage::Project(project) = stage {
+                bump(project, &mut next);
+            }
+        }
+        for &project in &self.reserved_projects {
+            bump(project, &mut next);
+        }
         next
+    }
+
+    fn is_project_paused(&self, project: ProjectId) -> bool {
+        self.stage_states.iter().any(|item| item.id == StageId::Project(project) && item.paused)
+    }
+
+    fn sync_active_stages(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let target = self.effective_stage_target();
+        for bound in &mut self.bound_stages {
+            let should_be_active = bound.stage == target;
+            if bound.last_active_sent != should_be_active {
+                bound.last_active_sent = should_be_active;
+                turn.to(bound.actor).send(&StageControl::SetActive(should_be_active))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send_to_project_stage(
+        &self,
+        project: ProjectId,
+        control: &StageControl,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let target = BoardStage::Project(project);
+        for bound in &self.bound_stages {
+            if bound.stage == target {
+                turn.to(bound.actor).send(control)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn upsert_stage_state(&mut self, mut state: StageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prev_pin = self.active_board_pin();
+        if let Some(project) = state.id.project() {
+            self.next_blank_stage = self.next_blank_stage.max(project.next());
+            self.reserved_projects.remove(&project);
+            if let Some((_, custom_title)) = self.title_overrides.iter().find(|(id, _)| *id == project) {
+                state.title = custom_title.clone();
+            }
+        }
+        if let Some(existing) = self.stage_states.iter_mut().find(|item| item.id == state.id) {
+            *existing = state;
+        } else {
+            self.stage_states.push(state);
+            self.stage_states.sort_by_key(|item| item.id);
+        }
+        let next_pin = self.active_board_pin();
+        if next_pin != prev_pin {
+            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(next_pin))?;
+        }
+        self.broadcast_snapshot(turn)
+    }
+
+    fn apply_guest_report(
+        &mut self,
+        project: ProjectId,
+        report: PublishStageState,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let mut state = report.into_stage_state(StageId::Project(project));
+        state.active = self.effective_stage_target() == BoardStage::Project(project);
+        self.upsert_stage_state(state, turn)
     }
 
     fn create_blank_stage(
@@ -654,7 +820,7 @@ impl StageBus {
         self.active_stage = id;
         self.lens_pin = LensPin::Stage;
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(BoardStage::Void))?;
-        turn.to(&self.stages).send(&StageControl::SetActiveStage(BoardStage::Project(project)))?;
+        self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
     }
 
@@ -729,6 +895,7 @@ impl StageBus {
             });
             self.stage_states.sort_by_key(|state| state.id);
         }
+        self.reserved_projects.remove(&project);
         if activate {
             for state in &mut self.stage_states {
                 state.active = state.id == id;
@@ -736,7 +903,7 @@ impl StageBus {
             self.active_stage = id;
             self.lens_pin = LensPin::Stage;
             turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(BoardStage::Project(project)))?;
-            turn.to(&self.stages).send(&StageControl::SetActiveStage(BoardStage::Project(project)))?;
+            self.sync_active_stages(turn)?;
         }
         self.broadcast_snapshot(turn)
     }
@@ -746,7 +913,7 @@ impl StageBus {
             if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == self.active_stage) {
                 state.paused = paused;
             }
-            turn.to(&self.stages).send(&StageControl::SetPaused { stage, paused })?;
+            self.send_to_project_stage(stage, &StageControl::SetPaused(paused), turn)?;
             self.broadcast_snapshot(turn)?;
         }
         Ok(())
@@ -758,7 +925,7 @@ impl StageBus {
             if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == self.active_stage) {
                 state.tick = state.tick.saturating_add(u64::from(steps));
             }
-            turn.to(&self.stages).send(&StageControl::StepFrames { stage, count: steps })?;
+            self.send_to_project_stage(stage, &StageControl::StepFrames(steps), turn)?;
             self.broadcast_snapshot(turn)?;
         }
         Ok(())
@@ -772,7 +939,7 @@ impl StageBus {
         }
         let board_pin = self.active_board_pin();
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
-        turn.to(&self.stages).send(&StageControl::SetActiveStage(BoardStage::from_stage(target)))?;
+        self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
     }
 
@@ -800,6 +967,12 @@ impl StageBus {
     fn begin(_: StageBusConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Ok(Self {
             stages: Subscribers::new(),
+            actor_bindings: BTreeMap::new(),
+            bound_stages: Vec::new(),
+            unbound_stages: Vec::new(),
+            pending_reports: BTreeMap::new(),
+            pending_tool_offers: BTreeMap::new(),
+            reserved_projects: BTreeSet::new(),
             backdrops: Subscribers::new(),
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
@@ -836,11 +1009,93 @@ impl StageBus {
         turn: &mut Turn<'_, Self, Speaks<StageHearing>>,
     ) -> Result<(), Fault> {
         let who = *turn.from();
-        if self.stages.subscribe(turn, who) {
-            turn.to(who).send(&StageControl::SetActiveStage(self.effective_stage_target()))?;
-            turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
+        if !self.stages.subscribe(turn, who) {
+            return Ok(());
         }
+        let path = turn.path_of(who.into());
+        if let Some(actor_path) = path {
+            if let Some(&board_stage) = self.actor_bindings.get(&actor_path) {
+                let is_active = self.effective_stage_target() == board_stage;
+                self.bound_stages.retain(|item| item.actor.id() != who.id() && item.path != actor_path);
+                self.bound_stages.push(BoundStageActor {
+                    stage: board_stage,
+                    actor: who,
+                    path: actor_path,
+                    last_active_sent: is_active,
+                });
+                turn.to(who).send(&StageControl::SetActive(is_active))?;
+                turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
+                if let BoardStage::Project(project) = board_stage {
+                    if self.is_project_paused(project) {
+                        turn.to(who).send(&StageControl::SetPaused(true))?;
+                    }
+                }
+                return Ok(());
+            }
+            self.unbound_stages.retain(|item| item.actor.id() != who.id() && item.path != actor_path);
+            self.unbound_stages.push(UnboundStageActor { path: actor_path, actor: who });
+        }
+        turn.to(who).send(&StageControl::SetActive(false))?;
+        turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
         Ok(())
+    }
+
+    #[tell]
+    fn bind_stage_actor(&mut self, binding: BindStageActor, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let BindStageActor { actor, stage } = binding;
+        if let BoardStage::Project(project) = stage {
+            self.next_blank_stage = self.next_blank_stage.max(project.next());
+        }
+        self.actor_bindings.insert(actor.clone(), stage);
+
+        if let Some(index) = self.unbound_stages.iter().position(|item| item.path == actor) {
+            let unbound = self.unbound_stages.remove(index);
+            let is_active = self.effective_stage_target() == stage;
+            self.bound_stages.retain(|item| item.actor.id() != unbound.actor.id() && item.path != unbound.path);
+            self.bound_stages.push(BoundStageActor {
+                stage,
+                actor: unbound.actor,
+                path: unbound.path,
+                last_active_sent: is_active,
+            });
+            if is_active {
+                turn.to(unbound.actor).send(&StageControl::SetActive(true))?;
+            }
+            if let BoardStage::Project(project) = stage {
+                if self.is_project_paused(project) {
+                    turn.to(unbound.actor).send(&StageControl::SetPaused(true))?;
+                }
+            }
+        } else if let Some(existing) = self.bound_stages.iter_mut().find(|item| item.path == actor) {
+            existing.stage = stage;
+            self.sync_active_stages(turn)?;
+        }
+
+        if let Some(report) = self.pending_reports.remove(&actor) {
+            if let BoardStage::Project(project) = stage {
+                self.apply_guest_report(project, report, turn)?;
+            }
+        }
+
+        if let Some(pending) = self.pending_tool_offers.remove(&actor) {
+            let reply = match stage {
+                BoardStage::Project(project) => self.stage_tools.offer(project, pending.tools, pending.worker, turn)?,
+                BoardStage::Void | BoardStage::Scratchpad => {
+                    StageToolsOffered::Refused(Str::from_static("only project stages may offer live stage tools"))
+                }
+            };
+            turn.answer(pending.held, &reply)?;
+        }
+
+        Ok(())
+    }
+
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
+    fn allocate_project_id(&mut self, req: AllocateProjectId) -> Result<ProjectId, Fault> {
+        let project = self.next_available_project_id(req.min_project);
+        self.reserved_projects.insert(project);
+        Ok(project)
     }
 
     #[tell]
@@ -1006,25 +1261,26 @@ impl StageBus {
     }
 
     #[tell]
-    fn report_state(&mut self, mut state: StageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let prev_pin = self.active_board_pin();
-        if let Some(project) = state.id.project() {
-            self.next_blank_stage = self.next_blank_stage.max(project.next());
-            if let Some((_, custom_title)) = self.title_overrides.iter().find(|(id, _)| *id == project) {
-                state.title = custom_title.clone();
+    fn publish_stage_state(&mut self, report: PublishStageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let sender = *turn.from();
+        if let Some(stage) = self.bound_stages.iter().find(|item| item.actor.id() == sender.id()).map(|item| item.stage)
+        {
+            if let BoardStage::Project(project) = stage {
+                return self.apply_guest_report(project, report, turn);
             }
+            return Ok(());
         }
-        if let Some(existing) = self.stage_states.iter_mut().find(|item| item.id == state.id) {
-            *existing = state;
-        } else {
-            self.stage_states.push(state);
-            self.stage_states.sort_by_key(|item| item.id);
+        let Some(actor_path) = turn.path_of(sender) else {
+            return Ok(());
+        };
+        if let Some(&stage) = self.actor_bindings.get(&actor_path) {
+            if let BoardStage::Project(project) = stage {
+                return self.apply_guest_report(project, report, turn);
+            }
+            return Ok(());
         }
-        let next_pin = self.active_board_pin();
-        if next_pin != prev_pin {
-            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(next_pin))?;
-        }
-        self.broadcast_snapshot(turn)
+        self.pending_reports.insert(actor_path, report);
+        Ok(())
     }
 
     #[tell]
@@ -1037,9 +1293,8 @@ impl StageBus {
                 if self.lens_pin != next_pin {
                     self.lens_pin = next_pin;
                     let board_pin = self.active_board_pin();
-                    let target = self.effective_stage_target();
                     turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
-                    turn.to(&self.stages).send(&StageControl::SetActiveStage(target))?;
+                    self.sync_active_stages(turn)?;
                 }
             }
             StageBusCommand::CreateBlankStage { title } => {
@@ -1068,7 +1323,7 @@ impl StageBus {
                 self.step_active_stage_frames(count, turn)?;
             }
             StageBusCommand::TriggerAction { stage, action } => {
-                turn.to(&self.stages).send(&StageControl::TriggerAction { stage, action })?;
+                self.send_to_project_stage(stage, &StageControl::TriggerAction(action), turn)?;
             }
             StageBusCommand::CancelWorker(id) => {
                 self.dispatch_queue_action(StageQueueAction::CancelWorker(id), turn)?;
@@ -1115,6 +1370,9 @@ impl StageBus {
             StageBusCommand::DismissStageUpgrade(stage) => {
                 self.stage_upgrades.remove(&stage);
             }
+            StageBusCommand::UpsertStageState(state) => {
+                self.upsert_stage_state(state, turn)?;
+            }
         }
         Ok(())
     }
@@ -1124,13 +1382,46 @@ impl StageBus {
         &mut self,
         offer: OfferStageTools,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<StageToolsOffered, Fault> {
-        self.stage_tools.offer(offer, turn)
+    ) -> Result<Reply<StageToolsOffered>, Fault> {
+        let sender = *turn.from();
+        let Some(actor_path) = turn.path_of(sender) else {
+            return Ok(Reply::Now(StageToolsOffered::Refused(Str::from_static("stage actor identity is unavailable"))));
+        };
+        if let Some(&stage) = self.actor_bindings.get(&actor_path) {
+            let reply = match stage {
+                BoardStage::Project(project) => self.stage_tools.offer(project, offer.tools, offer.worker, turn)?,
+                BoardStage::Void | BoardStage::Scratchpad => {
+                    StageToolsOffered::Refused(Str::from_static("only project stages may offer live stage tools"))
+                }
+            };
+            return Ok(Reply::Now(reply));
+        }
+        if let Some(previous) = self.pending_tool_offers.remove(&actor_path) {
+            turn.answer(
+                previous.held,
+                &StageToolsOffered::Refused(Str::from_static("superseded by a newer OfferStageTools request")),
+            )?;
+        }
+        let (held, later) = turn.hold();
+        turn.watch(sender);
+        turn.watch(offer.worker);
+        self.pending_tool_offers.insert(
+            actor_path,
+            PendingToolOffer { sender_id: sender.id(), held, tools: offer.tools, worker: offer.worker },
+        );
+        Ok(Reply::Later(later))
     }
 
     #[tell]
-    fn withdraw_stage_tools(&mut self, withdraw: WithdrawStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.stage_tools.withdraw(withdraw.project, turn)
+    fn withdraw_stage_tools(&mut self, _: WithdrawStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let sender = *turn.from();
+        let Some(actor_path) = turn.path_of(sender) else {
+            return Ok(());
+        };
+        if let Some(&BoardStage::Project(project)) = self.actor_bindings.get(&actor_path) {
+            self.stage_tools.withdraw(project, turn)?;
+        }
+        Ok(())
     }
 
     #[tell]
@@ -1173,7 +1464,43 @@ impl StageBus {
 
     #[ended]
     fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let gone = ended.actor().id();
         self.stages.ended(&ended);
+        let mut removed_paths = Vec::new();
+        self.bound_stages.retain(|item| {
+            if item.actor.id() == gone {
+                removed_paths.push(item.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.unbound_stages.retain(|item| {
+            if item.actor.id() == gone {
+                removed_paths.push(item.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for removed in removed_paths {
+            self.actor_bindings.remove(&removed);
+            self.pending_reports.remove(&removed);
+        }
+        let dead_offer_paths: Vec<ActorPath> = self
+            .pending_tool_offers
+            .iter()
+            .filter(|(_, pending)| pending.sender_id == gone || pending.worker.id() == gone)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for dead_path in dead_offer_paths {
+            if let Some(pending) = self.pending_tool_offers.remove(&dead_path) {
+                turn.answer(
+                    pending.held,
+                    &StageToolsOffered::Refused(Str::from_static("stage actor ended before host binding")),
+                )?;
+            }
+        }
         self.backdrops.ended(&ended);
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
@@ -1220,18 +1547,18 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        BackdropControl, BoardStage, HeadRef, OfferStageTools, ProjectId, StageBus, StageBusCommand, StageBusConfig,
-        StageControl, StageGuest, StageHubSnapshot, StageId, StageRuntimeFault, StageState, StageToolsOffered,
-        StageUpgradeNotice, StageUpgradeState, SubscribeBackdrop, SubscribeObserver, SubscribeStage,
-        WithdrawStageTools,
+        AllocateProjectId, BackdropControl, BindStageActor, BoardStage, HeadRef, OfferStageTools, ProjectId,
+        PublishStageState, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest, StageHubSnapshot,
+        StageId, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice, StageUpgradeState, SubscribeBackdrop,
+        SubscribeObserver, SubscribeStage, WithdrawStageTools,
     };
     use aethereal_actor::{
-        Answered, Beginning, Conforms, Ended, Fault, Listed, Speaks, Subscribers, Turn, actor, path,
+        Actor, ActorRef, Answered, Beginning, Conforms, Declared, Ended, Fault, Listed, Root, Speaks, Subscribers,
+        Table as _, Turn, actor, path,
     };
-    use aethereal_data::{Bound, Plain, Str};
-    use aethereal_data::{Schema, SchemaNodes};
+    use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, Schema, SchemaNodes, Str};
     use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::{Bench, Harness, Unheard};
+    use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
     use aethereal_tools::{Call, Called, Output, ToolSheet};
     use std::num::NonZeroUsize;
 
@@ -1245,10 +1572,10 @@ mod tests {
         received: Vec<StageControl>,
     }
 
-    #[actor(depends(StageBus))]
+    #[actor(depends(StageBus: StageGuest))]
     impl StageProbe {
         fn begin(_: StageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
+            turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
             Ok(Self { received: Vec::new() })
         }
 
@@ -1258,6 +1585,54 @@ mod tests {
             self.received.push(control);
             Ok(())
         }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.multi_stage_probe_config")]
+    struct MultiStageProbeConfig {
+        title: Str,
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.multi_stage_probe")]
+    struct MultiStageProbe {
+        received: Vec<StageControl>,
+    }
+
+    #[actor(key = u64, depends(StageBus: StageGuest))]
+    impl MultiStageProbe {
+        fn begin(config: MultiStageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let bus = path::<StageBus>(()).protocol::<StageGuest>();
+            turn.to(bus).send(&SubscribeStage)?.send(&PublishStageState {
+                title: config.title,
+                summary: Str::from_static("Ready"),
+                actions: Vec::new(),
+                paused: false,
+                active: false,
+                tick: 0,
+                is_blank: false,
+            })?;
+            Ok(Self { received: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_control(&mut self, control: StageControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(control);
+            Ok(())
+        }
+    }
+
+    fn keyed_root_path<T: Actor<Key = u64> + Root>(key: u64) -> ActorPath {
+        ActorPath::from_root(&PathSegment::new(T::NAME, &key))
+    }
+
+    fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
+        let actor_path = keyed_root_path::<T>(key);
+        let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().key()) else {
+            panic!("missing keyed root {} ({key})", T::NAME);
+        };
+        ActorRef::found(seated)
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -1308,11 +1683,7 @@ mod tests {
 
         assert_eq!(
             harness.state(stage)?.received,
-            vec![
-                StageControl::SetActiveStage(BoardStage::Void),
-                StageControl::SetThemeDark(true),
-                StageControl::SetThemeDark(false),
-            ],
+            vec![StageControl::SetActive(false), StageControl::SetThemeDark(true), StageControl::SetThemeDark(false),],
             "user stages must never receive backdrop visibility traffic"
         );
         assert_eq!(
@@ -1386,8 +1757,7 @@ mod tests {
     impl NarrowStage {
         fn begin(_: NarrowStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             let bus = path::<StageBus>(()).protocol::<StageGuest>();
-            let state = StageState {
-                id: StageId::Project(ProjectId::new(42)),
+            let report = PublishStageState {
                 title: Str::from_static("Narrow Demo"),
                 summary: Str::from_static("Connected via StageGuest"),
                 actions: Vec::new(),
@@ -1397,7 +1767,6 @@ mod tests {
                 is_blank: false,
             };
             let offer = OfferStageTools {
-                project: ProjectId::new(42),
                 tools: vec![ToolSheet::json::<StageBusConfig>(
                     Str::from_static("ping_stage"),
                     Str::from_static("Ping narrow demo"),
@@ -1405,7 +1774,7 @@ mod tests {
                 )],
                 worker: turn.me().protocol(),
             };
-            turn.to(bus).send(&SubscribeStage)?.send(&state)?.ask_bare(&offer)?;
+            turn.to(bus).send(&SubscribeStage)?.send(&report)?.ask_bare(&offer)?;
             Ok(Self { controls: Vec::new(), offered: Vec::new() })
         }
 
@@ -1431,7 +1800,7 @@ mod tests {
             if let Answered::Yes(reply) = answered {
                 self.offered.push(reply);
                 let bus = path::<StageBus>(()).protocol::<StageGuest>();
-                turn.to(bus).send(&WithdrawStageTools { project: ProjectId::new(42) })?;
+                turn.to(bus).send(&WithdrawStageTools)?;
             }
             Ok(())
         }
@@ -1443,8 +1812,8 @@ mod tests {
     #[kind(name = "bloomery.stage.bus")]
     struct EvolvedStageBus {
         stages: Subscribers<(StageControl,)>,
-        reported: Vec<StageState>,
-        withdrawn: Vec<ProjectId>,
+        reported: Vec<PublishStageState>,
+        withdraw_count: u32,
         extra_v2_generation: u64,
     }
 
@@ -1452,7 +1821,7 @@ mod tests {
     impl EvolvedStageBus {
         #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
         fn begin(_: StageBusConfig) -> Result<Self, Fault> {
-            Ok(Self { stages: Subscribers::new(), reported: Vec::new(), withdrawn: Vec::new(), extra_v2_generation: 2 })
+            Ok(Self { stages: Subscribers::new(), reported: Vec::new(), withdraw_count: 0, extra_v2_generation: 2 })
         }
 
         #[tell]
@@ -1463,15 +1832,15 @@ mod tests {
         ) -> Result<(), Fault> {
             let who = *turn.from();
             if self.stages.subscribe(turn, who) {
-                turn.to(who).send(&StageControl::SetActiveStage(BoardStage::Project(ProjectId::new(42))))?;
+                turn.to(who).send(&StageControl::SetActive(true))?;
             }
             Ok(())
         }
 
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn report_state(&mut self, state: StageState) -> Result<(), Fault> {
-            self.reported.push(state);
+        fn publish_stage_state(&mut self, report: PublishStageState) -> Result<(), Fault> {
+            self.reported.push(report);
             Ok(())
         }
 
@@ -1483,8 +1852,8 @@ mod tests {
 
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn withdraw_stage_tools(&mut self, withdraw: WithdrawStageTools) -> Result<(), Fault> {
-            self.withdrawn.push(withdraw.project);
+        fn withdraw_stage_tools(&mut self, _: WithdrawStageTools) -> Result<(), Fault> {
+            self.withdraw_count = self.withdraw_count.saturating_add(1);
             Ok(())
         }
 
@@ -1539,7 +1908,6 @@ mod tests {
             "backdrops receive only initial BackdropControl messages"
         );
 
-        // A late observer receives both active upgrade notices on SubscribeObserver, and then live Ready updates.
         let engine_with_observer = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
             .with_cycle::<()>()
             .add_root::<StageBus>(&(), StageBusConfig)?
@@ -1568,7 +1936,8 @@ mod tests {
 
     #[test]
     fn stage_guest_narrow_protocol_addresses_stage_bus_and_survives_unrelated_bus_evolution() -> Result<(), Unheard> {
-        // Catches StageGuest drifting out of conformance with StageBus or freezing non-stage Desk/Queue handlers.
+        // Catches StageGuest drifting out of conformance with StageBus, losing buffered reports/offers before
+        // BindStageActor, or freezing non-stage Desk/Queue handlers.
         fn assert_conforms<T: Conforms<StageGuest>>() {}
         assert_conforms::<StageBus>();
         assert_conforms::<EvolvedStageBus>();
@@ -1584,8 +1953,18 @@ mod tests {
         let stage = harness.root::<NarrowStage>();
         let bus = harness.root::<StageBus>();
 
+        // NarrowStage subscribed, published state, and offered tools BEFORE host binding arrived; BindStageActor
+        // drains all buffered messages cleanly under the host-assigned durable ProjectId(42).
+        let narrow_path = ActorPath::from_root(&PathSegment::new(NarrowStage::NAME, &()));
+        harness.tell(bus, &BindStageActor { actor: narrow_path, stage: BoardStage::Project(ProjectId::new(42)) })?;
+        harness.settle();
+
         assert_eq!(harness.state(stage)?.offered, vec![StageToolsOffered::Accepted { revision: 1 }]);
-        assert!(harness.state(bus)?.stage_states.iter().any(|item| item.id == StageId::Project(ProjectId::new(42))));
+        assert!(
+            harness.state(bus)?.stage_states.iter().any(|item| {
+                item.id == StageId::Project(ProjectId::new(42)) && item.title.as_str() == "Narrow Demo"
+            })
+        );
 
         // Against an evolved StageBus that dropped every Desk/Queue/Backdrop/Upgrade handler and added private fields,
         // NarrowStage still resolves by KindKey + StageGuest::RELYING and communicates cleanly.
@@ -1603,30 +1982,103 @@ mod tests {
         let evolved_stage = evolved_harness.root::<NarrowStage>();
         let stage_state = evolved_harness.state(evolved_stage)?;
         assert_eq!(stage_state.offered, vec![StageToolsOffered::Accepted { revision: 1 }]);
-        assert_eq!(stage_state.controls, vec![StageControl::SetActiveStage(BoardStage::Project(ProjectId::new(42)))]);
+        assert_eq!(stage_state.controls, vec![StageControl::SetActive(true)]);
 
         let bus_state = evolved_harness.state(evolved_bus)?;
         assert_eq!(bus_state.reported.len(), 1);
-        assert_eq!(bus_state.withdrawn, vec![ProjectId::new(42)]);
+        assert_eq!(bus_state.withdraw_count, 1);
         assert_eq!(bus_state.extra_v2_generation, 2);
 
         Ok(())
     }
 
     #[test]
-    fn stage_codename_is_deterministic_distinct_and_replaces_boring_stage_numbers() {
-        // Catches duplicate default codenames across the first 500+ projects or regressions back to "Stage N".
-        use std::collections::BTreeSet;
+    fn host_assigned_bindings_isolate_two_instances_of_same_stage_actor_without_collision() -> Result<(), Unheard> {
+        // Catches two instances of the same guest stage colliding on a hardcoded ProjectId or receiving each other's
+        // SetActive / SetPaused / StepFrames / TriggerAction controls.
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<MultiStageProbe>(&1, MultiStageProbeConfig { title: Str::from_static("Pong Alpha") })?
+            .add_root::<MultiStageProbe>(&2, MultiStageProbeConfig { title: Str::from_static("Pong Beta") })?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        harness.settle();
 
-        assert_eq!(ProjectId::new(1).codename().as_str(), "Bubble Shiba");
-        assert_eq!(ProjectId::new(6).codename().as_str(), "Velvet Finch");
-        assert_ne!(ProjectId::new(6).codename().as_str(), "Stage 6");
+        let bus = harness.root::<StageBus>();
+        let probe_a = keyed_root::<MultiStageProbe>(&mut harness, 1);
+        let probe_b = keyed_root::<MultiStageProbe>(&mut harness, 2);
 
-        let mut seen = BTreeSet::new();
-        for number in 1..=600_u32 {
-            let name = ProjectId::new(number).codename();
-            assert!(!name.as_str().starts_with("Stage "), "unexpected boring title for {number}: {name}");
-            assert!(seen.insert(name.clone()), "collision at stage-{number}: {name}");
-        }
+        let ask_a = harness.ask(bus, &AllocateProjectId { min_project: ProjectId::new(10) })?;
+        let id_a = match harness.answer(ask_a)? {
+            Answered::Yes(id) => id,
+            other @ Answered::No(_) => panic!("AllocateProjectId failed: {other:?}"),
+        };
+        let ask_b = harness.ask(bus, &AllocateProjectId { min_project: ProjectId::new(10) })?;
+        let id_b = match harness.answer(ask_b)? {
+            Answered::Yes(id) => id,
+            other @ Answered::No(_) => panic!("AllocateProjectId failed: {other:?}"),
+        };
+        assert_eq!(id_a, ProjectId::new(10));
+        assert_eq!(id_b, ProjectId::new(11));
+
+        harness.tell(
+            bus,
+            &BindStageActor { actor: keyed_root_path::<MultiStageProbe>(1), stage: BoardStage::Project(id_a) },
+        )?;
+        harness.tell(
+            bus,
+            &BindStageActor { actor: keyed_root_path::<MultiStageProbe>(2), stage: BoardStage::Project(id_b) },
+        )?;
+        harness.settle();
+
+        let stages = &harness.state(bus)?.stage_states;
+        assert!(stages.iter().any(|s| s.id == StageId::Project(id_a) && s.title.as_str() == "Pong Alpha"));
+        assert!(stages.iter().any(|s| s.id == StageId::Project(id_b) && s.title.as_str() == "Pong Beta"));
+
+        // Select Alpha, pause, step, and trigger an action: ONLY Alpha receives those targeted controls.
+        harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(id_a)))?;
+        harness.tell(bus, &StageBusCommand::SetPaused(true))?;
+        harness.tell(bus, &StageBusCommand::StepFrames(3))?;
+        harness.tell(bus, &StageBusCommand::TriggerAction { stage: id_a, action: Str::from_static("playing") })?;
+        harness.settle();
+
+        assert_eq!(
+            harness.state(probe_a)?.received,
+            vec![
+                StageControl::SetActive(false),
+                StageControl::SetThemeDark(true),
+                StageControl::SetActive(true),
+                StageControl::SetPaused(true),
+                StageControl::StepFrames(3),
+                StageControl::TriggerAction(Str::from_static("playing")),
+            ]
+        );
+        assert_eq!(
+            harness.state(probe_b)?.received,
+            vec![StageControl::SetActive(false), StageControl::SetThemeDark(true)],
+            "Beta must remain untouched by Alpha's targeted controls"
+        );
+
+        // Switching to Beta deactivates Alpha and activates Beta; global theme broadcast reaches both.
+        harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(id_b)))?;
+        harness.tell(bus, &StageBusCommand::SetThemeDark(false))?;
+        harness.settle();
+
+        assert_eq!(
+            harness.state(probe_a)?.received.iter().rev().take(2).cloned().collect::<Vec<_>>(),
+            vec![StageControl::SetThemeDark(false), StageControl::SetActive(false)]
+        );
+        assert_eq!(
+            harness.state(probe_b)?.received,
+            vec![
+                StageControl::SetActive(false),
+                StageControl::SetThemeDark(true),
+                StageControl::SetActive(true),
+                StageControl::SetThemeDark(false),
+            ]
+        );
+
+        Ok(())
     }
 }
