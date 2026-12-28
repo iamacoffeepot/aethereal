@@ -8,7 +8,7 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageState, SubscribeStage};
+use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageGuest, StageState, SubscribeStage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Font;
@@ -231,7 +231,7 @@ impl Sandbox {
     }
 
     fn publish_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<StageBus>(())).send(&self.stage_state())?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&self.stage_state())?;
         Ok(())
     }
 }
@@ -356,11 +356,11 @@ impl aethereal_ui::DefaultPin for Sandbox {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_SANDBOX_WASM"));
 }
 
-#[actor(parent = Anywhere, key = u64, depends(StageBus), with(aethereal_ui::screen))]
+#[actor(parent = Anywhere, key = u64, depends(StageBus: StageGuest), with(aethereal_ui::screen))]
 impl Sandbox {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
-        turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let mut sandbox = Self {
             ui,
@@ -373,7 +373,7 @@ impl Sandbox {
             sim_tick: 0,
         };
         sandbox.spawn_burst(20);
-        turn.to(path::<StageBus>(())).send(&sandbox.stage_state())?;
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&sandbox.stage_state())?;
         Ok(sandbox)
     }
 

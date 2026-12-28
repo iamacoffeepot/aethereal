@@ -3,7 +3,9 @@
 use crate::Desk;
 use crate::styles::{
     horizontal_rim, lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text,
-    lens_tab_top_bar, remove_x_text, spacer, stage_lens_strip, stage_lens_strip_row,
+    lens_tab_top_bar, lens_tabs_row, remove_x_text, spacer, stage_lens_strip, stage_lens_strip_row,
+    stage_upgrade_tab_disabled_shell, stage_upgrade_tab_disabled_text, stage_upgrade_tab_failed_shell,
+    stage_upgrade_tab_failed_text, stage_upgrade_tab_inner, status_dot,
 };
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
@@ -121,6 +123,44 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                 }
             }
             Column { show: self.has_open_file_tab(), style: lens_tab_divider(self.theme) }
+            Row {
+                name: stage_upgrade_tabs,
+                show: self.has_stage_upgrades(),
+                style: lens_tabs_row,
+                items: self.stage_upgrade_tab_items() as upgrade key upgrade.index,
+                Row { style: lens_tabs_row,
+                    Column {
+                        show: upgrade.rebuilding,
+                        style: stage_upgrade_tab_disabled_shell(self.theme),
+                        Row { style: stage_upgrade_tab_inner,
+                            Column { style: status_dot(upgrade.dot_colour) }
+                            Text {
+                                style: stage_upgrade_tab_disabled_text(self.theme),
+                                text: upgrade.label,
+                            }
+                        }
+                    }
+                    Column {
+                        show: !upgrade.rebuilding,
+                        style: stage_upgrade_tab_failed_shell(self.theme, upgrade.selected),
+                        Button {
+                            style: lens_tab_btn {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.select_failed_stage_upgrade(upgrade.index),
+                            Row { style: stage_upgrade_tab_inner,
+                                Column { style: status_dot(upgrade.dot_colour) }
+                                Text {
+                                    style: stage_upgrade_tab_failed_text(self.theme, upgrade.selected),
+                                    text: upgrade.label,
+                                }
+                            }
+                        }
+                    }
+                    Column { style: lens_tab_divider(self.theme) }
+                }
+            }
             Column { style: spacer }
         }
         Column { style: horizontal_rim(self.header_rim()) }

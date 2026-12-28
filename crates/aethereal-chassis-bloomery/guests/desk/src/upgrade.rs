@@ -1,0 +1,494 @@
+//! Background stage-upgrade status tracking, disabled rebuilding tabs, and Tier 3 one-click agent port prompt
+//! dispatch for [`Desk`].
+
+use crate::Desk;
+use crate::items::{DrawerTab, QueuedMessage};
+use aethereal_actor::{Fault, Turn};
+use aethereal_bloomery_desk_ui::styles;
+use aethereal_bloomery_stage::{StageBusCommand, StageUpgradeNotice, StageUpgradeState};
+use aethereal_data::{Str, text};
+use aethereal_render::text::Colour;
+use core::fmt::Write as _;
+
+/// Calm prompt shown when an automatic background Sabi rebuild fails for an out-of-date stage.
+pub const STAGE_UPGRADE_FAILED_PROMPT: &str = "This project is out of date with this Bloomery version and failed to rebuild automatically — want me to port & rebuild it?";
+
+/// Status of one tracked stage-upgrade entry inside [`Desk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageUpgradeEntryStatus {
+    Rebuilding,
+    Failed { diagnostics: Str, diagnostic_lines: Vec<Str>, diagnostics_open: bool },
+}
+
+/// One stage currently rebuilding in the background or awaiting a user-triggered agent port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageUpgradeEntry {
+    pub stage_name: Str,
+    pub kind: Str,
+    pub branch: Str,
+    pub crate_dir: Str,
+    pub status: StageUpgradeEntryStatus,
+}
+
+/// Which failed stage-upgrade card is currently open in Desk's Chat pane.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum SelectedUpgradeCard {
+    #[default]
+    None,
+    Stage(Str),
+}
+
+/// Ephemeral stage-upgrade workbench state stored in [`Desk`]'s view cache.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StageUpgradeWorkbench {
+    entries: Vec<StageUpgradeEntry>,
+    selected: SelectedUpgradeCard,
+}
+
+impl StageUpgradeWorkbench {
+    /// Applies one incoming [`StageUpgradeNotice`] from `StageBus`.
+    pub fn apply_notice(&mut self, notice: StageUpgradeNotice) {
+        match notice.state {
+            StageUpgradeState::Rebuilding { stage_name, kind, branch, crate_dir } => {
+                let entry = StageUpgradeEntry {
+                    stage_name: stage_name.clone(),
+                    kind,
+                    branch,
+                    crate_dir,
+                    status: StageUpgradeEntryStatus::Rebuilding,
+                };
+                self.upsert(entry);
+                if matches!(&self.selected, SelectedUpgradeCard::Stage(open) if open == &stage_name) {
+                    self.selected = self.next_failed_selection();
+                }
+            }
+            StageUpgradeState::Failed { stage_name, kind, branch, crate_dir, diagnostics } => {
+                let diagnostic_lines = split_diagnostic_lines(diagnostics.as_str());
+                let entry = StageUpgradeEntry {
+                    stage_name: stage_name.clone(),
+                    kind,
+                    branch,
+                    crate_dir,
+                    status: StageUpgradeEntryStatus::Failed { diagnostics, diagnostic_lines, diagnostics_open: false },
+                };
+                self.upsert(entry);
+                if matches!(self.selected, SelectedUpgradeCard::None) {
+                    self.selected = SelectedUpgradeCard::Stage(stage_name);
+                }
+            }
+            StageUpgradeState::Ready { stage_name } => {
+                self.remove(stage_name.as_str());
+            }
+        }
+    }
+
+    /// Removes any tracked upgrade entry for `stage_name` and moves the open card selection if needed.
+    pub fn remove(&mut self, stage_name: &str) -> Option<StageUpgradeEntry> {
+        let pos = self.entries.iter().position(|entry| entry.stage_name.as_str() == stage_name)?;
+        let removed = self.entries.remove(pos);
+        if matches!(&self.selected, SelectedUpgradeCard::Stage(open) if open.as_str() == stage_name) {
+            self.selected = self.next_failed_selection();
+        }
+        Some(removed)
+    }
+
+    /// All tracked rebuilding or failed stage upgrades in insertion order.
+    #[must_use]
+    pub fn entries(&self) -> &[StageUpgradeEntry] {
+        &self.entries
+    }
+
+    /// Currently selected failed stage-upgrade entry, if any.
+    #[must_use]
+    pub fn selected_failed(&self) -> Option<&StageUpgradeEntry> {
+        let SelectedUpgradeCard::Stage(target) = &self.selected else {
+            return None;
+        };
+        self.entries
+            .iter()
+            .find(|entry| entry.stage_name == *target && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
+    }
+
+    /// Mutable access to the currently selected failed stage-upgrade entry, if any.
+    pub fn selected_failed_mut(&mut self) -> Option<&mut StageUpgradeEntry> {
+        let SelectedUpgradeCard::Stage(target) = &self.selected else {
+            return None;
+        };
+        let target_name = target.clone();
+        self.entries.iter_mut().find(|entry| {
+            entry.stage_name == target_name && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. })
+        })
+    }
+
+    /// Selects a failed stage-upgrade entry by `stage_name`.
+    pub fn select_failed(&mut self, stage_name: &Str) -> bool {
+        let exists = self.entries.iter().any(|entry| {
+            entry.stage_name == *stage_name && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. })
+        });
+        if exists {
+            self.selected = SelectedUpgradeCard::Stage(stage_name.clone());
+        }
+        exists
+    }
+
+    /// Whether `stage_name` is currently in `Rebuilding` state.
+    #[must_use]
+    pub fn is_rebuilding(&self, stage_name: &str) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.stage_name.as_str() == stage_name && matches!(entry.status, StageUpgradeEntryStatus::Rebuilding)
+        })
+    }
+
+    /// Whether `stage_name` is currently in `Failed` state.
+    #[must_use]
+    pub fn is_failed(&self, stage_name: &str) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.stage_name.as_str() == stage_name && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. })
+        })
+    }
+
+    fn upsert(&mut self, entry: StageUpgradeEntry) {
+        if let Some(existing) = self.entries.iter_mut().find(|item| item.stage_name == entry.stage_name) {
+            *existing = entry;
+        } else {
+            self.entries.push(entry);
+        }
+    }
+
+    fn next_failed_selection(&self) -> SelectedUpgradeCard {
+        self.entries
+            .iter()
+            .find(|entry| matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
+            .map_or(SelectedUpgradeCard::None, |entry| SelectedUpgradeCard::Stage(entry.stage_name.clone()))
+    }
+}
+
+/// View-model item rendered in `LensStrip` for one rebuilding or out-of-date stage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageUpgradeTabItem {
+    pub index: u64,
+    pub stage_name: Str,
+    pub label: Str,
+    pub rebuilding: bool,
+    pub selected: bool,
+    pub dot_colour: Colour,
+}
+
+/// One monospace line inside the collapsible/capped Sabi compiler diagnostics box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageUpgradeDiagnosticLine {
+    pub index: u64,
+    pub text: Str,
+}
+
+/// Builds a concise, self-contained Desk agent prompt instructing the agent to migrate an out-of-date stage crate to
+/// the current Bloomery Studio API, rebuild with Sabi, and re-deploy/queue for review.
+#[must_use]
+pub fn build_stage_port_prompt(stage_name: &str, kind: &str, branch: &str, crate_dir: &str, diagnostics: &str) -> Str {
+    let mut prompt = String::new();
+    let _ =
+        write!(prompt, "Port and rebuild the out-of-date stage `{stage_name}` for the current Bloomery Studio API.");
+    if !kind.trim().is_empty() {
+        let _ = write!(prompt, "\n- Actor kind: `{}`", kind.trim());
+    }
+    if !branch.trim().is_empty() {
+        let _ = write!(prompt, "\n- Source branch: `{}`", branch.trim());
+    }
+    if !crate_dir.trim().is_empty() {
+        let _ = write!(prompt, "\n- Crate directory: `{}`", crate_dir.trim());
+    }
+    prompt.push_str(
+        "\n\nInstructions:\n1. Inspect the stage crate source and migrate it to compile cleanly against the current Bloomery Studio API (if it connects to `StageBus`, declare `#[actor(..., depends(StageBus: StageGuest))]` and address `StageBus` via `path::<StageBus>(()).protocol::<StageGuest>()`).\n2. Rebuild with Sabi and verify the updated stage compiles cleanly.\n3. Queue the migrated stage for review and re-deployment via `submit_patch`.",
+    );
+    let trimmed_diag = diagnostics.trim();
+    if !trimmed_diag.is_empty() {
+        let _ = write!(prompt, "\n\nSabi compiler diagnostics from the automatic rebuild:\n```\n{trimmed_diag}\n```");
+    }
+    Str::from_owned(prompt)
+}
+
+fn split_diagnostic_lines(raw: &str) -> Vec<Str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    trimmed.lines().map(Str::copy_str).collect()
+}
+
+impl Desk {
+    /// Applies one incoming [`StageUpgradeNotice`] without stealing focus from Void/Desk or raising a red fault banner.
+    pub fn apply_stage_upgrade_notice(&mut self, notice: StageUpgradeNotice) {
+        self.drawer_cache.stage_upgrades.apply_notice(notice);
+    }
+
+    /// Tracked stage-upgrade entries (for tests and view helpers).
+    #[must_use]
+    pub fn stage_upgrade_entries(&self) -> &[StageUpgradeEntry] {
+        self.drawer_cache.stage_upgrades.entries()
+    }
+
+    /// Whether any stage is currently rebuilding in the background or awaiting an agent port.
+    #[must_use]
+    pub fn has_stage_upgrades(&self) -> bool {
+        !self.drawer_cache.stage_upgrades.entries().is_empty()
+    }
+
+    /// Whether `stage_name` is currently rebuilding in the background.
+    #[must_use]
+    pub fn is_stage_rebuilding(&self, stage_name: &str) -> bool {
+        self.drawer_cache.stage_upgrades.is_rebuilding(stage_name)
+    }
+
+    /// Whether `stage_name` failed automatic upgrade rebuild and awaits user action.
+    #[must_use]
+    pub fn is_stage_upgrade_failed(&self, stage_name: &str) -> bool {
+        self.drawer_cache.stage_upgrades.is_failed(stage_name)
+    }
+
+    /// Builds stage-upgrade tabs rendered inside `LensStrip`.
+    #[must_use]
+    pub fn stage_upgrade_tab_items(&self) -> Vec<StageUpgradeTabItem> {
+        let palette = styles::chrome(self.theme);
+        let selected_name = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage_name.as_str());
+        self.drawer_cache
+            .stage_upgrades
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let rebuilding = matches!(entry.status, StageUpgradeEntryStatus::Rebuilding);
+                let label = if rebuilding {
+                    text!("{} · Rebuilding…", entry.stage_name)
+                } else {
+                    text!("{} · Out of date", entry.stage_name)
+                };
+                let selected = !rebuilding && selected_name == Some(entry.stage_name.as_str());
+                let dot_colour = if rebuilding {
+                    Colour { alpha: 0.65, ..palette.ink_muted }
+                } else {
+                    palette.dot_working
+                };
+                StageUpgradeTabItem {
+                    index: idx as u64,
+                    stage_name: entry.stage_name.clone(),
+                    label,
+                    rebuilding,
+                    selected,
+                    dot_colour,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the calm inline stage-upgrade failure card is visible in Desk's Chat pane.
+    #[must_use]
+    pub fn show_stage_upgrade_card(&self) -> bool {
+        self.drawer_cache.stage_upgrades.selected_failed().is_some()
+    }
+
+    /// Header title for the open failed stage-upgrade card (`<stage-name> · Out of date`).
+    #[must_use]
+    pub fn stage_upgrade_card_title(&self) -> Str {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return Str::empty();
+        };
+        text!("{} · Out of date", entry.stage_name)
+    }
+
+    /// Concise guidance prompt shown inside the failed stage-upgrade card.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub const fn stage_upgrade_card_prompt(&self) -> &'static str {
+        STAGE_UPGRADE_FAILED_PROMPT
+    }
+
+    /// Compact provenance metadata line (`kind`, `branch`, `crate`) for the selected failed stage.
+    #[must_use]
+    pub fn stage_upgrade_card_meta(&self) -> Str {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return Str::empty();
+        };
+        let mut parts: Vec<Str> = Vec::new();
+        if !entry.kind.is_empty() {
+            parts.push(text!("kind: {}", entry.kind));
+        }
+        if !entry.branch.is_empty() {
+            parts.push(text!("branch: {}", entry.branch));
+        }
+        if !entry.crate_dir.is_empty() {
+            parts.push(text!("crate: {}", entry.crate_dir));
+        }
+        if parts.is_empty() {
+            return Str::empty();
+        }
+        let joined = parts.iter().map(Str::as_str).collect::<Vec<_>>().join(" · ");
+        Str::from_owned(joined)
+    }
+
+    /// Whether provenance metadata is non-empty for the open upgrade card.
+    #[must_use]
+    pub fn stage_upgrade_has_meta(&self) -> bool {
+        !self.stage_upgrade_card_meta().is_empty()
+    }
+
+    /// Whether the selected failed stage has Sabi compiler diagnostics to display.
+    #[must_use]
+    pub fn stage_upgrade_has_diagnostics(&self) -> bool {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return false;
+        };
+        match &entry.status {
+            StageUpgradeEntryStatus::Failed { diagnostic_lines, .. } => !diagnostic_lines.is_empty(),
+            StageUpgradeEntryStatus::Rebuilding => false,
+        }
+    }
+
+    /// Whether the collapsible Sabi diagnostics box is currently expanded.
+    #[must_use]
+    pub fn stage_upgrade_diagnostics_open(&self) -> bool {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return false;
+        };
+        match &entry.status {
+            StageUpgradeEntryStatus::Failed { diagnostic_lines, diagnostics_open, .. } => {
+                *diagnostics_open && !diagnostic_lines.is_empty()
+            }
+            StageUpgradeEntryStatus::Rebuilding => false,
+        }
+    }
+
+    /// Toggle button label for the collapsible compiler diagnostics box.
+    #[must_use]
+    pub fn stage_upgrade_diagnostics_toggle_label(&self) -> Str {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return Str::empty();
+        };
+        match &entry.status {
+            StageUpgradeEntryStatus::Failed { diagnostic_lines, diagnostics_open, .. } => {
+                if *diagnostics_open {
+                    Str::from_static("Hide diagnostics")
+                } else {
+                    text!("Show diagnostics ({} lines)", diagnostic_lines.len())
+                }
+            }
+            StageUpgradeEntryStatus::Rebuilding => Str::empty(),
+        }
+    }
+
+    /// Diagnostic lines for the capped scrollable diagnostics box.
+    #[must_use]
+    pub fn stage_upgrade_diagnostic_lines(&self) -> Vec<StageUpgradeDiagnosticLine> {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return Vec::new();
+        };
+        match &entry.status {
+            StageUpgradeEntryStatus::Failed { diagnostic_lines, .. } => diagnostic_lines
+                .iter()
+                .enumerate()
+                .map(|(idx, line)| StageUpgradeDiagnosticLine { index: idx as u64, text: line.clone() })
+                .collect(),
+            StageUpgradeEntryStatus::Rebuilding => Vec::new(),
+        }
+    }
+
+    /// Opens the calm upgrade notice card for the failed stage tab at `index`.
+    pub fn select_failed_stage_upgrade_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let found = self
+            .drawer_cache
+            .stage_upgrades
+            .entries()
+            .get(idx)
+            .filter(|entry| matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
+            .map(|entry| entry.stage_name.clone());
+        let Some(stage_name) = found else {
+            return Ok(());
+        };
+        self.select_failed_stage_upgrade_by_name(&stage_name, turn)
+    }
+
+    /// Opens the calm upgrade notice card for a failed stage by name and reveals the Chat pane.
+    pub fn select_failed_stage_upgrade_by_name(
+        &mut self,
+        stage_name: &Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !self.drawer_cache.stage_upgrades.select_failed(stage_name) {
+            return Ok(());
+        }
+        self.drawer_tab = DrawerTab::Chat;
+        self.chat_open = true;
+        if !self.right_panel_open() {
+            self.restore();
+            self.sync_stage_rect(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Toggles the collapsible compiler diagnostics box on the open failed stage-upgrade card.
+    pub fn toggle_stage_upgrade_diagnostics_impl(&mut self) {
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed_mut() else {
+            return;
+        };
+        if let StageUpgradeEntryStatus::Failed { diagnostics_open, .. } = &mut entry.status {
+            *diagnostics_open = !*diagnostics_open;
+        }
+    }
+
+    /// Dismisses the currently open failed stage-upgrade notice cleanly.
+    pub fn dismiss_failed_stage_upgrade_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage_name.clone());
+        let Some(stage_name) = selected else {
+            return Ok(());
+        };
+        let _ = self.drawer_cache.stage_upgrades.remove(stage_name.as_str());
+        self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage_name), turn)
+    }
+
+    /// Dispatches a pre-seeded migration prompt through Desk's existing chat submission path for the open failed stage.
+    pub fn port_failed_stage_with_agent_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage_name.clone());
+        let Some(stage_name) = selected else {
+            return Ok(());
+        };
+        let Some(entry) = self.drawer_cache.stage_upgrades.remove(stage_name.as_str()) else {
+            return Ok(());
+        };
+        let diagnostics = match entry.status {
+            StageUpgradeEntryStatus::Failed { diagnostics, .. } => diagnostics,
+            StageUpgradeEntryStatus::Rebuilding => Str::empty(),
+        };
+        let prompt = build_stage_port_prompt(
+            entry.stage_name.as_str(),
+            entry.kind.as_str(),
+            entry.branch.as_str(),
+            entry.crate_dir.as_str(),
+            diagnostics.as_str(),
+        );
+        self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage_name), turn)?;
+        self.drawer_tab = DrawerTab::Chat;
+        self.chat_open = true;
+        if !self.right_panel_open() {
+            self.restore();
+            self.sync_stage_rect(turn)?;
+        }
+
+        let id = self.next_queued_message_id;
+        self.next_queued_message_id = self.next_queued_message_id.saturating_add(1);
+        let queued = QueuedMessage {
+            id,
+            text: prompt,
+            attachments: Str::empty(),
+            strokes: Vec::new(),
+            pins: Vec::new(),
+            media: Vec::new(),
+        };
+        if self.is_active_chat_running() {
+            self.queued_messages.push(queued);
+            return Ok(());
+        }
+        self.dispatch_queued_message(queued, turn)
+    }
+}

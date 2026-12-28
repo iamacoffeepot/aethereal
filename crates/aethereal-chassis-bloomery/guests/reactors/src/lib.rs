@@ -193,7 +193,7 @@ or integer in `style!`), `grow`, `shrink`, `wrap`, `justify_content` (`Distribut
 change => self.on_change(), submit => self.on_submit() }` (`on_change` takes `String`); \
 `Slider { style: s, value: self.v, min: 0.0, max: 100.0, step: 1.0, change => self.on_slide() }` (`f32`); \
 `Toggle { style: s, on: self.b, change => self.on_toggle() }` (`bool`); \
-`Bar { style: s, fraction: self.pct, fill: Fill::Right }`.\n- Animation (`Tick`): call `turn.subscribe::<Tick>();` inside `begin`, then add `#[on] fn tick(&mut self, tick: Tick, \
+`Bar { style: s, fraction: self.pct, fill: Fill::Right }`.\n- Stage bus (`StageGuest`): interactive stages that subscribe to `StageBus` should declare `#[actor(parent = Anywhere, key = u64, depends(StageBus: StageGuest), with(aethereal_ui::screen))]` and address it via `path::<StageBus>(()).protocol::<StageGuest>()` (for `SubscribeStage`, `StageState`, `OfferStageTools`, and `WithdrawStageTools`) so compiled stage `.wasm` modules stay compatible across Bloomery Studio upgrades.\n- Animation (`Tick`): call `turn.subscribe::<Tick>();` inside `begin`, then add `#[on] fn tick(&mut self, tick: Tick, \
 _: &mut Turn<'_, Self>) -> Result<(), Fault>` inside `#[actor(...)] impl MyScreen` (`let dt = tick.delta_nanos as f32 * 1e-9;`).\n- Keyboard (`Controls`): implement `const HOTKEYS: &'static [&'static str] = &[\"KeyW\", \"KeyS\", \"ArrowUp\", \
 \"ArrowDown\", \"Space\"];` and `fn key(&mut self, _: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault>` \
 (`key.code` is physical key like `\"KeyW\"`/`\"ArrowUp\"`/`\"Enter\"`/`\"Escape\"`, `key.key` is layout text, \

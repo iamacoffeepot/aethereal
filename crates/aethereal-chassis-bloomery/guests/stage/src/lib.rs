@@ -12,6 +12,7 @@ mod review;
 mod sabi;
 mod swarm;
 mod tools;
+mod upgrade;
 
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
@@ -48,8 +49,9 @@ pub use tools::{
     StageToolsHearing, StageToolsOffered, SubscribeAllStageTools, SubscribeStageTools, UnsubscribeAllStageTools,
     UnsubscribeStageTools, WithdrawStageTools,
 };
+pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 
-use aethereal_actor::{Beginning, Ended, Fault, Held, Reply, Speaks, Subscribers, Turn, actor};
+use aethereal_actor::{Beginning, Conforms, Ended, Fault, Held, Reply, Speaks, Subscribers, Turn, actor, protocol};
 use aethereal_data::{Bound, Plain, Str, text};
 use core::mem;
 use std::collections::BTreeMap;
@@ -289,6 +291,8 @@ pub enum StageBusCommand {
     Agent(StageAgentAction),
     Git(StageGitAction),
     Swarm(StageSwarmAction),
+    /// Dismisses a failed stage-upgrade notice for `stage_name` so it stays hidden across Desk reloads.
+    DismissStageUpgrade(Str),
 }
 
 /// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `CorkBoard`.
@@ -374,7 +378,21 @@ pub struct StageBusConfig;
 
 type StageHearing = (StageControl,);
 type BackdropHearing = (BackdropControl,);
-type ObserverHearing = (StageHubSnapshot, StageRuntimeFault);
+/// Narrow protocol covering the user-stage-facing messages on [`StageBus`].
+///
+/// User stage crates declare `#[actor(..., depends(StageBus: StageGuest))]` and address [`StageBus`] through
+/// `path::<StageBus>(()).protocol::<StageGuest>()`. Only `StageGuest`'s reliances are frozen into the guest's declared
+/// metadata, so Desk, Queue, Review, Backdrop, Git, Swarm, and upgrade handlers evolving on [`StageBus`] never break
+/// pre-compiled user stage `.wasm` modules.
+#[protocol(
+    SubscribeStage,
+    StageState,
+    OfferStageTools(answers = StageToolsOffered),
+    WithdrawStageTools,
+)]
+pub struct StageGuest;
+
+type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
@@ -461,6 +479,7 @@ pub struct StageBus {
     backdrop_visible: bool,
     next_file_diff_request: u64,
     pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
+    stage_upgrades: BTreeMap<Str, StageUpgradeNotice>,
 }
 
 impl StageBus {
@@ -723,6 +742,7 @@ impl StageBus {
             backdrop_visible: true,
             next_file_diff_request: 1,
             pending_file_diffs: BTreeMap::new(),
+            stage_upgrades: BTreeMap::new(),
         })
     }
 
@@ -805,6 +825,9 @@ impl StageBus {
         let who = *turn.from();
         if self.observers.subscribe(turn, who) {
             turn.to(who).send(&self.snapshot())?;
+            for notice in self.stage_upgrades.values() {
+                turn.to(who).send(notice)?;
+            }
         }
         Ok(())
     }
@@ -871,6 +894,20 @@ impl StageBus {
     #[tell]
     fn report_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(&self.observers).send(&fault)?;
+        Ok(())
+    }
+
+    #[tell]
+    fn report_stage_upgrade(&mut self, notice: StageUpgradeNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match &notice.state {
+            StageUpgradeState::Rebuilding { stage_name, .. } | StageUpgradeState::Failed { stage_name, .. } => {
+                self.stage_upgrades.insert(stage_name.clone(), notice.clone());
+            }
+            StageUpgradeState::Ready { stage_name } => {
+                self.stage_upgrades.remove(stage_name);
+            }
+        }
+        turn.to(&self.observers).send(&notice)?;
         Ok(())
     }
 
@@ -999,6 +1036,9 @@ impl StageBus {
             StageBusCommand::Swarm(action) => {
                 self.dispatch_swarm_action(&action, turn)?;
             }
+            StageBusCommand::DismissStageUpgrade(stage_name) => {
+                self.stage_upgrades.remove(&stage_name);
+            }
         }
         Ok(())
     }
@@ -1079,6 +1119,11 @@ impl StageBus {
     }
 }
 
+const _: () = {
+    const fn assert_stage_bus_conforms_to_stage_guest<T: Conforms<StageGuest>>() {}
+    assert_stage_bus_conforms_to_stage_guest::<StageBus>();
+};
+
 #[cfg(feature = "host")]
 impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBus {
     const SECTION: &'static str = "stage";
@@ -1099,13 +1144,18 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        BackdropControl, StageBus, StageBusCommand, StageBusConfig, StageControl, SubscribeBackdrop, SubscribeStage,
-        VOID_STAGE_ID,
+        BackdropControl, OfferStageTools, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest,
+        StageHubSnapshot, StageRuntimeFault, StageState, StageToolsOffered, StageUpgradeNotice, StageUpgradeState,
+        SubscribeBackdrop, SubscribeObserver, SubscribeStage, VOID_STAGE_ID, WithdrawStageTools,
     };
-    use aethereal_actor::{Beginning, Fault, Turn, actor, path};
+    use aethereal_actor::{
+        Answered, Beginning, Conforms, Ended, Fault, Listed, Speaks, Subscribers, Turn, actor, path,
+    };
     use aethereal_data::{Bound, Plain, Str};
+    use aethereal_data::{Schema, SchemaNodes};
     use aethereal_substrate::Engine;
     use aethereal_substrate::harness::{Bench, Harness, Unheard};
+    use aethereal_tools::{Call, Called, Output, ToolSheet};
     use std::num::NonZeroUsize;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -1199,6 +1249,289 @@ mod tests {
             ],
             "backdrop subscribers must receive initial state plus visibility and theme transitions"
         );
+
+        Ok(())
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.observer_probe_config")]
+    struct ObserverProbeConfig;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.observer_probe")]
+    struct ObserverProbe {
+        snapshots: Vec<StageHubSnapshot>,
+        faults: Vec<StageRuntimeFault>,
+        upgrades: Vec<StageUpgradeNotice>,
+    }
+
+    #[actor(depends(StageBus))]
+    impl ObserverProbe {
+        fn begin(_: ObserverProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
+            Ok(Self { snapshots: Vec::new(), faults: Vec::new(), upgrades: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_snapshot(&mut self, snapshot: StageHubSnapshot) -> Result<(), Fault> {
+            self.snapshots.push(snapshot);
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_fault(&mut self, fault: StageRuntimeFault) -> Result<(), Fault> {
+            self.faults.push(fault);
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_upgrade(&mut self, notice: StageUpgradeNotice) -> Result<(), Fault> {
+            self.upgrades.push(notice);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.narrow_stage_config")]
+    struct NarrowStageConfig;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.narrow_stage")]
+    struct NarrowStage {
+        controls: Vec<StageControl>,
+        offered: Vec<StageToolsOffered>,
+    }
+
+    #[actor(depends(StageBus: StageGuest))]
+    impl NarrowStage {
+        fn begin(_: NarrowStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let bus = path::<StageBus>(()).protocol::<StageGuest>();
+            let state = StageState {
+                id: Str::from_static("narrow-demo"),
+                title: Str::from_static("Narrow Demo"),
+                summary: Str::from_static("Connected via StageGuest"),
+                actions: Vec::new(),
+                paused: false,
+                active: false,
+                tick: 1,
+                is_blank: false,
+            };
+            let offer = OfferStageTools {
+                stage_id: Str::from_static("narrow-demo"),
+                tools: vec![ToolSheet::json::<StageBusConfig>(
+                    Str::from_static("ping_stage"),
+                    Str::from_static("Ping narrow demo"),
+                    Output::Value(SchemaNodes::of(&StageBusConfig::SHAPE)),
+                )],
+                worker: turn.me().protocol(),
+            };
+            turn.to(bus).send(&SubscribeStage)?.send(&state)?.ask_bare(&offer)?;
+            Ok(Self { controls: Vec::new(), offered: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_control(&mut self, control: StageControl) -> Result<(), Fault> {
+            self.controls.push(control);
+            Ok(())
+        }
+
+        #[request]
+        #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+        fn on_tool_call(&mut self, _: Call) -> Result<Called, Fault> {
+            Ok(Called::Refused(Str::from_static("stub")))
+        }
+
+        #[answer]
+        fn on_offered(
+            &mut self,
+            answered: Answered<StageToolsOffered>,
+            turn: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            if let Answered::Yes(reply) = answered {
+                self.offered.push(reply);
+                let bus = path::<StageBus>(()).protocol::<StageGuest>();
+                turn.to(bus).send(&WithdrawStageTools { stage_id: Str::from_static("narrow-demo") })?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Evolved `StageBus` mock carrying the exact same `KindName` (`"bloomery.stage.bus"`) and extra private state,
+    /// with every non-`StageGuest` Desk/Queue/Backdrop/Upgrade handler dropped to prove `NarrowStage` survives.
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.bus")]
+    struct EvolvedStageBus {
+        stages: Subscribers<(StageControl,)>,
+        reported: Vec<StageState>,
+        withdrawn: Vec<Str>,
+        extra_v2_generation: u64,
+    }
+
+    #[actor]
+    impl EvolvedStageBus {
+        #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
+        fn begin(_: StageBusConfig) -> Result<Self, Fault> {
+            Ok(Self { stages: Subscribers::new(), reported: Vec::new(), withdrawn: Vec::new(), extra_v2_generation: 2 })
+        }
+
+        #[tell]
+        fn subscribe_stage(
+            &mut self,
+            _: SubscribeStage,
+            turn: &mut Turn<'_, Self, Speaks<(StageControl,)>>,
+        ) -> Result<(), Fault> {
+            let who = *turn.from();
+            if self.stages.subscribe(turn, who) {
+                turn.to(who).send(&StageControl::SetActiveStage(Str::from_static("narrow-demo")))?;
+            }
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn report_state(&mut self, state: StageState) -> Result<(), Fault> {
+            self.reported.push(state);
+            Ok(())
+        }
+
+        #[request]
+        #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+        fn offer_stage_tools(&mut self, _: OfferStageTools) -> Result<StageToolsOffered, Fault> {
+            Ok(StageToolsOffered::Accepted { revision: 1 })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn withdraw_stage_tools(&mut self, withdraw: WithdrawStageTools) -> Result<(), Fault> {
+            self.withdrawn.push(withdraw.stage_id);
+            Ok(())
+        }
+
+        #[ended]
+        #[allow(clippy::unnecessary_wraps, reason = "actor ended handler returns Result")]
+        fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
+            self.stages.ended(&ended);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stage_upgrade_notices_route_only_to_observers_and_replay_for_late_subscribers() -> Result<(), Unheard> {
+        // Catches upgrade status notices leaking into user stages or being lost when Desk subscribes after Boot.
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<StageProbe>(&(), StageProbeConfig)?
+            .add_root::<BackdropProbe>(&(), BackdropProbeConfig)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        harness.settle();
+        let bus = harness.root::<StageBus>();
+        let stage = harness.root::<StageProbe>();
+        let backdrop = harness.root::<BackdropProbe>();
+
+        let rebuilding = StageUpgradeNotice {
+            state: StageUpgradeState::Rebuilding {
+                stage_name: Str::from_static("my-stage"),
+                kind: Str::from_static("bloomery.my_stage"),
+                branch: Str::from_static("engine/main"),
+                crate_dir: Str::from_static("crates/my-stage"),
+            },
+        };
+        let failed = StageUpgradeNotice {
+            state: StageUpgradeState::Failed {
+                stage_name: Str::from_static("broken-stage"),
+                kind: Str::from_static("bloomery.broken"),
+                branch: Str::from_static("branch/desk-broken"),
+                crate_dir: Str::from_static("crates/broken-stage"),
+                diagnostics: Str::from_static("error[E0425]: cannot find value"),
+            },
+        };
+        harness.tell(bus, &rebuilding)?;
+        harness.tell(bus, &failed)?;
+        harness.settle();
+
+        assert_eq!(harness.state(stage)?.received.len(), 2, "user stages receive only initial StageControl messages");
+        assert_eq!(
+            harness.state(backdrop)?.received.len(),
+            2,
+            "backdrops receive only initial BackdropControl messages"
+        );
+
+        // A late observer receives both active upgrade notices on SubscribeObserver, and then live Ready updates.
+        let engine_with_observer = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<ObserverProbe>(&(), ObserverProbeConfig)?
+            .ready();
+        let mut obs_harness = Harness::<Bench>::bare(engine_with_observer)?;
+        obs_harness.settle();
+        let obs_bus = obs_harness.root::<StageBus>();
+        let obs = obs_harness.root::<ObserverProbe>();
+
+        obs_harness.tell(obs_bus, &rebuilding)?;
+        let ready = StageUpgradeNotice { state: StageUpgradeState::Ready { stage_name: Str::from_static("my-stage") } };
+        obs_harness.tell(obs_bus, &ready)?;
+        obs_harness.tell(obs_bus, &failed)?;
+        obs_harness.settle();
+
+        assert_eq!(obs_harness.state(obs)?.upgrades, vec![rebuilding, ready, failed]);
+        assert!(obs_harness.state(obs)?.faults.is_empty());
+
+        obs_harness.tell(obs_bus, &StageBusCommand::DismissStageUpgrade(Str::from_static("broken-stage")))?;
+        obs_harness.settle();
+        assert!(obs_harness.state(obs_bus)?.stage_upgrades.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn stage_guest_narrow_protocol_addresses_stage_bus_and_survives_unrelated_bus_evolution() -> Result<(), Unheard> {
+        // Catches StageGuest drifting out of conformance with StageBus or freezing non-stage Desk/Queue handlers.
+        fn assert_conforms<T: Conforms<StageGuest>>() {}
+        assert_conforms::<StageBus>();
+        assert_conforms::<EvolvedStageBus>();
+        assert_eq!(StageGuest::RELYING.len(), 4, "StageGuest freezes strictly the 4 user-stage messages");
+
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<NarrowStage>(&(), NarrowStageConfig)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        harness.settle();
+        let stage = harness.root::<NarrowStage>();
+        let bus = harness.root::<StageBus>();
+
+        assert_eq!(harness.state(stage)?.offered, vec![StageToolsOffered::Accepted { revision: 1 }]);
+        assert!(harness.state(bus)?.stage_states.iter().any(|item| item.id.as_str() == "narrow-demo"));
+
+        // Against an evolved StageBus that dropped every Desk/Queue/Backdrop/Upgrade handler and added private fields,
+        // NarrowStage still resolves by KindKey + StageGuest::RELYING and communicates cleanly.
+        let mut evolved = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0).ready();
+        let Ok(_) = evolved.add_root::<EvolvedStageBus>(&(), StageBusConfig) else {
+            panic!("evolved StageBus begins");
+        };
+        let Ok(_) = evolved.add_root::<NarrowStage>(&(), NarrowStageConfig) else {
+            panic!("NarrowStage spawns against evolved StageBus with unrelated handlers dropped");
+        };
+        let mut evolved_harness = Harness::<Bench>::bare(evolved)?;
+        evolved_harness.settle();
+
+        let evolved_bus = evolved_harness.root::<EvolvedStageBus>();
+        let evolved_stage = evolved_harness.root::<NarrowStage>();
+        let stage_state = evolved_harness.state(evolved_stage)?;
+        assert_eq!(stage_state.offered, vec![StageToolsOffered::Accepted { revision: 1 }]);
+        assert_eq!(stage_state.controls, vec![StageControl::SetActiveStage(Str::from_static("narrow-demo"))]);
+
+        let bus_state = evolved_harness.state(evolved_bus)?;
+        assert_eq!(bus_state.reported.len(), 1);
+        assert_eq!(bus_state.withdrawn, vec![Str::from_static("narrow-demo")]);
+        assert_eq!(bus_state.extra_v2_generation, 2);
 
         Ok(())
     }

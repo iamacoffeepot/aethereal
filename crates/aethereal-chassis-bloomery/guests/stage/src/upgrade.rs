@@ -1,0 +1,36 @@
+//! Typed stage-upgrade lifecycle notices routed from `Boot` through [`StageBus`](super::StageBus) exclusively to
+//! Studio observers (`Desk`), never broadcast to unrelated user stages.
+
+use aethereal_data::{Plain, Str};
+
+/// Lifecycle state of one stale deployed stage rebuilding against an updated Bloomery Studio `BASE_LAYER`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.upgrade_state")]
+pub enum StageUpgradeState {
+    /// Stale stage is queued or rebuilding in the background against the updated Bloomery `BASE_LAYER`.
+    Rebuilding { stage_name: Str, kind: Str, branch: Str, crate_dir: Str },
+    /// Source-breaking upgrade where automatic Sabi compilation failed; carries concise compiler diagnostics so
+    /// `Desk` can offer a calm one-click agent port.
+    Failed { stage_name: Str, kind: Str, branch: Str, crate_dir: Str, diagnostics: Str },
+    /// Rebuilt stage compiled and pinned live; clears any rebuilding or failed badge.
+    Ready { stage_name: Str },
+}
+
+impl StageUpgradeState {
+    /// Stage pin name this upgrade state describes.
+    #[must_use]
+    pub const fn stage_name(&self) -> &Str {
+        match self {
+            Self::Rebuilding { stage_name, .. } | Self::Failed { stage_name, .. } | Self::Ready { stage_name } => {
+                stage_name
+            }
+        }
+    }
+}
+
+/// Typed stage-upgrade status notice sent to [`StageBus`](super::StageBus) and routed exclusively to `Desk` observers.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.upgrade_notice")]
+pub struct StageUpgradeNotice {
+    pub state: StageUpgradeState,
+}

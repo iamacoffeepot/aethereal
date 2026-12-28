@@ -417,4 +417,169 @@ aethereal_ui::style! {
         height: Length::Pixels(18.0),
         shrink: 0.0,
     }
+    /// Disabled, non-focus-stealing tab shell in `stage_lens_strip` for a stage rebuilding in the background.
+    pub stage_upgrade_tab_disabled_shell(theme: WorkbenchTheme) {
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
+        min_width: Length::Pixels(72.0),
+        max_width: Length::Pixels(240.0),
+        radius: 0.0,
+        background: Colour { alpha: 0.35, ..chrome(theme).card_bg },
+        justify_content: Distribute::Center,
+        align_items: Alignment::Stretch,
+        shrink: 1.0,
+    }
+    /// Calm clickable tab shell in `stage_lens_strip` for an out-of-date stage that failed automatic rebuild.
+    pub stage_upgrade_tab_failed_shell(theme: WorkbenchTheme, selected: bool) {
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
+        min_width: Length::Pixels(72.0),
+        max_width: Length::Pixels(240.0),
+        radius: 0.0,
+        background: if selected { chrome(theme).sidebar_bg } else { Colour::CLEAR },
+        justify_content: Distribute::Center,
+        align_items: Alignment::Stretch,
+        shrink: 1.0,
+    }
+    /// Inner horizontal row inside a stage-upgrade tab holding a quiet status dot and label.
+    pub stage_upgrade_tab_inner {
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 3.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(9.0, 9.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 1.0,
+    }
+    /// Muted label inside a disabled `<stage> · Rebuilding…` tab.
+    pub stage_upgrade_tab_disabled_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: Colour { alpha: 0.72, ..chrome(theme).ink_muted },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Calm label inside a clickable `<stage> · Out of date` tab.
+    pub stage_upgrade_tab_failed_text(theme: WorkbenchTheme, selected: bool) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: if selected { chrome(theme).ink_primary } else { chrome(theme).ink_secondary },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Outer padding wrapper for the calm inline stage-upgrade notice card inside the Desk Chat pane.
+    pub stage_upgrade_card_wrap {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 8.0, 4.0),
+        shrink: 0.0,
+    }
+    /// Calm inline card shown when a stale deployed stage failed automatic Sabi rebuild after a Studio update.
+    pub stage_upgrade_card(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 9.0, 9.0),
+        gap: gap(0.0, 7.0),
+        radius: 8.0,
+        background: palette.card_bg,
+        border: Border { width: 1.0, colour: palette.card_border },
+        shrink: 0.0,
+    }
+    /// Header row inside `stage_upgrade_card` pairing the status dot and `<stage> · Out of date` title.
+    pub stage_upgrade_card_header {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Title inside `stage_upgrade_card`.
+    pub stage_upgrade_card_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Concise guidance copy inside `stage_upgrade_card`.
+    pub stage_upgrade_card_body(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: chrome(theme).ink_secondary,
+    }
+    /// Quiet monospace provenance metadata (`kind`, `branch`, `crate`) inside `stage_upgrade_card`.
+    pub stage_upgrade_card_meta(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+    }
+    /// Quiet hairline-outlined toggle button for collapsing or expanding Sabi compiler diagnostics.
+    pub stage_upgrade_diag_toggle(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(22.0),
+        radius: 5.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: palette.card_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `stage_upgrade_diag_toggle`.
+    pub stage_upgrade_diag_toggle_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Capped scrollable box rendering Sabi compiler diagnostics inside `stage_upgrade_card`.
+    pub stage_upgrade_diag_scroll(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        max_height: Length::Pixels(136.0),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        gap: gap(0.0, 2.0),
+        radius: 6.0,
+        background: palette.input_bg,
+        border: Border { width: 1.0, colour: palette.card_border },
+        colour: palette.scroll_thumb,
+        shrink: 0.0,
+    }
+    /// Monospace diagnostic line inside `stage_upgrade_diag_scroll`.
+    pub stage_upgrade_diag_line(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+    }
+    /// Wrapping action row holding the hairline-outlined `Port & rebuild with agent` and `Dismiss` buttons.
+    pub stage_upgrade_action_row {
+        width: Length::Share(1.0),
+        gap: gap(8.0, 6.0),
+        wrap: true,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Quiet 1px neutral hairline-outlined inline button inside `stage_upgrade_card`.
+    pub stage_upgrade_action_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(26.0),
+        radius: 6.0,
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: palette.card_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Text inside `stage_upgrade_action_btn`.
+    pub stage_upgrade_action_text(theme: WorkbenchTheme, primary: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if primary { palette.ink_primary } else { palette.ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
 }

@@ -12,6 +12,7 @@ use aethereal_bloomery_build::{BaseLayer, BuildGraph, BuildStatus, SabiToolchain
 use aethereal_bloomery_journal::{Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Ref, Seq};
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
+use aethereal_bloomery_stage::{StageBus, StageUpgradeNotice, StageUpgradeState};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, StagePinLayer, StagePinned};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
@@ -24,6 +25,9 @@ use std::collections::BTreeMap;
 
 /// Maximum input/output bytes decoded from `BuildTools` tool calls during upgrade rebuilds.
 const TOOL_OUTPUT_BYTES: usize = 4 << 20;
+
+/// Maximum UTF-8 byte length carried in a [`StageUpgradeState::Failed`] diagnostics payload.
+const MAX_UPGRADE_DIAGNOSTICS_BYTES: usize = 4_096;
 
 /// Timeout in milliseconds for waiting on one Sabi auto-rebuild of a stale restored stage.
 const REBUILD_WAIT_TIMEOUT_MILLIS: u32 = 180_000;
@@ -67,6 +71,8 @@ pub enum RebuildToolStep {
 #[kind(name = "bloomery.boot.pending_stage_rebuild")]
 pub struct PendingStageRebuild {
     pub label: Str,
+    pub branch: Str,
+    pub crate_dir: Str,
     pub sources: Vec<RebuildSource>,
     pub pins: Vec<RestoredPin>,
     pub failure_detail: Str,
@@ -182,12 +188,16 @@ impl<D: DefaultPins> Boot<D> {
             return false;
         }
         turn.log(Level::Info, format_args!("rebuilding stale deployed stage `{label}` for updated Bloomery Studio..."));
-        self.pending_rebuilds.push(PendingStageRebuild {
+        let entry = PendingStageRebuild {
             label,
+            branch: group.branch.clone(),
+            crate_dir: group.crate_dir.clone(),
             sources: group.rebuild_sources.clone(),
             pins,
             failure_detail,
-        });
+        };
+        Self::emit_stage_upgrade_rebuilding(&entry, turn);
+        self.pending_rebuilds.push(entry);
 
         true
     }
@@ -338,7 +348,7 @@ impl<D: DefaultPins> Boot<D> {
         answered: Answered<ArtifactRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (current_gen, tools_revision, rebuild, module_index, rebuilt_modules) =
+        let (current_gen, tools_revision, mut rebuild, module_index, rebuilt_modules) =
             match mem::take(&mut self.active_rebuild) {
                 ActiveRebuild::ReadingGraph { generation, tools_revision, rebuild, module_index, rebuilt_modules } => {
                     (generation, tools_revision, rebuild, module_index, rebuilt_modules)
@@ -374,6 +384,9 @@ impl<D: DefaultPins> Boot<D> {
             .node(origin.target.as_str())
             .and_then(|node| node.source_root.as_ref())
             .map_or_else(Str::empty, |dir| Str::copy_str(dir.as_str()));
+        if !crate_dir.is_empty() && rebuild.crate_dir.is_empty() {
+            rebuild.crate_dir = crate_dir.clone();
+        }
 
         self.dispatch_plan_crate_graph(
             generation,
@@ -554,8 +567,17 @@ impl<D: DefaultPins> Boot<D> {
                 true
             }
             other => {
-                Self::report_restore_warning(
-                    text!("could not pin rebuilt stage `{}` ({}): {other:?}", current.name.key(), current.kind),
+                let detail =
+                    text!("could not pin rebuilt stage `{}` ({}): {other:?}", current.name.key(), current.kind);
+                turn.log(Level::Warn, format_args!("{detail}"));
+                Self::send_upgrade_notice(
+                    StageUpgradeState::Failed {
+                        stage_name: Str::copy_str(current.name.key().as_str()),
+                        kind: Str::copy_str(current.kind.as_str()),
+                        branch: rebuild.branch.clone(),
+                        crate_dir: rebuild.crate_dir.clone(),
+                        diagnostics: detail,
+                    },
                     turn,
                 );
                 false
@@ -565,6 +587,10 @@ impl<D: DefaultPins> Boot<D> {
         if !pinned_ok {
             return self.pump_rebuild_pins(generation, tools_revision, rebuild, rebuilt_modules, remaining, turn);
         }
+        Self::send_upgrade_notice(
+            StageUpgradeState::Ready { stage_name: Str::copy_str(current.name.key().as_str()) },
+            turn,
+        );
 
         let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
         let persisted = StagePinned {
@@ -938,8 +964,9 @@ impl<D: DefaultPins> Boot<D> {
         };
         let wasm = match entry.record.status {
             BuildStatus::Completed { wasm, .. } => wasm,
-            BuildStatus::Failed { failed_crate, detail, .. } => {
-                return self.fail_rebuild(&rebuild, &text!("Sabi rebuild failed on `{failed_crate}`: {detail}"), turn);
+            BuildStatus::Failed { failed_crate, detail, diagnostics } => {
+                let concise = format_rebuild_diagnostics(&failed_crate, &detail, &diagnostics);
+                return self.fail_rebuild(&rebuild, &concise, turn);
             }
             BuildStatus::Running => {
                 return self.fail_rebuild(&rebuild, &Str::from_static("Sabi rebuild is still running"), turn);
@@ -1032,31 +1059,90 @@ impl<D: DefaultPins> Boot<D> {
         reason: &Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        Self::report_restore_warning(
-            text!(
+        turn.log(
+            Level::Warn,
+            format_args!(
                 "automatic upgrade rebuild for stale stage `{}` failed ({reason}); original error: {}",
-                rebuild.label,
-                rebuild.failure_detail
+                rebuild.label, rebuild.failure_detail
             ),
-            turn,
         );
+        Self::emit_stage_upgrade_failed(rebuild, reason, turn);
         self.request_tools_for_next_rebuild(turn)
     }
 
     fn abort_all_rebuilds(&mut self, reason: &Str, turn: &mut Turn<'_, Self>) {
         let pending = mem::take(&mut self.pending_rebuilds);
         for rebuild in pending {
-            Self::report_restore_warning(
-                text!(
+            turn.log(
+                Level::Warn,
+                format_args!(
                     "could not auto-rebuild stale stage `{}` ({reason}); original error: {}",
-                    rebuild.label,
-                    rebuild.failure_detail
+                    rebuild.label, rebuild.failure_detail
                 ),
-                turn,
             );
+            Self::emit_stage_upgrade_failed(&rebuild, reason, turn);
         }
         self.active_rebuild = ActiveRebuild::Idle;
         self.stage = Stage::Done;
+    }
+
+    fn emit_stage_upgrade_rebuilding(rebuild: &PendingStageRebuild, turn: &mut Turn<'_, Self>) {
+        if rebuild.pins.is_empty() {
+            Self::send_upgrade_notice(
+                StageUpgradeState::Rebuilding {
+                    stage_name: rebuild.label.clone(),
+                    kind: Str::empty(),
+                    branch: rebuild.branch.clone(),
+                    crate_dir: rebuild.crate_dir.clone(),
+                },
+                turn,
+            );
+            return;
+        }
+        for pin in &rebuild.pins {
+            Self::send_upgrade_notice(
+                StageUpgradeState::Rebuilding {
+                    stage_name: Str::copy_str(pin.name.key().as_str()),
+                    kind: Str::copy_str(pin.kind.as_str()),
+                    branch: rebuild.branch.clone(),
+                    crate_dir: rebuild.crate_dir.clone(),
+                },
+                turn,
+            );
+        }
+    }
+
+    fn emit_stage_upgrade_failed(rebuild: &PendingStageRebuild, diagnostics: &Str, turn: &mut Turn<'_, Self>) {
+        let capped = cap_diagnostics(diagnostics);
+        if rebuild.pins.is_empty() {
+            Self::send_upgrade_notice(
+                StageUpgradeState::Failed {
+                    stage_name: rebuild.label.clone(),
+                    kind: Str::empty(),
+                    branch: rebuild.branch.clone(),
+                    crate_dir: rebuild.crate_dir.clone(),
+                    diagnostics: capped,
+                },
+                turn,
+            );
+            return;
+        }
+        for pin in &rebuild.pins {
+            Self::send_upgrade_notice(
+                StageUpgradeState::Failed {
+                    stage_name: Str::copy_str(pin.name.key().as_str()),
+                    kind: Str::copy_str(pin.kind.as_str()),
+                    branch: rebuild.branch.clone(),
+                    crate_dir: rebuild.crate_dir.clone(),
+                    diagnostics: capped.clone(),
+                },
+                turn,
+            );
+        }
+    }
+
+    fn send_upgrade_notice(state: StageUpgradeState, turn: &mut Turn<'_, Self>) {
+        let _ = turn.to(path::<StageBus>(())).send(&StageUpgradeNotice { state });
     }
 }
 
@@ -1082,4 +1168,25 @@ const fn to_stage_pin_layer(layer: PinLayer) -> StagePinLayer {
         PinLayer::Board => StagePinLayer::Board,
         PinLayer::Top => StagePinLayer::Top,
     }
+}
+
+fn format_rebuild_diagnostics(failed_crate: &Str, detail: &Str, diagnostics: &Str) -> Str {
+    let trimmed = diagnostics.as_str().trim();
+    if trimmed.is_empty() {
+        return text!("Sabi rebuild failed on `{failed_crate}`: {detail}");
+    }
+    cap_diagnostics(&text!("Sabi rebuild failed on `{failed_crate}`: {detail}\n{trimmed}"))
+}
+
+fn cap_diagnostics(raw: &Str) -> Str {
+    let text_str = raw.as_str().trim();
+    if text_str.len() <= MAX_UPGRADE_DIAGNOSTICS_BYTES {
+        return Str::copy_str(text_str);
+    }
+    let mut end = MAX_UPGRADE_DIAGNOSTICS_BYTES;
+    while end > 0 && !text_str.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &text_str[..end];
+    text!("{prefix}\n… (diagnostics truncated)")
 }

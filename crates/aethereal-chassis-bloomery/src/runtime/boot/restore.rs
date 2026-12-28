@@ -287,6 +287,7 @@ pub fn is_rebuildable_publish_failure(answered: &Answered<BytesPublished>) -> bo
 #[must_use]
 pub fn is_rebuildable_pin_refusal(reason: &str) -> bool {
     reason.contains("depends on missing root")
+        || reason.contains("relies on a protocol that live root")
         || reason.contains("does not handle the `Pinned` protocol")
         || reason.contains("is not configured by `PinConfig`")
         || reason.contains("no code is published for")

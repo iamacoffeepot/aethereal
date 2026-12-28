@@ -78,11 +78,14 @@ pub struct LegacyPinHint {
     pub at: Option<u32>,
 }
 
-/// `crate_dir` hint extracted from settled `submit_patch` tool calls for fallback source recovery.
+/// `crate_dir` and `branch` hint extracted from settled `submit_patch` tool calls for fallback source recovery and
+/// upgrade port prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.legacy_crate_dir_hint")]
 pub struct LegacyCrateDirHint {
     pub crate_dir: Str,
+    pub branch: Option<Str>,
+    pub stage: Option<Str>,
     pub pin_name: Option<PinName>,
     pub kind: Option<KindName>,
 }
@@ -106,6 +109,10 @@ pub struct RestoredStageGroup {
     /// Source provenance matching `modules` 1:1 when every module in the group can be rebuilt against the current
     /// `BASE_LAYER`; empty when source provenance is unavailable.
     pub rebuild_sources: Vec<RebuildSource>,
+    /// Source branch associated with this stage (defaults to `"engine/main"` when no branch hint was recorded).
+    pub branch: Str,
+    /// Workspace crate directory when known ahead of reading `BuildGraph` (may be empty until `BuildGraph` is read).
+    pub crate_dir: Str,
 }
 
 /// Folded journal state collected by [`Boot`](super::Boot) in one sequential scan before seeding, refreshing, or
@@ -172,8 +179,15 @@ impl JournalScanState {
                 vec![RestoredPin { name: pin_name, kind: pinned.kind.clone(), layer, at: pinned.at }]
             };
             let rebuild_sources = self.resolve_rebuild_sources(&pinned.modules, &pins);
+            let (branch, crate_dir) = self.resolve_stage_source_metadata(&pins, &rebuild_sources);
             covered_kinds.insert(pinned.kind.clone());
-            groups.push(RestoredStageGroup { modules: pinned.modules.clone(), pins, rebuild_sources });
+            groups.push(RestoredStageGroup {
+                modules: pinned.modules.clone(),
+                pins,
+                rebuild_sources,
+                branch,
+                crate_dir,
+            });
         }
 
         let DeployedHead::At(deployed_commit) = self.deployed_head else {
@@ -202,7 +216,8 @@ impl JournalScanState {
         }
 
         let rebuild_sources = self.resolve_rebuild_sources(&deployed.modules, &pins);
-        groups.push(RestoredStageGroup { modules: deployed.modules.clone(), pins, rebuild_sources });
+        let (branch, crate_dir) = self.resolve_stage_source_metadata(&pins, &rebuild_sources);
+        groups.push(RestoredStageGroup { modules: deployed.modules.clone(), pins, rebuild_sources, branch, crate_dir });
         groups
     }
 
@@ -280,15 +295,32 @@ impl JournalScanState {
             parse_pin_hint_value(&tree, tree.root())
         };
         if tool == "submit_patch" {
-            if let Some(crate_dir) = tree.member(*root_span, "crate_dir").and_then(json_str) {
-                let trimmed = crate_dir.trim();
-                if !trimmed.is_empty() {
-                    self.legacy_crate_dirs.push(LegacyCrateDirHint {
-                        crate_dir: Str::copy_str(trimmed),
-                        pin_name: hint.as_ref().map(|pin| pin.name.clone()),
-                        kind: hint.as_ref().and_then(|pin| pin.kind.clone()),
-                    });
-                }
+            let crate_dir = tree
+                .member(*root_span, "crate_dir")
+                .and_then(json_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(Str::copy_str);
+            let branch = tree
+                .member(*root_span, "branch")
+                .and_then(json_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(Str::copy_str);
+            let stage = tree
+                .member(*root_span, "stage")
+                .and_then(json_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(Str::copy_str);
+            if crate_dir.is_some() || branch.is_some() {
+                self.legacy_crate_dirs.push(LegacyCrateDirHint {
+                    crate_dir: crate_dir.unwrap_or_else(Str::empty),
+                    branch,
+                    stage,
+                    pin_name: hint.as_ref().map(|pin| pin.name.clone()),
+                    kind: hint.as_ref().and_then(|pin| pin.kind.clone()),
+                });
             }
         }
         if let Some(hint) = hint {
@@ -321,18 +353,36 @@ impl JournalScanState {
     }
 
     fn find_crate_dir_hint(&self, pins: &[RestoredPin]) -> Option<Str> {
+        self.find_submit_hint(pins).filter(|hint| !hint.crate_dir.is_empty()).map(|hint| hint.crate_dir.clone())
+    }
+
+    fn find_submit_hint(&self, pins: &[RestoredPin]) -> Option<&LegacyCrateDirHint> {
         for pin in pins {
-            if let Some(found) = self
-                .legacy_crate_dirs
-                .iter()
-                .rev()
-                .find(|hint| hint.pin_name.as_ref() == Some(&pin.name) || hint.kind.as_ref() == Some(&pin.kind))
-            {
-                return Some(found.crate_dir.clone());
+            let pin_key = pin.name.key().as_str();
+            if let Some(found) = self.legacy_crate_dirs.iter().rev().find(|hint| {
+                hint.pin_name.as_ref() == Some(&pin.name)
+                    || hint.kind.as_ref() == Some(&pin.kind)
+                    || hint.stage.as_ref().is_some_and(|stage| stage.as_str() == pin_key)
+            }) {
+                return Some(found);
             }
         }
 
         None
+    }
+
+    fn resolve_stage_source_metadata(&self, pins: &[RestoredPin], sources: &[RebuildSource]) -> (Str, Str) {
+        let hint = self.find_submit_hint(pins);
+        let branch = hint.and_then(|item| item.branch.clone()).unwrap_or_else(|| Str::from_static("engine/main"));
+        let crate_dir_from_sources = sources.iter().find_map(|source| match source {
+            RebuildSource::CrateDir { crate_dir, .. } if !crate_dir.is_empty() => Some(crate_dir.clone()),
+            _ => None,
+        });
+        let crate_dir = crate_dir_from_sources
+            .or_else(|| hint.filter(|item| !item.crate_dir.is_empty()).map(|item| item.crate_dir.clone()))
+            .unwrap_or_else(Str::empty);
+
+        (branch, crate_dir)
     }
 
     fn recover_legacy_pin(&self, kind: &KindName, sole_kind: bool, used_names: &mut BTreeSet<Str>) -> RestoredPin {
