@@ -8,7 +8,7 @@ use aethereal_actor::Service;
 use aethereal_data::Plain;
 use aethereal_data::config::Field;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
-use aethereal_window::{Clipboard, FilePicker, InitialWindows, Mode, Opening, Windows};
+use aethereal_window::{Clipboard, ControlsPlacement, FilePicker, InitialWindows, Mode, Opening, Windows};
 use std::sync::Arc;
 
 /// The window root's settings on the desktop, its section, `windows`: the windows opened as the program is set up, in
@@ -90,12 +90,23 @@ impl Bootstrap<Desktop> for Windows {
             return Err(Unbuilt::Failed("the window root's settings list no window to open".into()));
         };
 
-        let (config, hosting) = opening.config();
+        let (mut config, hosting) = opening.config();
+        config.controls = host_controls_placement();
         cx.begin(&(), config)?;
         cx.serve(hosting);
         cx.serve(Service::<dyn Clipboard>::of(Arc::new(SystemClipboard::new())));
         cx.serve(Service::<dyn FilePicker>::of(Arc::new(SystemFilePicker::new())));
 
         Ok((InitialWindows::found(cx, first, others)?,))
+    }
+}
+
+/// Where the desktop host operating system places client-side titlebar controls (`Left` on macOS, `Right` elsewhere).
+#[must_use]
+pub const fn host_controls_placement() -> ControlsPlacement {
+    if cfg!(target_os = "macos") {
+        ControlsPlacement::Left
+    } else {
+        ControlsPlacement::Right
     }
 }

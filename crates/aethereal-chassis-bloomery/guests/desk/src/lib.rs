@@ -83,7 +83,8 @@ use aethereal_ui::First;
 use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 use aethereal_window::{
-    Closed, Event as WindowEvent, Mode, ModeSet, PickedFile, Subscribe as WindowSubscribe, Window, WindowId,
+    Closed, ControlsPlacement, Event as WindowEvent, Mode, ModeSet, PickedFile, ReadControlsPlacement,
+    Subscribe as WindowSubscribe, Window, WindowId, Windows,
 };
 use core::time::Duration;
 
@@ -248,6 +249,8 @@ pub struct Desk {
     window_mode: Mode,
     #[upgrade(default = true)]
     window_focused: bool,
+    #[upgrade(default = ControlsPlacement::Right)]
+    window_controls: ControlsPlacement,
     #[upgrade(default = DeskId(text!("desk")))]
     pub id: DeskId,
     link: DeskLink,
@@ -686,6 +689,7 @@ impl Desk {
             window,
             window_mode: Mode::Windowed,
             window_focused: true,
+            window_controls: ControlsPlacement::Right,
             id: DeskId(text!("{}", config.name)),
             link: DeskLink::default(),
             stage_hub: initial_stage_hub,
@@ -715,6 +719,7 @@ impl Desk {
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
         desk.focus_line();
+        turn.to(path::<Windows>(())).ask_bare(&ReadControlsPlacement)?;
         if desk.is_sandbox() {
             desk.connect_sandbox(&config.name, turn)?;
         } else {
@@ -970,6 +975,13 @@ impl Desk {
 
     #[answer]
     fn window_closed(&mut self, _: Answered<Closed>) {}
+
+    #[answer]
+    fn window_controls_read(&mut self, answered: Answered<ControlsPlacement>) {
+        if let Answered::Yes(placement) = answered {
+            self.window_controls = placement;
+        }
+    }
 
     #[answer]
     fn inspected_pixel(

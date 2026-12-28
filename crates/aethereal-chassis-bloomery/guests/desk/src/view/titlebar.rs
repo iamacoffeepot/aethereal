@@ -13,12 +13,30 @@ use crate::styles::{
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
 
+aethereal_ui::style! {
+    /// Grid cell wrapper placing one window control button and its tooltip in its OS-specific column.
+    win_ctrl_slot(col: Placed) {
+        row: Placed::At { line: 1, span: 1 },
+        column: col,
+        shrink: 0.0,
+    }
+}
+
 aethereal_ui::subview! { Titlebar for Desk, ui,
     Column {
         name: studio_titlebar,
         style: studio_titlebar_shell(self.theme),
-        Row { style: studio_titlebar_row,
-            Row { style: titlebar_left_cluster,
+        Grid {
+            style: studio_titlebar_row {
+                padding: self.titlebar_row_padding(),
+                columns: self.titlebar_row_columns(),
+                rows: vec![Track::Share(1.0)],
+            },
+            Row {
+                style: titlebar_left_cluster {
+                    row: Placed::At { line: 1, span: 1 },
+                    column: self.titlebar_left_cluster_column(),
+                },
                 Button {
                     name: brand_home_btn,
                     style: titlebar_brand_btn,
@@ -60,7 +78,13 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                     }
                 }
             }
-            Stack { style: titlebar_drag_slot,
+            Stack {
+                style: titlebar_drag_slot {
+                    width: Length::Share(1.0),
+                    align_self: SelfAlign::Own(Alignment::Stretch),
+                    row: Placed::At { line: 1, span: 1 },
+                    column: self.titlebar_drag_slot_column(),
+                },
                 Row { style: titlebar_status_pill(self.theme, self.is_recording(), self.is_waiting()),
                     Column {
                         show: self.titlebar_status_dot_visible(),
@@ -77,7 +101,11 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                     action => self.on_window_chrome(),
                 }
             }
-            Row { style: rail_chrome_cluster,
+            Row {
+                style: rail_chrome_cluster {
+                    row: Placed::At { line: 1, span: 1 },
+                    column: self.titlebar_right_cluster_column(),
+                },
                 Tooltip { side: Side::Below, delay: self.tip_delay(),
                     Popup { ..,
                         name: prefs_btn,
@@ -273,48 +301,72 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                     }
                 }
             }
-            Column { style: titlebar_sep(self.theme) }
-            Row { style: titlebar_win_cluster,
-                Button {
-                    name: win_min_btn,
-                    style: win_ctrl_btn(false),
-                    tooltip: "Minimize",
-                    tooltip_delay: self.tip_delay(),
-                    tooltip_style: tip_box(self.theme),
-                    tooltip_text_style: tip_text(self.theme),
-                    click => self.window_minimize(),
-                    Svg { ..,
-                        style: compact_glyph_slot(self.titlebar_win_icon_colour()),
-                        source: self.icon(Icon::Minus),
-                        fit: PictureFit::Contain,
+            Column {
+                name: titlebar_sep,
+                style: titlebar_sep(self.theme) {
+                    row: Placed::At { line: 1, span: 1 },
+                    column: self.titlebar_sep_column(),
+                },
+            }
+            Grid {
+                style: titlebar_win_cluster {
+                    row: Placed::At { line: 1, span: 1 },
+                    column: self.titlebar_win_cluster_column(),
+                    columns: vec![Track::Auto, Track::Auto, Track::Auto],
+                    rows: vec![Track::Auto],
+                },
+                Column {
+                    style: win_ctrl_slot(self.win_min_btn_column()),
+                    Button {
+                        name: win_min_btn,
+                        style: win_ctrl_btn(false),
+                        tooltip: "Minimize",
+                        tooltip_delay: self.tip_delay(),
+                        tooltip_style: tip_box(self.theme),
+                        tooltip_text_style: tip_text(self.theme),
+                        click => self.window_minimize(),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.titlebar_win_icon_colour()),
+                            source: self.icon(Icon::Minus),
+                            fit: PictureFit::Contain,
+                        }
                     }
                 }
-                Button {
-                    name: win_max_btn,
-                    style: win_ctrl_btn(false),
-                    tooltip: "{self.window_max_tooltip()}",
-                    tooltip_delay: self.tip_delay(),
-                    tooltip_style: tip_box(self.theme),
-                    tooltip_text_style: tip_text(self.theme),
-                    click => self.window_toggle_maximize(),
-                    Svg { ..,
-                        style: compact_glyph_slot(self.titlebar_win_icon_colour()),
-                        source: self.window_max_icon(),
-                        fit: PictureFit::Contain,
+                Column {
+                    style: win_ctrl_slot(self.win_max_btn_column()),
+                    Button {
+                        name: win_max_btn,
+                        style: win_ctrl_btn(false),
+                        tooltip: "{self.window_max_tooltip()}",
+                        tooltip_delay: self.tip_delay(),
+                        tooltip_style: tip_box(self.theme),
+                        tooltip_text_style: tip_text(self.theme),
+                        click => self.window_toggle_maximize(),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.titlebar_win_icon_colour()),
+                            source: self.window_max_icon(),
+                            fit: PictureFit::Contain,
+                        }
                     }
                 }
-                Button {
-                    name: win_close_btn,
-                    style: win_ctrl_btn(true) { hover_background: self.close_hover_bg(), press_background: self.close_press_bg() },
-                    tooltip: "Close",
-                    tooltip_delay: self.tip_delay(),
-                    tooltip_style: tip_box(self.theme),
-                    tooltip_text_style: tip_text(self.theme),
-                    click => self.window_close(),
-                    Svg { ..,
-                        style: compact_glyph_slot(self.titlebar_close_icon_colour()),
-                        source: self.icon(Icon::Clear),
-                        fit: PictureFit::Contain,
+                Column {
+                    style: win_ctrl_slot(self.win_close_btn_column()),
+                    Button {
+                        name: win_close_btn,
+                        style: win_ctrl_btn(true) {
+                            hover_background: self.close_hover_bg(),
+                            press_background: self.close_press_bg(),
+                        },
+                        tooltip: "Close",
+                        tooltip_delay: self.tip_delay(),
+                        tooltip_style: tip_box(self.theme),
+                        tooltip_text_style: tip_text(self.theme),
+                        click => self.window_close(),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.titlebar_close_icon_colour()),
+                            source: self.icon(Icon::Clear),
+                            fit: PictureFit::Contain,
+                        }
                     }
                 }
             }

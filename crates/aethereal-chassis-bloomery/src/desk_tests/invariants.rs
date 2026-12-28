@@ -6,7 +6,7 @@
 
 use super::{key, program, run};
 use crate::Desk;
-use crate::tests::{Bench, desk_of};
+use crate::tests::{Bench, desk_of, program_with_controls};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
     BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ProjectsSidebarNode, RightPanelNode, TitlebarNode,
@@ -16,7 +16,7 @@ use aethereal_data::Str;
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
-use aethereal_window::KeyEvent;
+use aethereal_window::{ControlsPlacement, KeyEvent};
 
 fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
     Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
@@ -241,5 +241,160 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
             .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
         "Cancel must close Import .bloom modal",
     );
+    Ok(())
+}
+
+#[test]
+fn desk_titlebar_places_window_controls_on_right_in_standard_order_by_default() -> Result<(), Unheard> {
+    // Catches regressions moving or reordering default Linux/Windows titlebar controls away from top-right Min/Max/Close.
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    let state = harness.state(desk)?;
+    assert_eq!(state.window_controls(), ControlsPlacement::Right);
+    assert!(!state.window_controls_on_left());
+
+    let titlebar = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path()).expect("titlebar laid out");
+    let drag = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::TitlebarDrag).path()).expect("titlebar_drag laid out");
+    let right_panel =
+        state.ui.laid(&DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path()).expect("right_panel_btn laid out");
+    let sep = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::TitlebarSep).path()).expect("titlebar_sep laid out");
+    let win_min = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinMinBtn).path()).expect("win_min_btn laid out");
+    let win_max = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinMaxBtn).path()).expect("win_max_btn laid out");
+    let win_close =
+        state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinCloseBtn).path()).expect("win_close_btn laid out");
+
+    assert!(drag.rect.width() > 200.0, "center drag region stays wide and unobstructed: {:?}", drag.rect);
+    assert!(
+        drag.rect.max.x <= right_panel.rect.min.x,
+        "drag slot ends before right tools: {:?} vs {:?}",
+        drag.rect,
+        right_panel.rect
+    );
+    assert!(
+        right_panel.rect.max.x <= sep.rect.min.x && sep.rect.max.x <= win_min.rect.min.x,
+        "separator sits between right tools and window controls: panel={:?} sep={:?} min={:?}",
+        right_panel.rect,
+        sep.rect,
+        win_min.rect
+    );
+    assert!(
+        win_min.rect.max.x <= win_max.rect.min.x && win_max.rect.max.x <= win_close.rect.min.x,
+        "default window controls stay in Min -> Max -> Close order: min={:?} max={:?} close={:?}",
+        win_min.rect,
+        win_max.rect,
+        win_close.rect
+    );
+    assert!(win_min.rect.min.x > drag.rect.max.x, "window controls sit to the right of titlebar_drag");
+    assert!(win_close.rect.max.y <= titlebar.rect.max.y, "window controls stay inside the 36px titlebar");
+
+    let report = inspect(&mut harness, desk)?;
+    assert!(
+        report.findings.is_empty(),
+        "default right-controls titlebar must have zero Screen::inspect findings, got: {:?}",
+        report.findings
+    );
+
+    Ok(())
+}
+
+#[test]
+fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes() -> Result<(), Unheard> {
+    // Catches wasm32 Desk failing to move window controls to top-left Close/Min/Max order on macOS hosts or introducing
+    // duplicate buttons / layout findings across Sumi, Obsidian, Kuro, and Washi themes.
+    let mut harness = program_with_controls(ControlsPlacement::Left)?;
+    let desk = desk_of(&mut harness)?;
+
+    let state = harness.state(desk)?;
+    assert_eq!(state.window_controls(), ControlsPlacement::Left);
+    assert!(state.window_controls_on_left());
+
+    let titlebar = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path()).expect("titlebar laid out");
+    let win_close =
+        state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinCloseBtn).path()).expect("win_close_btn laid out");
+    let win_min = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinMinBtn).path()).expect("win_min_btn laid out");
+    let win_max = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinMaxBtn).path()).expect("win_max_btn laid out");
+    let sep = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::TitlebarSep).path()).expect("titlebar_sep laid out");
+    let brand = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path()).expect("brand_home_btn laid out");
+    let projects = state
+        .ui
+        .laid(&DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())
+        .expect("projects_sidebar_btn laid out");
+    let drag = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::TitlebarDrag).path()).expect("titlebar_drag laid out");
+    let prefs = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()).expect("prefs_btn laid out");
+    let right_panel =
+        state.ui.laid(&DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path()).expect("right_panel_btn laid out");
+
+    assert!(
+        win_close.rect.max.x <= win_min.rect.min.x
+            && win_min.rect.max.x <= win_max.rect.min.x
+            && win_max.rect.max.x <= sep.rect.min.x
+            && sep.rect.max.x <= brand.rect.min.x
+            && brand.rect.max.x <= projects.rect.min.x
+            && projects.rect.max.x <= drag.rect.min.x,
+        "macOS titlebar must order Close -> Min -> Max -> Sep -> Brand -> Projects -> Drag:          close={:?} min={:?} max={:?} sep={:?} brand={:?} projects={:?} drag={:?}",
+        win_close.rect,
+        win_min.rect,
+        win_max.rect,
+        sep.rect,
+        brand.rect,
+        projects.rect,
+        drag.rect
+    );
+    assert!(
+        drag.rect.width() > 200.0 && drag.rect.max.x <= prefs.rect.min.x && prefs.rect.max.x <= right_panel.rect.min.x,
+        "drag region stays wide before right tools: drag={:?} prefs={:?} panel={:?}",
+        drag.rect,
+        prefs.rect,
+        right_panel.rect
+    );
+    assert!(
+        win_close.rect.max.y <= titlebar.rect.max.y
+            && win_min.rect.max.y <= titlebar.rect.max.y
+            && win_max.rect.max.y <= titlebar.rect.max.y,
+        "macOS window controls stay inside the 36px titlebar"
+    );
+
+    let close_path = DeskNode::Titlebar(TitlebarNode::WinCloseBtn).path().format_str();
+    let min_path = DeskNode::Titlebar(TitlebarNode::WinMinBtn).path().format_str();
+    let max_path = DeskNode::Titlebar(TitlebarNode::WinMaxBtn).path().format_str();
+
+    for (theme_label, theme_btn) in [
+        ("Sumi", TitlebarNode::ThemeSumiBtn),
+        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
+        ("Kuro", TitlebarNode::ThemeKuroBtn),
+        ("Washi", TitlebarNode::ThemeWashiBtn),
+    ] {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(theme_btn))?;
+        send_sandbox(
+            &mut harness,
+            desk,
+            SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
+        )?;
+
+        let report = inspect(&mut harness, desk)?;
+        assert!(
+            report.findings.is_empty(),
+            "macOS left-controls titlebar ({theme_label}) must have zero Screen::inspect findings, got: {:?}",
+            report.findings
+        );
+        assert_eq!(
+            report.nodes.iter().filter(|node| node.path == close_path).count(),
+            1,
+            "{theme_label}: exactly one win_close_btn"
+        );
+        assert_eq!(
+            report.nodes.iter().filter(|node| node.path == min_path).count(),
+            1,
+            "{theme_label}: exactly one win_min_btn"
+        );
+        assert_eq!(
+            report.nodes.iter().filter(|node| node.path == max_path).count(),
+            1,
+            "{theme_label}: exactly one win_max_btn"
+        );
+    }
+
     Ok(())
 }

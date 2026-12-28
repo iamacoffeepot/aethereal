@@ -66,7 +66,8 @@ pub use tool::SendInput;
 pub use tool::{InputTool, InputToolConfig, WindowTool, WindowToolConfig};
 pub use window::{Window, WindowConfig, WindowId};
 pub use windows::{
-    AllowIme, CloseWindow, Closed, Closing, DragResize, DragWindow, Heard, ImeAllowed, Initial, ListWindows, Listed,
-    Logical, MinimizeWindow, ModeSet, MoveWindow, Moved, OpenWindow, Opened, Place, ResizeDirection, ResizeWindow,
-    Resized, SetMode, Unclosed, Unmade, Unopened, Unplaced, Unset, WindowList, Windowing, Windows, WindowsConfig,
+    AllowIme, CloseWindow, Closed, Closing, ControlsPlacement, DragResize, DragWindow, Heard, ImeAllowed, Initial,
+    ListWindows, Listed, Logical, MinimizeWindow, ModeSet, MoveWindow, Moved, OpenWindow, Opened, Place,
+    ReadControlsPlacement, ResizeDirection, ResizeWindow, Resized, SetMode, Unclosed, Unmade, Unopened, Unplaced,
+    Unset, WindowList, Windowing, Windows, WindowsConfig,
 };

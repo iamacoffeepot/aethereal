@@ -7,9 +7,9 @@
 mod asked;
 
 pub use asked::{
-    AllowIme, CloseWindow, Closed, DragResize, DragWindow, ImeAllowed, ListWindows, Listed, Logical, MinimizeWindow,
-    ModeSet, MoveWindow, Moved, OpenWindow, Opened, Place, ResizeDirection, ResizeWindow, Resized, SetMode, Unclosed,
-    Unopened, Unplaced, Unset, WindowList,
+    AllowIme, CloseWindow, Closed, ControlsPlacement, DragResize, DragWindow, ImeAllowed, ListWindows, Listed, Logical,
+    MinimizeWindow, ModeSet, MoveWindow, Moved, OpenWindow, Opened, Place, ReadControlsPlacement, ResizeDirection,
+    ResizeWindow, Resized, SetMode, Unclosed, Unopened, Unplaced, Unset, WindowList,
 };
 
 use crate::cursor::{Cursor, ShowCursor};
@@ -106,6 +106,7 @@ pub struct WindowsConfig {
     pub(crate) control: Given<Controller<Windowing>>,
     pub(crate) windows: Vec<Initial>,
     pub closing: Closing,
+    pub controls: ControlsPlacement,
 }
 
 /// Why the window root did not begin: the actor of this window, opened as the program was set up, was refused.
@@ -127,6 +128,7 @@ pub struct Windows {
     source: Handle<Source<Heard>>,
     control: Handle<Controller<Windowing>>,
     closing: Closing,
+    controls: ControlsPlacement,
     /// The number of the next window asked for.
     next: u64,
     standing: BTreeMap<WindowId, Standing>,
@@ -221,7 +223,7 @@ impl Windows {
             standing.insert(window, Standing::Open(Shown::new(title, config)));
         }
 
-        Ok(Self { source, control, closing: config.closing, next, standing })
+        Ok(Self { source, control, closing: config.closing, controls: config.controls, next, standing })
     }
 
     /// What the source brought, from this actor to itself (ADR-0010): an event, sent on to the actor of the window it
@@ -327,6 +329,12 @@ impl Windows {
             .collect();
 
         Ok(WindowList { windows })
+    }
+
+    /// Answers which side of a client-side titlebar the host operating system places window controls on.
+    #[request]
+    fn read_controls_placement(&mut self, _: ReadControlsPlacement) -> Result<ControlsPlacement, Fault> {
+        Ok(self.controls)
     }
 
     /// Holds the request, and asks the host to resize the window: answered once the host says whether it did. A window
