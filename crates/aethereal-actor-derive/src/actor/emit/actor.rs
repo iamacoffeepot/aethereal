@@ -4,7 +4,7 @@
 use super::super::block::{Block, End};
 use super::super::handler::Handler;
 use super::super::lists;
-use super::super::options::{Library, Options};
+use super::super::options::Options;
 use super::super::role::Role;
 use super::{ReturnForm, as_trait_method};
 use proc_macro2::TokenStream;
@@ -14,15 +14,24 @@ use quote::quote;
 pub fn emit(block: &Block, options: &Options) -> TokenStream {
     let Block { attrs, generics, self_ty, begin, end, handlers, .. } = block;
     let (impl_generics, _, where_clause) = generics.split_for_impl();
-    let Options { key, parent, depends, spawns, library, run, color } = options;
+    let Options { key, parent, depends, spawns, libraries, run, color } = options;
     let gate = run.gate();
 
     let listed: Vec<TokenStream> = handlers.iter().map(Handler::listed).collect();
-    let (handles, depends) = match library {
-        Library::Own => (lists::tuple(&listed), lists::depends_types(depends, generics)),
-        Library::With(library) => {
+    let (handles, depends) = match libraries.as_slice() {
+        [] => (lists::tuple(&listed), lists::depends_types(depends, generics)),
+        [library] => {
             let depends = lists::depends_entries(depends, generics);
             (quote!(#library::handles!(#(#listed),*)), quote!(#library::depends!(#(#depends),*)))
+        }
+        [init @ .., last] => {
+            let depends = lists::depends_entries(depends, generics);
+            let handles = init.iter().rev().fold(
+                quote!(#last::handles!(#(#listed),*)),
+                |rest, library| quote!(::aethereal_actor::Both<#library::handles!(), #rest>),
+            );
+            let depends = quote!((#(#init::depends!(),)* #last::depends!(#(#depends),*),));
+            (handles, depends)
         }
     };
     let relying: Vec<TokenStream> = handlers

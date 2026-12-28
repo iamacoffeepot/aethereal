@@ -18,6 +18,7 @@ aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-f
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-substrate = { path = "../../../aethereal-substrate", optional = true }
 aethereal-tools = { path = "../../../aethereal-tools", default-features = false, features = ["mail"] }
+aethereal-ui = { path = "../../../aethereal-ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-substrate = { path = "../../../aethereal-substrate", features = ["harness"] }

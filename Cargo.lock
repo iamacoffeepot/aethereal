@@ -344,6 +344,7 @@ dependencies = [
  "aethereal-data",
  "aethereal-substrate",
  "aethereal-tools",
+ "aethereal-ui",
 ]
 
 [[package]]

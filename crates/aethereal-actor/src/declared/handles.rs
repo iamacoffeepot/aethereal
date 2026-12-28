@@ -11,6 +11,8 @@ use crate::{
     Within, Written,
 };
 use aethereal_data::{Decode, DecodeError, Kind, KindId};
+use core::marker::PhantomData;
+use core::mem;
 
 /// An actor of this type takes mail of the kind `K`, from whoever its guard admits: what a sender reaches it by, by
 /// its type, at a typed path or through a reference, whether or not this build runs it (ADR-0013, ADR-0058, ADR-0059).
@@ -739,6 +741,112 @@ impl<A: Actor> HandledList<A> for () {
     }
 
     fn reread_context(_: KindId, _: &Written, _: usize, _: (Refs<'_>, Tickets<'_>)) -> Result<(), DecodeError> {
+        Err(unanswered_context())
+    }
+}
+
+/// Two handler lists joined into one: what `#[actor(with(a, b, …))]` writes when an actor takes in more than one
+/// library's handlers beside its own (ADR-0059).
+pub struct Both<L, R>(PhantomData<fn() -> (L, R)>);
+
+/// The most handlers a joined list holds, matching the 64-entry tuple limit of [`HandledList`].
+const MOST_HANDLERS: usize = 64;
+
+/// Static joined handler slice built at compile time for [`Both`].
+struct JoinedHandlers {
+    entries: [Handler; MOST_HANDLERS],
+    len: usize,
+}
+
+impl JoinedHandlers {
+    const fn of(left: &[Handler], right: &[Handler]) -> Self {
+        let mut entries = [const { Handler::Ended }; MOST_HANDLERS];
+        let mut len = 0;
+
+        let mut at = 0;
+        while at < left.len() {
+            assert!(len < MOST_HANDLERS, "a handler list holds at most 64 entries across all libraries");
+            let prev = mem::replace(&mut entries[len], left[at].copy_static());
+            mem::forget(prev);
+            len += 1;
+            at += 1;
+        }
+
+        let mut at = 0;
+        while at < right.len() {
+            assert!(len < MOST_HANDLERS, "a handler list holds at most 64 entries across all libraries");
+            let prev = mem::replace(&mut entries[len], right[at].copy_static());
+            mem::forget(prev);
+            len += 1;
+            at += 1;
+        }
+
+        Self { entries, len }
+    }
+
+    const fn entries(&'static self) -> &'static [Handler] {
+        self.entries.split_at(self.len).0
+    }
+}
+
+/// Compile-time holder joining `L` and `R`'s handler slices for `A`.
+struct BothHandlers<A, L, R>(PhantomData<fn() -> A>, PhantomData<fn() -> (L, R)>);
+
+impl<A: Actor, L: HandledList<A>, R: HandledList<A>> BothHandlers<A, L, R> {
+    const JOINED: &'static JoinedHandlers = &JoinedHandlers::of(L::HANDLERS, R::HANDLERS);
+}
+
+fn handles_exact(handlers: &[Handler], item_role: Role) -> bool {
+    handlers.iter().any(|handler| {
+        let listed = handler.role();
+        listed != Role::Others && takes(listed, item_role)
+    })
+}
+
+fn has_others(handlers: &[Handler]) -> bool {
+    handlers.iter().any(|handler| handler.role() == Role::Others)
+}
+
+fn has_answer(handlers: &[Handler], answer: KindId) -> bool {
+    handlers.iter().any(|handler| handler.role() == Role::Answer(answer))
+}
+
+impl<A: Actor, L: HandledList<A>, R: HandledList<A>> HandledList<A> for Both<L, R> {
+    const HANDLERS: &'static [Handler] = BothHandlers::<A, L, R>::JOINED.entries();
+
+    fn dispatch(actor: &mut A, item: Item<'_>, turning: Turning<'_>, declared: &'static Declared) -> Result<(), Fault> {
+        let item_role = role(&item);
+        if handles_exact(L::HANDLERS, item_role) {
+            return L::dispatch(actor, item, turning, declared);
+        }
+        if handles_exact(R::HANDLERS, item_role) {
+            return R::dispatch(actor, item, turning, declared);
+        }
+        if matches!(item, Item::Mail(_)) {
+            if has_others(L::HANDLERS) {
+                return L::dispatch(actor, item, turning, declared);
+            }
+            if has_others(R::HANDLERS) {
+                return R::dispatch(actor, item, turning, declared);
+            }
+        }
+
+        unhandled::<A>(item_role)
+    }
+
+    fn reread_context(
+        answer: KindId,
+        context: &Written,
+        limit: usize,
+        reading: (Refs<'_>, Tickets<'_>),
+    ) -> Result<(), DecodeError> {
+        if has_answer(L::HANDLERS, answer) {
+            return L::reread_context(answer, context, limit, reading);
+        }
+        if has_answer(R::HANDLERS, answer) {
+            return R::reread_context(answer, context, limit, reading);
+        }
+
         Err(unanswered_context())
     }
 }

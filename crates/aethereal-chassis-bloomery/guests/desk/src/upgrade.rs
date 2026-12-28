@@ -217,7 +217,7 @@ pub fn build_stage_port_prompt(stage_name: &str, kind: &str, branch: &str, crate
         let _ = write!(prompt, "\n- Crate directory: `{}`", crate_dir.trim());
     }
     prompt.push_str(
-        "\n\nInstructions:\n1. Inspect the stage crate source and migrate it to compile cleanly against the current Bloomery Studio API (if it connects to `StageBus`, declare `#[actor(..., depends(StageBus: StageGuest))]`, address `StageBus` via `path::<StageBus>(()).protocol::<StageGuest>()`, publish state via `PublishStageState` without hardcoding `ProjectId` or `STAGE_ID`, and handle targeted `StageControl::{{SetActive, SetPaused, StepFrames, TriggerAction, SetThemeDark}}`).\n2. Rebuild with Sabi and verify the updated stage compiles cleanly.\n3. Queue the migrated stage for review and re-deployment via `submit_patch`.",
+        "\n\nInstructions:\n1. Inspect the stage crate source and migrate it to compile cleanly against the current Bloomery Studio API (implement `aethereal_bloomery_stage::Stage`, invoke `aethereal_bloomery_stage::stage!(MyStage);`, declare `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]` which automatically wires the narrow `StageBus: StageGuest` dependency and `StageActor` handlers for `StageControl` and `Unpin`, and call `stage::begin(&stage, turn)?` / `stage::publish(self, turn)?` without hardcoding `ProjectId` or `STAGE_ID`).\n2. Rebuild with Sabi and verify the updated stage compiles cleanly.\n3. Queue the migrated stage for review and re-deployment via `submit_patch`.",
     );
     let trimmed_diag = diagnostics.trim();
     if !trimmed_diag.is_empty() {

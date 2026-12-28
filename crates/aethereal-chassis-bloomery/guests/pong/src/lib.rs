@@ -1,13 +1,13 @@
 //! Hot-reloadable multi-screen Pong game guest for Bloomery studio workbench.
 //!
 //! Renders natively into whatever viewport `CorkBoard` assigns via `Area::inherit` (zero custom inset math), freezes
-//! ticks and ignores keys when parked in the background, and advertises optional screen-jump actions to [`StageBus`].
+//! ticks and ignores keys when parked in the background, and advertises optional screen-jump actions to `StageBus`.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::suboptimal_flops, reason = "readable 2D arcade physics math")]
 
-use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_stage::{PublishStageState, StageAction, StageBus, StageControl, StageGuest, SubscribeStage};
+use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor};
+use aethereal_bloomery_stage::{Stage, StageAction, stage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::{Align, Colour, Font};
@@ -217,43 +217,8 @@ impl Pong {
         }
     }
 
-    fn stage_state(&self) -> PublishStageState {
-        let current = self.screen.id();
-        PublishStageState {
-            title: Str::from_static("Pong"),
-            summary: text!("{} - {} · Rally {}", self.left_score, self.right_score, self.rally),
-            actions: vec![
-                StageAction {
-                    id: Str::from_static("title"),
-                    label: Str::from_static("Title"),
-                    active: current == "title",
-                },
-                StageAction {
-                    id: Str::from_static("playing"),
-                    label: Str::from_static("Playing"),
-                    active: current == "playing",
-                },
-                StageAction {
-                    id: Str::from_static("paused"),
-                    label: Str::from_static("Paused"),
-                    active: current == "paused",
-                },
-                StageAction {
-                    id: Str::from_static("game_over"),
-                    label: Str::from_static("Game Over"),
-                    active: current == "game_over",
-                },
-            ],
-            paused: self.stage_paused,
-            active: self.stage_active,
-            tick: self.sim_tick,
-            is_blank: false,
-        }
-    }
-
     fn publish_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&self.stage_state())?;
-        Ok(())
+        stage::publish(self, turn)
     }
 
     fn reset_ball(&mut self, serve_right: bool) {
@@ -566,11 +531,91 @@ impl aethereal_ui::DefaultPin for Pong {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_PONG_WASM"));
 }
 
-#[actor(parent = Anywhere, key = u64, depends(StageBus: StageGuest), with(aethereal_ui::screen))]
+impl Stage for Pong {
+    fn title(&self) -> Str {
+        Str::from_static("Pong")
+    }
+
+    fn summary(&self) -> Str {
+        text!("{} - {} · Rally {}", self.left_score, self.right_score, self.rally)
+    }
+
+    fn actions(&self) -> Vec<StageAction> {
+        let current = self.screen.id();
+        vec![
+            StageAction { id: Str::from_static("title"), label: Str::from_static("Title"), active: current == "title" },
+            StageAction {
+                id: Str::from_static("playing"),
+                label: Str::from_static("Playing"),
+                active: current == "playing",
+            },
+            StageAction {
+                id: Str::from_static("paused"),
+                label: Str::from_static("Paused"),
+                active: current == "paused",
+            },
+            StageAction {
+                id: Str::from_static("game_over"),
+                label: Str::from_static("Game Over"),
+                active: current == "game_over",
+            },
+        ]
+    }
+
+    fn paused(&self) -> bool {
+        self.stage_paused
+    }
+
+    fn active(&self) -> bool {
+        self.stage_active
+    }
+
+    fn tick(&self) -> u64 {
+        self.sim_tick
+    }
+
+    fn on_active(&mut self, active: bool) {
+        self.stage_active = active;
+    }
+
+    fn on_paused(&mut self, paused: bool) {
+        self.stage_paused = paused;
+    }
+
+    fn on_step(&mut self, frames: u32) {
+        if self.screen == PongScreen::Title {
+            self.start_match();
+        }
+        let steps = frames.clamp(1, 300);
+        for _ in 0..steps {
+            let _ = self.step_physics(FIXED_STEP_SECONDS);
+        }
+    }
+
+    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(target) = PongScreen::parse(action) {
+            if matches!(target, PongScreen::Playing | PongScreen::Paused) && self.screen == PongScreen::Title {
+                self.left_score = 2;
+                self.right_score = 1;
+                self.rally = 4;
+                self.ball_x = COURT_WIDTH * 0.42;
+                self.ball_y = COURT_HEIGHT * 0.36;
+            } else if target == PongScreen::GameOver && self.left_score < WIN_SCORE && self.right_score < WIN_SCORE {
+                self.left_score = WIN_SCORE;
+                self.right_score = 3;
+            }
+            self.screen = target;
+        }
+        Ok(())
+    }
+}
+
+aethereal_bloomery_stage::stage!(Pong);
+
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]
 impl Pong {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let pong = Self {
             ui,
@@ -591,7 +636,7 @@ impl Pong {
             stage_paused: false,
             sim_tick: 0,
         };
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&pong.stage_state())?;
+        stage::begin(&pong, turn)?;
         Ok(pong)
     }
 
@@ -607,72 +652,23 @@ impl Pong {
         }
         Ok(())
     }
-
-    #[tell]
-    fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match control {
-            StageControl::SetActive(active) => {
-                if self.stage_active != active {
-                    self.stage_active = active;
-                    self.publish_state(turn)?;
-                }
-            }
-            StageControl::SetPaused(paused) => {
-                self.stage_paused = paused;
-                self.publish_state(turn)?;
-            }
-            StageControl::StepFrames(count) => {
-                if self.screen == PongScreen::Title {
-                    self.start_match();
-                }
-                let steps = count.clamp(1, 300);
-                for _ in 0..steps {
-                    let _ = self.step_physics(FIXED_STEP_SECONDS);
-                }
-                self.publish_state(turn)?;
-            }
-            StageControl::TriggerAction(action) => {
-                if let Some(target) = PongScreen::parse(action.as_str()) {
-                    if matches!(target, PongScreen::Playing | PongScreen::Paused) && self.screen == PongScreen::Title {
-                        self.left_score = 2;
-                        self.right_score = 1;
-                        self.rally = 4;
-                        self.ball_x = COURT_WIDTH * 0.42;
-                        self.ball_y = COURT_HEIGHT * 0.36;
-                    } else if target == PongScreen::GameOver
-                        && self.left_score < WIN_SCORE
-                        && self.right_score < WIN_SCORE
-                    {
-                        self.left_score = WIN_SCORE;
-                        self.right_score = 3;
-                    }
-                    self.screen = target;
-                    self.publish_state(turn)?;
-                }
-            }
-            StageControl::SetThemeDark(_) => {}
-        }
-        Ok(())
-    }
-
-    #[tell]
-    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) {
-        turn.close();
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Pong;
     use aethereal_actor::{Conforms, Declared, Listed};
-    use aethereal_bloomery_stage::{StageBus, StageGuest};
+    use aethereal_bloomery_stage::{StageActor, StageBus, StageGuest};
     use aethereal_data::Kind;
+    use aethereal_ui::Pinned;
 
     #[test]
     fn pong_depends_on_stage_bus_only_through_narrow_stage_guest_protocol() {
-        // Catches Pong drifting back to a concrete `depends(StageBus)` that freezes Desk/Queue/Upgrade handlers.
+        // Catches Pong drifting back to a concrete `depends(StageBus)` or dropping `StageActor` / `Pinned` conformance.
         fn assert_conforms<T: Conforms<StageGuest>>() {}
+        fn assert_stage_actor<T: Conforms<StageActor> + Conforms<Pinned>>() {}
         assert_conforms::<StageBus>();
+        assert_stage_actor::<Pong>();
 
         let declared = Declared::of::<Pong>();
         let stage_dep = declared

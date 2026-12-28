@@ -7,11 +7,11 @@ mod refusals;
 /// one impl for each handler, whose body moves into it as written.
 ///
 /// ```text
-/// #[actor(key = K, parent = P, depends(T, …), spawns(C, …), with(library))]
+/// #[actor(key = K, parent = P, depends(T, …), spawns(C, …), with(library, …))]
 ///     key     the actor's `Key`, `()` when left out
 ///     parent  the type it stands beneath, `Top` when left out
 ///     depends the types it reaches by typed path; spawns the types it spawns; each empty when left out
-///     with    the library whose handlers it takes in: `type Handles = library::handles!(…)`, `library::depends!(…)`
+///     with    one or more libraries whose handlers and dependencies it takes in via `library::handles!(…)` and `library::depends!(…)`
 /// ```
 ///
 /// - **`begin`** makes the actor, and the type of its first parameter is the actor's `Config`. **`end`** is its closing

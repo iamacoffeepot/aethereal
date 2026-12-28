@@ -20,7 +20,7 @@ mod state;
 mod tests;
 
 pub use depends::{Depends, DependsOn, DependsOnProtocol, Last, LastProtocol, ProtocolRootsHold, RootIs, RootsHold};
-pub use handles::{Handled, HandledList, Handles, Others, Reached, Received, Receives, Takes, Untaken};
+pub use handles::{Both, Handled, HandledList, Handles, Others, Reached, Received, Receives, Takes, Untaken};
 pub use list::{ByName, Down, Each, Many, Narrow, One, Pick, Through, TypeList, Whole};
 pub use lists::{At, Lists};
 pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol};
@@ -912,6 +912,24 @@ pub enum Handler {
 }
 
 impl Handler {
+    /// Copies a compile-time static handler entry inside a `const` context.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime-owned handler carrying a parsed [`KindName`].
+    #[must_use]
+    pub const fn copy_static(&self) -> Self {
+        match self {
+            Self::Kind { kind, name, answer } => Self::Kind { kind: *kind, name: name.copy_static(), answer: *answer },
+            Self::Ended => Self::Ended,
+            Self::Others => Self::Others,
+            Self::Answer { kind, name, context } => {
+                Self::Answer { kind: *kind, name: name.copy_static(), context: *context }
+            }
+            Self::Stage { kind, name } => Self::Stage { kind: *kind, name: name.copy_static() },
+        }
+    }
+
     /// What it handles.
     #[must_use]
     pub const fn role(&self) -> Role {
