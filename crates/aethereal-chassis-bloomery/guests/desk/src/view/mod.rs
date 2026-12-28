@@ -41,7 +41,7 @@ aethereal_ui::view! { Desk, ui,
         Stack { style: whole,
             Column {
                 name: blank_stage_canvas,
-                show: self.active_stage_is_blank(),
+                show: self.show_stage_placeholder_canvas(),
                 style: blank_stage_canvas(
                     self.blank_stage_left_pixels(),
                     self.blank_stage_top_pixels(),

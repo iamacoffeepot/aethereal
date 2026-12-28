@@ -3,7 +3,7 @@
 //! resizes, the window shown or hidden, the modifiers held, the input method's composition, and the window destroyed
 //! (ADR-0024, ADR-0027, ADR-0051).
 
-use super::Running;
+use super::{AcquireRetry, Running};
 use crate::input;
 use aethereal_data::Str;
 use aethereal_window::{Event, Surface, WindowId};
@@ -37,6 +37,7 @@ impl Running {
                 if holds_surface {
                     self.deferred.resize(window, size.width, size.height);
                 } else {
+                    self.acquire_retry = AcquireRetry::Ready;
                     self.drawing.resized(window, size.width, size.height);
                 }
                 self.mark_needs_settle();
@@ -102,6 +103,9 @@ impl Running {
                 Event::FocusLost
             }
             WindowEvent::Occluded(occluded) => {
+                if !occluded {
+                    self.acquire_retry = AcquireRetry::Ready;
+                }
                 self.drawing.occluded(window, occluded);
                 self.mark_needs_settle();
                 return;

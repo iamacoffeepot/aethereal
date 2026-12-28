@@ -289,15 +289,28 @@ impl Drawing {
         for opened in &mut self.windows {
             if opened.draws() {
                 let resized = opened.surface.is_resized();
-                opened.surface.acquire();
-                acquired = match (acquired, resized) {
-                    (Acquired::Resized, _) | (_, true) => Acquired::Resized,
-                    _ => Acquired::Steady,
-                };
+                if opened.surface.acquire() {
+                    acquired = match (acquired, resized) {
+                        (Acquired::Resized, _) | (_, true) => Acquired::Resized,
+                        _ => Acquired::Steady,
+                    };
+                }
             }
         }
 
         acquired
+    }
+
+    /// Whether any open window is currently eligible to acquire and draw a frame.
+    #[must_use]
+    pub fn any_draws(&self) -> bool {
+        self.windows.iter().any(Kept::draws)
+    }
+
+    /// Whether any drawable window has a pending surface resize not yet configured.
+    #[must_use]
+    pub fn any_resized(&self) -> bool {
+        self.windows.iter().any(|opened| opened.draws() && opened.surface.is_resized())
     }
 
     /// After the cycle, at `now` on the chassis's clock: presents each window's frame the renderer drew, once it asks,

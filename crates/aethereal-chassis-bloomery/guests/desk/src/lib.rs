@@ -870,6 +870,11 @@ impl Desk {
         let next_stage = snapshot.active_stage;
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
         let prev_git_commit = self.active_git_remote().and_then(|remote| remote.last_bloomery_commit);
+        for state in &snapshot.stages {
+            if let Some(project) = state.id.project() {
+                self.drawer_cache.stage_upgrades.clear_porting(project);
+            }
+        }
         self.stage_hub = snapshot;
         let next_git_pull = self.active_git_remote().filter(|remote| {
             remote.last_direction == Some(aethereal_bloomery_stage::GitSyncDirection::Pull)

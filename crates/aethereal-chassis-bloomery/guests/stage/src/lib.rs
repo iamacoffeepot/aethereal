@@ -473,11 +473,11 @@ impl StageBus {
         let StageId::Project(project) = self.active_stage else {
             return BoardStage::Void;
         };
-        let is_blank = self.stage_states.iter().any(|item| item.id == self.active_stage && item.is_blank);
-        if is_blank {
-            BoardStage::Void
-        } else {
+        let is_live = self.stage_states.iter().any(|item| item.id == self.active_stage && !item.is_blank);
+        if is_live {
             BoardStage::Project(project)
+        } else {
+            BoardStage::Void
         }
     }
 

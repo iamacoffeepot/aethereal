@@ -2,7 +2,7 @@
 //! that draws nothing; a slot added or taken out between takes is handed from the next; an ask to present one window's
 //! frame is that window's alone; and the budget the chassis says is read from the next take.
 
-use super::{Front, Present};
+use super::{AcquireResult, Configured, Front, Present};
 use crate::stats::FrameBudget;
 use aethereal_data::{Budget, from_bytes};
 use aethereal_window::WindowId;
@@ -106,4 +106,18 @@ fn the_budget_the_chassis_says_is_read_from_the_next_take_the_last_said_winning(
     taken(&mut front);
 
     assert_eq!(front.budget(), faster);
+}
+
+#[test]
+fn discarding_an_unpresented_frame_or_timing_out_marks_the_surface_stale() {
+    // Catches Vulkan Wayland swapchain exhaustion where dropping an unpresented SurfaceTexture or hitting
+    // CurrentSurfaceTexture::Timeout leaves the surface marked Fits and deadlocks subsequent acquires forever.
+    assert_eq!(Configured::Fits.after_discard(false), Configured::Fits);
+    assert_eq!(Configured::Fits.after_discard(true), Configured::Stale);
+
+    assert_eq!(Configured::Fits.after_acquire(AcquireResult::Handed), (Configured::Fits, true));
+    assert_eq!(Configured::Fits.after_acquire(AcquireResult::HandedSuboptimal), (Configured::Stale, true));
+    assert_eq!(Configured::Fits.after_acquire(AcquireResult::ReconfigureNow), (Configured::Fits, false));
+    assert_eq!(Configured::Fits.after_acquire(AcquireResult::MarkStale), (Configured::Stale, false));
+    assert_eq!(Configured::Fits.after_acquire(AcquireResult::Skipped), (Configured::Fits, false));
 }

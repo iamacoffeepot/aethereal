@@ -7,7 +7,7 @@ use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thread::Thread;
 use aethereal_bloomery_stage::{
-    AgentId, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId,
+    AgentId, ProjectId, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId,
 };
 use aethereal_bloomery_views::agent_wire_session_id;
 use aethereal_data::Str;
@@ -164,6 +164,34 @@ impl Desk {
             }
         }
         if let Some(existing_draft) = self.draft_agent_tabs.iter().find(|d| d.project == next_stage).map(|d| d.id) {
+            return self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn);
+        }
+        self.create_new_agent(turn)
+    }
+
+    /// Ensures the active chat tab is scoped to `project` (never Void's `Main` chat), reusing an active project agent
+    /// or draft tab if one exists and otherwise opening a fresh project-scoped draft tab.
+    pub fn ensure_project_scoped_chat_for(
+        &mut self,
+        project: ProjectId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let stage = StageId::Project(project);
+        if self.agent_belongs_to_project(self.active_agent, stage) {
+            return Ok(());
+        }
+        if let Some(existing_id) = self
+            .stage_hub
+            .agents
+            .iter()
+            .find(|agent| agent.roster == StageAgentRoster::Active && agent.scope == StageAgentScope::Project(project))
+            .map(|agent| agent.id)
+        {
+            return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
+        }
+        if let Some(existing_draft) =
+            self.draft_agent_tabs.iter().find(|draft| draft.project == stage).map(|draft| draft.id)
+        {
             return self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn);
         }
         self.create_new_agent(turn)

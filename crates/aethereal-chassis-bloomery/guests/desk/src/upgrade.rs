@@ -5,7 +5,7 @@ use crate::Desk;
 use crate::items::{DrawerTab, QueuedMessage};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::styles;
-use aethereal_bloomery_stage::{HeadRef, ProjectId, StageBusCommand, StageUpgradeNotice, StageUpgradeState};
+use aethereal_bloomery_stage::{HeadRef, ProjectId, StageBusCommand, StageId, StageUpgradeNotice, StageUpgradeState};
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use core::fmt::Write as _;
@@ -43,6 +43,7 @@ pub enum SelectedUpgradeCard {
 pub struct StageUpgradeWorkbench {
     entries: Vec<StageUpgradeEntry>,
     selected: SelectedUpgradeCard,
+    porting: Vec<ProjectId>,
 }
 
 impl StageUpgradeWorkbench {
@@ -50,6 +51,7 @@ impl StageUpgradeWorkbench {
     pub fn apply_notice(&mut self, notice: StageUpgradeNotice) {
         match notice.state {
             StageUpgradeState::Rebuilding { stage, kind, branch, crate_dir } => {
+                self.clear_porting(stage);
                 let entry =
                     StageUpgradeEntry { stage, kind, branch, crate_dir, status: StageUpgradeEntryStatus::Rebuilding };
                 self.upsert(entry);
@@ -58,6 +60,7 @@ impl StageUpgradeWorkbench {
                 }
             }
             StageUpgradeState::Failed { stage, kind, branch, crate_dir, diagnostics } => {
+                self.clear_porting(stage);
                 let diagnostic_lines = split_diagnostic_lines(diagnostics.as_str());
                 let entry = StageUpgradeEntry {
                     stage,
@@ -72,9 +75,34 @@ impl StageUpgradeWorkbench {
                 }
             }
             StageUpgradeState::Ready { stage } => {
+                self.clear_porting(stage);
                 self.remove(stage);
             }
         }
+    }
+
+    /// Records that `stage` is actively being ported by an agent so it stays visible in Projects until mounted.
+    pub fn mark_porting(&mut self, stage: ProjectId) {
+        if !self.porting.contains(&stage) {
+            self.porting.push(stage);
+        }
+    }
+
+    /// Clears `stage` from the porting list once it mounts live or is archived/deleted.
+    pub fn clear_porting(&mut self, stage: ProjectId) {
+        self.porting.retain(|item| *item != stage);
+    }
+
+    /// Whether `stage` currently has a user-triggered agent port in progress.
+    #[must_use]
+    pub fn is_porting(&self, stage: ProjectId) -> bool {
+        self.porting.contains(&stage)
+    }
+
+    /// All projects currently being ported by an agent while not yet mounted live.
+    #[must_use]
+    pub fn porting_stages(&self) -> &[ProjectId] {
+        &self.porting
     }
 
     /// Removes any tracked upgrade entry for `stage_name` and moves the open card selection if needed.
@@ -230,10 +258,22 @@ impl Desk {
         self.drawer_cache.stage_upgrades.is_rebuilding(stage)
     }
 
-    /// Whether `stage_name` failed automatic upgrade rebuild and awaits user action.
+    /// Whether `stage` failed automatic upgrade rebuild and awaits user action.
     #[must_use]
     pub fn is_stage_upgrade_failed(&self, stage: ProjectId) -> bool {
         self.drawer_cache.stage_upgrades.is_failed(stage)
+    }
+
+    /// Whether `stage` is currently being ported by a project-scoped agent after a failed upgrade.
+    #[must_use]
+    pub fn is_stage_porting(&self, stage: ProjectId) -> bool {
+        self.drawer_cache.stage_upgrades.is_porting(stage)
+    }
+
+    /// Projects currently being ported by an agent while not yet mounted live.
+    #[must_use]
+    pub fn porting_stage_ids(&self) -> &[ProjectId] {
+        self.drawer_cache.stage_upgrades.porting_stages()
     }
 
     /// Number of stages currently rebuilding in the background.
@@ -267,7 +307,13 @@ impl Desk {
     /// Whether the calm inline stage-upgrade failure card is visible in Desk's Chat pane.
     #[must_use]
     pub fn show_stage_upgrade_card(&self) -> bool {
-        self.drawer_cache.stage_upgrades.selected_failed().is_some()
+        let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
+            return false;
+        };
+        let on_void = self.is_on_void();
+        let on_failed_project = self.active_stage_id() == StageId::Project(entry.stage);
+
+        on_void || on_failed_project
     }
 
     /// Header title for the open failed stage-upgrade card (`<stage-name> · Out of date`).
@@ -373,7 +419,7 @@ impl Desk {
         }
     }
 
-    /// Opens the calm upgrade notice card for a failed stage by name and reveals the Chat pane.
+    /// Opens the failed-upgrade project directly as Desk's active stage, selects its upgrade card, and reveals Chat.
     pub fn select_failed_stage_upgrade_by_name(
         &mut self,
         stage: ProjectId,
@@ -382,6 +428,7 @@ impl Desk {
         if !self.drawer_cache.stage_upgrades.select_failed(stage) {
             return Ok(());
         }
+        self.select_stage(StageId::Project(stage), turn)?;
         self.drawer_tab = DrawerTab::Chat;
         self.chat_open = true;
         if !self.right_panel_open() {
@@ -401,25 +448,34 @@ impl Desk {
         }
     }
 
-    /// Dismisses the currently open failed stage-upgrade notice cleanly.
+    /// Dismisses the currently open failed stage-upgrade notice cleanly, returning to Void if viewing that unmounted stage.
     pub fn dismiss_failed_stage_upgrade_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage);
-        let Some(stage_name) = selected else {
+        let Some(stage) = selected else {
             return Ok(());
         };
-        let _ = self.drawer_cache.stage_upgrades.remove(stage_name);
-        self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage_name), turn)
+        let _ = self.drawer_cache.stage_upgrades.remove(stage);
+        self.drawer_cache.stage_upgrades.clear_porting(stage);
+        self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage), turn)?;
+        let viewing_dismissed = self.active_stage_id() == StageId::Project(stage);
+        let is_live = self.stage_hub.stages.iter().any(|item| item.id == StageId::Project(stage));
+        if viewing_dismissed && !is_live {
+            self.select_stage(StageId::Void, turn)?;
+        }
+        Ok(())
     }
 
-    /// Dispatches a pre-seeded migration prompt through Desk's existing chat submission path for the open failed stage.
+    /// Opens the failed-upgrade project directly and dispatches a pre-seeded migration prompt into a chat scoped to
+    /// that project (never Void's `Main` chat).
     pub fn port_failed_stage_with_agent_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage);
-        let Some(stage_name) = selected else {
+        let Some(stage) = selected else {
             return Ok(());
         };
-        let Some(entry) = self.drawer_cache.stage_upgrades.remove(stage_name) else {
+        let Some(entry) = self.drawer_cache.stage_upgrades.remove(stage) else {
             return Ok(());
         };
+        self.drawer_cache.stage_upgrades.mark_porting(stage);
         let diagnostics = match entry.status {
             StageUpgradeEntryStatus::Failed { diagnostics, .. } => diagnostics,
             StageUpgradeEntryStatus::Rebuilding => Str::empty(),
@@ -431,7 +487,9 @@ impl Desk {
             entry.crate_dir.as_str(),
             diagnostics.as_str(),
         );
-        self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage_name), turn)?;
+        self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage), turn)?;
+        self.select_stage(StageId::Project(stage), turn)?;
+        self.ensure_project_scoped_chat_for(stage, turn)?;
         self.drawer_tab = DrawerTab::Chat;
         self.chat_open = true;
         if !self.right_panel_open() {

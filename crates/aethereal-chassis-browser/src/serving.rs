@@ -60,7 +60,7 @@ impl Serving {
         for surfaced in &mut drawing.surfaces {
             let (width, height) = surfaced.size.get();
             surfaced.surface.resized(width, height);
-            surfaced.surface.acquire();
+            let _ = surfaced.surface.acquire();
         }
     }
 

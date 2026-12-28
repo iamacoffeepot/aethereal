@@ -5,12 +5,17 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of, program_with_guests};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    AgentConnectionNotice, ChatPaneNode, ChatRole, DeskNode, LensStripNode, STAGE_UPGRADE_FAILED_PROMPT, TitlebarNode,
+    ActiveAgent, AgentConnectionNotice, ChatPaneNode, ChatRole, DeskNode, LensStripNode, ProjectsSidebarNode,
+    STAGE_UPGRADE_FAILED_PROMPT, TitlebarNode,
 };
-use aethereal_bloomery_stage::{HeadRef, ProjectId, StageBus, StageId, StageUpgradeNotice, StageUpgradeState};
+use aethereal_bloomery_stage::{
+    HeadRef, ProjectId, StageAgentScope, StageBus, StageId, StageUpgradeNotice, StageUpgradeState,
+};
 use aethereal_data::Str;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
+use aethereal_ui::{
+    InspectScreen, ItemKey, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected, Segment,
+};
 
 fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
     Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
@@ -288,8 +293,18 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::StageUpgradePortBtn))?;
 
     let after_port = harness.state(desk)?;
+    assert_eq!(
+        after_port.active_stage_id(),
+        StageId::Project(ARCADE_PROJECT),
+        "Clicking Port & rebuild must open the errored project instead of staying on Void"
+    );
     assert!(!after_port.show_stage_upgrade_card(), "Clicking Port & rebuild clears the notice card");
     assert!(after_port.is_waiting(), "Port & rebuild must submit through Desk's chat prompt submission path");
+    assert_ne!(
+        after_port.active_agent,
+        ActiveAgent::Main,
+        "Port & rebuild must dispatch into a project-scoped agent chat rather than Void's Main chat"
+    );
     let user_prompt = after_port
         .thread
         .messages()
@@ -303,6 +318,87 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert!(user_prompt.contains("crates/arcade"), "prompt must name the crate_dir: {user_prompt}");
     assert!(user_prompt.contains("E0433"), "prompt must carry Sabi compiler diagnostics: {user_prompt}");
     assert!(user_prompt.contains("StageGuest"), "prompt must instruct narrow StageGuest migration: {user_prompt}");
+
+    Ok(())
+}
+
+#[test]
+fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_project() -> Result<(), Unheard> {
+    // Catches clicking a failed-upgrade project in ProjectsSidebar or clicking Port & rebuild keeping Desk parked
+    // on Void and dumping the port prompt into Void's Main chat instead of opening StageId::Project(stage).
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 3);
+
+    let failed_notice = StageUpgradeNotice {
+        state: StageUpgradeState::Failed {
+            stage: ARCADE_PROJECT,
+            kind: Str::from_static("bloomery.arcade"),
+            branch: HeadRef::Branch(Str::from_static("desk-arcade")),
+            crate_dir: Str::from_static("crates/arcade"),
+            diagnostics: Str::from_static("error[E0433]: failed to resolve: use of undeclared type `StageBus`"),
+        },
+    };
+    harness.tell(bus, &failed_notice)?;
+    run(&mut harness, 4);
+
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
+    let project_items = harness.state(desk)?.active_project_items();
+    let void_index = project_items.iter().find(|item| item.id == StageId::Void).expect("Void row").index;
+    let arcade_index = project_items
+        .iter()
+        .find(|item| item.id == StageId::Project(ARCADE_PROJECT))
+        .expect("failed-upgrade project row rendered in ProjectsSidebar")
+        .index;
+    let row_button_path = |index: u64| {
+        DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+            .path()
+            .child(Segment::Item(ItemKey::new(index)))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .format_str()
+    };
+    let arcade_row_path = row_button_path(arcade_index);
+    let void_row_path = row_button_path(void_index);
+
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: arcade_row_path })?;
+    let opened_failed = harness.state(desk)?;
+    assert_eq!(opened_failed.active_stage_id(), StageId::Project(ARCADE_PROJECT));
+    assert!(opened_failed.show_stage_upgrade_card(), "Failed project keeps its upgrade notice card visible");
+    assert!(opened_failed.show_stage_placeholder_canvas(), "Failed unmounted project shows calm placeholder canvas");
+    assert!(!opened_failed.is_on_playable_stage(), "Unmounted failed project must not act as a playable stage");
+    assert!(opened_failed.blank_stage_hint_text().as_str().contains("Out of date"));
+    assert_ne!(opened_failed.active_agent, ActiveAgent::Main);
+    assert_clean_audit(&inspect(&mut harness, desk)?, "Opened failed-upgrade project stage");
+
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: void_row_path.clone() })?;
+    assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
+    assert_eq!(harness.state(desk)?.active_agent, ActiveAgent::Main);
+
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::StageUpgradePortBtn))?;
+    let after_port = harness.state(desk)?;
+    assert_eq!(after_port.active_stage_id(), StageId::Project(ARCADE_PROJECT));
+    assert_ne!(after_port.active_agent, ActiveAgent::Main);
+    assert!(
+        after_port.stage_hub().agents.iter().any(|agent| agent.scope == StageAgentScope::Project(ARCADE_PROJECT)),
+        "Port & rebuild must create a project-scoped agent for the failed stage"
+    );
+    assert!(
+        after_port.active_project_items().iter().any(|item| item.id == StageId::Project(ARCADE_PROJECT) && item.active),
+        "Porting project must stay active and visible in ProjectsSidebar"
+    );
+
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: void_row_path })?;
+    let back_on_void = harness.state(desk)?;
+    assert_eq!(back_on_void.active_stage_id(), StageId::Void);
+    assert_eq!(back_on_void.active_agent, ActiveAgent::Main);
+    assert!(
+        back_on_void.thread.messages().is_empty(),
+        "Void's Main chat must not receive the failed stage's port prompt"
+    );
 
     Ok(())
 }

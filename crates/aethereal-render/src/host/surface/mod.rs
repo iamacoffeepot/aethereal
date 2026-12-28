@@ -60,12 +60,51 @@ impl Drop for WindowSurface {
 }
 
 /// Whether the surface's frames fit it as it is configured.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Configured {
     /// They do.
     Fits,
-    /// The last frame acquired no longer matched the surface, which is configured again before the next.
+    /// The last frame acquired no longer matched the surface, or an unpresented swapchain image was dropped, so the
+    /// surface is configured again before the next acquire.
     Stale,
+}
+
+/// Outcome of `wgpu::Surface::get_current_texture` reduced to the surface state transition it implies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcquireResult {
+    /// A texture was handed and the swapchain stays valid.
+    Handed,
+    /// A texture was handed, but the swapchain must be reconfigured before the next acquire.
+    HandedSuboptimal,
+    /// No texture was handed; the swapchain was reconfigured immediately.
+    ReconfigureNow,
+    /// No texture was handed (for example `Timeout`); mark the swapchain stale so the next acquire reconfigures it.
+    MarkStale,
+    /// No texture was handed (`Occluded` or `Validation`); leave configuration as-is.
+    Skipped,
+}
+
+impl Configured {
+    /// Marks the swapchain stale whenever an acquired swapchain image is dropped without being presented, so Vulkan
+    /// never accumulates unreleased swapchain images.
+    const fn after_discard(self, dropped_frame: bool) -> Self {
+        if dropped_frame {
+            Self::Stale
+        } else {
+            self
+        }
+    }
+
+    /// Updates swapchain freshness after an acquire attempt and reports whether a texture was handed to the renderer.
+    const fn after_acquire(self, result: AcquireResult) -> (Self, bool) {
+        match result {
+            AcquireResult::Handed => (Self::Fits, true),
+            AcquireResult::HandedSuboptimal => (Self::Stale, true),
+            AcquireResult::ReconfigureNow => (Self::Fits, false),
+            AcquireResult::MarkStale => (Self::Stale, false),
+            AcquireResult::Skipped => (self, false),
+        }
+    }
 }
 
 /// The frame the chassis keeps for the cycle it is acquired for, or after it, until it presents it.
@@ -128,7 +167,7 @@ impl WindowSurface {
         let longest = self.device.limits().max_texture_dimension_2d;
         self.heard = (width.min(longest), height.min(longest));
         if self.is_resized() {
-            drop(self.release());
+            self.discard();
         }
     }
 
@@ -145,13 +184,14 @@ impl WindowSurface {
     ///
     /// Nothing is handed for a window of no size, or when the surface gives no frame: when it timed out, the window
     /// is hidden, or the surface is outdated or lost, which configures it again for the next. A frame that no longer
-    /// matches the surface is handed, and the surface configured again before the next.
-    pub fn acquire(&mut self) {
-        drop(self.release());
+    /// matches the surface is handed, and the surface configured again before the next. Answers whether a texture was
+    /// handed to the render root.
+    pub fn acquire(&mut self) -> bool {
+        self.discard();
         let (width, height) = self.heard;
         let empty = width == 0 || height == 0;
         if empty {
-            return;
+            return false;
         }
         let resized = self.is_resized();
         let stale = self.configured == Configured::Stale;
@@ -159,17 +199,26 @@ impl WindowSurface {
             self.configure();
         }
 
-        match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => self.hand(frame),
+        let result = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => {
+                self.hand(frame);
+                AcquireResult::Handed
+            }
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 self.hand(frame);
-                self.configured = Configured::Stale;
+                AcquireResult::HandedSuboptimal
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => self.configure(),
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => {}
-        }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.configure();
+                AcquireResult::ReconfigureNow
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => AcquireResult::MarkStale,
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation => AcquireResult::Skipped,
+        };
+        let (configured, handed) = self.configured.after_acquire(result);
+        self.configured = configured;
+
+        handed
     }
 
     /// After the cycle, presents the frame kept when the render root asked, among `asked`, what it asked of the
@@ -200,7 +249,9 @@ impl WindowSurface {
     /// Presents the frame held, calling `before` just before it does, as [`present`](Self::present) does. Answers
     /// whether one was held, and so presented.
     pub fn present_held(&mut self, before: impl FnOnce()) -> bool {
-        let Kept::Drawn(frame) = self.release() else {
+        let kept = self.release();
+        let Kept::Drawn(frame) = kept else {
+            self.configured = self.configured.after_discard(!matches!(kept, Kept::Nothing));
             return false;
         };
         before();
@@ -210,14 +261,25 @@ impl WindowSurface {
     }
 
     /// The frame kept, no longer kept, as drawn to present when the render root asked for it among `asked`, and
-    /// nothing otherwise: a frame it did not draw, or drew in a turn that failed before it asked, is dropped.
+    /// nothing otherwise: a frame it did not draw, or drew in a turn that failed before it asked, is dropped and marks
+    /// the surface stale so Vulkan never exhausts its swapchain with unpresented images.
     fn drawn_of(&mut self, asked: &[Present]) -> Kept {
         let asked = Present::asked_for(asked, self.drawn.window);
         let kept = self.release();
         match kept {
             Kept::Frame(frame) if asked => Kept::Drawn(frame),
-            Kept::Frame(_) | Kept::Drawn(_) | Kept::Nothing => Kept::Nothing,
+            Kept::Frame(_) | Kept::Drawn(_) => {
+                self.configured = self.configured.after_discard(true);
+                Kept::Nothing
+            }
+            Kept::Nothing => Kept::Nothing,
         }
+    }
+
+    /// Drops any kept unpresented frame and marks the surface stale so the next acquire reconfigures cleanly.
+    fn discard(&mut self) {
+        let dropped_frame = !matches!(self.release(), Kept::Nothing);
+        self.configured = self.configured.after_discard(dropped_frame);
     }
 
     /// Configures the surface to the size last heard.

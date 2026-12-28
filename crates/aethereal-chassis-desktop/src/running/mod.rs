@@ -274,6 +274,18 @@ struct Running {
     woken_while_busy: bool,
     last_settled: bool,
     lookahead_due: bool,
+    acquire_retry: AcquireRetry,
+    unpresented_dirty_streak: u8,
+}
+
+/// Backoff state after a drawable surface fails to hand a texture (`Outdated`, `Lost`, `Timeout`, `Occluded`),
+/// preventing busy-spins while ensuring dirty frames recover without waiting on a silent compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcquireRetry {
+    /// Ready to attempt surface acquisition immediately when a redraw is due.
+    Ready,
+    /// Wait until this monotonic timestamp (nanoseconds) before retrying surface acquisition.
+    WaitUntil { nanos: u64 },
 }
 
 /// Whether a window's redraw has come since the loop last settled: the redraws winit sends together, one for each
@@ -450,6 +462,8 @@ impl App {
             woken_while_busy: false,
             last_settled: true,
             lookahead_due: false,
+            acquire_retry: AcquireRetry::Ready,
+            unpresented_dirty_streak: 0,
         })
     }
 }
@@ -496,7 +510,72 @@ impl Running {
         for window in destroyed {
             self.close(window);
         }
+        if had_resize {
+            self.acquire_retry = AcquireRetry::Ready;
+        }
         had_resize
+    }
+
+    /// Completes a finished frame cycle: presents drawn frames, flushes deferred surface events, and updates idle
+    /// pacing, lookahead, or retry backoff.
+    fn on_frame_done(&mut self, acquired: Acquired, snapshot: EngineSnapshot) {
+        self.snapshot = snapshot;
+        let now = self.clock.nanos();
+        let presented = self.drawing.serve(now);
+        self.undrawn.drawn();
+        let had_resize = self.flush_deferred();
+        let dirty = self.drawing.is_dirty();
+        let follows = self.pacing.follows();
+        let awaits_undrawn = self.drawing.awaits_undrawn();
+        let budget_nanos = self.drawing.budget.nanos();
+
+        let display = if presented {
+            FrameDisplay::Presented
+        } else {
+            FrameDisplay::Unpresented
+        };
+        let scene = if dirty {
+            SceneDirty::Dirty
+        } else {
+            SceneDirty::Clean
+        };
+        let context = FrameDoneContext {
+            display,
+            acquired,
+            scene,
+            had_resize,
+            can_lookahead: awaits_undrawn && follows,
+            unpresented_dirty_streak: self.unpresented_dirty_streak,
+        };
+        match frame_done_outcome(context) {
+            FrameDoneOutcome::EnterIdle => {
+                self.unpresented_dirty_streak = 0;
+                self.idle_pacing = Some(Timer::new(now.saturating_add(budget_nanos), budget_nanos));
+            }
+            FrameDoneOutcome::Continue { arm_lookahead } => {
+                self.idle_pacing = None;
+                self.unpresented_dirty_streak = 0;
+                self.acquire_retry = AcquireRetry::Ready;
+                if follows {
+                    self.drawing.ask_next();
+                }
+                if arm_lookahead {
+                    self.lookahead_due = true;
+                }
+            }
+            FrameDoneOutcome::WakeDirtyNow => {
+                self.idle_pacing = None;
+                self.unpresented_dirty_streak = 1;
+                self.acquire_retry = AcquireRetry::Ready;
+                self.wake_drawing();
+            }
+            FrameDoneOutcome::RetryDirtyAfterBudget => {
+                self.idle_pacing = None;
+                self.acquire_retry = AcquireRetry::WaitUntil { nanos: now.saturating_add(budget_nanos) };
+            }
+        }
+        self.settle_need = SettleNeed::Due;
+        self.woken_while_busy = false;
     }
 
     /// Completes an in-flight [`Order`] reported by the engine thread: presents finished frames, flushes deferred
@@ -507,30 +586,7 @@ impl Running {
             self.wake_drawing();
         }
         match done {
-            Done::Frame { acquired, snapshot, .. } => {
-                self.snapshot = snapshot;
-                let now = self.clock.nanos();
-                let presented = self.drawing.serve(now);
-                self.undrawn.drawn();
-                let had_resize = self.flush_deferred();
-                if presented || had_resize || self.drawing.is_dirty() {
-                    self.idle_pacing = None;
-                    if self.pacing.follows() {
-                        self.drawing.ask_next();
-                    }
-                    let steady = presented && acquired == Acquired::Steady && !had_resize;
-                    let undrawn = self.drawing.awaits_undrawn();
-                    let follows = self.pacing.follows();
-                    if steady && undrawn && follows {
-                        self.lookahead_due = true;
-                    }
-                } else {
-                    let budget_nanos = self.drawing.budget.nanos();
-                    self.idle_pacing = Some(Timer::new(now.saturating_add(budget_nanos), budget_nanos));
-                }
-                self.settle_need = SettleNeed::Due;
-                self.woken_while_busy = false;
-            }
+            Done::Frame { acquired, snapshot, .. } => self.on_frame_done(acquired, snapshot),
             Done::Held { drawn, snapshot, .. } => {
                 self.snapshot = snapshot;
                 if drawn {
@@ -680,10 +736,22 @@ impl Running {
         if !self.pacing.draws(now) {
             return false;
         }
-        let acquired = self.drawing.acquire();
-        if acquired == Acquired::None {
+        let needs_surface = needs_surface_acquire(self.drawing.is_dirty(), self.drawing.any_resized());
+        if !needs_surface {
+            let budget_nanos = self.drawing.budget.nanos();
+            self.idle_pacing = Some(Timer::new(now.saturating_add(budget_nanos), budget_nanos));
+            if self.engine.send(Order::UndrawnCycle { now }) {
+                self.flight = Flight::Settling { started_nanos: now };
+                return true;
+            }
             return false;
         }
+        let acquired = self.drawing.acquire();
+        if acquired == Acquired::None {
+            self.acquire_retry = retry_after_acquire_miss(now, self.drawing.budget.nanos(), self.drawing.any_draws());
+            return false;
+        }
+        self.acquire_retry = AcquireRetry::Ready;
         if self.engine.send(Order::Frame { now, acquired }) {
             self.flight = Flight::Frame { started_nanos: now };
             true
@@ -733,6 +801,20 @@ impl Running {
 
     /// What the loop does next while the program runs on its real clock.
     fn paced(&mut self, now: u64) -> Next {
+        if let AcquireRetry::WaitUntil { nanos } = self.acquire_retry {
+            if now < nanos {
+                return Next::LookAt(nanos);
+            }
+            self.acquire_retry = AcquireRetry::Ready;
+            if self.drawing.is_dirty() {
+                if self.wake_drawing() {
+                    return Next::Continue;
+                }
+                if self.pacing.follows() {
+                    return Next::Wait;
+                }
+            }
+        }
         if self.idle_pacing.is_some() {
             if self.drawing.is_dirty() {
                 if self.wake_drawing() {
@@ -796,9 +878,84 @@ const fn wake_redraws(redraws: &mut Redraws, has_due_redraw: bool) -> bool {
     has_due_redraw
 }
 
+/// Scheduling decision after `Done::Frame` finishes presenting (or skipping) a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameDoneOutcome {
+    /// Clean frame with nothing presented and no resize: enter idle pacing.
+    EnterIdle,
+    /// Active frame finished normally; request next frame and optionally arm lookahead when still dirty.
+    Continue { arm_lookahead: bool },
+    /// Frame was not presented while still dirty (for example after a stale-surface drop): wake immediately once.
+    WakeDirtyNow,
+    /// Repeated unpresented dirty frame: back off for one frame budget instead of busy-spinning.
+    RetryDirtyAfterBudget,
+}
+
+/// Whether `Drawing::serve` presented or held a drawn frame at the end of a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameDisplay {
+    Presented,
+    Unpresented,
+}
+
+/// Whether the renderer still has dirty visual state after a cycle completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SceneDirty {
+    Clean,
+    Dirty,
+}
+
+/// Inputs to [`frame_done_outcome`] describing a completed `Done::Frame` cycle.
+#[derive(Debug, Clone, Copy)]
+struct FrameDoneContext {
+    display: FrameDisplay,
+    acquired: Acquired,
+    scene: SceneDirty,
+    had_resize: bool,
+    can_lookahead: bool,
+    unpresented_dirty_streak: u8,
+}
+
+/// Computes the post-frame scheduling decision from presentation, resize, dirty, and pacing state.
+const fn frame_done_outcome(context: FrameDoneContext) -> FrameDoneOutcome {
+    let presented = matches!(context.display, FrameDisplay::Presented);
+    let dirty = matches!(context.scene, SceneDirty::Dirty);
+    if !presented && !context.had_resize && !dirty {
+        return FrameDoneOutcome::EnterIdle;
+    }
+    if !presented && !context.had_resize && dirty {
+        if context.unpresented_dirty_streak == 0 {
+            return FrameDoneOutcome::WakeDirtyNow;
+        }
+        return FrameDoneOutcome::RetryDirtyAfterBudget;
+    }
+    let steady = presented && matches!(context.acquired, Acquired::Steady) && !context.had_resize;
+    let arm_lookahead = steady && dirty && context.can_lookahead;
+    FrameDoneOutcome::Continue { arm_lookahead }
+}
+
+/// Whether `try_start_frame` should acquire a swapchain texture before cycling the engine, or instead advance via
+/// `Order::UndrawnCycle` and enter idle pacing without burning an unpresented Vulkan swapchain image.
+const fn needs_surface_acquire(is_dirty: bool, any_resized: bool) -> bool {
+    is_dirty || any_resized
+}
+
+/// Chooses the retry backoff when `Drawing::acquire` returns `Acquired::None`.
+const fn retry_after_acquire_miss(now_nanos: u64, budget_nanos: u64, any_draws: bool) -> AcquireRetry {
+    if any_draws {
+        AcquireRetry::WaitUntil { nanos: now_nanos.saturating_add(budget_nanos) }
+    } else {
+        AcquireRetry::Ready
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DeferredEvents, Flight, Next, Redraws, budget_spent, should_skip_idle_redraw, wake_redraws, yielding};
+    use super::{
+        AcquireRetry, Acquired, DeferredEvents, Flight, FrameDisplay, FrameDoneContext, FrameDoneOutcome, Next,
+        Redraws, SceneDirty, budget_spent, frame_done_outcome, needs_surface_acquire, retry_after_acquire_miss,
+        should_skip_idle_redraw, wake_redraws, yielding,
+    };
 
     #[test]
     fn a_settle_that_ran_out_of_budget_takes_the_windows_events_at_once() {
@@ -864,5 +1021,54 @@ mod tests {
         let mut no_due_redraws = Redraws::Unheard;
         assert!(!wake_redraws(&mut no_due_redraws, false));
         assert_eq!(no_due_redraws, Redraws::Unheard);
+    }
+
+    #[test]
+    fn clean_presented_frame_never_arms_lookahead_and_dirty_presented_frame_does() {
+        // Catches speculative lookahead acquiring and discarding clean Wayland Vulkan swapchain images until the
+        // swapchain exhausts and every subsequent acquire returns Timeout.
+        let base = FrameDoneContext {
+            display: FrameDisplay::Presented,
+            acquired: Acquired::Steady,
+            scene: SceneDirty::Clean,
+            had_resize: false,
+            can_lookahead: true,
+            unpresented_dirty_streak: 0,
+        };
+        assert_eq!(frame_done_outcome(base), FrameDoneOutcome::Continue { arm_lookahead: false });
+
+        let dirty = FrameDoneContext { scene: SceneDirty::Dirty, ..base };
+        assert_eq!(frame_done_outcome(dirty), FrameDoneOutcome::Continue { arm_lookahead: true });
+
+        let resized = FrameDoneContext { acquired: Acquired::Resized, ..dirty };
+        assert_eq!(frame_done_outcome(resized), FrameDoneOutcome::Continue { arm_lookahead: false });
+    }
+
+    #[test]
+    fn unpresented_dirty_frame_does_not_enter_idle_and_backs_off_without_spinning() {
+        // Catches an unpresented dirty frame falling into idle_pacing forever, or spinning at 100% CPU when a
+        // drawable surface repeatedly fails acquire (for example Occluded or Timeout).
+        let clean_unpresented = FrameDoneContext {
+            display: FrameDisplay::Unpresented,
+            acquired: Acquired::Steady,
+            scene: SceneDirty::Clean,
+            had_resize: false,
+            can_lookahead: false,
+            unpresented_dirty_streak: 0,
+        };
+        assert_eq!(frame_done_outcome(clean_unpresented), FrameDoneOutcome::EnterIdle);
+
+        let first_dirty_miss = FrameDoneContext { scene: SceneDirty::Dirty, ..clean_unpresented };
+        assert_eq!(frame_done_outcome(first_dirty_miss), FrameDoneOutcome::WakeDirtyNow);
+
+        let repeated_dirty_miss = FrameDoneContext { unpresented_dirty_streak: 1, ..first_dirty_miss };
+        assert_eq!(frame_done_outcome(repeated_dirty_miss), FrameDoneOutcome::RetryDirtyAfterBudget);
+
+        assert_eq!(retry_after_acquire_miss(1_000, 16_666_666, true), AcquireRetry::WaitUntil { nanos: 16_667_666 });
+        assert_eq!(retry_after_acquire_miss(1_000, 16_666_666, false), AcquireRetry::Ready);
+
+        assert!(!needs_surface_acquire(false, false));
+        assert!(needs_surface_acquire(true, false));
+        assert!(needs_surface_acquire(false, true));
     }
 }

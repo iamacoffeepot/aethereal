@@ -89,19 +89,47 @@ impl Desk {
         self.active_stage_state().is_some_and(|state| state.is_blank)
     }
 
+    /// Whether the currently open project failed automatic upgrade and is awaiting an agent port.
+    #[must_use]
+    pub fn active_stage_is_upgrade_failed(&self) -> bool {
+        self.active_stage_id().project().is_some_and(|project| self.is_stage_upgrade_failed(project))
+    }
+
+    /// Whether Desk is viewing a project stage that does not yet have a live mounted actor (for example a failed
+    /// upgrade or one currently being ported by an agent).
+    #[must_use]
+    pub fn active_stage_is_unmounted(&self) -> bool {
+        !self.is_on_void() && self.active_stage_state().is_none()
+    }
+
+    /// Whether the center stage well renders a calm placeholder canvas instead of a live mounted stage.
+    #[must_use]
+    pub fn show_stage_placeholder_canvas(&self) -> bool {
+        self.active_stage_is_blank() || self.active_stage_is_unmounted()
+    }
+
     #[must_use]
     pub fn show_blank_stage_hint(&self) -> bool {
-        self.active_stage_is_blank() && !self.has_stage_well_overlay() && !self.is_scratchpad_lens_active()
+        self.show_stage_placeholder_canvas() && !self.has_stage_well_overlay() && !self.is_scratchpad_lens_active()
     }
 
     #[must_use]
     pub fn blank_stage_hint_text(&self) -> Str {
+        if self.active_stage_is_upgrade_failed() {
+            return text!(
+                "{} · Out of date — failed automatic rebuild; port & rebuild in chat",
+                self.active_stage_title()
+            );
+        }
+        if self.active_stage_is_unmounted() {
+            return text!("{} · Rebuilding stage — follow progress in chat", self.active_stage_title());
+        }
         text!("{} · Empty stage — describe what to build in chat", self.active_stage_title())
     }
 
     #[must_use]
     pub fn is_on_playable_stage(&self) -> bool {
-        !self.is_on_void() && !self.active_stage_is_blank()
+        !self.is_on_void() && !self.active_stage_is_blank() && !self.active_stage_is_unmounted()
     }
 
     #[must_use]
@@ -273,6 +301,19 @@ impl Desk {
             }
             entries.push((stage, upgrade.stage.codename(), false));
         }
+        for &project in self.porting_stage_ids() {
+            let stage = StageId::Project(project);
+            if entries.iter().any(|(existing_id, _, _)| *existing_id == stage) {
+                continue;
+            }
+            entries.push((stage, project.codename(), false));
+        }
+        if let StageId::Project(active_project) = self.active_stage_id() {
+            let stage = StageId::Project(active_project);
+            if !entries.iter().any(|(existing_id, _, _)| *existing_id == stage) {
+                entries.push((stage, active_project.codename(), false));
+            }
+        }
         entries
     }
 
@@ -354,6 +395,7 @@ impl Desk {
                 let stage_index = index as u64;
                 let is_rebuilding = id.project().is_some_and(|p| self.is_stage_rebuilding(p));
                 let is_upgrade_failed = id.project().is_some_and(|p| self.is_stage_upgrade_failed(p));
+                let is_porting = id.project().is_some_and(|p| self.is_stage_porting(p));
                 let active = !is_rebuilding && active_id == id;
                 let expanded = !is_rebuilding && !is_upgrade_failed && self.is_project_expanded(id);
                 let badge = self.stage_activity_badge(id);
@@ -364,6 +406,8 @@ impl Desk {
                     Str::from_static("Out of date")
                 } else if has_activity {
                     badge
+                } else if is_porting {
+                    Str::from_static("Porting…")
                 } else if id.is_void() {
                     Str::from_static("Studio")
                 } else if is_blank {
@@ -404,7 +448,7 @@ impl Desk {
                 }
                 let dot_colour = if is_rebuilding {
                     Colour { alpha: 0.55, ..styles::chrome(self.theme).ink_muted }
-                } else if is_upgrade_failed {
+                } else if is_upgrade_failed || is_porting {
                     styles::chrome(self.theme).dot_working
                 } else {
                     self.project_dot_colour(active, has_activity)
@@ -559,6 +603,9 @@ impl Desk {
         self.close_popovers();
         if let Some(project) = target.project() {
             self.archived_stages.retain(|archived| *archived != project);
+            if self.is_stage_upgrade_failed(project) {
+                let _ = self.drawer_cache.stage_upgrades.select_failed(project);
+            }
         }
         self.ensure_project_expanded(target);
         let prev_stage = self.stage_hub.active_stage;
