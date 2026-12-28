@@ -7,7 +7,7 @@ use super::fold::{extract_runtime_fault, needs_build_sabi_artifacts};
 use super::sabi::SabiEvaluation;
 use super::{
     ArtifactContext, INPUT_BYTES, MAX_ANCESTRY_HOPS, PatchRecord, PendingEnqueue, ProfilesQuery, QueueBridge,
-    ReadingQueueSchema, SCAN_PAGE_ENTRIES, Scanning, ViewCheck, actions, agents, review,
+    ReadingQueueSchema, SCAN_PAGE_ENTRIES, Scanning, ViewCheck, actions, agents, diff, review,
 };
 use aethereal_acp::ProfileList;
 use aethereal_actor::{Answered, Fault, Held, Turn, path};
@@ -18,7 +18,7 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ViewQueried;
 use aethereal_bloomery_stage::{MergeStatus, PatchDiffStats, QueuedPatch, StageBus};
-use aethereal_bloomery_tree::Commit;
+use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
 use aethereal_data::{Budget, Str, from_bytes, to_bytes};
 use aethereal_tools::Called;
@@ -138,16 +138,17 @@ impl QueueBridge {
                 let Some(PendingEnqueue::CheckingBranches { held, request }) = self.calls.remove(&call) else {
                     return Ok(());
                 };
-                let main_commit = match answered {
+                let main_head = match answered {
                     Answered::Yes(ViewQueried::Answer { payload, .. }) => {
                         let bytes = turn.read(&payload);
                         from_bytes::<BranchSnapshot>(bytes, &mut Budget::new(INPUT_BYTES))
                             .ok()
                             .and_then(|snap| snap.heads.into_iter().find(|head| head.head == MAIN_SOURCE.symbol()))
-                            .map(|head| head.commit)
                     }
                     _ => None,
                 };
+                let main_commit = main_head.as_ref().map(|head| head.commit).or_else(|| self.main_commit.commit());
+                let base_tree = main_head.map(|head| head.tree);
                 let commit_ref = request.commit;
                 turn.to(path::<Journal>(()))
                     .ask(&ReadArtifact { digest: commit_ref.digest() }, &ArtifactContext::Commit { call })?;
@@ -157,6 +158,7 @@ impl QueueBridge {
                         held,
                         request,
                         main_commit,
+                        base_tree,
                         ancestors: Vec::new(),
                         frontier: Vec::new(),
                         hops_left: MAX_ANCESTRY_HOPS,
@@ -184,11 +186,21 @@ impl QueueBridge {
                 review::on_review_audio_blob_read(self, answered, blob, turn);
                 return Ok(());
             }
+            ArtifactContext::PatchDiffBaseCommit { request_id } => {
+                return diff::on_base_commit_read(self, answered, request_id, turn);
+            }
+            ArtifactContext::PatchDiffTree { request_id, is_target } => {
+                return diff::on_tree_read(self, answered, request_id, is_target, turn);
+            }
+            ArtifactContext::PatchDiffBlob { request_id, is_target } => {
+                return diff::on_blob_read(self, answered, request_id, is_target, turn);
+            }
         };
         if let Some(PendingEnqueue::ReadingCommit {
             held,
             request,
             main_commit,
+            base_tree,
             mut ancestors,
             mut frontier,
             hops_left,
@@ -225,6 +237,7 @@ impl QueueBridge {
                             held,
                             request,
                             main_commit,
+                            base_tree,
                             ancestors,
                             frontier,
                             hops_left: next_hops,
@@ -235,11 +248,12 @@ impl QueueBridge {
             }
             if needs_build_sabi_artifacts(&request) {
                 let build = request.build;
-                let pending = PendingEnqueue::LoadingEnqueueArtifacts { held, request, parents: ancestors, clean };
+                let pending =
+                    PendingEnqueue::LoadingEnqueueArtifacts { held, request, parents: ancestors, base_tree, clean };
                 return self.begin_build_artifact_load(call, build, pending, turn);
             }
 
-            return self.finish_enqueue_patch(held, request, ancestors, clean, turn);
+            return self.finish_enqueue_patch(held, request, ancestors, base_tree, clean, turn);
         }
         Ok(())
     }
@@ -399,7 +413,7 @@ impl QueueBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match pending {
-            PendingEnqueue::LoadingEnqueueArtifacts { held, mut request, parents, clean } => {
+            PendingEnqueue::LoadingEnqueueArtifacts { held, mut request, parents, base_tree, clean } => {
                 if request.cost_ledger_text.is_none() {
                     request.cost_ledger_text.clone_from(&artifacts.cost_ledger_text);
                 }
@@ -409,7 +423,7 @@ impl QueueBridge {
                 if request.attention_report_json.is_none() {
                     request.attention_report_json.clone_from(&artifacts.attention_report_json);
                 }
-                self.finish_enqueue_patch(held, request, parents, clean, turn)
+                self.finish_enqueue_patch(held, request, parents, base_tree, clean, turn)
             }
             PendingEnqueue::LoadingSteerArtifacts { held, request } => {
                 let outcome = self.sabi.evaluate_build_steering(request.stage.as_str(), artifacts);
@@ -427,6 +441,7 @@ impl QueueBridge {
         held: Held<Called>,
         request: EnqueuePatch,
         parents: Vec<Ref<Commit>>,
+        base_tree: Option<Ref<Tree>>,
         clean: bool,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -490,11 +505,14 @@ impl QueueBridge {
         self.sabi.register_patch_attention_report(patch_id, request.stage.clone(), request.attention_report_json);
         let patch_title = patch.title.clone();
         let patch_branch = patch.branch.clone();
+        let base_commit = self.main_commit.commit().or_else(|| parents.first().copied());
         self.patches.push(PatchRecord {
             patch,
             crate_dir: request.crate_dir,
             commit: request.commit,
             parents,
+            base_commit,
+            base_tree,
             tree: request.tree,
             build: request.build,
             pin: request.pin,

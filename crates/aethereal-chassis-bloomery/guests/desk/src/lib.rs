@@ -52,7 +52,9 @@ pub use items::{
     RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem,
     WorkerStepItem,
 };
-pub use live::{DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall};
+pub use live::{
+    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskPatchFileDiff, DeskQuery, DeskStageMedia, DeskToolCall,
+};
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
@@ -70,7 +72,9 @@ use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Tick, T
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, VOID_STAGE_ID};
+use aethereal_bloomery_stage::{
+    PatchFileDiffLoaded, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, VOID_STAGE_ID,
+};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
 use aethereal_lattice::controls::LightboxState;
@@ -123,6 +127,7 @@ struct DrawerViewCache {
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
     review_collapsible_rows: Vec<ReviewDiffRow>,
+    review_file_diffs: review::ReviewFileDiffCache,
     domain_review: review::DomainReviewState,
     chat_threads: Vec<(ActiveAgent, Thread)>,
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
@@ -780,6 +785,15 @@ impl Desk {
         self.on_sandbox_stage_snapshot(answered);
     }
 
+    #[answer]
+    fn patch_file_diff_loaded(
+        &mut self,
+        (answered, ctx): (Answered<PatchFileDiffLoaded>, DeskPatchFileDiff),
+        turn: &mut Turn<'_, Self>,
+    ) {
+        self.on_patch_file_diff_loaded(answered, ctx, turn);
+    }
+
     #[tell]
     fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) {
         let now_seconds = turn.wall_time().millis() / 1000;
@@ -806,6 +820,10 @@ impl Desk {
                 }
             } else {
                 let _ = self.open_review.close();
+                self.review_lightbox.close();
+                self.drawer_cache.review_file_diffs.clear();
+                self.drawer_cache.domain_review.reset_for_patch();
+                self.review_sabi_panel.close();
                 if matches!(self.active_lens, StageLens::Review { .. }) {
                     self.active_lens = StageLens::Game;
                 }
@@ -848,6 +866,7 @@ impl Desk {
         self.refresh_review_view_cache();
         if self.open_review.patch_id().is_some() {
             self.request_open_review_images(turn);
+            self.auto_load_open_review_diffs(turn)?;
         }
         self.on_swarm_stage_synced(turn);
 

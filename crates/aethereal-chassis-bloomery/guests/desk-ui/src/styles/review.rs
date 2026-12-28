@@ -236,4 +236,37 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
     }
+    /// Inline status and action bar rendered inside an omitted or truncated diff file section.
+    pub review_load_diff_row(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        min_height: Length::Pixels(34.0),
+        padding: pad(12.0, 12.0, 6.0, 6.0),
+        gap: gap(10.0, 6.0),
+        background: chrome(theme).sidebar_bg,
+        align_items: Alignment::Center,
+        wrap: true,
+        shrink: 0.0,
+    }
+    /// Quiet 1px neutral hairline outline button for on-demand full-diff loading and retry actions.
+    pub review_load_diff_btn(theme: WorkbenchTheme, disabled: bool) {
+        height: Length::Pixels(24.0),
+        radius: 6.0,
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        background: if disabled { Colour::CLEAR } else { chrome(theme).btn_bg },
+        border: Border {
+            width: 1.0,
+            colour: if disabled { chrome(theme).deck_rim } else { chrome(theme).btn_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `review_load_diff_btn`.
+    pub review_load_diff_btn_text(theme: WorkbenchTheme, disabled: bool) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if disabled { chrome(theme).ink_muted } else { chrome(theme).ink_primary },
+        text_flow: Flow::Unbroken,
+    }
 }

@@ -459,3 +459,269 @@ fn desk_domain_review_card_renders_cleanly_across_all_themes_and_interactive_con
     verify_all_workbench_themes_audit_cleanly(&mut harness, desk)?;
     verify_domain_review_interactions(&mut harness, desk)
 }
+
+fn max_visible_target_line(report: &ScreenInspected) -> Option<u32> {
+    report
+        .nodes
+        .iter()
+        .filter(|node| node.visibility == aethereal_ui::NodeVisibility::Full)
+        .filter_map(|node| {
+            let tail = node.text.as_str().split("studio_review_target_").nth(1)?;
+            let digits: String = tail.chars().take(4).collect();
+            digits.parse::<u32>().ok()
+        })
+        .max()
+}
+
+fn stage_large_omitted_tree(
+    harness: &mut Harness<Bench>,
+) -> Result<(Ref<aethereal_bloomery_tree::Commit>, Ref<aethereal_bloomery_tree::Tree>), Unheard> {
+    use aethereal_bloomery_journal::HeadMoved;
+    use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+    use aethereal_bloomery_views::MAIN_SOURCE;
+    use aethereal_data::text;
+    use core::fmt::Write as _;
+    use std::collections::BTreeMap;
+
+    let journal = harness.root::<Journal>();
+    let head_ask = harness.ask(journal, &GetHead)?;
+    harness.settle();
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("GetHead unanswered")));
+    };
+
+    let mut large_lib = String::new();
+    for line in 1..=1150 {
+        let _ = writeln!(large_lib, "pub fn studio_review_target_{line:04}() -> u32 {{ {line} + 42 }}");
+    }
+    assert!(large_lib.len() > 40 * 1024, "large src/lib.rs must exceed 32 KiB cap");
+
+    let mut batch = Batch::new();
+    let base_tree = batch.stage(&Tree::new(BTreeMap::new())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let base_commit = batch
+        .stage(&Commit { tree: base_tree, parents: Vec::new(), message: text!("empty main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+
+    let mut src_entries = BTreeMap::new();
+    let main_blob =
+        batch.stage(&Blob(b"fn main() { let _ = 1; }\n".to_vec())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    src_entries.insert(Name::parse("main.rs").expect("name"), Node::File(main_blob));
+    let lib_blob = batch.stage(&Blob(large_lib.into_bytes())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    src_entries.insert(Name::parse("lib.rs").expect("name"), Node::File(lib_blob));
+    for idx in 1..=8_u32 {
+        let content = format!("pub const EXTRA_{idx}: u32 = {idx};\n");
+        let blob = batch.stage(&Blob(content.into_bytes())).map_err(|why| Unheard::Program(format!("{why}")))?;
+        let fname = format!("extra_{idx:02}.rs");
+        src_entries.insert(Name::parse(&fname).expect("name"), Node::File(blob));
+    }
+
+    let src_dir = batch.stage(&Tree::new(src_entries)).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_tree = batch
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("src").expect("name"), Node::Directory(src_dir))])))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = batch
+        .stage(&Commit { tree: patch_tree, parents: vec![base_commit], message: text!("add large lib"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    batch
+        .event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: base_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+
+    let bytes = to_bytes(&batch).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let handle = harness.put(bytes)?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: handle })?;
+    harness.settle();
+    assert!(matches!(harness.answer(append_ask)?, Answered::Yes(Appended::Committed { .. })));
+    Ok((patch_commit, patch_tree))
+}
+
+fn enqueue_large_omitted_patch(harness: &mut Harness<Bench>) -> Result<u64, Unheard> {
+    use aethereal_bloomery_journal::Seq;
+    use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
+    use aethereal_data::{Budget, from_bytes, text};
+    use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec, Tools};
+
+    let (patch_commit, patch_tree) = stage_large_omitted_tree(harness)?;
+    let tools = harness.root::<Tools>();
+    let mut diff_lines = vec![
+        Str::from_static("diff --git a/src/main.rs b/src/main.rs"),
+        Str::from_static("@@ -0,0 +1,1 @@"),
+        Str::from_static("+fn main() { let _ = 1; }"),
+        Str::from_static("diff --git a/src/lib.rs b/src/lib.rs"),
+        Str::from_static("@@ -0,0 +0,0 @@ (+1150 -0 lines — diff omitted for size)"),
+    ];
+    for idx in 1..=8_u32 {
+        diff_lines.push(text!("diff --git a/src/extra_{idx:02}.rs b/src/extra_{idx:02}.rs"));
+        diff_lines.push(Str::from_static("@@ -0,0 +0,0 @@ (+1 -0 lines — diff omitted for size)"));
+    }
+
+    let list_ask = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(sheets) = harness.answer(list_ask)? else {
+        return Err(Unheard::Program(String::from("ListTools unanswered")));
+    };
+    let enqueue_input = EnqueuePatch {
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Add large lib.rs module"),
+        summary: Str::from_static("Adds 1,150-line src/lib.rs plus supporting modules."),
+        branch: Str::from_static("branch/large-lib"),
+        crate_dir: Str::from_static("src"),
+        commit: patch_commit,
+        tree: patch_tree,
+        build: Seq::ZERO,
+        pin: None,
+        files_touched: Str::from_static("10 files"),
+        files_changed: 10,
+        added_lines: 1159,
+        removed_lines: 0,
+        diff_lines,
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+    let enqueue_bytes = to_bytes(&enqueue_input).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let enqueue_handle = harness.put(enqueue_bytes)?;
+    let enqueue_ask = harness.ask(
+        tools,
+        &CallTool {
+            caller: Caller::Owner,
+            revision: sheets.revision,
+            tool: Str::from_static(EnqueuePatch::NAME),
+            input: enqueue_handle,
+        },
+    )?;
+    harness.settle();
+    match harness.answer(enqueue_ask)? {
+        Answered::Yes(Called::Output(out)) => {
+            let raw = harness.read(&out).expect("enqueue output readable");
+            let mut budget = Budget::new(1 << 20);
+            match from_bytes::<PatchEnqueued>(raw, &mut budget).expect("decode PatchEnqueued") {
+                PatchEnqueued::Queued { patch_id, .. } => Ok(patch_id),
+                other @ PatchEnqueued::NeedsAttention { .. } => panic!("expected Queued, got {other:?}"),
+            }
+        }
+        other => panic!("enqueue_patch failed: {other:?}"),
+    }
+}
+
+#[test]
+fn desk_review_stage_auto_loads_large_omitted_file_diff_scrolls_pins_and_clears_cache() -> Result<(), Unheard> {
+    // Catches large (>1,100-line, >40 KiB) omitted files failing to auto-load from Journal into ReviewStage,
+    // failing to scroll smoothly to deep lines via `WheelAt`, failing `:review/<file>:L<num>:` pinning on loaded lines,
+    // missing manual `Load full diff` past the 8-file auto-load cap, or leaking cached diff lines on Review close.
+    use crate::tests::program_with_queue_bridge;
+    use aethereal_bloomery_desk::LensStripNode;
+
+    let mut harness = program_with_queue_bridge()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let patch_id = enqueue_large_omitted_patch(&mut harness)?;
+    run(&mut harness, 3);
+
+    // Open Queue tab and click into the queued patch -> auto-loads src/lib.rs + first 7 omitted extra files (cap = 8).
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
+    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(patch_id)));
+    let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
+    click(&mut harness, &patch_trigger)?;
+    harness.settle();
+    run(&mut harness, 4);
+
+    // 1. Verify full 1,150-line diff auto-loaded into ReviewStage while the 9th omitted file shows an explicit button.
+    let rows_after_open = harness.state(desk)?.review_collapsible_rows();
+    let lib_line_950 = rows_after_open
+        .iter()
+        .find(|row| row.file_path.as_str() == "src/lib.rs" && row.line_number == Some(950))
+        .expect("line 950 of 1,150-line src/lib.rs must auto-load on open");
+    assert!(lib_line_950.can_pin && lib_line_950.text.as_str().contains("studio_review_target_0950"));
+    assert_eq!(harness.state(desk)?.review_loaded_diff_file_count(), 8, "auto-load caps at 8 omitted files");
+    let ninth_loader = rows_after_open
+        .iter()
+        .find(|row| row.file_path.as_str() == "src/extra_08.rs" && row.load_row.is_active())
+        .expect("9th omitted file beyond auto-load cap must render explicit Load full diff button");
+    assert_eq!(ninth_loader.load_row.button_label().as_str(), "Load full diff (+1 -0)");
+
+    // 2. Scroll deep inside review_diff_scroll using WheelAt and verify viewport advances to lines 900+ cleanly.
+    let scroll_path = DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path();
+    let before_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&before_report, "ReviewStage after auto-loading 1,150-line diff");
+    let before_max_line = max_visible_target_line(&before_report).unwrap_or(0);
+    assert!(before_max_line < 200, "initial viewport should start near top of src/lib.rs, got {before_max_line}");
+    let scroll_center = {
+        let laid = harness.state(desk)?.ui.laid(&scroll_path).expect("review_diff_scroll laid out");
+        (laid.content.min + laid.content.max) * 0.5
+    };
+
+    let mut revealed_deep_row: Option<(u64, u32)> = None;
+    let mut after_max_line = before_max_line;
+    for _ in 0..45 {
+        let _ = send_sandbox(
+            &mut harness,
+            desk,
+            SandboxAction::WheelAt { at: scroll_center, delta: aethereal_math::Vec2::new(0.0, 600.0) },
+        )?;
+        let report = inspect(&mut harness, desk)?;
+        if let Some(found_line) = max_visible_target_line(&report) {
+            after_max_line = after_max_line.max(found_line);
+            if found_line >= 900 {
+                let row_id = rows_after_open
+                    .iter()
+                    .find(|row| row.file_path.as_str() == "src/lib.rs" && row.line_number == Some(found_line))
+                    .expect("revealed line row")
+                    .id;
+                revealed_deep_row = Some((row_id, found_line));
+                assert_clean_audit(&report, "ReviewStage scrolled deep into 1,150-line diff");
+                break;
+            }
+        }
+    }
+    assert!(after_max_line > before_max_line, "WheelAt must advance review_diff_scroll viewport");
+    let (deep_row_id, deep_line_num) =
+        revealed_deep_row.expect("scrolling review_diff_scroll must reveal lines 900+ inside src/lib.rs");
+
+    // 3. Click the real `+` pin button on that deep loaded line -> inserts `:review/src/lib.rs:L<num>:` into composer.
+    let pin_btn = DeskNode::ReviewStage(ReviewStageNode::ReviewDiffList)
+        .path()
+        .child(Segment::Item(ItemKey::new(deep_row_id)))
+        .child(Segment::Place(1))
+        .child(Segment::Place(0));
+    click(&mut harness, &pin_btn)?;
+    run(&mut harness, 2);
+    let expected_pin = format!(":review/src/lib.rs:L{deep_line_num}:");
+    assert!(
+        harness.state(desk)?.state().draft().contains(&expected_pin),
+        "pinning loaded line {deep_line_num} must insert `{expected_pin}`, got: {}",
+        harness.state(desk)?.state().draft(),
+    );
+
+    // 4. Scroll to bottom and click explicit `Load full diff (+1 -0)` button for the 9th omitted file.
+    for _ in 0..16 {
+        let _ = send_sandbox(
+            &mut harness,
+            desk,
+            SandboxAction::WheelAt { at: scroll_center, delta: aethereal_math::Vec2::new(0.0, 900.0) },
+        )?;
+    }
+    let manual_load = click_button_containing(&mut harness, desk, "Load full diff (+1 -0)")?;
+    assert!(manual_load.applied, "explicit Load full diff button click must apply");
+    harness.settle();
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.review_loaded_diff_file_count(), 9);
+    assert!(
+        harness
+            .state(desk)?
+            .review_collapsible_rows()
+            .iter()
+            .any(|row| row.file_path.as_str() == "src/extra_08.rs" && row.text.as_str().contains("EXTRA_8")),
+    );
+
+    // 5. Closing Review clears the on-demand diff cache completely.
+    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensReviewCloseBtn))?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.review_loaded_diff_file_count(), 0);
+    assert_eq!(harness.state(desk)?.review_loaded_diff_line_count(), 0);
+
+    Ok(())
+}

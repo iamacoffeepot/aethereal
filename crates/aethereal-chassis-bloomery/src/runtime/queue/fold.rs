@@ -1,7 +1,7 @@
 //! Pure journal entry folding into [`QueueBridge`] worker/patch state and preview formatting helpers.
 
 use super::artifacts::BuildAnalyseStep;
-use super::{MAX_RECENT_STEPS, QueueBridge, WorkerOrigin, WorkerRecord, review};
+use super::{MAX_RECENT_STEPS, MainCommitHead, QueueBridge, WorkerOrigin, WorkerRecord, review};
 use crate::runtime::swarm::is_swarm_slot_session;
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref};
@@ -319,6 +319,7 @@ impl QueueBridge {
         let Some(new_main) = moved.to.typed::<Commit>() else {
             return false;
         };
+        self.main_commit = MainCommitHead::At(new_main);
         self.recheck_patches_against_main(new_main)
     }
 

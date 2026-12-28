@@ -6,6 +6,7 @@
 
 mod agent;
 mod branch;
+mod diff;
 mod git;
 mod review;
 mod sabi;
@@ -18,6 +19,7 @@ pub use agent::{
     apply_stage_agent_action,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
+pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded, StagePatchFileDiffResult};
 pub use git::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
     GitRemoteRemovedOutcome, GitRemoteStatus, GitRemoteStatusOutcome, GitSyncDirection, GitSynced, HEADS_REF_PREFIX,
@@ -47,8 +49,10 @@ pub use tools::{
     UnsubscribeStageTools, WithdrawStageTools,
 };
 
-use aethereal_actor::{Beginning, Ended, Fault, Speaks, Subscribers, Turn, actor};
+use aethereal_actor::{Beginning, Ended, Fault, Held, Reply, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
+use core::mem;
+use std::collections::BTreeMap;
 
 /// Built-in pinned stage id for the Void home canvas and Bloomery Studio self-modification project.
 pub const VOID_STAGE_ID: &str = "void";
@@ -298,6 +302,7 @@ pub enum StageQueueAction {
     SetSteeringCadence(SteeringCadence),
     RecordAttentionVerdict { patch_id: u64, frame_id: Str, fingerprint: Str, verdict: AttentionVerdict },
     ReviewAudioPreview(ReviewAudioCommand),
+    LoadPatchFileDiff { request_id: u64, patch_id: u64, path: Str },
     Agent(StageAgentAction),
 }
 
@@ -403,6 +408,15 @@ impl StageRectState {
     }
 }
 
+/// Held `Desk` request waiting for host `QueueBridge` to finish loading one file's full unified diff.
+#[derive(Bound)]
+#[kind(name = "bloomery.stage.pending_file_diff")]
+struct PendingFileDiff {
+    held: Held<PatchFileDiffLoaded>,
+    patch_id: u64,
+    path: Str,
+}
+
 /// Root pub-sub coordinator connecting `Desk`, hosted stages, and `CorkBoard` framing.
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bus")]
@@ -430,6 +444,8 @@ pub struct StageBus {
     next_blank_stage: u32,
     theme_dark: bool,
     backdrop_visible: bool,
+    next_file_diff_request: u64,
+    pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
 }
 
 impl StageBus {
@@ -536,7 +552,7 @@ impl StageBus {
                 }
                 updated
             }
-            StageQueueAction::ReviewAudioPreview(_) => false,
+            StageQueueAction::ReviewAudioPreview(_) | StageQueueAction::LoadPatchFileDiff { .. } => false,
             StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
         };
         if changed {
@@ -689,6 +705,8 @@ impl StageBus {
             next_blank_stage: 1,
             theme_dark: true,
             backdrop_visible: true,
+            next_file_diff_request: 1,
+            pending_file_diffs: BTreeMap::new(),
         })
     }
 
@@ -711,6 +729,42 @@ impl StageBus {
     #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
     fn read_snapshot(&mut self, _: ReadStageSnapshot) -> Result<StageHubSnapshot, Fault> {
         Ok(self.snapshot())
+    }
+
+    #[request]
+    fn load_patch_file_diff(
+        &mut self,
+        request: LoadPatchFileDiff,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<PatchFileDiffLoaded>, Fault> {
+        if self.queue_bridges.references().is_empty() {
+            return Ok(Reply::Now(PatchFileDiffLoaded::Unavailable {
+                patch_id: request.patch_id,
+                path: request.path,
+                reason: Str::from_static("Queue diff loader is unavailable"),
+            }));
+        }
+        let request_id = self.next_file_diff_request;
+        self.next_file_diff_request = self.next_file_diff_request.saturating_add(1);
+        let (held, later) = turn.hold();
+        let action =
+            StageQueueAction::LoadPatchFileDiff { request_id, patch_id: request.patch_id, path: request.path.clone() };
+        self.pending_file_diffs
+            .insert(request_id, PendingFileDiff { held, patch_id: request.patch_id, path: request.path });
+        turn.to(&self.queue_bridges).send(&action)?;
+        Ok(Reply::Later(later))
+    }
+
+    #[tell]
+    fn patch_file_diff_result(
+        &mut self,
+        reply: StagePatchFileDiffResult,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(pending) = self.pending_file_diffs.remove(&reply.request_id) {
+            turn.answer(pending.held, &reply.result)?;
+        }
+        Ok(())
     }
 
     #[tell]
@@ -977,6 +1031,17 @@ impl StageBus {
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
         self.queue_bridges.ended(&ended);
+        if self.queue_bridges.references().is_empty() && !self.pending_file_diffs.is_empty() {
+            let pending = mem::take(&mut self.pending_file_diffs);
+            for (_, item) in pending {
+                let result = PatchFileDiffLoaded::Unavailable {
+                    patch_id: item.patch_id,
+                    path: item.path,
+                    reason: Str::from_static("Queue diff loader disconnected"),
+                };
+                turn.answer(item.held, &result)?;
+            }
+        }
         self.git_bridges.ended(&ended);
         self.swarm_bridges.ended(&ended);
         self.stage_tools.ended(&ended, turn)

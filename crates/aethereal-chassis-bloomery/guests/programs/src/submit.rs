@@ -364,15 +364,22 @@ fn format_unified_diff(files: &[&DiffFile]) -> Vec<Str> {
         }
         if let Some(patch) = file.patch.as_ref().filter(|_| hunk_lines_used < MAX_QUEUED_DIFF_LINES) {
             let mut truncated_file = false;
+            let mut emitted_added = 0u32;
+            let mut emitted_removed = 0u32;
             for line in patch.as_str().lines() {
                 if hunk_lines_used >= MAX_QUEUED_DIFF_LINES {
                     truncated_file = true;
                     break;
                 }
+                if line.starts_with('+') && !line.starts_with("+++ ") {
+                    emitted_added = emitted_added.saturating_add(1);
+                } else if line.starts_with('-') && !line.starts_with("--- ") {
+                    emitted_removed = emitted_removed.saturating_add(1);
+                }
                 lines.push(Str::copy_str(line));
                 hunk_lines_used += 1;
             }
-            if truncated_file {
+            if truncated_file || emitted_added < file.added_lines || emitted_removed < file.removed_lines {
                 lines.push(text!(
                     "@@ -0,0 +0,0 @@ (+{} -{} total lines — diff truncated for display)",
                     file.added_lines,

@@ -425,19 +425,24 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, ControlsPlacement::Right)
+    boot_bench(false, false, false, ControlsPlacement::Right)
+}
+
+/// Boots the native test host with `QueueBridge` attached to `StageBus` and `Tools` for end-to-end Review tests.
+pub fn program_with_queue_bridge() -> Result<Harness<Bench>, Unheard> {
+    boot_bench(false, false, true, ControlsPlacement::Right)
 }
 
 /// Boots the native test host with an explicit host OS window-control placement (`Left` for macOS, `Right` elsewhere).
 pub fn program_with_controls(controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false, controls)
+    boot_bench(false, false, false, controls)
 }
 
 /// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
 /// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` only when no GPU adapter exists and
 /// `AETHEREAL_REQUIRE_GPU` is unset.
 pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
-    let mut harness = boot_bench(false, true, ControlsPlacement::Right)?;
+    let mut harness = boot_bench(false, true, false, ControlsPlacement::Right)?;
     if harness.host().kept().gpu.is_none() {
         assert!(
             env::var_os("AETHEREAL_REQUIRE_GPU").is_none(),
@@ -450,10 +455,16 @@ pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
 
 /// Boots the native test host with a Wasmtime guest runtime so `Reactors` can execute real WASM views.
 pub fn program_with_guests() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false, ControlsPlacement::Right)
+    boot_bench(true, false, false, ControlsPlacement::Right)
 }
 
-fn boot_bench(with_guests: bool, real_gpu: bool, controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
+fn boot_bench(
+    with_guests: bool,
+    real_gpu: bool,
+    with_queue_bridge: bool,
+    controls: ControlsPlacement,
+) -> Result<Harness<Bench>, Unheard> {
+    use crate::runtime::QueueBridge;
     use aethereal_acp::Acp;
     use aethereal_bloomery_acp::AcpSessions;
     use aethereal_bloomery_journal::memory::Memory;
@@ -463,14 +474,14 @@ fn boot_bench(with_guests: bool, real_gpu: bool, controls: ControlsPlacement) ->
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_mcp::Mcp;
     use aethereal_process::Processes;
-    use aethereal_tools::Tools;
+    use aethereal_tools::{Toolbox, Tools};
 
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
     let mut builder = Bench::program().with_cycle::<(Tick, Prepare, Render)>().with_engine(settings);
     if with_guests {
         builder = builder.with_guests(Arc::new(Runtime::default()));
     }
-    let program = builder
+    let builder = builder
         .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
         .root::<Tools>()
@@ -481,10 +492,21 @@ fn boot_bench(with_guests: bool, real_gpu: bool, controls: ControlsPlacement) ->
         .root::<Acp>()
         .root::<Mcp>()
         .root::<AcpSessions>()
-        .root::<StageBus>()
-        .root::<TestHost>()
-        .draws::<(TestHost,)>();
-    let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+        .root::<StageBus>();
+    let built = if with_queue_bridge {
+        builder
+            .root::<Toolbox<(QueueBridge,), Tools>>()
+            .root::<TestHost>()
+            .draws::<(TestHost,)>()
+            .build()
+            .map_err(|error| Unheard::Program(error.to_string()))?
+    } else {
+        builder
+            .root::<TestHost>()
+            .draws::<(TestHost,)>()
+            .build()
+            .map_err(|error| Unheard::Program(error.to_string()))?
+    };
     let mut harness = Harness::over(built)?;
     let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
