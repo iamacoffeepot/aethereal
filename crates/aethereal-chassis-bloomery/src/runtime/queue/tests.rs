@@ -9,7 +9,7 @@ use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
-    ReadEntries, Ref, Seq,
+    ProjectId, ReadEntries, Ref, Seq, StageId,
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{
@@ -189,7 +189,7 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
     let pinned_wasm = seed.stage(&Blob(b"stub-wasm".to_vec())).map_err(|why| Unheard::Program(format!("{why}")))?;
     seed.event(
         &aethereal_bloomery_views::StagePinned {
-            stage: aethereal_bloomery_journal::ProjectId::new(7),
+            stage: ProjectId::new(7),
             kind: aethereal_data::KindName::new("bloomery.pong"),
             layer: aethereal_bloomery_views::StagePinLayer::Board,
             at: None,
@@ -206,10 +206,7 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
 
     let snap = &harness.state(observer)?.latest;
     assert_eq!(snap.workers.len(), 1);
-    assert_eq!(
-        snap.workers[0].stage,
-        aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(7))
-    );
+    assert_eq!(snap.workers[0].stage, StageId::Project(ProjectId::new(7)));
     assert_eq!(snap.workers[0].phase, WorkerPhase::Compiling);
 
     let mut done = Batch::new();
@@ -231,7 +228,7 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
     assert_eq!(harness.state(observer)?.latest.workers[0].phase, WorkerPhase::Verifying);
 
     let req = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Tune paddle speed"),
         summary: Str::from_static("Increases return speed slightly."),
         branch: Str::from_static("branch/desk-1"),
@@ -505,7 +502,7 @@ fn enqueue_sample_patch(
 ) -> Result<PatchEnqueued, Unheard> {
     let tools = harness.root::<Tools>();
     let req = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static(title),
         summary: Str::from_static("Summary"),
         branch: Str::from_static(branch),
@@ -777,7 +774,7 @@ fn queue_bridge_sabi_cost_closed_proof_auto_discharges_defect() -> Result<(), Un
     );
 
     let req = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Linear step loop"),
         summary: Str::from_static("Closed static MIR proof discharges quadratic concern."),
         branch: Str::from_static("branch/desk-cost"),
@@ -842,7 +839,7 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
 
     let attention_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
     let mut req = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Save replay helper"),
         summary: Str::from_static("Writes debug replay file."),
         branch: Str::from_static("branch/desk-override"),
@@ -939,7 +936,7 @@ fn queue_bridge_sabi_attention_tracks_addressed_frames_across_baseline_delta() -
     let clean_after = Str::from_static(r#"{"crate_name":"pong","analyzed_adts":1,"analyzed_bodies":2,"frames":[]}"#);
 
     let req = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Sync replay directory"),
         summary: Str::from_static("Fixes unsynced disk rename."),
         branch: Str::from_static("branch/desk-addressed"),
@@ -1163,8 +1160,10 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
 
     // 2. EvaluateBuildSteering automatically reads StepCompleted -> AnalyseResult.outputs and returns a steering card
     //    without queuing any patch into StageBus.
-    let steering =
-        call_tool_typed(&mut harness, &EvaluateBuildSteering { build: build_seq, stage: Str::from_static("1") })?;
+    let steering = call_tool_typed(
+        &mut harness,
+        &EvaluateBuildSteering { build: build_seq, stage: Some(StageId::Project(ProjectId::new(1))) },
+    )?;
     assert_eq!(steering.open_defects, 1);
     assert!(steering.findings_card.as_ref().is_some_and(|card| card.as_str().contains("unsynced_disk_mutation")));
     assert!(harness.state(observer)?.latest.patches.is_empty(), "Per-Edit steering must not queue a patch");
@@ -1172,7 +1171,7 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     // 3. enqueue_patch with ALL optional Sabi text fields set to None automatically extracts the build's
     //    .cost.ledger and sabi-attention.json from Journal and gates on the open Defect.
     let mut req = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Auto-extracted Sabi patch"),
         summary: Str::from_static("Verifies zero-manual-arg Sabi extraction from AnalyseResult.outputs."),
         branch: Str::from_static("branch/desk-auto-sabi"),
@@ -1275,7 +1274,7 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
     };
 
     let mut req = EnqueuePatch {
-        stage: Str::from_static("calc"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Add raw head reader"),
         summary: Str::from_static("Test unsafe hotspot blocking"),
         branch: Str::from_static("branch/desk-test"),
@@ -1298,11 +1297,7 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         discharges: Vec::new(),
     };
 
-    let blocked = evaluator.evaluate_enqueue(
-        &req,
-        aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
-        "abc123",
-    );
+    let blocked = evaluator.evaluate_enqueue(&req, StageId::Project(ProjectId::new(1)), "abc123");
     let super::sabi::SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } = blocked else {
         panic!("expected NeedsAttention for objective [BLOCK] unsafe_boundary hotspot");
     };
@@ -1318,11 +1313,7 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         fingerprint: Str::from_static("fp-unsafe-1"),
         reason: Str::from_static("Non-empty slice invariant checked above."),
     });
-    let ready = evaluator.evaluate_enqueue(
-        &req,
-        aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
-        "abc123",
-    );
+    let ready = evaluator.evaluate_enqueue(&req, StageId::Project(ProjectId::new(1)), "abc123");
     let super::sabi::SabiEvaluation::Ready { attention, .. } = ready else {
         panic!("expected Ready once blocking hotspot is discharged");
     };
@@ -1383,7 +1374,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     let req = SpawnAgent {
         title: Str::from_static("Audit review screen"),
         prompt: Str::from_static("Inspect the review screen layout and report issues."),
-        scope: Some(Str::from_static("1")),
+        scope: Some(aethereal_bloomery_views::AgentScope::Project(ProjectId::new(1))),
         profile: None,
         model: None,
         thought_level: Some(Str::from_static("high")),
@@ -1394,7 +1385,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
             .map_err(|why| Unheard::Program(format!("{why:?}")))?;
     assert_eq!(spawned.session.as_str(), expected_session.as_str());
     assert_eq!(spawned.branch.as_str(), "branch/desk-agent-1");
-    assert_eq!(spawned.scope.as_str(), "project#1");
+    assert_eq!(spawned.scope, aethereal_bloomery_views::AgentScope::Project(ProjectId::new(1)));
     assert_eq!(harness.state(observer)?.latest.workers.len(), 1);
     assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
 
@@ -1485,7 +1476,7 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
     let req = SpawnAgent {
         title: Str::from_static("Audit review screen"),
         prompt: Str::from_static("Inspect the review screen layout."),
-        scope: Some(Str::from_static("desk")),
+        scope: Some(aethereal_bloomery_views::AgentScope::General),
         profile: None,
         model: None,
         thought_level: None,
@@ -1579,7 +1570,7 @@ fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Un
     let req = SpawnAgent {
         title: Str::from_static("Audit palette contrast"),
         prompt: Str::from_static("Check contrast ratios."),
-        scope: Some(Str::from_static("desk")),
+        scope: Some(aethereal_bloomery_views::AgentScope::General),
         profile: None,
         model: None,
         thought_level: None,
@@ -1742,7 +1733,7 @@ fn multi_commit_branch_descended_from_main_enqueues_clean() -> Result<(), Unhear
     harness.settle();
 
     let req = EnqueuePatch {
-        stage: Str::from_static("stage-1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Add Brick Breaker"),
         summary: Str::from_static("Multi-commit branch created from engine/main."),
         branch: Str::from_static("branch/desk-agent-6"),
@@ -1944,7 +1935,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         bus,
         &StageBusCommand::Agent(StageAgentAction::Create {
             title: Str::from_static("Piano Inspector"),
-            scope: StageAgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+            scope: StageAgentScope::Project(ProjectId::new(1)),
             profile: Str::from_static("agy"),
             model: Str::from_static("gemini-2.5-pro"),
             thought_level: StageThoughtLevel::High,
@@ -2075,7 +2066,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
     harness.tell(
         bus,
         &StageBusCommand::UpsertStageState(StageState {
-            id: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+            id: StageId::Project(ProjectId::new(1)),
             title: Str::from_static("Piano"),
             summary: Str::from_static("Live"),
             actions: Vec::new(),
@@ -2088,9 +2079,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
     harness.settle();
     assert_eq!(
         harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
-        Some(&StageFrameUpdate::SetActivePin(aethereal_bloomery_journal::BoardStage::Project(
-            aethereal_bloomery_journal::ProjectId::new(1)
-        )))
+        Some(&StageFrameUpdate::SetActivePin(aethereal_bloomery_journal::BoardStage::Project(ProjectId::new(1))))
     );
     Ok(())
 }

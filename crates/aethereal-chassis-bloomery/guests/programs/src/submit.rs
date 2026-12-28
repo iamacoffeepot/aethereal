@@ -7,7 +7,7 @@ use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
 use crate::deploy::{DeployPin, cap_diagnostics};
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_bloomery_journal::{Ref, Seq};
+use aethereal_bloomery_journal::{Ref, Seq, StageId};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, diff_trees_in};
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -35,8 +35,8 @@ pub struct AttentionDischargeInput {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue.enqueue_patch")]
 pub struct EnqueuePatch {
-    /// Target stage identifier (for example `pong`, `sandbox`, `scratchpad`).
-    pub stage: Str,
+    /// Optional target stage identifier; resolved from the session's agent scope or build target when omitted.
+    pub stage: Option<StageId>,
     /// Short PR-style patch title shown in the Queue drawer and Review header.
     pub title: Str,
     /// Concise summary rendered in the Full-Stage Review executive card.
@@ -87,8 +87,8 @@ pub enum PatchEnqueued {
     Queued {
         /// Stable Queue identifier assigned by `QueueBridge`.
         patch_id: u64,
-        /// Target stage identifier displayed on the Queue card.
-        stage: Str,
+        /// Resolved target stage identifier for the queued patch.
+        stage: StageId,
         /// Touched-file count summary.
         files_touched: Str,
         /// True when the patch fast-forwards or merges cleanly against `engine/main`.
@@ -132,8 +132,8 @@ pub struct SubmitPatch {
     pub title: Str,
     /// Optional summary shown in the Full-Stage Review executive summary card.
     pub summary: Option<Str>,
-    /// Optional stage identifier (`pong`, `sandbox`, `scratchpad`); inferred from `crate_dir` when omitted.
-    pub stage: Option<Str>,
+    /// Optional target stage identifier; resolved from the session's agent scope or build target when omitted.
+    pub stage: Option<StageId>,
     /// Optional board pin to apply when the user previews or merges a new screen crate.
     pub pin: Option<DeployPin>,
     /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
@@ -151,7 +151,7 @@ pub enum PatchSubmitted {
     /// The crate committed, compiled cleanly, diffed against `engine/main`, and entered Ready to Review.
     Queued {
         patch_id: u64,
-        stage: Str,
+        stage: StageId,
         commit: Ref<Commit>,
         tree: Ref<Tree>,
         changed: bool,
@@ -199,13 +199,13 @@ impl Program for SubmitPatchProgram {
     type Result = PatchSubmitted;
 
     async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<PatchSubmitted, FaultError> {
-        let title = clean_non_empty(&input.title).unwrap_or_else(|| text!("Update {}", infer_stage(&input.crate_dir)));
+        let title =
+            clean_non_empty(&input.title).unwrap_or_else(|| text!("Update {}", crate_dir_leaf(&input.crate_dir)));
         let summary = input
             .summary
             .as_ref()
             .and_then(clean_non_empty)
             .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", input.crate_dir, input.branch));
-        let stage = input.stage.as_ref().and_then(clean_non_empty).unwrap_or_else(|| infer_stage(&input.crate_dir));
 
         let committed: WorkspaceCommitted = env
             .call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message: title.clone() })
@@ -267,7 +267,7 @@ impl Program for SubmitPatchProgram {
 
         let enqueued: PatchEnqueued = env
             .call_typed(&EnqueuePatch {
-                stage: stage.clone(),
+                stage: input.stage,
                 title,
                 summary,
                 branch: input.branch.clone(),
@@ -330,12 +330,12 @@ fn clean_non_empty(value: &Str) -> Option<Str> {
     }
 }
 
-/// Infers a short stage identifier from the trailing path segment of `crate_dir`.
-fn infer_stage(crate_dir: &Str) -> Str {
+/// Extracts the trailing crate directory name for default human-readable patch titles.
+fn crate_dir_leaf(crate_dir: &Str) -> Str {
     let trimmed = crate_dir.as_str().trim().trim_end_matches('/');
     let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
     if leaf.is_empty() {
-        Str::from_static("stage")
+        Str::from_static("crate")
     } else {
         Str::copy_str(leaf)
     }

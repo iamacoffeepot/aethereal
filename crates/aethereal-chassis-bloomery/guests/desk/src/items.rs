@@ -297,7 +297,7 @@ pub struct WorkerStepItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerItem {
     pub id: u64,
-    pub stage: Str,
+    pub stage_label: Str,
     pub intent: Str,
     pub phase: WorkerPhase,
     pub failed: bool,
@@ -314,7 +314,7 @@ pub struct WorkerItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchItem {
     pub id: u64,
-    pub stage: Str,
+    pub stage_label: Str,
     pub title: Str,
     pub files_touched: Str,
     pub clean: bool,
@@ -388,7 +388,7 @@ pub struct RecordedFrame {
 pub struct RecordingSession {
     pub active: bool,
     pub id: u64,
-    pub stage: Str,
+    pub stage: StageId,
     pub frames: Vec<RecordedFrame>,
 }
 
@@ -397,7 +397,7 @@ pub struct RecordingSession {
 #[kind(name = "bloomery.desk.recorded_sequence")]
 pub struct RecordedSequence {
     pub id: u64,
-    pub stage: Str,
+    pub stage: StageId,
     pub frames: Vec<RecordedFrame>,
 }
 

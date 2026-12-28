@@ -128,6 +128,12 @@ impl SabiEvaluator {
         self.build_targets.insert(build, target);
     }
 
+    /// Returns the recorded Sabi build target crate name for `build`, when known.
+    #[must_use]
+    pub fn build_target(&self, build: Seq) -> Option<&str> {
+        self.build_targets.get(&build).map(Str::as_str)
+    }
+
     /// Records a target crate's `BuildStage::Analyse` `StepCompleted` output references for automatic Sabi extraction.
     pub fn record_analyse_step(&mut self, build: Seq, crate_name: &str, step: BuildAnalyseStep) {
         let matches_target = self.build_targets.get(&build).is_none_or(|target| target.as_str() == crate_name);

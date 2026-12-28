@@ -591,13 +591,7 @@ impl Desk {
             }
         });
         for seq in &self.recordings {
-            let _ = write!(
-                out,
-                "\n[Recorded sequence #{} on {} ({} frames):",
-                seq.id,
-                seq.stage.as_str(),
-                seq.frames.len()
-            );
+            let _ = write!(out, "\n[Recorded sequence #{} on {} ({} frames):", seq.id, seq.stage, seq.frames.len());
             for frame in &seq.frames {
                 let pins_label = if frame.pin_labels.is_empty() {
                     String::from("none")

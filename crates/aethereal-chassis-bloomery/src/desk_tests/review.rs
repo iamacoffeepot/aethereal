@@ -536,6 +536,7 @@ fn stage_large_omitted_tree(
 
 fn enqueue_large_omitted_patch(harness: &mut Harness<Bench>) -> Result<u64, Unheard> {
     use aethereal_bloomery_journal::Seq;
+    use aethereal_bloomery_journal::{ProjectId, StageId};
     use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
     use aethereal_data::{Budget, from_bytes, text};
     use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec, Tools};
@@ -560,7 +561,7 @@ fn enqueue_large_omitted_patch(harness: &mut Harness<Bench>) -> Result<u64, Unhe
         return Err(Unheard::Program(String::from("ListTools unanswered")));
     };
     let enqueue_input = EnqueuePatch {
-        stage: Str::from_static("1"),
+        stage: Some(StageId::Project(ProjectId::new(1))),
         title: Str::from_static("Add large lib.rs module"),
         summary: Str::from_static("Adds 1,150-line src/lib.rs plus supporting modules."),
         branch: Str::from_static("branch/large-lib"),

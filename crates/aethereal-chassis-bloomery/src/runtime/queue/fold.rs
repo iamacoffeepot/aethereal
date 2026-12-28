@@ -242,7 +242,7 @@ impl QueueBridge {
 
     fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
         self.sabi.record_build_target(entry.seq, req.target.clone());
-        let stage = self.stage_for_kind_hint(req.target.as_str()).map_or(StageId::Void, StageId::Project);
+        let stage = self.stage_for_build_target(req.target.as_str()).map_or(StageId::Void, StageId::Project);
         let target_idx = self
             .workers
             .iter()
@@ -381,36 +381,20 @@ pub fn elapsed_seconds(started_at_millis: u64, now_millis: u64) -> u32 {
 }
 
 impl QueueBridge {
-    /// Dynamically resolves a kind/crate hint (such as `bloomery.pong` or `aethereal-bloomery-pong`) against the
-    /// journal's durable [`StagePinned`] records, never assuming hardcoded project IDs.
+    /// Matches a Sabi/Cargo build target name (such as `aethereal-bloomery-pong`) against the journal's durable
+    /// [`StagePinned`] actor kind records, never assuming hardcoded project IDs.
     #[must_use]
-    pub fn stage_for_kind_hint(&self, raw: &str) -> Option<ProjectId> {
-        let normalized = normalize_kind_token(raw);
+    pub fn stage_for_build_target(&self, target: &str) -> Option<ProjectId> {
+        let normalized = normalize_build_target_token(target);
         if normalized.is_empty() {
             return None;
         }
         self.stage_pins.values().find_map(|pinned| {
             let full = pinned.kind.as_str();
             let suffix = full.rsplit('.').next().unwrap_or(full);
-            (normalize_kind_token(full) == normalized || normalize_kind_token(suffix) == normalized)
+            (normalize_build_target_token(full) == normalized || normalize_build_target_token(suffix) == normalized)
                 .then_some(pinned.stage)
         })
-    }
-
-    /// Resolves an external wire stage string (`"1"`, `"42"`, `"void"`, or a dynamically pinned stage kind) without
-    /// hardcoded magic project numbers.
-    #[must_use]
-    pub fn resolve_stage_boundary(&self, raw: &str) -> StageId {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("void") || trimmed.eq_ignore_ascii_case("general") {
-            return StageId::Void;
-        }
-        if let Ok(number) = trimmed.parse::<u32>() {
-            if number > 0 {
-                return StageId::Project(ProjectId::new(number));
-            }
-        }
-        self.stage_for_kind_hint(trimmed).map_or(StageId::Void, StageId::Project)
     }
 
     /// Allocates the next unused [`ProjectId`] strictly above every project known to this bridge.
@@ -437,7 +421,7 @@ impl QueueBridge {
     }
 }
 
-fn normalize_kind_token(raw: &str) -> String {
+fn normalize_build_target_token(raw: &str) -> String {
     let trimmed = raw.trim();
     let stripped = trimmed.strip_prefix("aethereal-bloomery-").unwrap_or(trimmed);
     stripped

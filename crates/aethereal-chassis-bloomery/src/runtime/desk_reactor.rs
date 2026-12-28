@@ -746,7 +746,7 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
                 captured_enqueue = Some(req.clone());
                 tool_ok(&PatchEnqueued::Queued {
                     patch_id: 7,
-                    stage: req.stage,
+                    stage: req.stage.unwrap_or(aethereal_bloomery_journal::StageId::Void),
                     files_touched: req.files_touched,
                     clean: true,
                     open_hotspots: 0,
@@ -769,7 +769,7 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
         ]
     );
     let enqueued = captured_enqueue.expect("enqueue_patch was called");
-    assert_eq!(enqueued.stage.as_str(), "calc");
+    assert_eq!(enqueued.stage, None);
     assert_eq!(enqueued.files_touched.as_str(), "1 file");
     assert!(enqueued.diff_lines.iter().any(|l| l.as_str() == "diff --git a/lib.rs b/lib.rs"));
     assert!(enqueued.diff_lines.iter().any(|l| l.as_str().contains("-fn speed() -> f32 { 1.0 }")));
@@ -1184,7 +1184,7 @@ fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_trunc
         crate_dir: text!("crates/piano"),
         title: text!("Add Piano Inspector"),
         summary: Some(text!("7-file piano inspector crate.")),
-        stage: Some(text!("stage-1")),
+        stage: Some(aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1))),
         pin: None,
         timeout_millis: Some(5000),
         build: None,
@@ -1214,7 +1214,7 @@ fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_trunc
             captured_enqueue = Some(req.clone());
             tool_ok(&PatchEnqueued::Queued {
                 patch_id: 9,
-                stage: req.stage,
+                stage: req.stage.unwrap_or(aethereal_bloomery_journal::StageId::Void),
                 files_touched: req.files_touched,
                 clean: true,
                 open_hotspots: 0,
@@ -1224,8 +1224,9 @@ fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_trunc
         other => panic!("unexpected tool in submit_patch: {other}"),
     });
 
-    assert!(matches!(outcome, PatchSubmitted::Queued { patch_id: 9, .. }));
+    assert!(matches!(outcome, PatchSubmitted::Queued { patch_id: 9, stage, .. } if Some(stage) == input.stage));
     let enqueued = captured_enqueue.expect("enqueue_patch was called");
+    assert_eq!(enqueued.stage, input.stage);
     let expected_added: u32 = line_counts.iter().map(|(_, count)| *count).sum();
     assert_eq!(enqueued.files_touched.as_str(), "7 files", "directory entry `src` must not inflate file count");
     assert_eq!(enqueued.files_changed, 7);
