@@ -772,7 +772,6 @@ impl Desk {
             Self::connect_runtime(&desk.id, initial_rect, theme.is_dark(), turn)?;
             desk.runtime_sync.genesis_in_flight = true;
             desk.runtime_sync.model_probes.push((Str::from_static("agy"), ModelProbeStatus::Loading));
-            turn.subscribe::<Tick>();
         }
 
         Ok(desk)

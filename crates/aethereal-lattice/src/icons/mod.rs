@@ -6,7 +6,7 @@
 //! actions      Send  Pen  Arrow  Box  Pick  Clear  Inspect
 //! navigation   ChevronUp  ChevronDown  ChevronLeft  ChevronRight  ArrowLeft  ArrowRight
 //! common       Copy  Check  Plus  Minus  Search  Refresh  Settings  Trash  Pin  ExternalLink
-//! status       Info  Warning  Error
+//! status       Info  Warning  Error  Spinner
 //! ```
 //!
 //! Every document is drawn on a 24 by 24 `viewBox`, its bars about 2.4 units wide, centred on the box, so icons set side
@@ -24,7 +24,7 @@ use aethereal_ui::prelude::{Svg, SvgSource};
 use std::sync::LazyLock;
 
 /// How many icons there are.
-const COUNT: usize = 26;
+const COUNT: usize = 27;
 
 /// The send icon's document as a screen shares it, digested once.
 static SEND: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Send.text()));
@@ -78,6 +78,8 @@ static INFO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Info.te
 static WARNING: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Warning.text()));
 /// The error icon's document as a screen shares it, digested once.
 static ERROR: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Error.text()));
+/// The spinner icon's document as a screen shares it, digested once.
+static SPINNER: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Icon::Spinner.text()));
 
 /// An icon of the design system's, drawn from its own SVG document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,6 +136,8 @@ pub enum Icon {
     Warning,
     /// A cross within a ring.
     Error,
+    /// A 270-degree circular loading arc.
+    Spinner,
 }
 
 impl Icon {
@@ -165,6 +169,7 @@ impl Icon {
         Self::Info,
         Self::Warning,
         Self::Error,
+        Self::Spinner,
     ];
 
     /// Its name, in snake case, as its document beside this module is named.
@@ -197,6 +202,7 @@ impl Icon {
             Self::Info => "info",
             Self::Warning => "warning",
             Self::Error => "error",
+            Self::Spinner => "spinner",
         }
     }
 
@@ -230,6 +236,7 @@ impl Icon {
             Self::Info => include_str!("info.svg"),
             Self::Warning => include_str!("warning.svg"),
             Self::Error => include_str!("error.svg"),
+            Self::Spinner => include_str!("spinner.svg"),
         }
     }
 
@@ -263,6 +270,7 @@ impl Icon {
             Self::Info => &INFO,
             Self::Warning => &WARNING,
             Self::Error => &ERROR,
+            Self::Spinner => &SPINNER,
         };
 
         SvgSource::clone(source)

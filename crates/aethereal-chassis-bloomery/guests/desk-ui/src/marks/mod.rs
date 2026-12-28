@@ -34,7 +34,6 @@ pub enum Document {
     ProviderCodex,
     ProviderGemini,
     ProviderGeneric,
-    Spinner,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -60,10 +59,9 @@ static PROVIDER_CLAUDE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Do
 static PROVIDER_CODEX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderCodex.text()));
 static PROVIDER_GEMINI: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderGemini.text()));
 static PROVIDER_GENERIC: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderGeneric.text()));
-static SPINNER: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Spinner.text()));
 
 impl Document {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -86,7 +84,6 @@ impl Document {
         Self::ProviderCodex,
         Self::ProviderGemini,
         Self::ProviderGeneric,
-        Self::Spinner,
     ];
 
     #[must_use]
@@ -114,7 +111,6 @@ impl Document {
             Self::ProviderCodex => "provider_codex",
             Self::ProviderGemini => "provider_gemini",
             Self::ProviderGeneric => "provider_generic",
-            Self::Spinner => "spinner",
         }
     }
 
@@ -143,7 +139,6 @@ impl Document {
             Self::ProviderCodex => include_str!("provider_codex.svg"),
             Self::ProviderGemini => include_str!("provider_gemini.svg"),
             Self::ProviderGeneric => include_str!("provider_generic.svg"),
-            Self::Spinner => include_str!("spinner.svg"),
         }
     }
 
@@ -171,7 +166,6 @@ impl Document {
             Self::ProviderCodex => &PROVIDER_CODEX,
             Self::ProviderGemini => &PROVIDER_GEMINI,
             Self::ProviderGeneric => &PROVIDER_GENERIC,
-            Self::Spinner => &SPINNER,
         };
 
         SvgSource::clone(source)
@@ -243,12 +237,6 @@ pub fn bloom_turn(phase: f32) -> f32 {
 #[must_use]
 pub fn reload() -> SvgSource {
     Document::Reload.source()
-}
-
-/// Minimal 270-degree circular arc glyph rotated for inline loading indicators.
-#[must_use]
-pub fn spinner() -> SvgSource {
-    Document::Spinner.source()
 }
 
 /// Lidded archive storage box glyph for archiving a project in the left Projects Sidebar.

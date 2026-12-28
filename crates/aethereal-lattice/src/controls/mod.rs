@@ -5,7 +5,8 @@
 //!   where a style's background would block the pointer from what is beneath; [`Grip`], a seam a drag moves along
 //!   either axis; [`StatusIcon`], a small [`Shape`] marking a status, which [`pulse`]s while what it marks is under
 //!   way; [`TabButton`], a tab lit while it is open;
-//!   [`MeterBar`], a fraction filled against a [`Budget`]; and [`paint`], which draws the [`Fill`]s a primitive works
+//!   [`MeterBar`], a fraction filled against a [`Budget`]; [`Spinner`], a self-animating circular loading indicator;
+//!   and [`paint`], which draws the [`Fill`]s a primitive works
 //!   out;
 //! - themed chrome, written in markup: buttons, chips, tags, inputs, a grip bar, a tooltip, and rules, each taking the
 //!   [`Palette`](crate::palette::Palette) and, where it is pressed, a [`Tone`];
@@ -39,6 +40,7 @@ mod popover;
 mod power_tests;
 mod rows;
 mod segmented;
+mod spinner;
 mod split_pane;
 mod structure;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -79,6 +81,7 @@ pub use number::{NumberField, Vec2Field, Vec3Field};
 pub use popover::{ModalSurface, PopoverSurface};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
 pub use segmented::{SegmentItem, SegmentItems, SegmentedControl};
+pub use spinner::{SPINNER_PERIOD_MILLIS, Spinner, SpinnerSize};
 pub use split_pane::{
     SPLITTER_THICKNESS_PIXELS, SplitCollapse, SplitDrag, SplitPane, SplitterHandle, Splitting, clamp_split_ratio,
 };

@@ -7,7 +7,8 @@
 
 use super::{
     ActionButton, ActionMenu, ActionRole, ActionState, Chosen, ChromeButton, ContextMenu, Disclosure, Dropdown,
-    IconButton, MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, Options, Tone,
+    IconButton, MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, Options, SPINNER_PERIOD_MILLIS, Spinner,
+    SpinnerSize, Tone,
 };
 use crate::icons::Icon;
 use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
@@ -972,6 +973,179 @@ fn busy_spinner_cycle_and_disclosure_chevron_rotate_smoothly_under_full_and_stop
     harness.tell(actor, &SetDisclosure(false))?;
     run_frames(&mut harness, 2);
     assert!(!harness.state(actor)?.ui.has_active_animations(), "Instant Disclosure must snap immediately");
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.lattice.test.spinner_config")]
+struct SpinnerConfig {
+    window: WindowId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.lattice.test.set_spinner")]
+struct SetSpinner {
+    shown: bool,
+    period_millis: u32,
+}
+
+#[derive(Bound)]
+#[kind(name = "aether.lattice.test.spinner_screen")]
+struct SpinnerScreen {
+    palette: Palette,
+    shown: bool,
+    period_millis: u32,
+    ui: Screen,
+}
+
+aethereal_ui::view! { SpinnerScreen, ui,
+    Row { style: surfaced(&self.palette, Surface::Sheet, Ink::Divider) { padding: pad(12.0, 12.0, 12.0, 12.0), gap: gap(8.0, 0.0), align_items: Alignment::Center },
+        Spinner {
+            name: xs,
+            show: self.shown,
+            size: SpinnerSize::Xs,
+            colour: self.palette.ink(Ink::Dim),
+            period_millis: self.period_millis,
+        }
+        Spinner {
+            name: sm,
+            show: self.shown,
+            size: SpinnerSize::Sm,
+            colour: self.palette.ink(Ink::Text),
+            period_millis: self.period_millis,
+        }
+        Spinner {
+            name: md,
+            show: self.shown,
+            size: SpinnerSize::Md,
+            colour: self.palette.ink(Ink::Lichen),
+            period_millis: self.period_millis,
+        }
+    }
+}
+
+impl Controls for SpinnerScreen {}
+
+#[actor(with(aethereal_ui::screen))]
+impl SpinnerScreen {
+    fn begin(config: SpinnerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let ui = Screen::begin(
+            Target::of::<Interface>(Frame::Main(config.window)),
+            Viewport::window(WIDTH, HEIGHT, 1.0),
+            turn,
+        )?;
+
+        Ok(Self {
+            palette: Palette::of(Theme::Slate, Opacity::Solid),
+            shown: true,
+            period_millis: SPINNER_PERIOD_MILLIS,
+            ui,
+        })
+    }
+
+    #[tell]
+    fn set_spinner(&mut self, msg: SetSpinner) -> Result<(), Fault> {
+        self.shown = msg.shown;
+        self.period_millis = msg.period_millis;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn set_policy(&mut self, msg: SetPolicy) -> Result<(), Fault> {
+        let policy = match msg.0 {
+            0 => MotionPolicy::Full,
+            1 => MotionPolicy::Reduced,
+            _ => MotionPolicy::Instant,
+        };
+        self.ui.set_motion_policy(policy);
+
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for SpinnerScreen {
+    const SECTION: &'static str = "spinner";
+    type Settings = ();
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), SpinnerConfig { window: windows.first().id() })?;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn standalone_spinner_lays_out_square_slots_and_animates_only_when_visible_and_full_motion() -> Result<(), Unheard> {
+    // Catches standalone Spinner collapsing or drifting from its SpinnerSize square bounds, triggering Taffy reflows
+    // while rotating, leaking animation ticks under Reduced/Instant/static period/hidden states, or failing inspect.
+    let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
+    let program = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<SpinnerScreen>();
+    let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    let actor = harness.root::<SpinnerScreen>();
+    run_frames(&mut harness, 4);
+
+    let asked = harness.ask(actor, &InspectScreen::default())?;
+    let Answered::Yes(report) = harness.answer(asked)? else {
+        return Err(Unheard::Program(String::from("InspectScreen unanswered")));
+    };
+    assert_no_audit_errors(&report, "SpinnerScreen");
+
+    for (name, expected) in [("xs", 11.0), ("sm", 12.0), ("md", 16.0)] {
+        let node = report
+            .nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("expected spinner node named `{name}` in {:?}", report.nodes));
+        assert!((node.rect.width() - expected).abs() < 0.5, "{name} width: {}", node.rect.width());
+        assert!((node.rect.height() - expected).abs() < 0.5, "{name} height: {}", node.rect.height());
+    }
+
+    assert!(harness.state(actor)?.ui.has_active_animations(), "visible Spinner must animate continuously under Full");
+    let targeted_before = harness.state(actor)?.ui.targeted_animation_repaints();
+    let layouts_before = harness.state(actor)?.ui.layout_runs();
+    run_frames(&mut harness, 4);
+    assert!(
+        harness.state(actor)?.ui.targeted_animation_repaints() >= targeted_before + 4,
+        "Spinner Cycle ticks must hit targeted animation fast path"
+    );
+    assert_eq!(harness.state(actor)?.ui.layout_runs(), layouts_before, "Spinner rotation must trigger zero reflows");
+
+    harness.tell(actor, &SetPolicy(1))?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "Reduced policy must stop Spinner animation ticks");
+
+    harness.tell(actor, &SetPolicy(2))?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "Instant policy must stop Spinner animation ticks");
+
+    harness.tell(actor, &SetPolicy(0))?;
+    harness.tell(actor, &SetSpinner { shown: true, period_millis: 0 })?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "static period_millis=0 must schedule zero ticks");
+
+    harness.tell(actor, &SetSpinner { shown: true, period_millis: SPINNER_PERIOD_MILLIS })?;
+    run_frames(&mut harness, 2);
+    assert!(harness.state(actor)?.ui.has_active_animations(), "restoring period must resume Spinner animation");
+
+    harness.tell(actor, &SetSpinner { shown: false, period_millis: SPINNER_PERIOD_MILLIS })?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "hiding Spinner must stop animation immediately");
 
     Ok(())
 }
