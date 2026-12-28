@@ -21,7 +21,7 @@ mod tests;
 use aethereal_actor::{
     Answered, Beginning, Fault, Level, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor, path,
 };
-use aethereal_bloomery_stage::{StageBus, StageControl, SubscribeStage};
+use aethereal_bloomery_stage::{BackdropControl, StageBus, SubscribeBackdrop};
 use aethereal_data::{Bound, Fnv, Plain, Str};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
@@ -405,7 +405,7 @@ impl VoidBackdrop {
     /// with [`StageBus`] so `Sumi` / `Washi` theme switches update the void instantaneously.
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
-        turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeBackdrop)?;
         turn.to(path::<Renderer>(())).ask(&ShapeOf::pass::<Interface>(config.frame), &Nothing)?;
 
         Ok(Self {
@@ -456,17 +456,17 @@ impl VoidBackdrop {
         self.write_uniforms(turn)
     }
 
-    /// Synchronizes Sumi Dark / Washi Light theme and occlusion visibility updates broadcast from [`StageBus`].
+    /// Synchronizes Sumi Dark / Washi Light theme and occlusion visibility updates sent from [`StageBus`].
     #[tell]
-    fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn backdrop_control(&mut self, control: BackdropControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
-            StageControl::SetThemeDark(dark) => {
+            BackdropControl::SetThemeDark(dark) => {
                 if self.dark_mode != dark {
                     self.dark_mode = dark;
                     self.write_uniforms(turn)?;
                 }
             }
-            StageControl::SetBackdropVisible(visible) => {
+            BackdropControl::SetVisible(visible) => {
                 if self.visible != visible {
                     self.visible = visible;
                     if self.visible {
@@ -482,10 +482,6 @@ impl VoidBackdrop {
                     }
                 }
             }
-            StageControl::SetActiveStage(_)
-            | StageControl::SetPaused { .. }
-            | StageControl::StepFrames { .. }
-            | StageControl::TriggerAction { .. } => {}
         }
 
         Ok(())

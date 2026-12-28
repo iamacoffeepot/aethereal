@@ -1,9 +1,10 @@
-//! Cold-restart restoration of deployed user stages onto `Library` and `CorkBoard` with graceful degradation.
+//! Cold-restart restoration of deployed user stages onto `Library` and `CorkBoard` with automatic upgrade-rebuild
+//! queueing and graceful degradation.
 
 use super::super::asked::Asked as _;
 use super::super::queue::resolve_stage_pin_layer;
 use super::scan::{RestoredPin, RestoredStageGroup};
-use super::{Boot, ReadingArtifact, RestoringPin, RestoringPublish, Stage};
+use super::{Boot, PinningStage, PublishingStage, ReadingArtifact, Stage};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
 use aethereal_bloomery_stage::{StageBus, StageRuntimeFault};
@@ -30,14 +31,16 @@ pub enum ActiveRestore {
     },
     Pinning {
         generation: u32,
+        group: RestoredStageGroup,
         current: RestoredPin,
         remaining: Vec<RestoredPin>,
+        failed_pins: Vec<(RestoredPin, Str)>,
     },
 }
 
 impl<D: DefaultPins> Boot<D> {
-    /// Begins restoring the next deployed user stage group, or finishes boot (and any startup `.bloom` import) when
-    /// none remain.
+    /// Begins restoring the next deployed user stage group, or advances to startup `.bloom` import / background stage
+    /// rebuilds when none remain.
     pub fn start_restore_or_finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(group) = self.take_next_restore_group() else {
             self.active_restore = ActiveRestore::Idle;
@@ -105,7 +108,7 @@ impl<D: DefaultPins> Boot<D> {
 
         if fetched.len() == group.modules.len() {
             let modules: Vec<Bytes> = fetched.into_values().collect();
-            turn.to(path::<Library>(())).ask(&PublishBytes { modules }, &RestoringPublish { generation })?;
+            turn.to(path::<Library>(())).ask(&PublishBytes { modules }, &PublishingStage::Restore { generation })?;
             self.active_restore = ActiveRestore::Publishing { generation, group };
         } else {
             self.active_restore = ActiveRestore::Reading { generation, group, fetched };
@@ -139,13 +142,17 @@ impl<D: DefaultPins> Boot<D> {
                         group.pins.len()
                     ),
                 );
-                self.pump_restore_pins(generation, group.pins, turn)
+                let pins = group.pins.clone();
+                self.pump_restore_pins(generation, group, pins, Vec::new(), turn)
             }
             other => {
-                Self::report_restore_warning(
-                    text!("skipping restored stage `{label}`: Library refused deployed module ({other:?})"),
-                    turn,
-                );
+                let detail = text!("skipping restored stage `{label}`: Library refused deployed module ({other:?})");
+                if is_rebuildable_publish_failure(&other)
+                    && self.try_queue_stage_rebuild(&group, group.pins.clone(), detail.clone(), turn)
+                {
+                    return self.start_restore_or_finish(turn);
+                }
+                Self::report_restore_warning(detail, turn);
                 self.start_restore_or_finish(turn)
             }
         }
@@ -158,12 +165,18 @@ impl<D: DefaultPins> Boot<D> {
         answered: Answered<BoardReply>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let active = mem::take(&mut self.active_restore);
-        let ActiveRestore::Pinning { generation: current_gen, current, remaining } = active else {
-            return Ok(());
+        let (current_gen, group, current, remaining, mut failed_pins) = match mem::take(&mut self.active_restore) {
+            ActiveRestore::Pinning { generation, group, current, remaining, failed_pins } => {
+                (generation, group, current, remaining, failed_pins)
+            }
+            other => {
+                self.active_restore = other;
+                return Ok(());
+            }
         };
         if current_gen != generation {
-            self.active_restore = ActiveRestore::Pinning { generation: current_gen, current, remaining };
+            self.active_restore =
+                ActiveRestore::Pinning { generation: current_gen, group, current, remaining, failed_pins };
             return Ok(());
         }
 
@@ -179,6 +192,17 @@ impl<D: DefaultPins> Boot<D> {
                     ),
                 );
             }
+            Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {
+                turn.log(
+                    Level::Info,
+                    format_args!("restored deployed stage pin `{}` is already pinned", current.name.key()),
+                );
+            }
+            Answered::Yes(BoardReply::Refused(why))
+                if is_rebuildable_pin_refusal(why.as_str()) && self.can_queue_stage_rebuild(&group) =>
+            {
+                failed_pins.push((current, why));
+            }
             other => {
                 Self::report_restore_warning(
                     text!("could not pin restored stage `{}` ({}): {other:?}", current.name.key(), current.kind),
@@ -187,23 +211,40 @@ impl<D: DefaultPins> Boot<D> {
             }
         }
 
-        self.pump_restore_pins(generation, remaining, turn)
+        self.pump_restore_pins(generation, group, remaining, failed_pins, turn)
     }
 
     fn pump_restore_pins(
         &mut self,
         generation: u32,
+        group: RestoredStageGroup,
         mut pins: Vec<RestoredPin>,
+        failed_pins: Vec<(RestoredPin, Str)>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if pins.is_empty() {
+            if !failed_pins.is_empty() {
+                let first_detail = failed_pins.first().map_or_else(
+                    || Str::from_static("stage pin refused"),
+                    |(pin, why)| text!("could not pin restored stage `{}` ({}): {why}", pin.name.key(), pin.kind),
+                );
+                let retry_pins: Vec<RestoredPin> = failed_pins.iter().map(|(pin, _)| pin.clone()).collect();
+                if !self.try_queue_stage_rebuild(&group, retry_pins, first_detail, turn) {
+                    for (pin, why) in failed_pins {
+                        Self::report_restore_warning(
+                            text!("could not pin restored stage `{}` ({}): {why}", pin.name.key(), pin.kind),
+                            turn,
+                        );
+                    }
+                }
+            }
             return self.start_restore_or_finish(turn);
         }
         let current = pins.remove(0);
         let layer = resolve_stage_pin_layer(&current.name, Some(current.layer));
         let request = PinScreen { name: current.name.clone(), kind: current.kind.clone(), layer, at: current.at };
-        turn.to(path::<CorkBoard<D>>(())).ask(&request, &RestoringPin { generation })?;
-        self.active_restore = ActiveRestore::Pinning { generation, current, remaining: pins };
+        turn.to(path::<CorkBoard<D>>(())).ask(&request, &PinningStage::Restore { generation })?;
+        self.active_restore = ActiveRestore::Pinning { generation, group, current, remaining: pins, failed_pins };
 
         Ok(())
     }
@@ -216,16 +257,38 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    fn report_restore_warning(detail: Str, turn: &mut Turn<'_, Self>) {
+    /// Logs a restore warning and notifies `StageBus` when a restored stage cannot be recovered automatically.
+    pub fn report_restore_warning(detail: Str, turn: &mut Turn<'_, Self>) {
         turn.log(Level::Warn, format_args!("{detail}"));
         let _ =
             turn.to(path::<StageBus>(())).send(&StageRuntimeFault { seq: 0, source: Str::from_static("boot"), detail });
     }
 }
 
-fn group_label(group: &RestoredStageGroup) -> Str {
+/// Human-readable label identifying one restored stage group in logs and fault messages.
+pub fn group_label(group: &RestoredStageGroup) -> Str {
     group.pins.first().map_or_else(
         || group.modules.first().map_or_else(|| Str::from_static("stage"), |first_mod| text!("{}", first_mod.digest())),
         |first| Str::copy_str(first.name.key().as_str()),
     )
+}
+
+/// Whether a `Library::PublishBytes` failure indicates an incompatible or stale `.wasm` module that can be rebuilt
+/// against the current `BASE_LAYER`.
+pub fn is_rebuildable_publish_failure(answered: &Answered<BytesPublished>) -> bool {
+    matches!(
+        answered,
+        Answered::Yes(BytesPublished::Unfit { .. } | BytesPublished::MakesNothing { .. } | BytesPublished::Refused)
+    )
+}
+
+/// Whether a `CorkBoard::PinScreen` refusal message indicates an ABI, root-dependency, protocol, config, or missing
+/// head incompatibility caused by a Studio / `BASE_LAYER` upgrade.
+#[must_use]
+pub fn is_rebuildable_pin_refusal(reason: &str) -> bool {
+    reason.contains("depends on missing root")
+        || reason.contains("does not handle the `Pinned` protocol")
+        || reason.contains("is not configured by `PinConfig`")
+        || reason.contains("no code is published for")
+        || reason.contains("does not stand beneath `CorkBoard`")
 }

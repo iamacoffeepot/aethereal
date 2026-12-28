@@ -230,8 +230,16 @@ pub enum StageControl {
     TriggerAction { stage: Str, action: Str },
     /// Switches themed void/stage surfaces between Sumi Dark (`true`) and Washi Light (`false`).
     SetThemeDark(bool),
+}
+
+/// Control messages forwarded from [`StageBus`] exclusively to subscribed void backdrop actors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.backdrop_control")]
+pub enum BackdropControl {
+    /// Switches the backdrop between Sumi Dark (`true`) and Washi Light (`false`).
+    SetThemeDark(bool),
     /// Tells the back-layer void backdrop whether it is visible (`true`) or fully occluded by an opaque stage overlay (`false`).
-    SetBackdropVisible(bool),
+    SetVisible(bool),
 }
 
 /// Commands sent from `Desk` to [`StageBus`].
@@ -333,6 +341,11 @@ pub struct StageRuntimeFault {
 #[kind(name = "bloomery.stage.subscribe_stage")]
 pub struct SubscribeStage;
 
+/// Sent by the void backdrop guest on startup so it receives [`BackdropControl`] commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.subscribe_backdrop")]
+pub struct SubscribeBackdrop;
+
 /// Sent by `Desk` on startup so it receives [`StageHubSnapshot`] updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.subscribe_observer")]
@@ -360,6 +373,7 @@ pub struct SubscribeQueueBridge;
 pub struct StageBusConfig;
 
 type StageHearing = (StageControl,);
+type BackdropHearing = (BackdropControl,);
 type ObserverHearing = (StageHubSnapshot, StageRuntimeFault);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
@@ -422,6 +436,7 @@ struct PendingFileDiff {
 #[kind(name = "bloomery.stage.bus")]
 pub struct StageBus {
     stages: Subscribers<StageHearing>,
+    backdrops: Subscribers<BackdropHearing>,
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
@@ -683,6 +698,7 @@ impl StageBus {
     fn begin(_: StageBusConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Ok(Self {
             stages: Subscribers::new(),
+            backdrops: Subscribers::new(),
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
@@ -720,7 +736,20 @@ impl StageBus {
         if self.stages.subscribe(turn, who) {
             turn.to(who).send(&StageControl::SetActiveStage(self.effective_stage_target()))?;
             turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
-            turn.to(who).send(&StageControl::SetBackdropVisible(self.backdrop_visible))?;
+        }
+        Ok(())
+    }
+
+    #[tell]
+    fn subscribe_backdrop(
+        &mut self,
+        _: SubscribeBackdrop,
+        turn: &mut Turn<'_, Self, Speaks<BackdropHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        if self.backdrops.subscribe(turn, who) {
+            turn.to(who).send(&BackdropControl::SetThemeDark(self.theme_dark))?;
+            turn.to(who).send(&BackdropControl::SetVisible(self.backdrop_visible))?;
         }
         Ok(())
     }
@@ -953,11 +982,12 @@ impl StageBus {
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;
                 turn.to(&self.stages).send(&StageControl::SetThemeDark(dark))?;
+                turn.to(&self.backdrops).send(&BackdropControl::SetThemeDark(dark))?;
             }
             StageBusCommand::SetBackdropVisible(visible) => {
                 if self.backdrop_visible != visible {
                     self.backdrop_visible = visible;
-                    turn.to(&self.stages).send(&StageControl::SetBackdropVisible(visible))?;
+                    turn.to(&self.backdrops).send(&BackdropControl::SetVisible(visible))?;
                 }
             }
             StageBusCommand::Agent(action) => {
@@ -1028,6 +1058,7 @@ impl StageBus {
     #[ended]
     fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stages.ended(&ended);
+        self.backdrops.ended(&ended);
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
         self.queue_bridges.ended(&ended);
@@ -1061,6 +1092,114 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
         cx: &mut aethereal_substrate::Bootstrapping<'_, H, Self>,
     ) -> Result<(), aethereal_substrate::Unbuilt> {
         cx.begin(&(), StageBusConfig)?;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{
+        BackdropControl, StageBus, StageBusCommand, StageBusConfig, StageControl, SubscribeBackdrop, SubscribeStage,
+        VOID_STAGE_ID,
+    };
+    use aethereal_actor::{Beginning, Fault, Turn, actor, path};
+    use aethereal_data::{Bound, Plain, Str};
+    use aethereal_substrate::Engine;
+    use aethereal_substrate::harness::{Bench, Harness, Unheard};
+    use std::num::NonZeroUsize;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.stage_probe_config")]
+    struct StageProbeConfig;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.stage_probe")]
+    struct StageProbe {
+        received: Vec<StageControl>,
+    }
+
+    #[actor(depends(StageBus))]
+    impl StageProbe {
+        fn begin(_: StageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
+            Ok(Self { received: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_control(&mut self, control: StageControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(control);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.backdrop_probe_config")]
+    struct BackdropProbeConfig;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.backdrop_probe")]
+    struct BackdropProbe {
+        received: Vec<BackdropControl>,
+    }
+
+    #[actor(depends(StageBus))]
+    impl BackdropProbe {
+        fn begin(_: BackdropProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<StageBus>(())).send(&SubscribeBackdrop)?;
+            Ok(Self { received: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_control(&mut self, control: BackdropControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(control);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backdrop_visibility_routes_exclusively_to_backdrop_subscribers_and_never_to_stages() -> Result<(), Unheard> {
+        // Catches Studio-internal VoidBackdrop occlusion signals leaking into StageControl or failing to reach
+        // VoidBackdrop subscribers while theme changes still reach both.
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<StageProbe>(&(), StageProbeConfig)?
+            .add_root::<BackdropProbe>(&(), BackdropProbeConfig)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        harness.settle();
+        let bus = harness.root::<StageBus>();
+        let stage = harness.root::<StageProbe>();
+        let backdrop = harness.root::<BackdropProbe>();
+
+        harness.tell(bus, &StageBusCommand::SetBackdropVisible(false))?;
+        harness.tell(bus, &StageBusCommand::SetBackdropVisible(true))?;
+        harness.tell(bus, &StageBusCommand::SetThemeDark(false))?;
+        harness.settle();
+
+        assert_eq!(
+            harness.state(stage)?.received,
+            vec![
+                StageControl::SetActiveStage(Str::from_static(VOID_STAGE_ID)),
+                StageControl::SetThemeDark(true),
+                StageControl::SetThemeDark(false),
+            ],
+            "user stages must never receive backdrop visibility traffic"
+        );
+        assert_eq!(
+            harness.state(backdrop)?.received,
+            vec![
+                BackdropControl::SetThemeDark(true),
+                BackdropControl::SetVisible(true),
+                BackdropControl::SetVisible(false),
+                BackdropControl::SetVisible(true),
+                BackdropControl::SetThemeDark(false),
+            ],
+            "backdrop subscribers must receive initial state plus visibility and theme transitions"
+        );
+
         Ok(())
     }
 }

@@ -3,18 +3,24 @@
 //! against an existing journal, records [`Booted`], and restores deployed user stages onto `Library` and `CorkBoard`
 //! (ADR-0064, ADR-0071).
 
+mod rebuild;
 mod restore;
 mod scan;
 
+use self::rebuild::{
+    ActiveRebuild, CheckingBuildView, PendingStageRebuild, RebuildTimer, RebuildToolStep, WaitingSabiSeed,
+    has_sabi_build_tools,
+};
 use self::restore::ActiveRestore;
 use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
 use super::asked::Asked as _;
+use super::build::{SabiSeed, SabiSeedReady};
 use super::bundle::ImportBloom;
 use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
     PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
 };
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Turn, actor, path};
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::lifecycle::Booted;
@@ -24,7 +30,7 @@ use aethereal_bloomery_journal::{
     Stage as StageArtifact, StagePayload, Staged,
 };
 use aethereal_bloomery_program::Driver;
-use aethereal_bloomery_reactor::Reactors;
+use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::StageBus;
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
@@ -38,6 +44,7 @@ use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
 use aethereal_ui::{BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinnedScreen};
 use core::marker::PhantomData;
 use core::mem;
+use std::collections::BTreeSet;
 
 /// How many entries each `ReadEntries` page checks while scanning the journal at boot.
 const SCAN_PAGE_ENTRIES: u32 = 128;
@@ -112,6 +119,8 @@ pub struct Reading;
 pub enum ReadingArtifact {
     Release,
     RestoreModule { generation: u32, index: u32 },
+    RebuildGraph { generation: u32 },
+    RebuildModule { generation: u32, index: u32 },
 }
 
 /// Context kept while [`PrepareGenesis`] runs on the host CPU runner.
@@ -129,28 +138,36 @@ pub struct PreparingRefresh;
 #[kind(name = "bloomery.boot.staging")]
 pub struct Staging;
 
-/// Context kept for [`Boot`]'s append of [`Booted`] (or genesis / refresh + [`Booted`]).
+/// Context kept for [`Boot`]'s journal appends (boot lifecycle or refreshed [`StagePinned`](aethereal_bloomery_views::StagePinned)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.appending")]
-pub struct Appending;
-
-/// Context kept for [`Boot`]'s startup `import_bloom` call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.opening_bloom")]
-pub struct OpeningBloom;
-
-/// Context kept while publishing a restored user-stage module group into `Library`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.restoring_publish")]
-pub struct RestoringPublish {
-    pub generation: u32,
+pub enum Appending {
+    Boot,
+    StagePin { generation: u32 },
 }
 
-/// Context kept while pinning a restored user stage onto `CorkBoard`.
+/// Context kept for [`Boot`]'s `Tools::CallTool` asks (startup `.bloom` import or background stage rebuilds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.restoring_pin")]
-pub struct RestoringPin {
-    pub generation: u32,
+#[kind(name = "bloomery.boot.calling_tool")]
+pub enum CallingTool {
+    OpeningBloom,
+    Rebuilding { generation: u32, step: RebuildToolStep },
+}
+
+/// Context kept while publishing restored or rebuilt user-stage modules into `Library`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.publishing_stage")]
+pub enum PublishingStage {
+    Restore { generation: u32 },
+    Rebuild { generation: u32 },
+}
+
+/// Context kept while pinning restored or rebuilt user stages onto `CorkBoard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.pinning_stage")]
+pub enum PinningStage {
+    Restore { generation: u32 },
+    Rebuild { generation: u32 },
 }
 
 /// Fault raised when the engine's blob store refuses a batch or payload.
@@ -192,6 +209,8 @@ pub enum Stage {
     ListingToolsForBloom,
     /// Importing a startup `.bloom` project bundle (`--boot.open-bloom` / `bloomery open`).
     OpeningBloom,
+    /// Rebuilding incompatible restored user stages in the background against the current `BASE_LAYER`.
+    RebuildingStages,
     /// Boot finished (or gave up, logging why): nothing more is done this launch.
     Done,
 }
@@ -230,6 +249,7 @@ pub struct Boot<D = ()> {
     genesis: GenesisPlan,
     prewarm_desk: bool,
     open_bloom: OpenBloomPlan,
+    sabi_tools_available: bool,
     default_screens: Vec<PinnedScreen>,
     scan: JournalScanState,
     pending_blobs: Vec<Bytes>,
@@ -237,6 +257,10 @@ pub struct Boot<D = ()> {
     pending_restores: Vec<RestoredStageGroup>,
     active_restore: ActiveRestore,
     restore_generation: u32,
+    pending_rebuilds: Vec<PendingStageRebuild>,
+    attempted_rebuilds: BTreeSet<Str>,
+    active_rebuild: ActiveRebuild,
+    rebuild_generation: u32,
     board: PhantomData<fn() -> D>,
 }
 
@@ -256,6 +280,7 @@ impl<D> Schema for Boot<D> {
             Field { name: "genesis", shape: GenesisPlan::SHAPE },
             Field { name: "prewarm_desk", shape: bool::SHAPE },
             Field { name: "open_bloom", shape: OpenBloomPlan::SHAPE },
+            Field { name: "sabi_tools_available", shape: bool::SHAPE },
             Field { name: "default_screens", shape: Vec::<PinnedScreen>::SHAPE },
             Field { name: "scan", shape: JournalScanState::SHAPE },
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
@@ -263,6 +288,10 @@ impl<D> Schema for Boot<D> {
             Field { name: "pending_restores", shape: Vec::<RestoredStageGroup>::SHAPE },
             Field { name: "active_restore", shape: ActiveRestore::SHAPE },
             Field { name: "restore_generation", shape: u32::SHAPE },
+            Field { name: "pending_rebuilds", shape: Vec::<PendingStageRebuild>::SHAPE },
+            Field { name: "attempted_rebuilds", shape: BTreeSet::<Str>::SHAPE },
+            Field { name: "active_rebuild", shape: ActiveRebuild::SHAPE },
+            Field { name: "rebuild_generation", shape: u32::SHAPE },
         ],
     };
 }
@@ -283,19 +312,27 @@ where
     GenesisBatch: Encode<B>,
     Vec<RestoredStageGroup>: Encode<B>,
     ActiveRestore: Encode<B>,
+    Vec<PendingStageRebuild>: Encode<B>,
+    BTreeSet<Str>: Encode<B>,
+    ActiveRebuild: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
         self.genesis.encode(out)?;
         self.prewarm_desk.encode(out)?;
         self.open_bloom.encode(out)?;
+        self.sabi_tools_available.encode(out)?;
         self.default_screens.encode(out)?;
         self.scan.encode(out)?;
         self.pending_blobs.encode(out)?;
         self.genesis_batch.encode(out)?;
         self.pending_restores.encode(out)?;
         self.active_restore.encode(out)?;
-        self.restore_generation.encode(out)
+        self.restore_generation.encode(out)?;
+        self.pending_rebuilds.encode(out)?;
+        self.attempted_rebuilds.encode(out)?;
+        self.active_rebuild.encode(out)?;
+        self.rebuild_generation.encode(out)
     }
 }
 
@@ -310,6 +347,9 @@ where
     GenesisBatch: Decode<B>,
     Vec<RestoredStageGroup>: Decode<B>,
     ActiveRestore: Decode<B>,
+    Vec<PendingStageRebuild>: Decode<B>,
+    BTreeSet<Str>: Decode<B>,
+    ActiveRebuild: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -317,6 +357,7 @@ where
             genesis: GenesisPlan::decode(input)?,
             prewarm_desk: bool::decode(input)?,
             open_bloom: OpenBloomPlan::decode(input)?,
+            sabi_tools_available: bool::decode(input)?,
             default_screens: Vec::<PinnedScreen>::decode(input)?,
             scan: JournalScanState::decode(input)?,
             pending_blobs: Vec::<Bytes>::decode(input)?,
@@ -324,6 +365,10 @@ where
             pending_restores: Vec::<RestoredStageGroup>::decode(input)?,
             active_restore: ActiveRestore::decode(input)?,
             restore_generation: u32::decode(input)?,
+            pending_rebuilds: Vec::<PendingStageRebuild>::decode(input)?,
+            attempted_rebuilds: BTreeSet::<Str>::decode(input)?,
+            active_rebuild: ActiveRebuild::decode(input)?,
+            rebuild_generation: u32::decode(input)?,
             board: PhantomData,
         })
     }
@@ -358,7 +403,8 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
         HttpsEffects,
         ToolsEffects,
         LibraryEffects,
-        StageBus
+        StageBus,
+        SabiSeed
     ),
     spawns(GenesisPreparer)
 )]
@@ -372,6 +418,7 @@ impl<D: DefaultPins> Boot<D> {
             genesis: config.genesis.map_or(GenesisPlan::Disabled, GenesisPlan::Configured),
             prewarm_desk: config.prewarm_desk,
             open_bloom: config.open_bloom.map_or(OpenBloomPlan::None, OpenBloomPlan::Configured),
+            sabi_tools_available: false,
             default_screens: Vec::new(),
             scan: JournalScanState::default(),
             pending_blobs: Vec::new(),
@@ -379,6 +426,10 @@ impl<D: DefaultPins> Boot<D> {
             pending_restores: Vec::new(),
             active_restore: ActiveRestore::Idle,
             restore_generation: 0,
+            pending_rebuilds: Vec::new(),
+            attempted_rebuilds: BTreeSet::new(),
+            active_rebuild: ActiveRebuild::Idle,
+            rebuild_generation: 0,
             board: PhantomData,
         })
     }
@@ -413,7 +464,7 @@ impl<D: DefaultPins> Boot<D> {
     ) -> Result<(), Fault> {
         match self.stage {
             Stage::SyncingTools => {
-                let Answered::Yes(Sheets { .. }) = answered else {
+                let Answered::Yes(sheets) = answered else {
                     turn.log(
                         Level::Error,
                         format_args!("booted was not appended: the tools did not list: {answered:?}"),
@@ -421,11 +472,13 @@ impl<D: DefaultPins> Boot<D> {
                     self.stage = Stage::Done;
                     return Ok(());
                 };
+                self.sabi_tools_available = has_sabi_build_tools(&sheets);
                 let started_millis = turn.wall_time().millis();
                 self.scan = JournalScanState::default();
                 self.start_journal_scan(started_millis, Seq::ZERO, turn)
             }
             Stage::ListingToolsForBloom => self.dispatch_open_bloom(answered, turn),
+            Stage::RebuildingStages => self.handle_rebuild_tools_listed(answered, turn),
             _ => Ok(()),
         }
     }
@@ -514,12 +567,18 @@ impl<D: DefaultPins> Boot<D> {
         (answered, which): (Answered<ArtifactRead>, ReadingArtifact),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let ReadingArtifact::Release = which else {
-            let ReadingArtifact::RestoreModule { generation, index } = which else {
-                return Ok(());
-            };
-            return self.handle_restore_module_read(generation, index, answered, turn);
-        };
+        match which {
+            ReadingArtifact::Release => {}
+            ReadingArtifact::RestoreModule { generation, index } => {
+                return self.handle_restore_module_read(generation, index, answered, turn);
+            }
+            ReadingArtifact::RebuildGraph { generation } => {
+                return self.handle_rebuild_graph_read(generation, answered, turn);
+            }
+            ReadingArtifact::RebuildModule { generation, index } => {
+                return self.handle_rebuild_module_read(generation, index, answered, turn);
+            }
+        }
         let Stage::ReadingRelease { started_millis, head, release } = self.stage else {
             return Ok(());
         };
@@ -642,9 +701,12 @@ impl<D: DefaultPins> Boot<D> {
     #[answer]
     fn appended(
         &mut self,
-        (answered, Appending): (Answered<Appended>, Appending),
+        (answered, which): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if let Appending::StagePin { generation } = which {
+            return self.handle_stage_pin_persisted(generation, answered, turn);
+        }
         match self.stage {
             Stage::Appending { started_millis } => match answered {
                 Answered::Yes(Appended::Committed { first, head }) => {
@@ -729,44 +791,85 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// Result of publishing one restored stage module group into `Library`.
+    /// Result of publishing one restored or rebuilt stage module group into `Library`.
     #[answer]
-    fn restore_published(
+    fn stage_published(
         &mut self,
-        (answered, RestoringPublish { generation }): (Answered<BytesPublished>, RestoringPublish),
+        (answered, which): (Answered<BytesPublished>, PublishingStage),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.handle_restore_published(generation, answered, turn)
+        match which {
+            PublishingStage::Restore { generation } => self.handle_restore_published(generation, answered, turn),
+            PublishingStage::Rebuild { generation } => self.handle_rebuild_published(generation, answered, turn),
+        }
     }
 
-    /// Result of pinning one restored stage onto `CorkBoard`.
+    /// Result of pinning one restored or rebuilt stage onto `CorkBoard`.
     #[answer]
-    fn restore_pinned(
+    fn stage_pinned(
         &mut self,
-        (answered, RestoringPin { generation }): (Answered<BoardReply>, RestoringPin),
+        (answered, which): (Answered<BoardReply>, PinningStage),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.handle_restore_pinned(generation, answered, turn)
+        match which {
+            PinningStage::Restore { generation } => self.handle_restore_pinned(generation, answered, turn),
+            PinningStage::Rebuild { generation } => self.handle_rebuild_pinned(generation, answered, turn),
+        }
     }
 
-    /// Logs the outcome of a startup `.bloom` bundle import (`--boot.open-bloom` / `bloomery open`).
+    /// Handles `Tools::CallTool` answers for startup `.bloom` imports and background stage rebuilds.
     #[answer]
-    fn bloom_opened(
+    fn tool_called(
         &mut self,
-        (answered, OpeningBloom): (Answered<Called>, OpeningBloom),
+        (answered, which): (Answered<Called>, CallingTool),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        match answered {
-            Answered::Yes(Called::Output(_) | Called::Image { .. }) => {
-                turn.log(Level::Info, format_args!("startup .bloom bundle imported and pinned"));
+        match which {
+            CallingTool::OpeningBloom => {
+                match answered {
+                    Answered::Yes(Called::Output(_) | Called::Image { .. }) => {
+                        turn.log(Level::Info, format_args!("startup .bloom bundle imported and pinned"));
+                    }
+                    other => {
+                        turn.log(Level::Error, format_args!("startup .bloom bundle failed to import: {other:?}"));
+                    }
+                }
+                self.start_rebuilds_or_finish(turn)
             }
-            other => {
-                turn.log(Level::Error, format_args!("startup .bloom bundle failed to import: {other:?}"));
+            CallingTool::Rebuilding { generation, step } => {
+                self.handle_rebuild_tool_answered(generation, step, answered, turn)
             }
         }
-        self.stage = Stage::Done;
+    }
 
-        Ok(())
+    /// Handles [`SabiSeed`] settling before running background upgrade rebuilds.
+    #[answer]
+    fn sabi_seed_ready(
+        &mut self,
+        (answered, WaitingSabiSeed): (Answered<SabiSeedReady>, WaitingSabiSeed),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_sabi_seed_ready(answered, turn)
+    }
+
+    /// Handles `BuildView` readiness checks before queuing Sabi upgrade rebuilds.
+    #[answer]
+    fn build_view_checked(
+        &mut self,
+        (answered, CheckingBuildView { attempt }): (Answered<ViewQueried>, CheckingBuildView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_build_view_checked(attempt, answered, turn)
+    }
+
+    /// Handles the short settle timer while waiting for `BuildView` to fold `SabiSeed`'s committed heads.
+    #[answer]
+    fn rebuild_timer(
+        &mut self,
+        (answered, RebuildTimer { attempt }): (Answered<Slept>, RebuildTimer),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_rebuild_timer(attempt, &answered, turn)
     }
 }
 
@@ -774,8 +877,7 @@ impl<D: DefaultPins> Boot<D> {
     /// Imports any startup `.bloom` bundle via `import_bloom`, or marks boot complete when none was requested.
     pub fn finish_or_open_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if matches!(self.open_bloom, OpenBloomPlan::None) {
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.start_rebuilds_or_finish(turn);
         }
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
         self.stage = Stage::ListingToolsForBloom;
@@ -788,24 +890,21 @@ impl<D: DefaultPins> Boot<D> {
         let bundle_path = match mem::replace(&mut self.open_bloom, OpenBloomPlan::None) {
             OpenBloomPlan::Configured(path_str) => path_str,
             OpenBloomPlan::None => {
-                self.stage = Stage::Done;
-                return Ok(());
+                return self.start_rebuilds_or_finish(turn);
             }
         };
         let Answered::Yes(sheets) = answered else {
             turn.log(Level::Error, format_args!("startup .bloom import skipped: Tools did not list sheets"));
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.start_rebuilds_or_finish(turn);
         };
         let encoded = to_bytes(&ImportBloom { path: bundle_path, activate: true })?;
         let Ok(input) = turn.put(encoded) else {
             turn.log(Level::Error, format_args!("startup .bloom import skipped: engine blob store full"));
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.start_rebuilds_or_finish(turn);
         };
         turn.to(path::<Tools>(())).ask(
             &CallTool { tool: text!("import_bloom"), revision: sheets.revision, input, caller: Caller::Owner },
-            &OpeningBloom,
+            &CallingTool::OpeningBloom,
         )?;
         self.stage = Stage::OpeningBloom;
 
@@ -861,7 +960,7 @@ impl<D: DefaultPins> Boot<D> {
         batch: Bytes,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending::Boot)?;
         self.stage = Stage::AppendingBundledRefresh { started_millis };
 
         Ok(())
@@ -875,7 +974,7 @@ impl<D: DefaultPins> Boot<D> {
         batch: Bytes,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending::Boot)?;
         self.stage = Stage::AppendingGenesis { started_millis };
 
         Ok(())
@@ -888,7 +987,7 @@ impl<D: DefaultPins> Boot<D> {
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
             return Err(Fault::new(&Unput)?);
         };
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending::Boot)?;
         self.stage = Stage::Appending { started_millis };
 
         Ok(())
@@ -902,7 +1001,7 @@ impl<D: DefaultPins> Boot<D> {
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
             return self.start_restore_or_finish(turn);
         };
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending::Boot)?;
         self.stage = Stage::Prewarming;
 
         Ok(())
