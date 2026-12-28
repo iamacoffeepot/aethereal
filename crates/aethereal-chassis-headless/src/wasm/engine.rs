@@ -10,6 +10,11 @@
 //! Every profile checks its epoch, so a store of any of them can be cancelled from another thread
 //! ([`EpochCanceller`](super::EpochCanceller)); a profile's precompile compatibility hash is its own, so their modules
 //! share one [`DiskCache`](super::DiskCache) without loading each other's.
+//!
+//! Unprofiled engines omit native OS unwind tables on non-Windows hosts (`native_unwind_info(false)`) to avoid
+//! quadratic `libunwind` frame registration and deregistration on macOS when loading and dropping large modules, while
+//! leaving Wasmtime's own frame-pointer traps, epoch checks, and WebAssembly exceptions intact. Windows keeps native
+//! unwind tables as its ABI requires, and [`guest_engine`] keeps them whenever an external OS profiler is requested.
 
 use crate::WorkerStack;
 use std::error::Error;
@@ -92,6 +97,17 @@ pub fn worker_stack(max_wasm_stack_bytes: u64) -> WorkerStack {
     }
 }
 
+/// Whether an engine targeting `windows` with `profiler` emits native OS unwind tables (`.eh_frame` on Unix, SEH
+/// tables on Windows).
+///
+/// Windows requires native unwind tables as part of its ABI, and Wasmtime refuses `native_unwind_info(false)` on
+/// Windows. External OS profilers also use native unwind tables to walk WebAssembly frames. Elsewhere, omitting them
+/// avoids quadratic `libunwind` frame registration and deregistration on macOS when loading and dropping large
+/// modules, while preserving Wasmtime's own frame-pointer traps, epoch interruption, and WebAssembly exceptions.
+const fn needs_native_unwind_info(windows: bool, profiler: ProfilingStrategy) -> bool {
+    windows || !matches!(profiler, ProfilingStrategy::None)
+}
+
 /// A deterministic engine: one that burns fuel, canonicalizes floating-point NaNs and relaxed SIMD for
 /// cross-architecture determinism, checks its epoch, caps the WebAssembly call stack at `max_wasm_stack_bytes`, enables WebAssembly exception handling (with `wasm_gc`
 /// and `wasm_function_references` disabled), keeps no wasm backtrace, and takes each instance as `allocation` says,
@@ -101,7 +117,9 @@ pub fn worker_stack(max_wasm_stack_bytes: u64) -> WorkerStack {
 /// Each memory reserves only what it may grow to, so a pool sized for many instances fits a host that bounds its
 /// address space; bounds are checked by the code rather than elided by a 4 GiB reservation. Pooled GC heaps are
 /// likewise bounded to `slots` so enabling `wasm_exceptions` does not reserve Wasmtime's default 1,000 heaps. A
-/// fault's detail is the trap's message alone: it crosses mail, which a wasm backtrace outgrows.
+/// fault's detail is the trap's message alone: it crosses mail, which a wasm backtrace outgrows. Native OS unwind
+/// tables are omitted on non-Windows hosts so dropping compiled modules does not pay quadratic `libunwind`
+/// deregistration on macOS.
 ///
 /// # Errors
 ///
@@ -140,6 +158,7 @@ pub fn engine(
         .wasm_gc(false)
         .wasm_function_references(false)
         .wasm_backtrace_max_frames(None)
+        .native_unwind_info(needs_native_unwind_info(cfg!(windows), ProfilingStrategy::None))
         .memory_reservation(u64::try_from(most_memory_bytes).unwrap_or(u64::MAX))
         .allocation_strategy(strategy);
 
@@ -169,7 +188,9 @@ pub fn engine(
 /// - **No NaN canonicalization and no deterministic relaxed SIMD**: what a tool writes is its own computation, not a
 ///   state two machines must agree on bit for bit, and Sabi's own runner compiles its passes without them.
 ///
-/// A fault's detail is the trap's message alone: it crosses mail, which a wasm backtrace outgrows. Each configuration
+/// A fault's detail is the trap's message alone: it crosses mail, which a wasm backtrace outgrows. Native OS unwind
+/// tables are omitted on non-Windows hosts to avoid quadratic `libunwind` frame registration and deregistration on
+/// macOS for large WASI and compiler modules. Each configuration
 /// has a precompile compatibility hash of its own, so a module kept compiled by a metered engine is never loaded by an
 /// unmetered one, nor one of an engine that checks its epoch by one that does not.
 ///
@@ -193,7 +214,8 @@ pub fn throughput_engine(
         .wasm_exceptions(true)
         .wasm_gc(false)
         .wasm_function_references(false)
-        .wasm_backtrace_max_frames(None);
+        .wasm_backtrace_max_frames(None)
+        .native_unwind_info(needs_native_unwind_info(cfg!(windows), ProfilingStrategy::None));
 
     // A 64-bit host reserves 4 GiB a memory, which elides bounds checks, and a pooled slot of that much for each run;
     // a 32-bit one has room for neither.
@@ -221,7 +243,9 @@ pub fn throughput_engine(
 
 /// A guest engine, for actor guests: it checks its epoch, maps each instance as it is made, and disables exception
 /// handling and the GC infrastructure and proposals Cargo's `gc` feature enables, which only the deterministic and
-/// throughput profiles take for WebAssembly exception handling. It names its code to `profiler`.
+/// throughput profiles take for WebAssembly exception handling. It names its code to `profiler` and omits native OS
+/// unwind tables on non-Windows hosts whenever `profiler` is [`ProfilingStrategy::None`], keeping them when an
+/// external OS profiler is requested or when targeting Windows.
 ///
 /// # Errors
 ///
@@ -234,6 +258,7 @@ pub fn guest_engine(profiler: ProfilingStrategy) -> wasmtime::Result<Engine> {
         .wasm_gc(false)
         .wasm_function_references(false)
         .gc_support(false)
+        .native_unwind_info(needs_native_unwind_info(cfg!(windows), profiler))
         .profiler(profiler);
 
     Engine::new(&config)
@@ -268,7 +293,11 @@ mod tests {
     use crate::wasm::Limiter;
     use crate::wasm::epoch::ride_epochs;
     use crate::wasm::handmade::{leb, wasm_section};
+    #[cfg(unix)]
+    use std::collections::hash_map::DefaultHasher;
     use std::fmt::Write;
+    #[cfg(unix)]
+    use std::hash::{Hash, Hasher};
     use std::thread;
     use wasmtime::{Instance, Module, Store, Trap};
 
@@ -671,5 +700,102 @@ mod tests {
         unchecked.increment_epoch();
         let mut store = Store::new(&unchecked, ());
         assert_eq!(counted_with(&unchecked, &mut store, 10).ok(), Some(10));
+    }
+
+    /// A minimal module exporting `trap: () -> ()` that executes `unreachable`.
+    const TRAPPING: &str = r#"(module (func (export "trap") unreachable))"#;
+
+    /// The precompile compatibility digest of `engine`.
+    #[cfg(unix)]
+    fn precompile_hash(engine: &Engine) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        engine.precompile_compatibility_hash().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn native_unwind_info_policy_omits_unprofiled_non_windows_and_keeps_windows_and_profilers() {
+        // Catches disabling native unwind info on Windows (where Wasmtime rejects `native_unwind_info(false)`),
+        // leaving it on for unprofiled Unix engines (reintroducing quadratic `libunwind` deregistration on macOS),
+        // or stripping it when an external OS profiler is requested.
+        let profilers = [
+            ProfilingStrategy::PerfMap,
+            ProfilingStrategy::JitDump,
+            ProfilingStrategy::VTune,
+            ProfilingStrategy::Pulley,
+        ];
+
+        assert!(!needs_native_unwind_info(false, ProfilingStrategy::None));
+        assert!(needs_native_unwind_info(true, ProfilingStrategy::None));
+        for profiler in profilers {
+            assert!(needs_native_unwind_info(false, profiler));
+            assert!(needs_native_unwind_info(true, profiler));
+        }
+    }
+
+    #[test]
+    fn unprofiled_engines_disable_native_unwind_info_while_profiled_guest_keeps_it() {
+        // Catches any engine profile regressing to Wasmtime's default `native_unwind_info(true)` on non-Windows
+        // hosts, or `guest_engine` failing to keep native unwind tables enabled (with its own precompile compatibility
+        // hash) when an external profiler is requested.
+        let deterministic = engine("test", memory_bound(1 << 20), DEFAULT_WASM_STACK_BYTES, Allocation::OnDemand)
+            .unwrap_or_else(|unstarted| panic!("{unstarted}"));
+        let throughput = throughput_engine("test", Epochs::Interrupt, false, memory_bound(1 << 20), 1 << 20, 1)
+            .unwrap_or_else(|unstarted| panic!("{unstarted}"));
+        let guest_unprofiled = guest_engine(ProfilingStrategy::None).unwrap_or_else(|error| panic!("{error:#}"));
+
+        let expected = Some(cfg!(windows));
+        assert_eq!(deterministic.get_native_unwind_info(), expected);
+        assert_eq!(throughput.get_native_unwind_info(), expected);
+        assert_eq!(guest_unprofiled.get_native_unwind_info(), expected);
+
+        #[cfg(unix)]
+        {
+            let guest_profiled = guest_engine(ProfilingStrategy::PerfMap).unwrap_or_else(|error| panic!("{error:#}"));
+            assert_eq!(guest_profiled.get_native_unwind_info(), Some(true));
+            assert_ne!(precompile_hash(&guest_unprofiled), precompile_hash(&guest_profiled));
+        }
+    }
+
+    #[test]
+    fn unprofiled_engines_handle_traps_exceptions_and_epochs_without_native_unwind_info() {
+        // Catches omitting native OS unwind tables breaking Wasmtime's own trap handling, WebAssembly exception
+        // handling in deterministic or throughput engines, or epoch interruption in any unprofiled engine.
+        let trap_wasm = wat::parse_str(TRAPPING).unwrap_or_else(|error| panic!("{error}"));
+        let deterministic = engine("test", memory_bound(1 << 20), DEFAULT_WASM_STACK_BYTES, Allocation::OnDemand)
+            .unwrap_or_else(|unstarted| panic!("{unstarted}"));
+        let throughput = throughput_engine("test", Epochs::Interrupt, false, memory_bound(1 << 20), 1 << 20, 1)
+            .unwrap_or_else(|unstarted| panic!("{unstarted}"));
+        let guest = guest_engine(ProfilingStrategy::None).unwrap_or_else(|error| panic!("{error:#}"));
+
+        for eng in [&deterministic, &throughput, &guest] {
+            let module = Module::new(eng, &trap_wasm).unwrap_or_else(|error| panic!("{error:#}"));
+            let mut store = Store::new(eng, ());
+            ride_epochs(&mut store);
+            let _ = store.set_fuel(1_000_000);
+            let instance = Instance::new(&mut store, &module, &[]).unwrap_or_else(|error| panic!("{error:#}"));
+            let trap =
+                instance.get_typed_func::<(), ()>(&mut store, "trap").unwrap_or_else(|error| panic!("{error:#}"));
+            let Err(err) = trap.call(&mut store, ()) else {
+                panic!("unreachable must trap");
+            };
+            assert_eq!(err.downcast_ref::<Trap>(), Some(&Trap::UnreachableCodeReached));
+        }
+
+        let exc_module = Module::new(&throughput, throwing_module()).unwrap_or_else(|error| panic!("{error:#}"));
+        let mut exc_store = Store::new(&throughput, ());
+        ride_epochs(&mut exc_store);
+        let exc_instance = Instance::new(&mut exc_store, &exc_module, &[]).unwrap_or_else(|error| panic!("{error:#}"));
+        let run =
+            exc_instance.get_typed_func::<(), i32>(&mut exc_store, "run").unwrap_or_else(|error| panic!("{error:#}"));
+        assert_eq!(run.call(&mut exc_store, ()).ok(), Some(42));
+
+        let mut interrupted = Store::new(&guest, ());
+        interrupted.set_epoch_deadline(1);
+        guest.increment_epoch();
+        let Err(err) = counted_with(&guest, &mut interrupted, 10) else {
+            panic!("advanced epoch must interrupt");
+        };
+        assert_eq!(err.downcast_ref::<Trap>(), Some(&Trap::Interrupt));
     }
 }
