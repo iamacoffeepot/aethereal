@@ -65,6 +65,36 @@ pub fn is_void_stage(stage_id: &str) -> bool {
     stage_id == VOID_STAGE_ID
 }
 
+/// Parses the trailing numeric index from a generated `"stage-<N>"` identifier.
+#[must_use]
+pub fn parse_stage_number(stage_id: &str) -> Option<u32> {
+    stage_id.strip_prefix("stage-")?.parse::<u32>().ok()
+}
+
+/// Curated Studio-flavored adjectives paired with [`STAGE_CODENAME_NOUNS`] (coprime lengths 29 × 23 = 667 unique names).
+const STAGE_CODENAME_ADJECTIVES: [&str; 29] = [
+    "Bubble", "Amber", "Paper", "Mossy", "Cedar", "Velvet", "Mist", "Lantern", "Pebble", "Clover", "Bento", "Matcha",
+    "Coral", "Indigo", "Plum", "Mochi", "Solar", "Ginkgo", "Cloud", "Breeze", "Tide", "Frost", "Honey", "Cinder",
+    "Sakura", "Jade", "Saffron", "Dewdrop", "Starlit",
+];
+
+/// Curated charming creature/nature nouns paired with [`STAGE_CODENAME_ADJECTIVES`] (coprime lengths 29 × 23 = 667).
+const STAGE_CODENAME_NOUNS: [&str; 23] = [
+    "Shiba", "Kitsune", "Crane", "Tanuki", "Koi", "Finch", "Otter", "Moth", "Wren", "Fox", "Panda", "Sparrow", "Gecko",
+    "Heron", "Badger", "Cicada", "Firefly", "Newt", "Owl", "Rabbit", "Turtle", "Swallow", "Cat",
+];
+
+/// Maps a 1-based stage number (`stage-1`, `stage-2`, …) to a playful, deterministic two-word codename
+/// (e.g. `1 => "Bubble Shiba"`, `2 => "Amber Kitsune"`, `6 => "Velvet Finch"`), avoiding collisions across
+/// `1..=667` via coprime adjective/noun cycle lengths.
+#[must_use]
+pub fn stage_codename(number: u32) -> Str {
+    let index = usize::try_from(number.saturating_sub(1)).unwrap_or(0);
+    let adjective = STAGE_CODENAME_ADJECTIVES[index % STAGE_CODENAME_ADJECTIVES.len()];
+    let noun = STAGE_CODENAME_NOUNS[index % STAGE_CODENAME_NOUNS.len()];
+    text!("{adjective} {noun}")
+}
+
 /// Constructs the built-in pinned Void [`StageState`] entry.
 #[must_use]
 pub fn void_stage_state(active: bool) -> StageState {
@@ -253,6 +283,16 @@ pub enum StageBusCommand {
     /// Overrides the active `Board` pin without changing the selected project (for example, `"scratchpad"`).
     SetLensPin(Option<Str>),
     CreateBlankStage {
+        title: Str,
+    },
+    /// Creates a fresh blank stage allocating an ID strictly above `min_number` and every stage ID known to `StageBus`.
+    CreateBlankStageAt {
+        title: Str,
+        min_number: u32,
+    },
+    /// Registers a cold-restored `CorkBoard` stage pin if it has not yet reported live state to `StageBus`.
+    RegisterRestoredStage {
+        id: Str,
         title: Str,
     },
     /// Registers (or updates) an imported `.bloom` project stage so it appears in the Projects sidebar, optionally
@@ -600,13 +640,46 @@ impl StageBus {
         Ok(())
     }
 
-    fn create_blank_stage(&mut self, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let number = self.next_blank_stage;
-        self.next_blank_stage = self.next_blank_stage.saturating_add(1);
+    fn next_available_blank_stage_number(&self, min_number: u32) -> u32 {
+        let mut next = self.next_blank_stage.max(min_number).max(1);
+        let bump = |candidate: &str, acc: &mut u32| {
+            if let Some(num) = parse_stage_number(candidate) {
+                *acc = (*acc).max(num.saturating_add(1));
+            }
+        };
+        for state in &self.stage_states {
+            bump(state.id.as_str(), &mut next);
+        }
+        for stage_name in self.stage_upgrades.keys() {
+            bump(stage_name.as_str(), &mut next);
+        }
+        for agent in &self.agents {
+            if let StageAgentScope::Project(project) = &agent.scope {
+                bump(project.as_str(), &mut next);
+            }
+        }
+        for worker in &self.workers {
+            bump(worker.stage.as_str(), &mut next);
+        }
+        for patch in &self.patches {
+            bump(patch.stage.as_str(), &mut next);
+        }
+        for (stage_id, _) in &self.title_overrides {
+            bump(stage_id.as_str(), &mut next);
+        }
+        for run in &self.swarm.runs {
+            bump(run.project_id.as_str(), &mut next);
+        }
+        next
+    }
+
+    fn create_blank_stage(&mut self, title: &Str, min_number: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let number = self.next_available_blank_stage_number(min_number);
+        self.next_blank_stage = number.saturating_add(1);
         let id = text!("stage-{number}");
         let trimmed = title.as_str().trim();
         let resolved_title = if trimmed.is_empty() {
-            text!("Stage {number}")
+            stage_codename(number)
         } else {
             Str::copy_str(trimmed)
         };
@@ -627,6 +700,39 @@ impl StageBus {
         self.lens_pin = LensPinOverride::None;
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(None))?;
         turn.to(&self.stages).send(&StageControl::SetActiveStage(id))?;
+        self.broadcast_snapshot(turn)
+    }
+
+    fn register_restored_stage(&mut self, id: Str, title: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(num) = parse_stage_number(id.as_str()) {
+            self.next_blank_stage = self.next_blank_stage.max(num.saturating_add(1));
+        }
+        if is_void_stage(id.as_str()) || self.stage_states.iter().any(|state| state.id == id) {
+            return Ok(());
+        }
+        let override_title =
+            self.title_overrides.iter().find(|(stage_id, _)| stage_id == &id).map(|(_, label)| label.clone());
+        let resolved_title = override_title.unwrap_or_else(|| {
+            if !title.as_str().trim().is_empty() {
+                title
+            } else if let Some(num) = parse_stage_number(id.as_str()) {
+                stage_codename(num)
+            } else {
+                id.clone()
+            }
+        });
+        let active = self.active_stage == id;
+        self.stage_states.push(StageState {
+            id,
+            title: resolved_title,
+            summary: Str::from_static("Restored stage"),
+            actions: Vec::new(),
+            paused: false,
+            active,
+            tick: 0,
+            is_blank: false,
+        });
+        self.stage_states.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
         self.broadcast_snapshot(turn)
     }
 
@@ -674,6 +780,31 @@ impl StageBus {
             turn.to(&self.stages).send(&StageControl::SetActiveStage(id))?;
         }
         self.broadcast_snapshot(turn)
+    }
+
+    fn set_active_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let stage = self.active_stage.clone();
+        if !is_void_stage(stage.as_str()) {
+            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
+                state.paused = paused;
+            }
+            turn.to(&self.stages).send(&StageControl::SetPaused { stage, paused })?;
+            self.broadcast_snapshot(turn)?;
+        }
+        Ok(())
+    }
+
+    fn step_active_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let steps = count.clamp(1, 300);
+        let stage = self.active_stage.clone();
+        if !is_void_stage(stage.as_str()) {
+            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
+                state.tick = state.tick.saturating_add(u64::from(steps));
+            }
+            turn.to(&self.stages).send(&StageControl::StepFrames { stage, count: steps })?;
+            self.broadcast_snapshot(turn)?;
+        }
+        Ok(())
     }
 
     fn select_stage_command(&mut self, target: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -958,7 +1089,13 @@ impl StageBus {
                 }
             }
             StageBusCommand::CreateBlankStage { title } => {
-                self.create_blank_stage(&title, turn)?;
+                self.create_blank_stage(&title, 1, turn)?;
+            }
+            StageBusCommand::CreateBlankStageAt { title, min_number } => {
+                self.create_blank_stage(&title, min_number, turn)?;
+            }
+            StageBusCommand::RegisterRestoredStage { id, title } => {
+                self.register_restored_stage(id, title, turn)?;
             }
             StageBusCommand::RegisterImportedStage { id, title, summary, activate } => {
                 self.register_imported_stage(id, title, summary, activate, turn)?;
@@ -971,25 +1108,10 @@ impl StageBus {
                 turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetRect(rect))?;
             }
             StageBusCommand::SetPaused(paused) => {
-                let stage = self.active_stage.clone();
-                if !is_void_stage(stage.as_str()) {
-                    if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
-                        state.paused = paused;
-                    }
-                    turn.to(&self.stages).send(&StageControl::SetPaused { stage, paused })?;
-                    self.broadcast_snapshot(turn)?;
-                }
+                self.set_active_stage_paused(paused, turn)?;
             }
             StageBusCommand::StepFrames(count) => {
-                let steps = count.clamp(1, 300);
-                let stage = self.active_stage.clone();
-                if !is_void_stage(stage.as_str()) {
-                    if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
-                        state.tick = state.tick.saturating_add(u64::from(steps));
-                    }
-                    turn.to(&self.stages).send(&StageControl::StepFrames { stage, count: steps })?;
-                    self.broadcast_snapshot(turn)?;
-                }
+                self.step_active_stage_frames(count, turn)?;
             }
             StageBusCommand::TriggerAction { stage, action } => {
                 turn.to(&self.stages).send(&StageControl::TriggerAction { stage, action })?;
@@ -1534,5 +1656,23 @@ mod tests {
         assert_eq!(bus_state.extra_v2_generation, 2);
 
         Ok(())
+    }
+
+    #[test]
+    fn stage_codename_is_deterministic_distinct_and_replaces_boring_stage_numbers() {
+        // Catches duplicate default codenames across the first 500+ projects or regressions back to "Stage N".
+        use crate::stage_codename;
+        use std::collections::BTreeSet;
+
+        assert_eq!(stage_codename(1).as_str(), "Bubble Shiba");
+        assert_eq!(stage_codename(6).as_str(), "Velvet Finch");
+        assert_ne!(stage_codename(6).as_str(), "Stage 6");
+
+        let mut seen = BTreeSet::new();
+        for number in 1..=600_u32 {
+            let name = stage_codename(number);
+            assert!(!name.as_str().starts_with("Stage "), "unexpected boring title for {number}: {name}");
+            assert!(seen.insert(name.clone()), "collision at stage-{number}: {name}");
+        }
     }
 }

@@ -7,13 +7,15 @@ use crate::styles::{
     file_diff_entry_row, file_diff_toggle_btn, file_diff_toggle_text, file_entry_btn, file_entry_name, file_entry_row,
     file_header_controls_row, file_link_action_btn, file_link_action_text, file_link_info, file_link_meta_text,
     file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn, file_search_box,
-    file_search_field_wrap, file_search_input, file_search_placeholder, files_body_scroll, files_drawer_pane,
-    files_links_list, files_links_section, files_sticky_header, git_action_btn, git_action_btn_text, git_action_row,
-    git_config_form, git_field_group, git_field_input, git_field_label, git_form_footer_row, git_policy_badge,
-    git_policy_badge_text, git_policy_segment_wrap, git_remote_header_row, git_remote_section, git_remote_status_text,
-    git_remote_summary, git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list,
-    queue_section_label, remove_x_text, spacer, swarm_pill, swarm_pill_text, tiny_glyph_slot, tip_box, tip_text,
-    tool_chevron,
+    file_search_error_text, file_search_field_wrap, file_search_input, file_search_match_btn,
+    file_search_match_line_badge, file_search_match_row, file_search_match_snippet, file_search_matches_header,
+    file_search_matches_section, file_search_nav_btn, file_search_nav_text, file_search_placeholder,
+    file_search_regex_btn, file_search_regex_label, files_body_scroll, files_drawer_pane, files_links_list,
+    files_links_section, files_sticky_header, git_action_btn, git_action_btn_text, git_action_row, git_config_form,
+    git_field_group, git_field_input, git_field_label, git_form_footer_row, git_policy_badge, git_policy_badge_text,
+    git_policy_segment_wrap, git_remote_header_row, git_remote_section, git_remote_status_text, git_remote_summary,
+    git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list, queue_section_label,
+    remove_x_text, spacer, swarm_pill, swarm_pill_text, tiny_glyph_slot, tip_box, tip_text, tool_chevron,
 };
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
 use aethereal_lattice::icons::Icon;
@@ -139,6 +141,20 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                     click => self.clear_file_search(),
                     Text { style: remove_x_text(self.theme), "×" }
+                }
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: file_search_regex_btn,
+                        style: file_search_regex_btn(self.theme, self.file_search_regex_enabled()) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_file_search_regex(),
+                        Text { style: file_search_regex_label(self.theme, self.file_search_regex_enabled()), ".*" }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "Toggle regex search" }
+                    }
                 }
             }
             Row { style: file_breadcrumb_row(self.theme),
@@ -386,6 +402,73 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     }
                 }
             }
+            Column {
+                name: files_matches_section,
+                show: self.show_file_search_matches_section(),
+                style: file_search_matches_section,
+                Row { style: file_search_matches_header,
+                    Text {
+                        name: file_search_matches_heading,
+                        style: queue_section_label(self.theme),
+                        "{self.file_search_matches_heading()}"
+                    }
+                    Column { style: spacer }
+                    Tooltip { side: Side::Below, delay: self.tip_delay(),
+                        Button {
+                            name: file_search_prev_btn,
+                            disabled: !self.file_search_has_matches(),
+                            style: file_search_nav_btn(self.theme, self.file_search_has_matches()) {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.prev_file_search_match(),
+                            Text { style: file_search_nav_text(self.theme, self.file_search_has_matches()), "↑" }
+                        }
+                        Column { style: tip_box(self.theme),
+                            Text { style: tip_text(self.theme), "Previous match" }
+                        }
+                    }
+                    Tooltip { side: Side::Below, delay: self.tip_delay(),
+                        Button {
+                            name: file_search_next_btn,
+                            disabled: !self.file_search_has_matches(),
+                            style: file_search_nav_btn(self.theme, self.file_search_has_matches()) {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.next_file_search_match(),
+                            Text { style: file_search_nav_text(self.theme, self.file_search_has_matches()), "↓" }
+                        }
+                        Column { style: tip_box(self.theme),
+                            Text { style: tip_text(self.theme), "Next match" }
+                        }
+                    }
+                }
+                Text {
+                    name: file_search_invalid_regex_label,
+                    show: self.file_search_invalid_regex(),
+                    style: file_search_error_text(self.theme),
+                    "Invalid regex"
+                }
+                Column {
+                    name: files_matches_list,
+                    show: self.file_search_has_matches(),
+                    style: queue_list,
+                    items: self.file_search_match_items() as matched key matched.index,
+                    Button {
+                        style: file_search_match_btn(self.theme, matched.active) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.select_file_search_match(matched.index),
+                        Row { style: file_search_match_row,
+                            Text { style: file_search_match_line_badge(self.theme, matched.active), text: matched.line_label }
+                            Text { style: file_search_match_snippet(self.theme, matched.active), text: matched.snippet }
+                        }
+                    }
+                }
+            }
+            Column { show: self.show_file_search_matches_section(), style: horizontal_rim(self.deck_rim()) }
             Column {
                 name: files_tree_list,
                 show: !self.file_diff_vs_main_active(),

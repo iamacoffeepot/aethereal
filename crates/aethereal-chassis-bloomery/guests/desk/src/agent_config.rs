@@ -3,13 +3,19 @@
 
 use super::Desk;
 use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
-use super::items::{ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, StageLens, clamp_chip_label};
+use super::items::{
+    ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label,
+};
 use aethereal_actor::{Fault, Turn};
+use aethereal_bloomery_desk_ui::marks;
+use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
     StageHibernationPolicy, StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
+use aethereal_render::text::Colour;
+use aethereal_ui::prelude::SvgSource;
 use core::mem;
 
 impl Desk {
@@ -26,7 +32,38 @@ impl Desk {
 
     #[must_use]
     pub fn has_available_models(&self) -> bool {
-        !self.session_capabilities.available_models.is_empty()
+        !self.effective_available_models().is_empty()
+    }
+
+    /// Caches live ACP-reported models for `profile` so new Draft tabs and subsequent sessions keep real provider
+    /// model catalogs immediately without collapsing back to `Default`.
+    pub fn cache_provider_models(&mut self, profile: &str, models: &[Str]) {
+        if models.is_empty() {
+            return;
+        }
+        let key = normalize_profile_key(profile);
+        if let Some((_, slot)) = self.provider_model_catalog.iter_mut().find(|(existing, _)| existing == &key) {
+            *slot = models.to_vec();
+        } else {
+            self.provider_model_catalog.push((key, models.to_vec()));
+        }
+    }
+
+    /// Effective model catalog for the active provider: live ACP-reported models on this session, else cached live
+    /// models for this provider profile, else the built-in fallback catalog for known providers.
+    #[must_use]
+    pub fn effective_available_models(&self) -> Vec<Str> {
+        if !self.session_capabilities.available_models.is_empty() {
+            return self.session_capabilities.available_models.clone();
+        }
+        let profile = self.effective_profile_name();
+        let key = normalize_profile_key(profile.as_str());
+        if let Some((_, cached)) = self.provider_model_catalog.iter().find(|(existing, _)| existing == &key) {
+            if !cached.is_empty() {
+                return cached.clone();
+            }
+        }
+        fallback_models_for_profile(profile.as_str()).iter().map(|model| Str::from_static(model)).collect()
     }
 
     /// Effective profile name for the active chat (selected override, active agent profile, reported profile, or first).
@@ -76,7 +113,7 @@ impl Desk {
         if profile.is_empty() {
             Str::from_static("REASONING EFFORT")
         } else {
-            text!("{} · REASONING EFFORT", profile.as_str().to_ascii_uppercase())
+            text!("{} · REASONING EFFORT", provider_display_name(profile.as_str()).as_str().to_ascii_uppercase())
         }
     }
 
@@ -96,36 +133,45 @@ impl Desk {
         }
     }
 
-    /// Dynamic provider options inside the composer config popover.
+    /// Dynamic provider options inside the composer config popover with friendly names, muted vendor subtitles, and
+    /// original monochrome geometric marks.
     #[must_use]
-    pub fn profile_picker_items(&self) -> Vec<ConfigOptionItem> {
+    pub fn profile_picker_items(&self) -> Vec<ProviderOptionItem> {
         let current = self.effective_profile_name();
         self.stage_hub
             .available_profiles
             .iter()
             .enumerate()
-            .map(|(idx, profile)| ConfigOptionItem {
-                id: u64::try_from(idx).unwrap_or(0),
-                label: profile.clone(),
-                active: current.as_str() == profile.as_str(),
+            .map(|(idx, profile)| {
+                let subtitle = provider_vendor_subtitle(profile.as_str());
+                let has_subtitle = !subtitle.is_empty();
+                ProviderOptionItem {
+                    id: u64::try_from(idx).unwrap_or(0),
+                    label: provider_display_name(profile.as_str()),
+                    subtitle,
+                    has_subtitle,
+                    icon: marks::provider_icon(profile.as_str()),
+                    active: current.as_str() == profile.as_str(),
+                }
             })
             .collect()
     }
 
-    /// Dynamic model options inside the composer config popover (`0` = Provider default, `1..` = reported models).
+    /// Dynamic model options inside the composer config popover (`0` = Provider default, `1..` = effective models).
     #[must_use]
     pub fn model_picker_items(&self) -> Vec<ConfigOptionItem> {
-        if self.session_capabilities.available_models.is_empty() {
+        let models = self.effective_available_models();
+        if models.is_empty() {
             return Vec::new();
         }
         let current = self.effective_model_choice();
-        let mut items = Vec::with_capacity(self.session_capabilities.available_models.len() + 1);
+        let mut items = Vec::with_capacity(models.len() + 1);
         items.push(ConfigOptionItem {
             id: 0,
             label: Str::from_static("Provider default"),
             active: self.selected_model == SessionModelChoice::ProviderDefault && current.as_str().is_none(),
         });
-        for (idx, model) in self.session_capabilities.available_models.iter().enumerate() {
+        for (idx, model) in models.iter().enumerate() {
             items.push(ConfigOptionItem {
                 id: u64::try_from(idx + 1).unwrap_or(1),
                 label: model.clone(),
@@ -157,15 +203,16 @@ impl Desk {
         Ok(())
     }
 
-    /// Selects a reported model by its picker index (`0` = provider default, `1..` = `available_models[id - 1]`).
+    /// Selects a model by its picker index (`0` = provider default, `1..` = `effective_available_models()[id - 1]`).
     pub fn select_model_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let models = self.effective_available_models();
         let next_model = if index == 0 {
             SessionModelChoice::ProviderDefault
         } else {
             let Some(idx) = usize::try_from(index.saturating_sub(1)).ok() else {
                 return Ok(());
             };
-            let Some(model) = self.session_capabilities.available_models.get(idx).cloned() else {
+            let Some(model) = models.get(idx).cloned() else {
                 return Ok(());
             };
             SessionModelChoice::Explicit(model)
@@ -176,25 +223,49 @@ impl Desk {
         Ok(())
     }
 
-    /// Compact provider label shown in the borderless composer provider trigger (`AGY`).
+    /// Friendly provider label shown in the borderless composer provider trigger (`Antigravity`, `Claude`, `Codex`, `Gemini`).
     #[must_use]
     pub fn composer_provider_label(&self) -> Str {
         let profile = self.effective_profile_name();
-        if profile.is_empty() {
-            Str::from_static("AGY")
+        provider_display_name(profile.as_str())
+    }
+
+    /// Monochrome geometric vector mark shown beside the composer provider trigger label.
+    #[must_use]
+    pub fn composer_provider_icon(&self) -> SvgSource {
+        let profile = self.effective_profile_name();
+        marks::provider_icon(profile.as_str())
+    }
+
+    /// Ink colour for the monochrome provider icon inside the composer trigger chip.
+    #[must_use]
+    pub fn composer_provider_icon_colour(&self) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if self.is_active_provider_locked() {
+            palette.ink_muted
         } else {
-            Str::from_owned(profile.as_str().to_ascii_uppercase())
+            palette.ink_secondary
         }
     }
 
-    /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`Gemini Neon` / `Default`).
+    /// Ink colour for one provider icon row inside the provider picker popover.
+    #[must_use]
+    pub fn provider_option_icon_colour(&self, active: bool) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if active {
+            palette.ink_primary
+        } else {
+            palette.ink_secondary
+        }
+    }
+
+    /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`gemini-2.5-pro` / `Default`).
     #[must_use]
     pub fn composer_model_label(&self) -> Str {
         if let Some(model_name) = self.effective_model_choice().as_str() {
             return compact_model_label(model_name);
         }
-        self.session_capabilities
-            .available_models
+        self.effective_available_models()
             .first()
             .map_or_else(|| Str::from_static("Default"), |first| compact_model_label(first.as_str()))
     }
@@ -222,7 +293,8 @@ impl Desk {
     pub fn model_submenu_items(&self) -> Vec<ModelSubmenuItem> {
         let current_model = self.effective_model_choice();
         let current_effort = self.effort;
-        if self.session_capabilities.available_models.is_empty() {
+        let models = self.effective_available_models();
+        if models.is_empty() {
             return vec![ModelSubmenuItem {
                 id: 0,
                 label: Str::from_static("Default"),
@@ -235,8 +307,7 @@ impl Desk {
                 low_key: 0,
             }];
         }
-        self.session_capabilities
-            .available_models
+        models
             .iter()
             .enumerate()
             .map(|(idx, model)| {
@@ -295,8 +366,7 @@ impl Desk {
         let Some(idx) = usize::try_from(index.saturating_sub(1)).ok() else {
             return SessionModelChoice::ProviderDefault;
         };
-        self.session_capabilities
-            .available_models
+        self.effective_available_models()
             .get(idx)
             .cloned()
             .map_or(SessionModelChoice::ProviderDefault, SessionModelChoice::Explicit)
@@ -665,10 +735,72 @@ const fn effort_to_stage_thought(effort: EffortLevel) -> StageThoughtLevel {
 }
 
 fn format_config_summary(profile: &str, model: Option<&str>, effort: EffortLevel) -> Str {
+    let display_profile = if profile.trim().is_empty() {
+        Str::empty()
+    } else {
+        provider_display_name(profile)
+    };
     let model_label = model.map(compact_model_label);
-    Str::join_non_empty([profile, model_label.as_deref().unwrap_or(""), effort.chip_label()], " · ")
+    Str::join_non_empty([display_profile.as_str(), model_label.as_deref().unwrap_or(""), effort.chip_label()], " · ")
 }
 
 fn compact_model_label(raw: &str) -> Str {
     clamp_chip_label(raw.trim(), 24)
+}
+
+fn normalize_profile_key(profile: &str) -> Str {
+    let trimmed = profile.trim();
+    if trimmed.is_empty() {
+        Str::from_static("agy")
+    } else {
+        Str::from_owned(trimmed.to_ascii_lowercase())
+    }
+}
+
+/// Maps raw ACP profile slugs (`"agy"`, `"claude"`, `"codex"`, `"gemini"`) to friendly display names.
+#[must_use]
+pub fn provider_display_name(profile: &str) -> Str {
+    let trimmed = profile.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "agy" | "antigravity" => Str::from_static("Antigravity"),
+        "claude" => Str::from_static("Claude"),
+        "codex" => Str::from_static("Codex"),
+        "gemini" => Str::from_static("Gemini"),
+        _ => {
+            let mut chars = trimmed.chars();
+            let Some(first) = chars.next() else {
+                return Str::from_static("Antigravity");
+            };
+            let mut titled = String::with_capacity(trimmed.len());
+            for upper in first.to_uppercase() {
+                titled.push(upper);
+            }
+            titled.push_str(chars.as_str());
+            Str::from_owned(titled)
+        }
+    }
+}
+
+/// Optional muted vendor subtitle shown beside known providers in the composer provider picker.
+#[must_use]
+pub fn provider_vendor_subtitle(profile: &str) -> Str {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "" | "agy" | "antigravity" | "gemini" => Str::from_static("Google"),
+        "claude" => Str::from_static("Anthropic"),
+        "codex" => Str::from_static("OpenAI"),
+        _ => Str::empty(),
+    }
+}
+
+/// Built-in fallback model catalog per provider profile used before a live ACP session reports `available_models`
+/// (such as on initial startup or brand-new Draft tabs).
+#[must_use]
+pub fn fallback_models_for_profile(profile: &str) -> &'static [&'static str] {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "" | "agy" | "antigravity" => &["gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-5", "claude-opus-4-5"],
+        "claude" => &["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+        "codex" => &["gpt-5.3-codex", "o3", "o4-mini"],
+        "gemini" => &["gemini-2.5-pro", "gemini-2.5-flash"],
+        _ => &[],
+    }
 }

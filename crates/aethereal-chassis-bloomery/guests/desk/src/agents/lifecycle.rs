@@ -266,9 +266,12 @@ impl Desk {
         self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
         self.active_agent = ActiveAgent::Draft(draft_id);
         self.remember_project_agent(project_key.as_str(), ActiveAgent::Draft(draft_id));
-        self.selected_profile = profile;
+        self.selected_profile = profile.clone();
         self.selected_model = model;
         self.effort = effort;
+        self.session_capabilities.clear();
+        self.session_capabilities.profile = profile;
+        self.pending_agent_config = PendingAgentConfig::None;
         self.agent_notice = AgentConnectionNotice::Healthy;
         self.agent_rename.cancel();
         self.thread = Thread::default();
@@ -331,14 +334,18 @@ impl Desk {
         let PendingDraftBind::Awaiting { draft_id, project, title, known_max_agent_id } = pending else {
             return Ok(());
         };
+        let matches_draft_project = |agent: &&aethereal_bloomery_stage::StageAgentSummary| {
+            agent.id > known_max_agent_id
+                && agent.roster == StageAgentRoster::Active
+                && matches!(&agent.scope, StageAgentScope::Project(proj) if *proj == project)
+        };
         let matched = self
             .stage_hub
             .agents
             .iter()
-            .filter(|agent| agent.id > known_max_agent_id)
-            .find(|agent| {
-                agent.title == title || matches!(&agent.scope, StageAgentScope::Project(proj) if *proj == project)
-            })
+            .filter(matches_draft_project)
+            .find(|agent| agent.title == title)
+            .or_else(|| self.stage_hub.agents.iter().find(matches_draft_project))
             .map(|agent| (agent.id, agent.session.clone()));
         let Some((agent_id, session_str)) = matched else {
             return Ok(());
@@ -411,19 +418,10 @@ impl Desk {
     pub fn activate_open_tab(&mut self, tab: OpenAgentTab, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match tab {
             OpenAgentTab::Draft(draft_id) => {
-                let Some(draft) = self.draft_agent_tabs.iter().find(|item| item.id == draft_id).cloned() else {
+                if !self.draft_agent_tabs.iter().any(|item| item.id == draft_id) {
                     return Ok(());
-                };
-                self.unsubscribe_followed_agent_stream(turn)?;
-                self.active_agent = ActiveAgent::Draft(draft_id);
-                self.selected_profile = draft.profile;
-                self.selected_model = draft.model;
-                self.effort = draft.effort;
-                self.agent_notice = AgentConnectionNotice::Healthy;
-                self.thread = Thread::default();
-                self.state.settle();
-                self.focus_line();
-                Ok(())
+                }
+                self.switch_active_agent(ActiveAgent::Draft(draft_id), turn)
             }
             OpenAgentTab::Agent(agent_id) => self.switch_active_agent(ActiveAgent::Agent(agent_id), turn),
         }

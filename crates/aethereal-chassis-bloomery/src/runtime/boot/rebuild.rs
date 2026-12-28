@@ -557,6 +557,7 @@ impl<D: DefaultPins> Boot<D> {
                         pinned.layer
                     ),
                 );
+                Self::register_restored_board_stage(pinned.name.key().as_str(), pinned.layer, turn);
                 true
             }
             Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {
@@ -564,6 +565,8 @@ impl<D: DefaultPins> Boot<D> {
                     Level::Info,
                     format_args!("rebuilt stage pin `{}` is already pinned; head updated live", current.name.key()),
                 );
+                let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
+                Self::register_restored_board_stage(current.name.key().as_str(), layer, turn);
                 true
             }
             other => {

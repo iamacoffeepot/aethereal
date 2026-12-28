@@ -70,6 +70,30 @@ impl Desk {
 
     /// Executes a [`StageBusCommand`] purely in-memory against this sandboxed desk's local `stage_hub`, never sending
     /// any mutation to live [`StageBus`], `CorkBoard`, or `QueueBridge`.
+    fn sandbox_create_blank_stage(&mut self, title: &Str, min_number: u32) {
+        let next_number = self.next_fresh_stage_number().max(min_number);
+        let id = text!("stage-{next_number}");
+        let label = if title.is_empty() {
+            aethereal_bloomery_stage::stage_codename(next_number)
+        } else {
+            title.clone()
+        };
+        for stage in &mut self.stage_hub.stages {
+            stage.active = false;
+        }
+        self.stage_hub.stages.push(StageState {
+            id: id.clone(),
+            title: label,
+            summary: Str::from_static("Blank sandbox stage"),
+            actions: Vec::new(),
+            paused: false,
+            active: true,
+            tick: 0,
+            is_blank: true,
+        });
+        self.stage_hub.active_stage = id;
+    }
+
     fn sandbox_select_stage(&mut self, selected: &Str) {
         let resolved = if selected.is_empty() {
             Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID)
@@ -112,27 +136,29 @@ impl Desk {
                 self.sandbox_register_imported_stage(id, title, summary, *activate);
             }
             StageBusCommand::CreateBlankStage { title } => {
-                let next_number = self.stage_hub.stages.len() + 1;
-                let id = text!("sandbox-stage-{next_number}");
-                let label = if title.is_empty() {
-                    text!("Untitled {next_number}")
-                } else {
-                    title.clone()
-                };
-                for stage in &mut self.stage_hub.stages {
-                    stage.active = false;
+                self.sandbox_create_blank_stage(title, 1);
+            }
+            StageBusCommand::CreateBlankStageAt { title, min_number } => {
+                self.sandbox_create_blank_stage(title, *min_number);
+            }
+            StageBusCommand::RegisterRestoredStage { id, title } => {
+                if !self.stage_hub.stages.iter().any(|stage| stage.id == *id) {
+                    let label = if title.is_empty() {
+                        id.clone()
+                    } else {
+                        title.clone()
+                    };
+                    self.stage_hub.stages.push(StageState {
+                        id: id.clone(),
+                        title: label,
+                        summary: Str::from_static("Restored stage"),
+                        actions: Vec::new(),
+                        paused: false,
+                        active: self.stage_hub.active_stage == *id,
+                        tick: 0,
+                        is_blank: false,
+                    });
                 }
-                self.stage_hub.stages.push(StageState {
-                    id: id.clone(),
-                    title: label,
-                    summary: Str::from_static("Blank sandbox stage"),
-                    actions: Vec::new(),
-                    paused: false,
-                    active: true,
-                    tick: 0,
-                    is_blank: true,
-                });
-                self.stage_hub.active_stage = id;
             }
             StageBusCommand::RenameStage { id, title } => {
                 if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == *id) {

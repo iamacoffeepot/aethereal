@@ -135,6 +135,7 @@ impl Desk {
         self.file_branch = name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.swarm.file_branch_diff = None;
         if !self.file_can_diff_vs_main() {
@@ -187,6 +188,7 @@ impl Desk {
         };
         if let Some(tree) = entry.tree {
             self.file_search_query = Str::empty();
+            self.refresh_file_search_cache();
             return self.request_tree_artifact(entry.name, tree, true, turn);
         }
         if let Some(blob) = entry.blob {

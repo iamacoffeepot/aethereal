@@ -111,6 +111,9 @@ impl Desk {
     }
 
     fn agent_belongs_to_project(&self, agent: ActiveAgent, project: &str) -> bool {
+        if self.is_stage_archived(project) || self.is_stage_deleted(project) {
+            return false;
+        }
         match agent {
             ActiveAgent::Main => is_void_stage(project),
             ActiveAgent::Draft(draft_id) => {
@@ -118,7 +121,7 @@ impl Desk {
             }
             ActiveAgent::Agent(agent_id) => self.stage_hub.agents.iter().any(|a| {
                 a.id == agent_id
-                    && a.roster != StageAgentRoster::Deleted
+                    && a.roster == StageAgentRoster::Active
                     && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == project)
             }),
         }
@@ -152,17 +155,19 @@ impl Desk {
         {
             return self.switch_active_agent(remembered, turn);
         }
-        if let Some(existing_id) = self
-            .stage_hub
-            .agents
-            .iter()
-            .find(|a| {
-                a.roster == StageAgentRoster::Active
-                    && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == next_stage)
-            })
-            .map(|a| a.id)
-        {
-            return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
+        if !self.is_stage_archived(next_stage) && !self.is_stage_deleted(next_stage) {
+            if let Some(existing_id) = self
+                .stage_hub
+                .agents
+                .iter()
+                .find(|a| {
+                    a.roster == StageAgentRoster::Active
+                        && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == next_stage)
+                })
+                .map(|a| a.id)
+            {
+                return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
+            }
         }
         if let Some(existing_draft) =
             self.draft_agent_tabs.iter().find(|d| d.project.as_str() == next_stage).map(|d| d.id)

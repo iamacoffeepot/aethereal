@@ -10,9 +10,9 @@ use crate::styles::{
     grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row,
     md_body, md_label, md_preview, md_preview_scroll, md_style, model_effort_btn, model_primary_text, paint_drawer,
     pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input, provider_chip_btn,
-    provider_chip_text, remove_x_text, spacer, stage_picker_row, status_dot, stop_square_icon, submit_style,
-    swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, transport_icon_btn,
-    transport_text, well_body,
+    provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text, spacer, stage_picker_row,
+    status_dot, stop_square_icon, submit_style, swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text,
+    tool_chevron, tool_style, tool_tip, transport_icon_btn, transport_text, well_body,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
@@ -280,6 +280,11 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                         press_background: self.sidebar_press_bg(),
                                     },
                                     Row { style: stage_picker_row,
+                                        Svg { ..,
+                                            style: tiny_glyph_slot(self.composer_provider_icon_colour()),
+                                            source: self.composer_provider_icon(),
+                                            fit: PictureFit::Contain,
+                                        }
                                         Text { style: provider_chip_text(self.theme, self.is_active_provider_locked()), "{self.composer_provider_label()}" }
                                         Svg { ..,
                                             show: !self.is_active_provider_locked(),
@@ -299,7 +304,20 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                             Button {
                                                 style: effort_option_btn(self.theme, item.active),
                                                 click => self.select_profile_option(item.id),
-                                                Text { style: prefs_option_text(self.theme, item.active), text: item.label }
+                                                Row { style: provider_option_row,
+                                                    Svg { ..,
+                                                        style: tiny_glyph_slot(self.provider_option_icon_colour(item.active)),
+                                                        source: item.icon,
+                                                        fit: PictureFit::Contain,
+                                                    }
+                                                    Text { style: prefs_option_text(self.theme, item.active), text: item.label }
+                                                    Column { style: spacer }
+                                                    Text {
+                                                        show: item.has_subtitle,
+                                                        style: provider_option_subtitle(self.theme, item.active),
+                                                        text: item.subtitle,
+                                                    }
+                                                }
                                             }
                                         }
                                     }

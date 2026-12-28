@@ -32,7 +32,7 @@ pub use history::{
 pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
 pub use patch::{UnifiedPatch, unified_diff};
 pub use read::{ReadFile, ReadFileInput, ReadFileOutput, read_file_in_tree};
-pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput};
+pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
 
 use crate::{LinkTarget, Node, SymlinkTarget, TreePath};
 use aethereal_bloomery_journal::{Blob, Ref, Symbol};

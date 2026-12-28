@@ -3,22 +3,29 @@
 use crate::Desk;
 use crate::desk_state::OpenFile;
 use crate::items::{
-    DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, FileLinkRow, PatchItem, QueueFilter, StageLens, WorkerItem,
-    worker_phase_label, worker_step_items,
+    DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, FileLinkRow, FileSearchMatchItem, PatchItem, QueueFilter,
+    StageLens, WorkerItem, worker_phase_label, worker_step_items,
 };
 use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
-use crate::{DeskNode, FilesPaneNode};
+use crate::{DeskNode, FileStageNode, FilesPaneNode};
+use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
+use aethereal_bloomery_tree::programs::TextMatcher;
 use aethereal_bloomery_views::LinkStatus;
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
+
+/// Maximum preview match rows rendered in the Files drawer Matches list.
+const MAX_FILE_SEARCH_PREVIEW_MATCHES: usize = 100;
+/// Target maximum character width of each clickable match preview snippet.
+const MAX_FILE_SEARCH_SNIPPET_CHARS: usize = 68;
 
 impl Desk {
     #[must_use]
@@ -69,6 +76,8 @@ impl Desk {
                 gutter: text!("{:>3}", idx + 1),
                 text: line.clone(),
                 runs: syntax::highlight_line(line.as_str(), lang, self.theme),
+                matched: false,
+                active_match: false,
             })
             .collect();
         self.drawer_cache.file_markdown_blocks = if self.file_is_markdown() {
@@ -77,6 +86,121 @@ impl Desk {
         } else {
             Blocks::default()
         };
+        self.refresh_file_search_cache();
+    }
+
+    /// Recomputes open-file search match previews and line highlight flags whenever query, regex mode, open file, or
+    /// active match changes.
+    pub fn refresh_file_search_cache(&mut self) {
+        self.drawer_cache.file_search_matches.clear();
+        self.drawer_cache.file_search_invalid_regex = false;
+        for line in &mut self.drawer_cache.file_line_items {
+            line.matched = false;
+            line.active_match = false;
+        }
+
+        let compiled = FileSearchMatcher::compile(self.file_search_query.as_str(), self.file_search_regex);
+        let mut matcher = match compiled {
+            FileSearchCompile::Empty => {
+                self.drawer_cache.file_search_active_match = 0;
+                return;
+            }
+            FileSearchCompile::InvalidRegex => {
+                self.drawer_cache.file_search_invalid_regex = true;
+                self.drawer_cache.file_search_active_match = 0;
+                return;
+            }
+            FileSearchCompile::Ready(matcher) => matcher,
+        };
+
+        if !self.file_has_open_file() {
+            self.drawer_cache.file_search_active_match = 0;
+            return;
+        }
+
+        let mut found = Vec::new();
+        for (idx, line) in self.drawer_cache.file_line_items.iter_mut().enumerate() {
+            if let Some((start, end)) = matcher.find_first(line.text.as_str()) {
+                line.matched = true;
+                let line_number = (idx + 1) as u64;
+                found.push(FileSearchMatchItem {
+                    index: found.len() as u64,
+                    line_number,
+                    line_label: text!("L{line_number}"),
+                    snippet: build_match_snippet(line.text.as_str(), start, end),
+                    active: false,
+                });
+            }
+        }
+
+        if found.is_empty() {
+            self.drawer_cache.file_search_active_match = 0;
+            return;
+        }
+
+        let active_idx = self.drawer_cache.file_search_active_match.min(found.len() - 1);
+        self.drawer_cache.file_search_active_match = active_idx;
+        found[active_idx].active = true;
+        let active_line_idx = usize::try_from(found[active_idx].line_number.saturating_sub(1)).unwrap_or(0);
+        if let Some(line) = self.drawer_cache.file_line_items.get_mut(active_line_idx) {
+            line.active_match = true;
+        }
+        self.drawer_cache.file_search_matches = found;
+    }
+
+    /// Jumps to the `match_index`-th open-file search match, updating highlights and scrolling `FileStage` straight to
+    /// the matched line.
+    pub fn jump_to_file_search_match(&mut self, match_index: usize, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.drawer_cache.file_search_matches.is_empty() {
+            return Ok(());
+        }
+        let clamped = match_index.min(self.drawer_cache.file_search_matches.len() - 1);
+        let line_number = self.drawer_cache.file_search_matches[clamped].line_number;
+        self.drawer_cache.file_search_active_match = clamped;
+        self.apply_active_file_search_highlight();
+        if self.file_is_markdown() && self.file_markdown_rendered {
+            self.file_markdown_rendered = false;
+        }
+        if self.active_lens != StageLens::File {
+            self.set_active_lens(StageLens::File, turn)?;
+            self.sync_stage_rect(turn)?;
+        }
+        let line_idx = u32::try_from(line_number.saturating_sub(1)).unwrap_or(0);
+        self.ui.jump(&DeskNode::FileStage(FileStageNode::FileStageScroll).path(), aethereal_ui::Jump::Item(line_idx));
+        Ok(())
+    }
+
+    /// Steps backward (`-1`) or forward (`+1`) through open-file search matches with wraparound.
+    pub fn step_file_search_match(&mut self, delta: isize, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let count = self.drawer_cache.file_search_matches.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let current = self.drawer_cache.file_search_active_match.min(count - 1);
+        let next = if delta < 0 {
+            if current == 0 {
+                count - 1
+            } else {
+                current - 1
+            }
+        } else {
+            (current + 1) % count
+        };
+        self.jump_to_file_search_match(next, turn)
+    }
+
+    fn apply_active_file_search_highlight(&mut self) {
+        let active_idx = self.drawer_cache.file_search_active_match;
+        let mut active_line_number = None;
+        for (idx, item) in self.drawer_cache.file_search_matches.iter_mut().enumerate() {
+            item.active = idx == active_idx;
+            if item.active {
+                active_line_number = Some(item.line_number);
+            }
+        }
+        for line in &mut self.drawer_cache.file_line_items {
+            line.active_match = active_line_number == Some(line.number);
+        }
     }
 
     /// Recomputes cached Review-tab summary Markdown blocks, Sabi Attention Markdown rows, and collapsible diff rows
@@ -378,7 +502,57 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn file_search_invalid_regex(&self) -> bool {
+        self.drawer_cache.file_search_invalid_regex
+    }
+
+    #[must_use]
+    pub fn show_file_search_matches_section(&self) -> bool {
+        self.file_has_open_file() && !self.file_search_query.as_str().trim().is_empty()
+    }
+
+    #[must_use]
+    pub fn file_search_has_matches(&self) -> bool {
+        !self.drawer_cache.file_search_matches.is_empty()
+    }
+
+    #[must_use]
+    pub fn file_search_match_count(&self) -> usize {
+        self.drawer_cache.file_search_matches.len()
+    }
+
+    #[must_use]
+    pub fn file_search_active_match_index(&self) -> usize {
+        self.drawer_cache.file_search_active_match
+    }
+
+    #[must_use]
+    pub fn file_search_matches_heading(&self) -> Str {
+        if self.drawer_cache.file_search_invalid_regex {
+            return Str::from_static("Invalid regex");
+        }
+        let count = self.drawer_cache.file_search_matches.len();
+        if count == 0 {
+            return Str::from_static("0 matches");
+        }
+        let active = self.drawer_cache.file_search_active_match.min(count - 1) + 1;
+        if count == 1 {
+            Str::from_static("1 match")
+        } else {
+            text!("{active} / {count} matches")
+        }
+    }
+
+    #[must_use]
+    pub fn file_search_match_items(&self) -> Vec<FileSearchMatchItem> {
+        self.drawer_cache.file_search_matches.iter().take(MAX_FILE_SEARCH_PREVIEW_MATCHES).cloned().collect()
+    }
+
+    #[must_use]
     pub fn file_status_label(&self) -> Str {
+        if self.drawer_cache.file_search_invalid_regex {
+            return Str::from_static("Invalid regex");
+        }
         let needle = self.file_search_query.as_str().trim();
         if !needle.is_empty() {
             let shown = self.file_entries_view().len();
@@ -394,26 +568,31 @@ impl Desk {
 
     #[must_use]
     pub fn file_entries_view(&self) -> Vec<FileEntryRow> {
-        let needle = self.file_search_query.as_str().trim().to_ascii_lowercase();
-        if !needle.is_empty() && !self.file_branch_index.is_empty() {
-            let open_path = self.file_open.as_deref();
-            return self
-                .file_branch_index
-                .iter()
-                .filter(|entry| entry.name.as_str().to_ascii_lowercase().contains(&needle))
-                .map(|entry| FileEntryRow {
-                    index: entry.index,
-                    name: entry.name.clone(),
-                    is_dir: false,
-                    active: open_path == Some(entry.name.as_str()),
-                    icon: self.mark_entry_icon(entry.name.as_str(), false),
-                    icon_colour: self.entry_icon_colour(entry.name.as_str(), false),
-                })
-                .collect();
+        let mut matcher = match FileSearchMatcher::compile(self.file_search_query.as_str(), self.file_search_regex) {
+            FileSearchCompile::Ready(matcher) => Some(matcher),
+            FileSearchCompile::Empty | FileSearchCompile::InvalidRegex => None,
+        };
+        if let Some(active_matcher) = &mut matcher {
+            if !self.file_branch_index.is_empty() {
+                let open_path = self.file_open.as_deref();
+                return self
+                    .file_branch_index
+                    .iter()
+                    .filter(|entry| active_matcher.is_match(entry.name.as_str()))
+                    .map(|entry| FileEntryRow {
+                        index: entry.index,
+                        name: entry.name.clone(),
+                        is_dir: false,
+                        active: open_path == Some(entry.name.as_str()),
+                        icon: self.mark_entry_icon(entry.name.as_str(), false),
+                        icon_colour: self.entry_icon_colour(entry.name.as_str(), false),
+                    })
+                    .collect();
+            }
         }
         self.file_entries
             .iter()
-            .filter(|entry| needle.is_empty() || entry.name.as_str().to_ascii_lowercase().contains(&needle))
+            .filter(|entry| matcher.as_mut().is_none_or(|active| active.is_match(entry.name.as_str())))
             .map(|entry| FileEntryRow {
                 index: entry.index,
                 name: entry.name.clone(),
@@ -859,5 +1038,91 @@ fn build_review_summary_markdown(patch: &QueuedPatch) -> Str {
             merge_note,
             error_line.as_str()
         )
+    }
+}
+
+enum FileSearchCompile {
+    Empty,
+    InvalidRegex,
+    Ready(TextMatcher),
+}
+
+struct FileSearchMatcher;
+
+impl FileSearchMatcher {
+    fn compile(raw_query: &str, use_regex: bool) -> FileSearchCompile {
+        let query = raw_query.trim();
+        if query.is_empty() {
+            return FileSearchCompile::Empty;
+        }
+        TextMatcher::compile(query, use_regex, true).map_or(FileSearchCompile::InvalidRegex, FileSearchCompile::Ready)
+    }
+}
+
+fn build_match_snippet(line: &str, match_start: usize, match_end: usize) -> Str {
+    let trimmed_start = line.len().saturating_sub(line.trim_start().len());
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Str::empty();
+    }
+    if trimmed.chars().count() <= MAX_FILE_SEARCH_SNIPPET_CHARS {
+        return Str::copy_str(trimmed);
+    }
+
+    let rel_start = match_start.saturating_sub(trimmed_start).min(trimmed.len());
+    let rel_end = match_end.saturating_sub(trimmed_start).min(trimmed.len()).max(rel_start);
+    let match_char_start = trimmed[..rel_start].chars().count();
+    let match_char_end = trimmed[..rel_end].chars().count();
+    let total_chars = trimmed.chars().count();
+
+    let lead_context = 18_usize;
+    let window_start_char = match_char_start.saturating_sub(lead_context);
+    let window_end_char = (window_start_char + MAX_FILE_SEARCH_SNIPPET_CHARS).min(total_chars).max(match_char_end);
+    let adjusted_start_char = window_end_char.saturating_sub(MAX_FILE_SEARCH_SNIPPET_CHARS);
+
+    let byte_start = trimmed.char_indices().nth(adjusted_start_char).map_or(0, |(idx, _)| idx);
+    let byte_end = trimmed.char_indices().nth(window_end_char).map_or(trimmed.len(), |(idx, _)| idx);
+    let slice = trimmed[byte_start..byte_end].trim();
+
+    match (adjusted_start_char > 0, window_end_char < total_chars) {
+        (true, true) => text!("…{slice}…"),
+        (true, false) => text!("…{slice}"),
+        (false, true) => text!("{slice}…"),
+        (false, false) => Str::copy_str(slice),
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{FileSearchCompile, FileSearchMatcher, build_match_snippet};
+
+    #[test]
+    fn file_search_matcher_supports_plain_case_insensitive_regex_and_invalid_regex() {
+        // Catches broken case-insensitive span offsets, regex mode failing to match patterns, or panics on invalid regex.
+        let FileSearchCompile::Ready(mut plain) = FileSearchMatcher::compile("Paddle", false) else {
+            panic!("plain matcher must compile");
+        };
+        assert_eq!(plain.find_first("let paddle_y = 12.0;"), Some((4, 10)));
+        assert_eq!(plain.find_first("let ball_x = 0.0;"), None);
+
+        let FileSearchCompile::Ready(mut regex) = FileSearchMatcher::compile(r"fn\s+step_\w+", true) else {
+            panic!("valid regex must compile");
+        };
+        assert_eq!(regex.find_first("pub fn step_physics(dt: f32)"), Some((4, 19)));
+        assert_eq!(regex.find_first("let step = 1;"), None);
+
+        assert!(matches!(FileSearchMatcher::compile("[unclosed", true), FileSearchCompile::InvalidRegex));
+        assert!(matches!(FileSearchMatcher::compile("   ", false), FileSearchCompile::Empty));
+    }
+
+    #[test]
+    fn match_snippet_centers_around_match_without_splitting_utf8() {
+        // Catches UTF-8 char-boundary panics or hiding the matched token past the end of a long line.
+        let long_line = "    // leading prefix comment explaining physics — then target_token_here followed by trailing commentary that exceeds sixty eight characters";
+        let start = long_line.find("target_token_here").expect("token present");
+        let end = start + "target_token_here".len();
+        let snippet = build_match_snippet(long_line, start, end);
+        assert!(snippet.as_str().contains("target_token_here"), "snippet must keep match visible: {snippet}");
+        assert!(snippet.as_str().starts_with('…'), "trimmed prefix marked with ellipsis: {snippet}");
     }
 }

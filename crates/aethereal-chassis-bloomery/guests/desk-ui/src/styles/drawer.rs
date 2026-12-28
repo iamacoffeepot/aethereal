@@ -452,6 +452,112 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Ellipsis,
     }
+    /// Quiet 1px neutral hairline-outlined `.*` regex toggle inside `file_search_box`, matching the composer `MD` pill.
+    pub file_search_regex_btn(theme: WorkbenchTheme, active: bool) {
+        width: Length::Pixels(24.0),
+        height: Length::Pixels(20.0),
+        radius: 4.5,
+        align_self: SelfAlign::Own(Alignment::Center),
+        background: if active { chrome(theme).md_active_bg } else { chrome(theme).card_bg },
+        border: Border {
+            width: 1.0,
+            colour: if active { chrome(theme).md_active_border } else { chrome(theme).input_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `file_search_regex_btn`.
+    pub file_search_regex_label(theme: WorkbenchTheme, active: bool) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: if active { chrome(theme).md_active_ink } else { chrome(theme).ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
+    /// Compact section inside the Files drawer showing open-file search match count, prev/next buttons, and snippets.
+    pub file_search_matches_section {
+        width: Length::Share(1.0),
+        padding: pad(0.0, 0.0, 2.0, 4.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Header row for open-file search matches holding match counter and `↑` / `↓` navigation buttons.
+    pub file_search_matches_header {
+        width: Length::Share(1.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Quiet 1px neutral hairline-outlined `↑` / `↓` match navigation button beside the search match count.
+    pub file_search_nav_btn(theme: WorkbenchTheme, enabled: bool) {
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(20.0),
+        radius: 4.5,
+        background: if enabled { chrome(theme).card_bg } else { Colour::CLEAR },
+        border: Border {
+            width: 1.0,
+            colour: if enabled { chrome(theme).input_border } else { Colour { alpha: 0.45, ..chrome(theme).input_border } },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Arrow label inside `file_search_nav_btn`.
+    pub file_search_nav_text(theme: WorkbenchTheme, enabled: bool) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: if enabled { chrome(theme).ink_secondary } else { Colour { alpha: 0.45, ..chrome(theme).ink_muted } },
+        text_flow: Flow::Unbroken,
+    }
+    /// Clickable matching line snippet row in the Files search matches preview list.
+    pub file_search_match_btn(theme: WorkbenchTheme, active: bool) {
+        width: Length::Share(1.0),
+        min_height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(6.0, 6.0, 3.0, 3.0),
+        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
+        border: Border {
+            width: 1.0,
+            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Inner row of a clickable search match snippet holding `L<num>` badge and preview text.
+    pub file_search_match_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Line-number label (`L42`) inside a search match preview row.
+    pub file_search_match_line_badge(theme: WorkbenchTheme, active: bool) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+    /// Truncated line snippet inside a search match preview row.
+    pub file_search_match_snippet(theme: WorkbenchTheme, active: bool) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_secondary },
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Quiet muted status label shown when a regex search pattern is currently incomplete or invalid.
+    pub file_search_error_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Ellipsis,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+    }
     /// Compact status + directory navigation row inside `files_sticky_header`.
     pub file_header_controls_row {
         width: Length::Share(1.0),
@@ -577,7 +683,7 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::MiddleEllipsis,
     }
-    /// Scrollable full-stage body for source lines or rendered Markdown.
+    /// Scrollable full-stage body for rendered Markdown.
     pub file_stage_scroll(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         grow: 1.0,
@@ -586,6 +692,19 @@ aethereal_ui::style! {
         min_height: Length::Pixels(0.0),
         padding: pad(16.0, 16.0, 14.0, 20.0),
         gap: gap(0.0, 10.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
+    }
+    /// Virtualized scrollable source-line list inside `FileStage` so `Jump::Item` jumps straight to any matched line.
+    pub file_stage_lines_scroll(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        padding: pad(12.0, 12.0, 10.0, 16.0),
+        gap: gap(0.0, 1.0),
+        background: chrome(theme).code_bg,
         align_items: Alignment::Stretch,
         colour: chrome(theme).scroll_thumb,
     }
@@ -600,20 +719,38 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// One line row inside `file_code_card`.
-    pub file_code_line {
+    /// One line row inside `file_stage_lines_scroll`, tinted when matching the active file search query.
+    pub file_code_line(theme: WorkbenchTheme, matched: bool, active_match: bool) {
         width: Length::Share(1.0),
+        radius: 4.0,
         padding: pad(8.0, 8.0, 1.0, 1.0),
         gap: gap(8.0, 0.0),
+        background: if active_match {
+            chrome(theme).accent_bg
+        } else if matched {
+            Colour { alpha: 0.42, ..chrome(theme).accent_bg }
+        } else {
+            Colour::CLEAR
+        },
+        border: Border {
+            width: 1.0,
+            colour: if active_match { chrome(theme).accent_border } else { Colour::CLEAR },
+        },
         align_items: Alignment::Start,
         shrink: 0.0,
     }
     /// Monospace line-number gutter inside `file_code_line`.
-    pub file_code_gutter(theme: WorkbenchTheme) {
-        width: Length::Pixels(30.0),
+    pub file_code_gutter(theme: WorkbenchTheme, matched: bool, active_match: bool) {
+        width: Length::Pixels(36.0),
         font: Font::Mono,
         font_size: 12.0,
-        colour: chrome(theme).ink_muted,
+        colour: if active_match {
+            chrome(theme).accent_ink
+        } else if matched {
+            chrome(theme).ink_primary
+        } else {
+            chrome(theme).ink_muted
+        },
         text_flow: Flow::Unbroken,
         shrink: 0.0,
     }

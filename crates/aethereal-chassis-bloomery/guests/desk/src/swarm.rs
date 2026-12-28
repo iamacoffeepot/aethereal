@@ -1969,6 +1969,7 @@ impl Desk {
         self.file_branch = branch_name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.swarm.file_diff_vs_main = self.file_can_diff_vs_main();
         self.drawer_cache.swarm.file_branch_diff = None;

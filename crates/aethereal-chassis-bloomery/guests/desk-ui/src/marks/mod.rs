@@ -29,6 +29,11 @@ pub enum Document {
     File,
     GitBranch,
     History,
+    ProviderAntigravity,
+    ProviderClaude,
+    ProviderCodex,
+    ProviderGemini,
+    ProviderGeneric,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -48,9 +53,15 @@ static FOLDER: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::F
 static FILE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::File.text()));
 static GIT_BRANCH: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::GitBranch.text()));
 static HISTORY: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::History.text()));
+static PROVIDER_ANTIGRAVITY: LazyLock<SvgSource> =
+    LazyLock::new(|| SvgSource::new(Document::ProviderAntigravity.text()));
+static PROVIDER_CLAUDE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderClaude.text()));
+static PROVIDER_CODEX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderCodex.text()));
+static PROVIDER_GEMINI: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderGemini.text()));
+static PROVIDER_GENERIC: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderGeneric.text()));
 
 impl Document {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 22] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -68,6 +79,11 @@ impl Document {
         Self::File,
         Self::GitBranch,
         Self::History,
+        Self::ProviderAntigravity,
+        Self::ProviderClaude,
+        Self::ProviderCodex,
+        Self::ProviderGemini,
+        Self::ProviderGeneric,
     ];
 
     #[must_use]
@@ -90,6 +106,11 @@ impl Document {
             Self::File => "file",
             Self::GitBranch => "git_branch",
             Self::History => "history",
+            Self::ProviderAntigravity => "provider_antigravity",
+            Self::ProviderClaude => "provider_claude",
+            Self::ProviderCodex => "provider_codex",
+            Self::ProviderGemini => "provider_gemini",
+            Self::ProviderGeneric => "provider_generic",
         }
     }
 
@@ -113,6 +134,11 @@ impl Document {
             Self::File => include_str!("file.svg"),
             Self::GitBranch => include_str!("git_branch.svg"),
             Self::History => include_str!("history.svg"),
+            Self::ProviderAntigravity => include_str!("provider_antigravity.svg"),
+            Self::ProviderClaude => include_str!("provider_claude.svg"),
+            Self::ProviderCodex => include_str!("provider_codex.svg"),
+            Self::ProviderGemini => include_str!("provider_gemini.svg"),
+            Self::ProviderGeneric => include_str!("provider_generic.svg"),
         }
     }
 
@@ -135,6 +161,11 @@ impl Document {
             Self::File => &FILE,
             Self::GitBranch => &GIT_BRANCH,
             Self::History => &HISTORY,
+            Self::ProviderAntigravity => &PROVIDER_ANTIGRAVITY,
+            Self::ProviderClaude => &PROVIDER_CLAUDE,
+            Self::ProviderCodex => &PROVIDER_CODEX,
+            Self::ProviderGemini => &PROVIDER_GEMINI,
+            Self::ProviderGeneric => &PROVIDER_GENERIC,
         };
 
         SvgSource::clone(source)
@@ -248,4 +279,46 @@ pub fn git_branch() -> SvgSource {
 #[must_use]
 pub fn history() -> SvgSource {
     HISTORY.clone()
+}
+
+/// Geometric orbital glyph representing the Antigravity provider.
+#[must_use]
+pub fn provider_antigravity() -> SvgSource {
+    PROVIDER_ANTIGRAVITY.clone()
+}
+
+/// Geometric starburst rosette glyph representing the Claude provider.
+#[must_use]
+pub fn provider_claude() -> SvgSource {
+    PROVIDER_CLAUDE.clone()
+}
+
+/// Geometric terminal hexagon glyph representing the Codex provider.
+#[must_use]
+pub fn provider_codex() -> SvgSource {
+    PROVIDER_CODEX.clone()
+}
+
+/// Geometric four-point diamond star glyph representing the Gemini provider.
+#[must_use]
+pub fn provider_gemini() -> SvgSource {
+    PROVIDER_GEMINI.clone()
+}
+
+/// Geometric concentric node glyph for custom or unmapped providers.
+#[must_use]
+pub fn provider_generic() -> SvgSource {
+    PROVIDER_GENERIC.clone()
+}
+
+/// Returns the monochrome geometric mark for an ACP provider profile name.
+#[must_use]
+pub fn provider_icon(profile: &str) -> SvgSource {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "" | "agy" | "antigravity" => provider_antigravity(),
+        "claude" => provider_claude(),
+        "codex" => provider_codex(),
+        "gemini" => provider_gemini(),
+        _ => provider_generic(),
+    }
 }

@@ -11,6 +11,12 @@ use core::fmt::Write as _;
 impl Desk {
     /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
     pub fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
+        if let StreamEvent::SessionConnected { profile, models: ReportedModels::Known { available, .. }, .. } =
+            &event.event
+        {
+            let available_models: Vec<Str> = available.iter().map(|model| Str::copy_str(model.as_str())).collect();
+            self.cache_provider_models(profile.as_str(), &available_models);
+        }
         let matches_main = self.active_agent.is_main() && self.link.session.follows(&event.session);
         let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&event.session);
         if !matches_main && !matches_agent {
@@ -46,12 +52,15 @@ impl Desk {
             }
             StreamEvent::SessionConnected { profile, models, .. } => {
                 self.agent_notice = AgentConnectionNotice::Healthy;
-                self.session_capabilities.profile = Str::copy_str(profile.as_str());
+                let profile_str = Str::copy_str(profile.as_str());
+                self.session_capabilities.profile = profile_str.clone();
                 if let ReportedModels::Known { current, available } = models {
                     let current_str = Str::copy_str(current.as_str());
-                    self.session_capabilities.current_model = SessionModelChoice::Explicit(current_str);
-                    self.session_capabilities.available_models =
+                    let available_models: Vec<Str> =
                         available.into_iter().map(|model| Str::copy_str(model.as_str())).collect();
+                    self.cache_provider_models(profile_str.as_str(), &available_models);
+                    self.session_capabilities.current_model = SessionModelChoice::Explicit(current_str);
+                    self.session_capabilities.available_models = available_models;
                 }
             }
             StreamEvent::SessionHibernated => {

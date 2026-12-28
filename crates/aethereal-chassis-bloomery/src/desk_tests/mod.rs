@@ -757,6 +757,7 @@ fn report_demo_stages(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
 
 #[test]
 fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
     use aethereal_bloomery_desk::styles::{
         SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, TITLEBAR_HEIGHT_PIXELS,
     };
@@ -780,9 +781,9 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     assert_eq!(
         initial.computed_stage_rect(),
         Some(StageRect {
-            x: 0.0,
+            x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
             y: TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS,
-            width: 1280.0 - SIDEBAR_WIDTH_PIXELS,
+            width: 1280.0 - SIDEBAR_WIDTH_PIXELS - PROJECTS_SIDEBAR_WIDTH_PIXELS,
             height: 720.0 - TITLEBAR_HEIGHT_PIXELS - STAGE_LENS_STRIP_HEIGHT_PIXELS,
         }),
         "embedded stage sits flush beneath the 36px Studio Titlebar and 32px Manila Folder Lens Strip"
@@ -926,7 +927,7 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
     assert_eq!(harness.state(desk)?.effort(), EffortLevel::High);
 
     let default_model_popup =
-        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(aethereal_ui::ItemKey::new(0)));
+        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(aethereal_ui::ItemKey::new(1)));
     let default_model_btn = default_model_popup.child(Segment::Place(0));
     let effort_high = default_model_popup.child(Segment::Place(1)).child(Segment::Place(1));
     let effort_med = default_model_popup.child(Segment::Place(1)).child(Segment::Place(2));
@@ -1008,7 +1009,9 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     assert!(!harness.state(desk)?.is_waiting(), "local /state command does not open an LLM turn");
     assert_eq!(harness.state(desk)?.state().draft(), "");
 
-    // Clicking RightPanelBtn folds into Play Mode with slim 20x56px edge-latched `<` handle flush on Right edge.
+    // Closing ProjectsSidebar + clicking RightPanelBtn folds into Play Mode with slim 20x56px edge-latched `<` handle.
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
+    run(&mut harness, 2);
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
     run(&mut harness, 2);
     let minimized = harness.state(desk)?;
@@ -1147,7 +1150,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let expanded = harness.state(desk)?;
     assert!(expanded.queue_open());
     assert_eq!(expanded.dock_width_pixels(), SIDEBAR_WIDTH_PIXELS);
-    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
+    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 248.0, y: 68.0, width: 664.0, height: 652.0 }));
     let sidebar =
         expanded.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("unified right panel laid out");
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (912.0, SIDEBAR_WIDTH_PIXELS));
@@ -1243,7 +1246,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert_eq!(after_merge.active_lens(), StageLens::Game);
     assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Queue");
     assert!(after_merge.state().draft().is_empty(), "direct clean Merge must not prefill composer");
-    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
+    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 68.0, width: 664.0, height: 652.0 }));
 
     Ok(())
 }
@@ -1272,7 +1275,7 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
     assert!(!harness.state(desk)?.queue_open());
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 368.0, y: 68.0, width: 912.0, height: 652.0 })
+        Some(StageRect { x: 616.0, y: 68.0, width: 664.0, height: 652.0 })
     );
 
     Ok(())
@@ -1288,15 +1291,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Collapsed by default: zero left offset and full stage well width.
-    let closed = harness.state(desk)?;
-    assert!(!closed.projects_sidebar_open());
-    assert_eq!(closed.projects_sidebar_width_pixels(), 0.0);
-    assert_eq!(closed.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
-
-    // Opening the left Projects Sidebar pushes BOTH the workspace tab strip and the Stage Well right by 196px.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
-    run(&mut harness, 2);
+    // Open by default: pushes BOTH the workspace tab strip and the Stage Well right by PROJECTS_SIDEBAR_WIDTH_PIXELS.
     let opened = harness.state(desk)?;
     assert!(opened.projects_sidebar_open());
     let sidebar = opened
@@ -1420,9 +1415,7 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         void_state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("Docked composer laid out on Void");
     assert!(titlebar.rect.max.y < void_card.rect.min.y);
 
-    // Open left Projects Sidebar on Void: Void is pinned at index 0 and cannot be archived.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
-    run(&mut harness, 2);
+    // Left Projects Sidebar is open by default on Void: Void is pinned at index 0 and cannot be archived.
     let void_with_sidebar = harness.state(desk)?;
     assert!(void_with_sidebar.projects_sidebar_open());
     let sidebar = void_with_sidebar
@@ -1447,18 +1440,18 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
 
     let blank_state = harness.state(desk)?;
     assert_eq!(blank_state.stage_hub().active_stage.as_str(), "stage-1");
-    assert_eq!(blank_state.active_stage_title(), "Stage 1");
+    assert_eq!(blank_state.active_stage_title(), "Bubble Shiba");
     assert!(blank_state.active_stage_is_blank());
     assert!(
         blank_state.ui.laid(&DeskNode::composer(ComposerNode::PauseBtn).path()).is_none(),
         "no transport pause on blank stage"
     );
-    // While Projects Sidebar is open, blank stage canvas is pushed cleanly right by 196px.
+    // While Projects Sidebar is open, blank stage canvas is pushed cleanly right by PROJECTS_SIDEBAR_WIDTH_PIXELS (248px).
     let pushed_canvas =
         blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
     assert_eq!(
         (pushed_canvas.rect.min.x, pushed_canvas.rect.min.y, pushed_canvas.rect.width(), pushed_canvas.rect.height()),
-        (196.0, 68.0, 716.0, 652.0)
+        (248.0, 68.0, 664.0, 652.0)
     );
     // Closing Projects Sidebar expands blank stage well back to x = 0.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
@@ -1796,8 +1789,7 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
 
     click(&mut harness, &DeskNode::composer(ComposerNode::InspectBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
-    run(&mut harness, 2);
+    assert!(harness.state(desk)?.projects_sidebar_open());
     let sandbox_row = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(2)))
@@ -1834,7 +1826,7 @@ fn window_resize_recomputes_stage_rect_automatically() -> Result<(), Unheard> {
     run(&mut harness, 2);
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 0.0, y: 68.0, width: 1232.0, height: 832.0 })
+        Some(StageRect { x: 248.0, y: 68.0, width: 984.0, height: 832.0 })
     );
 
     Ok(())
@@ -2036,6 +2028,7 @@ fn studio_titlebar_drag_strip_and_borderless_perimeter_resize_edges_layout_clean
 
 #[test]
 fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
     use aethereal_bloomery_desk::styles::{QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, WorkbenchTheme};
     use aethereal_bloomery_stage::StageRect;
 
@@ -2133,7 +2126,12 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     run(&mut harness, 1);
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 0.0, y: 68.0, width: 1280.0 - SIDEBAR_WIDTH_PIXELS, height: 1100.0 - 68.0 })
+        Some(StageRect {
+            x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
+            y: 68.0,
+            width: 1280.0 - SIDEBAR_WIDTH_PIXELS - PROJECTS_SIDEBAR_WIDTH_PIXELS,
+            height: 1100.0 - 68.0,
+        })
     );
     assert!(harness.state(desk)?.queue_pane_width_pixels() >= QUEUE_PANE_WIDTH_PIXELS);
 
@@ -2178,9 +2176,8 @@ fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> 
         .expect("Void unified panel laid out");
     assert!(void_panel.rect.height() >= 200.0, "Void panel must not collapse to a stub: {:?}", void_panel.rect);
 
-    // 4. Titlebar sidebar button opens left ProjectsSidebar on Void with `+ New` project trigger.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
-    run(&mut harness, 2);
+    // 4. Left ProjectsSidebar is open by default on Void with `+ New` project trigger.
+    assert!(harness.state(desk)?.projects_sidebar_open());
     assert!(
         harness.state(desk)?.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebar).path()).is_some(),
         "ProjectsSidebar laid out on Void"
@@ -2895,10 +2892,9 @@ fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chr
     assert!(outbound.as_str().contains("layer: \"Board\""), "blank stage must instruct Board layer: {outbound}");
     assert!(!outbound.as_str().contains("layer: \"Back\""), "blank stage must never instruct Back layer: {outbound}");
 
-    // Open Projects sidebar alongside Right Panel: stage rect is inset below titlebar + lens strip and between panels.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
-    run(&mut harness, 2);
+    // Projects sidebar is open by default alongside Right Panel: stage rect is inset below titlebar + lens strip and between panels.
     let both_open = harness.state(desk)?;
+    assert!(both_open.projects_sidebar_open());
     assert!(both_open.show_stage_lens_strip());
     let both_rect = both_open.computed_stage_rect().expect("stage rect with both panels open");
     assert_eq!(both_rect.x, both_open.projects_sidebar_width_pixels());
@@ -2990,6 +2986,243 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         harness.state(void)?.last_uniform_nanos() > paused_at,
         "resumed VoidBackdrop must advance ocean uniform time cleanly"
     );
+
+    Ok(())
+}
+
+#[test]
+fn file_search_regex_toggle_invalid_pattern_and_clean_audit() -> Result<(), Unheard> {
+    // Catches broken `.*` regex toggle button in FilesPane, panics on incomplete regex patterns while typing,
+    // or missing quiet `"Invalid regex"` feedback.
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
+    run(&mut harness, 2);
+
+    let regex_btn = DeskNode::files(FilesPaneNode::FileSearchRegexBtn).path();
+    assert!(harness.state(desk)?.ui.laid(&regex_btn).is_some(), "regex toggle button laid out in Files search box");
+    assert!(!harness.state(desk)?.file_search_regex_enabled());
+
+    click(&mut harness, &regex_btn)?;
+    run(&mut harness, 1);
+    assert!(harness.state(desk)?.file_search_regex_enabled(), "clicking .* enables regex search mode");
+
+    click(&mut harness, &DeskNode::files(FilesPaneNode::FileSearchInput).path())?;
+    type_text(&mut harness, "[unclosed")?;
+    run(&mut harness, 1);
+    let invalid_state = harness.state(desk)?;
+    assert!(invalid_state.file_search_invalid_regex(), "incomplete regex flagged without panicking");
+    assert_eq!(invalid_state.file_status_label().as_str(), "Invalid regex");
+
+    // Switching off regex mode treats `[unclosed` as a plain literal cleanly.
+    click(&mut harness, &regex_btn)?;
+    run(&mut harness, 1);
+    assert!(!harness.state(desk)?.file_search_regex_enabled());
+    assert!(!harness.state(desk)?.file_search_invalid_regex());
+
+    click(&mut harness, &DeskNode::files(FilesPaneNode::FileSearchClearBtn).path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.file_search_query(), "");
+
+    Ok(())
+}
+
+#[test]
+fn provider_names_icons_and_two_tiered_model_catalog_survive_draft_tabs() -> Result<(), Unheard> {
+    // Catches raw `"AGY"` provider chips, missing vendor subtitles or distinct geometric marks, model pickers
+    // collapsing to `Default`-only before ACP connects or on new Draft tabs, and live ACP models failing to cache
+    // per provider profile across subsequent Draft tabs.
+    use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
+    use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId};
+    use aethereal_bloomery_stage::{StageBus, StageQueueSync};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            available_profiles: vec![
+                Str::from_static("agy"),
+                Str::from_static("claude"),
+                Str::from_static("codex"),
+                Str::from_static("gemini"),
+            ],
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    // 1. Friendly display names, vendor subtitles, distinct geometric marks, and non-collapsed fallback models on startup.
+    let initial = harness.state(desk)?;
+    assert_eq!(initial.composer_provider_label().as_str(), "Antigravity");
+    let providers = initial.profile_picker_items();
+    assert_eq!(providers.len(), 4);
+    assert_eq!((providers[0].label.as_str(), providers[0].subtitle.as_str()), ("Antigravity", "Google"));
+    assert_eq!((providers[1].label.as_str(), providers[1].subtitle.as_str()), ("Claude", "Anthropic"));
+    assert_eq!((providers[2].label.as_str(), providers[2].subtitle.as_str()), ("Codex", "OpenAI"));
+    assert_eq!((providers[3].label.as_str(), providers[3].subtitle.as_str()), ("Gemini", "Google"));
+    let mut icon_ids: Vec<_> = providers.iter().map(|p| p.icon.id()).collect();
+    icon_ids.sort_unstable();
+    icon_ids.dedup();
+    assert_eq!(icon_ids.len(), 4, "each known provider has a distinct geometric vector mark");
+
+    let startup_models = initial.model_submenu_items();
+    assert!(startup_models.len() >= 3, "fallback model catalog must not collapse to Default-only: {startup_models:?}");
+    assert_ne!(startup_models[0].label.as_str(), "Default");
+
+    // 2. Live ACP SessionConnected models cache per provider profile and stay available on brand-new Draft tabs.
+    type_text(&mut harness, "hello")?;
+    enter(&mut harness)?;
+    run(&mut harness, 3);
+    let active_session = harness
+        .state(desk)?
+        .stage_hub()
+        .agents
+        .first()
+        .map(|agent| SessionId::parse(agent.session.as_str()))
+        .transpose()
+        .map_err(|why| Unheard::Program(format!("{why:?}")))?
+        .unwrap_or(desk_session("desk", 1)?);
+    let profile = AgentProfileName::parse("agy").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let ext = ExternalSessionId::parse("ext-live-models").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let m1 = ModelId::parse("gemini-3-pro-live").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let m2 = ModelId::parse("claude-opus-live").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session: active_session,
+            event: StreamEvent::SessionConnected {
+                profile,
+                external_session_id: ext,
+                models: ReportedModels::Known { current: m1.clone(), available: vec![m1, m2] },
+                modes: ReportedModes::Unspecified,
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentNewBtn).path())?;
+    run(&mut harness, 2);
+    let draft_state = harness.state(desk)?;
+    assert!(draft_state.active_agent.is_draft(), "+ New chat opens a clean Draft tab");
+    assert!(draft_state.thread.is_empty(), "new Draft tab starts with an empty thread");
+    let draft_models = draft_state.model_submenu_items();
+    assert_eq!(
+        draft_models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
+        vec!["gemini-3-pro-live", "claude-opus-live"],
+        "cached live ACP models for Antigravity must persist onto new Draft tabs"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restored_stage_shows() -> Result<(), Unheard> {
+    // Catches archiving a project leaving its old project-scoped chat active, creating a new blank project reusing an
+    // old `stage-1` ID and attaching to the archived Pong chat, boring `"Stage N"` titles, and cold-restored stages
+    // disappearing from `ProjectsSidebar`.
+    use aethereal_bloomery_stage::{
+        StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus,
+        StageBusCommand, StageQueueSync, StageState, StageThoughtLevel,
+    };
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // Seed `stage-1` (Pong) + an active project-scoped agent on `stage-1`, plus a cold-restored `stage-2`.
+    harness.tell(
+        bus,
+        &StageState {
+            id: Str::from_static("stage-1"),
+            title: Str::from_static("Pong"),
+            summary: Str::from_static("Classic Pong"),
+            actions: Vec::new(),
+            paused: false,
+            active: true,
+            tick: 0,
+            is_blank: false,
+        },
+    )?;
+    harness
+        .tell(bus, &StageBusCommand::RegisterRestoredStage { id: Str::from_static("stage-2"), title: Str::empty() })?;
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![StageAgentSummary {
+                id: 7,
+                role: StageAgentRole::Agent,
+                scope: StageAgentScope::Project(Str::from_static("stage-1")),
+                title: Str::from_static("Old Pong Chat"),
+                session: Str::from_static("agent-7-g1"),
+                generation: 1,
+                branch: Str::from_static("branch/desk-agent-7"),
+                phase: StageAgentPhase::Idle,
+                roster: StageAgentRoster::Active,
+                pinned: false,
+                sticky: false,
+                behind_main: false,
+                open_patch_count: 0,
+                profile: Str::from_static("agy"),
+                model: Str::from_static("gemini-2.5-pro"),
+                thought_level: StageThoughtLevel::High,
+                detail: Str::from_static("Idle"),
+                recent_steps: Vec::new(),
+                stream_preview: Str::empty(),
+                elapsed_seconds: 0,
+            }],
+            available_profiles: vec![Str::from_static("agy")],
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    // Cold-restored `stage-2` appears in ProjectsSidebar with playful codename `"Amber Kitsune"`.
+    let before_archive = harness.state(desk)?;
+    let restored_item = before_archive
+        .active_project_items()
+        .into_iter()
+        .find(|item| item.id.as_str() == "stage-2")
+        .expect("restored stage-2 must appear in ProjectsSidebar");
+    assert_eq!(restored_item.title.as_str(), "Amber Kitsune");
+
+    // Archive `stage-1` (index 1 in ProjectsSidebar, right after Void at index 0).
+    let archive_stage1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0));
+    click(&mut harness, &archive_stage1)?;
+    run(&mut harness, 3);
+
+    let after_archive = harness.state(desk)?;
+    assert!(after_archive.is_stage_archived("stage-1"));
+    let old_agent = after_archive.stage_hub().agents.iter().find(|a| a.id == 7).expect("archived agent kept in roster");
+    assert_eq!(old_agent.roster, StageAgentRoster::Archived, "archiving stage-1 must also archive its project agent");
+
+    // Create a new blank project -> allocates `stage-3` (above stage-1 & stage-2), codename `"Paper Crane"`, clean Draft!
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
+    run(&mut harness, 3);
+
+    let after_new = harness.state(desk)?;
+    assert_eq!(after_new.stage_hub().active_stage.as_str(), "stage-3");
+    assert_eq!(after_new.active_stage_title().as_str(), "Paper Crane");
+    assert!(
+        after_new.active_agent.is_draft(),
+        "new blank project must start on a fresh Draft tab, never old Pong chat"
+    );
+    assert!(after_new.thread.is_empty(), "new blank project Draft tab starts with an empty thread");
 
     Ok(())
 }

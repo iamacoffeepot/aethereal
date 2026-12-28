@@ -129,6 +129,9 @@ enum CopiedCodeBlock {
 struct DrawerViewCache {
     file_markdown_blocks: Blocks,
     file_line_items: Vec<FileLineItem>,
+    file_search_matches: Vec<items::FileSearchMatchItem>,
+    file_search_active_match: usize,
+    file_search_invalid_regex: bool,
     file_branch_links: Vec<ListedLink>,
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
@@ -168,6 +171,7 @@ pub struct Desk {
     pub ui: Screen,
     pub theme: WorkbenchTheme,
     pub rail_side: RailSide,
+    #[upgrade(default = true)]
     pub projects_sidebar_open: bool,
     #[upgrade(default = vec![Str::from_static(VOID_STAGE_ID)])]
     expanded_projects: Vec<Str>,
@@ -200,6 +204,8 @@ pub struct Desk {
     file_branch: Str,
     file_branches: Vec<(Str, Ref<Tree>)>,
     file_search_query: Str,
+    #[upgrade(default = false)]
+    file_search_regex: bool,
     file_dir_stack: Vec<(Str, Ref<Tree>)>,
     file_entries: Vec<FileEntry>,
     file_branch_index: Vec<FileEntry>,
@@ -285,6 +291,8 @@ pub struct Desk {
     pub selected_profile: Str,
     pub selected_model: SessionModelChoice,
     pub session_capabilities: SessionCapabilities,
+    #[upgrade(default = Vec::new())]
+    provider_model_catalog: Vec<(Str, Vec<Str>)>,
     #[upgrade(reset = PendingAgentConfig::None)]
     pub pending_agent_config: PendingAgentConfig,
     pub history_filter: HistoryFilter,
@@ -346,6 +354,11 @@ impl Desk {
     #[must_use]
     pub fn file_search_query(&self) -> &str {
         self.file_search_query.as_str()
+    }
+
+    #[must_use]
+    pub const fn file_search_regex_enabled(&self) -> bool {
+        self.file_search_regex
     }
 
     #[must_use]
@@ -639,7 +652,7 @@ impl Desk {
             ui,
             theme,
             rail_side: RailSide::default(),
-            projects_sidebar_open: false,
+            projects_sidebar_open: true,
             expanded_projects: vec![Str::from_static(VOID_STAGE_ID)],
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),
@@ -659,6 +672,7 @@ impl Desk {
             file_branch: Str::from_static("engine/deployed"),
             file_branches: Vec::new(),
             file_search_query: Str::empty(),
+            file_search_regex: false,
             file_dir_stack: Vec::new(),
             file_entries: Vec::new(),
             file_branch_index: Vec::new(),
@@ -720,6 +734,7 @@ impl Desk {
             selected_profile: Str::empty(),
             selected_model: SessionModelChoice::ProviderDefault,
             session_capabilities: SessionCapabilities::default(),
+            provider_model_catalog: Vec::new(),
             pending_agent_config: PendingAgentConfig::None,
             history_filter: HistoryFilter::All,
             history_search: Str::empty(),

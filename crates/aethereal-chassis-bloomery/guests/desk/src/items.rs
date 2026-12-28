@@ -191,6 +191,18 @@ pub struct FileLineItem {
     pub gutter: Str,
     pub text: Str,
     pub runs: Vec<Run>,
+    pub matched: bool,
+    pub active_match: bool,
+}
+
+/// View projection for one clickable open-file search match preview row in the Files drawer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSearchMatchItem {
+    pub index: u64,
+    pub line_number: u64,
+    pub line_label: Str,
+    pub snippet: Str,
+    pub active: bool,
 }
 
 /// View projection for one nested workspace row underneath an expanded project in the left Projects Sidebar.
@@ -549,7 +561,8 @@ pub fn stage_display_name(stage_id: &str, stages: &[StageState]) -> Str {
     match stage_id {
         "pong" => Str::from_static("Pong"),
         "sandbox" => Str::from_static("Particle Sandbox"),
-        other => Str::copy_str(other),
+        other => aethereal_bloomery_stage::parse_stage_number(other)
+            .map_or_else(|| Str::copy_str(other), aethereal_bloomery_stage::stage_codename),
     }
 }
 
@@ -793,6 +806,18 @@ pub struct AgentStageTimelineItem {
 pub struct ConfigOptionItem {
     pub id: u64,
     pub label: Str,
+    pub active: bool,
+}
+
+/// One provider choice row inside the composer provider popover, pairing an original monochrome geometric mark
+/// with its friendly provider name and optional muted vendor subtitle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderOptionItem {
+    pub id: u64,
+    pub label: Str,
+    pub subtitle: Str,
+    pub has_subtitle: bool,
+    pub icon: SvgSource,
     pub active: bool,
 }
 

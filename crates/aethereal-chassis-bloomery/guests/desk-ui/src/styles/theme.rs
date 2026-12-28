@@ -13,7 +13,7 @@ use aethereal_ui::markdown::{Inks, Prose};
 use aethereal_ui::prelude::*;
 
 /// Default logical pixel width of the docked collapsible, resizable left Projects Sidebar (`Push Stage` mode).
-pub const PROJECTS_SIDEBAR_WIDTH_PIXELS: f32 = 196.0;
+pub const PROJECTS_SIDEBAR_WIDTH_PIXELS: f32 = 248.0;
 /// Minimum logical pixel width of the resizable left Projects Sidebar.
 pub const PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS: f32 = 160.0;
 /// Maximum logical pixel width of the resizable left Projects Sidebar.

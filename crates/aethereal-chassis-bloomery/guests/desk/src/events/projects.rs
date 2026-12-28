@@ -1,10 +1,10 @@
 //! Project sidebar archive/restore/delete, subtab navigation, and inline project rename handlers for [`Desk`].
 
-use crate::desk_state::OpenReview;
+use crate::desk_state::{OpenAgentTab, OpenReview};
 use crate::items::{SCRATCHPAD_SUBTAB_SENTINEL, StageLens};
 use crate::{Desk, DeskNode, ProjectsSidebarNode};
 use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_stage::{StageAgentAction, StageAgentRoster, StageAgentScope, StageBusCommand};
 use aethereal_data::Str;
 use core::mem;
 
@@ -20,6 +20,7 @@ impl Desk {
         if !self.is_stage_archived(stage_id.as_str()) {
             self.archived_stages.push(stage_id.clone());
         }
+        self.archive_project_scoped_agents(&stage_id, turn)?;
         if self.active_stage_id() == stage_id.as_str() {
             let next_active = entries
                 .into_iter()
@@ -27,6 +28,31 @@ impl Desk {
                 .find(|id| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
                 .unwrap_or_else(|| Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID));
             self.select_stage(next_active, turn)?;
+        }
+        Ok(())
+    }
+
+    fn archive_project_scoped_agents(&mut self, stage_id: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.project_active_agent.retain(|(project, _)| project != stage_id);
+        let to_archive: Vec<u64> = self
+            .stage_hub
+            .agents
+            .iter()
+            .filter(|agent| {
+                !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted)
+                    && matches!(&agent.scope, StageAgentScope::Project(project) if project == stage_id)
+            })
+            .map(|agent| agent.id)
+            .collect();
+        for agent_id in to_archive {
+            self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
+            if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
+                summary.roster = StageAgentRoster::Archived;
+            }
+            self.send_stage_command(
+                &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived }),
+                turn,
+            )?;
         }
         Ok(())
     }
@@ -43,17 +69,19 @@ impl Desk {
         }
     }
 
-    pub fn soft_delete_archived_project_impl(&mut self, index: u64) {
+    pub fn soft_delete_archived_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(stage_id) = self.project_entry_id(index) else {
-            return;
+            return Ok(());
         };
         self.archived_stages.retain(|archived| archived != &stage_id);
         if !self.is_stage_deleted(stage_id.as_str()) {
-            self.deleted_stages.push(stage_id);
+            self.deleted_stages.push(stage_id.clone());
         }
+        self.archive_project_scoped_agents(&stage_id, turn)?;
         if !self.has_archived_projects() {
             self.archived_section_open = false;
         }
+        Ok(())
     }
 
     pub fn select_project_subtab_impl(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {

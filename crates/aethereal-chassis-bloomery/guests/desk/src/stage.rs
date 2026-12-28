@@ -257,7 +257,12 @@ impl Desk {
             if is_void_stage(state.id.as_str()) {
                 continue;
             }
-            entries.push((state.id.clone(), state.title.clone(), state.is_blank));
+            let title = if state.title.is_empty() {
+                stage_display_name(state.id.as_str(), &self.stage_hub.stages)
+            } else {
+                state.title.clone()
+            };
+            entries.push((state.id.clone(), title, state.is_blank));
         }
         for upgrade in self.stage_upgrade_entries() {
             if entries.iter().any(|(existing_id, _, _)| existing_id == &upgrade.stage_name) {
@@ -266,6 +271,42 @@ impl Desk {
             entries.push((upgrade.stage_name.clone(), upgrade.stage_name.clone(), false));
         }
         entries
+    }
+
+    /// Allocates a minimum stage number strictly above every `"stage-<N>"` identifier seen across live stages,
+    /// archived/deleted stages, stage upgrades, and all historical project-scoped agents, workers, or patches.
+    #[must_use]
+    pub fn next_fresh_stage_number(&self) -> u32 {
+        let mut next = 1_u32;
+        let bump = |candidate: &str, acc: &mut u32| {
+            if let Some(num) = aethereal_bloomery_stage::parse_stage_number(candidate) {
+                *acc = (*acc).max(num.saturating_add(1));
+            }
+        };
+        for stage in &self.stage_hub.stages {
+            bump(stage.id.as_str(), &mut next);
+        }
+        for stage_id in &self.archived_stages {
+            bump(stage_id.as_str(), &mut next);
+        }
+        for stage_id in &self.deleted_stages {
+            bump(stage_id.as_str(), &mut next);
+        }
+        for upgrade in self.stage_upgrade_entries() {
+            bump(upgrade.stage_name.as_str(), &mut next);
+        }
+        for agent in &self.stage_hub.agents {
+            if let aethereal_bloomery_stage::StageAgentScope::Project(project) = &agent.scope {
+                bump(project.as_str(), &mut next);
+            }
+        }
+        for worker in &self.stage_hub.workers {
+            bump(worker.stage.as_str(), &mut next);
+        }
+        for patch in &self.stage_hub.patches {
+            bump(patch.stage.as_str(), &mut next);
+        }
+        next
     }
 
     #[must_use]

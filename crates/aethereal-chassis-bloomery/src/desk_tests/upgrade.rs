@@ -133,7 +133,9 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     assert_eq!(rebuilding.rebuilding_stages_count(), 1);
     assert_eq!(rebuilding.rebuilding_stages_label().as_str(), "Rebuilding 1 stage…");
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
     let sumi_one_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&sumi_one_report, "Sumi Titlebar + ProjectsSidebar with 1 rebuilding stage");
     assert_titlebar_rebuild_status_geometry(harness.state(desk)?, &sumi_one_report, "Rebuilding 1 stage…");
@@ -244,7 +246,9 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert_eq!(failed.stage_upgrade_card_prompt(), STAGE_UPGRADE_FAILED_PROMPT);
     assert!(!failed.stage_upgrade_diagnostics_open(), "Diagnostics box starts collapsed");
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
     let project_items = harness.state(desk)?.active_project_items();
     let arcade_row = project_items
         .iter()

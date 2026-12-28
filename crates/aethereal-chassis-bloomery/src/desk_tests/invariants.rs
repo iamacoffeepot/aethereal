@@ -142,7 +142,7 @@ fn desk_passes_universal_audit_and_popup_dismissal_invariants_across_dark_and_li
     // Dock onto Pong and open Projects Sidebar so all persistent chrome is visible.
     harness.tell(desk, &docked_snapshot())?;
     run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    assert!(harness.state(desk)?.projects_sidebar_open(), "ProjectsSidebar open by default");
 
     verify_popovers_and_tabs_for_theme(&mut harness, desk, "Sumi")?;
 
@@ -168,7 +168,7 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
     snap.available_profiles = vec![Str::from_static("agy")];
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    assert!(harness.state(desk)?.projects_sidebar_open(), "ProjectsSidebar open by default");
 
     for (label, node) in [
         ("agent history popover", DeskNode::chat(ChatPaneNode::AgentHistoryBtn)),

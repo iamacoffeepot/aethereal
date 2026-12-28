@@ -585,7 +585,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
     )?;
     run(&mut harness, 3);
 
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    assert!(harness.state(desk)?.projects_sidebar_open());
     click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 3);
 
@@ -707,7 +707,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
 
     let default_model_popup =
-        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(0)));
+        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(1)));
     let default_model_btn = default_model_popup.child(Segment::Place(0));
     let effort_low = default_model_popup.child(Segment::Place(1)).child(Segment::Place(3));
     click_node(&mut harness, DeskNode::composer(ComposerNode::EffortBtn))?;
@@ -808,16 +808,10 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
 
-    // State 1: Projects closed, Right Panel open.
-    assert!(!harness.state(desk)?.projects_sidebar_open());
-    assert!(harness.state(desk)?.right_panel_open());
-
-    // State 2: Open Projects -> Right Panel MUST stay open.
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
-    run(&mut harness, 2);
+    // State 1: Projects and Right Panel both open by default.
     let both_open = harness.state(desk)?;
-    assert!(both_open.projects_sidebar_open(), "Projects opened");
-    assert!(both_open.right_panel_open(), "opening Projects must never collapse Right Panel");
+    assert!(both_open.projects_sidebar_open(), "Projects open by default");
+    assert!(both_open.right_panel_open(), "Right Panel open by default");
     let both_rect = both_open.computed_stage_rect().expect("stage rect with both panels open");
     assert!(both_rect.x >= 190.0 && both_rect.width > 300.0, "center stage fits cleanly between both sidebars");
 
@@ -953,8 +947,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     run(&mut harness, 3);
 
     // 1. Right-click Pong in the left Projects Sidebar -> cursor-anchored context menu -> click "Open Files"!
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
-    run(&mut harness, 2);
+    assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
@@ -1112,9 +1105,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main, "Void owns studio Main chat");
     assert!(harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
-
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
-    run(&mut harness, 2);
+    assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
@@ -1278,9 +1269,7 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     };
     harness.tell(bus, &sync)?;
     run(&mut harness, 3);
-
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
-    run(&mut harness, 2);
+    assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))

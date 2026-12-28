@@ -175,8 +175,8 @@ impl Desk {
         self.restore_archived_project_impl(index);
     }
 
-    pub fn soft_delete_archived_project(&mut self, index: u64) {
-        self.soft_delete_archived_project_impl(index);
+    pub fn soft_delete_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.soft_delete_archived_project_impl(turn, index)
     }
 
     pub fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
@@ -495,7 +495,8 @@ impl Desk {
         self.set_active_lens(StageLens::Game, turn)?;
         let _ = self.open_review.close();
         self.refresh_review_view_cache();
-        self.send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
+        let min_number = self.next_fresh_stage_number();
+        self.send_stage_command(&StageBusCommand::CreateBlankStageAt { title: Str::empty(), min_number }, turn)?;
         self.settle_focus();
         Ok(())
     }
@@ -608,10 +609,35 @@ impl Desk {
 
     pub fn typed_file_search(&mut self, value: String) {
         self.file_search_query = Str::from_owned(value);
+        self.drawer_cache.file_search_active_match = 0;
+        self.refresh_file_search_cache();
     }
 
     pub fn clear_file_search(&mut self) {
         self.file_search_query = Str::empty();
+        self.drawer_cache.file_search_active_match = 0;
+        self.refresh_file_search_cache();
+    }
+
+    pub fn toggle_file_search_regex(&mut self) {
+        self.file_search_regex = !self.file_search_regex;
+        self.drawer_cache.file_search_active_match = 0;
+        self.refresh_file_search_cache();
+    }
+
+    pub fn prev_file_search_match(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.step_file_search_match(-1, turn)
+    }
+
+    pub fn next_file_search_match(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.step_file_search_match(1, turn)
+    }
+
+    pub fn select_file_search_match(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        self.jump_to_file_search_match(idx, turn)
     }
 
     pub fn sync_file_link(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
