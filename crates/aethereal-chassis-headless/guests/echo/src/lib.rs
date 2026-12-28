@@ -735,6 +735,7 @@ const fn refused(refused: &Refused) -> u64 {
         Refused::Waiting => 6,
         Refused::Unstaged(_) => 7,
         Refused::Missing(_) => 8,
+        Refused::Incompatible(_) => 15,
         Refused::NoHead => 9,
         Refused::NotPublisher | Refused::Twice(_) | Refused::Dependents(_) => 10,
         Refused::Nonconforming => 11,
@@ -1824,6 +1825,113 @@ impl Sexton {
     }
 }
 
+/// Request sent to `CompatRoot` by pre-compiled wasm compatibility guests.
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_ask")]
+pub struct CompatAsk {
+    pub n: u64,
+}
+
+/// Answer returned by `CompatRoot` for `CompatAsk`.
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_reply")]
+pub struct CompatReply {
+    pub out: u64,
+}
+
+/// Extra tell handled by v1 of `CompatRoot`, dropped in one host evolution test.
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_extra")]
+pub struct CompatExtra;
+
+/// Narrow protocol covering only `CompatAsk -> CompatReply` on `CompatRoot`.
+#[aethereal_actor::protocol(CompatAsk(answers = CompatReply))]
+pub struct CompatProto;
+
+/// V1 shape of the host root that pre-compiled wasm guests compile against.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.compat_root")]
+pub struct CompatRoot {
+    pub version: u32,
+}
+
+#[actor]
+impl CompatRoot {
+    fn begin(_: EchoConfig) -> Result<Self, Fault> {
+        Ok(Self { version: 1 })
+    }
+
+    #[request]
+    fn ask(&mut self, CompatAsk { n }: CompatAsk) -> Result<CompatReply, Fault> {
+        Ok(CompatReply { out: n })
+    }
+
+    #[tell]
+    fn extra(&mut self, _: CompatExtra) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// Pre-compiled wasm guest with a concrete dependency on `CompatRoot`.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.compat_concrete")]
+pub struct CompatConcreteGuest {
+    keeper: ActorPath,
+}
+
+#[actor(depends(CompatRoot))]
+impl CompatConcreteGuest {
+    fn begin(ring: Ring, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.to(path::<CompatRoot>(())).send(&CompatExtra)?.ask_bare(&CompatAsk { n: 21 })?;
+
+        Ok(Self { keeper: ring.keeper })
+    }
+
+    #[answer]
+    fn replied(&mut self, answered: Answered<CompatReply>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let out = match answered {
+            Answered::Yes(reply) => reply.out,
+            Answered::No(_) => 0,
+        };
+        if let Some(keeper) = turn.resolve(&self.keeper).and_then(|found| turn.cast::<(Ping,)>(found)) {
+            turn.to(keeper).send(&Ping { n: out })?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Pre-compiled wasm guest narrowed to `CompatRoot: CompatProto`.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.compat_narrow")]
+pub struct CompatNarrowGuest {
+    keeper: ActorPath,
+}
+
+#[actor(depends(CompatRoot: CompatProto))]
+impl CompatNarrowGuest {
+    fn begin(ring: Ring, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let narrowed = path::<CompatRoot>(()).protocol::<CompatProto>();
+        let bonus = u64::from(turn.found(&narrowed).is_some());
+        turn.to(narrowed).ask_bare(&CompatAsk { n: 20 + bonus })?;
+
+        Ok(Self { keeper: ring.keeper })
+    }
+
+    #[answer]
+    fn replied(&mut self, answered: Answered<CompatReply>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let out = match answered {
+            Answered::Yes(reply) => reply.out,
+            Answered::No(_) => 0,
+        };
+        if let Some(keeper) = turn.resolve(&self.keeper).and_then(|found| turn.cast::<(Ping,)>(found)) {
+            turn.to(keeper).send(&Ping { n: out })?;
+        }
+
+        Ok(())
+    }
+}
+
 /// A root that subscribes to `Start` as it begins, and pings the actor at its keeper's path with seven when it is
 /// sent `Start`: a stage's handler that sends, which its host checks against what that handler declares.
 #[derive(Bound, Portability)]
@@ -2325,6 +2433,8 @@ moves_when_asked!(
     Ringer,
     Steeple,
     Sexton,
+    CompatConcreteGuest,
+    CompatNarrowGuest,
     Chimer,
     Usher,
     Litter,
@@ -2378,6 +2488,8 @@ aethereal_actor::guest!(
     Ringer,
     Steeple,
     Sexton,
+    CompatConcreteGuest,
+    CompatNarrowGuest,
     Chimer,
     Usher,
     Mover,

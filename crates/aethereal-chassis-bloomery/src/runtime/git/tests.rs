@@ -67,7 +67,7 @@ fn secret_store() -> MemorySecretStore {
 
 fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
     let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().id()) else {
+    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().key()) else {
         panic!("the root {} keyed {key} stands", T::NAME);
     };
     ActorRef::found(seated)

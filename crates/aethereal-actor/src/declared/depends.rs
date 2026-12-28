@@ -3,7 +3,8 @@
 
 use super::At;
 use super::list::{Each, Joined, Tuple, TypeList};
-use crate::{Actor, ChildOf, Here, PathTo, Rooted, TypeSegment};
+use crate::{Actor, ChildOf, Conforms, Here, Listed, PathTo, ProtocolPath, RelyingSlice, Rooted, TypeSegment};
+use aethereal_data::ActorKey;
 use core::marker::PhantomData;
 
 /// The actor types an actor reaches by typed path, a list of them (ADR-0059): `()` for none, one type, a tuple of up
@@ -35,18 +36,51 @@ impl<T: ChildOf + PathTo + Rooted> Depends for T {
     type Roots = T::Root;
 }
 
+impl<L: ChildOf + PathTo + Rooted + Conforms<P>, P: Listed> Depends for ProtocolPath<L, P> {
+    const CHAINS: &'static [&'static TypeSegment] = &[LastProtocol::<L, P>::SEGMENT];
+    type Roots = Self;
+}
+
 impl<L: Depends> Depends for Each<L> {
     const CHAINS: &'static [&'static TypeSegment] = L::CHAINS;
     type Roots = L::Roots;
 }
 
-/// The last segment of the typed path to `L`, which every path to a type that declares where it stands has.
+/// The last segment of the typed path to `L`, freezing `L`'s full public handler surface (`L::RELYING`).
 pub struct Last<L>(PhantomData<L>);
 
 impl<L: ChildOf + PathTo> Last<L> {
-    pub const SEGMENT: &'static TypeSegment = match L::BENEATH_SEGMENT {
-        Some(segment) => segment,
-        None => panic!("a type that declares where it stands is a segment of its path"),
+    pub const SEGMENT: &'static TypeSegment = {
+        let Some(base) = L::BENEATH_SEGMENT else {
+            panic!("a type that declares where it stands is a segment of its path");
+        };
+
+        &TypeSegment {
+            name: L::NAME,
+            key: L::KEY,
+            keyed: <L::Key as ActorKey>::KEYED,
+            beneath: base.beneath.copy_static(),
+            relying: RelyingSlice::Static(L::RELYING),
+        }
+    };
+}
+
+/// The last segment of a narrowed typed-path dependency `L: P`, freezing only `P::RELYING` (ADR-0022).
+pub struct LastProtocol<L, P>(PhantomData<fn() -> (L, P)>);
+
+impl<L: ChildOf + PathTo, P: Listed> LastProtocol<L, P> {
+    pub const SEGMENT: &'static TypeSegment = {
+        let Some(base) = L::BENEATH_SEGMENT else {
+            panic!("a type that declares where it stands is a segment of its path");
+        };
+
+        &TypeSegment {
+            name: L::NAME,
+            key: L::KEY,
+            keyed: <L::Key as ActorKey>::KEYED,
+            beneath: base.beneath.copy_static(),
+            relying: RelyingSlice::Static(P::RELYING),
+        }
     };
 }
 
@@ -163,6 +197,33 @@ impl<Me, L, R> RootIs<Me, L, R> for R {}
 // The roots of one type are its root: the root sought is here.
 impl<Me, L, R: RootIs<Me, L, X>, X> RootsHold<Me, L, R, Here> for X {}
 
+/// An actor of this type depends on `L` narrowed to protocol `P` (via `depends(L: P)`), or depends concretely on a
+/// type beneath `L`'s root (via `depends(L)`), found at `I` (ADR-0022, ADR-0059).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` reaches `{L}` as `{P}`, which is not in its `depends`",
+    label = "a narrowed typed path to `{L}` as `{P}` is reached here",
+    note = "list `{L}: {P}` (or `{L}`) in `{Self}`'s `#[actor(depends(…))]`"
+)]
+pub trait DependsOnProtocol<L, P, I> {}
+
+impl<Me: Actor, L: Rooted, P, I> DependsOnProtocol<L, P, I> for Me where
+    <Me::Depends as Depends>::Roots: ProtocolRootsHold<Me, L, P, L::Root, I>
+{
+}
+
+/// The roots of what an actor of type `Me` depends on hold either `ProtocolPath<L, P>` or the concrete root `R` of
+/// `L`, at `I` (ADR-0022).
+#[diagnostic::on_unimplemented(
+    message = "`{Me}` reaches `{L}` as `{P}`, which is not in its `depends`",
+    label = "a narrowed typed path to `{L}` as `{P}` is reached here",
+    note = "list `{L}: {P}` (or `{R}`) in `{Me}`'s `#[actor(depends(…))]`"
+)]
+pub trait ProtocolRootsHold<Me, L, P, R, I> {}
+
+impl<Me, L, P, R: ChildOf> ProtocolRootsHold<Me, L, P, R, Here> for R {}
+
+impl<Me, L, P, R> ProtocolRootsHold<Me, L, P, R, Here> for ProtocolPath<L, P> {}
+
 macro_rules! tuples {
     ($( [$($name:ident $place:literal)*] )*) => {$(
         impl<$($name: Depends),*> Depends for ($($name,)*) {
@@ -184,6 +245,13 @@ macro_rules! tuples {
         impl<Me, Reached, Root, Place, $($all),*> RootsHold<Me, Reached, Root, (At<$place>, Place)> for ($($all,)*)
         where
             $name: RootsHold<Me, Reached, Root, Place>,
+        {
+        }
+
+        impl<Me, Reached, Proto, Root, Place, $($all),*> ProtocolRootsHold<Me, Reached, Proto, Root, (At<$place>, Place)>
+            for ($($all,)*)
+        where
+            $name: ProtocolRootsHold<Me, Reached, Proto, Root, Place>,
         {
         }
     };

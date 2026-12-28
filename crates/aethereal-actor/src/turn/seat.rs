@@ -30,7 +30,7 @@ use aethereal_data::ActorKey;
 #[cfg(feature = "std")]
 use aethereal_data::Digest;
 use aethereal_data::{
-    ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindName, PathSegment, PathTooDeep, Writer,
+    ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindKey, KindName, PathSegment, PathTooDeep, Writer,
 };
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
@@ -227,14 +227,22 @@ impl Seat<'_> {
         self.table.resolve(path).map(ErasedActorRef::new)
     }
 
-    /// The live actor `path` names, when its type is the one `kind` names: none when nothing live stands there, or an
-    /// actor of another type does.
-    pub(super) fn found(&self, path: &ActorPath, kind: KindId) -> Option<Seated> {
-        let seated = self.table.resolve(path)?;
-        let declared = self.declared_at(seated.id).or_else(|| self.table.declared(seated.id));
-        let is_kind = declared.is_some_and(|declared| declared.id() == kind);
+    /// The live actor `path` names, when its type has key `key` and keeps every reliance in `relying`: none when
+    /// nothing live stands there, an actor of another key does, or it does not keep the protocol (ADR-0006, ADR-0022).
+    pub(super) fn found(&self, path: &ActorPath, key: KindKey, relying: &[crate::Relying]) -> Option<Seated> {
+        if path == self.path {
+            let matches = self.declared.key() == key && self.declared.keeps_all(relying);
+            return matches.then_some(self.me);
+        }
+        let seated = self.table.found(path, key)?;
+        if relying.is_empty() {
+            return Some(seated);
+        }
+        let keeps = self
+            .declared_at(seated.id)
+            .map_or_else(|| self.table.keeps(seated.id, relying), |declared| declared.keeps_all(relying));
 
-        is_kind.then_some(seated)
+        keeps.then_some(seated)
     }
 
     /// What the actor `path` names has logged, live or ended (ADR-0044).
@@ -855,20 +863,20 @@ impl Seat<'_> {
         Some(Seated { id, seat })
     }
 
-    /// The child `segment` names beneath the actor `parent`, and its seat, when one of kind `kind` is live there, or
-    /// this actor stood it up in this turn (ADR-0022). A guest asks its host once, and once more for a child of its own
-    /// that its host does not hold, to look among those this turn stood up.
-    pub(super) fn found_child(&self, parent: ActorId, segment: &PathSegment, kind: KindId) -> Option<Seated> {
-        let found = self.table.reach_child(parent, segment, kind);
+    /// The child `segment` names beneath the actor `parent`, and its seat, when one of key `key` is live there, or
+    /// this actor stood it up in this turn (ADR-0006, ADR-0022). A guest asks its host once, and once more for a child
+    /// of its own that its host does not hold, to look among those this turn stood up.
+    pub(super) fn found_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
+        let found = self.table.reach_child(parent, segment, key);
         let is_mine = parent == self.me.id;
         if found.is_some() || !is_mine {
             return found;
         }
         let id = self.table.child(parent, segment);
         let seat = self.asked.stood_seat(id)?;
-        let is_kind = self.asked.stood_declared(id).is_some_and(|declared| declared.id() == kind);
+        let is_key = self.asked.stood_declared(id).is_some_and(|declared| declared.key() == key);
 
-        is_kind.then_some(Seated { id, seat })
+        is_key.then_some(Seated { id, seat })
     }
 
     /// Stands up a child of type `C` under `key`: adds its spawn effect, then runs its `begin` here, lent `instances`.
@@ -1147,17 +1155,30 @@ impl Seat<'_> {
         unstaged.map_or(Ok(()), |stage| Err(Refused::Unstaged(stage)))
     }
 
-    /// Refuses a child of the type `declared` when a typed path of singletons it reaches holds no live actor of the
-    /// path's type, before any of its code runs (ADR-0022). This actor counts as live to it, though the `begin` that
-    /// spawns it may still be running.
+    /// Refuses a child of the type `declared` when a typed path of singletons it reaches holds no live actor matching
+    /// the segment's key and frozen protocol reliances, before any of its code runs (ADR-0022, ADR-0054). This actor
+    /// counts as live to it, though the `begin` that spawns it may still be running.
     pub(super) fn reaching(&self, declared: &Declared) -> Result<(), Refused> {
-        let live = |path: &ActorPath, kind: KindId| {
-            let is_me = path == self.path && kind == self.declared.id();
+        let check = |path: &ActorPath, key: KindKey, relying: &[crate::Relying]| {
+            if path == self.path {
+                if self.declared.key() != key {
+                    return Err(crate::Unreached::Missing);
+                }
+                return if self.declared.keeps_all(relying) {
+                    Ok(())
+                } else {
+                    Err(crate::Unreached::Incompatible)
+                };
+            }
 
-            is_me || self.table.holds(path, kind)
+            self.table.holds_protocol(path, key, relying)
         };
 
-        declared.missing(live).map_or(Ok(()), |segment| Err(Refused::Missing(segment.name.clone())))
+        match declared.missing(check) {
+            None => Ok(()),
+            Some((segment, crate::Unreached::Missing)) => Err(Refused::Missing(segment.name.clone())),
+            Some((segment, crate::Unreached::Incompatible)) => Err(Refused::Incompatible(segment.name.clone())),
+        }
     }
 
     /// The path and id of the child `segment` names beneath this actor, when its key is free: when this actor has

@@ -248,7 +248,8 @@ impl AnsweredWith {
 
     /// The kind of the id `answer`, as a guest's proof names it: none when it is the id held for nothing, which no
     /// kind is answered with.
-    const fn named(answer: KindId) -> Option<Self> {
+    #[must_use]
+    pub const fn named(answer: KindId) -> Option<Self> {
         let answered = Self(answer);
         if answered.is_nothing() {
             None
@@ -722,6 +723,7 @@ mod tests {
         let declared = Declared::new(
             Tick::NAME,
             id,
+            Tick::KEY,
             StateSchema::of::<Tick>(),
             id,
             Keyed::Singleton,

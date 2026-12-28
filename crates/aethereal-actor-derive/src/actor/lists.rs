@@ -1,5 +1,6 @@
 //! The lists an actor's `Actor` impl holds, as the block writes them (ADR-0059).
 
+use super::options::DepEntry;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{GenericParam, Generics, Type};
@@ -17,9 +18,29 @@ pub fn types(entries: &[Type], generics: &Generics) -> TokenStream {
     }
 }
 
-/// The entries of a list, each as [`types`] writes it, for a library's `depends!` to take in.
-pub fn entries(entries: &[Type], generics: &Generics) -> Vec<TokenStream> {
-    entries.iter().map(|entry| entry_of(entry, generics)).collect()
+/// A list of dependency entries, as an actor's `Depends` holds one: concrete types and narrowed
+/// `ProtocolPath<Target, Protocol>` entries.
+pub fn depends_types(entries: &[DepEntry], generics: &Generics) -> TokenStream {
+    let entries = depends_entries(entries, generics);
+
+    match entries.as_slice() {
+        [] => quote!(()),
+        [one] => one.clone(),
+        _ => quote!((#(#entries,)*)),
+    }
+}
+
+/// The entries of a `depends(…)` list, for a library's `depends!` to take in.
+pub fn depends_entries(entries: &[DepEntry], generics: &Generics) -> Vec<TokenStream> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            DepEntry::Concrete(ty) => entry_of(ty, generics),
+            DepEntry::Protocol { target, protocol } => {
+                quote!(::aethereal_actor::ProtocolPath<#target, #protocol>)
+            }
+        })
+        .collect()
 }
 
 /// A tuple of `entries`, as an actor's `Handles` is one, `()` for none.

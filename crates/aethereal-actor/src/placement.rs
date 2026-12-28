@@ -1,7 +1,7 @@
 //! Where an actor may stand: the one place each type declares, beneath its parent's type or at the top (ADR-0022).
 
 use crate::declared::{At, ByName, Each, Many, One, Pick, Through, TypeList};
-use crate::{ActorRef, ErasedActorRef, Follow, Here, Seated, Skip};
+use crate::{ActorRef, ErasedActorRef, Follow, Here, Relying, Seated, Skip};
 use aethereal_data::{ActorKey, Kind, KindId};
 
 /// Where an actor of this type may stand: beneath an actor of its [`Parent`](Self::Parent) type, or at the top of
@@ -53,6 +53,9 @@ pub trait ChildOf: Kind + Sized + 'static {
     /// What the type stands beneath: [`Top`], one actor type, [`Recursive`] for the top or its own type, or
     /// [`Anywhere`].
     type Parent: Placement;
+    /// The public message reliances (each `#[tell]` and `#[request]` kind and its answer) that a caller depending on
+    /// this concrete actor type freezes into its typed-path dependency (ADR-0022).
+    const RELYING: &'static [Relying] = &[];
 }
 
 /// A reference to an actor that a child of type `C` may stand beneath, as `C`'s parent says: what

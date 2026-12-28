@@ -943,3 +943,147 @@ impl Ledger {
         Ok(())
     }
 }
+
+/// Native evolved root with an added private state field and an extra handler, sharing `CompatRoot`'s kind name.
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_root")]
+struct NativeCompatRootV2 {
+    version: u32,
+    extra_private: Str,
+}
+
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_added_tell")]
+struct CompatAddedTell;
+
+#[actor]
+impl NativeCompatRootV2 {
+    fn begin(_: echo::EchoConfig) -> Result<Self, Fault> {
+        Ok(Self { version: 2, extra_private: aethereal_data::text!("private") })
+    }
+
+    #[request]
+    fn ask(&mut self, echo::CompatAsk { n }: echo::CompatAsk) -> Result<echo::CompatReply, Fault> {
+        Ok(echo::CompatReply { out: n * 2 + u64::from(self.version) })
+    }
+
+    #[tell]
+    fn extra(&mut self, _: echo::CompatExtra) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[tell]
+    fn added(&mut self, _: CompatAddedTell) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// Native evolved root that dropped the unrelated `CompatExtra` handler while keeping `CompatProto`.
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_root")]
+struct NativeCompatRootDroppedExtra {
+    version: u32,
+}
+
+#[actor]
+impl NativeCompatRootDroppedExtra {
+    fn begin(_: echo::EchoConfig) -> Result<Self, Fault> {
+        Ok(Self { version: 3 })
+    }
+
+    #[request]
+    fn ask(&mut self, echo::CompatAsk { n }: echo::CompatAsk) -> Result<echo::CompatReply, Fault> {
+        Ok(echo::CompatReply { out: n * 2 + u64::from(self.version) })
+    }
+}
+
+/// Native evolved root that dropped `CompatAsk`, breaking both concrete and narrow guests.
+#[derive(Plain)]
+#[kind(name = "aether.guest.compat_root")]
+struct NativeCompatRootDroppedAsk;
+
+#[actor]
+impl NativeCompatRootDroppedAsk {
+    fn begin(_: echo::EchoConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[tell]
+    fn extra(&mut self, _: echo::CompatExtra) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+#[test]
+fn precompiled_wasm_guest_survives_added_private_fields_and_handlers_on_host_root() {
+    // Catches a pre-compiled `.wasm` guest breaking when a native host root adds private state fields or new
+    // handlers without changing any wire message the guest speaks (ADR-0006, ADR-0022).
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let Ok(keeper_id) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
+        panic!("keeper begins");
+    };
+    let keeper = ActorPath::from_root(&PathSegment::new(Keeper::NAME, &0u64));
+    let Ok(_) = engine.add_root::<NativeCompatRootV2>(&(), echo::EchoConfig) else {
+        panic!("evolved native root begins");
+    };
+    let concrete =
+        engine.add_root_from::<echo::CompatConcreteGuest>(&code, &(), &echo::Ring { keeper: keeper.clone() });
+    assert!(concrete.is_ok(), "concrete pre-compiled wasm guest spawns against evolved root: {concrete:?}");
+    let Ok(_) = engine.add_root_from::<echo::CompatNarrowGuest>(&code, &(), &echo::Ring { keeper }) else {
+        panic!("narrow pre-compiled wasm guest spawns against evolved root");
+    };
+    settle(&mut engine);
+
+    assert_eq!(kept::<Keeper>(&engine, keeper_id), [44, 44]);
+}
+
+#[test]
+fn precompiled_wasm_narrow_guest_survives_unrelated_handler_removal_while_concrete_guest_is_refused() {
+    // Catches a pre-compiled `.wasm` guest failing to enforce frozen protocol reliances at spawn time, or a narrowed
+    // guest freezing unrelated handlers of the target root (ADR-0016, ADR-0022, ADR-0054).
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let Ok(keeper_id) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
+        panic!("keeper begins");
+    };
+    let keeper = ActorPath::from_root(&PathSegment::new(Keeper::NAME, &0u64));
+    let Ok(_) = engine.add_root::<NativeCompatRootDroppedExtra>(&(), echo::EchoConfig) else {
+        panic!("root without extra begins");
+    };
+
+    let concrete =
+        engine.add_root_from::<echo::CompatConcreteGuest>(&code, &(), &echo::Ring { keeper: keeper.clone() });
+    assert_eq!(
+        concrete.map(|_| ()),
+        Err(Refused::Incompatible(echo::CompatRoot::NAME)),
+        "concrete guest relying on removed handler is refused before begin"
+    );
+
+    let Ok(_) = engine.add_root_from::<echo::CompatNarrowGuest>(&code, &(), &echo::Ring { keeper }) else {
+        panic!("narrow guest spawns despite removed unrelated handler");
+    };
+    settle(&mut engine);
+
+    assert_eq!(kept::<Keeper>(&engine, keeper_id), [45]);
+}
+
+#[test]
+fn precompiled_wasm_guests_are_refused_when_relied_handler_is_removed() {
+    // Catches either concrete or narrowed pre-compiled `.wasm` guests spawning when a handler in their frozen
+    // protocol reliance set has been removed from the live host root (ADR-0022, ADR-0054).
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let keeper = ActorPath::from_root(&PathSegment::new(Keeper::NAME, &0u64));
+    let Ok(_) = engine.add_root::<NativeCompatRootDroppedAsk>(&(), echo::EchoConfig) else {
+        panic!("root without ask begins");
+    };
+
+    assert_eq!(
+        engine
+            .add_root_from::<echo::CompatConcreteGuest>(&code, &(), &echo::Ring { keeper: keeper.clone() })
+            .map(|_| ()),
+        Err(Refused::Incompatible(echo::CompatRoot::NAME))
+    );
+    assert_eq!(
+        engine.add_root_from::<echo::CompatNarrowGuest>(&code, &(), &echo::Ring { keeper }).map(|_| ()),
+        Err(Refused::Incompatible(echo::CompatRoot::NAME))
+    );
+}

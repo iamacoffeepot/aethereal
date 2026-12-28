@@ -180,13 +180,19 @@ mod inspect_tests {
             .iter()
             .map(|&root| {
                 let root_name = KindName::new(root);
-                let root_id = KindId::from_description(&root_name, &state);
-                Depended { last: Segment { name: root_name, kind: root_id, keyed: Key::Singleton }, above: Vec::new() }
+                let root_key = aethereal_data::KindKey::name(&root_name);
+                Depended {
+                    last: Segment { name: root_name, key: root_key, keyed: Key::Singleton },
+                    above: Vec::new(),
+                    relying: Vec::new(),
+                }
             })
             .collect();
+        let key = aethereal_data::KindKey::name(&name);
         let made = vec![Made {
             name,
             id: actor_id,
+            key,
             config: KindId::of::<BloomVersion>(),
             keyed: Key::Singleton,
             spawner: Spawned::Anyone,

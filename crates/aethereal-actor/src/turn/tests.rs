@@ -34,12 +34,14 @@ impl Table for Listed {
         self.0.iter().find(|(_, held)| held == path).map(|(made, _)| *made)
     }
 
-    fn reach(&self, path: &ActorPath, _: KindId) -> Seated {
-        self.resolve(path).unwrap_or(Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE })
+    fn reach(&self, path: &ActorPath, key: aethereal_data::KindKey) -> Seated {
+        self.resolve(path)
+            .filter(|seated| self.declared(seated.id).is_some_and(|declared| declared.key() == key))
+            .unwrap_or(Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE })
     }
 
     /// Nothing: the table holds no actor's type.
-    fn reach_child(&self, _: ActorId, _: &PathSegment, _: KindId) -> Option<Seated> {
+    fn reach_child(&self, _: ActorId, _: &PathSegment, _: aethereal_data::KindKey) -> Option<Seated> {
         None
     }
 
@@ -355,7 +357,7 @@ fn a_child_this_turn_stood_up_is_found_beneath_its_actor_and_no_other() {
     assert_eq!(turn.child::<Leaf>(me, &0), Some(leaf));
     assert_eq!(turn.child::<Leaf>(me, &1), None, "no leaf stands at that key");
     assert_eq!(turn.child::<Leaf>(other, &0), None, "the leaf stands beneath this actor");
-    assert_eq!(turn.seat.found_child(ME.id, &PathSegment::new(Leaf::NAME, &0u64), KindId::of::<Poke>()), None);
+    assert_eq!(turn.seat.found_child(ME.id, &PathSegment::new(Leaf::NAME, &0u64), Poke::KEY), None);
 }
 
 #[test]

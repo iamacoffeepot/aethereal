@@ -7,9 +7,9 @@ use super::to::{Lives, Toward, Vantage};
 use super::{Logger, Mailing};
 use crate::Actor;
 use crate::{
-    ActorRef, Answer, ChildOf, Declared, DependsOn, Due, Ended, ErasedActorRef, Fault, Given, Handle, Instances, Job,
-    JobId, Keeps, Level, Listed, On, ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Resource,
-    Seated, Stage, Table, Time, Unrun, Watchable, What, Within,
+    ActorRef, Answer, ChildOf, Declared, Due, Ended, ErasedActorRef, Fault, Findable, Given, Handle, Instances, Job,
+    JobId, Keeps, Level, Listed, On, ParentOf, Parented, ProtocolRef, Reachable, Receives, Resource, Seated, Stage,
+    Table, Time, Unrun, Watchable, What, Within,
 };
 use crate::{Buffer, Bytes, Pool, Publisher};
 #[cfg(feature = "std")]
@@ -123,11 +123,8 @@ impl<Me> Beginning<'_, Me> {
     /// its setup's order, each begun and live before the next is made, so a root finds a root its setup makes before
     /// it and none for one made after it (ADR-0022).
     #[must_use]
-    pub fn found<L: ChildOf + PathTo, I>(&self, path: &Path<L>) -> Option<ActorRef<L>>
-    where
-        Me: DependsOn<L, I>,
-    {
-        self.seat.found(path.names(), KindId::of::<L>()).map(ActorRef::new)
+    pub fn found<P: Findable<Me, I>, I>(&self, path: &P) -> Option<P::Found> {
+        path.find(&Vantage::new(&self.seat))
     }
 
     /// The child of type `C` under `key` beneath the actor `parent` refers to, when one is live there, as a resolve
@@ -137,7 +134,7 @@ impl<Me> Beginning<'_, Me> {
     #[must_use]
     pub fn child<C: ChildOf>(&self, parent: impl ParentOf<C>, key: &C::Key) -> Option<ActorRef<C>> {
         let segment = PathSegment::new(C::NAME, key);
-        let found = self.seat.found_child(parent.seated().id, &segment, KindId::of::<C>())?;
+        let found = self.seat.found_child(parent.seated().id, &segment, C::KEY)?;
 
         Some(ActorRef::new(found))
     }

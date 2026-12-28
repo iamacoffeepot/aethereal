@@ -10,8 +10,8 @@ pub use relative::{Child, Parent, child, parent};
 pub use roots::{HasRoot, Here, MadeAfter, NeedsIn, Ordered, Placed, There};
 pub use walk::{Fits, Follow, HoldsRoot, Skip, Walked};
 
-use crate::{ChildOf, Top};
-use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName, PathSegment, Then};
+use crate::{ChildOf, Conforms, Listed, Relying, Top};
+use aethereal_data::{ActorKey, ActorPath, Keyed, KindKey, KindName, PathSegment, Then};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -255,6 +255,20 @@ pub enum Beneath {
 }
 
 impl Beneath {
+    /// Copies a compile-time static `Beneath` in a `const` context.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime-owned guest segment.
+    #[must_use]
+    pub const fn copy_static(&self) -> Self {
+        match self {
+            Self::Top => Self::Top,
+            Self::Type(above) => Self::Type(above),
+            Self::Owned(_) => panic!("copy_static only runs on compile-time static segments"),
+        }
+    }
+
     /// The segment directly above, when not at the top.
     #[must_use]
     pub fn as_segment(&self) -> Option<&TypeSegment> {
@@ -278,18 +292,67 @@ impl PartialEq for Beneath {
 
 impl Eq for Beneath {}
 
-/// One segment of a typed path as a declaration holds it: its type's name and kind, whether it is keyed, and what it
-/// stands beneath. The keys are the send's, not the declaration's.
+/// Protocol reliances frozen onto a [`TypeSegment`]: static for native actors, owned boxed slice for guest sections.
+#[derive(Debug, Clone)]
+pub enum RelyingSlice {
+    Static(&'static [Relying]),
+    Owned(Box<[Relying]>),
+}
+
+impl RelyingSlice {
+    /// The reliances as a slice.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Relying] {
+        match self {
+            Self::Static(slice) => slice,
+            Self::Owned(slice) => slice,
+        }
+    }
+
+    /// The static reliances of a compile-time segment: for `const` section serialization.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime-owned guest segment rather than a compile-time static segment.
+    #[must_use]
+    pub const fn built(&self) -> &'static [Relying] {
+        match self {
+            Self::Static(slice) => slice,
+            Self::Owned(_) => panic!("a section is written from compile-time static declarations"),
+        }
+    }
+}
+
+impl PartialEq for RelyingSlice {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for RelyingSlice {}
+
+/// One segment of a typed path as a declaration holds it: its type's name and key, whether it is keyed, what it
+/// stands beneath, and the frozen protocol reliances expected of the actor at this segment (ADR-0006, ADR-0022).
+/// The keys are the send's, not the declaration's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeSegment {
     pub name: KindName,
-    /// The type's kind: what the actor at the place must be (ADR-0006).
-    pub kind: KindId,
+    /// The type's key: name-based for named non-generic actors, id-based for generic actors (ADR-0006).
+    pub key: KindKey,
     pub keyed: Keyed,
     pub beneath: Beneath,
+    /// Protocol reliances frozen for the actor at this segment: populated on a dependency's leaf segment, empty on
+    /// ancestor segments above it.
+    pub relying: RelyingSlice,
 }
 
 impl TypeSegment {
+    /// The frozen protocol reliances expected of the actor at this segment.
+    #[must_use]
+    pub fn relying(&self) -> &[Relying] {
+        self.relying.as_slice()
+    }
+
     /// The segment at the top of the typed path this one ends: its root's.
     #[must_use]
     pub fn root(&self) -> &Self {
@@ -354,9 +417,10 @@ where
 {
     const OF: TypeSegment = TypeSegment {
         name: T::NAME,
-        kind: KindId::of::<T>(),
+        key: T::KEY,
         keyed: <T::Key as ActorKey>::KEYED,
         beneath: <T::Parent as PathTo>::BENEATH,
+        relying: RelyingSlice::Static(&[]),
     };
 }
 
@@ -376,6 +440,212 @@ impl<L> Clone for Path<L> {
 }
 
 impl<L> Path<L> {
+    /// The path, as its names spell it.
+    #[must_use]
+    pub const fn names(&self) -> &ActorPath {
+        &self.path
+    }
+
+    /// The same typed path, narrowed to the protocol `P` that `L` [`Conforms`] to (ADR-0016, ADR-0022).
+    ///
+    /// A caller declaring `depends(L: P)` addresses `L` through this narrowed path, freezing only `P`'s reliances so
+    /// unrelated handlers evolving on `L` never break compatibility.
+    #[must_use]
+    pub fn protocol<P>(self) -> ProtocolPath<L, P>
+    where
+        L: Conforms<P>,
+        P: Listed,
+    {
+        ProtocolPath { path: self.path, of: PhantomData }
+    }
+}
+
+/// A typed path to the actor of type `L`, narrowed to the protocol `P` (ADR-0016, ADR-0022).
+///
+/// Serves both as the value produced by [`Path::protocol`] for sends, asks, watches, and `turn.found` (yielding a
+/// [`ProtocolRef<P>`](crate::ProtocolRef)), and as the type placed in `Actor::Depends` by `#[actor(depends(L: P))]`.
+///
+/// A caller declaring `depends(Host: OnlyPoke)` sends and finds through the narrowed path:
+///
+/// ```
+/// # use aethereal_actor::{Fault, ProtocolRef, Turn, actor, path, protocol};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.poke")]
+/// # struct Poke;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.extra")]
+/// # struct Extra;
+/// #
+/// # #[protocol(Poke)]
+/// # struct OnlyPoke;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.host")]
+/// # struct Host;
+/// #
+/// # #[actor]
+/// # impl Host {
+/// #     fn begin(host: Self) -> Result<Self, Fault> { Ok(host) }
+/// #     #[tell] fn poke(&mut self, _: Poke) -> Result<(), Fault> { Ok(()) }
+/// #     #[tell] fn extra(&mut self, _: Extra) -> Result<(), Fault> { Ok(()) }
+/// # }
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.caller")]
+/// # struct Caller;
+/// #
+/// #[actor(depends(Host: OnlyPoke))]
+/// impl Caller {
+///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
+///
+///     #[tell]
+///     fn poke(&mut self, _: Poke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+///         let narrowed = path::<Host>(()).protocol::<OnlyPoke>();
+///         let _found: Option<ProtocolRef<OnlyPoke>> = turn.found(&narrowed);
+///         turn.to(narrowed).send(&Poke)?;
+///
+///         Ok(())
+///     }
+/// }
+/// ```
+///
+/// A narrowed dependency does not admit un-narrowed `path::<Host>(())`:
+///
+/// ```compile_fail
+/// # use aethereal_actor::{Fault, Turn, actor, path, protocol};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.poke")]
+/// # struct Poke;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.extra")]
+/// # struct Extra;
+/// #
+/// # #[protocol(Poke)]
+/// # struct OnlyPoke;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.host")]
+/// # struct Host;
+/// #
+/// # #[actor]
+/// # impl Host {
+/// #     fn begin(host: Self) -> Result<Self, Fault> { Ok(host) }
+/// #     #[tell] fn poke(&mut self, _: Poke) -> Result<(), Fault> { Ok(()) }
+/// #     #[tell] fn extra(&mut self, _: Extra) -> Result<(), Fault> { Ok(()) }
+/// # }
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.caller")]
+/// # struct Caller;
+/// #
+/// #[actor(depends(Host: OnlyPoke))]
+/// impl Caller {
+///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
+///
+///     #[tell]
+///     fn poke(&mut self, _: Poke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+///         turn.to(path::<Host>(())).send(&Extra)?;
+///
+///         Ok(())
+///     }
+/// }
+/// ```
+///
+/// Sending a kind outside the narrowed protocol does not build:
+///
+/// ```compile_fail
+/// # use aethereal_actor::{Fault, Turn, actor, path, protocol};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.poke")]
+/// # struct Poke;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.extra")]
+/// # struct Extra;
+/// #
+/// # #[protocol(Poke)]
+/// # struct OnlyPoke;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.host")]
+/// # struct Host;
+/// #
+/// # #[actor]
+/// # impl Host {
+/// #     fn begin(host: Self) -> Result<Self, Fault> { Ok(host) }
+/// #     #[tell] fn poke(&mut self, _: Poke) -> Result<(), Fault> { Ok(()) }
+/// #     #[tell] fn extra(&mut self, _: Extra) -> Result<(), Fault> { Ok(()) }
+/// # }
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.caller")]
+/// # struct Caller;
+/// #
+/// #[actor(depends(Host: OnlyPoke))]
+/// impl Caller {
+///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
+///
+///     #[tell]
+///     fn poke(&mut self, _: Poke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+///         turn.to(path::<Host>(()).protocol::<OnlyPoke>()).send(&Extra)?;
+///
+///         Ok(())
+///     }
+/// }
+/// ```
+///
+/// Narrowing to a protocol that the target does not conform to does not build:
+///
+/// ```compile_fail
+/// # use aethereal_actor::{Fault, actor, protocol};
+/// # use aethereal_data::Plain;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.unhandled")]
+/// # struct Unhandled;
+/// #
+/// # #[protocol(Unhandled)]
+/// # struct MissingProto;
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.host")]
+/// # struct Host;
+/// #
+/// # #[actor]
+/// # impl Host {
+/// #     fn begin(host: Self) -> Result<Self, Fault> { Ok(host) }
+/// # }
+/// #
+/// # #[derive(Plain)]
+/// # #[kind(name = "aether.doc.narrow.caller")]
+/// # struct Caller;
+/// #
+/// #[actor(depends(Host: MissingProto))]
+/// impl Caller {
+///     fn begin(caller: Self) -> Result<Self, Fault> { Ok(caller) }
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProtocolPath<L, P> {
+    path: ActorPath,
+    of: PhantomData<fn() -> (L, P)>,
+}
+
+impl<L, P> Clone for ProtocolPath<L, P> {
+    fn clone(&self) -> Self {
+        Self { path: self.path.clone(), of: PhantomData }
+    }
+}
+
+impl<L, P> ProtocolPath<L, P> {
     /// The path, as its names spell it.
     #[must_use]
     pub const fn names(&self) -> &ActorPath {

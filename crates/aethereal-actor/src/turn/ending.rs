@@ -13,7 +13,7 @@ use crate::{
 };
 #[cfg(feature = "std")]
 use aethereal_data::Digest;
-use aethereal_data::{ActorPath, Encode, EncodeError, Kind, KindId, PathSegment};
+use aethereal_data::{ActorPath, Encode, EncodeError, Kind, PathSegment};
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
@@ -184,7 +184,7 @@ impl<Me> Ending<'_, Me> {
     #[must_use]
     pub fn child<C: ChildOf>(&self, parent: impl ParentOf<C>, key: &C::Key) -> Option<ActorRef<C>> {
         let segment = PathSegment::new(C::NAME, key);
-        let found = self.seat.found_child(parent.seated().id, &segment, KindId::of::<C>())?;
+        let found = self.seat.found_child(parent.seated().id, &segment, C::KEY)?;
 
         Some(ActorRef::new(found))
     }

@@ -222,9 +222,13 @@ impl Engine {
             return Err(Refused::KeyTaken);
         }
         self.staged(from.declared())?;
-        let live = |path: &ActorPath, kind| self.table.holds(path, kind);
-        if let Some(segment) = from.declared().missing(live) {
-            return Err(Refused::Missing(segment.name.clone()));
+        let check =
+            |path: &ActorPath, key, relying: &[aethereal_actor::Relying]| self.table.holds_protocol(path, key, relying);
+        if let Some((segment, why)) = from.declared().missing(check) {
+            return Err(match why {
+                aethereal_actor::Unreached::Missing => Refused::Missing(segment.name.clone()),
+                aethereal_actor::Unreached::Incompatible => Refused::Incompatible(segment.name.clone()),
+            });
         }
 
         // Mail sent between steps is read in the next step, with the mail the last step's turns sent. The root sits in

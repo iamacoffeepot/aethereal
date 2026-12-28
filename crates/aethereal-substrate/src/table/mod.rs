@@ -13,16 +13,16 @@ use aethereal_actor::{
     BlobId, Bytes, DeclaredRef, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time, WallTime,
 };
 use aethereal_data::Digest;
-use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
+use aethereal_data::{ActorId, ActorPath, KindId, KindKey, KindName, PathSegment};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 use std::num::NonZeroUsize;
 
-/// The actor `path` names in `table`, and its seat, when one of kind `kind` is live there; otherwise the place, the id
-/// the engine computes for it, in no seat (ADR-0022).
-pub fn reach(table: &impl Table, path: &ActorPath, kind: KindId) -> Seated {
-    let is_kind = |seated: &Seated| table.declared(seated.id).is_some_and(|declared| declared.id() == kind);
-    let reached = table.resolve(path).filter(is_kind);
+/// The actor `path` names in `table`, and its seat, when one of key `key` is live there; otherwise the place, the id
+/// the engine computes for it, in no seat (ADR-0006, ADR-0022).
+pub fn reach(table: &impl Table, path: &ActorPath, key: KindKey) -> Seated {
+    let is_key = |seated: &Seated| table.declared(seated.id).is_some_and(|declared| declared.key() == key);
+    let reached = table.resolve(path).filter(is_key);
 
     reached.unwrap_or_else(|| Seated { id: path_id(path), seat: SeatNumber::NOWHERE })
 }
@@ -35,14 +35,14 @@ impl Table for ActorTable {
         Some(Seated { id, seat: Self::seat(self, id)? })
     }
 
-    fn reach(&self, path: &ActorPath, kind: KindId) -> Seated {
-        reach(self, path, kind)
+    fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
+        reach(self, path, key)
     }
 
-    fn reach_child(&self, parent: ActorId, segment: &PathSegment, kind: KindId) -> Option<Seated> {
+    fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
         let id = child_id(parent, segment);
-        let is_kind = self.entry(id).is_some_and(|entry| entry.declared().id() == kind);
-        if !is_kind {
+        let is_key = self.entry(id).is_some_and(|entry| entry.declared().key() == key);
+        if !is_key {
             return None;
         }
 

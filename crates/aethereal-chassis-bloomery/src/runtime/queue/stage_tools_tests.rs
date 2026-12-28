@@ -157,7 +157,7 @@ impl LivePianoStage {
 
 fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Headless>, key: u64) -> ActorRef<T> {
     let actor_path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().id()) else {
+    let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().key()) else {
         panic!("missing keyed root {} ({key})", T::NAME);
     };
     ActorRef::found(seated)

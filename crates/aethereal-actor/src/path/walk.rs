@@ -142,8 +142,8 @@
 //! ```
 
 use super::{Here, There};
-use crate::declared::{ByName, Each, Many, One, TypeList};
-use crate::{Actor, ChildOf, Placement, Rooted};
+use crate::declared::{ByName, Each, Many, Narrow, One, TypeList};
+use crate::{Actor, ChildOf, Placement, ProtocolPath, Rooted};
 
 /// A program's roots, a list, `()` for none and `(R, S)` for the root `R` listed after those of `S`, fit every type the
 /// program walks to from them, at `I`, which the compiler infers: each type each root spawns, however deep, depends
@@ -179,6 +179,8 @@ impl<Me, S, L: TypeList, I> DependsAmong<Me, S, I> for L where L::Form: DependsB
 pub trait DependsBy<L, Me, S, I> {}
 
 impl<L: Rooted, Me, S: HoldsRoot<Me, L, L::Root, I>, I> DependsBy<L, Me, S, I> for One {}
+
+impl<L: Rooted, P, Me, S: HoldsRoot<Me, L, L::Root, I>, I> DependsBy<ProtocolPath<L, P>, Me, S, I> for Narrow {}
 
 impl<L: DependsEach<Me, S, I>, Me, S, I> DependsBy<L, Me, S, I> for Many {}
 

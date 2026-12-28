@@ -368,6 +368,9 @@ fn sandbox_refusal_text(kind: &KindName, refused: &Refused) -> Str {
         }
         Refused::Config => text!("`{kind}` is not configured by `PinConfig` (`aether.ui.pin_config`)"),
         Refused::Missing(root) => text!("`{kind}` depends on missing root `{root}`"),
+        Refused::Incompatible(root) => {
+            text!("`{kind}` relies on a protocol that live root `{root}` does not keep")
+        }
         Refused::Began(fault) => text!("`{kind}` failed in `begin`: {fault:?}"),
         other => text!("`{kind}` could not be opened in a sandbox: {other:?}"),
     }

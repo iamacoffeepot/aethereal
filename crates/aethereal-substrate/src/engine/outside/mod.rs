@@ -37,6 +37,7 @@ impl Outside {
 static DECLARED: Declared = Declared::taking_every_kind(
     Outside::NAME,
     KindId::of::<Outside>(),
+    Outside::KEY,
     StateSchema::of::<Outside>(),
     KindId::of::<<Outside as Actor>::Config>(),
 );
@@ -369,7 +370,7 @@ impl Engine {
         let declared = &DECLARED;
         self.recording = true;
         self.add_root_made(&segment, Code::Linked(declared), Vec::new(), |_, _, _, _, _, _| Ok(Box::new(taking)))?;
-        let seated = table::reach(&self.table, &ActorPath::from_root(&segment), declared.id());
+        let seated = table::reach(&self.table, &ActorPath::from_root(&segment), declared.key());
 
         Ok((seated, arrivals))
     }

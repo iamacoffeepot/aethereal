@@ -87,8 +87,8 @@
 //! ready(PhantomData::<(Lighthouse, (Lookout, ()))>);
 //! ```
 
-use crate::declared::{Each, Many, One, TypeList};
-use crate::{Actor, ChildOf, Top};
+use crate::declared::{Each, Many, Narrow, One, TypeList};
+use crate::{Actor, ChildOf, ProtocolPath, Top};
 use aethereal_data::{ActorKey, Instanced, Singleton};
 use core::marker::PhantomData;
 
@@ -140,6 +140,11 @@ impl<S, L: TypeList, I> NeedsIn<S, I> for L where L::Form: NeedsBy<L, S, I> {}
 pub trait NeedsBy<L, S, I> {}
 
 impl<L: ChildOf, S, I> NeedsBy<L, S, I> for One where (L::Parent, <L::Key as ActorKey>::Keying): Placed<L, S, I> {}
+
+impl<L: ChildOf, P, S, I> NeedsBy<ProtocolPath<L, P>, S, I> for Narrow where
+    (L::Parent, <L::Key as ActorKey>::Keying): Placed<L, S, I>
+{
+}
 
 impl<L: NeedsEach<S, I>, S, I> NeedsBy<L, S, I> for Many {}
 

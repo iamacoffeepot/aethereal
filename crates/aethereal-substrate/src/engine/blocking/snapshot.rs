@@ -3,7 +3,7 @@
 
 use crate::{child_id, path_id};
 use aethereal_actor::{Above, BlobId, Bytes, DeclaredRef, SeatNumber, Seated, Stored, Table, Time, WallTime};
-use aethereal_data::{ActorId, ActorPath, Digest, KindId, KindName, PathSegment};
+use aethereal_data::{ActorId, ActorPath, Digest, KindId, KindKey, KindName, PathSegment};
 use std::sync::Arc;
 
 /// What a blocking turn reads of the engine: the step's time, the actors it reaches without a lookup of its own, and
@@ -130,17 +130,17 @@ impl Table for Snapshot {
         self.known.iter().find(|known| known.path == *path).map(|known| known.seated)
     }
 
-    fn reach(&self, path: &ActorPath, kind: KindId) -> Seated {
+    fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
         let id = path_id(path);
-        let found = self.by_id(id).filter(|known| known.declared.id() == kind);
+        let found = self.by_id(id).filter(|known| known.declared.key() == key);
 
         found.map_or(Seated { id, seat: SeatNumber::NOWHERE }, |known| known.seated)
     }
 
-    fn reach_child(&self, parent: ActorId, segment: &PathSegment, kind: KindId) -> Option<Seated> {
+    fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
         let id = child_id(parent, segment);
 
-        self.by_id(id).filter(|known| known.declared.id() == kind).map(|known| known.seated)
+        self.by_id(id).filter(|known| known.declared.key() == key).map(|known| known.seated)
     }
 
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId {

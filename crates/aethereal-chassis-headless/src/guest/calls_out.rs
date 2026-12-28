@@ -8,7 +8,7 @@ use aethereal_actor::records::{Naming, Span, Spawning, refusal};
 use aethereal_actor::{
     BlobId, Cancels, Check, HolderSet, Proof, ProtocolId, RecentWire, Refused, Relying, SeatNumber, Seated,
 };
-use aethereal_data::{ActorId, ActorPath, Budget, KindId, KindName, from_bytes, to_bytes};
+use aethereal_data::{ActorId, ActorPath, Budget, KindId, KindKey, KindName, from_bytes, to_bytes};
 use std::mem;
 use std::ptr::NonNull;
 use wasmtime::{Caller, Linker, Memory, Store};
@@ -96,16 +96,16 @@ pub(super) fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "aethereal",
         "aethereal_reach",
-        |mut caller: Caller<'_, Lending>, at: u32, len: u32, kind: u64, seated: u32| {
+        |mut caller: Caller<'_, Lending>, at: u32, len: u32, key: u64, seated: u32| {
             let path = guest_bytes(&mut caller, Span { at, len });
             let path = path.and_then(|path| from_bytes::<ActorPath>(&path, &mut Budget::new(1 << 16)).ok());
-            let kind = from_bytes::<KindId>(&kind.to_le_bytes(), &mut Budget::new(8)).ok();
-            // A path or kind the guest wrote that does not read back reaches no actor. One that reads back stands
+            let key = from_bytes::<KindKey>(&key.to_le_bytes(), &mut Budget::new(8)).ok();
+            // A path or key the guest wrote that does not read back reaches no actor. One that reads back stands
             // beneath a root of a type the guest's code depends on, as a native build checks: the call traps, and the
             // turn fails, where it does not (ADR-0059).
             let reached = answer(&mut caller, |answering| {
                 let nowhere = Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE };
-                let (Some(path), Some(kind)) = (path, kind) else {
+                let (Some(path), Some(key)) = (path, key) else {
                     return Ok(nowhere);
                 };
                 if !answering.depends_beneath(&path) {
@@ -114,7 +114,7 @@ pub(super) fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
                     ));
                 }
 
-                Ok(answering.table.reach(&path, kind))
+                Ok(answering.table.reach(&path, key))
             })??;
 
             write_seated(&mut caller, reached, seated)
@@ -123,16 +123,16 @@ pub(super) fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "aethereal",
         "aethereal_reach_child",
-        |mut caller: Caller<'_, Lending>, parent: u64, at: u32, len: u32, kind: u64, seated: u32| {
+        |mut caller: Caller<'_, Lending>, parent: u64, at: u32, len: u32, key: u64, seated: u32| {
             let naming = guest_bytes(&mut caller, Span { at, len });
             let naming = naming.and_then(|naming| from_bytes::<Naming>(&naming, &mut Budget::new(1 << 10)).ok());
-            let kind = from_bytes::<KindId>(&kind.to_le_bytes(), &mut Budget::new(8)).ok();
-            // A segment or kind the guest wrote that does not read back finds no child.
+            let key = from_bytes::<KindKey>(&key.to_le_bytes(), &mut Budget::new(8)).ok();
+            // A segment or key the guest wrote that does not read back finds no child.
             let found = answer(&mut caller, |answering| {
-                let (Some(naming), Some(kind)) = (naming, kind) else {
+                let (Some(naming), Some(key)) = (naming, key) else {
                     return None;
                 };
-                answering.table.reach_child(ActorId::new(parent), &naming.segment(), kind)
+                answering.table.reach_child(ActorId::new(parent), &naming.segment(), key)
             })?;
             let Some(found) = found else {
                 return Ok(0);
@@ -169,6 +169,21 @@ pub(super) fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
 
 /// Links the calls out by which a guest's proof relies on the actor it proves into `linker` (ADR-0054).
 pub(super) fn relies_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_keeps",
+        |mut caller: Caller<'_, Lending>, id: u64, at: u32, len: u32| {
+            let actor = ActorId::new(id);
+            answer_reading(&mut caller, Span { at, len }, |answering, written| {
+                let Some(mut relying) = written.and_then(Relying::read_all) else {
+                    return 0;
+                };
+                let keeps = answering.table.declared(actor).is_some_and(|declared| relying.all(|r| declared.keeps(r)));
+
+                u32::from(keeps)
+            })
+        },
+    )?;
     linker.func_wrap(
         "aethereal",
         "aethereal_proves",

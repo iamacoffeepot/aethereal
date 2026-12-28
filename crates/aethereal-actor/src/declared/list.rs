@@ -32,8 +32,16 @@ pub enum Many {}
 /// lists one: the walk does not follow it, and a list of what an actor depends on that holds one does not build.
 pub enum ByName {}
 
+/// The form of a narrowed typed-path dependency, [`ProtocolPath<L, P>`](crate::ProtocolPath): a target actor type
+/// narrowed to a protocol it conforms to, freezing only that protocol's reliances (ADR-0022, ADR-0059).
+pub enum Narrow {}
+
 impl<T: ChildOf> TypeList for T {
     type Form = One;
+}
+
+impl<L, P> TypeList for crate::ProtocolPath<L, P> {
+    type Form = Narrow;
 }
 
 impl TypeList for () {

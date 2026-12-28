@@ -9,7 +9,7 @@ use aethereal_actor::{
     Source, Table,
 };
 use aethereal_data::config::RootSettings;
-use aethereal_data::{ActorId, Encode, Kind, KindId};
+use aethereal_data::{ActorId, Encode, Kind};
 use core::marker::PhantomData;
 use core::time::Duration;
 
@@ -183,7 +183,7 @@ impl<'host, H: Host, A: Root> Bootstrapping<'host, H, A> {
         L: ChildOf + PathTo + Rooted,
         L::Root: FoundBy<L, A>,
     {
-        self.stage.engine.table().found(path.names(), KindId::of::<L>()).map(ActorRef::found)
+        self.stage.engine.table().found(path.names(), L::KEY).map(ActorRef::found)
     }
 
     /// Hands `value` in, for the root's config to carry, as [`Engine::hand`](crate::Engine::hand) does.

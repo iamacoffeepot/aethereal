@@ -28,11 +28,11 @@ impl Table for Typed {
         None
     }
 
-    fn reach(&self, _: &ActorPath, _: KindId) -> Seated {
+    fn reach(&self, _: &ActorPath, _: KindKey) -> Seated {
         Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE }
     }
 
-    fn reach_child(&self, _: ActorId, _: &PathSegment, _: KindId) -> Option<Seated> {
+    fn reach_child(&self, _: ActorId, _: &PathSegment, _: KindKey) -> Option<Seated> {
         None
     }
 
@@ -296,6 +296,7 @@ fn a_declaration_that_depends_on_two_types_of_one_root_does_not_hold() {
     let twice = Declared::new(
         Keeper::NAME,
         KindId::of::<Keeper>(),
+        Keeper::KEY,
         StateSchema::of::<Keeper>(),
         KindId::of::<Kept>(),
         Keyed::Singleton,
@@ -337,6 +338,7 @@ fn the_spawn_check_finds_a_dependency_of_singletons_not_live_and_passes_a_keyed_
     let slotted = Declared::new(
         Keeper::NAME,
         KindId::of::<Keeper>(),
+        Keeper::KEY,
         StateSchema::of::<Keeper>(),
         KindId::of::<Kept>(),
         Keyed::Singleton,
@@ -345,10 +347,10 @@ fn the_spawn_check_finds_a_dependency_of_singletons_not_live_and_passes_a_keyed_
         &[],
         &[],
     );
-    let nothing_live = |_: &ActorPath, _: KindId| false;
+    let nothing_live = |_: &ActorPath, _: KindKey, _: &[Relying]| Err(Unreached::Missing);
 
-    assert_eq!(Declared::of::<Keeper>().missing(nothing_live), Some(Last::<Shelf>::SEGMENT));
-    assert_eq!(Declared::of::<Keeper>().missing(|_, _| true), None);
+    assert_eq!(Declared::of::<Keeper>().missing(nothing_live), Some((Last::<Shelf>::SEGMENT, Unreached::Missing)));
+    assert_eq!(Declared::of::<Keeper>().missing(|_, _, _| Ok(())), None);
     assert_eq!(slotted.missing(nothing_live), None);
 }
 
@@ -392,7 +394,7 @@ fn only_a_type_the_program_declares_is_native_not_a_guests_of_its_id_nor_the_out
     };
     let by_guest: Vec<DeclaredRef> = made.iter().map(section::Made::to_declared).collect();
     let id = KindId::of::<Keeper>();
-    let outside = Declared::taking_every_kind(Keeper::NAME, id, StateSchema::of::<Keeper>(), id);
+    let outside = Declared::taking_every_kind(Keeper::NAME, id, Keeper::KEY, StateSchema::of::<Keeper>(), id);
 
     assert!(Declared::of::<Keeper>().is_native());
     assert_eq!(by_guest[0].id(), id, "the guest's section names the native type's id");
