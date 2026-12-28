@@ -22,6 +22,7 @@ impl Desk {
         if !self.archived_stages.contains(&project) {
             self.archived_stages.push(project);
         }
+        self.drawer_cache.stage_upgrades.clear_porting(project);
         self.archive_project_scoped_agents(project, turn)?;
         if self.active_stage_id() == stage_id {
             let next_active = entries
@@ -84,6 +85,7 @@ impl Desk {
         if !self.deleted_stages.contains(&project) {
             self.deleted_stages.push(project);
         }
+        self.drawer_cache.stage_upgrades.clear_porting(project);
         self.archive_project_scoped_agents(project, turn)?;
         if !self.has_archived_projects() {
             self.archived_section_open = false;
