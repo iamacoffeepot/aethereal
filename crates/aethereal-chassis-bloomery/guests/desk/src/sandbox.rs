@@ -8,9 +8,10 @@ use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, ReadStageSnapshot, StageAction,
-    StageAgentApplyOutcome, StageBus, StageBusCommand, StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase,
-    WorkerJob, WorkerPhase, apply_stage_agent_action, apply_stage_git_action, apply_stage_swarm_action,
+    CostProofTier, CostSummary, HeadRef, MergeStatus, PatchDiffStats, ProjectId, QueuedPatch, ReadStageSnapshot,
+    StageAction, StageAgentApplyOutcome, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageState,
+    SteeringCadence, TrajectoryPhase, WorkerJob, WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
+    apply_stage_swarm_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -70,27 +71,47 @@ impl Desk {
 
     /// Executes a [`StageBusCommand`] purely in-memory against this sandboxed desk's local `stage_hub`, never sending
     /// any mutation to live [`StageBus`], `CorkBoard`, or `QueueBridge`.
-    fn sandbox_select_stage(&mut self, selected: &Str) {
-        let resolved = if selected.is_empty() {
-            Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID)
+    fn sandbox_create_blank_stage(&mut self, title: &Str, min_project: ProjectId) {
+        let project = self.next_fresh_project_id().max(min_project);
+        let id = StageId::Project(project);
+        let label = if title.is_empty() {
+            project.codename()
         } else {
-            selected.clone()
+            title.clone()
         };
-        self.stage_hub.active_stage = resolved.clone();
         for stage in &mut self.stage_hub.stages {
-            stage.active = stage.id == resolved;
+            stage.active = false;
+        }
+        self.stage_hub.stages.push(StageState {
+            id,
+            title: label,
+            summary: Str::from_static("Blank sandbox stage"),
+            actions: Vec::new(),
+            paused: false,
+            active: true,
+            tick: 0,
+            is_blank: true,
+        });
+        self.stage_hub.active_stage = id;
+    }
+
+    fn sandbox_select_stage(&mut self, selected: StageId) {
+        self.stage_hub.active_stage = selected;
+        for stage in &mut self.stage_hub.stages {
+            stage.active = stage.id == selected;
         }
     }
 
     /// Registers or updates an imported `.bloom` stage purely in-memory inside this offscreen sandbox.
-    fn sandbox_register_imported_stage(&mut self, id: &Str, title: &Str, summary: &Str, activate: bool) {
-        if let Some(existing) = self.stage_hub.stages.iter_mut().find(|s| s.id == *id) {
+    fn sandbox_register_imported_stage(&mut self, project: ProjectId, title: &Str, summary: &Str, activate: bool) {
+        let id = StageId::Project(project);
+        if let Some(existing) = self.stage_hub.stages.iter_mut().find(|s| s.id == id) {
             existing.title = title.clone();
             existing.summary = summary.clone();
             existing.is_blank = false;
         } else {
             self.stage_hub.stages.push(StageState {
-                id: id.clone(),
+                id,
                 title: title.clone(),
                 summary: summary.clone(),
                 actions: Vec::new(),
@@ -107,52 +128,55 @@ impl Desk {
 
     pub fn apply_sandbox_stage_command(&mut self, command: &StageBusCommand) {
         match command {
-            StageBusCommand::SelectStage(selected) => self.sandbox_select_stage(selected),
+            StageBusCommand::SelectStage(selected) => self.sandbox_select_stage(*selected),
             StageBusCommand::RegisterImportedStage { id, title, summary, activate } => {
-                self.sandbox_register_imported_stage(id, title, summary, *activate);
+                self.sandbox_register_imported_stage(*id, title, summary, *activate);
             }
             StageBusCommand::CreateBlankStage { title } => {
-                let next_number = self.stage_hub.stages.len() + 1;
-                let id = text!("sandbox-stage-{next_number}");
-                let label = if title.is_empty() {
-                    text!("Untitled {next_number}")
-                } else {
-                    title.clone()
-                };
-                for stage in &mut self.stage_hub.stages {
-                    stage.active = false;
+                self.sandbox_create_blank_stage(title, ProjectId::new(1));
+            }
+            StageBusCommand::CreateBlankStageAt { title, min_project } => {
+                self.sandbox_create_blank_stage(title, *min_project);
+            }
+            StageBusCommand::RegisterRestoredStage { id, title } => {
+                let stage_id = StageId::Project(*id);
+                if !self.stage_hub.stages.iter().any(|stage| stage.id == stage_id) {
+                    let label = if title.is_empty() {
+                        id.codename()
+                    } else {
+                        title.clone()
+                    };
+                    self.stage_hub.stages.push(StageState {
+                        id: stage_id,
+                        title: label,
+                        summary: Str::from_static("Restored stage"),
+                        actions: Vec::new(),
+                        paused: false,
+                        active: self.stage_hub.active_stage == stage_id,
+                        tick: 0,
+                        is_blank: false,
+                    });
                 }
-                self.stage_hub.stages.push(StageState {
-                    id: id.clone(),
-                    title: label,
-                    summary: Str::from_static("Blank sandbox stage"),
-                    actions: Vec::new(),
-                    paused: false,
-                    active: true,
-                    tick: 0,
-                    is_blank: true,
-                });
-                self.stage_hub.active_stage = id;
             }
             StageBusCommand::RenameStage { id, title } => {
-                if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == *id) {
+                if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == StageId::Project(*id)) {
                     stage.title = title.clone();
                 }
             }
             StageBusCommand::SetPaused(paused) => {
-                let active = self.stage_hub.active_stage.clone();
+                let active = self.stage_hub.active_stage;
                 if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
                     stage.paused = *paused;
                 }
             }
             StageBusCommand::StepFrames(count) => {
-                let active = self.stage_hub.active_stage.clone();
+                let active = self.stage_hub.active_stage;
                 if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
                     stage.tick = stage.tick.saturating_add(u64::from(*count));
                 }
             }
             StageBusCommand::TriggerAction { stage, action } => {
-                if let Some(item) = self.stage_hub.stages.iter_mut().find(|item| item.id == *stage) {
+                if let Some(item) = self.stage_hub.stages.iter_mut().find(|item| item.id == StageId::Project(*stage)) {
                     for candidate in &mut item.actions {
                         if candidate.id == *action {
                             candidate.active = !candidate.active;
@@ -346,7 +370,7 @@ impl Desk {
         let mut hub = stress_stage_hub_snapshot();
         for idx in 1..=22_u32 {
             hub.stages.push(StageState {
-                id: text!("scale-stage-{idx:02}"),
+                id: StageId::Project(ProjectId::new(100 + idx)),
                 title: text!("Scaling Stress Stage #{idx:02} With Long Name"),
                 summary: text!("{} entities · 60 fps", idx * 32),
                 actions: Vec::new(),
@@ -356,13 +380,13 @@ impl Desk {
                 is_blank: false,
             });
             if idx > 10 {
-                self.archived_stages.push(text!("scale-stage-{idx:02}"));
+                self.archived_stages.push(ProjectId::new(100 + idx));
             }
         }
         for idx in 10..34_u64 {
             hub.workers.push(WorkerJob {
                 id: idx,
-                stage: Str::from_static("pong"),
+                stage: StageId::Project(ProjectId::PONG),
                 intent: text!("Scaling audit pass #{idx} checking appended list growth and scroll residency"),
                 phase: match idx % 3 {
                     0 => WorkerPhase::Editing,
@@ -378,8 +402,8 @@ impl Desk {
         for idx in 200..224_u64 {
             hub.patches.push(QueuedPatch {
                 id: idx,
-                stage: Str::from_static("pong"),
-                branch: text!("branch/scale-{idx}"),
+                stage: StageId::Project(ProjectId::PONG),
+                branch: HeadRef::Branch(text!("scale-{idx}")),
                 title: text!("Scale patch #{idx}: verify virtualized growth at 1024x720"),
                 summary: Str::from_static("Generated high-cardinality queue stress patch."),
                 files_touched: Str::from_static("guests/desk/src/view.rs"),
@@ -431,7 +455,7 @@ impl Desk {
 /// real diff lines, Sabi Cost ledger entries, and Sabi Attention items for offscreen UX stress testing.
 fn stress_stage_hub_snapshot() -> StageHubSnapshot {
     StageHubSnapshot {
-        active_stage: Str::from_static("pong"),
+        active_stage: StageId::Project(ProjectId::PONG),
         stages: stress_stages(),
         agents: Vec::new(),
         workers: stress_workers(),
@@ -444,7 +468,7 @@ fn stress_stage_hub_snapshot() -> StageHubSnapshot {
 fn stress_stages() -> Vec<StageState> {
     vec![
         StageState {
-            id: Str::from_static("pong"),
+            id: StageId::Project(ProjectId::PONG),
             title: Str::from_static("Pong"),
             summary: Str::from_static("Score 4 - 2 · 60 fps"),
             actions: vec![
@@ -457,7 +481,7 @@ fn stress_stages() -> Vec<StageState> {
             is_blank: false,
         },
         StageState {
-            id: Str::from_static("sandbox"),
+            id: StageId::Project(ProjectId::SANDBOX),
             title: Str::from_static("Physics Sandbox"),
             summary: Str::from_static("128 rigid bodies"),
             actions: vec![StageAction {
@@ -477,7 +501,7 @@ fn stress_workers() -> Vec<WorkerJob> {
     vec![
         WorkerJob {
             id: 1,
-            stage: Str::from_static("desk"),
+            stage: StageId::Void,
             intent: Str::from_static("Tighten Review header spacing and narrow-width overflow"),
             phase: WorkerPhase::Verifying,
             detail: Str::from_static("Running offscreen sandbox audit at 1280x720 and 800x600"),
@@ -491,7 +515,7 @@ fn stress_workers() -> Vec<WorkerJob> {
         },
         WorkerJob {
             id: 2,
-            stage: Str::from_static("pong"),
+            stage: StageId::Project(ProjectId::PONG),
             intent: Str::from_static("Add paddle hit flash and subtle court grid"),
             phase: WorkerPhase::Compiling,
             detail: Str::from_static("Compiling aethereal-bloomery-pong"),
@@ -506,7 +530,7 @@ fn stress_workers() -> Vec<WorkerJob> {
 fn stress_patches() -> Vec<QueuedPatch> {
     vec![QueuedPatch {
         id: 101,
-        stage: Str::from_static("desk"),
+        stage: StageId::Void,
         title: Str::from_static("Polish Review drawer header spacing & badge wrapping"),
         summary: Str::from_static(
             "### Review Polish\n\n\
@@ -517,7 +541,7 @@ fn stress_patches() -> Vec<QueuedPatch> {
              Row { style: review_header(self.theme), /* Discard · Preview Changes · Merge */ }\n\
              ```",
         ),
-        branch: Str::from_static("ux/review-header-polish"),
+        branch: HeadRef::Branch(Str::from_static("ux/review-header-polish")),
         files_touched: Str::from_static("guests/desk/src/review.rs, guests/desk-ui/src/styles.rs"),
         merge_status: MergeStatus::Clean,
         merge_error: Str::empty(),
@@ -564,7 +588,7 @@ fn stress_patches() -> Vec<QueuedPatch> {
             phase: TrajectoryPhase::Converging,
             items: vec![
                 AttentionItem {
-                    frame_id: Str::from_static("frame-101-a"),
+                    frame_id: aethereal_bloomery_stage::AttentionFrameId::from_external("frame-101-a"),
                     fingerprint: Str::from_static("fp-101-a"),
                     axis: Str::from_static("alloc_in_hot_view"),
                     role: AttentionFrameRole::Defect,
@@ -584,7 +608,7 @@ fn stress_patches() -> Vec<QueuedPatch> {
                     verdict: AttentionVerdict::Unrated,
                 },
                 AttentionItem {
-                    frame_id: Str::from_static("frame-101-b"),
+                    frame_id: aethereal_bloomery_stage::AttentionFrameId::from_external("frame-101-b"),
                     fingerprint: Str::from_static("fp-101-b"),
                     axis: Str::from_static("missing_tooltip_label"),
                     role: AttentionFrameRole::Hotspot,

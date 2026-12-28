@@ -5,7 +5,7 @@ use crate::live::DeskToolCall;
 use crate::{BloomModalNode, Desk, DeskNode};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_bundle::{BloomInspection, ImportBloom, ImportBloomOutcome, InspectBloom};
-use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_stage::{StageBusCommand, StageId};
 use aethereal_data::{Budget, Str, from_bytes};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 
@@ -266,12 +266,20 @@ impl Desk {
                             Level::Info,
                             format_args!(
                                 "imported .bloom '{}' (pin='{}', branch='{}')",
-                                outcome.id, outcome.pin_name, outcome.branch
+                                outcome.id,
+                                outcome.stage,
+                                outcome
+                                    .branch
+                                    .as_ref()
+                                    .map_or_else(Str::empty, aethereal_bloomery_views::HeadRef::to_ref_name)
                             ),
                         );
                         self.set_bloom_modal(BloomModalState::Closed);
                         if outcome.pinned {
-                            self.send_stage_command(&StageBusCommand::SelectStage(outcome.pin_name), turn)?;
+                            self.send_stage_command(
+                                &StageBusCommand::SelectStage(StageId::Project(outcome.stage)),
+                                turn,
+                            )?;
                         }
                     }
                     Err(why) => {

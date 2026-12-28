@@ -8,6 +8,7 @@ description = "Portable single-project .bloom bundle format, static WASM capabil
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive"] }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-tools = { path = "../aethereal-tools", default-features = false }
@@ -23,7 +24,6 @@ inspect = ["dep:aethereal-actor", "dep:wasmparser"]
 fs = ["aethereal-bloomery-tree/archive-fs", "dep:toml"]
 
 [dev-dependencies]
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
 aethereal-actor = { path = "../aethereal-actor" }
 
 [lints]

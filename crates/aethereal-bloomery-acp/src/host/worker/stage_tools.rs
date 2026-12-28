@@ -73,7 +73,7 @@ impl AcpSession {
 
     /// Updates the session's bound stage and its live stage tool snapshot, immediately resyncing `Mcp` when offered.
     pub fn apply_session_stage(&mut self, apply: ApplySessionStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let next_stage = apply.stage.normalized();
+        let next_stage = apply.stage;
         let stage_changed = self.stage_scope != next_stage;
         if stage_changed {
             self.fail_stage_calls(&text!("the session switched to a different stage"), turn)?;
@@ -87,12 +87,12 @@ impl AcpSession {
         self.sync_stage_tools_to_mcp(turn)
     }
 
-    /// Applies a live [`StageToolSnapshot`] update if and only if it targets this session's bound `stage_id`.
+    /// Applies a live [`StageToolSnapshot`] update if and only if it targets this session's bound project.
     pub fn apply_stage_tools(&mut self, apply: ApplyStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(bound) = self.stage_scope.stage_id() else {
+        let Some(bound) = self.stage_scope.project() else {
             return Ok(());
         };
-        if bound != apply.stage_id.as_str() {
+        if bound != apply.project {
             return Ok(());
         }
         if apply.snapshot.revision < self.stage_tools.revision {
@@ -263,9 +263,9 @@ impl AcpSession {
     }
 
     fn handle_list_stage_tools(&self, turn: &mut Turn<'_, Self>) -> Reply<Called> {
-        let mut out = String::from(r#"{"stage_id":"#);
-        match &self.stage_scope {
-            SessionStage::Project(stage_id) => write_json_string(stage_id.as_str(), &mut out),
+        let mut out = String::from(r#"{"project_id":"#);
+        match self.stage_scope {
+            SessionStage::Project(project) => out.push_str(&project.number().to_string()),
             SessionStage::Unscoped => out.push_str("null"),
         }
         let active = self.stage_scope.is_project() && matches!(self.stage_tools.worker, StageToolsWorker::Active(_));
@@ -309,10 +309,9 @@ impl AcpSession {
     }
 
     fn handle_call_stage_tool(&mut self, call: &Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let SessionStage::Project(stage_id) = &self.stage_scope else {
+        let SessionStage::Project(project) = self.stage_scope else {
             return Ok(Reply::Now(Called::Refused(Str::from_static("this session is not bound to a stage"))));
         };
-        let stage_id = stage_id.clone();
         let Ok(raw) = str::from_utf8(turn.read(&call.input)) else {
             return Ok(Reply::Now(Called::Refused(Str::from_static("`call_stage_tool` input must be UTF-8 JSON"))));
         };
@@ -335,10 +334,10 @@ impl AcpSession {
         }
 
         let StageToolsWorker::Active(worker) = self.stage_tools.worker else {
-            return Ok(Reply::Now(Called::Refused(text!("stage `{stage_id}` has no active stage tools"))));
+            return Ok(Reply::Now(Called::Refused(text!("stage `{project}` has no active stage tools"))));
         };
         let Some(sheet) = self.stage_tools.tools.iter().find(|item| item.name.as_str() == tool_name).cloned() else {
-            return Ok(Reply::Now(Called::Refused(text!("stage `{stage_id}` offers no tool `{tool_name}`"))));
+            return Ok(Reply::Now(Called::Refused(text!("stage `{project}` offers no tool `{tool_name}`"))));
         };
 
         let encoded = match root.field("input") {

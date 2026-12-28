@@ -3,11 +3,11 @@
 use super::super::queue::resolve_stage_pin_layer;
 use super::super::release::{ACTIVE_REACTORS, DEPLOYED_SOURCE, RELEASE_HEAD, Release};
 use aethereal_bloomery_build::{BuildCompleted, BuildGraph, BuildRequested};
-use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref, Seq};
+use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, HeadRef, ProjectId, Ref, Seq};
 use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{AgentCreated, AgentRescoped, AgentScope, BuildDeployed, StagePinLayer, StagePinned};
-use aethereal_data::{Budget, Digest, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json, text};
+use aethereal_data::{Budget, Digest, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json};
 use aethereal_ui::{PinLayer, PinName, PinnedScreen};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,8 +84,8 @@ pub struct LegacyPinHint {
 #[kind(name = "bloomery.boot.legacy_crate_dir_hint")]
 pub struct LegacyCrateDirHint {
     pub crate_dir: Str,
-    pub branch: Option<Str>,
-    pub stage: Option<Str>,
+    pub branch: Option<HeadRef>,
+    pub stage: Option<ProjectId>,
     pub pin_name: Option<PinName>,
     pub kind: Option<KindName>,
 }
@@ -94,6 +94,7 @@ pub struct LegacyCrateDirHint {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.restored_pin")]
 pub struct RestoredPin {
+    pub stage: ProjectId,
     pub name: PinName,
     pub kind: KindName,
     pub layer: PinLayer,
@@ -109,8 +110,8 @@ pub struct RestoredStageGroup {
     /// Source provenance matching `modules` 1:1 when every module in the group can be rebuilt against the current
     /// `BASE_LAYER`; empty when source provenance is unavailable.
     pub rebuild_sources: Vec<RebuildSource>,
-    /// Source branch associated with this stage (defaults to `"engine/main"` when no branch hint was recorded).
-    pub branch: Str,
+    /// Source branch associated with this stage (defaults to [`HeadRef::EngineMain`] when no branch hint was recorded).
+    pub branch: HeadRef,
     /// Workspace crate directory when known ahead of reading `BuildGraph` (may be empty until `BuildGraph` is read).
     pub crate_dir: Str,
 }
@@ -124,8 +125,8 @@ pub struct JournalScanState {
     pub active_reactors: ActiveReactorsHead,
     pub deployed_head: DeployedHead,
     pub deploys_by_commit: BTreeMap<Ref<Commit>, BuildDeployed>,
-    pub stage_pins: BTreeMap<Str, StagePinned>,
-    pub project_stages: Vec<Str>,
+    pub stage_pins: BTreeMap<ProjectId, StagePinned>,
+    pub project_stages: Vec<ProjectId>,
     pub legacy_pin_hints: Vec<LegacyPinHint>,
     pub legacy_crate_dirs: Vec<LegacyCrateDirHint>,
     pub build_requests: BTreeMap<Seq, BuildSourceOrigin>,
@@ -146,8 +147,8 @@ impl JournalScanState {
                 .on(|completed: BuildCompleted| self.on_build_completed(&completed))
                 .on(|deployed: BuildDeployed| self.on_build_deployed(deployed))
                 .on(|pinned: StagePinned| self.on_stage_pinned(pinned))
-                .on(|created: AgentCreated| self.record_project_scope(&created.scope))
-                .on(|rescoped: AgentRescoped| self.record_project_scope(&rescoped.scope))
+                .on(|created: AgentCreated| self.record_project_scope(created.scope))
+                .on(|rescoped: AgentRescoped| self.record_project_scope(rescoped.scope))
                 .on(|settled: ToolCallSettled| self.on_tool_settled(&settled));
         }
     }
@@ -160,23 +161,32 @@ impl JournalScanState {
         let mut covered_kinds: BTreeSet<KindName> = BTreeSet::new();
         let mut used_names: BTreeSet<Str> =
             default_screens.iter().map(|screen| Str::copy_str(screen.name.key().as_str())).collect();
+        let mut used_projects: BTreeSet<ProjectId> = BTreeSet::new();
 
         for pinned in self.stage_pins.values() {
             if pinned.modules.is_empty() {
                 continue;
             }
-            let Some(pin_name) = parse_pin_name(pinned.name.as_str()) else {
+            let pin_label = pinned.stage.pin_label();
+            let Some(pin_name) = parse_pin_name(pin_label.as_str()) else {
                 continue;
             };
             let requested_layer = from_stage_pin_layer(pinned.layer);
             let layer = resolve_stage_pin_layer(&pin_name, Some(requested_layer)).unwrap_or(PinLayer::Board);
             let already_on_board =
                 default_screens.iter().any(|screen| screen.name == pin_name && screen.kind == pinned.kind);
+            used_projects.insert(pinned.stage);
             let pins = if already_on_board {
                 Vec::new()
             } else {
-                used_names.insert(Str::copy_str(pin_name.key().as_str()));
-                vec![RestoredPin { name: pin_name, kind: pinned.kind.clone(), layer, at: pinned.at }]
+                used_names.insert(pin_label);
+                vec![RestoredPin {
+                    stage: pinned.stage,
+                    name: pin_name,
+                    kind: pinned.kind.clone(),
+                    layer,
+                    at: pinned.at,
+                }]
             };
             let rebuild_sources = self.resolve_rebuild_sources(&pinned.modules, &pins);
             let (branch, crate_dir) = self.resolve_stage_source_metadata(&pins, &rebuild_sources);
@@ -211,7 +221,7 @@ impl JournalScanState {
             if default_screens.iter().any(|screen| &screen.kind == kind) {
                 continue;
             }
-            let pin = self.recover_legacy_pin(kind, uncovered_kinds.len() == 1, &mut used_names);
+            let pin = self.recover_legacy_pin(kind, uncovered_kinds.len() == 1, &mut used_names, &mut used_projects);
             pins.push(pin);
         }
 
@@ -257,18 +267,15 @@ impl JournalScanState {
     }
 
     fn on_stage_pinned(&mut self, pinned: StagePinned) {
-        self.stage_pins.insert(pinned.name.clone(), pinned);
+        self.stage_pins.insert(pinned.stage, pinned);
     }
 
-    fn record_project_scope(&mut self, scope: &AgentScope) {
+    fn record_project_scope(&mut self, scope: AgentScope) {
         let AgentScope::Project(project) = scope else {
             return;
         };
-        if project.is_empty() || project.as_str() == "void" {
-            return;
-        }
-        if !self.project_stages.iter().any(|existing| existing == project) {
-            self.project_stages.push(project.clone());
+        if !self.project_stages.contains(&project) {
+            self.project_stages.push(project);
         }
     }
 
@@ -301,18 +308,8 @@ impl JournalScanState {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(Str::copy_str);
-            let branch = tree
-                .member(*root_span, "branch")
-                .and_then(json_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(Str::copy_str);
-            let stage = tree
-                .member(*root_span, "stage")
-                .and_then(json_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(Str::copy_str);
+            let branch = tree.member(*root_span, "branch").and_then(json_str).and_then(parse_head_ref_from_json);
+            let stage = tree.member(*root_span, "project_id").and_then(json_u32).map(ProjectId::new);
             if crate_dir.is_some() || branch.is_some() {
                 self.legacy_crate_dirs.push(LegacyCrateDirHint {
                     crate_dir: crate_dir.unwrap_or_else(Str::empty),
@@ -358,11 +355,10 @@ impl JournalScanState {
 
     fn find_submit_hint(&self, pins: &[RestoredPin]) -> Option<&LegacyCrateDirHint> {
         for pin in pins {
-            let pin_key = pin.name.key().as_str();
             if let Some(found) = self.legacy_crate_dirs.iter().rev().find(|hint| {
                 hint.pin_name.as_ref() == Some(&pin.name)
                     || hint.kind.as_ref() == Some(&pin.kind)
-                    || hint.stage.as_ref().is_some_and(|stage| stage.as_str() == pin_key)
+                    || hint.stage == Some(pin.stage)
             }) {
                 return Some(found);
             }
@@ -371,9 +367,9 @@ impl JournalScanState {
         None
     }
 
-    fn resolve_stage_source_metadata(&self, pins: &[RestoredPin], sources: &[RebuildSource]) -> (Str, Str) {
+    fn resolve_stage_source_metadata(&self, pins: &[RestoredPin], sources: &[RebuildSource]) -> (HeadRef, Str) {
         let hint = self.find_submit_hint(pins);
-        let branch = hint.and_then(|item| item.branch.clone()).unwrap_or_else(|| Str::from_static("engine/main"));
+        let branch = hint.and_then(|item| item.branch.clone()).unwrap_or(HeadRef::EngineMain);
         let crate_dir_from_sources = sources.iter().find_map(|source| match source {
             RebuildSource::CrateDir { crate_dir, .. } if !crate_dir.is_empty() => Some(crate_dir.clone()),
             _ => None,
@@ -385,7 +381,14 @@ impl JournalScanState {
         (branch, crate_dir)
     }
 
-    fn recover_legacy_pin(&self, kind: &KindName, sole_kind: bool, used_names: &mut BTreeSet<Str>) -> RestoredPin {
+    fn recover_legacy_pin(
+        &self,
+        kind: &KindName,
+        sole_kind: bool,
+        used_names: &mut BTreeSet<Str>,
+        used_projects: &mut BTreeSet<ProjectId>,
+    ) -> RestoredPin {
+        let stage = self.allocate_unused_project(used_names, used_projects);
         if let Some(hint) = self
             .legacy_pin_hints
             .iter()
@@ -395,22 +398,32 @@ impl JournalScanState {
             let name = hint.name.clone();
             let layer = resolve_stage_pin_layer(&name, hint.layer).unwrap_or(PinLayer::Board);
             used_names.insert(Str::copy_str(name.key().as_str()));
-            return RestoredPin { name, kind: kind.clone(), layer, at: hint.at };
+            return RestoredPin { stage, name, kind: kind.clone(), layer, at: hint.at };
         }
 
-        if let Some(project) = self.project_stages.iter().find(|stage| !used_names.contains(*stage)) {
-            if let Some(name) = parse_pin_name(project.as_str()) {
-                used_names.insert(project.clone());
-                return RestoredPin { name, kind: kind.clone(), layer: PinLayer::Board, at: None };
+        let pin_label = stage.pin_label();
+        used_names.insert(pin_label.clone());
+        let name = parse_pin_name(pin_label.as_str()).unwrap_or_else(|| PinName::new("project-1"));
+        RestoredPin { stage, name, kind: kind.clone(), layer: PinLayer::Board, at: None }
+    }
+
+    fn allocate_unused_project(
+        &self,
+        used_names: &BTreeSet<Str>,
+        used_projects: &mut BTreeSet<ProjectId>,
+    ) -> ProjectId {
+        for &project in &self.project_stages {
+            if !used_projects.contains(&project) && !used_names.contains(&project.pin_label()) {
+                used_projects.insert(project);
+                return project;
             }
         }
-
         let mut ordinal = 1_u32;
         loop {
-            let candidate = text!("stage-{ordinal}");
-            if used_names.insert(candidate.clone()) {
-                let name = parse_pin_name(candidate.as_str()).unwrap_or_else(|| PinName::new("stage-1"));
-                return RestoredPin { name, kind: kind.clone(), layer: PinLayer::Board, at: None };
+            let candidate = ProjectId::new(ordinal);
+            if !used_projects.contains(&candidate) && !used_names.contains(&candidate.pin_label()) {
+                used_projects.insert(candidate);
+                return candidate;
             }
             ordinal = ordinal.saturating_add(1);
         }
@@ -465,5 +478,18 @@ fn parse_pin_layer(raw: &str) -> Option<PinLayer> {
         Some(PinLayer::Top)
     } else {
         None
+    }
+}
+
+fn parse_head_ref_from_json(raw: &str) -> Option<HeadRef> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed {
+        "engine/main" => Some(HeadRef::EngineMain),
+        "engine/deployed" => Some(HeadRef::EngineDeployed),
+        "engine/upstream" => Some(HeadRef::EngineUpstream),
+        other => Some(HeadRef::Branch(Str::copy_str(other.strip_prefix("branch/").unwrap_or(other)))),
     }
 }

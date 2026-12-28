@@ -5,8 +5,8 @@
 //! [`StageToolsChanged`] snapshots on initial subscription, hot-reload replacement, explicit withdrawal, and
 //! automatic worker-end cleanup.
 
-use crate::is_void_stage;
 use aethereal_actor::{Ended, Fault, ProtocolRef, Receives, Speaks, Subscribers, Turn};
+use aethereal_bloomery_journal::ProjectId;
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_tools::{Offered, Table, ToolSheet, Tooling};
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ pub enum StageToolWorker {
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.stage.offer_tools")]
 pub struct OfferStageTools {
-    pub stage_id: Str,
+    pub project: ProjectId,
     pub tools: Vec<ToolSheet>,
     pub worker: ProtocolRef<Tooling>,
 }
@@ -53,21 +53,21 @@ pub enum StageToolsOffered {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.withdraw_tools")]
 pub struct WithdrawStageTools {
-    pub stage_id: Str,
+    pub project: ProjectId,
 }
 
 /// Subscribes the sender to live [`StageToolsChanged`] updates for `stage_id` alone.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.subscribe_tools")]
 pub struct SubscribeStageTools {
-    pub stage_id: Str,
+    pub project: ProjectId,
 }
 
 /// Unsubscribes the sender from [`StageToolsChanged`] updates for `stage_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.unsubscribe_tools")]
 pub struct UnsubscribeStageTools {
-    pub stage_id: Str,
+    pub project: ProjectId,
 }
 
 /// Subscribes the sender to live [`StageToolsChanged`] updates across all stages (used by host session bridges).
@@ -85,7 +85,7 @@ pub struct UnsubscribeAllStageTools;
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.stage.tools_changed")]
 pub struct StageToolsChanged {
-    pub stage_id: Str,
+    pub project: ProjectId,
     pub revision: u64,
     pub tools: Vec<ToolSheet>,
     pub worker: StageToolWorker,
@@ -107,8 +107,8 @@ struct StageToolsEntry {
 #[derive(Default, Bound)]
 #[kind(name = "bloomery.stage.tools_registry")]
 pub struct StageToolsRegistry {
-    entries: BTreeMap<Str, StageToolsEntry>,
-    stage_subscribers: BTreeMap<Str, Subscribers<StageToolsHearing>>,
+    entries: BTreeMap<ProjectId, StageToolsEntry>,
+    stage_subscribers: BTreeMap<ProjectId, Subscribers<StageToolsHearing>>,
     all_subscribers: Subscribers<StageToolsHearing>,
 }
 
@@ -126,33 +126,26 @@ impl StageToolsRegistry {
         offer: OfferStageTools,
         turn: &mut Turn<'_, A>,
     ) -> Result<StageToolsOffered, Fault> {
-        let OfferStageTools { stage_id, tools, worker } = offer;
-        let stage_id = match validate_offer(stage_id.as_str(), &tools, worker) {
-            Ok(stage_id) => stage_id,
-            Err(reason) => return Ok(StageToolsOffered::Refused(reason)),
-        };
+        let OfferStageTools { project, tools, worker } = offer;
+        if let Err(reason) = validate_offer(project, &tools, worker) {
+            return Ok(StageToolsOffered::Refused(reason));
+        }
 
-        let entry = self.entries.entry(stage_id.clone()).or_default();
+        let entry = self.entries.entry(project).or_default();
         entry.revision = entry.revision.saturating_add(1);
         entry.tools = tools;
         entry.worker = StageToolWorker::Active(worker);
         let revision = entry.revision;
-        let changed = StageToolsChanged {
-            stage_id: stage_id.clone(),
-            revision,
-            tools: entry.tools.clone(),
-            worker: entry.worker,
-        };
+        let changed = StageToolsChanged { project, revision, tools: entry.tools.clone(), worker: entry.worker };
 
         turn.watch(worker);
-        self.broadcast(&stage_id, &changed, turn)?;
+        self.broadcast(project, &changed, turn)?;
         Ok(StageToolsOffered::Accepted { revision })
     }
 
-    /// Explicitly withdraws any live tools currently offered by `stage_id` and notifies subscribers.
-    pub fn withdraw<A>(&mut self, stage_id: &str, turn: &mut Turn<'_, A>) -> Result<(), Fault> {
-        let trimmed = stage_id.trim();
-        let Some(entry) = self.entries.get_mut(trimmed) else {
+    /// Explicitly withdraws any live tools currently offered by `project` and notifies subscribers.
+    pub fn withdraw<A>(&mut self, project: ProjectId, turn: &mut Turn<'_, A>) -> Result<(), Fault> {
+        let Some(entry) = self.entries.get_mut(&project) else {
             return Ok(());
         };
         if entry.tools.is_empty() && entry.worker == StageToolWorker::Absent {
@@ -161,46 +154,35 @@ impl StageToolsRegistry {
         entry.revision = entry.revision.saturating_add(1);
         entry.tools.clear();
         entry.worker = StageToolWorker::Absent;
-        let stage_key = Str::copy_str(trimmed);
-        let changed = StageToolsChanged {
-            stage_id: stage_key.clone(),
-            revision: entry.revision,
-            tools: Vec::new(),
-            worker: StageToolWorker::Absent,
-        };
-        self.broadcast(&stage_key, &changed, turn)
+        let changed =
+            StageToolsChanged { project, revision: entry.revision, tools: Vec::new(), worker: StageToolWorker::Absent };
+        self.broadcast(project, &changed, turn)
     }
 
-    /// Subscribes `who` to live updates for `stage_id` alone and immediately sends the current snapshot.
+    /// Subscribes `who` to live updates for `project` alone and immediately sends the current snapshot.
     pub fn subscribe_stage<A: Receives<Ended>>(
         &mut self,
-        stage_id: &str,
+        project: ProjectId,
         turn: &mut Turn<'_, A, Speaks<StageToolsHearing>>,
     ) -> Result<(), Fault> {
-        let trimmed = stage_id.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
         let who = *turn.from();
-        let stage_key = Str::copy_str(trimmed);
-        let added = self.stage_subscribers.entry(stage_key.clone()).or_default().subscribe(turn, who);
+        let added = self.stage_subscribers.entry(project).or_default().subscribe(turn, who);
         if added {
-            let snapshot = self.snapshot_for(&stage_key);
+            let snapshot = self.snapshot_for(project);
             turn.to(who).send(&snapshot)?;
         }
         Ok(())
     }
 
-    /// Stops delivering updates for `stage_id` to `who`.
-    pub fn unsubscribe_stage<A>(&mut self, stage_id: &str, turn: &Turn<'_, A, Speaks<StageToolsHearing>>) {
-        let trimmed = stage_id.trim();
+    /// Stops delivering updates for `project` to `who`.
+    pub fn unsubscribe_stage<A>(&mut self, project: ProjectId, turn: &Turn<'_, A, Speaks<StageToolsHearing>>) {
         let who = *turn.from();
-        let should_prune = self.stage_subscribers.get_mut(trimmed).is_some_and(|subs| {
+        let should_prune = self.stage_subscribers.get_mut(&project).is_some_and(|subs| {
             let _ = subs.unsubscribe(who);
             subs.references().is_empty()
         });
         if should_prune {
-            self.stage_subscribers.remove(trimmed);
+            self.stage_subscribers.remove(&project);
         }
     }
 
@@ -211,10 +193,10 @@ impl StageToolsRegistry {
     ) -> Result<(), Fault> {
         let who = *turn.from();
         if self.all_subscribers.subscribe(turn, who) {
-            for (stage_id, entry) in &self.entries {
+            for (&project, entry) in &self.entries {
                 if !entry.tools.is_empty() && matches!(entry.worker, StageToolWorker::Active(_)) {
                     let changed = StageToolsChanged {
-                        stage_id: stage_id.clone(),
+                        project,
                         revision: entry.revision,
                         tools: entry.tools.clone(),
                         worker: entry.worker,
@@ -235,19 +217,19 @@ impl StageToolsRegistry {
     pub fn ended<A>(&mut self, ended: &Ended, turn: &mut Turn<'_, A>) -> Result<(), Fault> {
         self.all_subscribers.ended(ended);
         let mut empty_buckets = Vec::new();
-        for (stage_id, subs) in &mut self.stage_subscribers {
+        for (&project, subs) in &mut self.stage_subscribers {
             subs.ended(ended);
             if subs.references().is_empty() {
-                empty_buckets.push(stage_id.clone());
+                empty_buckets.push(project);
             }
         }
-        for stage_id in empty_buckets {
-            self.stage_subscribers.remove(&stage_id);
+        for project in empty_buckets {
+            self.stage_subscribers.remove(&project);
         }
 
         let gone = ended.actor().id();
         let mut withdrawn = Vec::new();
-        for (stage_id, entry) in &mut self.entries {
+        for (&project, entry) in &mut self.entries {
             let matches_worker = match entry.worker {
                 StageToolWorker::Active(worker) => worker.id() == gone,
                 StageToolWorker::Absent => false,
@@ -257,30 +239,24 @@ impl StageToolsRegistry {
                 entry.tools.clear();
                 entry.worker = StageToolWorker::Absent;
                 withdrawn.push(StageToolsChanged {
-                    stage_id: stage_id.clone(),
+                    project,
                     revision: entry.revision,
                     tools: Vec::new(),
                     worker: StageToolWorker::Absent,
                 });
             }
         }
-
         for changed in withdrawn {
-            self.broadcast(&changed.stage_id, &changed, turn)?;
+            self.broadcast(changed.project, &changed, turn)?;
         }
         Ok(())
     }
 
-    fn snapshot_for(&self, stage_id: &Str) -> StageToolsChanged {
-        self.entries.get(stage_id).map_or_else(
-            || StageToolsChanged {
-                stage_id: stage_id.clone(),
-                revision: 0,
-                tools: Vec::new(),
-                worker: StageToolWorker::Absent,
-            },
+    fn snapshot_for(&self, project: ProjectId) -> StageToolsChanged {
+        self.entries.get(&project).map_or_else(
+            || StageToolsChanged { project, revision: 0, tools: Vec::new(), worker: StageToolWorker::Absent },
             |entry| StageToolsChanged {
-                stage_id: stage_id.clone(),
+                project,
                 revision: entry.revision,
                 tools: entry.tools.clone(),
                 worker: entry.worker,
@@ -288,8 +264,13 @@ impl StageToolsRegistry {
         )
     }
 
-    fn broadcast<A>(&self, stage_id: &Str, changed: &StageToolsChanged, turn: &mut Turn<'_, A>) -> Result<(), Fault> {
-        if let Some(subs) = self.stage_subscribers.get(stage_id) {
+    fn broadcast<A>(
+        &self,
+        project: ProjectId,
+        changed: &StageToolsChanged,
+        turn: &mut Turn<'_, A>,
+    ) -> Result<(), Fault> {
+        if let Some(subs) = self.stage_subscribers.get(&project) {
             if !subs.references().is_empty() {
                 turn.to(subs).send(changed)?;
             }
@@ -303,14 +284,7 @@ impl StageToolsRegistry {
 
 /// Validates an [`OfferStageTools`] request using [`Table`] so stage tool naming, schemas, and flags follow the exact
 /// same rules as `Mcp`.
-fn validate_offer(stage_id: &str, tools: &[ToolSheet], worker: ProtocolRef<Tooling>) -> Result<Str, Str> {
-    let trimmed = stage_id.trim();
-    if trimmed.is_empty() {
-        return Err(Str::from_static("stage_id must not be empty"));
-    }
-    if is_void_stage(trimmed) {
-        return Err(Str::from_static("the built-in void stage cannot offer stage tools"));
-    }
+fn validate_offer(project: ProjectId, tools: &[ToolSheet], worker: ProtocolRef<Tooling>) -> Result<(), Str> {
     if tools.is_empty() {
         return Err(Str::from_static("at least one tool sheet is required; use WithdrawStageTools to clear"));
     }
@@ -322,20 +296,20 @@ fn validate_offer(stage_id: &str, tools: &[ToolSheet], worker: ProtocolRef<Tooli
 
     let mut table = Table::new();
     match table.take(tools.to_vec(), worker, MAX_STAGE_TOOLS_PER_STAGE) {
-        Offered::Yes => Ok(Str::copy_str(trimmed)),
-        Offered::Taken => Err(text!("duplicate tool name in stage `{trimmed}` offer")),
-        Offered::BadName => Err(text!("invalid tool name in stage `{trimmed}` offer")),
-        Offered::NotAnObject => Err(text!("stage `{trimmed}` tool input schema must describe a JSON object")),
-        Offered::BadFlags => Err(text!("stage `{trimmed}` tool flags do not match its input schema")),
-        Offered::Full => Err(text!("stage `{trimmed}` exceeded the limit of {MAX_STAGE_TOOLS_PER_STAGE} tools")),
-        Offered::Unwritable => Err(text!("stage `{trimmed}` tool schema could not be written as JSON Schema")),
+        Offered::Yes => Ok(()),
+        Offered::Taken => Err(text!("duplicate tool name in stage `{project}` offer")),
+        Offered::BadName => Err(text!("invalid tool name in stage `{project}` offer")),
+        Offered::NotAnObject => Err(text!("stage `{project}` tool input schema must describe a JSON object")),
+        Offered::BadFlags => Err(text!("stage `{project}` tool flags do not match its input schema")),
+        Offered::Full => Err(text!("stage `{project}` exceeded the limit of {MAX_STAGE_TOOLS_PER_STAGE} tools")),
+        Offered::Unwritable => Err(text!("stage `{project}` tool schema could not be written as JSON Schema")),
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        OfferStageTools, StageToolWorker, StageToolsChanged, StageToolsOffered, SubscribeStageTools,
+        OfferStageTools, ProjectId, StageToolWorker, StageToolsChanged, StageToolsOffered, SubscribeStageTools,
         UnsubscribeStageTools, WithdrawStageTools,
     };
     use crate::{StageBus, StageBusConfig};
@@ -395,7 +369,7 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.stage.test.listener_config")]
     struct ListenerConfig {
-        stage_id: Str,
+        project: ProjectId,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -405,15 +379,15 @@ mod tests {
     #[derive(Bound)]
     #[kind(name = "bloomery.stage.test.listener")]
     struct ToolsListener {
-        stage_id: Str,
+        project: ProjectId,
         updates: Vec<StageToolsChanged>,
     }
 
     #[actor(key = u64, depends(StageBus))]
     impl ToolsListener {
         fn begin(config: ListenerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            turn.to(path::<StageBus>(())).send(&SubscribeStageTools { stage_id: config.stage_id.clone() })?;
-            Ok(Self { stage_id: config.stage_id, updates: Vec::new() })
+            turn.to(path::<StageBus>(())).send(&SubscribeStageTools { project: config.project })?;
+            Ok(Self { project: config.project, updates: Vec::new() })
         }
 
         #[tell]
@@ -425,7 +399,7 @@ mod tests {
 
         #[tell]
         fn unsub(&mut self, _: UnsubNow, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            turn.to(path::<StageBus>(())).send(&UnsubscribeStageTools { stage_id: self.stage_id.clone() })?;
+            turn.to(path::<StageBus>(())).send(&UnsubscribeStageTools { project: self.project })?;
             Ok(())
         }
     }
@@ -452,8 +426,8 @@ mod tests {
             .add_root::<StageBus>(&(), StageBusConfig)?
             .add_root::<StageWorker>(&1, StageWorkerConfig)?
             .add_root::<StageWorker>(&2, StageWorkerConfig)?
-            .add_root::<ToolsListener>(&1, ListenerConfig { stage_id: Str::from_static("stage-1") })?
-            .add_root::<ToolsListener>(&2, ListenerConfig { stage_id: Str::from_static("stage-2") })?
+            .add_root::<ToolsListener>(&1, ListenerConfig { project: ProjectId::new(1) })?
+            .add_root::<ToolsListener>(&2, ListenerConfig { project: ProjectId::new(2) })?
             .ready();
         let mut harness = Harness::bare(engine)?;
         harness.settle();
@@ -471,30 +445,24 @@ mod tests {
         assert_eq!(harness.state(listener1)?.updates.len(), 1);
 
         let bad_offers = vec![
-            OfferStageTools { stage_id: Str::empty(), tools: vec![note_sheet("ok")], worker: worker1.protocol() },
+            OfferStageTools { project: ProjectId::new(1), tools: Vec::new(), worker: worker1.protocol() },
             OfferStageTools {
-                stage_id: Str::from_static("void"),
-                tools: vec![note_sheet("ok")],
-                worker: worker1.protocol(),
-            },
-            OfferStageTools { stage_id: Str::from_static("stage-1"), tools: Vec::new(), worker: worker1.protocol() },
-            OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("list_stage_tools")],
                 worker: worker1.protocol(),
             },
             OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("call_stage_tool")],
                 worker: worker1.protocol(),
             },
             OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("bad name with spaces")],
                 worker: worker1.protocol(),
             },
             OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![ToolSheet {
                     name: Str::from_static("scalar_input"),
                     description: Str::from_static("Not an object."),
@@ -507,7 +475,7 @@ mod tests {
                 worker: worker1.protocol(),
             },
             OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![ToolSheet {
                     name: Str::from_static("bad_flag_tool"),
                     description: Str::from_static("Mismatched flag."),
@@ -551,7 +519,7 @@ mod tests {
         let asked = harness.ask(
             bus,
             &OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("piano_insert_note")],
                 worker: worker1.protocol(),
             },
@@ -568,7 +536,7 @@ mod tests {
         let asked = harness.ask(
             bus,
             &OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("piano_transpose")],
                 worker: worker2.protocol(),
             },
@@ -592,7 +560,7 @@ mod tests {
         assert!(harness.state(listener1)?.updates[3].tools.is_empty());
         assert_eq!(harness.state(listener1)?.updates[3].worker, StageToolWorker::Absent);
 
-        harness.tell(bus, &WithdrawStageTools { stage_id: Str::from_static("stage-1") })?;
+        harness.tell(bus, &WithdrawStageTools { project: ProjectId::new(1) })?;
         harness.settle();
         assert_eq!(harness.state(listener1)?.updates.len(), 4);
 
@@ -612,7 +580,7 @@ mod tests {
         let asked = harness.ask(
             bus,
             &OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("piano_play")],
                 worker: worker1.protocol(),
             },
@@ -620,7 +588,7 @@ mod tests {
         assert_eq!(harness.answer(asked)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
         harness.settle();
 
-        harness.tell(bus, &WithdrawStageTools { stage_id: Str::from_static("stage-1") })?;
+        harness.tell(bus, &WithdrawStageTools { project: ProjectId::new(1) })?;
         harness.settle();
 
         let updates = &harness.state(listener1)?.updates;
@@ -633,7 +601,7 @@ mod tests {
         let asked = harness.ask(
             bus,
             &OfferStageTools {
-                stage_id: Str::from_static("stage-1"),
+                project: ProjectId::new(1),
                 tools: vec![note_sheet("piano_stop")],
                 worker: worker1.protocol(),
             },

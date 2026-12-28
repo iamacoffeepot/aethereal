@@ -1217,7 +1217,7 @@ pub mod booting {
         batch.event(&DEPLOYED_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
         batch.event(
             &StagePinned {
-                name: text!("stage-1"),
+                stage: aethereal_bloomery_journal::ProjectId::new(1),
                 kind: kind.clone(),
                 layer: StagePinLayer::Back,
                 at: None,
@@ -1241,7 +1241,7 @@ pub mod booting {
         };
         let restored = screens
             .iter()
-            .find(|screen| screen.name == PinName::new("stage-1"))
+            .find(|screen| screen.name == PinName::new("project-1"))
             .expect("deployed user stage automatically pinned on cold restart");
         assert_eq!(restored.kind, kind);
         assert_eq!(
@@ -1295,9 +1295,9 @@ pub mod booting {
                 agent_id: AgentId(1),
                 session: SessionId::parse("agent-1").expect("valid session"),
                 generation: 1,
-                branch: text!("branch/agent-1"),
+                branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(1)),
                 role: AgentRole::Agent,
-                scope: AgentScope::Project(text!("stage-1")),
+                scope: AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
                 title: text!("Pong"),
                 config: AgentConfig {
                     profile: AgentProfileName::parse("agy").expect("valid profile"),
@@ -1337,7 +1337,7 @@ pub mod booting {
         };
         let restored = screens
             .iter()
-            .find(|screen| screen.name == PinName::new("stage-1"))
+            .find(|screen| screen.name == PinName::new("project-1"))
             .expect("legacy BuildDeployed user stage recovered and pinned on cold restart");
         assert_eq!(restored.kind, kind);
         assert_eq!(restored.layer, PinLayer::Board);
@@ -1351,7 +1351,7 @@ pub mod booting {
             Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
         };
         use aethereal_bloomery_views::{StagePinLayer, StagePinned};
-        use aethereal_data::{KindName, text};
+        use aethereal_data::KindName;
         use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
@@ -1373,7 +1373,7 @@ pub mod booting {
         let valid_ref = batch.stage(&Blob(valid_wasm))?;
         batch.event(
             &StagePinned {
-                name: text!("stage-1"),
+                stage: aethereal_bloomery_journal::ProjectId::new(1),
                 kind: KindName::new("bloomery.broken"),
                 layer: StagePinLayer::Board,
                 at: None,
@@ -1383,7 +1383,7 @@ pub mod booting {
         )?;
         batch.event(
             &StagePinned {
-                name: text!("stage-2"),
+                stage: aethereal_bloomery_journal::ProjectId::new(2),
                 kind: KindName::new("bloomery.pong"),
                 layer: StagePinLayer::Board,
                 at: None,
@@ -1408,12 +1408,12 @@ pub mod booting {
         assert!(screens.iter().any(|screen| screen.name == PinName::new("desk")), "Desk remains pinned");
         assert!(screens.iter().any(|screen| screen.name == PinName::new("void")), "VoidBackdrop remains pinned");
         assert!(
-            !screens.iter().any(|screen| screen.name == PinName::new("stage-1")),
+            !screens.iter().any(|screen| screen.name == PinName::new("project-1")),
             "corrupt stage was skipped gracefully"
         );
         let healthy = screens
             .iter()
-            .find(|screen| screen.name == PinName::new("stage-2"))
+            .find(|screen| screen.name == PinName::new("project-2"))
             .expect("healthy sibling stage still restored after corrupt stage failed");
         assert_eq!(healthy.kind, KindName::new("bloomery.pong"));
         assert_eq!(healthy.layer, PinLayer::Board);
@@ -1864,7 +1864,7 @@ pub mod booting {
         )?;
         batch.event(
             &StagePinned {
-                name: text!("stage-1"),
+                stage: aethereal_bloomery_journal::ProjectId::new(1),
                 kind: KindName::new("bloomery.pong"),
                 layer: StagePinLayer::Board,
                 at: None,
@@ -1920,15 +1920,15 @@ pub mod booting {
             vec![
                 aethereal_bloomery_stage::StageUpgradeNotice {
                     state: aethereal_bloomery_stage::StageUpgradeState::Rebuilding {
-                        stage_name: Str::from_static("stage-1"),
+                        stage: aethereal_bloomery_journal::ProjectId::new(1),
                         kind: Str::from_static("bloomery.pong"),
-                        branch: Str::from_static("engine/main"),
+                        branch: aethereal_bloomery_journal::HeadRef::EngineMain,
                         crate_dir: Str::empty(),
                     },
                 },
                 aethereal_bloomery_stage::StageUpgradeNotice {
                     state: aethereal_bloomery_stage::StageUpgradeState::Ready {
-                        stage_name: Str::from_static("stage-1"),
+                        stage: aethereal_bloomery_journal::ProjectId::new(1),
                     },
                 },
             ],
@@ -1942,7 +1942,7 @@ pub mod booting {
         };
         let pinned = screens
             .iter()
-            .find(|screen| screen.name == PinName::new("stage-1"))
+            .find(|screen| screen.name == PinName::new("project-1"))
             .expect("rebuilt stage-1 must be pinned live onto CorkBoard");
         assert_eq!(pinned.kind, KindName::new("bloomery.pong"));
         assert_eq!(pinned.layer, PinLayer::Board);
@@ -1963,7 +1963,7 @@ pub mod booting {
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
             panic!("CorkBoard answers ListScreens");
         };
-        assert!(screens.iter().any(|screen| screen.name == PinName::new("stage-1")));
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("project-1")));
 
         Ok(())
     }
@@ -2010,7 +2010,7 @@ pub mod booting {
         };
         let pinned = screens
             .iter()
-            .find(|screen| screen.name == PinName::new("stage-1"))
+            .find(|screen| screen.name == PinName::new("project-1"))
             .expect("stage-1 pinned live after PinScreen refusal triggered auto-rebuild");
         assert_eq!(pinned.kind, KindName::new("bloomery.pong"));
         assert_eq!(pinned.layer, PinLayer::Board);
@@ -2055,20 +2055,14 @@ pub mod booting {
         assert_eq!(upgrades.len(), 2, "expected Rebuilding -> Failed notices: {upgrades:?}");
         assert!(matches!(
             &upgrades[0].state,
-            aethereal_bloomery_stage::StageUpgradeState::Rebuilding { stage_name, .. }
-                if stage_name.as_str() == "stage-1"
+            aethereal_bloomery_stage::StageUpgradeState::Rebuilding { stage, .. }
+                if *stage == aethereal_bloomery_journal::ProjectId::new(1)
         ));
         match &upgrades[1].state {
-            aethereal_bloomery_stage::StageUpgradeState::Failed {
-                stage_name,
-                kind,
-                branch,
-                crate_dir,
-                diagnostics,
-            } => {
-                assert_eq!(stage_name.as_str(), "stage-1");
+            aethereal_bloomery_stage::StageUpgradeState::Failed { stage, kind, branch, crate_dir, diagnostics } => {
+                assert_eq!(*stage, aethereal_bloomery_journal::ProjectId::new(1));
                 assert_eq!(kind.as_str(), "bloomery.pong");
-                assert_eq!(branch.as_str(), "engine/main");
+                assert_eq!(*branch, aethereal_bloomery_journal::HeadRef::EngineMain);
                 assert_eq!(crate_dir.as_str(), "my_pong");
                 assert!(diagnostics.as_str().contains("type mismatch after upgrade"));
                 assert!(diagnostics.as_str().contains("E0308"));
@@ -2167,7 +2161,7 @@ pub mod booting {
             },
             Cause::Seed,
         )?;
-        let submit_raw = r#"{"branch":"branch/desk-stage-2","crate_dir":"crates/stage-2","pin":{"name":"stage-2","kind":"bloomery.pong"}}"#;
+        let submit_raw = r#"{"project_id":2,"branch":"branch/desk-stage-2","crate_dir":"crates/stage-2","pin":{"name":"project-2","kind":"bloomery.pong"}}"#;
         let submit_json = aethereal_data::Json::parse(submit_raw, &mut Budget::for_json(submit_raw))
             .expect("valid submit_patch json");
         batch.event(
@@ -2185,7 +2179,7 @@ pub mod booting {
         )?;
         batch.event(
             &StagePinned {
-                name: text!("stage-2"),
+                stage: aethereal_bloomery_journal::ProjectId::new(2),
                 kind: KindName::new("bloomery.pong"),
                 layer: StagePinLayer::Board,
                 at: None,
@@ -2255,29 +2249,31 @@ pub mod booting {
         assert_eq!(upgrades.len(), 4, "expected 2 Rebuilding notices then Ready + Failed: {upgrades:?}");
         assert!(matches!(
             &upgrades[0],
-            StageUpgradeNotice { state: StageUpgradeState::Rebuilding { stage_name, .. } }
-                if stage_name.as_str() == "stage-1"
+            StageUpgradeNotice { state: StageUpgradeState::Rebuilding { stage, .. } }
+                if *stage == aethereal_bloomery_journal::ProjectId::new(1)
         ));
         assert!(matches!(
             &upgrades[1],
-            StageUpgradeNotice { state: StageUpgradeState::Rebuilding { stage_name, branch, crate_dir, .. } }
-                if stage_name.as_str() == "stage-2"
-                    && branch.as_str() == "branch/desk-stage-2"
+            StageUpgradeNotice { state: StageUpgradeState::Rebuilding { stage, branch, crate_dir, .. } }
+                if *stage == aethereal_bloomery_journal::ProjectId::new(2)
+                    && *branch == aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("desk-stage-2"))
                     && crate_dir.as_str() == "crates/stage-2"
         ));
         assert_eq!(
             upgrades[2],
-            StageUpgradeNotice { state: StageUpgradeState::Ready { stage_name: Str::from_static("stage-1") } }
+            StageUpgradeNotice {
+                state: StageUpgradeState::Ready { stage: aethereal_bloomery_journal::ProjectId::new(1) }
+            }
         );
         match &upgrades[3].state {
-            StageUpgradeState::Failed { stage_name, kind, branch, crate_dir, diagnostics } => {
-                assert_eq!(stage_name.as_str(), "stage-2");
+            StageUpgradeState::Failed { stage, kind, branch, crate_dir, diagnostics } => {
+                assert_eq!(*stage, aethereal_bloomery_journal::ProjectId::new(2));
                 assert_eq!(kind.as_str(), "bloomery.pong");
-                assert_eq!(branch.as_str(), "branch/desk-stage-2");
+                assert_eq!(*branch, aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("desk-stage-2")));
                 assert_eq!(crate_dir.as_str(), "crates/stage-2");
                 assert!(diagnostics.as_str().contains("OldWidget"));
             }
-            other => panic!("expected Failed for stage-2, got {other:?}"),
+            other => panic!("expected Failed for project-2, got {other:?}"),
         }
 
         let board = harness.root::<CorkBoard<Board>>();
@@ -2285,8 +2281,8 @@ pub mod booting {
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
             panic!("CorkBoard answers ListScreens");
         };
-        assert!(screens.iter().any(|screen| screen.name == PinName::new("stage-1")));
-        assert!(!screens.iter().any(|screen| screen.name == PinName::new("stage-2")));
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("project-1")));
+        assert!(!screens.iter().any(|screen| screen.name == PinName::new("project-2")));
 
         Ok(())
     }

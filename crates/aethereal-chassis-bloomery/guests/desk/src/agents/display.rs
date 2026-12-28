@@ -5,7 +5,7 @@ use crate::desk_state::{ActiveAgent, AgentConnectionNotice, DraftAgentTab};
 use crate::items::{ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, SidebarAgentItem, StageLens};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
-    StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageThoughtLevel,
+    StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageId, StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -103,9 +103,9 @@ impl Desk {
                 }
             },
             |agent| {
-                let scope = match &agent.scope {
-                    StageAgentScope::General => "general workspace",
-                    StageAgentScope::Project(project) => project.as_str(),
+                let scope = match agent.scope {
+                    StageAgentScope::General => Str::from_static("general workspace"),
+                    StageAgentScope::Project(project) => text!("{project}"),
                 };
                 text!("Isolated agent on {} ({scope}). Changes queue into Ready to Review.", agent.branch)
             },
@@ -351,19 +351,19 @@ impl Desk {
                     && matches!(agent.roster, StageAgentRoster::Active | StageAgentRoster::Recent)
             })
             .map(|agent| {
-                let scope_part = match &agent.scope {
-                    StageAgentScope::Project(proj) => proj.as_str(),
-                    StageAgentScope::General => "",
+                let scope_part = match agent.scope {
+                    StageAgentScope::Project(proj) => text!("{proj}"),
+                    StageAgentScope::General => Str::empty(),
                 };
                 let patch_part = (agent.open_patch_count > 0).then(|| text!("{} patch", agent.open_patch_count));
-                let meta = Str::join_non_empty([scope_part, patch_part.as_deref().unwrap_or("")], " · ");
+                let meta = Str::join_non_empty([scope_part.as_str(), patch_part.as_deref().unwrap_or("")], " · ");
                 let meta = if meta.is_empty() && agent.roster == StageAgentRoster::Recent {
                     Str::from_static("recent")
                 } else {
                     meta
                 };
                 AgentSwitcherItem {
-                    id: agent.id,
+                    id: u64::from(agent.id.raw()),
                     title: agent.title.clone(),
                     has_meta: !meta.is_empty(),
                     meta,
@@ -377,14 +377,14 @@ impl Desk {
 
     /// Active agents scoped to a specific project `stage_id` for the left sidebar project tree.
     #[must_use]
-    pub fn project_sidebar_agents(&self, stage_id: &str) -> Vec<SidebarAgentItem> {
+    pub fn project_sidebar_agents(&self, stage_id: StageId) -> Vec<SidebarAgentItem> {
         self.stage_hub
             .agents
             .iter()
             .filter(|agent| {
                 agent.role != StageAgentRole::Main
                     && agent.roster == StageAgentRoster::Active
-                    && matches!(&agent.scope, StageAgentScope::Project(p) if p.as_str() == stage_id)
+                    && stage_id.project().is_some_and(|p| agent.scope == StageAgentScope::Project(p))
             })
             .map(|agent| self.sidebar_agent_item(agent))
             .collect()
@@ -440,7 +440,7 @@ impl Desk {
             Str::empty()
         };
         SidebarAgentItem {
-            id: agent.id,
+            id: u64::from(agent.id.raw()),
             title: agent.title.clone(),
             has_meta: !meta.is_empty(),
             meta,
@@ -473,7 +473,7 @@ impl Desk {
                     .cloned()
                     .unwrap_or_else(|| agent.detail.clone());
                 ActiveAgentCardItem {
-                    id: agent.id,
+                    id: u64::from(agent.id.raw()),
                     title: agent.title.clone(),
                     meta,
                     dot_colour: self.agent_phase_colour(agent.phase),
@@ -547,7 +547,7 @@ impl Desk {
                 StageThoughtLevel::Medium => "med",
                 StageThoughtLevel::High => "high",
             };
-            text!("{} · gen {} · {model_label} ({thought}) · {phase}", agent.branch, agent.generation)
+            text!("{} · gen {} · {model_label} ({thought}) · {phase}", agent.branch, agent.session.generation)
         })
     }
 

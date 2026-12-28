@@ -4,6 +4,7 @@
 //! (`aethereal-bloomery-desk`).
 
 use crate::{BloomInspection, BundleMode};
+use aethereal_bloomery_journal::{HeadRef, ProjectId};
 use aethereal_data::{KindName, Plain, Str};
 use aethereal_tools::ToolSpec;
 
@@ -47,12 +48,12 @@ pub struct ImportBloomOutcome {
     pub title: Str,
     /// Mode carried by the bundle (`hybrid`, `play-only`, or `source-only`).
     pub mode: BundleMode,
-    /// Pin name registered on `CorkBoard`.
-    pub pin_name: Str,
+    /// Stable isolated project stage identifier assigned on import.
+    pub stage: ProjectId,
     /// Entry actor `KindName` declared by the bundle.
     pub actor_kind: KindName,
-    /// Journal branch name (`project/<id>`) created when the bundle carried source files, or empty when play-only.
-    pub branch: Str,
+    /// Typed journal branch created when the bundle carried source files, or `None` when play-only.
+    pub branch: Option<HeadRef>,
     /// Whether the bundle's `.wasm` screen was published to `Library` and pinned on `CorkBoard`.
     pub pinned: bool,
     /// Whether the bundle's `TreeArchive` source tree was committed to `Journal`.

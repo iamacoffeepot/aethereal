@@ -49,7 +49,7 @@ impl Desk {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
             return Ok(());
         };
-        if self.active_stage_id() != patch.stage.as_str() {
+        if self.active_stage_id() != patch.stage {
             self.select_stage(patch.stage, turn)?;
         }
         self.open_review = OpenReview::Patch(id);
@@ -135,6 +135,7 @@ impl Desk {
         self.file_branch = name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.swarm.file_branch_diff = None;
         if !self.file_can_diff_vs_main() {
@@ -187,6 +188,7 @@ impl Desk {
         };
         if let Some(tree) = entry.tree {
             self.file_search_query = Str::empty();
+            self.refresh_file_search_cache();
             return self.request_tree_artifact(entry.name, tree, true, turn);
         }
         if let Some(blob) = entry.blob {
@@ -273,11 +275,11 @@ impl Desk {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id) else {
             return;
         };
-        let stage = stage_display_name(patch.stage.as_str(), &self.stage_hub.stages);
+        let stage = stage_display_name(patch.stage, &self.stage_hub.stages);
         self.state.type_line(format!(
             "Resolve the overlapping hunks in queued patch '{}' from {} onto {} and prepare it for merge.",
             patch.title.as_str(),
-            patch.branch.as_str(),
+            patch.branch.to_ref_name().as_str(),
             stage,
         ));
         self.drawer_tab = DrawerTab::Chat;

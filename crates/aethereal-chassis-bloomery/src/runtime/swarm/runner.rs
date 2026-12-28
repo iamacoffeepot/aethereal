@@ -15,7 +15,10 @@ use aethereal_acp::{
 };
 use aethereal_actor::Answered;
 use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings, AcpStack, PermissionPolicy};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, HeadMoved, Journal, JournalSettings, Seq};
+use aethereal_bloomery_journal::{
+    Append, Appended, Batch, Blob, Cause, HeadMoved, Journal, JournalSettings, ProjectId, Seq,
+    StageId as WorkspaceStageId, SwarmRunId,
+};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_stage::StageBus;
 use aethereal_bloomery_swarm::{Node, NodeKind, RunStatus, SlotTransport, SwarmGraph, offered_tools, parse_swarm_toml};
@@ -45,10 +48,10 @@ pub struct RunnerOptions {
     pub manifest_path: PathBuf,
     /// Directory holding the durable `Journal` log and content-addressed artifacts.
     pub journal_dir: PathBuf,
-    /// Owning isolated project identifier.
-    pub project_id: Str,
+    /// Owning workspace stage.
+    pub stage: WorkspaceStageId,
     /// Swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Optional goal override (defaults to the manifest target).
     pub goal: Option<Str>,
     /// Default local ACP profile name when a slot uses `LocalProfile`.
@@ -70,8 +73,8 @@ impl Default for RunnerOptions {
         Self {
             manifest_path: PathBuf::from("swarm.toml"),
             journal_dir: PathBuf::from(".bloomery-swarm-journal"),
-            project_id: Str::from_static("project/headless"),
-            run_id: Str::from_static("headless-1"),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
+            run_id: SwarmRunId::new(1),
             goal: None,
             profile: Str::from_static("agy"),
             remote_endpoint: None,
@@ -133,11 +136,16 @@ where
             }
             "--project" => {
                 let val = iter.next().ok_or_else(|| String::from("--project requires a project id"))?;
-                opts.project_id = Str::copy_str(val.as_ref());
+                opts.stage = parse_cli_stage(val.as_ref())?;
             }
             "--run-id" => {
-                let val = iter.next().ok_or_else(|| String::from("--run-id requires a run id"))?;
-                opts.run_id = Str::copy_str(val.as_ref());
+                let val = iter.next().ok_or_else(|| String::from("--run-id requires a numeric run id"))?;
+                let parsed =
+                    val.as_ref().parse::<u32>().map_err(|_| format!("invalid --run-id integer: {}", val.as_ref()))?;
+                if parsed == 0 {
+                    return Err(String::from("--run-id must be greater than 0"));
+                }
+                opts.run_id = SwarmRunId::new(parsed);
             }
             "--goal" => {
                 let val = iter.next().ok_or_else(|| String::from("--goal requires text"))?;
@@ -214,8 +222,8 @@ pub fn format_inspection_report(graph: &SwarmGraph, opts: &RunnerOptions, goal: 
         "bloomery-swarm inspect: blueprint={} version={} project={} run_id={} goal={}",
         graph.blueprint_name.as_str(),
         graph.version,
-        opts.project_id.as_str(),
-        opts.run_id.as_str(),
+        opts.stage,
+        opts.run_id,
         goal.as_str()
     );
     let _ = writeln!(
@@ -251,7 +259,7 @@ pub fn format_inspection_report(graph: &SwarmGraph, opts: &RunnerOptions, goal: 
             out,
             "  - {} <- {} ({:?}, follow=false, digest={})",
             mount.mount_path.as_str(),
-            mount.source_project.as_str(),
+            mount.source_project,
             mount.kind,
             mount.pinned_digest
         );
@@ -453,12 +461,7 @@ fn start_headless_run(
     let asked = harness
         .ask(
             director,
-            &StartSwarmRun {
-                run_id: opts.run_id.clone(),
-                project_id: opts.project_id.clone(),
-                goal: goal.clone(),
-                graph: graph.clone(),
-            },
+            &StartSwarmRun { run_id: opts.run_id, stage: opts.stage, goal: goal.clone(), graph: graph.clone() },
         )
         .map_err(|error| format!("failed to start swarm run: {error:?}"))?;
     settle_director(harness);
@@ -588,4 +591,24 @@ fn settle_director(harness: &mut Harness<Headless>) {
         }
         false
     });
+}
+
+fn parse_cli_stage(raw: &str) -> Result<WorkspaceStageId, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("void") {
+        return Ok(WorkspaceStageId::Void);
+    }
+    if trimmed.eq_ignore_ascii_case("pong") {
+        return Ok(WorkspaceStageId::Project(ProjectId::PONG));
+    }
+    if trimmed.eq_ignore_ascii_case("sandbox") {
+        return Ok(WorkspaceStageId::Project(ProjectId::SANDBOX));
+    }
+    let number = trimmed.parse::<u32>().map_err(|_| {
+        format!("invalid --project id `{trimmed}` (expected positive integer, `void`, `pong`, or `sandbox`)")
+    })?;
+    if number == 0 {
+        return Err(String::from("--project id must be greater than 0"));
+    }
+    Ok(WorkspaceStageId::Project(ProjectId::new(number)))
 }

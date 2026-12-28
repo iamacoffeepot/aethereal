@@ -43,6 +43,7 @@ mod entry;
 mod fold;
 pub mod framing;
 mod head;
+mod ids;
 mod leaf;
 mod reference;
 #[cfg(test)]
@@ -64,5 +65,6 @@ pub use dispatch::{DispatchOutcome, EntryDispatch};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};
 pub use head::{Head, HeadMoved, Move, Symbol, SymbolError};
+pub use ids::{AgentId, AgentSessionId, BoardStage, HeadRef, LensPin, ProjectId, StageId, SwarmRunId};
 pub use leaf::{Blob, Text};
 pub use reference::{ErasedRef, Ref};

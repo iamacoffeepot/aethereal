@@ -6,11 +6,11 @@
 //! `TasteHead` nudging from human Review verdicts).
 
 use super::artifacts::{BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads};
-use aethereal_bloomery_journal::Seq;
+use aethereal_bloomery_journal::{Seq, StageId};
 use aethereal_bloomery_programs::{AttentionDischargeInput, EditSteeringOutcome, EnqueuePatch};
 use aethereal_bloomery_stage::{
-    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
+    AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
+    CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
 use aethereal_data::{Plain, Str, text};
 use sabi_attention::card::{CardItem, render_attention_card};
@@ -35,7 +35,7 @@ use std::fmt::Write as _;
 #[kind(name = "bloomery.sabi.attention_verdict_recorded")]
 pub struct AttentionVerdictRecorded {
     pub patch_id: u64,
-    pub frame_id: Str,
+    pub frame_id: AttentionFrameId,
     pub fingerprint: Str,
     pub verdict: AttentionVerdict,
     pub verdict_jsonl: Str,
@@ -64,7 +64,11 @@ struct BuiltItem {
 #[derive(Debug, Clone)]
 pub enum SabiEvaluation {
     /// Zero unacknowledged blocking `Defect` frames remain; patch may enter Ready to Review.
-    Ready { cost: CostSummary, attention: AttentionSummary, tracked_frames: Vec<(Str, TrackedFrameFeatures)> },
+    Ready {
+        cost: CostSummary,
+        attention: AttentionSummary,
+        tracked_frames: Vec<(AttentionFrameId, TrackedFrameFeatures)>,
+    },
     /// One or more actionable `Defect` frames remain open without a formal cost proof or explicit discharge.
     NeedsAttention { open_defects: u32, open_hotspots: u32, findings_card: Str },
 }
@@ -74,12 +78,12 @@ pub enum SabiEvaluation {
 pub struct SabiEvaluator {
     model: DualHeadModel,
     steering_cadence: SteeringCadence,
-    tracked: BTreeMap<(u64, String), TrackedFrameFeatures>,
+    tracked: BTreeMap<(u64, AttentionFrameId), TrackedFrameFeatures>,
     build_targets: BTreeMap<Seq, Str>,
     build_analyse_steps: BTreeMap<Seq, BuildAnalyseStep>,
     build_sabi_cache: BTreeMap<Seq, BuildSabiArtifacts>,
-    stage_baselines: BTreeMap<Str, Str>,
-    patch_attention_reports: BTreeMap<u64, (Str, Str)>,
+    stage_baselines: BTreeMap<StageId, Str>,
+    patch_attention_reports: BTreeMap<u64, (StageId, Str)>,
     pending_reads: BTreeMap<u64, PendingOutputReads>,
 }
 
@@ -112,10 +116,10 @@ impl SabiEvaluator {
     }
 
     /// Registers tracked feature snapshots for an enqueued patch so subsequent verdicts can nudge `TasteHead`.
-    pub fn register_patch_frames(&mut self, patch_id: u64, frames: Vec<(Str, TrackedFrameFeatures)>) {
+    pub fn register_patch_frames(&mut self, patch_id: u64, frames: Vec<(AttentionFrameId, TrackedFrameFeatures)>) {
         self.tracked.retain(|(id, _), _| *id != patch_id);
         for (frame_id, tracked) in frames {
-            self.tracked.insert((patch_id, frame_id.as_str().to_owned()), tracked);
+            self.tracked.insert((patch_id, frame_id), tracked);
         }
     }
 
@@ -166,7 +170,7 @@ impl SabiEvaluator {
 
     /// Records the raw `sabi-attention.json` report belonging to a queued patch so merging promotes it as the stage
     /// baseline for subsequent closed-loop delta calculations.
-    pub fn register_patch_attention_report(&mut self, patch_id: u64, stage: Str, report_json: Option<Str>) {
+    pub fn register_patch_attention_report(&mut self, patch_id: u64, stage: StageId, report_json: Option<Str>) {
         if let Some(json) = report_json {
             self.patch_attention_reports.insert(patch_id, (stage, json));
         }
@@ -189,7 +193,7 @@ impl SabiEvaluator {
 
     /// Evaluates extracted Sabi artifacts from a single compiled build for Per-Edit steering without queuing a patch.
     #[must_use]
-    pub fn evaluate_build_steering(&self, stage: &str, artifacts: &BuildSabiArtifacts) -> EditSteeringOutcome {
+    pub fn evaluate_build_steering(&self, stage: StageId, artifacts: &BuildSabiArtifacts) -> EditSteeringOutcome {
         let Some(after) = parse_attention_report(artifacts.attention_report_json.as_ref()) else {
             return EditSteeringOutcome::default();
         };
@@ -204,7 +208,7 @@ impl SabiEvaluator {
             return EditSteeringOutcome::default();
         };
 
-        let before_json = self.stage_baselines.get(stage);
+        let before_json = self.stage_baselines.get(&stage);
         let before_report = parse_attention_report(before_json);
         let before_snapshots = snapshots_for_optional_report(before_report.as_ref(), &evidence);
         let after_snapshots = snapshots_for_report(&after, Some(&evidence));
@@ -241,7 +245,7 @@ impl SabiEvaluator {
 
     /// Evaluates optional `sabi-cost` and `sabi-attention` artifacts attached to one `enqueue_patch` request.
     #[must_use]
-    pub fn evaluate_enqueue(&self, request: &EnqueuePatch, commit_sha: &str) -> SabiEvaluation {
+    pub fn evaluate_enqueue(&self, request: &EnqueuePatch, stage: StageId, commit_sha: &str) -> SabiEvaluation {
         let mut config = request
             .attention_config_toml
             .as_ref()
@@ -254,7 +258,7 @@ impl SabiEvaluator {
         let evidence = parse_cost_evidence(request.cost_ledger_text.as_ref(), request.cost_survey_text.as_ref());
         let mut ledger = parse_discharge_ledger(request.discharge_ledger_json.as_ref(), &request.discharges);
 
-        let stage_base = self.stage_baselines.get(&request.stage);
+        let stage_base = self.stage_baselines.get(&stage);
         let baseline_json = request.baseline_attention_json.as_ref().or(stage_base);
         let before_report = parse_attention_report(baseline_json);
         let after_report = parse_attention_report(request.attention_report_json.as_ref());
@@ -404,13 +408,13 @@ impl SabiEvaluator {
     pub fn record_verdict(
         &mut self,
         patch_id: u64,
-        frame_id: &Str,
+        frame_id: &AttentionFrameId,
         fingerprint: &Str,
         verdict: AttentionVerdict,
         now_unix_seconds: u64,
     ) -> Option<AttentionVerdictRecorded> {
         let kind = map_verdict_kind(verdict)?;
-        let key = (patch_id, frame_id.as_str().to_owned());
+        let key = (patch_id, frame_id.clone());
         let (anchor, features) = self.tracked.get(&key).map_or_else(
             || {
                 (
@@ -418,7 +422,7 @@ impl SabiEvaluator {
                         repo: String::from("aethereal"),
                         commit_sha: String::from("unknown"),
                         crate_name: String::from("bloomery"),
-                        symbol: strip_frame_prefix(frame_id.as_str()).to_owned(),
+                        symbol: frame_id.symbol_str().to_owned(),
                         span: None,
                         extractor_version: String::from("bloomery-sabi-v1"),
                         cost_driver_digest: None,
@@ -460,7 +464,8 @@ impl SabiEvaluator {
         resolution: AttentionResolution,
         commit_sha: &str,
     ) -> BuiltItem {
-        let symbol = strip_frame_prefix(&frame.frame_id);
+        let frame_id = AttentionFrameId::from_external(&frame.frame_id);
+        let symbol = frame_id.symbol_str();
         let bag = FeatureBag::from_frame_and_cost(frame, Some(evidence), crate_name, symbol);
         let eval = self.model.evaluate(&bag, !breaches.is_empty());
 
@@ -473,7 +478,7 @@ impl SabiEvaluator {
         };
 
         let item = AttentionItem {
-            frame_id: Str::copy_str(&frame.frame_id),
+            frame_id: frame_id.clone(),
             fingerprint: Str::copy_str(&frame.fingerprint),
             axis: Str::copy_str(&frame.axis),
             role,
@@ -541,7 +546,8 @@ fn collect_budget_violations(
     let mut total: u32 = 0;
 
     for frame in &report.frames {
-        let symbol = strip_frame_prefix(&frame.frame_id);
+        let frame_id = AttentionFrameId::from_external(&frame.frame_id);
+        let symbol = frame_id.symbol_str();
         let breaches = config.evaluate_seam_budgets(&report.crate_name, symbol, evidence);
         if !breaches.is_empty() {
             total = total.saturating_add(u32::try_from(breaches.len()).unwrap_or(u32::MAX));
@@ -583,7 +589,8 @@ fn snapshots_for_report(report: &AttentionReport, evidence: Option<&CostEvidence
         .frames
         .iter()
         .map(|frame| {
-            let symbol = strip_frame_prefix(&frame.frame_id);
+            let frame_id = AttentionFrameId::from_external(&frame.frame_id);
+            let symbol = frame_id.symbol_str();
             SymbolSnapshot {
                 frame_id: frame.frame_id.clone(),
                 crate_name: report.crate_name.clone(),
@@ -690,10 +697,6 @@ fn format_evidence_trail(evidence: &[Attribution]) -> Str {
 
 fn format_budget_notes(breaches: &[BudgetViolation]) -> Str {
     Str::join_non_empty(breaches.iter().map(|breach| text!("[{}] {}", breach.pattern, breach.reason)), "; ")
-}
-
-fn strip_frame_prefix(frame_id: &str) -> &str {
-    frame_id.split_once(':').map_or(frame_id, |(_, rest)| rest)
 }
 
 const fn map_trajectory_verdict(verdict: TrajectoryVerdict) -> TrajectoryPhase {

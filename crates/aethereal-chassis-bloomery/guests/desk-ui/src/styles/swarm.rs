@@ -591,7 +591,7 @@ aethereal_ui::style! {
         height: px(16),
         padding: xy(5, 0),
         radius: 8.0,
-        background: Colour { alpha: 0.16, ..palette.dot_ready },
+        background: palette.diff_add_bg,
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -602,7 +602,7 @@ aethereal_ui::style! {
         let palette = chrome(theme);
         font: Font::Mono,
         font_size: 10.0,
-        colour: palette.dot_ready,
+        colour: palette.diff_add_ink,
         text_flow: Flow::Unbroken,
     }
 

@@ -5,6 +5,7 @@
 
 use crate::branch::ListBranches;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_journal::HeadRef;
 use aethereal_bloomery_journal::Ref;
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_bloomery_tree::programs::{
@@ -155,7 +156,7 @@ async fn resolve_revision(
     if let Some(found) = snapshot.heads.iter().find(|head| head.head.as_str() == trimmed) {
         return Ok(found.commit);
     }
-    let prefixed = alloc::format!("branch/{trimmed}");
+    let prefixed = HeadRef::Branch(Str::copy_str(trimmed)).to_ref_name();
     if let Some(found) = snapshot.heads.iter().find(|head| head.head.as_str() == prefixed) {
         return Ok(found.commit);
     }

@@ -330,6 +330,12 @@ impl Drawing {
         self.showing().any(|redraw| matches!(redraw, Redraw::Awaiting { .. }))
     }
 
+    /// Whether any showing window already holds a compositor-granted redraw (`Redraw::Due`).
+    #[must_use]
+    pub fn has_due_redraw(&self) -> bool {
+        self.showing().any(|redraw| matches!(redraw, Redraw::Due))
+    }
+
     /// How long the windows that show have waited on the compositor to ask for their next frames.
     pub(crate) fn silence(&self) -> Silence {
         Silence::of(self.showing())
@@ -365,6 +371,13 @@ impl Drawing {
     /// the compositor asks for it, and the redraws that come together are drawn as one frame, as the loop next settles.
     pub(crate) fn ask_next(&self) {
         for opened in self.windows.iter().filter(|opened| opened.shows()) {
+            opened.native.request_redraw();
+        }
+    }
+
+    /// Asks for the next frame of each showing window that does not already hold `Redraw::Due`.
+    pub fn ask_next_undue(&self) {
+        for opened in self.windows.iter().filter(|opened| opened.shows() && !matches!(opened.redraw, Redraw::Due)) {
             opened.native.request_redraw();
         }
     }

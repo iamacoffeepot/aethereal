@@ -10,10 +10,10 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_desk_ui::styles::{SabiTone, chrome};
 use aethereal_bloomery_journal::{Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
-    BranchDiff, BranchDiffStatus, DiffBranch, DomainReviewCard, ReviewDomain, StageArtifactRequest,
-    StageArtifactRequestStatus, StageBusCommand, StageSwarmAction, StageSwarmNode, StageSwarmNodeKind, StageSwarmStage,
-    StageSwarmStatus, StageSwarmSummary, VisualComparison, blob_ref_from_digest, blueprint_display_label,
-    project_blueprint_preview, suggestion_category_label,
+    BranchDiff, BranchDiffStatus, DiffBranch, DomainReviewCard, HeadRef, ReviewDomain, StageArtifactRequest,
+    StageArtifactRequestStatus, StageBusCommand, StageId as WorkspaceStageId, StageSwarmAction, StageSwarmNode,
+    StageSwarmNodeKind, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, SwarmRunId, VisualComparison,
+    blob_ref_from_digest, blueprint_display_label, project_blueprint_preview, suggestion_category_label,
 };
 use aethereal_bloomery_swarm::{
     NodeId, NodePhase, StageId, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmBlueprint,
@@ -66,7 +66,7 @@ const SWARM_NODE_THUMB_TAG: u64 = 1 << 60;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSwarmTab {
     pub id: u64,
-    pub project_id: Str,
+    pub stage: WorkspaceStageId,
     pub blueprint: SwarmBlueprint,
     pub title: String,
     pub goal: String,
@@ -78,7 +78,7 @@ pub struct DraftSwarmTab {
 pub enum SwarmActiveTab {
     #[default]
     Auto,
-    Run(Str),
+    Run(SwarmRunId),
     Draft(u64),
 }
 
@@ -94,8 +94,8 @@ pub enum SwarmSelection {
 /// Pending swarm launch waiting for a newly created run id to appear in `StageSwarmSnapshot`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSwarmLaunch {
-    pub project_id: Str,
-    pub known_run_ids: Vec<Str>,
+    pub stage: WorkspaceStageId,
+    pub known_run_ids: Vec<SwarmRunId>,
 }
 
 /// Ephemeral Swarm workbench and Files `Diff vs. main` state held inside `DrawerViewCache`.
@@ -288,7 +288,7 @@ impl Desk {
             self.drawer_cache.swarm.active_tab = SwarmActiveTab::Draft(draft_id);
         } else {
             let index = usize::try_from(key).unwrap_or(usize::MAX);
-            let run_id = self.active_project_swarm_runs().get(index).map(|run| run.run_id.clone());
+            let run_id = self.active_project_swarm_runs().get(index).map(|run| run.run_id);
             if let Some(id) = run_id {
                 self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(id);
             }
@@ -303,12 +303,12 @@ impl Desk {
 
     /// Opens a lazy `DraftSwarmTab` (allocating zero ACP sessions until the user clicks Launch).
     pub fn create_draft_swarm_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let project_id = Str::copy_str(self.active_stage_id());
+        let stage = self.active_stage_id();
         let next_id = self.drawer_cache.swarm.next_draft_id.saturating_add(1);
         self.drawer_cache.swarm.next_draft_id = next_id;
         self.drawer_cache.swarm.drafts.push(DraftSwarmTab {
             id: next_id,
-            project_id,
+            stage,
             blueprint: SwarmBlueprint::Foundry,
             title: String::new(),
             goal: String::new(),
@@ -388,14 +388,18 @@ impl Desk {
         let branch_text = Str::copy_str(draft.branch.trim());
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Auto;
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
-        self.arm_pending_launch(draft.project_id.clone());
+        self.arm_pending_launch(draft.stage);
 
         let action = StageSwarmAction::Launch {
-            project_id: draft.project_id,
+            stage: draft.stage,
             blueprint: draft.blueprint,
             title: title_text,
             goal: goal_text,
-            branch: branch_text,
+            branch: if branch_text.is_empty() {
+                None
+            } else {
+                Some(HeadRef::Branch(branch_text))
+            },
         };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)?;
         self.select_newly_launched_swarm_if_waiting();
@@ -409,8 +413,8 @@ impl Desk {
             return Ok(());
         };
         let action = match run.status {
-            StageSwarmStatus::Running => StageSwarmAction::Pause { run_id: run.run_id.clone() },
-            StageSwarmStatus::Paused => StageSwarmAction::Resume { run_id: run.run_id.clone() },
+            StageSwarmStatus::Running => StageSwarmAction::Pause { run_id: run.run_id },
+            StageSwarmStatus::Paused => StageSwarmAction::Resume { run_id: run.run_id },
             StageSwarmStatus::Completed | StageSwarmStatus::Failed => return Ok(()),
         };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
@@ -424,7 +428,7 @@ impl Desk {
         if matches!(run.status, StageSwarmStatus::Completed | StageSwarmStatus::Failed) {
             return Ok(());
         }
-        let action = StageSwarmAction::Stop { run_id: run.run_id.clone() };
+        let action = StageSwarmAction::Stop { run_id: run.run_id };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
 
@@ -433,7 +437,7 @@ impl Desk {
         let Some(run) = self.active_real_swarm_run() else {
             return Ok(());
         };
-        let run_id = run.run_id.clone();
+        let run_id = run.run_id;
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Auto;
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         self.send_stage_command(&StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id }), turn)
@@ -446,8 +450,8 @@ impl Desk {
         let Some(run) = archived.get(index) else {
             return Ok(());
         };
-        let run_id = run.run_id.clone();
-        self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run_id.clone());
+        let run_id = run.run_id;
+        self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run_id);
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         self.send_stage_command(&StageBusCommand::Swarm(StageSwarmAction::UnarchiveRun { run_id }), turn)
     }
@@ -672,7 +676,7 @@ impl Desk {
         let Some(card) = card else {
             return Ok(());
         };
-        let branch_label = stage.branch.as_deref().unwrap_or(run.title.as_str());
+        let branch_label = stage.branch.as_ref().map_or_else(|| run.title.clone(), HeadRef::to_ref_name);
         let subtitle =
             text!("{} · {} · {}", blueprint_display_label(run.blueprint), branch_label, card.badge_text().as_str());
         let matching_fork = run.active_forks.iter().find(|fork| {
@@ -725,7 +729,7 @@ impl Desk {
         let Some(branch_name) = branch else {
             return Ok(());
         };
-        self.inspect_branch_in_files(&branch_name, turn)
+        self.inspect_branch_in_files(&branch_name.to_ref_name(), turn)
     }
 
     /// Jumps from the focused Stage or Worker inspector directly to `DrawerTab::Files` pinned to its isolated branch.
@@ -734,7 +738,7 @@ impl Desk {
         let Some(branch_name) = branch else {
             return Ok(());
         };
-        self.inspect_branch_in_files(&branch_name, turn)
+        self.inspect_branch_in_files(&branch_name.to_ref_name(), turn)
     }
 
     /// Cycles the focused node's ACP provider/profile (`agy` -> `claude` -> `codex` -> `agy`).
@@ -825,16 +829,12 @@ impl Desk {
     /// Launches an isolated fulfillment swarm in the active project for inbound request `key`.
     pub fn launch_fulfillment_swarm_for_request(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
         let idx = usize::try_from(key).unwrap_or(usize::MAX);
-        let request_id = self
-            .stage_hub
-            .swarm
-            .inbound_requests_for_project(self.active_stage_id())
-            .get(idx)
-            .map(|req| req.request_id.clone());
+        let request_id =
+            self.stage_hub.swarm.inbound_requests_for_stage(self.active_stage_id()).get(idx).map(|req| req.request_id);
         let Some(request_id) = request_id else {
             return Ok(());
         };
-        self.arm_pending_launch(Str::copy_str(self.active_stage_id()));
+        self.arm_pending_launch(self.active_stage_id());
         let action = StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint: SwarmBlueprint::Foundry };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
@@ -845,14 +845,14 @@ impl Desk {
         let target = self
             .stage_hub
             .swarm
-            .inbound_requests_for_project(self.active_stage_id())
+            .inbound_requests_for_stage(self.active_stage_id())
             .get(idx)
-            .map(|req| (req.request_id.clone(), req.specification.clone(), req.target_project.clone()));
+            .map(|req| (req.request_id, req.specification.clone(), req.target_project));
         let Some((request_id, specification, target_project)) = target else {
             return Ok(());
         };
         let digest = Digest::of(specification.as_bytes());
-        let source_head = Some(text!("project/{}", target_project.as_str()));
+        let source_head = Some(HeadRef::Project(target_project));
         let action = StageSwarmAction::FulfillArtifactRequest { request_id, digest, source_head };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
@@ -860,12 +860,8 @@ impl Desk {
     /// Declines inbound request `key` without mutating any other project's workspace.
     pub fn decline_inbound_artifact_request(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
         let idx = usize::try_from(key).unwrap_or(usize::MAX);
-        let request_id = self
-            .stage_hub
-            .swarm
-            .inbound_requests_for_project(self.active_stage_id())
-            .get(idx)
-            .map(|req| req.request_id.clone());
+        let request_id =
+            self.stage_hub.swarm.inbound_requests_for_stage(self.active_stage_id()).get(idx).map(|req| req.request_id);
         let Some(request_id) = request_id else {
             return Ok(());
         };
@@ -894,11 +890,8 @@ impl Desk {
             SwarmSelection::Node(node_id) => Some(node_id.clone()),
             SwarmSelection::Board | SwarmSelection::Stage(_) => None,
         };
-        let action = StageSwarmAction::PostDirective {
-            run_id: run.run_id.clone(),
-            target_node,
-            message: Str::from_owned(trimmed),
-        };
+        let action =
+            StageSwarmAction::PostDirective { run_id: run.run_id, target_node, message: Str::from_owned(trimmed) };
         self.drawer_cache.swarm.steering_draft.clear();
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
@@ -959,7 +952,7 @@ impl Desk {
     /// Count of active (running/paused, non-archived) swarms in the currently selected project.
     #[must_use]
     pub fn active_project_swarm_count(&self) -> usize {
-        self.stage_hub.swarm.active_count_for_project(self.active_stage_id())
+        self.stage_hub.swarm.active_count_for_stage(self.active_stage_id())
     }
 
     /// Whether the Right Panel `Swarm` tab displays a quiet active count badge.
@@ -976,10 +969,10 @@ impl Desk {
 
     /// Active swarm indicator badge rendered next to `project_id` in the left Projects Sidebar (`● N`).
     #[must_use]
-    pub fn project_swarm_badge(&self, project_id: &str) -> Str {
-        let active = self.stage_hub.swarm.active_count_for_project(project_id);
-        let forks = self.stage_hub.swarm.waiting_taste_forks_for_project(project_id);
-        let inbound = self.stage_hub.swarm.inbound_pending_requests_for_project(project_id);
+    pub fn project_swarm_badge(&self, stage: WorkspaceStageId) -> Str {
+        let active = self.stage_hub.swarm.active_count_for_stage(stage);
+        let forks = self.stage_hub.swarm.waiting_taste_forks_for_stage(stage);
+        let inbound = self.stage_hub.swarm.inbound_pending_requests_for_stage(stage);
         if active == 0 && forks == 0 && inbound == 0 {
             return Str::empty();
         }
@@ -1006,16 +999,10 @@ impl Desk {
         }
     }
 
-    fn arm_pending_launch(&mut self, project_id: Str) {
-        let known_run_ids = self
-            .stage_hub
-            .swarm
-            .runs
-            .iter()
-            .filter(|run| run.project_id == project_id)
-            .map(|run| run.run_id.clone())
-            .collect();
-        self.drawer_cache.swarm.pending_launch = Some(PendingSwarmLaunch { project_id, known_run_ids });
+    fn arm_pending_launch(&mut self, stage: WorkspaceStageId) {
+        let known_run_ids =
+            self.stage_hub.swarm.runs.iter().filter(|run| run.stage == stage).map(|run| run.run_id).collect();
+        self.drawer_cache.swarm.pending_launch = Some(PendingSwarmLaunch { stage, known_run_ids });
     }
 
     fn select_newly_launched_swarm_if_waiting(&mut self) {
@@ -1029,11 +1016,11 @@ impl Desk {
             .iter()
             .rev()
             .find(|run| {
-                run.project_id == pending.project_id
+                run.stage == pending.stage
                     && !run.archived
                     && !pending.known_run_ids.iter().any(|known| known == &run.run_id)
             })
-            .map(|run| run.run_id.clone());
+            .map(|run| run.run_id);
         if let Some(run_id) = launched {
             self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run_id);
             self.drawer_cache.swarm.pending_launch = None;
@@ -1046,29 +1033,21 @@ impl Desk {
         let project = self.active_stage_id();
         let valid = match &self.drawer_cache.swarm.active_tab {
             SwarmActiveTab::Auto => false,
-            SwarmActiveTab::Run(id) => self
-                .stage_hub
-                .swarm
-                .runs
-                .iter()
-                .any(|run| run.run_id == *id && run.project_id.as_str() == project && !run.archived),
-            SwarmActiveTab::Draft(id) => self
-                .drawer_cache
-                .swarm
-                .drafts
-                .iter()
-                .any(|draft| draft.id == *id && draft.project_id.as_str() == project),
+            SwarmActiveTab::Run(id) => {
+                self.stage_hub.swarm.runs.iter().any(|run| run.run_id == *id && run.stage == project && !run.archived)
+            }
+            SwarmActiveTab::Draft(id) => {
+                self.drawer_cache.swarm.drafts.iter().any(|draft| draft.id == *id && draft.stage == project)
+            }
         };
         if valid {
             return;
         }
-        if let Some(run) =
-            self.stage_hub.swarm.runs.iter().find(|run| run.project_id.as_str() == project && !run.archived)
-        {
-            self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run.run_id.clone());
+        if let Some(run) = self.stage_hub.swarm.runs.iter().find(|run| run.stage == project && !run.archived) {
+            self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run.run_id);
             return;
         }
-        if let Some(draft) = self.drawer_cache.swarm.drafts.iter().find(|draft| draft.project_id.as_str() == project) {
+        if let Some(draft) = self.drawer_cache.swarm.drafts.iter().find(|draft| draft.stage == project) {
             self.drawer_cache.swarm.active_tab = SwarmActiveTab::Draft(draft.id);
             return;
         }
@@ -1077,12 +1056,12 @@ impl Desk {
 
     fn active_project_swarm_runs(&self) -> Vec<&StageSwarmSummary> {
         let project = self.active_stage_id();
-        self.stage_hub.swarm.runs.iter().filter(|run| run.project_id.as_str() == project && !run.archived).collect()
+        self.stage_hub.swarm.runs.iter().filter(|run| run.stage == project && !run.archived).collect()
     }
 
     fn archived_project_swarm_runs(&self) -> Vec<&StageSwarmSummary> {
         let project = self.active_stage_id();
-        self.stage_hub.swarm.runs.iter().filter(|run| run.project_id.as_str() == project && run.archived).collect()
+        self.stage_hub.swarm.runs.iter().filter(|run| run.stage == project && run.archived).collect()
     }
 
     fn active_draft_swarm(&self) -> Option<&DraftSwarmTab> {
@@ -1090,7 +1069,7 @@ impl Desk {
             return None;
         };
         let project = self.active_stage_id();
-        self.drawer_cache.swarm.drafts.iter().find(|draft| draft.id == draft_id && draft.project_id.as_str() == project)
+        self.drawer_cache.swarm.drafts.iter().find(|draft| draft.id == draft_id && draft.stage == project)
     }
 
     fn active_draft_swarm_mut(&mut self) -> Option<&mut DraftSwarmTab> {
@@ -1116,7 +1095,7 @@ impl Desk {
         if let Some(draft) = self.active_draft_swarm() {
             return Some(project_blueprint_preview(
                 draft.blueprint,
-                draft.project_id.clone(),
+                draft.stage,
                 Str::copy_str(draft.title.trim()),
                 Str::copy_str(draft.goal.trim()),
             ));
@@ -1147,7 +1126,7 @@ impl Desk {
     pub fn swarm_tab_items(&self) -> Vec<SwarmTabItem> {
         let palette = chrome(self.theme);
         let project = self.active_stage_id();
-        let active_real_id = self.active_real_swarm_run().map(|run| run.run_id.as_str());
+        let active_real_id = self.active_real_swarm_run().map(|run| run.run_id);
         let active_draft_id = self.active_draft_swarm().map(|draft| draft.id);
 
         let mut items = Vec::new();
@@ -1161,12 +1140,12 @@ impl Desk {
             items.push(SwarmTabItem {
                 key: u64::try_from(index).unwrap_or(0),
                 title: run.title.clone(),
-                active: active_real_id == Some(run.run_id.as_str()),
+                active: active_real_id == Some(run.run_id),
                 dot_colour,
             });
         }
         for draft in &self.drawer_cache.swarm.drafts {
-            if draft.project_id.as_str() != project {
+            if draft.stage != project {
                 continue;
             }
             let title = if draft.title.trim().is_empty() {
@@ -1187,7 +1166,7 @@ impl Desk {
     /// Count of archived swarms for the active project (`Archived (N)` stays visible and disabled when 0).
     #[must_use]
     pub fn swarm_archived_count(&self) -> usize {
-        self.stage_hub.swarm.archived_count_for_project(self.active_stage_id())
+        self.stage_hub.swarm.archived_count_for_stage(self.active_stage_id())
     }
 
     /// Whether the active project has any archived swarms.
@@ -1344,7 +1323,7 @@ impl Desk {
                 };
                 let thumb_pixels_opt =
                     thumb_digest.and_then(|digest| self.drawer_cache.domain_review.images.get(&digest).cloned());
-                let branch = stage.branch.clone().unwrap_or_default();
+                let branch = stage.branch.as_ref().map_or_else(Str::empty, HeadRef::to_ref_name);
                 let has_branch = !branch.is_empty();
                 let summary = stage.summary.clone();
                 let has_summary = !summary.as_str().trim().is_empty();
@@ -1527,7 +1506,7 @@ impl Desk {
 
     /// Isolated branch associated with the currently focused Stage or Node, if any.
     #[must_use]
-    pub fn selected_swarm_branch(&self) -> Option<Str> {
+    pub fn selected_swarm_branch(&self) -> Option<HeadRef> {
         if let Some(stage) = self.selected_swarm_stage() {
             return stage.branch;
         }
@@ -1546,7 +1525,7 @@ impl Desk {
     /// Display label of the focused Stage or Node's branch.
     #[must_use]
     pub fn swarm_focus_branch_label(&self) -> Str {
-        self.selected_swarm_branch().unwrap_or_default()
+        self.selected_swarm_branch().map_or_else(Str::empty, |b| b.to_ref_name())
     }
 
     /// Whether the focused item is a `Worker` or `ExpertGate` showing MCP fence and `<Provider> <Model> <Effort>`.
@@ -1581,14 +1560,14 @@ impl Desk {
     /// Whether the active project has inbound federated `ArtifactRequest`s in its inbox.
     #[must_use]
     pub fn has_swarm_inbound_requests(&self) -> bool {
-        !self.stage_hub.swarm.inbound_requests_for_project(self.active_stage_id()).is_empty()
+        !self.stage_hub.swarm.inbound_requests_for_stage(self.active_stage_id()).is_empty()
     }
 
     /// Whether the active swarm run has outbound parked or fulfilled `ArtifactRequest`s.
     #[must_use]
     pub fn has_swarm_outbound_requests(&self) -> bool {
         self.active_real_swarm_run()
-            .is_some_and(|run| !self.stage_hub.swarm.outbound_requests_for_run(run.run_id.as_str()).is_empty())
+            .is_some_and(|run| !self.stage_hub.swarm.outbound_requests_for_run(run.run_id).is_empty())
     }
 
     /// Whether the compact `ARTIFACT REQUESTS` section should display in the Right `Swarm` Tab body.
@@ -1602,7 +1581,7 @@ impl Desk {
     pub fn swarm_inbound_request_items(&self) -> Vec<SwarmArtifactRequestItem> {
         self.stage_hub
             .swarm
-            .inbound_requests_for_project(self.active_stage_id())
+            .inbound_requests_for_stage(self.active_stage_id())
             .into_iter()
             .enumerate()
             .map(|(idx, req)| project_artifact_request_item(idx, req, true))
@@ -1617,7 +1596,7 @@ impl Desk {
         };
         self.stage_hub
             .swarm
-            .outbound_requests_for_run(run.run_id.as_str())
+            .outbound_requests_for_run(run.run_id)
             .into_iter()
             .enumerate()
             .map(|(idx, req)| project_artifact_request_item(idx, req, false))
@@ -1969,6 +1948,7 @@ impl Desk {
         self.file_branch = branch_name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.swarm.file_diff_vs_main = self.file_can_diff_vs_main();
         self.drawer_cache.swarm.file_branch_diff = None;
@@ -2122,7 +2102,7 @@ impl Desk {
             return Ok(());
         };
         let action = StageSwarmAction::InjectExpertGate {
-            run_id: run.run_id.clone(),
+            run_id: run.run_id,
             stage_id: stage.id.clone(),
             after_node,
             role: Str::from_static(role),
@@ -2143,11 +2123,8 @@ impl Desk {
         let Some(item) = run.suggestions.get(index) else {
             return Ok(());
         };
-        let action = StageSwarmAction::ResolveSuggestion {
-            run_id: run.run_id.clone(),
-            suggestion_id: item.suggestion_id.clone(),
-            resolution,
-        };
+        let action =
+            StageSwarmAction::ResolveSuggestion { run_id: run.run_id, suggestion_id: item.suggestion_id, resolution };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
 
@@ -2170,7 +2147,7 @@ impl Desk {
             fork.options.get(1).cloned().unwrap_or_else(|| Str::from_static("Request Rework"))
         };
         let action = StageSwarmAction::AnswerTasteFork {
-            run_id: run.run_id.clone(),
+            run_id: run.run_id,
             fork_id: fork.fork_id.clone(),
             choice,
             approve_advance,
@@ -2204,13 +2181,13 @@ impl Desk {
         self.displayed_swarm_summary().and_then(|run| run.nodes.into_iter().find(|node| &node.id == node_id))
     }
 
-    fn selected_real_swarm_node(&self) -> Option<(Str, StageSwarmNode)> {
+    fn selected_real_swarm_node(&self) -> Option<(SwarmRunId, StageSwarmNode)> {
         let SwarmSelection::Node(node_id) = &self.drawer_cache.swarm.selection else {
             return None;
         };
         let run = self.active_real_swarm_run()?;
         let node = run.nodes.iter().find(|node| &node.id == node_id)?.clone();
-        Some((run.run_id.clone(), node))
+        Some((run.run_id, node))
     }
 }
 
@@ -2284,7 +2261,7 @@ fn build_node_card_item(
                     text!("{} · {} · {}", node.provider.as_str(), node.model.as_str(), node.effort.as_str())
                 }
             },
-            Clone::clone,
+            HeadRef::to_ref_name,
         )
     };
     let has_meta = !meta.is_empty();
@@ -2404,9 +2381,9 @@ fn swarm_placeholder_pixels() -> Pixels {
 
 fn project_artifact_request_item(idx: usize, req: &StageArtifactRequest, inbound: bool) -> SwarmArtifactRequestItem {
     let header = if inbound {
-        text!("Inbound · {} (from {})", req.request_id.as_str(), req.source_project.as_str())
+        text!("Inbound · {} (from {})", req.request_id, req.source_stage)
     } else {
-        text!("Outbound · {} (to {})", req.request_id.as_str(), req.target_project.as_str())
+        text!("Outbound · {} (to {})", req.request_id, req.target_project)
     };
     let (status_label, status_tone) = match req.status {
         StageArtifactRequestStatus::Pending => (Str::from_static("Pending"), SabiTone::Warn),

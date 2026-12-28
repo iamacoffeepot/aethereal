@@ -1,6 +1,6 @@
 //! Query, answer, and read-model snapshot types projected by [`AgentView`](super::AgentView).
 
-use super::{AgentConfig, AgentId, AgentPhase, AgentRole, AgentRosterState, AgentScope};
+use super::{AgentConfig, AgentId, AgentPhase, AgentRole, AgentRosterState, AgentScope, HeadRef};
 use aethereal_bloomery_journal::{Ref, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId, ToolCallInput, ToolName, TurnStopReason};
 use aethereal_bloomery_tree::Commit;
@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 pub struct LinkedPatch {
     pub patch_id: u64,
     pub title: Str,
-    pub branch: Str,
+    pub branch: HeadRef,
     pub open: bool,
 }
 
@@ -21,9 +21,9 @@ pub struct LinkedPatch {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_generation")]
 pub struct AgentGeneration {
-    pub generation: u64,
+    pub generation: u32,
     pub session: SessionId,
-    pub branch: Str,
+    pub branch: HeadRef,
     pub profile: AgentProfileName,
 }
 
@@ -37,13 +37,13 @@ pub struct AgentGeneration {
 pub enum AgentTimelineItem {
     UserTurn {
         seq: Seq,
-        generation: u64,
+        generation: u32,
         content: Str,
         attachment_count: u32,
     },
     ToolStep {
         seq: Seq,
-        generation: u64,
+        generation: u32,
         tool_use_id: Str,
         tool_name: ToolName,
         input: ToolCallInput,
@@ -52,25 +52,25 @@ pub enum AgentTimelineItem {
     },
     AssistantTurn {
         seq: Seq,
-        generation: u64,
+        generation: u32,
         text: Str,
         stop_reason: TurnStopReason,
     },
     CompactionDivider {
         seq: Seq,
-        generation: u64,
+        generation: u32,
         through_seq: Seq,
         summary: Str,
     },
     GenerationHandoff {
         seq: Seq,
-        from_generation: u64,
-        to_generation: u64,
+        from_generation: u32,
+        to_generation: u32,
         reason: Str,
     },
     StatusNote {
         seq: Seq,
-        generation: u64,
+        generation: u32,
         detail: Str,
     },
 }
@@ -84,8 +84,8 @@ pub struct AgentSummary {
     pub scope: AgentScope,
     pub title: Str,
     pub session: SessionId,
-    pub generation: u64,
-    pub branch: Str,
+    pub generation: u32,
+    pub branch: HeadRef,
     pub base_commit: Option<Ref<Commit>>,
     pub phase: AgentPhase,
     pub pinned: bool,

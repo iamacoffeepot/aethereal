@@ -2,7 +2,10 @@
 
 use crate::blueprints::{SwarmBlueprint, atelier, council, crystallize, foundry};
 use crate::graph::{GraphValidationError, NodeKind, OracleRef, PausePolicy, SlotTransport, SwarmGraph, SwarmLimits};
-use crate::mounts::{PinnedMount, PinnedMountKind, parse_hex_digest};
+use crate::mounts::{PinnedMount, PinnedMountKind};
+use crate::visual::parse_manifest_oracle_threshold;
+use aethereal_bloomery_journal::ProjectId;
+use aethereal_data::Digest;
 use aethereal_data::{Str, text};
 use alloc::vec::Vec;
 use core::error::Error;
@@ -79,7 +82,7 @@ impl SwarmManifest {
                 if let NodeKind::Oracle { oracles } = &mut node.kind {
                     oracles.push(OracleRef::pinned(
                         mount.mount_path.clone(),
-                        mount.source_project.clone(),
+                        mount.source_project,
                         mount.pinned_digest,
                     ));
                     break;
@@ -126,8 +129,13 @@ pub fn parse_swarm_toml(input: &str) -> Result<SwarmManifest, SwarmManifestError
                     detail: text!("every oracle entry must be a string"),
                 });
             };
-            if !label.trim().is_empty() {
-                oracles.push(OracleRef::labeled(Str::copy_str(label.trim())));
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                let oracle = parse_manifest_oracle_threshold(trimmed).map_or_else(
+                    || OracleRef::labeled(Str::copy_str(trimmed)),
+                    |threshold| OracleRef::with_threshold(Str::copy_str(trimmed), threshold),
+                );
+                oracles.push(oracle);
             }
         }
     }
@@ -180,16 +188,26 @@ fn parse_mounts(table: &toml::Table) -> Result<Vec<PinnedMount>, SwarmManifestEr
             .get("mount_path")
             .and_then(toml::Value::as_str)
             .ok_or(SwarmManifestError::MissingField("mounts.mount_path"))?;
-        let source_project = entry
+        let source_project_raw = entry
             .get("source_project")
-            .and_then(toml::Value::as_str)
+            .and_then(toml::Value::as_integer)
             .ok_or(SwarmManifestError::MissingField("mounts.source_project"))?;
+        let source_project_num = u32::try_from(source_project_raw).ok().filter(|&n| n > 0).ok_or_else(|| {
+            SwarmManifestError::InvalidField {
+                field: "mounts.source_project",
+                detail: text!("expected positive integer project id"),
+            }
+        })?;
+        let source_project = ProjectId::new(source_project_num);
         let digest_raw = entry
             .get("digest")
             .and_then(toml::Value::as_str)
             .ok_or(SwarmManifestError::MissingField("mounts.digest"))?;
-        let pinned_digest = parse_hex_digest(digest_raw)
-            .map_err(|detail| SwarmManifestError::InvalidField { field: "mounts.digest", detail })?;
+        let digest_hex = digest_raw.trim().strip_prefix("blake3:").unwrap_or_else(|| digest_raw.trim());
+        let pinned_digest = Digest::from_hex(digest_hex).ok_or_else(|| SwarmManifestError::InvalidField {
+            field: "mounts.digest",
+            detail: text!("expected 64-character hex BLAKE3 digest"),
+        })?;
         let source_path = match entry.get("source_path") {
             None => None,
             Some(val) => {
@@ -216,7 +234,7 @@ fn parse_mounts(table: &toml::Table) -> Result<Vec<PinnedMount>, SwarmManifestEr
         };
         let mount = PinnedMount {
             mount_path: Str::copy_str(mount_path.trim()),
-            source_project: Str::copy_str(source_project.trim()),
+            source_project,
             source_path,
             pinned_digest,
             kind,
@@ -356,7 +374,7 @@ watcher_cooldown_millis = 300000
 
     #[test]
     fn parses_pinned_mounts_and_remote_acp_endpoint_from_swarm_toml() {
-        let digest = aethereal_data::Digest::of(b"wren-sculpt-tree");
+        let digest = Digest::of(b"wren-sculpt-tree");
         let toml_text = alloc::format!(
             r#"
 blueprint = "foundry"
@@ -369,7 +387,7 @@ auth_secret = "remote_acp_token"
 
 [[mounts]]
 mount_path = "mounts/wren"
-source_project = "project/character-atelier"
+source_project = 3
 source_path = "exports/wren"
 digest = "{digest}"
 kind = "tree"

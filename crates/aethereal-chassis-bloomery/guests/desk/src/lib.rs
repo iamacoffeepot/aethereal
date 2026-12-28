@@ -78,8 +78,8 @@ use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
-    PatchFileDiffLoaded, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice,
-    VOID_STAGE_ID,
+    PatchFileDiffLoaded, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
+    StageUpgradeNotice,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
@@ -109,7 +109,7 @@ enum ProjectRenameState {
     #[default]
     Idle,
     Editing {
-        stage_id: Str,
+        stage: ProjectId,
         draft: Str,
     },
 }
@@ -129,6 +129,9 @@ enum CopiedCodeBlock {
 struct DrawerViewCache {
     file_markdown_blocks: Blocks,
     file_line_items: Vec<FileLineItem>,
+    file_search_matches: Vec<items::FileSearchMatchItem>,
+    file_search_active_match: usize,
+    file_search_invalid_regex: bool,
     file_branch_links: Vec<ListedLink>,
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
@@ -168,11 +171,12 @@ pub struct Desk {
     pub ui: Screen,
     pub theme: WorkbenchTheme,
     pub rail_side: RailSide,
+    #[upgrade(default = true)]
     pub projects_sidebar_open: bool,
-    #[upgrade(default = vec![Str::from_static(VOID_STAGE_ID)])]
-    expanded_projects: Vec<Str>,
-    pub archived_stages: Vec<Str>,
-    pub deleted_stages: Vec<Str>,
+    #[upgrade(default = vec![StageId::Void])]
+    expanded_projects: Vec<StageId>,
+    pub archived_stages: Vec<ProjectId>,
+    pub deleted_stages: Vec<ProjectId>,
     archived_section_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
@@ -200,6 +204,8 @@ pub struct Desk {
     file_branch: Str,
     file_branches: Vec<(Str, Ref<Tree>)>,
     file_search_query: Str,
+    #[upgrade(default = false)]
+    file_search_regex: bool,
     file_dir_stack: Vec<(Str, Ref<Tree>)>,
     file_entries: Vec<FileEntry>,
     file_branch_index: Vec<FileEntry>,
@@ -285,6 +291,8 @@ pub struct Desk {
     pub selected_profile: Str,
     pub selected_model: SessionModelChoice,
     pub session_capabilities: SessionCapabilities,
+    #[upgrade(default = Vec::new())]
+    provider_model_catalog: Vec<(Str, Vec<Str>)>,
     #[upgrade(reset = PendingAgentConfig::None)]
     pub pending_agent_config: PendingAgentConfig,
     pub history_filter: HistoryFilter,
@@ -292,7 +300,7 @@ pub struct Desk {
     pub draft_agent_tabs: Vec<DraftAgentTab>,
     pub open_agent_tabs: Vec<OpenAgentTab>,
     #[upgrade(reset)]
-    project_active_agent: Vec<(Str, ActiveAgent)>,
+    project_active_agent: Vec<(StageId, ActiveAgent)>,
     #[upgrade(default = 1)]
     next_draft_agent_id: u64,
     pub last_used_agent_config: LastUsedAgentConfig,
@@ -349,6 +357,11 @@ impl Desk {
     }
 
     #[must_use]
+    pub const fn file_search_regex_enabled(&self) -> bool {
+        self.file_search_regex
+    }
+
+    #[must_use]
     pub fn file_branch_index(&self) -> &[FileEntry] {
         &self.file_branch_index
     }
@@ -387,13 +400,13 @@ impl Desk {
 
     /// Stage ids currently archived in the left Projects Sidebar.
     #[must_use]
-    pub fn archived_stages(&self) -> &[Str] {
+    pub fn archived_stages(&self) -> &[ProjectId] {
         &self.archived_stages
     }
 
     /// Stage ids soft-deleted from the archived list (kept on disk/journal and recoverable via `/restore-project`).
     #[must_use]
-    pub fn deleted_stages(&self) -> &[Str] {
+    pub fn deleted_stages(&self) -> &[ProjectId] {
         &self.deleted_stages
     }
 
@@ -630,7 +643,7 @@ impl Desk {
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
         let initial_stage_hub = StageHubSnapshot {
-            active_stage: Str::from_static(VOID_STAGE_ID),
+            active_stage: StageId::Void,
             stages: vec![aethereal_bloomery_stage::void_stage_state(true)],
             ..StageHubSnapshot::default()
         };
@@ -639,8 +652,8 @@ impl Desk {
             ui,
             theme,
             rail_side: RailSide::default(),
-            projects_sidebar_open: false,
-            expanded_projects: vec![Str::from_static(VOID_STAGE_ID)],
+            projects_sidebar_open: true,
+            expanded_projects: vec![StageId::Void],
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),
             archived_section_open: false,
@@ -659,6 +672,7 @@ impl Desk {
             file_branch: Str::from_static("engine/deployed"),
             file_branches: Vec::new(),
             file_search_query: Str::empty(),
+            file_search_regex: false,
             file_dir_stack: Vec::new(),
             file_entries: Vec::new(),
             file_branch_index: Vec::new(),
@@ -720,6 +734,7 @@ impl Desk {
             selected_profile: Str::empty(),
             selected_model: SessionModelChoice::ProviderDefault,
             session_capabilities: SessionCapabilities::default(),
+            provider_model_catalog: Vec::new(),
             pending_agent_config: PendingAgentConfig::None,
             history_filter: HistoryFilter::All,
             history_search: Str::empty(),
@@ -761,9 +776,9 @@ impl Desk {
         }
         let paused = self.active_stage_paused();
         if let StepPending::Stepping { stage, frames } = &mut self.step_pending {
-            let still_same = self.stage_hub.active_stage == *stage && paused;
+            let still_same = self.stage_hub.active_stage == StageId::Project(*stage) && paused;
             if still_same {
-                let active = stage.clone();
+                let active = StageId::Project(*stage);
                 let remaining = frames.saturating_sub(1);
                 if remaining == 0 {
                     self.step_pending.clear();
@@ -851,8 +866,8 @@ impl Desk {
                 self.merging_patch.clear();
             }
         }
-        let prev_stage = self.stage_hub.active_stage.clone();
-        let next_stage = snapshot.active_stage.clone();
+        let prev_stage = self.stage_hub.active_stage;
+        let next_stage = snapshot.active_stage;
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
         let prev_git_commit = self.active_git_remote().and_then(|remote| remote.last_bloomery_commit);
         self.stage_hub = snapshot;
@@ -870,9 +885,9 @@ impl Desk {
             && self.active_agent.is_main()
             && self.thread.is_empty()
             && !self.state.waits();
-        if !next_stage.is_empty() && (next_stage != prev_stage || live_boot_sync) {
+        if next_stage != prev_stage || live_boot_sync {
             self.drawer_cache.boot_stage_synced = true;
-            self.sync_active_agent_for_stage(prev_stage.as_str(), next_stage.as_str(), turn)?;
+            self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
         }
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
         self.refresh_review_view_cache();

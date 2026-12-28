@@ -6,11 +6,10 @@ use crate::items::{AgentTabItem, DRAFT_TAB_TAG, DrawerTab, HistoryPopoverItem};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thread::Thread;
-use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_stage::{
-    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, is_void_stage,
+    AgentId, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId,
 };
-use aethereal_bloomery_views::AgentId;
+use aethereal_bloomery_views::agent_wire_session_id;
 use aethereal_data::Str;
 use core::mem;
 
@@ -75,22 +74,20 @@ impl Desk {
     }
 
     pub fn switch_to_stage_fallback_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let stage = Str::copy_str(self.active_stage_id());
-        if is_void_stage(stage.as_str()) {
+        let stage = self.active_stage_id();
+        if stage.is_void() {
             return self.switch_active_agent(ActiveAgent::Main, turn);
         }
         if let Some(agent) = self.stage_hub.agents.iter().find(|item| {
             item.roster == StageAgentRoster::Active
-                && matches!(&item.scope, StageAgentScope::Project(p) if p.as_str() == stage.as_str())
+                && stage.project().is_some_and(|p| item.scope == StageAgentScope::Project(p))
                 && self.active_agent != ActiveAgent::Agent(item.id)
         }) {
             let id = agent.id;
             return self.switch_active_agent(ActiveAgent::Agent(id), turn);
         }
-        if let Some(draft) = self
-            .draft_agent_tabs
-            .iter()
-            .find(|d| d.project.as_str() == stage.as_str() && self.active_agent != ActiveAgent::Draft(d.id))
+        if let Some(draft) =
+            self.draft_agent_tabs.iter().find(|d| d.project == stage && self.active_agent != ActiveAgent::Draft(d.id))
         {
             let id = draft.id;
             return self.switch_active_agent(ActiveAgent::Draft(id), turn);
@@ -99,27 +96,27 @@ impl Desk {
     }
 
     /// Records the active tab for `project` so returning to that project restores its own chat.
-    pub fn remember_project_agent(&mut self, project: &str, agent: ActiveAgent) {
-        if project.is_empty() {
-            return;
-        }
-        if let Some((_, slot)) = self.project_active_agent.iter_mut().find(|(p, _)| p.as_str() == project) {
+    pub fn remember_project_agent(&mut self, project: StageId, agent: ActiveAgent) {
+        if let Some((_, slot)) = self.project_active_agent.iter_mut().find(|(p, _)| *p == project) {
             *slot = agent;
         } else {
-            self.project_active_agent.push((Str::copy_str(project), agent));
+            self.project_active_agent.push((project, agent));
         }
     }
 
-    fn agent_belongs_to_project(&self, agent: ActiveAgent, project: &str) -> bool {
+    fn agent_belongs_to_project(&self, agent: ActiveAgent, project: StageId) -> bool {
+        if self.is_stage_archived(project) || self.is_stage_deleted(project) {
+            return false;
+        }
         match agent {
-            ActiveAgent::Main => is_void_stage(project),
+            ActiveAgent::Main => project.is_void(),
             ActiveAgent::Draft(draft_id) => {
-                self.draft_agent_tabs.iter().any(|d| d.id == draft_id && d.project.as_str() == project)
+                self.draft_agent_tabs.iter().any(|d| d.id == draft_id && d.project == project)
             }
             ActiveAgent::Agent(agent_id) => self.stage_hub.agents.iter().any(|a| {
                 a.id == agent_id
-                    && a.roster != StageAgentRoster::Deleted
-                    && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == project)
+                    && a.roster == StageAgentRoster::Active
+                    && project.project().is_some_and(|p| a.scope == StageAgentScope::Project(p))
             }),
         }
     }
@@ -128,16 +125,16 @@ impl Desk {
     /// primary project-scoped agent or lazy project `Draft` tab.
     pub fn sync_active_agent_for_stage(
         &mut self,
-        prev_stage: &str,
-        next_stage: &str,
+        prev_stage: StageId,
+        next_stage: StageId,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.remember_project_agent(prev_stage, self.active_agent);
-        if is_void_stage(next_stage) {
+        if next_stage.is_void() {
             let remembered = self
                 .project_active_agent
                 .iter()
-                .find(|(p, _)| is_void_stage(p.as_str()))
+                .find(|(p, _)| p.is_void())
                 .map(|(_, agent)| *agent)
                 .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
                 .unwrap_or(ActiveAgent::Main);
@@ -146,27 +143,27 @@ impl Desk {
         if let Some(remembered) = self
             .project_active_agent
             .iter()
-            .find(|(p, _)| p.as_str() == next_stage)
+            .find(|(p, _)| *p == next_stage)
             .map(|(_, agent)| *agent)
             .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
         {
             return self.switch_active_agent(remembered, turn);
         }
-        if let Some(existing_id) = self
-            .stage_hub
-            .agents
-            .iter()
-            .find(|a| {
-                a.roster == StageAgentRoster::Active
-                    && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == next_stage)
-            })
-            .map(|a| a.id)
-        {
-            return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
+        if !self.is_stage_archived(next_stage) && !self.is_stage_deleted(next_stage) {
+            if let Some(existing_id) = self
+                .stage_hub
+                .agents
+                .iter()
+                .find(|a| {
+                    a.roster == StageAgentRoster::Active
+                        && next_stage.project().is_some_and(|p| a.scope == StageAgentScope::Project(p))
+                })
+                .map(|a| a.id)
+            {
+                return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
+            }
         }
-        if let Some(existing_draft) =
-            self.draft_agent_tabs.iter().find(|d| d.project.as_str() == next_stage).map(|d| d.id)
-        {
+        if let Some(existing_draft) = self.draft_agent_tabs.iter().find(|d| d.project == next_stage).map(|d| d.id) {
             return self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn);
         }
         self.create_new_agent(turn)
@@ -187,11 +184,10 @@ impl Desk {
         };
         let awaiting_next_generation = self.state.waits()
             && matches!(agent.phase, StageAgentPhase::Stopped | StageAgentPhase::Faulted)
-            && AgentId(agent_id)
-                .session_id(agent.generation.saturating_add(1))
+            && agent_wire_session_id(agent.session.next_generation())
                 .is_ok_and(|next| self.followed_agent_session.matches(&next));
         if !awaiting_next_generation {
-            if let Ok(session_id) = SessionId::parse(agent.session.as_str()) {
+            if let Ok(session_id) = agent_wire_session_id(agent.session) {
                 if !self.followed_agent_session.matches(&session_id) {
                     self.subscribe_agent_stream(session_id, turn)?;
                 }
@@ -252,7 +248,7 @@ impl Desk {
         }
         for agent in &self.stage_hub.agents {
             let matches_project = match &agent.scope {
-                StageAgentScope::Project(proj) => proj.as_str() == project,
+                StageAgentScope::Project(proj) => project == StageId::Project(*proj),
                 StageAgentScope::General => self.is_on_void(),
             };
             let is_open_tab = matches_project
@@ -262,14 +258,10 @@ impl Desk {
             if !(is_active_roster || is_open_tab) {
                 continue;
             }
-            let branch_label = if agent.branch.is_empty() {
-                Str::from_static("isolated branch")
-            } else {
-                agent.branch.clone()
-            };
+            let branch_label = agent.branch.to_ref_name();
             tabs.push(AgentTabItem {
-                key: agent.id,
-                agent_id: agent.id,
+                key: u64::from(agent.id.raw()),
+                agent_id: u64::from(agent.id.raw()),
                 is_draft: false,
                 is_main: false,
                 active: self.active_agent.agent_id() == Some(agent.id),
@@ -283,7 +275,7 @@ impl Desk {
             });
         }
         let project_drafts: Vec<&DraftAgentTab> =
-            self.draft_agent_tabs.iter().filter(|draft| draft.project.as_str() == project).collect();
+            self.draft_agent_tabs.iter().filter(|draft| draft.project == project).collect();
         let is_sole_project_draft = tabs.is_empty() && project_drafts.len() == 1;
         for draft in project_drafts {
             let title = if is_sole_project_draft {
@@ -322,13 +314,13 @@ impl Desk {
             .iter()
             .filter(|agent| agent.roster != StageAgentRoster::Deleted)
             .filter(|agent| match &agent.scope {
-                StageAgentScope::Project(proj) => proj.as_str() == project,
+                StageAgentScope::Project(proj) => project == StageId::Project(*proj),
                 StageAgentScope::General => true,
             })
             .filter(|agent| {
                 needle.is_empty()
                     || agent.title.as_str().to_ascii_lowercase().contains(&needle)
-                    || agent.branch.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.branch.to_ref_name().as_str().to_ascii_lowercase().contains(&needle)
             })
             .map(|agent| {
                 let status_label = if agent.roster == StageAgentRoster::Archived {
@@ -343,7 +335,7 @@ impl Desk {
                     Str::from_static("Active")
                 };
                 HistoryPopoverItem {
-                    id: agent.id,
+                    id: u64::from(agent.id.raw()),
                     title: agent.title.clone(),
                     status_label,
                     dot_colour: self.agent_phase_colour(agent.phase),
@@ -370,10 +362,11 @@ impl Desk {
             self.close_popovers();
             return self.switch_active_agent(ActiveAgent::Draft(draft_id), turn);
         }
-        if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(key)) {
-            self.open_agent_tabs.push(OpenAgentTab::Agent(key));
+        let agent_id = AgentId::new(u32::try_from(key).unwrap_or(0));
+        if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent_id)) {
+            self.open_agent_tabs.push(OpenAgentTab::Agent(agent_id));
         }
-        self.switch_active_agent(ActiveAgent::Agent(key), turn)
+        self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
     }
 
     /// Closes a tab from the pure Chat Agent Tab Bar (discards unsent Draft; hibernates live agent into History).
@@ -386,19 +379,21 @@ impl Desk {
             self.close_agent_tab(OpenAgentTab::Draft(draft_id), turn)?;
             return Ok(());
         }
-        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(key));
-        let action = StageAgentAction::Hibernate { agent_id: key };
+        let agent_id = AgentId::new(u32::try_from(key).unwrap_or(0));
+        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
+        let action = StageAgentAction::Hibernate { agent_id };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
-        let roster_action = StageAgentAction::SetRoster { agent_id: key, roster: StageAgentRoster::Recent };
+        let roster_action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Recent };
         self.send_stage_command(&StageBusCommand::Agent(roster_action), turn)?;
-        if self.active_agent.agent_id() == Some(key) {
+        if self.active_agent.agent_id() == Some(agent_id) {
             self.switch_active_agent(ActiveAgent::Main, turn)?;
         }
         Ok(())
     }
 
     /// Opens a past/hibernated/archived agent from the `⏱` History popover inline as a chat tab (never hijacks Stage).
-    pub fn open_history_agent_inline(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn open_history_agent_inline(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.close_popovers();
         self.drawer_tab = DrawerTab::Chat;
         if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent_id)) {
@@ -412,14 +407,15 @@ impl Desk {
         if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
             return Ok(());
         }
+        let agent_id = AgentId::new(u32::try_from(key).unwrap_or(0));
         self.select_agent_tab_by_key(key, turn)?;
         let title = self
             .stage_hub
             .agents
             .iter()
-            .find(|agent| agent.id == key)
+            .find(|agent| agent.id == agent_id)
             .map_or_else(Str::empty, |agent| agent.title.clone());
-        self.agent_rename = InlineAgentRename::Editing { agent_id: key, draft: title };
+        self.agent_rename = InlineAgentRename::Editing { agent_id, draft: title };
         Ok(())
     }
 
@@ -428,7 +424,8 @@ impl Desk {
         if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
             return Ok(());
         }
-        let action = StageAgentAction::Compact { agent_id: key };
+        let agent_id = AgentId::new(u32::try_from(key).unwrap_or(0));
+        let action = StageAgentAction::Compact { agent_id };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)
     }
 
@@ -437,22 +434,23 @@ impl Desk {
         if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
             return Ok(());
         }
+        let agent_id = AgentId::new(u32::try_from(key).unwrap_or(0));
         let currently_archived = self
             .stage_hub
             .agents
             .iter()
-            .find(|agent| agent.id == key)
+            .find(|agent| agent.id == agent_id)
             .is_some_and(|agent| agent.roster == StageAgentRoster::Archived);
         let roster = if currently_archived {
             StageAgentRoster::Active
         } else {
             StageAgentRoster::Archived
         };
-        let action = StageAgentAction::SetRoster { agent_id: key, roster };
+        let action = StageAgentAction::SetRoster { agent_id, roster };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
         if !currently_archived {
-            self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(key));
-            if self.active_agent.agent_id() == Some(key) {
+            self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
+            if self.active_agent.agent_id() == Some(agent_id) {
                 self.switch_active_agent(ActiveAgent::Main, turn)?;
             }
         }

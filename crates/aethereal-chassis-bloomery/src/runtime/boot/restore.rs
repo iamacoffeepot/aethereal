@@ -6,11 +6,11 @@ use super::super::queue::resolve_stage_pin_layer;
 use super::scan::{RestoredPin, RestoredStageGroup};
 use super::{Boot, PinningStage, PublishingStage, ReadingArtifact, Stage};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
-use aethereal_bloomery_stage::{StageBus, StageRuntimeFault};
+use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ProjectId, ReadArtifact};
+use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRuntimeFault};
 use aethereal_data::{Bound, Str, text};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
-use aethereal_ui::{BoardReply, CorkBoard, DefaultPins, PinScreen};
+use aethereal_ui::{BoardReply, CorkBoard, DefaultPins, PinLayer, PinScreen};
 use core::mem;
 use std::collections::BTreeMap;
 
@@ -191,12 +191,15 @@ impl<D: DefaultPins> Boot<D> {
                         pinned.layer
                     ),
                 );
+                Self::register_restored_board_stage(current.stage, pinned.layer, turn);
             }
             Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {
                 turn.log(
                     Level::Info,
                     format_args!("restored deployed stage pin `{}` is already pinned", current.name.key()),
                 );
+                let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
+                Self::register_restored_board_stage(current.stage, layer, turn);
             }
             Answered::Yes(BoardReply::Refused(why))
                 if is_rebuildable_pin_refusal(why.as_str()) && self.can_queue_stage_rebuild(&group) =>
@@ -255,6 +258,17 @@ impl<D: DefaultPins> Boot<D> {
         } else {
             Some(self.pending_restores.remove(0))
         }
+    }
+
+    /// Registers a restored `Board`-layer user stage pin with [`StageBus`] so it always appears in `ProjectsSidebar`
+    /// after restart, even if the restored stage actor does not actively call `StageBus::report_state`.
+    pub fn register_restored_board_stage(stage: ProjectId, layer: PinLayer, turn: &mut Turn<'_, Self>) {
+        if layer != PinLayer::Board {
+            return;
+        }
+        let _ = turn
+            .to(path::<StageBus>(()))
+            .send(&StageBusCommand::RegisterRestoredStage { id: stage, title: Str::empty() });
     }
 
     /// Logs a restore warning and notifies `StageBus` when a restored stage cannot be recovered automatically.

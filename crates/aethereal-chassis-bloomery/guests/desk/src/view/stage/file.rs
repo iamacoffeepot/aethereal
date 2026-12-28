@@ -2,9 +2,10 @@
 
 use crate::Desk;
 use crate::styles::{
-    agent_dropdown_meta, agent_stage_shell, compact_glyph_slot, file_code_card, file_code_gutter, file_code_line,
-    file_code_text, file_markdown_card, file_stage_header, file_stage_scroll, file_stage_title, horizontal_rim,
-    md_bubble_body, queue_action_btn, queue_action_text, queue_inline_x_btn, remove_x_text, tip_box, tip_text,
+    agent_dropdown_meta, agent_stage_shell, compact_glyph_slot, file_code_gutter, file_code_line, file_code_text,
+    file_markdown_card, file_stage_header, file_stage_lines_scroll, file_stage_scroll, file_stage_title,
+    horizontal_rim, md_bubble_body, queue_action_btn, queue_action_text, queue_inline_x_btn, remove_x_text, tip_box,
+    tip_text,
 };
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
@@ -48,11 +49,11 @@ aethereal_ui::subview! { FileStage for Desk, ui,
         }
         Column { style: horizontal_rim(self.header_rim()) }
         Scroll { ..,
-            name: file_stage_scroll,
+            name: file_stage_markdown_scroll,
+            show: self.show_file_markdown_rendered(),
             style: file_stage_scroll(self.theme),
             selects: Selects::Texts,
             Column {
-                show: self.show_file_markdown_rendered(),
                 style: file_markdown_card(self.theme),
                 Column { style: md_bubble_body,
                     Markdown {
@@ -63,15 +64,16 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                     }
                 }
             }
-            Column {
-                name: file_stage_lines_list,
-                show: self.show_file_plain_lines(),
-                style: file_code_card(self.theme),
-                items: self.file_line_items() as fline key fline.number,
-                Row { style: file_code_line,
-                    Text { style: file_code_gutter(self.theme), text: fline.gutter }
-                    Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
-                }
+        }
+        Scroll { ..,
+            name: file_stage_scroll,
+            show: self.show_file_plain_lines(),
+            style: file_stage_lines_scroll(self.theme),
+            selects: Selects::Texts,
+            items: self.file_line_items() as fline key fline.number,
+            Row { style: file_code_line(self.theme, fline.matched, fline.active_match),
+                Text { style: file_code_gutter(self.theme, fline.matched, fline.active_match), text: fline.gutter }
+                Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
             }
         }
     }

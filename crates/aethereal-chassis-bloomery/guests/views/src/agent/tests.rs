@@ -3,7 +3,7 @@
 use super::*;
 use aethereal_bloomery_journal::Cause;
 use aethereal_bloomery_llm::{AgentProfileName, ContentBlock, Message, Role, TurnStopReason};
-use aethereal_data::{Kind, KindId, Plain, text, to_bytes};
+use aethereal_data::{Kind, KindId, Plain, to_bytes};
 use alloc::vec;
 
 fn make_entry<T: Kind + Plain>(seq: u64, value: &T) -> Entry {
@@ -26,14 +26,14 @@ fn default_config() -> AgentConfig {
     }
 }
 
-fn create_agent(view: &mut AgentView, seq: u64, id: u64, role: AgentRole, title: &str) {
+fn create_agent(view: &mut AgentView, seq: u64, id: u32, role: AgentRole, title: &str) {
     let agent_id = AgentId(id);
-    let session = agent_id.session_id(1).expect("session");
+    let session = agent_wire_session_id(agent_id.session(1)).expect("session");
     let event = AgentCreated {
         agent_id,
         session,
         generation: 1,
-        branch: text!("branch/desk-agent-{id}"),
+        branch: HeadRef::DeskAgent(agent_id),
         role,
         scope: AgentScope::General,
         title: Str::copy_str(title),
@@ -59,13 +59,13 @@ fn sticky_and_lru_buckets_preserve_pinned_running_and_open_patch_agents() {
             agent_id: AgentId(3),
             patch_id: 9,
             title: Str::from_static("Fix layout"),
-            branch: Str::from_static("branch/desk-agent-3"),
+            branch: HeadRef::DeskAgent(AgentId(3)),
         },
     )));
 
     let roster = view.roster(1, false);
     let bucket =
-        |id: u64| roster.agents.iter().find(|agent| agent.agent_id == AgentId(id)).map(|agent| agent.effective_bucket);
+        |id: u32| roster.agents.iter().find(|agent| agent.agent_id == AgentId(id)).map(|agent| agent.effective_bucket);
     assert_eq!(bucket(0), Some(AgentRosterState::Active), "Main is always sticky");
     assert_eq!(bucket(2), Some(AgentRosterState::Active), "Pinned agent is sticky");
     assert_eq!(bucket(3), Some(AgentRosterState::Active), "Open patch holder is sticky");
@@ -96,8 +96,8 @@ fn sticky_and_lru_buckets_preserve_pinned_running_and_open_patch_agents() {
 fn append_only_timeline_preserves_turns_across_compaction_and_generation_handoff() {
     let mut view = AgentView::default();
     create_agent(&mut view, 1, 7, AgentRole::Agent, "Polish Markdown");
-    let gen1 = AgentId(7).session_id(1).expect("gen1");
-    let gen2 = AgentId(7).session_id(2).expect("gen2");
+    let gen1 = agent_wire_session_id(AgentId(7).session(1)).expect("gen1");
+    let gen2 = agent_wire_session_id(AgentId(7).session(2)).expect("gen2");
 
     assert!(view.fold_entry(&make_entry(
         2,
@@ -133,7 +133,7 @@ fn append_only_timeline_preserves_turns_across_compaction_and_generation_handoff
             agent_id: AgentId(7),
             session: gen2,
             generation: 2,
-            branch: Str::from_static("branch/desk-agent-7"),
+            branch: HeadRef::DeskAgent(AgentId(7)),
             config: default_config(),
             reason: Str::from_static("Switched provider"),
         },

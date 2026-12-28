@@ -169,6 +169,7 @@ fn dummy_build_request(batch: &mut Batch, target: &'static str) -> Result<(Build
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end build, enqueue, and discard queue test")]
 fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() -> Result<(), Unheard> {
     // Catches broken journal scanning in `QueueBridge`, missing worker phase transitions (`Compiling` -> `Verifying` ->
     // graduated on `enqueue_patch`), wrong `Clean` detection against `engine/main`, or unsynced `Discard`.
@@ -193,7 +194,10 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
 
     let snap = &harness.state(observer)?.latest;
     assert_eq!(snap.workers.len(), 1);
-    assert_eq!(snap.workers[0].stage.as_str(), "pong");
+    assert_eq!(
+        snap.workers[0].stage,
+        aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::PONG)
+    );
     assert_eq!(snap.workers[0].phase, WorkerPhase::Compiling);
 
     let mut done = Batch::new();
@@ -885,7 +889,7 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         bus,
         &StageBusCommand::RecordAttentionVerdict {
             patch_id,
-            frame_id: Str::from_static("disk:pong::save_replay"),
+            frame_id: aethereal_bloomery_stage::AttentionFrameId::from_external("disk:pong::save_replay"),
             fingerprint: Str::from_static("fp-disk-1"),
             verdict: AttentionVerdict::RealCatch,
         },
@@ -1282,7 +1286,11 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         discharges: Vec::new(),
     };
 
-    let blocked = evaluator.evaluate_enqueue(&req, "abc123");
+    let blocked = evaluator.evaluate_enqueue(
+        &req,
+        aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::PONG),
+        "abc123",
+    );
     let super::sabi::SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } = blocked else {
         panic!("expected NeedsAttention for objective [BLOCK] unsafe_boundary hotspot");
     };
@@ -1298,7 +1306,11 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         fingerprint: Str::from_static("fp-unsafe-1"),
         reason: Str::from_static("Non-empty slice invariant checked above."),
     });
-    let ready = evaluator.evaluate_enqueue(&req, "abc123");
+    let ready = evaluator.evaluate_enqueue(
+        &req,
+        aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::PONG),
+        "abc123",
+    );
     let super::sabi::SabiEvaluation::Ready { attention, .. } = ready else {
         panic!("expected Ready once blocking hotspot is discharged");
     };
@@ -1329,7 +1341,7 @@ fn call_spawn_agent(
     let observer = harness.root::<Observer>();
     for _ in 0..200 {
         harness.settle_blocking();
-        if harness.state(observer)?.latest.agents.iter().any(|agent| agent.id == spawned.agent_id) {
+        if harness.state(observer)?.latest.agents.iter().any(|agent| u64::from(agent.id.0) == spawned.agent_id) {
             break;
         }
         let journal_ref = harness.root::<Journal>();
@@ -1341,7 +1353,7 @@ fn call_spawn_agent(
 
 #[test]
 fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard> {
-    use aethereal_bloomery_llm::{SessionId, ToolCallInput, ToolCallSettled, ToolName};
+    use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled, ToolName};
     use aethereal_bloomery_programs::{
         AgentSnapshotList, AgentTranscript, ListAgents, ReadAgentTranscript, SpawnAgent,
     };
@@ -1359,19 +1371,22 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     let req = SpawnAgent {
         title: Str::from_static("Audit review screen"),
         prompt: Str::from_static("Inspect the review screen layout and report issues."),
-        scope: Some(Str::from_static("desk")),
+        scope: Some(Str::from_static("1")),
         profile: None,
         model: None,
         thought_level: Some(Str::from_static("high")),
     };
     let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
-    assert_eq!(spawned.session.as_str(), "agent-1-g1");
+    let expected_session =
+        aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_journal::AgentId::new(1).session(1))
+            .map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    assert_eq!(spawned.session.as_str(), expected_session.as_str());
     assert_eq!(spawned.branch.as_str(), "branch/desk-agent-1");
-    assert_eq!(spawned.scope.as_str(), "desk");
+    assert_eq!(spawned.scope.as_str(), "project#1");
     assert_eq!(harness.state(observer)?.latest.workers.len(), 1);
     assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
 
-    let session = SessionId::parse("agent-1-g1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let session = expected_session;
     let mut step_batch = Batch::new();
     step_batch
         .event(
@@ -1465,17 +1480,19 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
     };
     let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
 
+    let spawned_agent =
+        aethereal_bloomery_journal::AgentId::new(u32::try_from(spawned.agent_id).expect("u32 agent id"));
     harness.tell(
         bus,
         &StageBusCommand::Agent(StageAgentAction::Rename {
-            agent_id: spawned.agent_id,
+            agent_id: spawned_agent,
             title: Str::from_static("Review Markdown Audit"),
         }),
     )?;
     harness.tell(
         bus,
         &StageBusCommand::Agent(StageAgentAction::SetRoster {
-            agent_id: spawned.agent_id,
+            agent_id: spawned_agent,
             roster: StageAgentRoster::Archived,
         }),
     )?;
@@ -1644,7 +1661,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
     harness.settle();
     assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
     let agent_id = harness.state(observer)?.latest.agents[0].id;
-    assert_eq!(harness.state(observer)?.latest.agents[0].generation, 1);
+    assert_eq!(harness.state(observer)?.latest.agents[0].session.generation, 1);
 
     // Same-provider SwitchConfig updates model & effort without bumping generation.
     harness.tell(
@@ -1659,7 +1676,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
     wait_for_journal_head(&mut harness, journal, 2)?;
     harness.settle();
     let after_same = &harness.state(observer)?.latest.agents[0];
-    assert_eq!(after_same.generation, 1);
+    assert_eq!(after_same.session.generation, 1);
     assert_eq!(after_same.model.as_str(), "gemini-2.5-flash");
     assert_eq!(after_same.thought_level, StageThoughtLevel::Low);
 
@@ -1676,7 +1693,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
     wait_for_journal_head(&mut harness, journal, 4)?;
     harness.settle();
     let after_cross = &harness.state(observer)?.latest.agents[0];
-    assert_eq!(after_cross.generation, 2);
+    assert_eq!(after_cross.session.generation, 2);
     assert_eq!(after_cross.profile.as_str(), "claude");
     assert_eq!(after_cross.model.as_str(), "claude-sonnet-4");
 
@@ -1684,7 +1701,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
     harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Compact { agent_id }))?;
     wait_for_journal_head(&mut harness, journal, 5)?;
     harness.settle();
-    assert_eq!(harness.state(observer)?.latest.agents[0].generation, 3);
+    assert_eq!(harness.state(observer)?.latest.agents[0].session.generation, 3);
     Ok(())
 }
 
@@ -1856,9 +1873,10 @@ fn read_transcript_for(
 }
 
 fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    use aethereal_bloomery_llm::{SessionId, TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_bloomery_llm::{TurnCompleted, TurnStopReason, UserPrompted};
 
-    let g1 = SessionId::parse("agent-1-g1").expect("valid g1 session");
+    let g1 = aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_journal::AgentId::new(1).session(1))
+        .expect("valid g1 session");
     let mut seed = Batch::new();
     seed.event(
         &UserPrompted {
@@ -1914,7 +1932,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         bus,
         &StageBusCommand::Agent(StageAgentAction::Create {
             title: Str::from_static("Piano Inspector"),
-            scope: StageAgentScope::Project(Str::from_static("stage-1")),
+            scope: StageAgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
             profile: Str::from_static("agy"),
             model: Str::from_static("gemini-2.5-pro"),
             thought_level: StageThoughtLevel::High,
@@ -1925,7 +1943,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     harness.settle();
     let created = harness.state(observer)?.latest.agents[0].clone();
     let agent_id = created.id;
-    assert_eq!(created.generation, 1);
+    assert_eq!(created.session.generation, 1);
 
     let after_seed = seed_gen1_history_before_stop(&mut harness)?;
     harness.settle();
@@ -1947,8 +1965,8 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     harness.settle();
 
     let recovered = harness.state(observer)?.latest.agents[0].clone();
-    assert_eq!(recovered.generation, 2, "follow-up on stopped agent bumps generation");
-    assert_eq!(recovered.session.as_str(), "agent-1-g2");
+    assert_eq!(recovered.session.generation, 2, "follow-up on stopped agent bumps generation");
+    assert_eq!(recovered.session, aethereal_bloomery_journal::AgentId::new(1).session(2));
     assert_eq!(recovered.branch, created.branch, "same branch preserved across stop recovery");
     assert_eq!(recovered.model.as_str(), "gemini-2.5-pro");
     assert_eq!(recovered.thought_level, StageThoughtLevel::High);
@@ -1958,7 +1976,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     assert_eq!(decoded[0].kind_key, AgentGenerationOpened::KEY, "generation handoff precedes AgentPrompted");
     assert_eq!(decoded[1].kind_key, AgentPrompted::KEY);
 
-    let transcript = read_transcript_for(&mut harness, tools, revision, agent_id)?;
+    let transcript = read_transcript_for(&mut harness, tools, revision, u64::from(agent_id.0))?;
     assert!(transcript.items.iter().any(|item| item.text.as_str() == "Built the grand staff strip."));
     assert!(transcript.items.iter().any(|item| item.kind.as_str() == "status"));
     assert!(transcript.items.iter().any(|item| item.kind.as_str() == "handoff" && item.generation == 2));
@@ -1976,8 +1994,8 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     harness.settle();
 
     let after_interrupt = harness.state(observer)?.latest.agents[0].clone();
-    assert_eq!(after_interrupt.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
-    assert_eq!(after_interrupt.session.as_str(), "agent-1-g3");
+    assert_eq!(after_interrupt.session.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
+    assert_eq!(after_interrupt.session, aethereal_bloomery_journal::AgentId::new(1).session(3));
 
     let interrupt_decoded = read_journal_entries_since(&mut harness, journal, before_interrupt)?;
     assert_eq!(interrupt_decoded.len(), 3);
@@ -2039,13 +2057,13 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
     harness.settle();
     assert_eq!(
         harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
-        Some(&StageFrameUpdate::SetActivePin(None))
+        Some(&StageFrameUpdate::SetActivePin(aethereal_bloomery_journal::BoardStage::Void))
     );
 
     harness.tell(
         bus,
         &StageState {
-            id: Str::from_static("stage-1"),
+            id: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
             title: Str::from_static("Piano"),
             summary: Str::from_static("Live"),
             actions: Vec::new(),
@@ -2058,7 +2076,9 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
     harness.settle();
     assert_eq!(
         harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
-        Some(&StageFrameUpdate::SetActivePin(Some(Str::from_static("stage-1"))))
+        Some(&StageFrameUpdate::SetActivePin(aethereal_bloomery_journal::BoardStage::Project(
+            aethereal_bloomery_journal::ProjectId::new(1)
+        )))
     );
     Ok(())
 }
@@ -2081,18 +2101,27 @@ fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
 fn queue_bridge_ignores_swarm_slot_user_prompted_sessions() -> Result<(), Unheard> {
     // Catches SwarmDirector slot prompts (`swarm-*`) creating phantom `workspace` WorkerJobs in QueueBridge that
     // survive HibernateSession and keep Desk's `Projects` activity dot lit amber after Swarm completion.
-    use aethereal_bloomery_llm::{SessionId, UserPrompted};
+    use crate::runtime::swarm::swarm_slot_session_id;
+    use aethereal_bloomery_journal::{StageId as WorkspaceStageId, SwarmRunId};
+    use aethereal_bloomery_llm::UserPrompted;
+    use aethereal_bloomery_swarm::{NodeId, SwarmRunStarted, SwarmSlotKey, council};
 
     let (mut harness, _dir) = harness_with_queue("swarm_slot_ignore")?;
     let observer = harness.root::<Observer>();
 
-    let swarm_session = SessionId::parse("swarm-swarm-2-synthesizer").expect("swarm session id");
+    let run_id = SwarmRunId::new(2);
+    let graph = council(Vec::new());
+    let started =
+        SwarmRunStarted { run_id, stage: WorkspaceStageId::Void, goal: Str::from_static("Synthesize findings"), graph };
+    let swarm_session = swarm_slot_session_id(&SwarmSlotKey::new(run_id, NodeId::from_static("synthesizer")))
+        .expect("swarm session id");
     let prompted = UserPrompted {
         session: swarm_session,
         content: Str::from_static("Synthesize Stage 1 findings"),
         attachments: Vec::new(),
     };
     let mut batch = Batch::new();
+    batch.event(&started, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
     batch.event(&prompted, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
     let _ = append_batch(&mut harness, Seq::ZERO, &batch)?;
     harness.settle();

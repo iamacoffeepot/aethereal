@@ -9,7 +9,6 @@ use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_data::{Digest, KindName, text};
 use alloc::vec;
-use alloc::vec::Vec;
 
 fn sample_manifest(mode: BundleMode) -> BloomManifest {
     BloomManifest {
@@ -104,6 +103,7 @@ mod inspect_tests {
     use crate::{CapabilityTier, InspectError, REQUIRED_GUEST_EXPORTS, inspect_bloom, inspect_wasm};
     use aethereal_actor::section::{self, Depended, Key, Made, Segment, Spawned, Turns};
     use aethereal_data::{KindId, Schema, SchemaNodes, to_bytes};
+    use alloc::vec::Vec;
 
     /// Appends an unsigned LEB128 integer to `out`.
     fn push_leb(out: &mut Vec<u8>, mut value: usize) {

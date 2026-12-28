@@ -5,9 +5,9 @@
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
     ApplySessionConfig, ApplySessionRemote, ApplySessionStage, ApplyStageTools, BindSessionRemote, BindSessionStage,
-    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig, SessionStage, SetSessionConfig,
-    SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
-    UpdateStageTools,
+    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig, SessionKey, SessionStage,
+    SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped,
+    Unspawned, Untracked, UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -18,12 +18,12 @@ use crate::tracker::{Folded, Tracker};
 use crate::{AcpSessionsSettings, IdleHibernation};
 use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Sleep, Slept, Spawn, Turn, path};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ReadEntries,
-    Seq,
+    Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ProjectId,
+    ReadEntries, Seq,
 };
 use aethereal_bloomery_llm::{SessionFaulted, SessionId};
 use aethereal_bloomery_program::unpack;
-use aethereal_data::{FixedStr, Str, text, to_bytes};
+use aethereal_data::{text, to_bytes};
 use aethereal_tools::ToolScope;
 use core::mem;
 use core::time::Duration;
@@ -54,7 +54,7 @@ impl AcpSessions {
             session_remotes: BTreeMap::new(),
             stage_tools: BTreeMap::new(),
             hibernated: BTreeSet::new(),
-            next: 0,
+            next: SessionKey(0),
         })
     }
 
@@ -177,14 +177,14 @@ impl AcpSessions {
     /// A worker ended, which revokes its session's bearer; or a subscriber did, which is forgotten.
     pub fn handle_bind_session_stage(
         &mut self,
-        bind: BindSessionStage,
+        bind: &BindSessionStage,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let stage = bind.stage.normalized();
-        let snapshot = match &stage {
-            SessionStage::Project(stage_id) => {
-                self.session_stages.insert(bind.session.clone(), stage_id.clone());
-                self.stage_tools.get(stage_id).cloned().unwrap_or_default()
+        let stage = bind.stage;
+        let snapshot = match stage {
+            SessionStage::Project(project) => {
+                self.session_stages.insert(bind.session.clone(), project);
+                self.stage_tools.get(&project).cloned().unwrap_or_default()
             }
             SessionStage::Unscoped => {
                 self.session_stages.remove(&bind.session);
@@ -223,10 +223,8 @@ impl AcpSessions {
         update: UpdateStageTools,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let SessionStage::Project(stage_id) = SessionStage::from_option(Some(update.stage_id)) else {
-            return Ok(());
-        };
-        if let Some(existing) = self.stage_tools.get(&stage_id) {
+        let project = update.project;
+        if let Some(existing) = self.stage_tools.get(&project) {
             if update.revision < existing.revision {
                 return Ok(());
             }
@@ -235,19 +233,19 @@ impl AcpSessions {
             turn.watch(worker);
         }
         let snapshot = StageToolSnapshot { revision: update.revision, tools: update.tools, worker: update.worker };
-        self.stage_tools.insert(stage_id.clone(), snapshot.clone());
-        self.fan_out_stage_tools(&stage_id, &snapshot, turn)
+        self.stage_tools.insert(project, snapshot.clone());
+        self.fan_out_stage_tools(project, &snapshot, turn)
     }
 
     fn fan_out_stage_tools(
         &self,
-        stage_id: &Str,
+        project: ProjectId,
         snapshot: &StageToolSnapshot,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let update = ApplyStageTools { stage_id: stage_id.clone(), snapshot: snapshot.clone() };
+        let update = ApplyStageTools { project, snapshot: snapshot.clone() };
         for worker in self.workers.values() {
-            let matches_stage = self.session_stages.get(&worker.session).is_some_and(|bound| bound == stage_id);
+            let matches_stage = self.session_stages.get(&worker.session).is_some_and(|bound| *bound == project);
             if matches_stage {
                 turn.to(worker.actor).send(&update)?;
             }
@@ -261,7 +259,7 @@ impl AcpSessions {
         self.subscribers.retain(|subscriber| subscriber.listener.id() != id);
 
         let mut cleared = Vec::new();
-        for (stage_id, snapshot) in &mut self.stage_tools {
+        for (project, snapshot) in &mut self.stage_tools {
             let matches_worker = match snapshot.worker {
                 StageToolsWorker::Active(worker) => worker.id() == id,
                 StageToolsWorker::Absent => false,
@@ -270,11 +268,11 @@ impl AcpSessions {
                 snapshot.revision = snapshot.revision.saturating_add(1);
                 snapshot.tools.clear();
                 snapshot.worker = StageToolsWorker::Absent;
-                cleared.push((stage_id.clone(), snapshot.clone()));
+                cleared.push((*project, snapshot.clone()));
             }
         }
-        for (stage_id, snapshot) in cleared {
-            self.fan_out_stage_tools(&stage_id, &snapshot, turn)?;
+        for (project, snapshot) in cleared {
+            self.fan_out_stage_tools(project, &snapshot, turn)?;
         }
         Ok(())
     }
@@ -516,17 +514,14 @@ impl AcpSessions {
             return Err(Fault::new(&Untracked { session: session.clone() })?);
         };
         let key = self.next;
-        self.next += 1;
-        let Ok(name) = FixedStr::try_from_str(&text!("session-{key}")) else {
+        self.next = self.next.next();
+        let Some(name) = key.scope_name() else {
             return Err(Fault::new(&Unscoped { key })?);
         };
         let scope = ToolScope::of(turn, name);
-        let stage = self
-            .session_stages
-            .get(session)
-            .map_or(SessionStage::Unscoped, |stage_id| SessionStage::Project(stage_id.clone()));
-        let stage_tools = match &stage {
-            SessionStage::Project(stage_id) => self.stage_tools.get(stage_id).cloned().unwrap_or_default(),
+        let stage = self.session_stages.get(session).copied().map_or(SessionStage::Unscoped, SessionStage::Project);
+        let stage_tools = match stage {
+            SessionStage::Project(project) => self.stage_tools.get(&project).cloned().unwrap_or_default(),
             SessionStage::Unscoped => StageToolSnapshot::default(),
         };
         let config = WorkerConfig {
@@ -542,7 +537,7 @@ impl AcpSessions {
             desired_configs: self.desired_configs.get(session).cloned().unwrap_or_default(),
             remote: self.session_remotes.get(session).cloned(),
         };
-        let actor = match turn.spawn::<AcpSession>(&key, config) {
+        let actor = match turn.spawn::<AcpSession>(&key.0, config) {
             Ok(actor) => actor,
             Err(refused) => return Err(Fault::new(&Unspawned { detail: text!("{refused:?}") })?),
         };
@@ -556,7 +551,7 @@ impl AcpSessions {
     }
 
     /// What the registration of the worker `key` comes to, now the stack has said where it listens.
-    fn registered(&self, key: u64) -> Registered {
+    fn registered(&self, key: SessionKey) -> Registered {
         if !self.workers.contains_key(&key) {
             return Registered::Unavailable { detail: text!("the session has ended") };
         }

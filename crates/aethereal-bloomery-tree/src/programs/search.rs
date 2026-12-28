@@ -132,6 +132,77 @@ impl Matcher {
             Self::Regex(boxed) => boxed.0.is_match(&mut boxed.1, line),
         }
     }
+
+    /// Returns the first matching UTF-8 byte range `(start, end)` in `line`, if any.
+    fn find_first(&mut self, line: &str) -> Option<(usize, usize)> {
+        match self {
+            Self::Literal(needle) => line.find(needle.as_str()).map(|start| (start, start + needle.len())),
+            Self::AsciiFold(needle) => find_ascii_fold(line, needle),
+            Self::UnicodeFold(needle) => find_unicode_fold(line, needle.as_str()),
+            Self::Regex(boxed) => boxed.0.find(&mut boxed.1, line).map(|matched| (matched.start(), matched.end())),
+        }
+    }
+}
+
+/// Reusable linear-time literal or regex text matcher shared by [`SearchTree`] and interactive UI search surfaces.
+pub struct TextMatcher(Matcher);
+
+impl TextMatcher {
+    /// Compiles `query` as a literal or linear-time NFA regex (`no_std + alloc`), returning an error if `query` is
+    /// empty or an invalid/oversized regular expression.
+    pub fn compile(query: &str, is_regex: bool, case_insensitive: bool) -> Result<Self, FaultError> {
+        Matcher::compile(query, is_regex, case_insensitive).map(Self)
+    }
+
+    /// Whether `line` matches this compiled query.
+    #[must_use]
+    pub fn is_match(&mut self, line: &str) -> bool {
+        self.0.is_match(line)
+    }
+
+    /// Returns the first matching UTF-8 byte range `(start, end)` within `line`, if any.
+    #[must_use]
+    pub fn find_first(&mut self, line: &str) -> Option<(usize, usize)> {
+        self.0.find_first(line)
+    }
+}
+
+/// Zero-allocation ASCII case-insensitive substring span finder where `needle` is already lowercased ASCII.
+fn find_ascii_fold(haystack: &str, needle: &[u8]) -> Option<(usize, usize)> {
+    let bytes = haystack.as_bytes();
+    let (&first_lower, rest) = needle.split_first()?;
+    if bytes.len() < needle.len() {
+        return None;
+    }
+    let first_upper = first_lower.to_ascii_uppercase();
+    let last_start = bytes.len() - needle.len();
+    for index in 0..=last_start {
+        let byte = bytes[index];
+        let end = index + needle.len();
+        if (byte == first_lower || byte == first_upper)
+            && bytes[index + 1..end].eq_ignore_ascii_case(rest)
+            && haystack.is_char_boundary(index)
+            && haystack.is_char_boundary(end)
+        {
+            return Some((index, end));
+        }
+    }
+    None
+}
+
+/// Unicode case-insensitive substring span finder mapping back to valid UTF-8 byte offsets in `haystack`.
+fn find_unicode_fold(haystack: &str, lower_needle: &str) -> Option<(usize, usize)> {
+    if lower_needle.is_empty() {
+        return None;
+    }
+    let lower_haystack = haystack.to_lowercase();
+    let lower_pos = lower_haystack.find(lower_needle)?;
+    let prefix_chars = lower_haystack[..lower_pos].chars().count();
+    let match_chars = lower_needle.chars().count();
+    let start = haystack.char_indices().nth(prefix_chars).map_or(0, |(idx, _)| idx);
+    let end =
+        haystack.char_indices().nth(prefix_chars.saturating_add(match_chars)).map_or(haystack.len(), |(idx, _)| idx);
+    Some((start, end))
 }
 
 /// Zero-allocation ASCII case-insensitive substring search where `needle` is already lowercased ASCII.

@@ -204,10 +204,24 @@ aethereal_ui::style! {
     }
     /// Text inside `provider_chip_btn`.
     pub provider_chip_text(theme: WorkbenchTheme, locked: bool) {
-        font: Font::Mono,
-        font_size: 11.0,
+        font: Font::Sans,
+        font_size: 11.5,
         colour: if locked { chrome(theme).ink_muted } else { chrome(theme).ink_secondary },
         text_flow: Flow::Unbroken,
+    }
+    /// Horizontal row inside a provider dropdown option holding icon, friendly name, and muted vendor subtitle.
+    pub provider_option_row {
+        width: Length::Share(1.0),
+        gap: gap(7.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Muted vendor subtitle (e.g. `Google`, `Anthropic`, `OpenAI`) aligned on the trailing side of a provider option.
+    pub provider_option_subtitle(theme: WorkbenchTheme, active: bool) {
+        font: Font::Sans,
+        font_size: 10.5,
+        colour: if active { chrome(theme).ink_secondary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
     }
     /// Borderless model + effort picker trigger (`Gemini Neon  High ▾`).
     pub model_effort_btn {

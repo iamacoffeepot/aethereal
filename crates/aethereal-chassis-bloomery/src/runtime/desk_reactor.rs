@@ -997,12 +997,13 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
     };
 
     let agent_created = AgentCreated {
-        agent_id: AgentId(1),
-        session: AgentId(1).session_id(1).unwrap_or_else(|error| panic!("session: {error:?}")),
+        agent_id: AgentId::new(1),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1))
+            .unwrap_or_else(|error| panic!("session: {error:?}")),
         generation: 1,
-        branch: Str::from_static("branch/desk-agent-1"),
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(1)),
         role: AgentRole::Agent,
-        scope: AgentScope::Project(Str::from_static("desk")),
+        scope: AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
         title: Str::from_static("Polish review markdown"),
         config: config.clone(),
         initial_prompt: Some(Str::from_static("Render markdown in review screen.")),
@@ -1023,9 +1024,10 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
 
     let main_created = AgentCreated {
         agent_id: AgentId::MAIN,
-        session: AgentId::MAIN.session_id(1).unwrap_or_else(|error| panic!("session: {error:?}")),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::MAIN.session(1))
+            .unwrap_or_else(|error| panic!("session: {error:?}")),
         generation: 1,
-        branch: Str::from_static("branch/desk-agent-0"),
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::MAIN),
         role: AgentRole::Main,
         scope: AgentScope::General,
         title: Str::from_static("Main"),
@@ -1050,15 +1052,46 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
 
 #[test]
 fn agent_turn_completed_and_cancelled_checkpoint_workspace() {
-    use aethereal_bloomery_llm::SessionCancelled;
-    use aethereal_bloomery_views::{AgentAnswer, AgentId};
+    use aethereal_bloomery_journal::HeadRef;
+    use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled};
+    use aethereal_bloomery_views::{
+        AgentAnswer, AgentConfig, AgentId, AgentModelChoice, AgentPhase, AgentRole, AgentRosterState, AgentScope,
+        AgentSummary, AgentThoughtLevel,
+    };
 
     let main_tree = tree("main");
     let main = Commit { tree: main_tree, parents: Vec::new(), message: text!("genesis"), author: None };
     let main_ref = staged(&main);
     let genesis = GenesisSnapshot { release: None, main_source: Some(main_ref), desk: None };
-    let agent_session = AgentId(1).session_id(1).unwrap_or_else(|error| panic!("session: {error:?}"));
+    let agent_session = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1))
+        .unwrap_or_else(|error| panic!("session: {error:?}"));
 
+    let summary = AgentSummary {
+        agent_id: AgentId::new(1),
+        role: AgentRole::Agent,
+        scope: AgentScope::General,
+        title: Str::from_static("Agent 1"),
+        session: agent_session.clone(),
+        generation: 1,
+        branch: HeadRef::DeskAgent(AgentId::new(1)),
+        base_commit: Some(main_ref),
+        phase: AgentPhase::Running,
+        pinned: false,
+        sticky: false,
+        roster_state: AgentRosterState::Active,
+        effective_bucket: AgentRosterState::Active,
+        config: AgentConfig {
+            profile: AgentProfileName::parse("agy").unwrap_or_else(|error| panic!("profile: {error:?}")),
+            model: AgentModelChoice::ProviderDefault,
+            thought_level: AgentThoughtLevel::ProviderDefault,
+        },
+        behind_main: false,
+        open_patch_count: 0,
+        last_activity_seq: Seq::new(1),
+        created_at_seq: Seq::new(1),
+        updated_at_seq: Seq::new(1),
+        detail: Str::empty(),
+    };
     let edited_tree = tree("edited");
     let slot = SlotName::parse("workspace").unwrap_or_else(|error| panic!("slot: {error:?}"));
     let completed = TurnCompleted {
@@ -1068,19 +1101,19 @@ fn agent_turn_completed_and_cancelled_checkpoint_workspace() {
         slots: BTreeMap::from([(slot, edited_tree.erase())]),
     };
     let branch_head = BranchHead {
-        head: Symbol::parse("branch/desk-agent-1-g1").unwrap_or_else(|error| panic!("sym: {error:?}")),
+        head: HeadRef::DeskAgent(AgentId::new(1)).to_symbol().unwrap_or_else(|error| panic!("sym: {error:?}")),
         commit: main_ref,
         tree: main_tree,
     };
     let branches = BranchSnapshot { heads: vec![branch_head] };
     let mut turn_run = ReactorRun::new();
     let _ = turn_run.start::<DeskReactor>(entry(3, &completed));
-    let _ = turn_run.resume(ReactorResume::Answers(vec![answer(&AgentAnswer::Summary(None))]));
+    let _ = turn_run.resume(ReactorResume::Answers(vec![answer(&AgentAnswer::Summary(Some(summary)))]));
     let _ = turn_run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
     let done_step = turn_run.resume(ReactorResume::Answers(vec![answer(&branches)]));
     let moved = emitted::<HeadMoved>(done_step);
     assert_eq!(moved.len(), 1);
-    assert_eq!(moved[0].symbol.as_str(), "branch/desk-agent-1-g1");
+    assert_eq!(moved[0].symbol.as_str(), "branch/desk-agent-1");
 
     let cancelled = SessionCancelled { session: agent_session, reason: Str::from_static("Stopped") };
     let mut cancel_run = ReactorRun::new();

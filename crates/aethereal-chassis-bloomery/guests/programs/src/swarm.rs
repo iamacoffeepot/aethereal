@@ -3,10 +3,13 @@
 //! `swarm_propose_suggestion`, and `swarm_publish_report`; Bloomery ADR-0006, ADR-0070).
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_bloomery_journal::Blob;
+use aethereal_bloomery_journal::{Blob, HeadRef, ProjectId, SwarmRunId};
 use aethereal_bloomery_llm::{MediaRef, MediaResult, MediaType};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
-use aethereal_bloomery_swarm::{MetricReadout, MustFixItem, NodeId, SuggestionCategory, SwarmBoardPosted, VerdictKind};
+use aethereal_bloomery_swarm::{
+    ArtifactRequestId, MetricReadout, MustFixItem, NodeId, SuggestionCategory, SuggestionId, SwarmBoardPosted,
+    VerdictKind,
+};
 use aethereal_data::{Digest, Plain, Str};
 use aethereal_tools::ToolSpec;
 use alloc::vec;
@@ -17,7 +20,7 @@ use alloc::vec::Vec;
 #[kind(name = "bloomery.swarm.read_board")]
 pub struct SwarmReadBoard {
     /// Target swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Return posts with sequence number strictly greater than `since_seq`.
     pub since_seq: u64,
     /// Maximum number of posts returned.
@@ -47,7 +50,7 @@ impl ToolSpec for SwarmReadBoard {
 #[kind(name = "bloomery.swarm.post_board")]
 pub struct SwarmPostBoard {
     /// Target swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Message kind tag (`"handoff"`, `"note"`, `"analysis"`).
     pub kind: Str,
     /// Concise board post body.
@@ -76,11 +79,11 @@ impl ToolSpec for SwarmPostBoard {
 #[kind(name = "bloomery.swarm.submit_artifact")]
 pub struct SwarmSubmitArtifact {
     /// Target swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Submitting worker node id.
     pub node_id: NodeId,
     /// Isolated branch containing the worker's committed changes, if any.
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     /// Short metric/outcome summary for the Stage Receipt.
     pub summary: Str,
     /// Emitted visual or build artifact digests.
@@ -112,7 +115,7 @@ impl ToolSpec for SwarmSubmitArtifact {
 #[kind(name = "bloomery.swarm.submit_verdict")]
 pub struct SwarmSubmitVerdict {
     /// Target swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Evaluating `ExpertGate` node id.
     pub gate_id: NodeId,
     /// Panelist identifier (blinded to sibling panelists during evaluation).
@@ -150,7 +153,7 @@ impl ToolSpec for SwarmSubmitVerdict {
 #[kind(name = "bloomery.swarm.propose_suggestion")]
 pub struct SwarmProposeSuggestion {
     /// Target swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Category column (`Perf`, `Boilerplate`, `Simplify`, `Consistency`).
     pub category: SuggestionCategory,
     /// Normalized deduplication key paired with `category`.
@@ -168,7 +171,7 @@ pub struct SwarmProposeSuggestion {
 #[kind(name = "bloomery.swarm.suggestion_ack")]
 pub struct SwarmSuggestionAck {
     /// Assigned or deduplicated suggestion identifier.
-    pub suggestion_id: Str,
+    pub suggestion_id: SuggestionId,
     /// True when merged into an existing deduplicated row rather than creating a new one.
     pub deduplicated: bool,
 }
@@ -186,7 +189,7 @@ impl ToolSpec for SwarmProposeSuggestion {
 #[kind(name = "bloomery.swarm.publish_report")]
 pub struct SwarmPublishReport {
     /// Target swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Synthesizing `Council` node id.
     pub node_id: NodeId,
     /// Concise report title.
@@ -381,11 +384,11 @@ impl Program for ReadArtifactImageProgram {
 #[kind(name = "bloomery.swarm.request_artifact")]
 pub struct SwarmRequestArtifact {
     /// Requesting swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Requesting worker node id parked on this dependency.
     pub node_id: NodeId,
     /// Target isolated project identifier whose inbox receives this request (never mutated directly).
-    pub target_project: Str,
+    pub target_project: ProjectId,
     /// Human-readable specification of the requested artifact.
     pub specification: Str,
     /// Structured oracle constraints (budgets, schemas, visual anchors) forwarded to the target project.
@@ -400,7 +403,7 @@ pub struct SwarmRequestArtifact {
 #[kind(name = "bloomery.swarm.request_artifact_ack")]
 pub struct SwarmRequestArtifactAck {
     /// Assigned unique federated request identifier.
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     /// Whether the requesting worker is now parked waiting on the target project's fulfillment digest.
     pub parked: bool,
     /// Short status summary.

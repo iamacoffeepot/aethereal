@@ -2,13 +2,14 @@
 //! and Right Swarm Inspector (Bloomery ADR-0006 Phase 2B).
 
 use crate::review::{DomainReviewCard, build_swarm_visual_review_card};
-use aethereal_bloomery_journal::{Blob, Ref};
+use aethereal_bloomery_journal::{Blob, HeadRef, ProjectId, Ref, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_bloomery_swarm::{
-    CritiqueCard, EdgeCondition, EdgeId, InfoFence, Node, NodeId, NodeKind, NodePhase, OracleRef, PauseReason,
-    PinnedMount, QuorumRule, RoundMemoryMode, RunStatus, SlotConfig, SlotTransport, StageId, SuggestionCategory,
-    SuggestionRecord, SuggestionResolution, SuggestionStatus, SwarmBlueprint, SwarmGraph, SwarmState, VerdictKind,
-    adversarial_code_reviewer, atelier, council, creature_silhouette_panel, crystallize, foundry, offered_tools,
-    painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel, select_gate_visual_rounds, short_digest_hex,
+    ArtifactRequestId, CritiqueCard, EdgeCondition, EdgeId, InfoFence, Node, NodeId, NodeKind, NodePhase, OracleRef,
+    PauseReason, PinnedMount, QuorumRule, RoundMemoryMode, RunStatus, SlotConfig, SlotTransport, StageId,
+    SuggestionCategory, SuggestionId, SuggestionRecord, SuggestionResolution, SuggestionStatus, SwarmBlueprint,
+    SwarmGraph, SwarmState, TasteForkId, VerdictKind, adversarial_code_reviewer, atelier, council,
+    creature_silhouette_panel, crystallize, foundry, offered_tools, painterly_medium_panel, pixel_parity_gate,
+    portrait_autopsy_panel, select_gate_visual_rounds, short_digest_hex,
 };
 use aethereal_data::{Digest, Plain, Str, text};
 
@@ -97,7 +98,7 @@ pub struct StageSwarmStage {
     pub title: Str,
     pub order: u16,
     pub status: Str,
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     pub summary: Str,
     pub rework_rounds: u16,
     pub artifact_digests: Vec<Digest>,
@@ -113,7 +114,7 @@ pub struct StageSwarmNode {
     pub title: Str,
     pub kind: StageSwarmNodeKind,
     pub phase: NodePhase,
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     pub target_slice: Str,
     pub provider: Str,
     pub model: Str,
@@ -169,7 +170,7 @@ impl StageSwarmBoardPost {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_fork")]
 pub struct StageSwarmFork {
-    pub fork_id: Str,
+    pub fork_id: TasteForkId,
     pub gate_id: NodeId,
     pub prompt: Str,
     pub options: Vec<Str>,
@@ -181,8 +182,8 @@ pub struct StageSwarmFork {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_summary")]
 pub struct StageSwarmSummary {
-    pub run_id: Str,
-    pub project_id: Str,
+    pub run_id: SwarmRunId,
+    pub stage: WorkspaceStageId,
     pub title: Str,
     pub goal: Str,
     pub blueprint: SwarmBlueprint,
@@ -257,18 +258,18 @@ impl StageArtifactRequestStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.swarm_artifact_request")]
 pub struct StageArtifactRequest {
-    pub request_id: Str,
-    pub source_run_id: Str,
-    pub source_project: Str,
+    pub request_id: ArtifactRequestId,
+    pub source_run_id: SwarmRunId,
+    pub source_stage: WorkspaceStageId,
     pub requesting_node: NodeId,
-    pub target_project: Str,
+    pub target_project: ProjectId,
     pub specification: Str,
     pub oracle_constraints: Vec<Str>,
     pub mount_path: Option<Str>,
     pub status: StageArtifactRequestStatus,
-    pub fulfillment_run_id: Option<Str>,
+    pub fulfillment_run_id: Option<SwarmRunId>,
     pub fulfilled_digest: Option<Digest>,
-    pub source_head: Option<Str>,
+    pub source_head: Option<HeadRef>,
     pub decline_reason: Option<Str>,
 }
 
@@ -281,35 +282,34 @@ pub struct StageSwarmSnapshot {
 }
 
 impl StageSwarmSnapshot {
-    /// Count of non-archived running or paused swarms owned by `project_id`.
+    /// Count of non-archived running or paused swarms owned by `stage`.
     #[must_use]
-    pub fn active_count_for_project(&self, project_id: &str) -> usize {
-        self.runs.iter().filter(|run| run.project_id.as_str() == project_id && run.is_active()).count()
+    pub fn active_count_for_stage(&self, stage: WorkspaceStageId) -> usize {
+        self.runs.iter().filter(|run| run.stage == stage && run.is_active()).count()
     }
 
-    /// Count of archived swarms owned by `project_id`.
+    /// Count of archived swarms owned by `stage`.
     #[must_use]
-    pub fn archived_count_for_project(&self, project_id: &str) -> usize {
-        self.runs.iter().filter(|run| run.project_id.as_str() == project_id && run.archived).count()
+    pub fn archived_count_for_stage(&self, stage: WorkspaceStageId) -> usize {
+        self.runs.iter().filter(|run| run.stage == stage && run.archived).count()
     }
 
-    /// Count of waiting `TasteFork` checkpoints across non-archived runs owned by `project_id`.
+    /// Count of waiting `TasteFork` checkpoints across non-archived runs owned by `stage`.
     #[must_use]
-    pub fn waiting_taste_forks_for_project(&self, project_id: &str) -> usize {
-        self.runs
-            .iter()
-            .filter(|run| run.project_id.as_str() == project_id && !run.archived)
-            .map(|run| run.active_forks.len())
-            .sum()
+    pub fn waiting_taste_forks_for_stage(&self, stage: WorkspaceStageId) -> usize {
+        self.runs.iter().filter(|run| run.stage == stage && !run.archived).map(|run| run.active_forks.len()).sum()
     }
 
-    /// Count of actionable (`Pending` or `InProgress`) inbound `ArtifactRequest`s targeting `project_id`.
+    /// Count of actionable (`Pending` or `InProgress`) inbound `ArtifactRequest`s targeting `stage`.
     #[must_use]
-    pub fn inbound_pending_requests_for_project(&self, project_id: &str) -> usize {
+    pub fn inbound_pending_requests_for_stage(&self, stage: WorkspaceStageId) -> usize {
+        let Some(project) = stage.project() else {
+            return 0;
+        };
         self.artifact_requests
             .iter()
             .filter(|req| {
-                req.target_project.as_str() == project_id
+                req.target_project == project
                     && matches!(
                         req.status,
                         StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress
@@ -318,16 +318,19 @@ impl StageSwarmSnapshot {
             .count()
     }
 
-    /// All inbound `ArtifactRequest`s routed into `project_id`'s inbox.
+    /// All inbound `ArtifactRequest`s routed into `stage`'s inbox.
     #[must_use]
-    pub fn inbound_requests_for_project(&self, project_id: &str) -> Vec<&StageArtifactRequest> {
-        self.artifact_requests.iter().filter(|req| req.target_project.as_str() == project_id).collect()
+    pub fn inbound_requests_for_stage(&self, stage: WorkspaceStageId) -> Vec<&StageArtifactRequest> {
+        let Some(project) = stage.project() else {
+            return Vec::new();
+        };
+        self.artifact_requests.iter().filter(|req| req.target_project == project).collect()
     }
 
     /// All outbound `ArtifactRequest`s emitted by `run_id`.
     #[must_use]
-    pub fn outbound_requests_for_run(&self, run_id: &str) -> Vec<&StageArtifactRequest> {
-        self.artifact_requests.iter().filter(|req| req.source_run_id.as_str() == run_id).collect()
+    pub fn outbound_requests_for_run(&self, run_id: SwarmRunId) -> Vec<&StageArtifactRequest> {
+        self.artifact_requests.iter().filter(|req| req.source_run_id == run_id).collect()
     }
 }
 
@@ -337,34 +340,34 @@ impl StageSwarmSnapshot {
 #[kind(name = "bloomery.stage.swarm_action")]
 pub enum StageSwarmAction {
     /// Launches a real swarm run from a lazy `DraftSwarmTab` (allocating zero ACP sessions until invoked).
-    Launch { project_id: Str, blueprint: SwarmBlueprint, title: Str, goal: Str, branch: Str },
+    Launch { stage: WorkspaceStageId, blueprint: SwarmBlueprint, title: Str, goal: Str, branch: Option<HeadRef> },
     /// Pauses an active run and hibernates running ACP slots.
-    Pause { run_id: Str },
+    Pause { run_id: SwarmRunId },
     /// Resumes a paused run.
-    Resume { run_id: Str },
+    Resume { run_id: SwarmRunId },
     /// Permanently stops a run and cancels its active ACP slots.
-    Stop { run_id: Str },
+    Stop { run_id: SwarmRunId },
     /// Posts an owner steering directive to the Swarm Board or directly to `target_node`.
-    PostDirective { run_id: Str, target_node: Option<NodeId>, message: Str },
+    PostDirective { run_id: SwarmRunId, target_node: Option<NodeId>, message: Str },
     /// Live-injects a Critique Library `ExpertGate` after `after_node` via `SwarmGraphMutated`.
-    InjectExpertGate { run_id: Str, stage_id: StageId, after_node: NodeId, role: Str },
+    InjectExpertGate { run_id: SwarmRunId, stage_id: StageId, after_node: NodeId, role: Str },
     /// Updates a node's provider/profile, model, and reasoning effort via `SwarmGraphMutated`.
-    UpdateNodeModel { run_id: Str, node_id: NodeId, provider: Str, model: Str, effort: Str },
+    UpdateNodeModel { run_id: SwarmRunId, node_id: NodeId, provider: Str, model: Str, effort: Str },
     /// Promotes or dismisses a background `Watcher` suggestion row.
-    ResolveSuggestion { run_id: Str, suggestion_id: Str, resolution: SuggestionResolution },
+    ResolveSuggestion { run_id: SwarmRunId, suggestion_id: SuggestionId, resolution: SuggestionResolution },
     /// Answers a waiting `TasteFork` checkpoint.
-    AnswerTasteFork { run_id: Str, fork_id: Str, choice: Str, approve_advance: bool },
+    AnswerTasteFork { run_id: SwarmRunId, fork_id: TasteForkId, choice: Str, approve_advance: bool },
     /// Moves a run into the project's `Archived (N)` drawer without losing journal history.
-    ArchiveRun { run_id: Str },
+    ArchiveRun { run_id: SwarmRunId },
     /// Restores an archived run to the active Swarm tab strip.
-    UnarchiveRun { run_id: Str },
+    UnarchiveRun { run_id: SwarmRunId },
     /// Launches an isolated fulfillment swarm inside the target project for an inbound `ArtifactRequest`.
-    LaunchFulfillmentSwarm { request_id: Str, blueprint: SwarmBlueprint },
+    LaunchFulfillmentSwarm { request_id: ArtifactRequestId, blueprint: SwarmBlueprint },
     /// Fulfills an inbound `ArtifactRequest` with an immutable BLAKE3 `digest`, unparking the requester with a
     /// read-only pinned `BranchLink`.
-    FulfillArtifactRequest { request_id: Str, digest: Digest, source_head: Option<Str> },
+    FulfillArtifactRequest { request_id: ArtifactRequestId, digest: Digest, source_head: Option<HeadRef> },
     /// Declines an inbound `ArtifactRequest` with a human-readable `reason`.
-    DeclineArtifactRequest { request_id: Str, reason: Str },
+    DeclineArtifactRequest { request_id: ArtifactRequestId, reason: Str },
 }
 
 /// Sent by host `SwarmDirector` on startup so [`StageBus`](crate::StageBus) forwards [`StageSwarmAction`] commands.
@@ -466,12 +469,12 @@ pub fn fence_summary(fence: InfoFence) -> Str {
 pub fn pause_reason_label(reason: &PauseReason) -> Str {
     match reason {
         PauseReason::OwnerRequested => Str::from_static("Paused by owner"),
-        PauseReason::TasteFork { fork_id } => text!("TasteFork awaiting decision ({})", fork_id.as_str()),
+        PauseReason::TasteFork { fork_id } => text!("TasteFork awaiting decision ({fork_id})"),
         PauseReason::ReworkLimitReached { node_id } => text!("Rework limit reached on {}", node_id.as_str()),
         PauseReason::TurnLimitReached => Str::from_static("Turn limit reached"),
         PauseReason::RoundCheckpoint { gate_id } => text!("Round checkpoint at {}", gate_id.as_str()),
         PauseReason::AwaitingFederatedArtifact { request_id } => {
-            text!("Waiting on artifact {}", request_id.as_str())
+            text!("Waiting on artifact {request_id}")
         }
     }
 }
@@ -480,21 +483,21 @@ pub fn pause_reason_label(reason: &PauseReason) -> Str {
 #[must_use]
 pub fn project_blueprint_preview(
     blueprint: SwarmBlueprint,
-    project_id: Str,
+    stage: WorkspaceStageId,
     title: Str,
     goal: Str,
 ) -> StageSwarmSummary {
     let graph = build_blueprint_graph(blueprint, goal.clone(), Vec::new());
-    let mut state = SwarmState::new(graph);
-    state.run_id = Str::from_static("draft-preview");
-    state.project_id = project_id;
-    state.goal = goal;
+    let mut swarm_state = SwarmState::new(graph);
+    swarm_state.run_id = SwarmRunId::new(0);
+    swarm_state.stage = stage;
+    swarm_state.goal = goal;
     let resolved_title = if title.as_str().trim().is_empty() {
         text!("{} Draft", blueprint_display_label(blueprint))
     } else {
         title
     };
-    project_swarm_state(&state, resolved_title, false)
+    project_swarm_state(&swarm_state, resolved_title, false)
 }
 
 /// Projects one folded [`SwarmState`] into a `StageBus` [`StageSwarmSummary`].
@@ -555,14 +558,14 @@ pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> St
 
     let blueprint = SwarmBlueprint::parse(state.graph.blueprint_name.as_str()).unwrap_or(SwarmBlueprint::Custom);
     let resolved_title = if title.as_str().trim().is_empty() {
-        text!("{} · {}", blueprint_display_label(blueprint), state.run_id.as_str())
+        text!("{} · {}", blueprint_display_label(blueprint), state.run_id)
     } else {
         title
     };
 
     StageSwarmSummary {
-        run_id: state.run_id.clone(),
-        project_id: state.project_id.clone(),
+        run_id: state.run_id,
+        stage: state.stage,
         title: resolved_title,
         goal: state.goal.clone(),
         blueprint,
@@ -935,69 +938,65 @@ fn infer_verdict_label(summary: &Str) -> Str {
 /// `StageBus` or offscreen `UiSandbox` mode). Returns `true` when `snapshot` changed.
 pub fn apply_stage_swarm_action(snapshot: &mut StageSwarmSnapshot, action: &StageSwarmAction) -> bool {
     match action {
-        StageSwarmAction::Launch { project_id, blueprint, title, goal, branch } => {
-            apply_launch_action(snapshot, project_id, *blueprint, title, goal, branch)
+        StageSwarmAction::Launch { stage, blueprint, title, goal, branch } => {
+            apply_launch_action(snapshot, *stage, *blueprint, title, goal, branch.as_ref())
         }
-        StageSwarmAction::Pause { run_id } => apply_pause_action(snapshot, run_id),
-        StageSwarmAction::Resume { run_id } => apply_resume_action(snapshot, run_id),
-        StageSwarmAction::Stop { run_id } => apply_stop_action(snapshot, run_id),
+        StageSwarmAction::Pause { run_id } => apply_pause_action(snapshot, *run_id),
+        StageSwarmAction::Resume { run_id } => apply_resume_action(snapshot, *run_id),
+        StageSwarmAction::Stop { run_id } => apply_stop_action(snapshot, *run_id),
         StageSwarmAction::PostDirective { run_id, target_node, message } => {
-            apply_directive_action(snapshot, run_id, target_node.as_ref(), message)
+            apply_directive_action(snapshot, *run_id, target_node.as_ref(), message)
         }
         StageSwarmAction::InjectExpertGate { run_id, stage_id, after_node, role } => {
-            apply_inject_gate_action(snapshot, run_id, stage_id, after_node, role)
+            apply_inject_gate_action(snapshot, *run_id, stage_id, after_node, role)
         }
         StageSwarmAction::UpdateNodeModel { run_id, node_id, provider, model, effort } => {
-            apply_update_model_action(snapshot, run_id, node_id, provider, model, effort)
+            apply_update_model_action(snapshot, *run_id, node_id, provider, model, effort)
         }
         StageSwarmAction::ResolveSuggestion { run_id, suggestion_id, resolution } => {
-            apply_resolve_suggestion_action(snapshot, run_id, suggestion_id, *resolution)
+            apply_resolve_suggestion_action(snapshot, *run_id, *suggestion_id, *resolution)
         }
         StageSwarmAction::AnswerTasteFork { run_id, fork_id, choice, approve_advance } => {
-            apply_answer_fork_action(snapshot, run_id, fork_id, choice, *approve_advance)
+            apply_answer_fork_action(snapshot, *run_id, fork_id, choice, *approve_advance)
         }
-        StageSwarmAction::ArchiveRun { run_id } => apply_archive_flag(snapshot, run_id, true),
-        StageSwarmAction::UnarchiveRun { run_id } => apply_archive_flag(snapshot, run_id, false),
+        StageSwarmAction::ArchiveRun { run_id } => apply_archive_flag(snapshot, *run_id, true),
+        StageSwarmAction::UnarchiveRun { run_id } => apply_archive_flag(snapshot, *run_id, false),
         StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint } => {
-            apply_launch_fulfillment_action(snapshot, request_id, *blueprint)
+            apply_launch_fulfillment_action(snapshot, *request_id, *blueprint)
         }
         StageSwarmAction::FulfillArtifactRequest { request_id, digest, source_head } => {
-            apply_fulfill_request_action(snapshot, request_id, *digest, source_head.as_ref())
+            apply_fulfill_request_action(snapshot, *request_id, *digest, source_head.as_ref())
         }
         StageSwarmAction::DeclineArtifactRequest { request_id, reason } => {
-            apply_decline_request_action(snapshot, request_id, reason)
+            apply_decline_request_action(snapshot, *request_id, reason)
         }
     }
 }
 
 fn apply_launch_action(
     snapshot: &mut StageSwarmSnapshot,
-    project_id: &Str,
+    stage: WorkspaceStageId,
     blueprint: SwarmBlueprint,
     title: &Str,
     goal: &Str,
-    branch: &Str,
+    branch: Option<&HeadRef>,
 ) -> bool {
-    let next_id = snapshot.runs.len() + 1;
-    let run_id = text!("swarm-{next_id}");
+    let run_id = snapshot.runs.iter().map(|run| run.run_id).max().unwrap_or(SwarmRunId::new(0)).next();
     let graph = build_blueprint_graph(blueprint, goal.clone(), Vec::new());
-    let mut state = SwarmState::new(graph);
-    state.run_id = run_id;
-    state.project_id = project_id.clone();
-    state.goal = goal.clone();
-    state.status = RunStatus::Running;
+    let mut swarm_state = SwarmState::new(graph);
+    swarm_state.run_id = run_id;
+    swarm_state.stage = stage;
+    swarm_state.goal = goal.clone();
+    swarm_state.status = RunStatus::Running;
 
     let resolved_title = if title.as_str().trim().is_empty() {
-        text!("{} #{next_id}", blueprint_display_label(blueprint))
+        text!("{} #{}", blueprint_display_label(blueprint), run_id.raw())
     } else {
         title.clone()
     };
-    let mut summary = project_swarm_state(&state, resolved_title, false);
-    let default_branch = if branch.as_str().trim().is_empty() {
-        text!("branch/swarm-{next_id}-worker")
-    } else {
-        branch.clone()
-    };
+    let mut summary = project_swarm_state(&swarm_state, resolved_title, false);
+    let default_branch =
+        branch.cloned().unwrap_or_else(|| HeadRef::SwarmWorker { run: run_id, lane: Str::from_static("worker") });
     for node in &mut summary.nodes {
         if node.kind == StageSwarmNodeKind::Worker {
             node.phase = NodePhase::Working;
@@ -1020,8 +1019,8 @@ fn apply_launch_action(
     true
 }
 
-fn apply_pause_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+fn apply_pause_action(snapshot: &mut StageSwarmSnapshot, run_id: SwarmRunId) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     if run.status != StageSwarmStatus::Running {
@@ -1037,8 +1036,8 @@ fn apply_pause_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
     true
 }
 
-fn apply_resume_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+fn apply_resume_action(snapshot: &mut StageSwarmSnapshot, run_id: SwarmRunId) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     if run.status != StageSwarmStatus::Paused {
@@ -1054,8 +1053,8 @@ fn apply_resume_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool 
     true
 }
 
-fn apply_stop_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+fn apply_stop_action(snapshot: &mut StageSwarmSnapshot, run_id: SwarmRunId) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     if run.status == StageSwarmStatus::Completed {
@@ -1073,7 +1072,7 @@ fn apply_stop_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
 
 fn apply_directive_action(
     snapshot: &mut StageSwarmSnapshot,
-    run_id: &Str,
+    run_id: SwarmRunId,
     target_node: Option<&NodeId>,
     message: &Str,
 ) -> bool {
@@ -1081,7 +1080,7 @@ fn apply_directive_action(
     if trimmed.is_empty() {
         return false;
     }
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     let seq = run.board.last().map_or(1, |post| post.seq.saturating_add(1));
@@ -1099,12 +1098,12 @@ fn apply_directive_action(
 
 fn apply_inject_gate_action(
     snapshot: &mut StageSwarmSnapshot,
-    run_id: &Str,
+    run_id: SwarmRunId,
     stage_id: &StageId,
     after_node: &NodeId,
     role: &Str,
 ) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     let card = critique_card_for_role(role.as_str());
@@ -1185,13 +1184,13 @@ fn apply_inject_gate_action(
 
 fn apply_update_model_action(
     snapshot: &mut StageSwarmSnapshot,
-    run_id: &Str,
+    run_id: SwarmRunId,
     node_id: &NodeId,
     provider: &Str,
     model: &Str,
     effort: &Str,
 ) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     let Some(node) = run.nodes.iter_mut().find(|n| n.id == *node_id) else {
@@ -1206,14 +1205,14 @@ fn apply_update_model_action(
 
 fn apply_resolve_suggestion_action(
     snapshot: &mut StageSwarmSnapshot,
-    run_id: &Str,
-    suggestion_id: &Str,
+    run_id: SwarmRunId,
+    suggestion_id: SuggestionId,
     resolution: SuggestionResolution,
 ) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
-    let Some(suggestion) = run.suggestions.iter_mut().find(|item| item.suggestion_id == *suggestion_id) else {
+    let Some(suggestion) = run.suggestions.iter_mut().find(|item| item.suggestion_id == suggestion_id) else {
         return false;
     };
     let next_status = match resolution {
@@ -1229,12 +1228,12 @@ fn apply_resolve_suggestion_action(
 
 fn apply_answer_fork_action(
     snapshot: &mut StageSwarmSnapshot,
-    run_id: &Str,
-    fork_id: &Str,
+    run_id: SwarmRunId,
+    fork_id: &TasteForkId,
     choice: &Str,
     approve_advance: bool,
 ) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     let before = run.active_forks.len();
@@ -1252,7 +1251,7 @@ fn apply_answer_fork_action(
         seq,
         author: Str::from_static("owner"),
         kind: Str::from_static("taste-fork"),
-        body: text!("{verb} fork {}: {}", fork_id.as_str(), choice.as_str()),
+        body: text!("{verb} fork {fork_id}: {}", choice.as_str()),
         image_blob: None,
         artifact_digests: Vec::new(),
     });
@@ -1263,8 +1262,8 @@ fn apply_answer_fork_action(
     true
 }
 
-fn apply_archive_flag(snapshot: &mut StageSwarmSnapshot, run_id: &Str, archived: bool) -> bool {
-    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+fn apply_archive_flag(snapshot: &mut StageSwarmSnapshot, run_id: SwarmRunId, archived: bool) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == run_id) else {
         return false;
     };
     if run.archived == archived {
@@ -1287,23 +1286,24 @@ pub const fn suggestion_category_label(category: SuggestionCategory) -> &'static
 
 fn apply_launch_fulfillment_action(
     snapshot: &mut StageSwarmSnapshot,
-    request_id: &Str,
+    request_id: ArtifactRequestId,
     blueprint: SwarmBlueprint,
 ) -> bool {
-    let Some(req_idx) = snapshot.artifact_requests.iter().position(|r| r.request_id == *request_id) else {
+    let Some(req_idx) = snapshot.artifact_requests.iter().position(|r| r.request_id == request_id) else {
         return false;
     };
     let req = snapshot.artifact_requests[req_idx].clone();
     if req.status != StageArtifactRequestStatus::Pending {
         return false;
     }
-    let title = text!("Fulfill · {}", req.request_id.as_str());
+    let title = text!("Fulfill · {}", req.request_id);
     let goal = req.specification.clone();
-    let launched = apply_launch_action(snapshot, &req.target_project, blueprint, &title, &goal, &Str::empty());
+    let launched =
+        apply_launch_action(snapshot, WorkspaceStageId::Project(req.target_project), blueprint, &title, &goal, None);
     if !launched {
         return false;
     }
-    let run_id = snapshot.runs.last().map(|r| r.run_id.clone());
+    let run_id = snapshot.runs.last().map(|r| r.run_id);
     if let Some(entry) = snapshot.artifact_requests.get_mut(req_idx) {
         entry.status = StageArtifactRequestStatus::InProgress;
         entry.fulfillment_run_id = run_id;
@@ -1313,11 +1313,11 @@ fn apply_launch_fulfillment_action(
 
 fn apply_fulfill_request_action(
     snapshot: &mut StageSwarmSnapshot,
-    request_id: &Str,
+    request_id: ArtifactRequestId,
     digest: Digest,
-    source_head: Option<&Str>,
+    source_head: Option<&HeadRef>,
 ) -> bool {
-    let Some(req) = snapshot.artifact_requests.iter_mut().find(|r| r.request_id == *request_id) else {
+    let Some(req) = snapshot.artifact_requests.iter_mut().find(|r| r.request_id == request_id) else {
         return false;
     };
     req.status = StageArtifactRequestStatus::Fulfilled;
@@ -1325,20 +1325,15 @@ fn apply_fulfill_request_action(
     if let Some(head) = source_head {
         req.source_head = Some(head.clone());
     }
-    let source_run_id = req.source_run_id.clone();
-    let target_project = req.target_project.clone();
-    let mount_path = req.mount_path.clone().unwrap_or_else(|| text!("mounts/{}", req.request_id.as_str()));
+    let source_run_id = req.source_run_id;
+    let target_project = req.target_project;
+    let mount_path = req.mount_path.clone().unwrap_or_else(|| req.request_id.default_mount_path());
     let short = short_digest_hex(digest);
     if let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == source_run_id) {
         run.status = StageSwarmStatus::Running;
         run.pause_reason = Str::empty();
         run.pinned_mounts.retain(|m| m.mount_path != mount_path);
-        run.pinned_mounts.push(PinnedMount::tree(
-            mount_path.clone(),
-            source_head.cloned().unwrap_or_else(|| target_project.clone()),
-            None,
-            digest,
-        ));
+        run.pinned_mounts.push(PinnedMount::tree(mount_path.clone(), target_project, None, digest));
         let seq = run.board.last().map_or(1, |p| p.seq.saturating_add(1));
         run.board.push(StageSwarmBoardPost {
             seq,
@@ -1346,8 +1341,8 @@ fn apply_fulfill_request_action(
             kind: Str::from_static("artifact"),
             body: text!(
                 "Fulfilled federated artifact {} from {} (pinned {} at {})",
-                request_id.as_str(),
-                target_project.as_str(),
+                request_id,
+                target_project,
                 short.as_str(),
                 mount_path.as_str()
             ),
@@ -1358,26 +1353,25 @@ fn apply_fulfill_request_action(
     true
 }
 
-fn apply_decline_request_action(snapshot: &mut StageSwarmSnapshot, request_id: &Str, reason: &Str) -> bool {
-    let Some(req) = snapshot.artifact_requests.iter_mut().find(|r| r.request_id == *request_id) else {
+fn apply_decline_request_action(
+    snapshot: &mut StageSwarmSnapshot,
+    request_id: ArtifactRequestId,
+    reason: &Str,
+) -> bool {
+    let Some(req) = snapshot.artifact_requests.iter_mut().find(|r| r.request_id == request_id) else {
         return false;
     };
     req.status = StageArtifactRequestStatus::Declined;
     req.decline_reason = Some(reason.clone());
-    let source_run_id = req.source_run_id.clone();
-    let target_project = req.target_project.clone();
+    let source_run_id = req.source_run_id;
+    let target_project = req.target_project;
     if let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == source_run_id) {
         let seq = run.board.last().map_or(1, |p| p.seq.saturating_add(1));
         run.board.push(StageSwarmBoardPost {
             seq,
             author: Str::from_static("director"),
             kind: Str::from_static("artifact"),
-            body: text!(
-                "Declined federated artifact {} from {}: {}",
-                request_id.as_str(),
-                target_project.as_str(),
-                reason.as_str()
-            ),
+            body: text!("Declined federated artifact {} from {}: {}", request_id, target_project, reason.as_str()),
             image_blob: None,
             artifact_digests: Vec::new(),
         });
@@ -1399,8 +1393,8 @@ mod tests {
         let _ = advance(
             &mut state,
             &SwarmEvent::RunStarted(SwarmRunStarted {
-                run_id: Str::from_static("council-live"),
-                project_id: Str::from_static("audit"),
+                run_id: SwarmRunId::new(1),
+                stage: WorkspaceStageId::Project(ProjectId::new(1)),
                 goal: Str::from_static("Audit swarm runtime"),
                 graph,
             }),

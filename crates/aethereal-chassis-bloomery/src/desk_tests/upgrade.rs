@@ -7,7 +7,7 @@ use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
     AgentConnectionNotice, ChatPaneNode, ChatRole, DeskNode, LensStripNode, STAGE_UPGRADE_FAILED_PROMPT, TitlebarNode,
 };
-use aethereal_bloomery_stage::{StageBus, StageUpgradeNotice, StageUpgradeState, VOID_STAGE_ID};
+use aethereal_bloomery_stage::{HeadRef, ProjectId, StageBus, StageId, StageUpgradeNotice, StageUpgradeState};
 use aethereal_data::Str;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
@@ -29,12 +29,15 @@ fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: Des
     send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })
 }
 
-fn rebuilding_notice(stage_name: &'static str, kind: &'static str, crate_dir: &'static str) -> StageUpgradeNotice {
+const ARCADE_PROJECT: ProjectId = ProjectId::new(10);
+const RUNNER_PROJECT: ProjectId = ProjectId::new(11);
+
+fn rebuilding_notice(stage: ProjectId, kind: &'static str, crate_dir: &'static str) -> StageUpgradeNotice {
     StageUpgradeNotice {
         state: StageUpgradeState::Rebuilding {
-            stage_name: Str::from_static(stage_name),
+            stage,
             kind: Str::from_static(kind),
-            branch: Str::from_static("engine/main"),
+            branch: HeadRef::EngineMain,
             crate_dir: Str::from_static(crate_dir),
         },
     }
@@ -111,18 +114,18 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     let bus = harness.root::<StageBus>();
     run(&mut harness, 3);
 
-    assert_eq!(harness.state(desk)?.active_stage_id(), VOID_STAGE_ID);
+    assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
     assert!(!harness.state(desk)?.has_rebuilding_stages());
     assert!(
         harness.state(desk)?.ui.laid(&DeskNode::Titlebar(TitlebarNode::StageRebuildStatus).path()).is_none(),
         "titlebar rebuilding status must stay hidden when no stages are rebuilding"
     );
 
-    harness.tell(bus, &rebuilding_notice("arcade", "bloomery.arcade", "crates/arcade"))?;
+    harness.tell(bus, &rebuilding_notice(ARCADE_PROJECT, "bloomery.arcade", "crates/arcade"))?;
     run(&mut harness, 4);
 
     let rebuilding = harness.state(desk)?;
-    assert_eq!(rebuilding.active_stage_id(), VOID_STAGE_ID, "Rebuilding notice must never steal focus from Void");
+    assert_eq!(rebuilding.active_stage_id(), StageId::Void, "Rebuilding notice must never steal focus from Void");
     assert_eq!(
         rebuilding.agent_notice,
         AgentConnectionNotice::Healthy,
@@ -133,18 +136,20 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     assert_eq!(rebuilding.rebuilding_stages_count(), 1);
     assert_eq!(rebuilding.rebuilding_stages_label().as_str(), "Rebuilding 1 stage…");
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
     let sumi_one_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&sumi_one_report, "Sumi Titlebar + ProjectsSidebar with 1 rebuilding stage");
     assert_titlebar_rebuild_status_geometry(harness.state(desk)?, &sumi_one_report, "Rebuilding 1 stage…");
     assert_lens_strip_has_no_upgrade_placeholders(
         &sumi_one_report,
         harness.state(desk)?,
-        "arcade",
+        ARCADE_PROJECT.codename().as_str(),
         "Sumi 1 rebuilding stage",
     );
 
-    harness.tell(bus, &rebuilding_notice("runner", "bloomery.runner", "crates/runner"))?;
+    harness.tell(bus, &rebuilding_notice(RUNNER_PROJECT, "bloomery.runner", "crates/runner"))?;
     run(&mut harness, 4);
 
     assert_eq!(harness.state(desk)?.rebuilding_stages_count(), 2);
@@ -155,16 +160,14 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     assert_lens_strip_has_no_upgrade_placeholders(
         &sumi_two_report,
         harness.state(desk)?,
-        "runner",
+        RUNNER_PROJECT.codename().as_str(),
         "Sumi 2 rebuilding stages",
     );
 
     let project_items = harness.state(desk)?.active_project_items();
-    for expected in ["arcade", "runner"] {
-        let row = project_items
-            .iter()
-            .find(|item| item.id.as_str() == expected)
-            .expect("rebuilding stage appears in ProjectsSidebar");
+    for expected in [StageId::Project(ARCADE_PROJECT), StageId::Project(RUNNER_PROJECT)] {
+        let row =
+            project_items.iter().find(|item| item.id == expected).expect("rebuilding stage appears in ProjectsSidebar");
         assert!(row.disabled);
         assert_eq!(row.meta.as_str(), "Rebuilding…");
     }
@@ -177,23 +180,17 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     assert_lens_strip_has_no_upgrade_placeholders(
         &washi_report,
         harness.state(desk)?,
-        "arcade",
+        ARCADE_PROJECT.codename().as_str(),
         "Washi 2 rebuilding stages",
     );
-    assert_eq!(harness.state(desk)?.active_stage_id(), VOID_STAGE_ID);
+    assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
 
-    harness.tell(
-        bus,
-        &StageUpgradeNotice { state: StageUpgradeState::Ready { stage_name: Str::from_static("arcade") } },
-    )?;
+    harness.tell(bus, &StageUpgradeNotice { state: StageUpgradeState::Ready { stage: ARCADE_PROJECT } })?;
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.rebuilding_stages_count(), 1);
     assert_eq!(harness.state(desk)?.rebuilding_stages_label().as_str(), "Rebuilding 1 stage…");
 
-    harness.tell(
-        bus,
-        &StageUpgradeNotice { state: StageUpgradeState::Ready { stage_name: Str::from_static("runner") } },
-    )?;
+    harness.tell(bus, &StageUpgradeNotice { state: StageUpgradeState::Ready { stage: RUNNER_PROJECT } })?;
     run(&mut harness, 4);
 
     let ready = harness.state(desk)?;
@@ -220,9 +217,9 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
 
     let failed_notice = StageUpgradeNotice {
         state: StageUpgradeState::Failed {
-            stage_name: Str::from_static("arcade"),
+            stage: ARCADE_PROJECT,
             kind: Str::from_static("bloomery.arcade"),
-            branch: Str::from_static("branch/desk-arcade"),
+            branch: HeadRef::Branch(Str::from_static("desk-arcade")),
             crate_dir: Str::from_static("crates/arcade"),
             diagnostics: Str::from_static(
                 "error[E0433]: failed to resolve: use of undeclared type `OldBus`\n  --> src/lib.rs:14:9\nerror: aborting due to 1 previous error",
@@ -240,15 +237,17 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
         "titlebar rebuilding status must stay hidden when only failed upgrades exist"
     );
     assert!(failed.show_stage_upgrade_card(), "Failed upgrade must open the calm inline upgrade card");
-    assert_eq!(failed.stage_upgrade_card_title().as_str(), "arcade · Out of date");
+    assert_eq!(failed.stage_upgrade_card_title().as_str(), format!("{} · Out of date", ARCADE_PROJECT.codename()));
     assert_eq!(failed.stage_upgrade_card_prompt(), STAGE_UPGRADE_FAILED_PROMPT);
     assert!(!failed.stage_upgrade_diagnostics_open(), "Diagnostics box starts collapsed");
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
     let project_items = harness.state(desk)?.active_project_items();
     let arcade_row = project_items
         .iter()
-        .find(|item| item.id.as_str() == "arcade")
+        .find(|item| item.id == StageId::Project(ARCADE_PROJECT))
         .expect("failed stage keeps Out of date badge in ProjectsSidebar");
     assert!(!arcade_row.disabled);
     assert_eq!(arcade_row.meta.as_str(), "Out of date");
@@ -258,7 +257,7 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert_lens_strip_has_no_upgrade_placeholders(
         &collapsed_report,
         harness.state(desk)?,
-        "arcade",
+        ARCADE_PROJECT.codename().as_str(),
         "Sumi Failed stage upgrade",
     );
 
@@ -274,7 +273,7 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert_lens_strip_has_no_upgrade_placeholders(
         &washi_failed_report,
         harness.state(desk)?,
-        "arcade",
+        ARCADE_PROJECT.codename().as_str(),
         "Washi Failed stage upgrade",
     );
 
@@ -298,7 +297,7 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
         .find(|msg| msg.role == ChatRole::User)
         .map(|msg| msg.text.source().chunks().collect::<String>())
         .expect("seeded migration prompt recorded as user message in chat thread");
-    assert!(user_prompt.contains("arcade"), "prompt must name the stage: {user_prompt}");
+    assert!(user_prompt.contains(ARCADE_PROJECT.pin_label().as_str()), "prompt must name the stage: {user_prompt}");
     assert!(user_prompt.contains("bloomery.arcade"), "prompt must name the actor kind: {user_prompt}");
     assert!(user_prompt.contains("branch/desk-arcade"), "prompt must name the source branch: {user_prompt}");
     assert!(user_prompt.contains("crates/arcade"), "prompt must name the crate_dir: {user_prompt}");

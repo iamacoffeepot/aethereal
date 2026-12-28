@@ -12,16 +12,17 @@ use crate::runtime::swarm::{
 };
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, EntriesRead, Entry, HeadIs, HeadMoved, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
-    SchemaRead, Seq,
+    ArtifactRead, EntriesRead, Entry, HeadIs, HeadMoved, HeadRef, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
+    SchemaRead, Seq, StageId as WorkspaceStageId, SwarmRunId,
 };
 use aethereal_bloomery_llm::{MediaType, SessionFaulted, ToolCallSettled, ToolWaveDispatched, TurnCompleted};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_swarm::{
     InfoFence, NodeKind, NodePhase, PanelVerdict, PauseReason, QuorumRule, RunStatus, SwarmArtifactRequested,
     SwarmBoardPosted, SwarmEffect, SwarmEvent, SwarmGraphMutated, SwarmHeadAdvanced, SwarmNodeTransitioned,
-    SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmState, SwarmSuggestionProposed,
-    SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded, VerdictKind, advance,
+    SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmSlotKey, SwarmState,
+    SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
+    SwarmVerdictRecorded, TasteForkId, VerdictKind, advance,
 };
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{MAIN_SOURCE, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY};
@@ -31,12 +32,12 @@ use std::collections::BTreeMap;
 
 /// Side-effects extracted while folding a batch of journal entries.
 struct FoldBatch {
-    effects: Vec<(Str, Vec<SwarmEffect>)>,
+    effects: Vec<(SwarmRunId, Vec<SwarmEffect>)>,
     release_reads: Vec<Ref<Release>>,
     commit_reads: Vec<Ref<Commit>>,
-    watcher_head_refs: Vec<Str>,
+    watcher_head_refs: Vec<HeadRef>,
     follow_up_batches: Vec<Vec<PendingEvent>>,
-    completed_runs: Vec<(Str, Str)>,
+    completed_runs: Vec<(SwarmRunId, Str)>,
     missing_schemas: Vec<(KindId, Entry, bool)>,
 }
 
@@ -244,7 +245,7 @@ impl SwarmDirector {
         }
 
         for (run_id, effects) in batch.effects {
-            execute_effects(self, &run_id, effects, turn)?;
+            execute_effects(self, run_id, effects, turn)?;
         }
 
         for events in batch.follow_up_batches {
@@ -253,12 +254,12 @@ impl SwarmDirector {
             }
         }
         for (completed_run_id, summary) in batch.completed_runs {
-            federation::maybe_auto_fulfill_completed_run(self, &completed_run_id, &summary, turn)?;
+            federation::maybe_auto_fulfill_completed_run(self, completed_run_id, &summary, turn)?;
         }
 
         if !batch.watcher_head_refs.is_empty() {
             let now_millis = turn.wall_time().secs().saturating_mul(1000);
-            let active_watcher_runs: Vec<Str> = self
+            let active_watcher_runs: Vec<SwarmRunId> = self
                 .runs
                 .iter()
                 .filter_map(|(run_id, state)| {
@@ -266,15 +267,15 @@ impl SwarmDirector {
                     let has_watcher =
                         state.graph.nodes.iter().any(|node| matches!(node.kind, NodeKind::Watcher { .. }));
                     if is_running && has_watcher {
-                        Some(run_id.clone())
+                        Some(*run_id)
                     } else {
                         None
                     }
                 })
                 .collect();
             for head_ref in batch.watcher_head_refs {
-                for run_id in &active_watcher_runs {
-                    let event = SwarmHeadAdvanced { run_id: run_id.clone(), head_ref: head_ref.clone(), now_millis };
+                for &run_id in &active_watcher_runs {
+                    let event = SwarmHeadAdvanced { run_id, head_ref: head_ref.clone(), now_millis };
                     self.enqueue_append(
                         PendingAppend { events: vec![PendingEvent::HeadAdvanced(event)], ack: AppendAck::None },
                         turn,
@@ -297,68 +298,68 @@ impl SwarmDirector {
             .dispatch(schemas)
             .on(|event: SwarmRunStarted| self.fold_run_started(event, live, batch))
             .on(|event: SwarmGraphMutated| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::GraphMutated(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::GraphMutated(event), live, batch);
             })
             .on(|event: SwarmNodeTransitioned| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::NodeTransitioned(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::NodeTransitioned(event), live, batch);
             })
             .on(|event: SwarmBoardPosted| {
-                let run_id = event.run_id.clone();
+                let run_id = event.run_id;
                 let next = event.seq.saturating_add(1);
-                let counter = self.next_board_seq.entry(run_id.clone()).or_insert(1);
+                let counter = self.next_board_seq.entry(run_id).or_insert(1);
                 if *counter < next {
                     *counter = next;
                 }
-                self.fold_swarm_event(&run_id, &SwarmEvent::BoardPosted(event), live, batch);
+                self.fold_swarm_event(run_id, &SwarmEvent::BoardPosted(event), live, batch);
             })
             .on(|event: SwarmVerdictRecorded| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::VerdictRecorded(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::VerdictRecorded(event), live, batch);
             })
             .on(|event: SwarmSuggestionProposed| {
-                let run_id = event.run_id.clone();
-                let counter = self.next_suggestion_seq.entry(run_id.clone()).or_insert(1);
+                let run_id = event.run_id;
+                let counter = self.next_suggestion_seq.entry(run_id).or_insert(1);
                 *counter = counter.saturating_add(1);
-                self.fold_swarm_event(&run_id, &SwarmEvent::SuggestionProposed(event), live, batch);
+                self.fold_swarm_event(run_id, &SwarmEvent::SuggestionProposed(event), live, batch);
             })
             .on(|event: SwarmSuggestionResolved| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::SuggestionResolved(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::SuggestionResolved(event), live, batch);
             })
             .on(|event: SwarmTasteForkRaised| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::TasteForkRaised(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::TasteForkRaised(event), live, batch);
             })
             .on(|event: SwarmTasteForkAnswered| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::TasteForkAnswered(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::TasteForkAnswered(event), live, batch);
             })
             .on(|event: SwarmArtifactRequested| {
-                let run_id = event.run_id.clone();
+                let run_id = event.run_id;
                 federation::fold_artifact_requested(self, &event);
-                self.fold_swarm_event(&run_id, &SwarmEvent::ArtifactRequested(event), live, batch);
+                self.fold_swarm_event(run_id, &SwarmEvent::ArtifactRequested(event), live, batch);
             })
             .on(|event: SwarmRunPaused| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::RunPaused(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::RunPaused(event), live, batch);
             })
             .on(|event: SwarmRunResumed| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::RunResumed(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::RunResumed(event), live, batch);
             })
             .on(|event: SwarmRunCompleted| {
-                let run_id = event.run_id.clone();
+                let run_id = event.run_id;
                 let summary = event.summary.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::RunCompleted(event), live, batch);
+                self.fold_swarm_event(run_id, &SwarmEvent::RunCompleted(event), live, batch);
                 if live {
                     batch.completed_runs.push((run_id, summary));
                 }
             })
             .on(|event: SwarmHeadAdvanced| {
-                let run_id = event.run_id.clone();
-                self.fold_swarm_event(&run_id, &SwarmEvent::HeadAdvanced(event), live, batch);
+                let run_id = event.run_id;
+                self.fold_swarm_event(run_id, &SwarmEvent::HeadAdvanced(event), live, batch);
             })
             .on(|moved: HeadMoved| fold_head_moved(&moved, live, batch))
             .on(|dispatched: ToolWaveDispatched| self.fold_tool_wave_dispatched(&dispatched))
@@ -373,23 +374,24 @@ impl SwarmDirector {
     }
 
     fn fold_run_started(&mut self, started: SwarmRunStarted, live: bool, batch: &mut FoldBatch) {
-        let run_id = started.run_id.clone();
+        let run_id = started.run_id;
         let mut state = SwarmState::new(started.graph.clone());
         let effects = advance(&mut state, &SwarmEvent::RunStarted(started));
-        let bindings = collect_replayed_slot_bindings(&run_id, &state);
+        let bindings = collect_replayed_slot_bindings(run_id, &state);
         for binding in bindings {
             self.record_replayed_slot_binding(binding);
         }
-        self.runs.insert(run_id.clone(), state);
-        self.next_board_seq.entry(run_id.clone()).or_insert(1);
-        self.next_suggestion_seq.entry(run_id.clone()).or_insert(1);
+        self.runs.insert(run_id, state);
+        self.next_run_seq = self.next_run_seq.max(run_id.next().raw());
+        self.next_board_seq.entry(run_id).or_insert(1);
+        self.next_suggestion_seq.entry(run_id).or_insert(1);
         if live && !effects.is_empty() {
             batch.effects.push((run_id, effects));
         }
     }
 
-    fn fold_swarm_event(&mut self, run_id: &Str, event: &SwarmEvent, live: bool, batch: &mut FoldBatch) {
-        let Some(state) = self.runs.get_mut(run_id) else {
+    fn fold_swarm_event(&mut self, run_id: SwarmRunId, event: &SwarmEvent, live: bool, batch: &mut FoldBatch) {
+        let Some(state) = self.runs.get_mut(&run_id) else {
             return;
         };
         let effects = advance(state, event);
@@ -398,7 +400,7 @@ impl SwarmDirector {
             self.record_replayed_slot_binding(binding);
         }
         if live && !effects.is_empty() {
-            batch.effects.push((run_id.clone(), effects));
+            batch.effects.push((run_id, effects));
         }
     }
 
@@ -443,10 +445,10 @@ impl SwarmDirector {
 
     fn running_slot_context(
         &self,
-        run_id: &Str,
+        run_id: SwarmRunId,
         node_id: &aethereal_bloomery_swarm::NodeId,
     ) -> Option<(NodeKind, NodePhase, u32)> {
-        let state = self.runs.get(run_id)?;
+        let state = self.runs.get(&run_id)?;
         if state.status != RunStatus::Running {
             return None;
         }
@@ -456,11 +458,13 @@ impl SwarmDirector {
     }
 
     fn fold_turn_completed(&mut self, completed: &TurnCompleted, live: bool, batch: &mut FoldBatch) {
-        let Some((run_id, node_id)) = self.session_to_slot.get(&completed.session).cloned() else {
+        let Some(slot_key) = self.session_to_slot.get(&completed.session).cloned() else {
             return;
         };
+        let run_id = slot_key.run;
+        let node_id = slot_key.node.clone();
         let raw_text = completed.assistant_text.as_str().trim();
-        let activity = self.slot_activity.entry((run_id.clone(), node_id.clone())).or_default();
+        let activity = self.slot_activity.entry(slot_key.clone()).or_default();
         activity.active_tool = Str::empty();
         if !raw_text.is_empty() {
             activity.last_output_excerpt = bounded_excerpt(raw_text, 1024);
@@ -469,7 +473,7 @@ impl SwarmDirector {
         if !live {
             return;
         }
-        let Some((node_kind, runtime_phase, total_turns)) = self.running_slot_context(&run_id, &node_id) else {
+        let Some((node_kind, runtime_phase, total_turns)) = self.running_slot_context(run_id, &node_id) else {
             return;
         };
 
@@ -482,8 +486,7 @@ impl SwarmDirector {
             return;
         }
 
-        let branch =
-            self.slot_sessions.get(&(run_id.clone(), node_id.clone())).and_then(|binding| binding.branch.clone());
+        let branch = self.slot_sessions.get(&slot_key).and_then(|binding| binding.branch.clone());
         let summary = if raw_text.is_empty() {
             Str::from_static("ACP turn completed")
         } else {
@@ -519,19 +522,19 @@ impl SwarmDirector {
     #[allow(clippy::too_many_arguments, reason = "turn completion helper bundles validated node state")]
     fn build_done_turn_events(
         &mut self,
-        run_id: Str,
+        run_id: SwarmRunId,
         node_id: aethereal_bloomery_swarm::NodeId,
         board_kind: &'static str,
         raw_text: &str,
-        branch: Option<Str>,
+        branch: Option<HeadRef>,
         summary: Str,
         artifact_digests: Vec<aethereal_data::Digest>,
     ) -> Vec<PendingEvent> {
         let mut events = Vec::new();
         if !raw_text.is_empty() {
-            let seq = self.alloc_board_seq(&run_id);
+            let seq = self.alloc_board_seq(run_id);
             events.push(PendingEvent::BoardPosted(SwarmBoardPosted {
-                run_id: run_id.clone(),
+                run_id,
                 seq,
                 author: node_id.0.clone(),
                 kind: Str::from_static(board_kind),
@@ -546,6 +549,7 @@ impl SwarmDirector {
             branch,
             summary,
             artifact_digests,
+            metrics: Vec::new(),
         }));
         events
     }
@@ -553,18 +557,18 @@ impl SwarmDirector {
     #[allow(clippy::too_many_arguments, reason = "expert gate turn completion helper bundles validated gate context")]
     fn build_expert_gate_turn_events(
         &mut self,
-        run_id: Str,
+        run_id: SwarmRunId,
         node_id: aethereal_bloomery_swarm::NodeId,
         quorum: QuorumRule,
         fence: InfoFence,
         total_turns: u32,
         raw_text: &str,
-        branch: Option<Str>,
+        branch: Option<HeadRef>,
         summary: Str,
         artifact_digests: Vec<aethereal_data::Digest>,
     ) -> Vec<PendingEvent> {
         if fence == InfoFence::CouncilSynthesizer {
-            let seq = self.alloc_board_seq(&run_id);
+            let seq = self.alloc_board_seq(run_id);
             let report_body = if raw_text.is_empty() {
                 Str::from_static("Council synthesis completed.")
             } else {
@@ -572,7 +576,7 @@ impl SwarmDirector {
             };
             return vec![
                 PendingEvent::BoardPosted(SwarmBoardPosted {
-                    run_id: run_id.clone(),
+                    run_id,
                     seq,
                     author: node_id.0.clone(),
                     kind: Str::from_static("report"),
@@ -580,18 +584,19 @@ impl SwarmDirector {
                     artifact_digests: artifact_digests.clone(),
                 }),
                 PendingEvent::NodeTransitioned(SwarmNodeTransitioned {
-                    run_id: run_id.clone(),
+                    run_id,
                     node_id,
                     phase: NodePhase::Done,
                     branch,
                     summary: summary.clone(),
                     artifact_digests,
+                    metrics: Vec::new(),
                 }),
                 PendingEvent::RunCompleted(SwarmRunCompleted { run_id, summary }),
             ];
         }
         if quorum == QuorumRule::DiagnosticAnalysisOnly {
-            let seq = self.alloc_board_seq(&run_id);
+            let seq = self.alloc_board_seq(run_id);
             let analysis_body = if raw_text.is_empty() {
                 Str::from_static("Diagnostic analysis completed.")
             } else {
@@ -607,7 +612,7 @@ impl SwarmDirector {
             };
             return vec![
                 PendingEvent::BoardPosted(SwarmBoardPosted {
-                    run_id: run_id.clone(),
+                    run_id,
                     seq,
                     author: node_id.0.clone(),
                     kind: Str::from_static("analysis"),
@@ -619,9 +624,9 @@ impl SwarmDirector {
         }
         let mut events = Vec::new();
         if !raw_text.is_empty() {
-            let seq = self.alloc_board_seq(&run_id);
+            let seq = self.alloc_board_seq(run_id);
             events.push(PendingEvent::BoardPosted(SwarmBoardPosted {
-                run_id: run_id.clone(),
+                run_id,
                 seq,
                 author: node_id.0.clone(),
                 kind: Str::from_static("gate-note"),
@@ -630,14 +635,15 @@ impl SwarmDirector {
             }));
         }
         events.push(PendingEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: run_id.clone(),
+            run_id,
             node_id: node_id.clone(),
             phase: NodePhase::Waiting,
             branch,
             summary: summary.clone(),
             artifact_digests: artifact_digests.clone(),
+            metrics: Vec::new(),
         }));
-        let fork_id = text!("fork-{}-{total_turns}", node_id.as_str());
+        let fork_id = TasteForkId::new(node_id.clone(), total_turns);
         let prompt = if raw_text.is_empty() {
             text!(
                 "Gate `{}` completed without a structured verdict. Choose whether to pass or rework.",
@@ -658,15 +664,17 @@ impl SwarmDirector {
     }
 
     fn fold_session_faulted(&mut self, faulted: &SessionFaulted, live: bool, batch: &mut FoldBatch) {
-        let Some((run_id, node_id)) = self.session_to_slot.get(&faulted.session).cloned() else {
+        let Some(slot_key) = self.session_to_slot.get(&faulted.session).cloned() else {
             return;
         };
+        let run_id = slot_key.run;
+        let node_id = slot_key.node.clone();
         let detail = if faulted.detail.as_str().trim().is_empty() {
             Str::from_static("ACP session faulted")
         } else {
             faulted.detail.clone()
         };
-        let activity = self.slot_activity.entry((run_id.clone(), node_id.clone())).or_default();
+        let activity = self.slot_activity.entry(slot_key.clone()).or_default();
         activity.active_tool = Str::empty();
         activity.last_output_excerpt = bounded_excerpt(detail.as_str().trim(), 512);
         push_recent_activity(activity, text!("fault · {}", bounded_excerpt(detail.as_str().trim(), 96).as_str()));
@@ -674,10 +682,10 @@ impl SwarmDirector {
         if !live {
             return;
         }
-        let project_id = self.runs.get(&run_id).map_or_else(|| Str::from_static(""), |state| state.project_id.clone());
+        let stage = self.runs.get(&run_id).map_or(WorkspaceStageId::Void, |state| state.stage);
         self.notifications.push(SwarmNotification {
-            run_id: run_id.clone(),
-            project_id,
+            run_id,
+            stage,
             title: text!("Swarm slot `{}` faulted", node_id.as_str()),
             detail: detail.clone(),
         });
@@ -690,12 +698,11 @@ impl SwarmDirector {
             return;
         }
 
-        let seq = self.alloc_board_seq(&run_id);
-        let branch =
-            self.slot_sessions.get(&(run_id.clone(), node_id.clone())).and_then(|binding| binding.branch.clone());
+        let seq = self.alloc_board_seq(run_id);
+        let branch = self.slot_sessions.get(&slot_key).and_then(|binding| binding.branch.clone());
         let events = vec![
             PendingEvent::BoardPosted(SwarmBoardPosted {
-                run_id: run_id.clone(),
+                run_id,
                 seq,
                 author: node_id.0.clone(),
                 kind: Str::from_static("fault"),
@@ -703,12 +710,13 @@ impl SwarmDirector {
                 artifact_digests: Vec::new(),
             }),
             PendingEvent::NodeTransitioned(SwarmNodeTransitioned {
-                run_id: run_id.clone(),
+                run_id,
                 node_id,
                 phase: NodePhase::Failed,
                 branch,
                 summary: detail,
                 artifact_digests: Vec::new(),
+                metrics: Vec::new(),
             }),
             PendingEvent::RunPaused(SwarmRunPaused { run_id, reason: PauseReason::OwnerRequested }),
         ];
@@ -716,7 +724,7 @@ impl SwarmDirector {
     }
 
     fn record_replayed_slot_binding(&mut self, binding: SwarmSlotBinding) {
-        let key = (binding.run_id.clone(), binding.node_id.clone());
+        let key = SwarmSlotKey::new(binding.run_id, binding.node_id.clone());
         let session = binding.session.clone();
         let branch = binding.branch.clone();
         let entry = self.slot_sessions.entry(key.clone()).or_insert(binding);
@@ -757,13 +765,13 @@ fn fold_head_moved(moved: &HeadMoved, live: bool, batch: &mut FoldBatch) {
         if let Some(commit_ref) = moved.to.typed::<Commit>() {
             batch.commit_reads.push(commit_ref);
             if live {
-                batch.watcher_head_refs.push(text!("{}", commit_ref.digest()));
+                batch.watcher_head_refs.push(HeadRef::EngineMain);
             }
         }
     }
 }
 
-fn collect_replayed_slot_bindings(run_id: &Str, state: &SwarmState) -> Vec<SwarmSlotBinding> {
+fn collect_replayed_slot_bindings(run_id: SwarmRunId, state: &SwarmState) -> Vec<SwarmSlotBinding> {
     let mut bindings = Vec::new();
     for node in &state.graph.nodes {
         let (fence, remote_endpoint) = match &node.kind {
@@ -782,10 +790,10 @@ fn collect_replayed_slot_bindings(run_id: &Str, state: &SwarmState) -> Vec<Swarm
         if !was_spawned {
             continue;
         }
-        if let Ok(session) = swarm_slot_session_id(run_id.as_str(), &node.id) {
+        if let Ok(session) = swarm_slot_session_id(&SwarmSlotKey::new(run_id, node.id.clone())) {
             let branch = runtime.and_then(|rt| rt.branch.clone());
             bindings.push(SwarmSlotBinding {
-                run_id: run_id.clone(),
+                run_id,
                 node_id: node.id.clone(),
                 session,
                 fence,

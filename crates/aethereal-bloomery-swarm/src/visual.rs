@@ -1,20 +1,17 @@
-//! Visual gatekeeping evidence assembly, per-round visual artifact history, Oracle numeric bound parsing, and
+//! Visual gatekeeping evidence assembly, per-round visual artifact history, structured Oracle thresholds, and
 //! `RoundMemoryMode` prompt construction for blind `VisualGate` and parity evaluators (Bloomery ADR-0006 Phase 3).
 
 use crate::critique::{CritiqueCard, PanelVerdict, RoundMemoryMode};
-use crate::graph::{NodeId, NodeKind, OracleRef, StageId, SwarmGraph};
+use crate::graph::{NodeId, NodeKind, OracleRef, OracleThreshold, StageId, SwarmGraph};
 use crate::machine::SwarmState;
-use aethereal_data::{Digest, Plain, Str, text};
+use aethereal_data::{Digest, Evolve, Plain, Str};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
-/// Structured prefix separating human summary prose from machine-readable metric readouts inside a transition summary.
-const METRICS_TAIL_MARKER: &str = " | metrics: ";
-
 /// One quantitative metric readout emitted by a visual worker or parity builder (for example triangles, frame millis,
 /// or mean pixel diff).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.metric_readout")]
 pub struct MetricReadout {
     /// Canonical metric identifier (for example `"triangles"`, `"frame_millis"`, `"pixel_diff"`).
@@ -30,13 +27,13 @@ pub struct MetricReadout {
 impl MetricReadout {
     /// Constructs a lower-is-better metric readout (triangles, frame time, outline thickness, pixel error).
     #[must_use]
-    pub fn lower_is_better(name: Str, unit: Str, value: Str) -> Self {
+    pub const fn lower_is_better(name: Str, unit: Str, value: Str) -> Self {
         Self { name, unit, value, higher_is_better: false }
     }
 
     /// Constructs a higher-is-better metric readout (frame rate, parity score).
     #[must_use]
-    pub fn higher_is_better(name: Str, unit: Str, value: Str) -> Self {
+    pub const fn higher_is_better(name: Str, unit: Str, value: Str) -> Self {
         Self { name, unit, value, higher_is_better: true }
     }
 
@@ -47,25 +44,7 @@ impl MetricReadout {
     }
 }
 
-/// Numeric ceiling or floor declared on an `Oracle` node (for example `max_triangles = 260000` or
-/// `frame_budget_millis = 1.0`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct OracleBound {
-    /// Normalized canonical metric key matching [`MetricReadout::name`].
-    pub key: Str,
-    /// Display metric label (for example `"Triangles"`, `"Frame Budget"`, `"Pixel Diff"`).
-    pub display_name: Str,
-    /// Unit label inferred from the oracle key or value.
-    pub unit: Str,
-    /// Raw bound text as written on the oracle reference.
-    pub limit_text: Str,
-    /// Parsed finite numeric bound.
-    pub limit_value: f64,
-    /// Whether passing values must be greater than or equal to `limit_value`.
-    pub higher_is_better: bool,
-}
-
-/// One round of visual artifacts and optional metric readouts submitted by a swarm node.
+/// One round of visual artifacts and structured metric readouts submitted by a swarm node.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm.visual_round")]
 pub struct VisualRound {
@@ -95,115 +74,53 @@ pub fn collect_graph_oracles(graph: &SwarmGraph) -> Vec<OracleRef> {
     out
 }
 
-/// Whether `graph` declares any pinned visual oracle artifacts or parseable numeric bounds.
+/// Collects all structured [`OracleThreshold`] entries attached directly to `oracles`.
+#[must_use]
+pub fn collect_oracle_thresholds(oracles: &[OracleRef]) -> Vec<OracleThreshold> {
+    oracles.iter().filter_map(|oracle| oracle.threshold.clone()).collect()
+}
+
+/// Whether `graph` declares any pinned visual oracle artifacts or structured numeric thresholds.
 #[must_use]
 pub fn graph_has_visual_or_metric_oracles(graph: &SwarmGraph) -> bool {
     let oracles = collect_graph_oracles(graph);
-    oracles.iter().any(|oracle| oracle.pinned_digest.is_some()) || !parse_oracle_bounds(&oracles).is_empty()
+    oracles.iter().any(|oracle| oracle.pinned_digest.is_some() || oracle.threshold.is_some())
 }
 
-/// Appends structured `metrics` onto `summary` in a single canonical format parsed back identically during journal
-/// replay by [`parse_metric_readouts`].
+/// Parses a single `key = value [unit]` threshold expression strictly at external `swarm.toml` manifest ingress.
+#[cfg(feature = "manifest")]
 #[must_use]
-pub fn format_summary_with_metrics(summary: &str, metrics: &[MetricReadout]) -> Str {
-    let base = summary.trim();
-    if metrics.is_empty() {
-        return Str::copy_str(base);
+#[allow(clippy::cast_possible_truncation, reason = "bounded range check precedes micro-unit i64 conversion")]
+pub fn parse_manifest_oracle_threshold(raw: &str) -> Option<OracleThreshold> {
+    let (raw_key, raw_value) = raw.split_once('=')?;
+    let key_token = raw_key.trim().to_ascii_lowercase();
+    let value_token = raw_value.trim();
+    let (scalar_part, explicit_unit) = split_number_and_unit(value_token);
+    let limit_value = parse_metric_scalar(scalar_part)?;
+    let scaled = limit_value * OracleThreshold::MICROS_PER_UNIT;
+    if !scaled.is_finite() || !(-9e15..=9e15).contains(&scaled) {
+        return None;
     }
-
-    let mut out = String::new();
-    if base.is_empty() {
-        out.push_str(METRICS_TAIL_MARKER.trim_start());
+    let limit_micros = scaled as i64;
+    let (canonical_key, display_name, default_unit, higher_is_better) = classify_metric_key(&key_token);
+    let unit = if explicit_unit.is_empty() {
+        Str::from_static(default_unit)
     } else {
-        out.push_str(base);
-        out.push_str(METRICS_TAIL_MARKER);
-    }
-    for (index, metric) in metrics.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        let key = canonical_metric_key(metric.name.as_str());
-        let value = metric.value.as_str().trim();
-        let unit = metric.unit.as_str().trim();
-        if unit.is_empty() {
-            let _ = write!(out, "{key}={value}");
-        } else {
-            let _ = write!(out, "{key}={value} {unit}");
-        }
-    }
-    Str::from_owned(out)
-}
-
-/// Extracts quantitative [`MetricReadout`] entries from a transition summary string.
-///
-/// Understands both structured `key=value [unit]` tails emitted by [`format_summary_with_metrics`] and concise human
-/// shorthand such as `"0.58 ms, 274k tris"` or `"triangles = 248000, frame_millis = 0.82"`.
-#[must_use]
-pub fn parse_metric_readouts(summary: &str) -> Vec<MetricReadout> {
-    let mut metrics = Vec::new();
-    if let Some((_, tail)) = summary.split_once(METRICS_TAIL_MARKER) {
-        parse_structured_metric_list(tail, &mut metrics);
-        return metrics;
-    }
-    if let Some(tail) = summary.trim().strip_prefix("metrics:") {
-        parse_structured_metric_list(tail, &mut metrics);
-        return metrics;
-    }
-
-    for segment in summary.split([',', ';', '·', '\n']) {
-        let trimmed = segment.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some((raw_key, raw_val)) = trimmed.split_once('=') {
-            if let Some(readout) = parse_key_value_metric(raw_key, raw_val) {
-                upsert_metric(&mut metrics, readout);
-            }
-            continue;
-        }
-        if let Some(readout) = parse_shorthand_metric(trimmed) {
-            upsert_metric(&mut metrics, readout);
-        }
-    }
-    metrics
-}
-
-/// Parses numeric bounds from `OracleRef` labels (for example `"max_triangles = 260000"`,
-/// `"frame_budget_millis = 1.0"`, `"max_outline_pixels = 2"`, `"max_pixel_diff = 0.02"`).
-#[must_use]
-pub fn parse_oracle_bounds(oracles: &[OracleRef]) -> Vec<OracleBound> {
-    let mut bounds = Vec::new();
-    for oracle in oracles {
-        let Some((raw_key, raw_value)) = oracle.label.as_str().split_once('=') else {
-            continue;
-        };
-        let key_token = raw_key.trim().to_ascii_lowercase();
-        let value_token = raw_value.trim();
-        let (scalar_part, explicit_unit) = split_number_and_unit(value_token);
-        let Some(limit_value) = parse_metric_scalar(scalar_part) else {
-            continue;
-        };
-        let (canonical_key, display_name, default_unit, higher_is_better) = classify_metric_key(&key_token);
-        let unit = if explicit_unit.is_empty() {
-            Str::from_static(default_unit)
-        } else {
-            Str::copy_str(explicit_unit)
-        };
-        bounds.push(OracleBound {
-            key: Str::copy_str(&canonical_key),
-            display_name: Str::copy_str(&display_name),
-            unit,
-            limit_text: Str::copy_str(value_token),
-            limit_value,
-            higher_is_better,
-        });
-    }
-    bounds
+        Str::copy_str(explicit_unit)
+    };
+    Some(OracleThreshold {
+        key: Str::copy_str(&canonical_key),
+        display_name: Str::copy_str(&display_name),
+        unit,
+        limit_micros,
+        limit_text: Str::copy_str(value_token),
+        higher_is_better,
+    })
 }
 
 /// Builds a strictly host-fenced, zero-builder-prose evaluation prompt for a `VisualOnly` `ExpertGate` node, binding
-/// visual artifact `Digest`s, Oracle reference `Digest`s & numeric bounds, and prior checklist delta strictly
-/// according to [`CritiqueCard::round_memory`].
+/// visual artifact `Digest`s, Oracle reference `Digest`s & structured numeric thresholds, and prior checklist delta
+/// strictly according to [`CritiqueCard::round_memory`].
 #[must_use]
 pub fn build_visual_gate_directive(state: &SwarmState, gate_id: &NodeId) -> Str {
     let Some(node) = state.graph.node(gate_id) else {
@@ -224,14 +141,18 @@ pub fn build_visual_gate_directive(state: &SwarmState, gate_id: &NodeId) -> Str 
 
     let (current_round, previous_round) = select_gate_visual_rounds(state, gate_id);
     let oracles = collect_graph_oracles(&state.graph);
-    let bounds = parse_oracle_bounds(&oracles);
+    let thresholds = collect_oracle_thresholds(&oracles);
 
     let mut out = String::new();
     let _ = writeln!(out, "VisualGate Evaluation (Round {round_number} · {mode_label})");
-    let _ = writeln!(out, "Gate: {} ({})", card.title.as_str(), gate_id.as_str());
-    let _ = writeln!(
-        out,
-        "Fence: VisualOnly — inspect images strictly via `read_artifact_image` / `capture_ui_sandbox` and submit via `swarm_submit_verdict`."
+    let _ = writeln!(out, "Gate: {} ({})", card.title.as_str(), node.title.as_str());
+    out.push_str(
+        "Fence: VisualOnly (builder prose, rationale, and source diffs are withheld).
+",
+    );
+    out.push_str(
+        "Inspect images using `read_artifact_image` and submit your structured critique via `submit_verdict`.
+",
     );
 
     append_visual_round_digests(&mut out, "Current round artifacts", current_round);
@@ -241,15 +162,13 @@ pub fn build_visual_gate_directive(state: &SwarmState, gate_id: &NodeId) -> Str 
             append_prior_checklist(&mut out, prior);
         }
     }
-
-    append_oracle_references_and_bounds(&mut out, &oracles, &bounds);
+    append_oracle_references_and_thresholds(&mut out, &oracles, &thresholds);
     append_critique_checklist(&mut out, card);
     Str::from_owned(out)
 }
 
-/// Builds a visual-and-metric parity directive for `CodeReadOnly` parity gates (such as `Crystallize`'s
-/// `Visual & Metric Parity Gate`), combining structured visual round digests, Oracle references & numeric bounds,
-/// and prior checklist deltas with the upstream handoff summary.
+/// Builds a parity/budget evaluation prompt for a `CodeAndVisual` `ExpertGate` node (for example Crystallize parity),
+/// pairing rendered artifacts, quantitative metric readouts, and structured Oracle thresholds.
 #[must_use]
 pub fn build_parity_gate_directive(state: &SwarmState, gate_id: &NodeId, handoff: &str) -> Str {
     let Some(node) = state.graph.node(gate_id) else {
@@ -259,38 +178,38 @@ pub fn build_parity_gate_directive(state: &SwarmState, gate_id: &NodeId, handoff
         return Str::copy_str(handoff);
     };
 
-    let prior_verdicts = state.gate_verdicts.get(gate_id).map_or(&[][..], Vec::as_slice);
-    let round_number = u16::try_from(prior_verdicts.len().saturating_add(1)).unwrap_or(u16::MAX);
-    let use_delta = round_number > 1 && card.round_memory == RoundMemoryMode::ChecklistDelta;
-    let mode_label = if use_delta {
-        "ChecklistDelta"
-    } else {
-        "BlindFresh"
-    };
-
-    let (current_round, previous_round) = select_gate_visual_rounds(state, gate_id);
+    let (current_round, _) = select_gate_visual_rounds(state, gate_id);
     let oracles = collect_graph_oracles(&state.graph);
-    let bounds = parse_oracle_bounds(&oracles);
+    let thresholds = collect_oracle_thresholds(&oracles);
 
     let mut out = String::new();
-    let _ = writeln!(out, "ParityGate Evaluation (Round {round_number} · {mode_label})");
+    let _ = writeln!(out, "ParityGate Evaluation: {} ({})", card.title.as_str(), node.title.as_str());
     if !handoff.trim().is_empty() {
         let _ = writeln!(out, "Handoff: {}", handoff.trim());
     }
-    append_visual_round_digests(&mut out, "Current round artifacts", current_round);
-    if use_delta {
-        append_visual_round_digests(&mut out, "Previous round artifacts", previous_round);
-        if let Some(prior) = prior_verdicts.last() {
-            append_prior_checklist(&mut out, prior);
+    append_visual_round_digests(&mut out, "Rendered artifacts", current_round);
+    if let Some(round) = current_round {
+        if !round.metrics.is_empty() {
+            out.push_str(
+                "Measured metrics:
+",
+            );
+            for metric in &round.metrics {
+                let unit = metric.unit.as_str();
+                if unit.is_empty() {
+                    let _ = writeln!(out, "  - {}: {}", metric.name.as_str(), metric.value.as_str());
+                } else {
+                    let _ = writeln!(out, "  - {}: {} {unit}", metric.name.as_str(), metric.value.as_str());
+                }
+            }
         }
     }
-    append_oracle_references_and_bounds(&mut out, &oracles, &bounds);
+    append_oracle_references_and_thresholds(&mut out, &oracles, &thresholds);
     append_critique_checklist(&mut out, card);
     Str::from_owned(out)
 }
 
-/// Returns `(current_round, previous_round)` from `state.visual_rounds` relevant to `gate_id`, preferring upstream
-/// nodes connected into `gate_id` and falling back to run-wide visual rounds.
+/// Selects `(current_round, previous_round)` of visual artifacts emitted by upstream nodes feeding `gate_id`.
 #[must_use]
 pub fn select_gate_visual_rounds<'a>(
     state: &'a SwarmState,
@@ -313,7 +232,7 @@ pub fn select_gate_visual_rounds<'a>(
     (current, previous)
 }
 
-/// Normalizes a metric key so Oracle bounds (`max_triangles`, `frame_budget_millis`) match worker readouts
+/// Normalizes a metric key so Oracle thresholds (`max_triangles`, `frame_budget_millis`) match worker readouts
 /// (`triangles`, `frame_millis`).
 #[must_use]
 pub fn canonical_metric_key(raw: &str) -> String {
@@ -366,7 +285,10 @@ fn append_visual_round_digests(out: &mut String, label: &str, round: Option<&Vis
 
 fn append_prior_checklist(out: &mut String, prior: &PanelVerdict) {
     if !prior.must_fix.is_empty() {
-        out.push_str("Prior must_fix checklist:\n");
+        out.push_str(
+            "Prior must_fix checklist:
+",
+        );
         for item in &prior.must_fix {
             let _ = writeln!(
                 out,
@@ -378,125 +300,68 @@ fn append_prior_checklist(out: &mut String, prior: &PanelVerdict) {
         }
     }
     if !prior.do_not_regress.is_empty() {
-        out.push_str("Prior do_not_regress locks:\n");
+        out.push_str(
+            "Prior do_not_regress locks:
+",
+        );
         for keep in &prior.do_not_regress {
             let _ = writeln!(out, "  - {}", keep.as_str());
         }
     }
 }
 
-fn append_oracle_references_and_bounds(out: &mut String, oracles: &[OracleRef], bounds: &[OracleBound]) {
+fn append_oracle_references_and_thresholds(out: &mut String, oracles: &[OracleRef], thresholds: &[OracleThreshold]) {
     let pinned: Vec<&OracleRef> = oracles.iter().filter(|oracle| oracle.pinned_digest.is_some()).collect();
     if !pinned.is_empty() {
-        out.push_str("Oracle reference artifacts:\n");
+        out.push_str(
+            "Oracle reference artifacts:
+",
+        );
         for oracle in pinned {
             if let Some(digest) = oracle.pinned_digest {
                 let _ = writeln!(out, "  - {}: {digest}", oracle.label.as_str());
             }
         }
     }
-    if !bounds.is_empty() {
-        out.push_str("Oracle numeric bounds:\n");
-        for bound in bounds {
-            let cmp = if bound.higher_is_better {
+    if !thresholds.is_empty() {
+        out.push_str(
+            "Oracle numeric bounds:
+",
+        );
+        for threshold in thresholds {
+            let cmp = if threshold.higher_is_better {
                 ">="
             } else {
                 "<="
             };
-            let unit = bound.unit.as_str();
+            let unit = threshold.unit.as_str();
             if unit.is_empty() {
-                let _ = writeln!(out, "  - {} {cmp} {}", bound.display_name.as_str(), bound.limit_text.as_str());
+                let _ =
+                    writeln!(out, "  - {} {cmp} {}", threshold.display_name.as_str(), threshold.limit_text.as_str());
             } else {
-                let _ = writeln!(out, "  - {} {cmp} {} {unit}", bound.display_name.as_str(), bound.limit_text.as_str());
+                let _ = writeln!(
+                    out,
+                    "  - {} {cmp} {} {unit}",
+                    threshold.display_name.as_str(),
+                    threshold.limit_text.as_str()
+                );
             }
         }
     }
 }
 
 fn append_critique_checklist(out: &mut String, card: &CritiqueCard) {
-    out.push_str("Diagnostic checklist:\n");
+    out.push_str(
+        "Diagnostic checklist:
+",
+    );
     for item in &card.checklist {
         let _ = writeln!(out, "  - {}", item.as_str());
     }
     let _ = writeln!(out, "Calibration anchor: {}", card.calibration_anchor.as_str());
 }
 
-fn parse_structured_metric_list(tail: &str, metrics: &mut Vec<MetricReadout>) {
-    for segment in tail.split(',') {
-        let trimmed = segment.trim();
-        if let Some((raw_key, raw_val)) = trimmed.split_once('=') {
-            if let Some(readout) = parse_key_value_metric(raw_key, raw_val) {
-                upsert_metric(metrics, readout);
-            }
-        }
-    }
-}
-
-fn parse_key_value_metric(raw_key: &str, raw_val: &str) -> Option<MetricReadout> {
-    let key_token = raw_key.trim().to_ascii_lowercase();
-    if key_token.is_empty() {
-        return None;
-    }
-    let (scalar_part, explicit_unit) = split_number_and_unit(raw_val.trim());
-    let _ = parse_metric_scalar(scalar_part)?;
-    let (canonical_key, _, default_unit, higher_is_better) = classify_metric_key(&key_token);
-    let unit = if explicit_unit.is_empty() {
-        Str::from_static(default_unit)
-    } else {
-        Str::copy_str(explicit_unit)
-    };
-    Some(MetricReadout {
-        name: Str::copy_str(&canonical_key),
-        unit,
-        value: Str::copy_str(scalar_part),
-        higher_is_better,
-    })
-}
-
-fn parse_shorthand_metric(segment: &str) -> Option<MetricReadout> {
-    let lower = segment.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower.split_whitespace().collect();
-    if tokens.len() < 2 {
-        return None;
-    }
-    for window in tokens.windows(2) {
-        let value_tok = window[0];
-        let unit_tok = window[1].trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '%');
-        if let Some(scalar) = parse_metric_scalar(value_tok) {
-            if matches!(unit_tok, "ms" | "millis") {
-                return Some(MetricReadout::lower_is_better(
-                    Str::from_static("frame_millis"),
-                    Str::from_static("millis"),
-                    format_scalar(scalar),
-                ));
-            }
-            if matches!(unit_tok, "tris" | "triangles") {
-                return Some(MetricReadout::lower_is_better(
-                    Str::from_static("triangles"),
-                    Str::from_static("tris"),
-                    format_scalar(scalar),
-                ));
-            }
-            if unit_tok == "fps" {
-                return Some(MetricReadout::higher_is_better(
-                    Str::from_static("fps"),
-                    Str::from_static("fps"),
-                    format_scalar(scalar),
-                ));
-            }
-        }
-    }
-    None
-}
-
-fn upsert_metric(list: &mut Vec<MetricReadout>, readout: MetricReadout) {
-    if let Some(existing) = list.iter_mut().find(|item| item.name == readout.name) {
-        *existing = readout;
-    } else {
-        list.push(readout);
-    }
-}
-
+#[cfg(feature = "manifest")]
 fn split_number_and_unit(raw: &str) -> (&str, &str) {
     let trimmed = raw.trim();
     if let Some((first, rest)) = trimmed.split_once(char::is_whitespace) {
@@ -520,27 +385,7 @@ fn parse_metric_scalar(raw: &str) -> Option<f64> {
     scaled.is_finite().then_some(scaled)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "bounded range check precedes i64 formatting"
-)]
-fn format_scalar(value: f64) -> Str {
-    if !value.is_finite() {
-        return Str::from_static("0");
-    }
-    if (-1e15..=1e15).contains(&value) {
-        let truncated = value as i64;
-        let diff = value - (truncated as f64);
-        if (-1e-6..=1e-6).contains(&diff) {
-            return text!("{truncated}");
-        }
-    }
-    let formatted = text!("{value:.3}");
-    let trimmed = formatted.as_str().trim_end_matches('0').trim_end_matches('.');
-    Str::copy_str(trimmed)
-}
-
+#[cfg(feature = "manifest")]
 fn classify_metric_key(raw_key: &str) -> (String, String, &'static str, bool) {
     let key = canonical_metric_key(raw_key);
     match key.as_str() {

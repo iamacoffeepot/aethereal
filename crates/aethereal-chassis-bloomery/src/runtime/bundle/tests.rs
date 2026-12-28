@@ -274,13 +274,14 @@ fn bundle_tools_export_inspect_and_import_pins_real_pong_and_creates_project_bra
     )?;
     assert!(outcome.pinned);
     assert!(outcome.source_imported);
-    assert_eq!(outcome.branch.as_str(), "project/pong-shared");
+    assert_eq!(outcome.branch, Some(aethereal_bloomery_journal::HeadRef::Project(outcome.stage)));
 
     let board = harness.root::<CorkBoard>();
     let screens = harness.state(board)?.screens();
+    let expected_pin = outcome.stage.pin_label();
     assert!(
-        screens.iter().any(|screen| screen.name.key().as_str() == "pong-shared"),
-        "CorkBoard pinned imported Pong screen: {screens:?}"
+        screens.iter().any(|screen| screen.name.key().as_str() == expected_pin.as_str()),
+        "CorkBoard pinned imported Pong screen '{expected_pin}': {screens:?}"
     );
 
     Ok(())
@@ -460,11 +461,14 @@ fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(
 
     let board = harness.root::<CorkBoard>();
     let screens = harness.state(board)?.screens();
+    let expected_pin = aethereal_bloomery_journal::ProjectId::new(100).pin_label();
     assert!(
-        screens.iter().any(|screen| screen.name.key().as_str() == "pong-dropped"),
-        "confirming Trust Review pinned dropped Pong bundle on CorkBoard: {screens:?}"
+        screens.iter().any(|screen| screen.name.key().as_str() == expected_pin.as_str()),
+        "confirming Trust Review pinned dropped Pong bundle '{expected_pin}' on CorkBoard: {screens:?}"
     );
-    let _ = StageBusCommand::SelectStage(text!("pong-dropped"));
+    let _ = StageBusCommand::SelectStage(aethereal_bloomery_journal::StageId::Project(
+        aethereal_bloomery_journal::ProjectId::new(100),
+    ));
     Ok(())
 }
 
@@ -660,7 +664,7 @@ fn pack_samples_cli_produces_valid_hybrid_pong_and_sandbox_bundles() {
 #[cfg(feature = "bundled")]
 #[test]
 fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::{ReadStageSnapshot, VOID_STAGE_ID};
+    use aethereal_bloomery_stage::{HeadRef, ProjectId, ReadStageSnapshot, StageId};
 
     let tmp = TempDir::new("void-boot-import-samples");
     let out_dir = tmp.0.join("samples");
@@ -697,14 +701,14 @@ fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
     let Answered::Yes(initial_snap) = harness.answer(initial_ask)? else {
         return Err(Unheard::Program(String::from("StageBus did not answer initial ReadStageSnapshot")));
     };
-    assert_eq!(initial_snap.active_stage.as_str(), VOID_STAGE_ID, "Bloomery must boot cleanly on Void");
+    assert_eq!(initial_snap.active_stage, StageId::Void, "Bloomery must boot cleanly on Void");
     assert_eq!(
         initial_snap.stages.len(),
         1,
         "clean boot must not pre-mount Pong or Sandbox: {:?}",
         initial_snap.stages
     );
-    assert_eq!(initial_snap.stages[0].id.as_str(), VOID_STAGE_ID);
+    assert_eq!(initial_snap.stages[0].id, StageId::Void);
 
     let tools = harness.root::<Tools>();
     let listed = harness.ask(tools, &ListTools)?;
@@ -713,8 +717,8 @@ fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
     };
     let revision = sheets.revision;
 
-    for (file_name, expected_id, expected_branch) in
-        [("pong.bloom", "pong", "project/pong"), ("sandbox.bloom", "sandbox", "project/sandbox")]
+    for (file_name, expected_slug, expected_stage) in
+        [("pong.bloom", "pong", ProjectId::new(100)), ("sandbox.bloom", "sandbox", ProjectId::new(101))]
     {
         let bundle_path = out_dir.join(file_name);
         let imported: ImportBloomOutcome = call_tool(
@@ -724,26 +728,32 @@ fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
             "import_bloom",
             &ImportBloom { path: Str::copy_str(&bundle_path.to_string_lossy()), activate: true },
         )?;
-        assert_eq!(imported.id.as_str(), expected_id);
+        assert_eq!(imported.id.as_str(), expected_slug);
+        assert_eq!(imported.stage, expected_stage);
         assert!(imported.pinned, "on-demand sample {file_name} should pin live on CorkBoard");
         assert!(imported.source_imported, "hybrid sample {file_name} should import its source tree");
-        assert_eq!(imported.branch.as_str(), expected_branch);
+        assert_eq!(imported.branch, Some(HeadRef::Project(expected_stage)));
 
+        let expected_pin = expected_stage.pin_label();
         let board = harness.root::<CorkBoard>();
         let screens = harness.state(board)?.screens();
         assert!(
-            screens.iter().any(|screen| screen.name.key().as_str() == expected_id),
-            "CorkBoard pinned '{expected_id}': {screens:?}"
+            screens.iter().any(|screen| screen.name.key().as_str() == expected_pin.as_str()),
+            "CorkBoard pinned '{expected_pin}': {screens:?}"
         );
 
         let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
         let Answered::Yes(snap) = harness.answer(snap_ask)? else {
             return Err(Unheard::Program(String::from("StageBus did not answer ReadStageSnapshot after import")));
         };
-        assert_eq!(snap.active_stage.as_str(), expected_id, "importing {file_name} activates stage '{expected_id}'");
+        assert_eq!(
+            snap.active_stage,
+            StageId::Project(expected_stage),
+            "importing {file_name} activates stage '{expected_stage}'"
+        );
         assert!(
-            snap.stages.iter().any(|stage| stage.id.as_str() == expected_id),
-            "StageBus registers '{expected_id}': {:?}",
+            snap.stages.iter().any(|stage| stage.id == StageId::Project(expected_stage)),
+            "StageBus registers '{expected_stage}': {:?}",
             snap.stages
         );
     }

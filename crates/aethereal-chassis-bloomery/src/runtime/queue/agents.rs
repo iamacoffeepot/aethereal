@@ -9,6 +9,7 @@ use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_bloomery_acp::{
     AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
 };
+use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
@@ -16,12 +17,12 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageThoughtLevel, WorkerJob, WorkerPhase, is_void_stage,
+    StageThoughtLevel, WorkerJob, WorkerPhase,
 };
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole,
-    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem,
+    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, agent_wire_session_id,
 };
 use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called};
@@ -61,25 +62,29 @@ pub fn handle_spawn_agent(
         Err(reason) => return Ok(Reply::Now(Called::Refused(reason))),
     };
 
-    let scope = AgentScope::parse(request.scope.as_deref());
-    let agent_id_num = bridge.alloc_agent_id();
-    let agent_id = AgentId(agent_id_num);
-    let session = match agent_id.session_id(1) {
+    let scope = parse_agent_scope_boundary(request.scope.as_deref());
+    let agent_id = bridge.alloc_agent_id();
+    let worker_id = u64::from(agent_id.raw());
+    let session = match agent_wire_session_id(agent_id.session(1)) {
         Ok(session) => session,
         Err(error) => return Ok(Reply::Now(Called::Refused(text!("invalid agent session id: {error:?}")))),
     };
-    let branch = text!("branch/desk-agent-{agent_id_num}");
+    let branch = HeadRef::DeskAgent(agent_id);
     let title_str = truncate_utf8(title, 72);
     let scope_label = scope.label();
+    let stage = match scope {
+        AgentScope::General => StageId::Void,
+        AgentScope::Project(project) => StageId::Project(project),
+    };
 
     let started_at_millis = turn.wall_time().secs().saturating_mul(1000);
     bridge.workers.push(WorkerRecord {
-        id: agent_id_num,
+        id: worker_id,
         origin: WorkerOrigin::Agent { agent_id, session: session.clone(), branch: branch.clone() },
         started_at_millis,
         job: WorkerJob {
-            id: agent_id_num,
-            stage: scope_label.clone(),
+            id: worker_id,
+            stage,
             intent: title_str.clone(),
             phase: WorkerPhase::Editing,
             detail: text!("Starting on {branch}"),
@@ -90,7 +95,7 @@ pub fn handle_spawn_agent(
     });
     bridge.sync_stage_bus(turn)?;
 
-    bind_session_stage(bridge, &session, agent_scope_to_session_stage(&scope), turn)?;
+    bind_session_stage(bridge, &session, agent_scope_to_session_stage(scope), turn)?;
     let event = AgentCreated {
         agent_id,
         session: session.clone(),
@@ -103,10 +108,10 @@ pub fn handle_spawn_agent(
         initial_prompt: Some(Str::copy_str(prompt)),
     };
     let output = AgentSpawned {
-        agent_id: agent_id_num,
+        agent_id: worker_id,
         session: Str::copy_str(session.as_str()),
         generation: 1,
-        branch,
+        branch: branch.to_ref_name(),
         scope: scope_label,
         title: title_str,
         profile: Str::copy_str(config.profile.as_str()),
@@ -147,13 +152,13 @@ pub fn handle_list_agents(
                 },
             );
             AgentToolSnapshot {
-                agent_id: summary.agent_id.0,
+                agent_id: u64::from(summary.agent_id.raw()),
                 role: Str::from_static(summary.role.as_str()),
                 scope: summary.scope.label(),
                 title: summary.title,
                 session: Str::copy_str(summary.session.as_str()),
-                generation: summary.generation,
-                branch: summary.branch,
+                generation: u64::from(summary.generation),
+                branch: summary.branch.to_ref_name(),
                 phase: Str::from_static(summary.phase.as_str()),
                 roster_state: Str::from_static(summary.effective_bucket.as_str()),
                 pinned: summary.pinned,
@@ -183,14 +188,17 @@ pub fn handle_read_agent_transcript(
         }
     };
     let limit = request.max_items.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
-    let Some(detail) = bridge.agent_view.detail(AgentId(request.agent_id), limit) else {
+    let Some(agent_id) = u32::try_from(request.agent_id).ok().map(AgentId::new) else {
+        return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
+    };
+    let Some(detail) = bridge.agent_view.detail(agent_id, limit) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
     };
     let items = detail.timeline.into_iter().map(format_timeline_entry).collect();
     let transcript = AgentTranscript {
-        agent_id: detail.summary.agent_id.0,
+        agent_id: u64::from(detail.summary.agent_id.raw()),
         title: detail.summary.title,
-        branch: detail.summary.branch,
+        branch: detail.summary.branch.to_ref_name(),
         phase: Str::from_static(detail.summary.phase.as_str()),
         items,
     };
@@ -211,22 +219,18 @@ pub fn handle_stage_agent_action(
         StageAgentAction::Rename { agent_id, title } => {
             let trimmed = title.as_str().trim();
             (!trimmed.is_empty()).then(|| {
-                PendingJournalEvent::AgentRenamed(AgentRenamed {
-                    agent_id: AgentId(agent_id),
-                    title: truncate_utf8(trimmed, 72),
-                })
+                PendingJournalEvent::AgentRenamed(AgentRenamed { agent_id, title: truncate_utf8(trimmed, 72) })
             })
         }
-        StageAgentAction::Rescope { agent_id, scope } => Some(PendingJournalEvent::AgentRescoped(AgentRescoped {
-            agent_id: AgentId(agent_id),
-            scope: from_stage_scope(scope),
-        })),
+        StageAgentAction::Rescope { agent_id, scope } => {
+            Some(PendingJournalEvent::AgentRescoped(AgentRescoped { agent_id, scope: from_stage_scope(scope) }))
+        }
         StageAgentAction::SetPinned { agent_id, pinned } => {
-            Some(PendingJournalEvent::AgentPinned(AgentPinned { agent_id: AgentId(agent_id), pinned }))
+            Some(PendingJournalEvent::AgentPinned(AgentPinned { agent_id, pinned }))
         }
         StageAgentAction::SetRoster { agent_id, roster } => {
             Some(PendingJournalEvent::AgentRosterChanged(AgentRosterChanged {
-                agent_id: AgentId(agent_id),
+                agent_id,
                 state: from_stage_roster(roster),
             }))
         }
@@ -238,13 +242,13 @@ pub fn handle_stage_agent_action(
         }
         StageAgentAction::OpenGeneration { agent_id, reason } => open_stage_generation_event(bridge, agent_id, reason),
         StageAgentAction::Compact { agent_id } => {
-            if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
+            if let Some(detail) = bridge.agent_view.detail(agent_id, 0) {
                 turn.to(path::<AcpSessions>(())).send(&HibernateSession { session: detail.summary.session })?;
             }
             open_stage_generation_event(bridge, agent_id, Str::from_static("Compacted context"))
         }
         StageAgentAction::Hibernate { agent_id } => {
-            if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
+            if let Some(detail) = bridge.agent_view.detail(agent_id, 0) {
                 turn.to(path::<AcpSessions>(())).send(&HibernateSession { session: detail.summary.session })?;
             }
             if bridge.runtime_settings.auto_compact_on_hibernate {
@@ -254,7 +258,7 @@ pub fn handle_stage_agent_action(
             }
         }
         StageAgentAction::Stop { agent_id } => {
-            if let Some(state) = effective_agent_state(bridge, AgentId(agent_id)) {
+            if let Some(state) = effective_agent_state(bridge, agent_id) {
                 let session = state.session;
                 bridge.workers.retain(|worker| !worker.origin.has_session(&session));
                 bridge.sync_stage_bus(turn)?;
@@ -282,10 +286,10 @@ pub fn handle_stage_agent_action(
 }
 
 struct EffectiveAgentState {
-    generation: u64,
+    generation: u32,
     session: SessionId,
     phase: AgentPhase,
-    branch: Str,
+    branch: HeadRef,
     config: AgentConfig,
 }
 
@@ -340,18 +344,17 @@ fn push_agent_session_config(
 
 fn handle_prompt_agent(
     bridge: &mut QueueBridge,
-    agent_id: u64,
+    id: AgentId,
     content: Str,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     if content.as_str().trim().is_empty() {
         return Ok(());
     }
-    let id = AgentId(agent_id);
     if let Some(state) = effective_agent_state(bridge, id) {
         if matches!(state.phase, AgentPhase::Stopped | AgentPhase::Faulted) {
             let next_generation = state.generation.saturating_add(1);
-            if let Ok(next_session) = id.session_id(next_generation) {
+            if let Ok(next_session) = agent_wire_session_id(id.session(next_generation)) {
                 let reason = if state.phase == AgentPhase::Faulted {
                     Str::from_static("Resumed after fault")
                 } else {
@@ -381,16 +384,16 @@ fn handle_prompt_agent(
 
 fn handle_switch_config(
     bridge: &mut QueueBridge,
-    agent_id: u64,
+    agent_id: AgentId,
     profile: &Str,
     model: &Str,
     thought_level: StageThoughtLevel,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let config = stage_config_to_agent_config(profile, model, thought_level);
-    let existing = effective_agent_state(bridge, AgentId(agent_id));
+    let existing = effective_agent_state(bridge, agent_id);
     bridge.pending_events.push_back(PendingJournalEvent::AgentConfigChanged(Box::new(AgentConfigChanged {
-        agent_id: AgentId(agent_id),
+        agent_id,
         config: config.clone(),
     })));
     if let Some(state) = existing {
@@ -398,12 +401,12 @@ fn handle_switch_config(
             push_agent_session_config(&state.session, &config, turn)?;
         } else {
             let next_generation = state.generation.saturating_add(1);
-            if let Ok(next_session) = AgentId(agent_id).session_id(next_generation) {
+            if let Ok(next_session) = agent_wire_session_id(agent_id.session(next_generation)) {
                 let reason = text!("Switched provider to {}", config.profile);
                 push_agent_session_config(&next_session, &config, turn)?;
                 bridge.pending_events.push_back(PendingJournalEvent::AgentGenerationOpened(Box::new(
                     AgentGenerationOpened {
-                        agent_id: AgentId(agent_id),
+                        agent_id,
                         session: next_session,
                         generation: next_generation,
                         branch: state.branch,
@@ -436,11 +439,10 @@ fn create_stage_agent_event(
     initial_prompt: Option<Str>,
 ) -> Option<PendingJournalEvent> {
     let trimmed_title = title.as_str().trim();
-    let agent_id_num = bridge.alloc_agent_id();
-    let agent_id = AgentId(agent_id_num);
-    let session = agent_id.session_id(1).ok()?;
+    let agent_id = bridge.alloc_agent_id();
+    let session = agent_wire_session_id(agent_id.session(1)).ok()?;
     let title_str = if trimmed_title.is_empty() {
-        text!("Agent {agent_id_num}")
+        text!("Agent {}", agent_id.raw())
     } else {
         truncate_utf8(trimmed_title, 72)
     };
@@ -449,7 +451,7 @@ fn create_stage_agent_event(
         agent_id,
         session,
         generation: 1,
-        branch: text!("branch/desk-agent-{agent_id_num}"),
+        branch: HeadRef::DeskAgent(agent_id),
         role: AgentRole::Agent,
         scope: from_stage_scope(scope),
         title: title_str,
@@ -459,12 +461,12 @@ fn create_stage_agent_event(
     Some(PendingJournalEvent::AgentCreated { event: Box::new(event), held: None, output: None })
 }
 
-fn open_stage_generation_event(bridge: &QueueBridge, agent_id: u64, reason: Str) -> Option<PendingJournalEvent> {
-    let state = effective_agent_state(bridge, AgentId(agent_id))?;
+fn open_stage_generation_event(bridge: &QueueBridge, agent_id: AgentId, reason: Str) -> Option<PendingJournalEvent> {
+    let state = effective_agent_state(bridge, agent_id)?;
     let next_generation = state.generation.saturating_add(1);
-    let session = AgentId(agent_id).session_id(next_generation).ok()?;
+    let session = agent_wire_session_id(agent_id.session(next_generation)).ok()?;
     let event = AgentGenerationOpened {
-        agent_id: AgentId(agent_id),
+        agent_id,
         session,
         generation: next_generation,
         branch: state.branch,
@@ -493,12 +495,11 @@ pub fn project_stage_agents(bridge: &QueueBridge) -> Vec<StageAgentSummary> {
                 },
             );
             StageAgentSummary {
-                id: summary.agent_id.0,
+                id: summary.agent_id,
                 role: to_stage_role(summary.role),
-                scope: to_stage_scope(&summary.scope),
+                scope: to_stage_scope(summary.scope),
                 title: summary.title,
-                session: Str::copy_str(summary.session.as_str()),
-                generation: summary.generation,
+                session: summary.agent_id.session(summary.generation),
                 branch: summary.branch,
                 phase: to_stage_phase(summary.phase),
                 roster: to_stage_roster(summary.effective_bucket),
@@ -507,7 +508,7 @@ pub fn project_stage_agents(bridge: &QueueBridge) -> Vec<StageAgentSummary> {
                 behind_main: summary.behind_main,
                 open_patch_count: summary.open_patch_count,
                 profile: Str::copy_str(summary.config.profile.as_str()),
-                model: summary.config.model.wire_label(),
+                model: summary.config.model.as_str().map_or_else(Str::empty, Str::copy_str),
                 thought_level: to_stage_thought_level(summary.config.thought_level),
                 detail: summary.detail,
                 recent_steps,
@@ -523,7 +524,7 @@ pub fn link_patch_to_agent(
     bridge: &mut QueueBridge,
     patch_id: u64,
     title: &Str,
-    branch: &Str,
+    branch: &HeadRef,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let Some(agent_id) = bridge.agent_view.agent_by_branch(branch) else {
@@ -542,7 +543,7 @@ pub fn link_patch_to_agent(
 pub fn close_agent_patch(
     bridge: &mut QueueBridge,
     patch_id: u64,
-    branch: &Str,
+    branch: &HeadRef,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let Some(agent_id) = bridge.agent_view.agent_by_branch(branch) else {
@@ -560,11 +561,16 @@ fn parse_agent_config(
     let profile_str = profile_raw.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_PROFILE);
     let profile = AgentProfileName::parse(profile_str)
         .map_err(|error| text!("invalid ACP profile `{profile_str}`: {error:?}"))?;
-    let model = AgentModelChoice::parse_optional(model_raw).map_err(|error| text!("invalid model id: {error:?}"))?;
-    let thought_level = match thought_raw {
-        Some(raw) => AgentThoughtLevel::parse(raw)
-            .ok_or_else(|| text!("unknown thought_level `{raw}` (expected `low`, `medium`, `high`, or `default`)"))?,
+    let model = AgentModelChoice::parse(model_raw).map_err(|error| text!("invalid model id: {error:?}"))?;
+    let thought_level = match thought_raw.map(str::trim).filter(|raw| !raw.is_empty()) {
         None => AgentThoughtLevel::ProviderDefault,
+        Some(raw) if raw.eq_ignore_ascii_case("default") => AgentThoughtLevel::ProviderDefault,
+        Some(raw) if raw.eq_ignore_ascii_case("low") => AgentThoughtLevel::Low,
+        Some(raw) if raw.eq_ignore_ascii_case("medium") || raw.eq_ignore_ascii_case("med") => AgentThoughtLevel::Medium,
+        Some(raw) if raw.eq_ignore_ascii_case("high") => AgentThoughtLevel::High,
+        Some(raw) => {
+            return Err(text!("unknown thought_level `{raw}` (expected `low`, `medium`, `high`, or `default`)"));
+        }
     };
     Ok(AgentConfig { profile, model, thought_level })
 }
@@ -577,8 +583,7 @@ fn stage_config_to_agent_config(profile: &Str, model: &Str, thought_level: Stage
         profile_str
     })
     .unwrap_or_else(|_| AgentProfileName::parse(DEFAULT_PROFILE).expect("default profile is valid"));
-    let resolved_model =
-        AgentModelChoice::parse_optional(Some(model.as_str())).unwrap_or(AgentModelChoice::ProviderDefault);
+    let resolved_model = AgentModelChoice::parse(Some(model.as_str())).unwrap_or(AgentModelChoice::ProviderDefault);
     AgentConfig {
         profile: resolved_profile,
         model: resolved_model,
@@ -588,9 +593,12 @@ fn stage_config_to_agent_config(profile: &Str, model: &Str, thought_level: Stage
 
 fn format_timeline_entry(item: AgentTimelineItem) -> AgentTranscriptEntry {
     match item {
-        AgentTimelineItem::UserTurn { seq, generation, content, .. } => {
-            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("user"), text: content }
-        }
+        AgentTimelineItem::UserTurn { seq, generation, content, .. } => AgentTranscriptEntry {
+            seq: seq.value(),
+            generation: u64::from(generation),
+            kind: Str::from_static("user"),
+            text: content,
+        },
         AgentTimelineItem::ToolStep { seq, generation, tool_name, summary, is_error, .. } => {
             let status = if is_error {
                 "error"
@@ -602,23 +610,37 @@ fn format_timeline_entry(item: AgentTimelineItem) -> AgentTranscriptEntry {
             } else {
                 text!("{} ({status}): {summary}", tool_name.as_str())
             };
-            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("tool"), text: line }
+            AgentTranscriptEntry {
+                seq: seq.value(),
+                generation: u64::from(generation),
+                kind: Str::from_static("tool"),
+                text: line,
+            }
         }
-        AgentTimelineItem::AssistantTurn { seq, generation, text: reply, .. } => {
-            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("assistant"), text: reply }
-        }
-        AgentTimelineItem::CompactionDivider { seq, generation, summary, .. } => {
-            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("compaction"), text: summary }
-        }
+        AgentTimelineItem::AssistantTurn { seq, generation, text: reply, .. } => AgentTranscriptEntry {
+            seq: seq.value(),
+            generation: u64::from(generation),
+            kind: Str::from_static("assistant"),
+            text: reply,
+        },
+        AgentTimelineItem::CompactionDivider { seq, generation, summary, .. } => AgentTranscriptEntry {
+            seq: seq.value(),
+            generation: u64::from(generation),
+            kind: Str::from_static("compaction"),
+            text: summary,
+        },
         AgentTimelineItem::GenerationHandoff { seq, from_generation, to_generation, reason } => AgentTranscriptEntry {
             seq: seq.value(),
-            generation: to_generation,
+            generation: u64::from(to_generation),
             kind: Str::from_static("handoff"),
             text: text!("gen {from_generation} -> gen {to_generation}: {reason}"),
         },
-        AgentTimelineItem::StatusNote { seq, generation, detail } => {
-            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("status"), text: detail }
-        }
+        AgentTimelineItem::StatusNote { seq, generation, detail } => AgentTranscriptEntry {
+            seq: seq.value(),
+            generation: u64::from(generation),
+            kind: Str::from_static("status"),
+            text: detail,
+        },
     }
 }
 
@@ -629,10 +651,10 @@ const fn to_stage_role(role: AgentRole) -> StageAgentRole {
     }
 }
 
-fn to_stage_scope(scope: &AgentScope) -> StageAgentScope {
+const fn to_stage_scope(scope: AgentScope) -> StageAgentScope {
     match scope {
         AgentScope::General => StageAgentScope::General,
-        AgentScope::Project(project) => StageAgentScope::Project(project.clone()),
+        AgentScope::Project(project) => StageAgentScope::Project(project),
     }
 }
 
@@ -693,7 +715,7 @@ const fn from_stage_thought_level(level: StageThoughtLevel) -> AgentThoughtLevel
 pub fn sync_agent_stage_bindings(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
     let roster = bridge.agent_view.roster(u32::MAX, true);
     for summary in roster.agents {
-        let desired = agent_scope_to_session_stage(&summary.scope);
+        let desired = agent_scope_to_session_stage(summary.scope);
         bind_session_stage(bridge, &summary.session, desired, turn)?;
     }
     Ok(())
@@ -706,12 +728,11 @@ pub fn bind_session_stage(
     stage: SessionStage,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
-    let normalized = stage.normalized();
-    if bridge.bound_session_stages.get(session) == Some(&normalized) {
+    if bridge.bound_session_stages.get(session) == Some(&stage) {
         return Ok(());
     }
-    bridge.bound_session_stages.insert(session.clone(), normalized.clone());
-    turn.to(path::<AcpSessions>(())).send(&BindSessionStage { session: session.clone(), stage: normalized })?;
+    bridge.bound_session_stages.insert(session.clone(), stage);
+    turn.to(path::<AcpSessions>(())).send(&BindSessionStage { session: session.clone(), stage })?;
     Ok(())
 }
 
@@ -722,19 +743,19 @@ fn bind_pending_event_stage(
 ) -> Result<(), Fault> {
     match event {
         PendingJournalEvent::AgentCreated { event, .. } => {
-            let stage = agent_scope_to_session_stage(&event.scope);
+            let stage = agent_scope_to_session_stage(event.scope);
             bind_session_stage(bridge, &event.session, stage, turn)
         }
         PendingJournalEvent::AgentRescoped(rescoped) => {
             if let Some(state) = effective_agent_state(bridge, rescoped.agent_id) {
-                let stage = agent_scope_to_session_stage(&rescoped.scope);
+                let stage = agent_scope_to_session_stage(rescoped.scope);
                 bind_session_stage(bridge, &state.session, stage, turn)?;
             }
             Ok(())
         }
         PendingJournalEvent::AgentGenerationOpened(opened) => {
             if let Some(detail) = bridge.agent_view.detail(opened.agent_id, 0) {
-                let stage = agent_scope_to_session_stage(&detail.summary.scope);
+                let stage = agent_scope_to_session_stage(detail.summary.scope);
                 bind_session_stage(bridge, &opened.session, stage, turn)?;
             }
             Ok(())
@@ -743,9 +764,25 @@ fn bind_pending_event_stage(
     }
 }
 
-fn agent_scope_to_session_stage(scope: &AgentScope) -> SessionStage {
+const fn agent_scope_to_session_stage(scope: AgentScope) -> SessionStage {
     match scope {
-        AgentScope::Project(stage_id) if !is_void_stage(stage_id.as_str()) => SessionStage::Project(stage_id.clone()),
-        AgentScope::General | AgentScope::Project(_) => SessionStage::Unscoped,
+        AgentScope::Project(project) => SessionStage::Project(project),
+        AgentScope::General => SessionStage::Unscoped,
     }
+}
+
+fn parse_agent_scope_boundary(raw: Option<&str>) -> AgentScope {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return AgentScope::General;
+    };
+    if trimmed.eq_ignore_ascii_case("pong") {
+        return AgentScope::Project(ProjectId::PONG);
+    }
+    if trimmed.eq_ignore_ascii_case("sandbox") {
+        return AgentScope::Project(ProjectId::SANDBOX);
+    }
+    if let Ok(number) = trimmed.parse::<u32>() {
+        return AgentScope::from_project_number(Some(number));
+    }
+    AgentScope::General
 }

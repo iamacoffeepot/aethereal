@@ -17,7 +17,9 @@ use aethereal_bloomery_desk_ui::canvas::{
 };
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{AttentionVerdict, StageBusCommand, StageHibernationPolicy, SteeringCadence};
+use aethereal_bloomery_stage::{
+    AgentId, AttentionVerdict, StageBusCommand, StageHibernationPolicy, StageId, SteeringCadence,
+};
 use aethereal_data::Str;
 use aethereal_ui::Copying;
 use aethereal_ui::EventData;
@@ -63,8 +65,8 @@ impl Desk {
         self.close_popovers();
         self.projects_sidebar_open = !self.projects_sidebar_open;
         if self.projects_sidebar_open {
-            let active_id = Str::copy_str(self.active_stage_id());
-            self.ensure_project_expanded(&active_id);
+            let active_id = self.active_stage_id();
+            self.ensure_project_expanded(active_id);
         }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -175,8 +177,8 @@ impl Desk {
         self.restore_archived_project_impl(index);
     }
 
-    pub fn soft_delete_archived_project(&mut self, index: u64) {
-        self.soft_delete_archived_project_impl(index);
+    pub fn soft_delete_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.soft_delete_archived_project_impl(turn, index)
     }
 
     pub fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
@@ -191,7 +193,8 @@ impl Desk {
         self.switch_active_agent(ActiveAgent::Main, turn)
     }
 
-    pub fn select_agent(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+    pub fn select_agent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.drawer_tab = DrawerTab::Chat;
         if !self.right_panel_open() {
             self.enter_direct_mode(turn)?;
@@ -201,7 +204,7 @@ impl Desk {
 
     pub fn pop_active_agent_to_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let ActiveAgent::Agent(agent_id) = self.active_agent {
-            self.pop_agent_to_stage(agent_id, turn)?;
+            self.pop_agent_to_stage(u64::from(agent_id.raw()), turn)?;
         }
         Ok(())
     }
@@ -265,7 +268,7 @@ impl Desk {
     }
 
     pub fn restore_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
-        self.restore_and_open_agent(agent_id, turn)
+        self.restore_and_open_agent(AgentId::new(u32::try_from(agent_id).unwrap_or(0)), turn)
     }
 
     pub fn recover_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -277,9 +280,10 @@ impl Desk {
     }
 
     pub fn open_worker_chat(&mut self, turn: &mut Turn<'_, Self>, worker_id: u64) -> Result<(), Fault> {
-        if self.stage_hub.agents.iter().any(|agent| agent.id == worker_id) {
+        let agent_id = AgentId::new(u32::try_from(worker_id).unwrap_or(0));
+        if self.stage_hub.agents.iter().any(|agent| agent.id == agent_id) {
             self.drawer_tab = DrawerTab::Chat;
-            self.switch_active_agent(ActiveAgent::Agent(worker_id), turn)?;
+            self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
         }
         Ok(())
     }
@@ -459,19 +463,21 @@ impl Desk {
     }
 
     pub fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_stage(Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID), turn)
+        self.select_stage(StageId::Void, turn)
     }
 
     pub fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(stage_id) = self.project_entry_id(index) else {
             return Ok(());
         };
-        if self.is_stage_rebuilding(stage_id.as_str()) {
+        if stage_id.project().is_some_and(|p| self.is_stage_rebuilding(p)) {
             return Ok(());
         }
         let is_live = self.stage_hub.stages.iter().any(|item| item.id == stage_id);
-        if self.is_stage_upgrade_failed(stage_id.as_str()) && !is_live {
-            return self.select_failed_stage_upgrade_by_name(&stage_id, turn);
+        if let Some(project) = stage_id.project() {
+            if self.is_stage_upgrade_failed(project) && !is_live {
+                return self.select_failed_stage_upgrade_by_name(project, turn);
+            }
         }
         self.select_stage(stage_id, turn)
     }
@@ -495,7 +501,8 @@ impl Desk {
         self.set_active_lens(StageLens::Game, turn)?;
         let _ = self.open_review.close();
         self.refresh_review_view_cache();
-        self.send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
+        let min_project = self.next_fresh_project_id();
+        self.send_stage_command(&StageBusCommand::CreateBlankStageAt { title: Str::empty(), min_project }, turn)?;
         self.settle_focus();
         Ok(())
     }
@@ -608,10 +615,35 @@ impl Desk {
 
     pub fn typed_file_search(&mut self, value: String) {
         self.file_search_query = Str::from_owned(value);
+        self.drawer_cache.file_search_active_match = 0;
+        self.refresh_file_search_cache();
     }
 
     pub fn clear_file_search(&mut self) {
         self.file_search_query = Str::empty();
+        self.drawer_cache.file_search_active_match = 0;
+        self.refresh_file_search_cache();
+    }
+
+    pub fn toggle_file_search_regex(&mut self) {
+        self.file_search_regex = !self.file_search_regex;
+        self.drawer_cache.file_search_active_match = 0;
+        self.refresh_file_search_cache();
+    }
+
+    pub fn prev_file_search_match(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.step_file_search_match(-1, turn)
+    }
+
+    pub fn next_file_search_match(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.step_file_search_match(1, turn)
+    }
+
+    pub fn select_file_search_match(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        self.jump_to_file_search_match(idx, turn)
     }
 
     pub fn sync_file_link(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {

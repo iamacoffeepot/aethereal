@@ -1,6 +1,6 @@
 //! Durable journal event kinds driving Bloomery's unified multi-agent lifecycle.
 
-use super::{AgentConfig, AgentId, AgentRole, AgentRosterState, AgentScope};
+use super::{AgentConfig, AgentId, AgentRole, AgentRosterState, AgentScope, HeadRef};
 use aethereal_bloomery_llm::{MediaRef, SessionId};
 use aethereal_data::{Evolve, Plain, Str};
 use alloc::vec::Vec;
@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 pub struct AgentCreated {
     pub agent_id: AgentId,
     pub session: SessionId,
-    pub generation: u64,
-    pub branch: Str,
+    pub generation: u32,
+    pub branch: HeadRef,
     pub role: AgentRole,
     pub scope: AgentScope,
     pub title: Str,
@@ -67,8 +67,8 @@ pub struct AgentRosterChanged {
 pub struct AgentGenerationOpened {
     pub agent_id: AgentId,
     pub session: SessionId,
-    pub generation: u64,
-    pub branch: Str,
+    pub generation: u32,
+    pub branch: HeadRef,
     pub config: AgentConfig,
     pub reason: Str,
 }
@@ -89,7 +89,7 @@ pub struct AgentPatchLinked {
     pub agent_id: AgentId,
     pub patch_id: u64,
     pub title: Str,
-    pub branch: Str,
+    pub branch: HeadRef,
 }
 
 /// Durable journal event marking a linked Ready-to-Review patch as closed (merged or discarded).

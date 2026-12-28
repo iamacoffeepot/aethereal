@@ -13,11 +13,13 @@ use crate::events::{
     SwarmRunStarted, SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
     SwarmVerdictRecorded,
 };
+use crate::graph::{ArtifactRequestId, OracleThreshold, SuggestionId, TasteForkId};
 use crate::graph::{
     Edge, EdgeCondition, EdgeId, GraphValidationError, Node, NodeId, NodeKind, OracleRef, SlotConfig, StageId,
     SwarmGraph, SwarmGraphOp,
 };
 use crate::machine::{RunStatus, SwarmState, advance};
+use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_data::{Budget, Digest, Str, from_bytes, text, to_bytes};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -25,7 +27,13 @@ use alloc::vec::Vec;
 const WIRE_BUDGET_BYTES: usize = 1_048_576;
 
 fn sample_oracles() -> Vec<OracleRef> {
-    vec![OracleRef::labeled(text!("tests pass")), OracleRef::labeled(text!("frame_budget_millis = 1.0"))]
+    vec![
+        OracleRef::labeled(text!("tests pass")),
+        OracleRef::with_threshold(
+            text!("frame_budget_millis = 1.0"),
+            OracleThreshold::max(text!("frame_millis"), text!("Frame Time"), text!("millis"), 1_000_000, text!("1.0")),
+        ),
+    ]
 }
 
 #[test]
@@ -157,8 +165,8 @@ fn foundry_happy_path_routes_architect_to_builder_to_reviewer_to_patch_queue() {
     let start_effects = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: text!("run-1"),
-            project_id: text!("proj-engine"),
+            run_id: SwarmRunId::new(1),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Implement pipeline"),
             graph,
         }),
@@ -171,12 +179,13 @@ fn foundry_happy_path_routes_architect_to_builder_to_reviewer_to_patch_queue() {
     let to_builder = advance(
         &mut state,
         &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: text!("run-1"),
+            run_id: SwarmRunId::new(1),
             node_id: NodeId::from_static("architect"),
             phase: NodePhase::Done,
-            branch: Some(text!("branch/swarm-arch")),
+            branch: Some(HeadRef::SwarmWorker { run: SwarmRunId::new(1), lane: text!("arch") }),
             summary: text!("ADR seams ready"),
             artifact_digests: Vec::new(),
+            metrics: Vec::new(),
         }),
     );
     assert!(to_builder.iter().any(|e| matches!(
@@ -187,12 +196,13 @@ fn foundry_happy_path_routes_architect_to_builder_to_reviewer_to_patch_queue() {
     let to_reviewer = advance(
         &mut state,
         &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: text!("run-1"),
+            run_id: SwarmRunId::new(1),
             node_id: NodeId::from_static("builder"),
             phase: NodePhase::Done,
-            branch: Some(text!("branch/swarm-build-1")),
+            branch: Some(HeadRef::SwarmWorker { run: SwarmRunId::new(1), lane: text!("build-1") }),
             summary: text!("Built and tested (0.48 ms)"),
             artifact_digests: Vec::new(),
+            metrics: Vec::new(),
         }),
     );
     assert!(to_reviewer.iter().any(|e| matches!(
@@ -214,14 +224,14 @@ fn foundry_happy_path_routes_architect_to_builder_to_reviewer_to_patch_queue() {
     let to_queue = advance(
         &mut state,
         &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-            run_id: text!("run-1"),
+            run_id: SwarmRunId::new(1),
             gate_id: NodeId::from_static("adversarial-reviewer"),
             verdict: pass_verdict,
         }),
     );
     assert!(to_queue.iter().any(|e| matches!(
         e,
-        SwarmEffect::EnqueuePatch { branch: Some(branch), .. } if branch.as_str() == "branch/swarm-build-1"
+        SwarmEffect::EnqueuePatch { branch: Some(branch), .. } if branch.to_ref_name().as_str() == "branch/swarm-1-build-1"
     )));
 }
 
@@ -234,8 +244,8 @@ fn rework_loop_pauses_and_hibernates_when_hitting_max_rework_rounds() {
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: text!("run-rework"),
-            project_id: text!("proj-engine"),
+            run_id: SwarmRunId::new(2),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Loop test"),
             graph,
         }),
@@ -259,7 +269,7 @@ fn rework_loop_pauses_and_hibernates_when_hitting_max_rework_rounds() {
     let first_rework = advance(
         &mut state,
         &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-            run_id: text!("run-rework"),
+            run_id: SwarmRunId::new(2),
             gate_id: NodeId::from_static("adversarial-reviewer"),
             verdict: rework.clone(),
         }),
@@ -273,7 +283,7 @@ fn rework_loop_pauses_and_hibernates_when_hitting_max_rework_rounds() {
     let second_rework = advance(
         &mut state,
         &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-            run_id: text!("run-rework"),
+            run_id: SwarmRunId::new(2),
             gate_id: NodeId::from_static("adversarial-reviewer"),
             verdict: rework,
         }),
@@ -293,8 +303,8 @@ fn live_graph_mutation_applies_immediately_when_safe_and_defers_or_interrupts_ac
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: text!("run-live"),
-            project_id: text!("proj-engine"),
+            run_id: SwarmRunId::new(3),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Live edit test"),
             graph,
         }),
@@ -310,7 +320,7 @@ fn live_graph_mutation_applies_immediately_when_safe_and_defers_or_interrupts_ac
     let effects_safe = advance(
         &mut state,
         &SwarmEvent::GraphMutated(SwarmGraphMutated {
-            run_id: text!("run-live"),
+            run_id: SwarmRunId::new(3),
             ops: vec![SwarmGraphOp::InsertGateOnEdge {
                 target_edge: EdgeId::from_static("e-build-review"),
                 gate: injected_gate,
@@ -331,7 +341,7 @@ fn live_graph_mutation_applies_immediately_when_safe_and_defers_or_interrupts_ac
     let _ = advance(
         &mut state,
         &SwarmEvent::GraphMutated(SwarmGraphMutated {
-            run_id: text!("run-live"),
+            run_id: SwarmRunId::new(3),
             ops: vec![SwarmGraphOp::UpdateNodeConfig {
                 node: NodeId::from_static("architect"),
                 slot: updated_slot.clone(),
@@ -346,12 +356,13 @@ fn live_graph_mutation_applies_immediately_when_safe_and_defers_or_interrupts_ac
     let _ = advance(
         &mut state,
         &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: text!("run-live"),
+            run_id: SwarmRunId::new(3),
             node_id: NodeId::from_static("architect"),
             phase: NodePhase::Done,
             branch: None,
             summary: text!("done"),
             artifact_digests: Vec::new(),
+            metrics: Vec::new(),
         }),
     );
     assert_eq!(state.graph.version, 3);
@@ -361,7 +372,7 @@ fn live_graph_mutation_applies_immediately_when_safe_and_defers_or_interrupts_ac
     let interrupt_effects = advance(
         &mut state,
         &SwarmEvent::GraphMutated(SwarmGraphMutated {
-            run_id: text!("run-live"),
+            run_id: SwarmRunId::new(3),
             ops: vec![SwarmGraphOp::UpdateNodeConfig { node: NodeId::from_static("builder"), slot: updated_slot }],
             interrupt: true,
         }),
@@ -380,8 +391,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: text!("run-watch"),
-            project_id: text!("proj-engine"),
+            run_id: SwarmRunId::new(4),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Watch test"),
             graph,
         }),
@@ -390,8 +401,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let wave1 = advance(
         &mut state,
         &SwarmEvent::HeadAdvanced(SwarmHeadAdvanced {
-            run_id: text!("run-watch"),
-            head_ref: text!("abc1234"),
+            run_id: SwarmRunId::new(4),
+            head_ref: HeadRef::EngineMain,
             now_millis: 1_000_000,
         }),
     );
@@ -405,8 +416,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let suppressed = advance(
         &mut state,
         &SwarmEvent::HeadAdvanced(SwarmHeadAdvanced {
-            run_id: text!("run-watch"),
-            head_ref: text!("def5678"),
+            run_id: SwarmRunId::new(4),
+            head_ref: HeadRef::Project(ProjectId::new(1)),
             now_millis: 1_100_000,
         }),
     );
@@ -416,8 +427,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let _ = advance(
         &mut state,
         &SwarmEvent::SuggestionProposed(SwarmSuggestionProposed {
-            run_id: text!("run-watch"),
-            suggestion_id: text!("sug-1"),
+            run_id: SwarmRunId::new(4),
+            suggestion_id: SuggestionId::new(SwarmRunId::new(1), 1),
             category: SuggestionCategory::Perf,
             dedupe_key: text!("Bake::build_tree"),
             title: text!("Build part tree once"),
@@ -428,8 +439,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let _ = advance(
         &mut state,
         &SwarmEvent::SuggestionProposed(SwarmSuggestionProposed {
-            run_id: text!("run-watch"),
-            suggestion_id: text!("sug-2"),
+            run_id: SwarmRunId::new(4),
+            suggestion_id: SuggestionId::new(SwarmRunId::new(1), 2),
             category: SuggestionCategory::Perf,
             dedupe_key: text!("  bake::build_tree  "),
             title: text!("Build each part tree once"),
@@ -443,8 +454,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let promote_effects = advance(
         &mut state,
         &SwarmEvent::SuggestionResolved(SwarmSuggestionResolved {
-            run_id: text!("run-watch"),
-            suggestion_id: text!("sug-1"),
+            run_id: SwarmRunId::new(4),
+            suggestion_id: SuggestionId::new(SwarmRunId::new(1), 1),
             action: SuggestionResolution::Promoted,
             target_worker: Some(NodeId::from_static("builder")),
         }),
@@ -458,8 +469,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let _ = advance(
         &mut state,
         &SwarmEvent::SuggestionProposed(SwarmSuggestionProposed {
-            run_id: text!("run-watch"),
-            suggestion_id: text!("sug-3"),
+            run_id: SwarmRunId::new(4),
+            suggestion_id: SuggestionId::new(SwarmRunId::new(1), 3),
             category: SuggestionCategory::Simplify,
             dedupe_key: text!("union-find"),
             title: text!("Wrap union-find helper"),
@@ -470,8 +481,8 @@ fn watcher_respects_cooldown_deduplicates_suggestions_and_handles_promote_and_di
     let _ = advance(
         &mut state,
         &SwarmEvent::SuggestionResolved(SwarmSuggestionResolved {
-            run_id: text!("run-watch"),
-            suggestion_id: text!("sug-3"),
+            run_id: SwarmRunId::new(4),
+            suggestion_id: SuggestionId::new(SwarmRunId::new(1), 3),
             action: SuggestionResolution::Dismissed,
             target_worker: None,
         }),
@@ -486,8 +497,8 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: text!("run-atelier"),
-            project_id: text!("proj-charlab"),
+            run_id: SwarmRunId::new(5),
+            stage: WorkspaceStageId::Project(ProjectId::new(2)),
             goal: text!("Lookdev pass"),
             graph,
         }),
@@ -497,10 +508,10 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
     let req_effects = advance(
         &mut state,
         &SwarmEvent::ArtifactRequested(SwarmArtifactRequested {
-            run_id: text!("run-atelier"),
-            request_id: text!("req-12"),
+            run_id: SwarmRunId::new(5),
+            request_id: ArtifactRequestId::new(SwarmRunId::new(5), 12),
             requesting_node: NodeId::from_static("lookdev-lane"),
-            target_project: text!("proj-canon"),
+            target_project: ProjectId::new(9),
             specification: text!("Canon palette pack"),
             fulfilled_digest: None,
             oracle_constraints: vec![text!("palette_colors <= 16")],
@@ -511,7 +522,7 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
     assert!(req_effects.iter().any(|e| matches!(
         e,
         SwarmEffect::EmitArtifactRequest { request_id, target_project, .. }
-            if request_id.as_str() == "req-12" && target_project.as_str() == "proj-canon"
+            if *request_id == ArtifactRequestId::new(SwarmRunId::new(5), 12) && *target_project == ProjectId::new(9)
     )));
 
     // Fulfilling with a BLAKE3 digest mounts read-only pin and wakes the worker.
@@ -519,15 +530,15 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
     let wake_effects = advance(
         &mut state,
         &SwarmEvent::ArtifactRequested(SwarmArtifactRequested {
-            run_id: text!("run-atelier"),
-            request_id: text!("req-12"),
+            run_id: SwarmRunId::new(5),
+            request_id: ArtifactRequestId::new(SwarmRunId::new(5), 12),
             requesting_node: NodeId::from_static("lookdev-lane"),
-            target_project: text!("proj-canon"),
+            target_project: ProjectId::new(9),
             specification: text!("Canon palette pack"),
             fulfilled_digest: Some(pinned_digest),
             oracle_constraints: vec![text!("palette_colors <= 16")],
             mount_path: Some(text!("mounts/canon-palette")),
-            source_head: Some(text!("project/proj-canon")),
+            source_head: Some(HeadRef::Project(ProjectId::new(9))),
         }),
     );
     assert_eq!(state.status, RunStatus::Running);
@@ -540,21 +551,24 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
     let _ = advance(
         &mut state,
         &SwarmEvent::TasteForkRaised(SwarmTasteForkRaised {
-            run_id: text!("run-atelier"),
-            fork_id: text!("fork-expr"),
+            run_id: SwarmRunId::new(5),
+            fork_id: TasteForkId::new(NodeId::from_static("visual-panel"), 1),
             gate_id: NodeId::from_static("blind-visual-panel"),
             prompt: text!("Solemn vs gentle smile?"),
             options: vec![text!("Option A"), text!("Option B")],
             artifact_digests: vec![pinned_digest],
         }),
     );
-    assert_eq!(state.status, RunStatus::Paused(PauseReason::TasteFork { fork_id: text!("fork-expr") }));
+    assert_eq!(
+        state.status,
+        RunStatus::Paused(PauseReason::TasteFork { fork_id: TasteForkId::new(NodeId::from_static("visual-panel"), 1) })
+    );
 
     let answer_effects = advance(
         &mut state,
         &SwarmEvent::TasteForkAnswered(SwarmTasteForkAnswered {
-            run_id: text!("run-atelier"),
-            fork_id: text!("fork-expr"),
+            run_id: SwarmRunId::new(5),
+            fork_id: TasteForkId::new(NodeId::from_static("visual-panel"), 1),
             choice: text!("Option A"),
             approve_advance: true,
         }),
@@ -584,23 +598,20 @@ fn submit_lookdev_round(
     tris: &str,
     millis: &str,
 ) -> Vec<SwarmEffect> {
-    use crate::visual::{MetricReadout, format_summary_with_metrics};
-    let summary = format_summary_with_metrics(
-        prose,
-        &[
-            MetricReadout::lower_is_better(text!("triangles"), text!("tris"), text!("{tris}")),
-            MetricReadout::lower_is_better(text!("frame_millis"), text!("millis"), text!("{millis}")),
-        ],
-    );
+    use crate::visual::MetricReadout;
     advance(
         state,
         &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: text!("atelier-visual"),
+            run_id: SwarmRunId::new(6),
             node_id: NodeId::from_static("lookdev-lane"),
             phase: NodePhase::Done,
-            branch: Some(text!("branch/swarm-atelier-visual-lookdev")),
-            summary,
+            branch: Some(HeadRef::SwarmWorker { run: SwarmRunId::new(6), lane: text!("lookdev") }),
+            summary: Str::copy_str(prose),
             artifact_digests: vec![digest],
+            metrics: vec![
+                MetricReadout::lower_is_better(text!("triangles"), text!("tris"), text!("{tris}")),
+                MetricReadout::lower_is_better(text!("frame_millis"), text!("millis"), text!("{millis}")),
+            ],
         }),
     )
 }
@@ -618,17 +629,35 @@ fn visual_gate_binds_blind_fresh_r1_and_checklist_delta_r2_without_builder_prose
     let graph = atelier(
         text!("assets/hero"),
         vec![
-            OracleRef::pinned(text!("refs/hero_canon.png"), text!("canon"), ref_digest),
-            OracleRef::labeled(text!("max_triangles = 260000")),
-            OracleRef::labeled(text!("frame_budget_millis = 1.0")),
+            OracleRef::pinned(text!("refs/hero_canon.png"), ProjectId::new(9), ref_digest),
+            OracleRef::with_threshold(
+                text!("max_triangles = 260000"),
+                OracleThreshold::max(
+                    text!("triangles"),
+                    text!("Triangles"),
+                    text!("tris"),
+                    260_000_000_000,
+                    text!("260000"),
+                ),
+            ),
+            OracleRef::with_threshold(
+                text!("frame_budget_millis = 1.0"),
+                OracleThreshold::max(
+                    text!("frame_millis"),
+                    text!("Frame Time"),
+                    text!("millis"),
+                    1_000_000,
+                    text!("1.0"),
+                ),
+            ),
         ],
     );
     let mut state = SwarmState::new(graph.clone());
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: text!("atelier-visual"),
-            project_id: text!("hero"),
+            run_id: SwarmRunId::new(6),
+            stage: WorkspaceStageId::Project(ProjectId::new(3)),
             goal: text!("Lookdev hero portrait"),
             graph,
         }),
@@ -653,7 +682,7 @@ fn visual_gate_binds_blind_fresh_r1_and_checklist_delta_r2_without_builder_prose
     let _ = advance(
         &mut state,
         &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-            run_id: text!("atelier-visual"),
+            run_id: SwarmRunId::new(6),
             gate_id: NodeId::from_static("blind-visual-panel"),
             verdict: PanelVerdict {
                 kind: VerdictKind::Rework,
@@ -727,15 +756,15 @@ fn run_completion_hibernates_all_executed_slots_without_clobbering_done_or_faile
     // on_run_completed, and catches completion clobbering Done/Failed display status into Hibernated.
     let graph = council(sample_oracles());
     let mut state = SwarmState::new(graph.clone());
-    let run_id = text!("run-council-reap");
+    let run_id = SwarmRunId::new(7);
     let lenses_id = NodeId::from_static("read-only-lenses");
     let synth_id = NodeId::from_static("synthesizer");
 
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: run_id.clone(),
-            project_id: text!("proj-audit"),
+            run_id,
+            stage: WorkspaceStageId::Project(ProjectId::new(4)),
             goal: text!("Audit swarm lifecycle"),
             graph,
         }),
@@ -757,21 +786,18 @@ fn run_completion_hibernates_all_executed_slots_without_clobbering_done_or_faile
     );
     let _ = advance(
         &mut state,
-        &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-            run_id: run_id.clone(),
-            gate_id: lenses_id.clone(),
-            verdict,
-        }),
+        &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded { run_id, gate_id: lenses_id.clone(), verdict }),
     );
     let _ = advance(
         &mut state,
         &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: run_id.clone(),
+            run_id,
             node_id: synth_id.clone(),
             phase: NodePhase::Done,
             branch: None,
             summary: text!("Published final report"),
             artifact_digests: Vec::new(),
+            metrics: Vec::new(),
         }),
     );
 
@@ -791,12 +817,12 @@ fn run_completion_hibernates_all_executed_slots_without_clobbering_done_or_faile
 
     let foundry_graph = foundry(text!("crates/example"), sample_oracles());
     let mut aborted = SwarmState::new(foundry_graph.clone());
-    let aborted_run = text!("run-abort-reap");
+    let aborted_run = SwarmRunId::new(8);
     let _ = advance(
         &mut aborted,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: aborted_run.clone(),
-            project_id: text!("proj-engine"),
+            run_id: aborted_run,
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Stop mid-flight"),
             graph: foundry_graph,
         }),

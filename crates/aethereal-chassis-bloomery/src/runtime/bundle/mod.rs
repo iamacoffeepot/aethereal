@@ -11,7 +11,9 @@ pub use aethereal_bloomery_bundle::{ExportBloom, ExportBloomOutcome, ImportBloom
 use crate::StageBus;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_bundle::{BloomInspection, BloomLayer};
-use aethereal_bloomery_journal::{Append, Appended, Journal, Seq, Stage as StageArtifact, StagePayload, Staged};
+use aethereal_bloomery_journal::{
+    Append, Appended, HeadRef, Journal, ProjectId, Seq, Stage as StageArtifact, StagePayload, Staged,
+};
 use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, KeyName, Kind, KindName, Plain, Reader,
@@ -89,9 +91,10 @@ pub struct Appending {
 #[derive(Bound)]
 struct PendingImport {
     held: Held<Called>,
+    stage: ProjectId,
     activate: bool,
     inspection: Option<BloomInspection>,
-    branch: Str,
+    branch: Option<HeadRef>,
     blobs: Vec<Bytes>,
     batch: Option<Bytes>,
     pinned: bool,
@@ -99,12 +102,17 @@ struct PendingImport {
     expect_head: Seq,
 }
 
+/// First project identifier reserved for `.bloom` bundle imports so imported projects never collide with built-in
+/// demo stages.
+const FIRST_IMPORTED_PROJECT_ID: u32 = 100;
+
 /// Toolbox worker serving `inspect_bloom`, `import_bloom`, and `export_bloom`.
 pub struct BundleTools<D = ()> {
     inspect_calls: BTreeMap<u64, Held<Called>>,
     export_calls: BTreeMap<u64, Held<Called>>,
     imports: BTreeMap<u64, PendingImport>,
     next: u64,
+    next_stage: ProjectId,
     board: PhantomData<fn() -> D>,
 }
 
@@ -116,6 +124,7 @@ impl<D> Schema for BundleTools<D> {
             Field { name: "export_calls", shape: BTreeMap::<u64, Held<Called>>::SHAPE },
             Field { name: "imports", shape: BTreeMap::<u64, PendingImport>::SHAPE },
             Field { name: "next", shape: u64::SHAPE },
+            Field { name: "next_stage", shape: ProjectId::SHAPE },
         ],
     };
 }
@@ -133,7 +142,8 @@ where
         self.inspect_calls.encode(out)?;
         self.export_calls.encode(out)?;
         self.imports.encode(out)?;
-        self.next.encode(out)
+        self.next.encode(out)?;
+        self.next_stage.encode(out)
     }
 }
 
@@ -148,6 +158,7 @@ where
             export_calls: BTreeMap::<u64, Held<Called>>::decode(input)?,
             imports: BTreeMap::<u64, PendingImport>::decode(input)?,
             next: u64::decode(input)?,
+            next_stage: ProjectId::decode(input)?,
             board: PhantomData,
         })
     }
@@ -165,6 +176,7 @@ impl<D: DefaultPins> BundleTools<D> {
             export_calls: BTreeMap::new(),
             imports: BTreeMap::new(),
             next: 0,
+            next_stage: ProjectId::new(FIRST_IMPORTED_PROJECT_ID),
             board: PhantomData,
         })
     }
@@ -193,6 +205,8 @@ impl<D: DefaultPins> BundleTools<D> {
                     Err(why) => return Ok(Reply::Now(Called::Refused(text!("invalid import_bloom input: {why}")))),
                 };
                 let id = self.next_id();
+                let stage = self.next_stage;
+                self.next_stage = self.next_stage.next();
                 let Ok(worker) = turn.spawn::<BundleLoader>(&id, BundleLoaderConfig) else {
                     return Ok(Reply::Now(Called::Refused(text!("could not spawn bundle loader"))));
                 };
@@ -201,9 +215,10 @@ impl<D: DefaultPins> BundleTools<D> {
                     id,
                     PendingImport {
                         held,
+                        stage,
                         activate: req.activate,
                         inspection: None,
-                        branch: Str::empty(),
+                        branch: None,
                         blobs: Vec::new(),
                         batch: None,
                         pinned: false,
@@ -211,7 +226,7 @@ impl<D: DefaultPins> BundleTools<D> {
                         expect_head: Seq::ZERO,
                     },
                 );
-                turn.to(worker).ask(&LoadFile { path: req.path }, &Loading { call: id })?;
+                turn.to(worker).ask(&LoadFile { path: req.path, stage }, &Loading { call: id })?;
                 Ok(Reply::Later(later))
             }
             name if name == <ExportBloom as ToolSpec>::NAME => {
@@ -338,8 +353,9 @@ impl<D: DefaultPins> BundleTools<D> {
             turn.answer(pending.held, &Called::Refused(text!("missing inspection state after publish")))?;
             return Ok(());
         };
-        let Some(key_name) = KeyName::parse(inspection.manifest.entry.pin_name.as_str()) else {
-            turn.answer(pending.held, &Called::Refused(text!("entry pin_name is not a valid KeyName")))?;
+        let pin_label = pending.stage.pin_label();
+        let Some(key_name) = KeyName::parse(pin_label.as_str()) else {
+            turn.answer(pending.held, &Called::Refused(text!("imported stage pin label is not a valid KeyName")))?;
             return Ok(());
         };
         let pin = PinScreen {
@@ -385,7 +401,7 @@ impl<D: DefaultPins> BundleTools<D> {
 
         if let Some(inspection) = &pending.inspection {
             turn.to(path::<StageBus>(())).send(&StageBusCommand::RegisterImportedStage {
-                id: inspection.manifest.entry.pin_name.clone(),
+                id: pending.stage,
                 title: inspection.manifest.title.clone(),
                 summary: inspection.manifest.description.clone(),
                 activate: pending.activate,
@@ -428,9 +444,11 @@ impl<D: DefaultPins> BundleTools<D> {
         };
         match answered {
             Answered::Yes(Appended::Committed { first, head }) => {
+                let branch_label =
+                    pending.branch.as_ref().map_or_else(|| Str::from_static("<none>"), HeadRef::to_ref_name);
                 turn.log(
                     Level::Info,
-                    format_args!("imported .bloom branch {} committed seq={first:?}..={head:?}", pending.branch),
+                    format_args!("imported .bloom branch {branch_label} committed seq={first:?}..={head:?}"),
                 );
                 pending.source_imported = true;
                 Self::finish_import(pending, turn)
@@ -501,7 +519,7 @@ impl<D: DefaultPins> BundleTools<D> {
             id: inspection.manifest.id.clone(),
             title: inspection.manifest.title.clone(),
             mode: inspection.manifest.mode,
-            pin_name: inspection.manifest.entry.pin_name.clone(),
+            stage: pending.stage,
             actor_kind: inspection.manifest.entry.actor_kind.clone(),
             branch: pending.branch,
             pinned: pending.pinned,

@@ -514,8 +514,8 @@ fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Resul
     swarm_batch
         .event(
             &SwarmRunStarted {
-                run_id: Str::from_static("run-char-1"),
-                project_id: Str::from_static("pong"),
+                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
+                stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::PONG),
                 goal: Str::from_static("Sculpt hero character portrait"),
                 graph,
             },
@@ -525,11 +525,12 @@ fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Resul
     swarm_batch
         .event(
             &SwarmNodeTransitioned {
-                run_id: Str::from_static("run-char-1"),
+                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
                 node_id: worker_id,
                 phase: NodePhase::Done,
-                branch: Some(Str::from_static("branch/swarm-character")),
+                branch: Some(aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("swarm-character"))),
                 summary: Str::from_static("Rendered 5-view contact sheet"),
+                metrics: Vec::new(),
                 artifact_digests: Vec::new(),
             },
             Cause::Seed,
@@ -538,7 +539,7 @@ fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Resul
     swarm_batch
         .event(
             &SwarmVerdictRecorded {
-                run_id: Str::from_static("run-char-1"),
+                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
                 gate_id,
                 verdict: PanelVerdict {
                     kind: VerdictKind::Rework,
@@ -632,6 +633,7 @@ fn attach_review_card_refuses_invalid_inputs() -> Result<(), Unheard> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end multi-round Atelier visual review card test")]
 fn atelier_visual_rounds_and_verdict_auto_attach_side_by_side_domain_review_card() {
     // Catches QueueBridge failing to assemble Oracle reference vs. candidate visual comparisons, metric deltas, and
     // blind panel CritiqueCard verdicts when folding an Atelier Swarm run.
@@ -639,72 +641,87 @@ fn atelier_visual_rounds_and_verdict_auto_attach_side_by_side_domain_review_card
     let ref_digest = aethereal_data::Digest::of(b"oracle-ref-png");
     let r1_digest = aethereal_data::Digest::of(b"round-1-png");
     let r2_digest = aethereal_data::Digest::of(b"round-2-png");
-    let branch = Str::from_static("branch/swarm-atelier-card-lookdev");
+    let run = aethereal_bloomery_journal::SwarmRunId::new(2);
+    let branch = aethereal_bloomery_journal::HeadRef::SwarmWorker { run, lane: Str::from_static("lookdev") };
     let graph = aethereal_bloomery_swarm::atelier(
         Str::from_static("assets/hero"),
         vec![
             aethereal_bloomery_swarm::OracleRef::pinned(
                 Str::from_static("refs/canon.png"),
-                Str::from_static("canon"),
+                aethereal_bloomery_journal::ProjectId::new(90),
                 ref_digest,
             ),
-            aethereal_bloomery_swarm::OracleRef::labeled(Str::from_static("max_triangles = 260000")),
-            aethereal_bloomery_swarm::OracleRef::labeled(Str::from_static("frame_budget_millis = 1.0")),
+            aethereal_bloomery_swarm::OracleRef::with_threshold(
+                Str::from_static("Triangles <= 260000"),
+                aethereal_bloomery_swarm::OracleThreshold::max(
+                    Str::from_static("triangles"),
+                    Str::from_static("Triangles"),
+                    Str::from_static("tris"),
+                    260_000_000_000,
+                    Str::from_static("260000"),
+                ),
+            ),
+            aethereal_bloomery_swarm::OracleRef::with_threshold(
+                Str::from_static("Frame Time <= 1.0 millis"),
+                aethereal_bloomery_swarm::OracleThreshold::max(
+                    Str::from_static("frame_millis"),
+                    Str::from_static("Frame Time"),
+                    Str::from_static("millis"),
+                    1_000_000,
+                    Str::from_static("1.0"),
+                ),
+            ),
         ],
     );
     store.record_swarm_run(&SwarmRunStarted {
-        run_id: Str::from_static("atelier-card"),
-        project_id: Str::from_static("hero"),
+        run_id: run,
+        stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(91)),
         goal: Str::from_static("Hero portrait lookdev"),
         graph,
     });
     store.record_swarm_transition(&SwarmNodeTransitioned {
-        run_id: Str::from_static("atelier-card"),
+        run_id: run,
         node_id: NodeId::from_static("lookdev-lane"),
         phase: NodePhase::Done,
         branch: Some(branch.clone()),
-        summary: aethereal_bloomery_swarm::format_summary_with_metrics(
-            "Round 1",
-            &[
-                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                    Str::from_static("triangles"),
-                    Str::from_static("tris"),
-                    Str::from_static("274000"),
-                ),
-                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                    Str::from_static("frame_millis"),
-                    Str::from_static("millis"),
-                    Str::from_static("1.15"),
-                ),
-            ],
-        ),
+        summary: Str::from_static("Round 1"),
+        metrics: vec![
+            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                Str::from_static("triangles"),
+                Str::from_static("tris"),
+                Str::from_static("274000"),
+            ),
+            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                Str::from_static("frame_millis"),
+                Str::from_static("millis"),
+                Str::from_static("1.15"),
+            ),
+        ],
         artifact_digests: vec![r1_digest],
     });
     store.record_swarm_transition(&SwarmNodeTransitioned {
-        run_id: Str::from_static("atelier-card"),
+        run_id: run,
         node_id: NodeId::from_static("lookdev-lane"),
         phase: NodePhase::Done,
         branch: Some(branch.clone()),
-        summary: aethereal_bloomery_swarm::format_summary_with_metrics(
-            "Round 2",
-            &[
-                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                    Str::from_static("triangles"),
-                    Str::from_static("tris"),
-                    Str::from_static("248000"),
-                ),
-                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                    Str::from_static("frame_millis"),
-                    Str::from_static("millis"),
-                    Str::from_static("0.82"),
-                ),
-            ],
-        ),
+        summary: Str::from_static("Round 2"),
+        metrics: vec![
+            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                Str::from_static("triangles"),
+                Str::from_static("tris"),
+                Str::from_static("248000"),
+            ),
+            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                Str::from_static("frame_millis"),
+                Str::from_static("millis"),
+                Str::from_static("0.82"),
+            ),
+        ],
         artifact_digests: vec![r2_digest],
     });
 
     let recorded = SwarmVerdictRecorded {
-        run_id: Str::from_static("atelier-card"),
+        run_id: run,
         gate_id: NodeId::from_static("blind-visual-panel"),
         verdict: PanelVerdict {
             kind: VerdictKind::Pass,

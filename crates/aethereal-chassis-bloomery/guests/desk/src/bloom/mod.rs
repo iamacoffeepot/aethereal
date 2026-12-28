@@ -62,7 +62,7 @@ pub struct BloomPickerState {
 /// Ephemeral state for the per-project `Export` tab inside the right Project Panel.
 #[derive(Debug, Default)]
 pub struct BloomExportState {
-    pub synced_stage_id: String,
+    pub synced_stage: Option<aethereal_bloomery_stage::StageId>,
     pub project_title: String,
     pub builtin_screen: String,
     pub project_dir_draft: String,

@@ -19,7 +19,7 @@ use aethereal_bloomery_bundle::InspectBloom;
 use aethereal_bloomery_journal::{Journal, Listen, Ref};
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
-use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect, SubscribeObserver};
+use aethereal_bloomery_stage::{AgentId, StageBus, StageBusCommand, StageRect, SubscribeObserver};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
 use aethereal_data::{Plain, Str, to_bytes};
@@ -81,7 +81,7 @@ pub enum DeskQuery {
     /// Querying [`BranchView`](aethereal_bloomery_views::BranchView) to populate the generalized Drawer File Viewer.
     Branches,
     /// Querying `AgentView` for one agent's append-only timeline (dock or full-stage `StageLens::Agent`).
-    AgentDetail { agent_id: u64, for_stage: bool },
+    AgentDetail { agent_id: AgentId, for_stage: bool },
 }
 
 /// Context kept while asking `StageBus` -> `QueueBridge` to load one omitted/truncated patch file's full diff.
@@ -289,7 +289,7 @@ impl Desk {
 
     /// Sets the active stage's pause/input-gate state via [`StageBus`].
     pub fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let active = Str::copy_str(self.active_stage_id());
+        let active = self.active_stage_id();
         if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
             state.paused = paused;
         }

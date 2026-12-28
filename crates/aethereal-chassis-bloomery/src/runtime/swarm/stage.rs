@@ -2,6 +2,7 @@
 
 use crate::runtime::swarm::{AppendAck, PendingAppend, PendingEvent, SwarmDirector, federation};
 use aethereal_actor::{Fault, Turn, path};
+use aethereal_bloomery_journal::{HeadRef, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_bloomery_llm::{SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_stage::{
     StageBus, StageSwarmAction, StageSwarmSnapshot, StageSwarmSync, blueprint_display_label, build_blueprint_graph,
@@ -9,8 +10,9 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_swarm::{
     Edge, EdgeCondition, EdgeId, Node, NodeId, NodeKind, OracleRef, PauseReason, SlotConfig, SlotTransport,
-    SuggestionResolution, SwarmBoardPosted, SwarmGraphMutated, SwarmGraphOp, SwarmRunCompleted, SwarmRunPaused,
-    SwarmRunResumed, SwarmRunStarted, SwarmSuggestionResolved, SwarmTasteForkAnswered,
+    SuggestionId, SuggestionResolution, SwarmBoardPosted, SwarmGraphMutated, SwarmGraphOp, SwarmRunCompleted,
+    SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmSlotKey, SwarmSuggestionResolved, SwarmTasteForkAnswered,
+    TasteForkId,
 };
 use aethereal_data::{Str, text};
 
@@ -23,7 +25,7 @@ impl SwarmDirector {
             let archived = self.archived_runs.contains(&state.run_id);
             let mut projected = project_swarm_state(state, title, archived);
             for node in &mut projected.nodes {
-                if let Some(activity) = self.slot_activity.get(&(state.run_id.clone(), node.id.clone())) {
+                if let Some(activity) = self.slot_activity.get(&SwarmSlotKey::new(state.run_id, node.id.clone())) {
                     node.tool_calls_count = activity.tool_calls_count;
                     node.active_tool = activity.active_tool.clone();
                     node.recent_activity.clone_from(&activity.recent_activity);
@@ -48,8 +50,8 @@ impl SwarmDirector {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match action {
-            StageSwarmAction::Launch { project_id, blueprint, title, goal, branch } => {
-                self.launch_from_stage(project_id, blueprint, title, goal, &branch, turn)
+            StageSwarmAction::Launch { stage, blueprint, title, goal, branch } => {
+                self.launch_from_stage(stage, blueprint, title, goal, branch.as_ref(), turn)
             }
             StageSwarmAction::Pause { run_id } => self.pause_from_stage(run_id, turn),
             StageSwarmAction::Resume { run_id } => self.resume_from_stage(run_id, turn),
@@ -82,25 +84,25 @@ impl SwarmDirector {
                 Ok(())
             }
             StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint } => {
-                let _ = federation::launch_fulfillment_swarm(self, &request_id, blueprint, None, turn)?;
+                let _ = federation::launch_fulfillment_swarm(self, request_id, blueprint, None, turn)?;
                 self.publish_stage_swarm_snapshot(turn)
             }
             StageSwarmAction::FulfillArtifactRequest { request_id, digest, source_head } => {
-                federation::fulfill_artifact_request(self, &request_id, digest, source_head, None, turn)?;
+                federation::fulfill_artifact_request(self, request_id, digest, source_head, None, turn)?;
                 self.publish_stage_swarm_snapshot(turn)
             }
             StageSwarmAction::DeclineArtifactRequest { request_id, reason } => {
-                federation::decline_artifact_request(self, &request_id, reason, None, turn)?;
+                federation::decline_artifact_request(self, request_id, reason, None, turn)?;
                 self.publish_stage_swarm_snapshot(turn)
             }
         }
     }
 
-    pub fn alloc_run_id(&mut self) -> Str {
+    pub fn alloc_run_id(&mut self) -> SwarmRunId {
         loop {
-            let candidate = text!("swarm-{}", self.next_run_seq);
+            let candidate = SwarmRunId::new(self.next_run_seq);
             self.next_run_seq = self.next_run_seq.saturating_add(1);
-            if !self.runs.contains_key(&candidate) {
+            if candidate != SwarmRunId::new(0) && !self.runs.contains_key(&candidate) {
                 return candidate;
             }
         }
@@ -108,25 +110,24 @@ impl SwarmDirector {
 
     fn launch_from_stage(
         &mut self,
-        project_id: Str,
+        stage: WorkspaceStageId,
         blueprint: aethereal_bloomery_swarm::SwarmBlueprint,
         title: Str,
         goal: Str,
-        branch: &Str,
+        branch: Option<&HeadRef>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let run_id = self.alloc_run_id();
         let resolved_title = if title.as_str().trim().is_empty() {
-            text!("{} · {}", blueprint_display_label(blueprint), run_id.as_str())
+            text!("{} · {run_id}", blueprint_display_label(blueprint))
         } else {
             title
         };
-        self.run_titles.insert(run_id.clone(), resolved_title);
+        self.run_titles.insert(run_id, resolved_title);
 
         let mut oracles = vec![OracleRef::labeled(Str::from_static("Zero clippy warnings & clean UiSandbox audit"))];
-        let trimmed_branch = branch.as_str().trim();
-        if !trimmed_branch.is_empty() {
-            oracles.push(OracleRef::labeled(text!("base_branch = {trimmed_branch}")));
+        if let Some(base_branch) = branch {
+            oracles.push(OracleRef::labeled(text!("Base branch: {base_branch}")));
         }
 
         let target_slice = if goal.as_str().trim().is_empty() {
@@ -139,14 +140,14 @@ impl SwarmDirector {
             return Ok(());
         }
 
-        let started = SwarmRunStarted { run_id, project_id, goal, graph };
+        let started = SwarmRunStarted { run_id, stage, goal, graph };
         self.enqueue_append(
             PendingAppend { events: vec![PendingEvent::RunStarted(Box::new(started))], ack: AppendAck::None },
             turn,
         )
     }
 
-    fn pause_from_stage(&mut self, run_id: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn pause_from_stage(&mut self, run_id: SwarmRunId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.runs.contains_key(&run_id) {
             return Ok(());
         }
@@ -154,7 +155,7 @@ impl SwarmDirector {
         self.enqueue_append(PendingAppend { events: vec![PendingEvent::RunPaused(paused)], ack: AppendAck::None }, turn)
     }
 
-    fn resume_from_stage(&mut self, run_id: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn resume_from_stage(&mut self, run_id: SwarmRunId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.runs.contains_key(&run_id) {
             return Ok(());
         }
@@ -165,12 +166,12 @@ impl SwarmDirector {
         )
     }
 
-    fn stop_from_stage(&mut self, run_id: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn stop_from_stage(&mut self, run_id: SwarmRunId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.runs.contains_key(&run_id) {
             return Ok(());
         }
         let mut events = Vec::new();
-        let cancel_reason = text!("Swarm run `{}` stopped by owner", run_id.as_str());
+        let cancel_reason = text!("Swarm run `{run_id}` stopped by owner");
         let sessions_to_cancel: Vec<SessionId> = self
             .slot_sessions
             .values()
@@ -183,7 +184,7 @@ impl SwarmDirector {
             }
             events.push(PendingEvent::SessionCancelled(SessionCancelled { session, reason: cancel_reason.clone() }));
         }
-        self.hibernate_run_slot_sessions(&run_id, turn)?;
+        self.hibernate_run_slot_sessions(run_id, turn)?;
         events.push(PendingEvent::RunCompleted(SwarmRunCompleted {
             run_id,
             summary: Str::from_static("Stopped by owner"),
@@ -193,7 +194,7 @@ impl SwarmDirector {
 
     fn post_directive_from_stage(
         &mut self,
-        run_id: Str,
+        run_id: SwarmRunId,
         target_node: Option<NodeId>,
         message: &Str,
         turn: &mut Turn<'_, Self>,
@@ -202,11 +203,11 @@ impl SwarmDirector {
         if trimmed.is_empty() || !self.runs.contains_key(&run_id) {
             return Ok(());
         }
-        let seq = self.alloc_board_seq(&run_id);
+        let seq = self.alloc_board_seq(run_id);
         let body =
             target_node.as_ref().map_or_else(|| Str::copy_str(trimmed), |node| text!("@{}: {trimmed}", node.as_str()));
         let mut events = vec![PendingEvent::BoardPosted(SwarmBoardPosted {
-            run_id: run_id.clone(),
+            run_id,
             seq,
             author: Str::from_static("owner"),
             kind: Str::from_static("directive"),
@@ -214,7 +215,7 @@ impl SwarmDirector {
             artifact_digests: Vec::new(),
         })];
         if let Some(node_id) = target_node {
-            if let Some(binding) = self.slot_sessions.get(&(run_id, node_id)) {
+            if let Some(binding) = self.slot_sessions.get(&SwarmSlotKey::new(run_id, node_id)) {
                 events.push(PendingEvent::UserPrompted(UserPrompted {
                     session: binding.session.clone(),
                     content: body,
@@ -227,7 +228,7 @@ impl SwarmDirector {
 
     fn inject_gate_from_stage(
         &mut self,
-        run_id: Str,
+        run_id: SwarmRunId,
         stage_id: aethereal_bloomery_swarm::StageId,
         after_node: NodeId,
         role: &Str,
@@ -301,7 +302,7 @@ impl SwarmDirector {
 
     fn update_node_model_from_stage(
         &mut self,
-        run_id: Str,
+        run_id: SwarmRunId,
         node_id: NodeId,
         provider: &Str,
         model: Str,
@@ -353,8 +354,8 @@ impl SwarmDirector {
 
     fn resolve_suggestion_from_stage(
         &mut self,
-        run_id: Str,
-        suggestion_id: Str,
+        run_id: SwarmRunId,
+        suggestion_id: SuggestionId,
         resolution: SuggestionResolution,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -384,8 +385,8 @@ impl SwarmDirector {
 
     fn answer_taste_fork_from_stage(
         &mut self,
-        run_id: Str,
-        fork_id: Str,
+        run_id: SwarmRunId,
+        fork_id: TasteForkId,
         choice: Str,
         approve_advance: bool,
         turn: &mut Turn<'_, Self>,

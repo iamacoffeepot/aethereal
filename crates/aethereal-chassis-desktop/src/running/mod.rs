@@ -504,10 +504,7 @@ impl Running {
     fn on_done(&mut self, done: Done) {
         self.flight = Flight::Idle;
         if done.resumed() {
-            self.idle_pacing = None;
-            if self.pacing.follows() {
-                self.drawing.ask_next();
-            }
+            self.wake_drawing();
         }
         match done {
             Done::Frame { acquired, snapshot, .. } => {
@@ -550,11 +547,10 @@ impl Running {
                     self.drawing.finish();
                 }
                 let _ = self.flush_deferred();
-                if self.idle_pacing.is_some() && self.drawing.is_dirty() {
-                    self.idle_pacing = None;
-                    if self.pacing.follows() {
-                        self.drawing.ask_next();
-                    }
+                let wake_for_dirty =
+                    self.drawing.is_dirty() && (self.idle_pacing.is_some() || self.drawing.has_due_redraw());
+                if wake_for_dirty {
+                    self.wake_drawing();
                 }
                 self.settle_need = SettleNeed::Due;
                 self.woken_while_busy = false;
@@ -565,11 +561,10 @@ impl Running {
                     self.drawing.finish();
                 }
                 let _ = self.flush_deferred();
-                if self.idle_pacing.is_some() && self.drawing.is_dirty() {
-                    self.idle_pacing = None;
-                    if self.pacing.follows() {
-                        self.drawing.ask_next();
-                    }
+                let wake_for_dirty =
+                    self.drawing.is_dirty() && (self.idle_pacing.is_some() || self.drawing.has_due_redraw());
+                if wake_for_dirty {
+                    self.wake_drawing();
                 }
                 self.last_settled = settled;
                 let woke = mem::take(&mut self.woken_while_busy);
@@ -620,7 +615,8 @@ impl Running {
             if !is_lookahead {
                 self.redraws = Redraws::Unheard;
             }
-            let skip_idle_redraw = !is_lookahead && self.idle_pacing.is_some() && !self.drawing.is_dirty();
+            let skip_idle_redraw =
+                should_skip_idle_redraw(is_lookahead, self.idle_pacing.is_some(), self.drawing.is_dirty());
             if !skip_idle_redraw {
                 if self.drawing.is_dirty() {
                     self.idle_pacing = None;
@@ -722,13 +718,27 @@ impl Running {
         Next::Wait
     }
 
+    /// Leaves idle pacing and resumes frame scheduling. When a showing window already holds `Redraw::Due`
+    /// (e.g. after an idle compositor redraw was skipped on Wayland without committing a buffer), promotes
+    /// `self.redraws` directly to `Redraws::Come` so the next tick draws immediately instead of blocking on a
+    /// duplicate compositor frame callback, and requests a redraw for any remaining undue windows.
+    fn wake_drawing(&mut self) -> bool {
+        self.idle_pacing = None;
+        let has_due = wake_redraws(&mut self.redraws, self.drawing.has_due_redraw());
+        if self.pacing.follows() {
+            self.drawing.ask_next_undue();
+        }
+        has_due
+    }
+
     /// What the loop does next while the program runs on its real clock.
     fn paced(&mut self, now: u64) -> Next {
         if self.idle_pacing.is_some() {
             if self.drawing.is_dirty() {
-                self.idle_pacing = None;
+                if self.wake_drawing() {
+                    return Next::Continue;
+                }
                 if self.pacing.follows() {
-                    self.drawing.ask_next();
                     return Next::Wait;
                 }
             } else if let Some(timer) = &mut self.idle_pacing {
@@ -741,6 +751,9 @@ impl Running {
                 }
                 return Next::LookAt(timer.due());
             }
+        } else if self.drawing.is_dirty() && self.drawing.has_due_redraw() {
+            self.wake_drawing();
+            return Next::Continue;
         }
         match self.pacing.due(now) {
             Due::Asked => self.unasked(now),
@@ -770,9 +783,22 @@ impl Running {
     }
 }
 
+/// Whether an incoming compositor redraw should be skipped while idle pacing is active and the renderer is clean.
+const fn should_skip_idle_redraw(is_lookahead: bool, idle_pacing_active: bool, is_dirty: bool) -> bool {
+    !is_lookahead && idle_pacing_active && !is_dirty
+}
+
+/// Promotes `redraws` to [`Redraws::Come`] when waking with a showing window that already holds `Redraw::Due`.
+const fn wake_redraws(redraws: &mut Redraws, has_due_redraw: bool) -> bool {
+    if has_due_redraw {
+        *redraws = Redraws::Come;
+    }
+    has_due_redraw
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DeferredEvents, Flight, Next, budget_spent, yielding};
+    use super::{DeferredEvents, Flight, Next, Redraws, budget_spent, should_skip_idle_redraw, wake_redraws, yielding};
 
     #[test]
     fn a_settle_that_ran_out_of_budget_takes_the_windows_events_at_once() {
@@ -815,5 +841,28 @@ mod tests {
         assert_eq!(deferred.resizes, vec![(w0, 1440, 860), (w1, 400, 300)]);
         assert_eq!(deferred.redraws, vec![(w0, 25)]);
         assert_eq!(deferred.destroyed, vec![w1]);
+    }
+
+    #[test]
+    fn waking_after_skipped_idle_redraw_promotes_due_window_immediately() {
+        // Catches Wayland idle-pacing redraw deadlocks where a skipped RedrawRequested leaves a window holding
+        // Redraw::Due without committing a buffer, and waking on dirty fails to promote Redraws::Come immediately.
+        let mut redraws = Redraws::Come;
+        let window_holds_due = true;
+
+        // Clean idle tick consumes Redraws::Come and skips drawing, leaving the window holding Redraw::Due.
+        assert_eq!(redraws, Redraws::Come);
+        assert!(should_skip_idle_redraw(false, true, false));
+        redraws = Redraws::Unheard;
+
+        // Once the renderer becomes dirty, waking with a due window immediately sets Redraws::Come.
+        assert!(!should_skip_idle_redraw(false, true, true));
+        assert!(wake_redraws(&mut redraws, window_holds_due));
+        assert_eq!(redraws, Redraws::Come);
+
+        // Waking when no window holds Redraw::Due leaves Redraws::Unheard so ask_next waits for the compositor.
+        let mut no_due_redraws = Redraws::Unheard;
+        assert!(!wake_redraws(&mut no_due_redraws, false));
+        assert_eq!(no_due_redraws, Redraws::Unheard);
     }
 }

@@ -5,7 +5,7 @@
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, diff, review};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
-use aethereal_bloomery_journal::{Blob, Ref, Seq};
+use aethereal_bloomery_journal::{Blob, ProjectId, Ref, Seq, StageId};
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, PlanCrateGraph, PublishBuild,
     RequestBuild, WaitForBuild,
@@ -108,9 +108,21 @@ pub enum MergePhase {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.pending_action")]
 pub enum PendingAction {
-    EnterPreview { patch_id: u64, pin: Option<DeployPin> },
-    ExitPreview { outcome: ExitPreviewOutcome },
-    Merge { patch_id: u64, crate_dir: Str, branch_tree: Ref<Tree>, branch_build: Seq, pin: Option<DeployPin> },
+    EnterPreview {
+        patch_id: u64,
+        pin: Option<DeployPin>,
+    },
+    ExitPreview {
+        outcome: ExitPreviewOutcome,
+    },
+    Merge {
+        patch_id: u64,
+        stage: StageId,
+        crate_dir: Str,
+        branch_tree: Ref<Tree>,
+        branch_build: Seq,
+        pin: Option<DeployPin>,
+    },
 }
 
 /// In-flight Review action executing against `Tools` at a known revision.
@@ -127,6 +139,7 @@ pub enum ActiveAction {
     },
     Merge {
         patch_id: u64,
+        stage: StageId,
         crate_dir: Str,
         branch_tree: Ref<Tree>,
         branch_build: Seq,
@@ -157,6 +170,7 @@ struct EnterPreviewContext {
 struct MergeContext {
     revision: u64,
     patch_id: u64,
+    stage: StageId,
     crate_dir: Str,
     branch_tree: Ref<Tree>,
     branch_build: Seq,
@@ -170,6 +184,7 @@ impl MergeContext {
             revision: self.revision,
             action: ActiveAction::Merge {
                 patch_id: self.patch_id,
+                stage: self.stage,
                 crate_dir: self.crate_dir,
                 branch_tree: self.branch_tree,
                 branch_build: self.branch_build,
@@ -334,15 +349,18 @@ fn merge_context(state: &ActionState) -> Option<MergeContext> {
     };
 
     match action {
-        ActiveAction::Merge { patch_id, crate_dir, branch_tree, branch_build, pin, phase } => Some(MergeContext {
-            revision: *revision,
-            patch_id: *patch_id,
-            crate_dir: crate_dir.clone(),
-            branch_tree: *branch_tree,
-            branch_build: *branch_build,
-            pin: pin.clone(),
-            phase: phase.clone(),
-        }),
+        ActiveAction::Merge { patch_id, stage, crate_dir, branch_tree, branch_build, pin, phase } => {
+            Some(MergeContext {
+                revision: *revision,
+                patch_id: *patch_id,
+                stage: *stage,
+                crate_dir: crate_dir.clone(),
+                branch_tree: *branch_tree,
+                branch_build: *branch_build,
+                pin: pin.clone(),
+                phase: phase.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -400,6 +418,7 @@ fn start_merge_patch(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Queu
 
     let pending = PendingAction::Merge {
         patch_id: id,
+        stage: record.patch.stage,
         crate_dir: record.crate_dir.clone(),
         branch_tree: record.tree,
         branch_build: record.build,
@@ -449,7 +468,7 @@ fn begin_with_revision(
 
             dispatch_publish_rollback(bridge, turn)
         }
-        PendingAction::Merge { patch_id, crate_dir, branch_tree, branch_build, pin } => {
+        PendingAction::Merge { patch_id, stage, crate_dir, branch_tree, branch_build, pin } => {
             let keep_preview_pin = match (&bridge.preview_state, &pin) {
                 (PreviewState::Active { pin: PreviewPin::Pinned(active), .. }, Some(merge_pin)) => {
                     active == &merge_pin.name
@@ -461,6 +480,7 @@ fn begin_with_revision(
                 revision,
                 action: ActiveAction::Merge {
                     patch_id,
+                    stage,
                     crate_dir,
                     branch_tree,
                     branch_build,
@@ -662,7 +682,7 @@ fn dispatch_merge_into_main(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueB
         return finish_action(bridge, turn);
     };
 
-    let req = MergeBranch { from: branch, into: Str::copy_str(MAIN_SOURCE.symbol().as_str()) };
+    let req = MergeBranch { from: branch.to_ref_name(), into: Str::copy_str(MAIN_SOURCE.symbol().as_str()) };
     call_tool(bridge, &req, ActionStep::MergeIntoMain, turn)
 }
 
@@ -832,8 +852,12 @@ fn after_list_screens_for_merge(
     };
 
     let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
+    let stage = ctx.stage.project().unwrap_or_else(|| match pin_spec.name.key().as_str() {
+        "sandbox" => ProjectId::SANDBOX,
+        _ => ProjectId::PONG,
+    });
     let persisted = StagePinned {
-        name: Str::copy_str(pin_spec.name.key().as_str()),
+        stage,
         kind: kind.clone(),
         layer: to_stage_pin_layer(layer.unwrap_or(PinLayer::Board)),
         at: pin_spec.at,

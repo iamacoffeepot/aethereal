@@ -356,16 +356,17 @@ pub fn on_head_moved(view: &mut AgentView, moved: HeadMoved) -> bool {
         view.main_commit = Some(commit);
         return !view.agents.is_empty();
     }
-    let branch_name = Str::copy_str(moved.symbol.as_str());
-    view.branch_commits.insert(branch_name.clone(), commit);
-    if view.main_commit == Some(commit) {
-        for record in view.agents.values_mut() {
-            if record.branch == branch_name {
+    view.branch_commits.insert(moved.symbol, commit);
+    let mut matched = false;
+    for record in view.agents.values_mut() {
+        if record.branch.to_symbol().ok().as_ref() == Some(&moved.symbol) {
+            if view.main_commit == Some(commit) {
                 record.base_commit = Some(commit);
             }
+            matched = true;
         }
     }
-    view.agents.values().any(|record| record.branch == branch_name)
+    matched
 }
 
 fn truncate_summary(raw: &str, max_bytes: usize) -> Str {
