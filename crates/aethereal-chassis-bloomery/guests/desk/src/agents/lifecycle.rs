@@ -14,9 +14,9 @@ use aethereal_bloomery_desk_ui::thread::Thread;
 use aethereal_bloomery_llm::{SessionId, SessionQuery, SessionView};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
 use aethereal_bloomery_stage::{
-    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageThoughtLevel,
+    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId, StageThoughtLevel,
 };
-use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentTimelineItem, AgentView};
+use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentTimelineItem, AgentView, agent_wire_session_id};
 use aethereal_data::{Str, to_bytes};
 
 impl Desk {
@@ -32,8 +32,8 @@ impl Desk {
         self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         self.active_agent = target;
-        let project = Str::copy_str(self.active_stage_id());
-        self.remember_project_agent(project.as_str(), target);
+        let project = self.active_stage_id();
+        self.remember_project_agent(project, target);
         self.agent_notice = AgentConnectionNotice::Healthy;
         self.selected_profile = Str::empty();
         self.selected_model = SessionModelChoice::ProviderDefault;
@@ -52,7 +52,7 @@ impl Desk {
             }
             ActiveAgent::Agent(agent_id) => {
                 if let Some(summary) = self.stage_hub.agents.iter().find(|agent| agent.id == agent_id).cloned() {
-                    if let Ok(session) = SessionId::parse(summary.session.as_str()) {
+                    if let Ok(session) = agent_wire_session_id(summary.session) {
                         self.subscribe_agent_stream(session, turn)?;
                     }
                     if summary.phase == StageAgentPhase::Running {
@@ -76,7 +76,8 @@ impl Desk {
     }
 
     /// Pops `agent_id` out into the full-stage `StageLens::Agent` canvas and snaps the right chat dock back to Main.
-    pub fn pop_agent_to_stage(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn pop_agent_to_stage(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.open_agent_stage = OpenAgentStage::Agent(agent_id);
         self.stage_agent_timeline.clear();
         self.set_active_lens(StageLens::Agent { agent_id }, turn)?;
@@ -98,11 +99,16 @@ impl Desk {
     }
 
     /// Queries `AgentView::ById` for `agent_id` (either for the right dock or full-stage `StageLens::Agent`).
-    pub fn query_agent_detail(&self, agent_id: u64, for_stage: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn query_agent_detail(
+        &self,
+        agent_id: AgentId,
+        for_stage: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         if self.is_sandbox() {
             return Ok(());
         }
-        let query = AgentQuery::ById { agent_id: AgentId(agent_id), max_timeline: super::MAX_AGENT_TIMELINE_ITEMS };
+        let query = AgentQuery::ById { agent_id, max_timeline: super::MAX_AGENT_TIMELINE_ITEMS };
         if let Ok(encoded) = to_bytes(&query) {
             if let Ok(handle) = turn.put(encoded) {
                 turn.to(path::<Reactors>(())).ask(
@@ -117,7 +123,7 @@ impl Desk {
     /// Applies an [`AgentDetail`] answer from `AgentView` into either the right chat dock or `StageLens::Agent`.
     pub fn apply_agent_detail(
         &mut self,
-        agent_id: u64,
+        agent_id: AgentId,
         for_stage: bool,
         detail: &AgentDetail,
         turn: &mut Turn<'_, Self>,
@@ -188,7 +194,11 @@ impl Desk {
 
     /// Pre-subscribes `Desk` to the next generation's ACP stream when sending a follow-up prompt to a stopped or
     /// faulted peer agent, so live tokens from the recovered generation arrive without a gap.
-    pub fn presubscribe_agent_prompt_session(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn presubscribe_agent_prompt_session(
+        &mut self,
+        agent_id: AgentId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         if self.is_sandbox() {
             return Ok(());
         }
@@ -198,7 +208,7 @@ impl Desk {
             .iter()
             .find(|agent| agent.id == agent_id)
             .filter(|agent| matches!(agent.phase, StageAgentPhase::Stopped | StageAgentPhase::Faulted))
-            .and_then(|agent| AgentId(agent_id).session_id(agent.generation.saturating_add(1)).ok());
+            .and_then(|agent| agent_wire_session_id(agent.session.next_generation()).ok());
         if let Some(session) = next_session {
             self.subscribe_agent_stream(session, turn)?;
         }
@@ -242,7 +252,7 @@ impl Desk {
         self.unsubscribe_followed_agent_stream(turn)?;
         let draft_id = self.next_draft_agent_id;
         self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);
-        let project = Str::copy_str(self.active_stage_id());
+        let project = self.active_stage_id();
         let profile = if self.last_used_agent_config.profile.is_empty() {
             let effective = self.effective_profile_name();
             if effective.is_empty() {
@@ -262,10 +272,10 @@ impl Desk {
             model: model.clone(),
             effort,
         });
-        let project_key = Str::copy_str(self.active_stage_id());
+        let project_key = self.active_stage_id();
         self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
         self.active_agent = ActiveAgent::Draft(draft_id);
-        self.remember_project_agent(project_key.as_str(), ActiveAgent::Draft(draft_id));
+        self.remember_project_agent(project_key, ActiveAgent::Draft(draft_id));
         self.selected_profile = profile.clone();
         self.selected_model = model;
         self.effort = effort;
@@ -301,13 +311,9 @@ impl Desk {
         self.last_used_agent_config.model = draft.model.clone();
         self.last_used_agent_config.effort = draft.effort;
         let title = super::timeline::auto_title_from_prompt(prompt.as_str());
-        let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(0);
-        self.pending_draft_bind = PendingDraftBind::Awaiting {
-            draft_id,
-            project: draft.project.clone(),
-            title: title.clone(),
-            known_max_agent_id,
-        };
+        let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
+        self.pending_draft_bind =
+            PendingDraftBind::Awaiting { draft_id, project: draft.project, title: title.clone(), known_max_agent_id };
         let thought_level = match draft.effort {
             EffortLevel::Low => StageThoughtLevel::Low,
             EffortLevel::Med => StageThoughtLevel::Medium,
@@ -316,7 +322,10 @@ impl Desk {
         let outbound_prompt = self.outbound_request_text(prompt);
         let action = StageAgentAction::Create {
             title,
-            scope: StageAgentScope::Project(draft.project),
+            scope: match draft.project {
+                StageId::Void => StageAgentScope::General,
+                StageId::Project(p) => StageAgentScope::Project(p),
+            },
             profile,
             model: draft.model.to_wire(),
             thought_level,
@@ -337,7 +346,10 @@ impl Desk {
         let matches_draft_project = |agent: &&aethereal_bloomery_stage::StageAgentSummary| {
             agent.id > known_max_agent_id
                 && agent.roster == StageAgentRoster::Active
-                && matches!(&agent.scope, StageAgentScope::Project(proj) if *proj == project)
+                && match project {
+                    StageId::Void => agent.scope == StageAgentScope::General,
+                    StageId::Project(p) => agent.scope == StageAgentScope::Project(p),
+                }
         };
         let matched = self
             .stage_hub
@@ -346,7 +358,7 @@ impl Desk {
             .filter(matches_draft_project)
             .find(|agent| agent.title == title)
             .or_else(|| self.stage_hub.agents.iter().find(matches_draft_project))
-            .map(|agent| (agent.id, agent.session.clone()));
+            .map(|agent| (agent.id, agent.session));
         let Some((agent_id, session_str)) = matched else {
             return Ok(());
         };
@@ -377,7 +389,7 @@ impl Desk {
         }
         if self.active_agent == ActiveAgent::Draft(draft_id) {
             self.active_agent = ActiveAgent::Agent(agent_id);
-            if let Ok(session_id) = SessionId::parse(session_str.as_str()) {
+            if let Ok(session_id) = agent_wire_session_id(session_str) {
                 self.subscribe_agent_stream(session_id, turn)?;
             }
         }
@@ -466,7 +478,10 @@ impl Desk {
             return Ok(());
         };
         let next_scope = match &agent.scope {
-            StageAgentScope::General => StageAgentScope::Project(Str::copy_str(self.active_stage_id())),
+            StageAgentScope::General => match self.active_stage_id() {
+                StageId::Void => StageAgentScope::General,
+                StageId::Project(p) => StageAgentScope::Project(p),
+            },
             StageAgentScope::Project(_) => StageAgentScope::General,
         };
         let action = StageAgentAction::Rescope { agent_id: agent.id, scope: next_scope };
@@ -490,7 +505,7 @@ impl Desk {
     }
 
     /// Restores an archived/recent agent back to the Active bar and opens it in the right dock.
-    pub fn restore_and_open_agent(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn restore_and_open_agent(&mut self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.send_stage_command(
             &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Active }),
             turn,

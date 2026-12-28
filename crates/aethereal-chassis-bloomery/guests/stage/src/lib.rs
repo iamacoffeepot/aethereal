@@ -14,6 +14,9 @@ mod swarm;
 mod tools;
 mod upgrade;
 
+pub use aethereal_bloomery_journal::{
+    AgentId, AgentSessionId, BoardStage, HeadRef, LensPin, ProjectId, StageId, SwarmRunId,
+};
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
@@ -34,8 +37,8 @@ pub use review::{
     VisualComparisonInput, blob_ref_from_digest, build_swarm_visual_review_card,
 };
 pub use sabi::{
-    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
+    AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
+    CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
 pub use swarm::{
     StageArtifactRequest, StageArtifactRequestStatus, StageSwarmAction, StageSwarmBoardPost, StageSwarmEdge,
@@ -52,54 +55,15 @@ pub use tools::{
 pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 
 use aethereal_actor::{Beginning, Conforms, Ended, Fault, Held, Reply, Speaks, Subscribers, Turn, actor, protocol};
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{Bound, Plain, Str};
 use core::mem;
 use std::collections::BTreeMap;
-
-/// Built-in pinned stage id for the Void home canvas and Bloomery Studio self-modification project.
-pub const VOID_STAGE_ID: &str = "void";
-
-/// Whether `stage_id` names the built-in pinned Void project.
-#[must_use]
-pub fn is_void_stage(stage_id: &str) -> bool {
-    stage_id == VOID_STAGE_ID
-}
-
-/// Parses the trailing numeric index from a generated `"stage-<N>"` identifier.
-#[must_use]
-pub fn parse_stage_number(stage_id: &str) -> Option<u32> {
-    stage_id.strip_prefix("stage-")?.parse::<u32>().ok()
-}
-
-/// Curated Studio-flavored adjectives paired with [`STAGE_CODENAME_NOUNS`] (coprime lengths 29 × 23 = 667 unique names).
-const STAGE_CODENAME_ADJECTIVES: [&str; 29] = [
-    "Bubble", "Amber", "Paper", "Mossy", "Cedar", "Velvet", "Mist", "Lantern", "Pebble", "Clover", "Bento", "Matcha",
-    "Coral", "Indigo", "Plum", "Mochi", "Solar", "Ginkgo", "Cloud", "Breeze", "Tide", "Frost", "Honey", "Cinder",
-    "Sakura", "Jade", "Saffron", "Dewdrop", "Starlit",
-];
-
-/// Curated charming creature/nature nouns paired with [`STAGE_CODENAME_ADJECTIVES`] (coprime lengths 29 × 23 = 667).
-const STAGE_CODENAME_NOUNS: [&str; 23] = [
-    "Shiba", "Kitsune", "Crane", "Tanuki", "Koi", "Finch", "Otter", "Moth", "Wren", "Fox", "Panda", "Sparrow", "Gecko",
-    "Heron", "Badger", "Cicada", "Firefly", "Newt", "Owl", "Rabbit", "Turtle", "Swallow", "Cat",
-];
-
-/// Maps a 1-based stage number (`stage-1`, `stage-2`, …) to a playful, deterministic two-word codename
-/// (e.g. `1 => "Bubble Shiba"`, `2 => "Amber Kitsune"`, `6 => "Velvet Finch"`), avoiding collisions across
-/// `1..=667` via coprime adjective/noun cycle lengths.
-#[must_use]
-pub fn stage_codename(number: u32) -> Str {
-    let index = usize::try_from(number.saturating_sub(1)).unwrap_or(0);
-    let adjective = STAGE_CODENAME_ADJECTIVES[index % STAGE_CODENAME_ADJECTIVES.len()];
-    let noun = STAGE_CODENAME_NOUNS[index % STAGE_CODENAME_NOUNS.len()];
-    text!("{adjective} {noun}")
-}
 
 /// Constructs the built-in pinned Void [`StageState`] entry.
 #[must_use]
 pub fn void_stage_state(active: bool) -> StageState {
     StageState {
-        id: Str::from_static(VOID_STAGE_ID),
+        id: StageId::Void,
         title: Str::from_static("Void"),
         summary: Str::from_static("Bloomery Studio · Home canvas & main app"),
         actions: Vec::new(),
@@ -133,7 +97,7 @@ pub struct StageAction {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.state")]
 pub struct StageState {
-    pub id: Str,
+    pub id: StageId,
     pub title: Str,
     pub summary: Str,
     pub actions: Vec<StageAction>,
@@ -160,7 +124,7 @@ pub enum WorkerPhase {
 #[kind(name = "bloomery.stage.worker_job")]
 pub struct WorkerJob {
     pub id: u64,
-    pub stage: Str,
+    pub stage: StageId,
     pub intent: Str,
     pub phase: WorkerPhase,
     pub detail: Str,
@@ -200,10 +164,10 @@ impl PatchDiffStats {
 #[kind(name = "bloomery.stage.queued_patch")]
 pub struct QueuedPatch {
     pub id: u64,
-    pub stage: Str,
+    pub stage: StageId,
     pub title: Str,
     pub summary: Str,
-    pub branch: Str,
+    pub branch: HeadRef,
     pub files_touched: Str,
     pub merge_status: MergeStatus,
     pub merge_error: Str,
@@ -219,7 +183,7 @@ pub struct QueuedPatch {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.hub_snapshot")]
 pub struct StageHubSnapshot {
-    pub active_stage: Str,
+    pub active_stage: StageId,
     pub stages: Vec<StageState>,
     pub agents: Vec<StageAgentSummary>,
     pub workers: Vec<WorkerJob>,
@@ -234,7 +198,7 @@ pub struct StageHubSnapshot {
 impl Default for StageHubSnapshot {
     fn default() -> Self {
         Self {
-            active_stage: Str::from_static(VOID_STAGE_ID),
+            active_stage: StageId::Void,
             stages: Vec::new(),
             agents: Vec::new(),
             workers: Vec::new(),
@@ -252,14 +216,14 @@ impl Default for StageHubSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.control")]
 pub enum StageControl {
-    /// Selects which stage id is foreground (`"void"` means the calm Void home project).
-    SetActiveStage(Str),
+    /// Selects which `Board` target is foreground (`Void`, `Scratchpad`, or `Project(id)`).
+    SetActiveStage(BoardStage),
     /// Pauses or resumes simulation and game hotkeys on `stage`.
-    SetPaused { stage: Str, paused: bool },
+    SetPaused { stage: ProjectId, paused: bool },
     /// Advances `stage` by `count` deterministic 1/60s frames.
-    StepFrames { stage: Str, count: u32 },
+    StepFrames { stage: ProjectId, count: u32 },
     /// Fires one project-declared [`StageAction`] on `stage`.
-    TriggerAction { stage: Str, action: Str },
+    TriggerAction { stage: ProjectId, action: Str },
     /// Switches themed void/stage surfaces between Sumi Dark (`true`) and Washi Light (`false`).
     SetThemeDark(bool),
 }
@@ -278,40 +242,40 @@ pub enum BackdropControl {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.bus_command")]
 pub enum StageBusCommand {
-    /// Selects which hosted stage is foreground (`"void"` selects the built-in Void project).
-    SelectStage(Str),
-    /// Overrides the active `Board` pin without changing the selected project (for example, `"scratchpad"`).
-    SetLensPin(Option<Str>),
+    /// Selects which hosted stage is foreground (`StageId::Void` selects the built-in Void project).
+    SelectStage(StageId),
+    /// Overrides the active `Board` lens without changing the selected project.
+    SetLensPin(LensPin),
     CreateBlankStage {
         title: Str,
     },
-    /// Creates a fresh blank stage allocating an ID strictly above `min_number` and every stage ID known to `StageBus`.
+    /// Creates a fresh blank stage allocating an ID strictly above `min_project` and every stage ID known to `StageBus`.
     CreateBlankStageAt {
         title: Str,
-        min_number: u32,
+        min_project: ProjectId,
     },
     /// Registers a cold-restored `CorkBoard` stage pin if it has not yet reported live state to `StageBus`.
     RegisterRestoredStage {
-        id: Str,
+        id: ProjectId,
         title: Str,
     },
     /// Registers (or updates) an imported `.bloom` project stage so it appears in the Projects sidebar, optionally
     /// activating it in the foreground.
     RegisterImportedStage {
-        id: Str,
+        id: ProjectId,
         title: Str,
         summary: Str,
         activate: bool,
     },
     RenameStage {
-        id: Str,
+        id: ProjectId,
         title: Str,
     },
     SetStageRect(Option<StageRect>),
     SetPaused(bool),
     StepFrames(u32),
     TriggerAction {
-        stage: Str,
+        stage: ProjectId,
         action: Str,
     },
     CancelWorker(u64),
@@ -321,7 +285,7 @@ pub enum StageBusCommand {
     SetSteeringCadence(SteeringCadence),
     RecordAttentionVerdict {
         patch_id: u64,
-        frame_id: Str,
+        frame_id: AttentionFrameId,
         fingerprint: Str,
         verdict: AttentionVerdict,
     },
@@ -331,8 +295,8 @@ pub enum StageBusCommand {
     Agent(StageAgentAction),
     Git(StageGitAction),
     Swarm(StageSwarmAction),
-    /// Dismisses a failed stage-upgrade notice for `stage_name` so it stays hidden across Desk reloads.
-    DismissStageUpgrade(Str),
+    /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
+    DismissStageUpgrade(ProjectId),
 }
 
 /// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `CorkBoard`.
@@ -340,7 +304,7 @@ pub enum StageBusCommand {
 #[kind(name = "bloomery.stage.frame_update")]
 pub enum StageFrameUpdate {
     SetRect(Option<StageRect>),
-    SetActivePin(Option<Str>),
+    SetActivePin(BoardStage),
 }
 
 /// User queue/review commands forwarded from [`StageBus`] to the host `QueueBridge`.
@@ -352,7 +316,7 @@ pub enum StageQueueAction {
     DiscardPatch(u64),
     CompletePatch(u64),
     SetSteeringCadence(SteeringCadence),
-    RecordAttentionVerdict { patch_id: u64, frame_id: Str, fingerprint: Str, verdict: AttentionVerdict },
+    RecordAttentionVerdict { patch_id: u64, frame_id: AttentionFrameId, fingerprint: Str, verdict: AttentionVerdict },
     ReviewAudioPreview(ReviewAudioCommand),
     LoadPatchFileDiff { request_id: u64, patch_id: u64, path: Str },
     Agent(StageAgentAction),
@@ -438,27 +402,6 @@ type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
 type SwarmBridgeHearing = (StageSwarmAction,);
 
-/// Optional lens pin override tracked by [`StageBus`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.lens_pin_override")]
-enum LensPinOverride {
-    None,
-    Pin(Str),
-}
-
-impl LensPinOverride {
-    fn from_option(value: Option<Str>) -> Self {
-        value.map_or(Self::None, Self::Pin)
-    }
-
-    fn as_option(&self) -> Option<Str> {
-        match self {
-            Self::None => None,
-            Self::Pin(pin) => Some(pin.clone()),
-        }
-    }
-}
-
 /// Current stage viewport rectangle tracked by [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.rect_state")]
@@ -501,8 +444,8 @@ pub struct StageBus {
     git_bridges: Subscribers<GitBridgeHearing>,
     swarm_bridges: Subscribers<SwarmBridgeHearing>,
     stage_tools: tools::StageToolsRegistry,
-    active_stage: Str,
-    lens_pin: LensPinOverride,
+    active_stage: StageId,
+    lens_pin: LensPin,
     stage_rect: StageRectState,
     stage_states: Vec<StageState>,
     agents: Vec<StageAgentSummary>,
@@ -513,40 +456,41 @@ pub struct StageBus {
     runtime_settings: StageAgentRuntimeSettings,
     git_remotes: Vec<StageGitRemoteStatus>,
     swarm: StageSwarmSnapshot,
-    title_overrides: Vec<(Str, Str)>,
-    next_blank_stage: u32,
+    title_overrides: Vec<(ProjectId, Str)>,
+    next_blank_stage: ProjectId,
     theme_dark: bool,
     backdrop_visible: bool,
     next_file_diff_request: u64,
     pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
-    stage_upgrades: BTreeMap<Str, StageUpgradeNotice>,
+    stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
 }
 
 impl StageBus {
-    fn active_board_pin(&self) -> Option<Str> {
-        if let LensPinOverride::Pin(pin) = &self.lens_pin {
-            return Some(pin.clone());
+    fn active_board_pin(&self) -> BoardStage {
+        if self.lens_pin == LensPin::Scratchpad {
+            return BoardStage::Scratchpad;
         }
-
-        if is_void_stage(self.active_stage.as_str()) {
-            return None;
-        }
-
+        let StageId::Project(project) = self.active_stage else {
+            return BoardStage::Void;
+        };
         let is_blank = self.stage_states.iter().any(|item| item.id == self.active_stage && item.is_blank);
         if is_blank {
-            None
+            BoardStage::Void
         } else {
-            Some(self.active_stage.clone())
+            BoardStage::Project(project)
         }
     }
 
-    fn effective_stage_target(&self) -> Str {
-        self.lens_pin.as_option().unwrap_or_else(|| self.active_stage.clone())
+    fn effective_stage_target(&self) -> BoardStage {
+        match self.lens_pin {
+            LensPin::Scratchpad => BoardStage::Scratchpad,
+            LensPin::Stage => BoardStage::from_stage(self.active_stage),
+        }
     }
 
     fn snapshot(&self) -> StageHubSnapshot {
         StageHubSnapshot {
-            active_stage: self.active_stage.clone(),
+            active_stage: self.active_stage,
             stages: self.stage_states.clone(),
             agents: self.agents.clone(),
             workers: self.workers.clone(),
@@ -640,46 +584,57 @@ impl StageBus {
         Ok(())
     }
 
-    fn next_available_blank_stage_number(&self, min_number: u32) -> u32 {
-        let mut next = self.next_blank_stage.max(min_number).max(1);
-        let bump = |candidate: &str, acc: &mut u32| {
-            if let Some(num) = parse_stage_number(candidate) {
-                *acc = (*acc).max(num.saturating_add(1));
-            }
+    fn next_available_project_id(&self, min_project: ProjectId) -> ProjectId {
+        let mut next = self.next_blank_stage.max(min_project).max(ProjectId::new(1));
+        let bump = |project: ProjectId, acc: &mut ProjectId| {
+            *acc = (*acc).max(project.next());
         };
         for state in &self.stage_states {
-            bump(state.id.as_str(), &mut next);
+            if let Some(project) = state.id.project() {
+                bump(project, &mut next);
+            }
         }
-        for stage_name in self.stage_upgrades.keys() {
-            bump(stage_name.as_str(), &mut next);
+        for &project in self.stage_upgrades.keys() {
+            bump(project, &mut next);
         }
         for agent in &self.agents {
-            if let StageAgentScope::Project(project) = &agent.scope {
-                bump(project.as_str(), &mut next);
+            if let StageAgentScope::Project(project) = agent.scope {
+                bump(project, &mut next);
             }
         }
         for worker in &self.workers {
-            bump(worker.stage.as_str(), &mut next);
+            if let Some(project) = worker.stage.project() {
+                bump(project, &mut next);
+            }
         }
         for patch in &self.patches {
-            bump(patch.stage.as_str(), &mut next);
+            if let Some(project) = patch.stage.project() {
+                bump(project, &mut next);
+            }
         }
-        for (stage_id, _) in &self.title_overrides {
-            bump(stage_id.as_str(), &mut next);
+        for &(project, _) in &self.title_overrides {
+            bump(project, &mut next);
         }
         for run in &self.swarm.runs {
-            bump(run.project_id.as_str(), &mut next);
+            if let Some(project) = run.stage.project() {
+                bump(project, &mut next);
+            }
         }
         next
     }
 
-    fn create_blank_stage(&mut self, title: &Str, min_number: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let number = self.next_available_blank_stage_number(min_number);
-        self.next_blank_stage = number.saturating_add(1);
-        let id = text!("stage-{number}");
+    fn create_blank_stage(
+        &mut self,
+        title: &Str,
+        min_project: ProjectId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let project = self.next_available_project_id(min_project);
+        self.next_blank_stage = project.next();
+        let id = StageId::Project(project);
         let trimmed = title.as_str().trim();
         let resolved_title = if trimmed.is_empty() {
-            stage_codename(number)
+            project.codename()
         } else {
             Str::copy_str(trimmed)
         };
@@ -687,7 +642,7 @@ impl StageBus {
             state.active = false;
         }
         self.stage_states.push(StageState {
-            id: id.clone(),
+            id,
             title: resolved_title,
             summary: Str::from_static("Blank stage · Ready to build"),
             actions: Vec::new(),
@@ -696,29 +651,30 @@ impl StageBus {
             tick: 0,
             is_blank: true,
         });
-        self.active_stage = id.clone();
-        self.lens_pin = LensPinOverride::None;
-        turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(None))?;
-        turn.to(&self.stages).send(&StageControl::SetActiveStage(id))?;
+        self.active_stage = id;
+        self.lens_pin = LensPin::Stage;
+        turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(BoardStage::Void))?;
+        turn.to(&self.stages).send(&StageControl::SetActiveStage(BoardStage::Project(project)))?;
         self.broadcast_snapshot(turn)
     }
 
-    fn register_restored_stage(&mut self, id: Str, title: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(num) = parse_stage_number(id.as_str()) {
-            self.next_blank_stage = self.next_blank_stage.max(num.saturating_add(1));
-        }
-        if is_void_stage(id.as_str()) || self.stage_states.iter().any(|state| state.id == id) {
+    fn register_restored_stage(
+        &mut self,
+        project: ProjectId,
+        title: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.next_blank_stage = self.next_blank_stage.max(project.next());
+        let id = StageId::Project(project);
+        if self.stage_states.iter().any(|state| state.id == id) {
             return Ok(());
         }
-        let override_title =
-            self.title_overrides.iter().find(|(stage_id, _)| stage_id == &id).map(|(_, label)| label.clone());
+        let override_title = self.title_overrides.iter().find(|(k, _)| *k == project).map(|(_, label)| label.clone());
         let resolved_title = override_title.unwrap_or_else(|| {
-            if !title.as_str().trim().is_empty() {
-                title
-            } else if let Some(num) = parse_stage_number(id.as_str()) {
-                stage_codename(num)
+            if title.as_str().trim().is_empty() {
+                project.codename()
             } else {
-                id.clone()
+                title
             }
         });
         let active = self.active_stage == id;
@@ -732,20 +688,22 @@ impl StageBus {
             tick: 0,
             is_blank: false,
         });
-        self.stage_states.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
+        self.stage_states.sort_by_key(|state| state.id);
         self.broadcast_snapshot(turn)
     }
 
     fn register_imported_stage(
         &mut self,
-        id: Str,
+        project: ProjectId,
         title: Str,
         summary: Str,
         activate: bool,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        self.next_blank_stage = self.next_blank_stage.max(project.next());
+        let id = StageId::Project(project);
         let resolved_title = if title.as_str().trim().is_empty() {
-            id.clone()
+            project.codename()
         } else {
             title
         };
@@ -760,7 +718,7 @@ impl StageBus {
             existing.is_blank = false;
         } else {
             self.stage_states.push(StageState {
-                id: id.clone(),
+                id,
                 title: resolved_title,
                 summary: resolved_summary,
                 actions: Vec::new(),
@@ -769,23 +727,23 @@ impl StageBus {
                 tick: 0,
                 is_blank: false,
             });
+            self.stage_states.sort_by_key(|state| state.id);
         }
         if activate {
             for state in &mut self.stage_states {
                 state.active = state.id == id;
             }
-            self.active_stage = id.clone();
-            self.lens_pin = LensPinOverride::None;
-            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(Some(id.clone())))?;
-            turn.to(&self.stages).send(&StageControl::SetActiveStage(id))?;
+            self.active_stage = id;
+            self.lens_pin = LensPin::Stage;
+            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(BoardStage::Project(project)))?;
+            turn.to(&self.stages).send(&StageControl::SetActiveStage(BoardStage::Project(project)))?;
         }
         self.broadcast_snapshot(turn)
     }
 
     fn set_active_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let stage = self.active_stage.clone();
-        if !is_void_stage(stage.as_str()) {
-            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
+        if let StageId::Project(stage) = self.active_stage {
+            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == self.active_stage) {
                 state.paused = paused;
             }
             turn.to(&self.stages).send(&StageControl::SetPaused { stage, paused })?;
@@ -796,9 +754,8 @@ impl StageBus {
 
     fn step_active_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let steps = count.clamp(1, 300);
-        let stage = self.active_stage.clone();
-        if !is_void_stage(stage.as_str()) {
-            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
+        if let StageId::Project(stage) = self.active_stage {
+            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == self.active_stage) {
                 state.tick = state.tick.saturating_add(u64::from(steps));
             }
             turn.to(&self.stages).send(&StageControl::StepFrames { stage, count: steps })?;
@@ -807,35 +764,30 @@ impl StageBus {
         Ok(())
     }
 
-    fn select_stage_command(&mut self, target: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let resolved = if target.is_empty() {
-            Str::from_static(VOID_STAGE_ID)
-        } else {
-            target
-        };
-        self.active_stage = resolved.clone();
-        self.lens_pin = LensPinOverride::None;
+    fn select_stage_command(&mut self, target: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.active_stage = target;
+        self.lens_pin = LensPin::Stage;
         for state in &mut self.stage_states {
-            state.active = state.id == resolved;
+            state.active = state.id == target;
         }
         let board_pin = self.active_board_pin();
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
-        turn.to(&self.stages).send(&StageControl::SetActiveStage(resolved))?;
+        turn.to(&self.stages).send(&StageControl::SetActiveStage(BoardStage::from_stage(target)))?;
         self.broadcast_snapshot(turn)
     }
 
-    fn rename_stage(&mut self, id: &Str, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn rename_stage(&mut self, project: ProjectId, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let trimmed = title.as_str().trim();
         if trimmed.is_empty() {
             return Ok(());
         }
         let renamed = Str::copy_str(trimmed);
-        if let Some((_, existing_override)) = self.title_overrides.iter_mut().find(|(k, _)| k == id) {
+        if let Some((_, existing_override)) = self.title_overrides.iter_mut().find(|(k, _)| *k == project) {
             *existing_override = renamed.clone();
         } else {
-            self.title_overrides.push((id.clone(), renamed.clone()));
+            self.title_overrides.push((project, renamed.clone()));
         }
-        if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == *id) {
+        if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == StageId::Project(project)) {
             state.title = renamed;
         }
         self.broadcast_snapshot(turn)
@@ -855,8 +807,8 @@ impl StageBus {
             git_bridges: Subscribers::new(),
             swarm_bridges: Subscribers::new(),
             stage_tools: tools::StageToolsRegistry::new(),
-            active_stage: Str::from_static(VOID_STAGE_ID),
-            lens_pin: LensPinOverride::None,
+            active_stage: StageId::Void,
+            lens_pin: LensPin::Stage,
             stage_rect: StageRectState::Unlaid,
             stage_states: vec![void_stage_state(true)],
             agents: Vec::new(),
@@ -868,7 +820,7 @@ impl StageBus {
             git_remotes: Vec::new(),
             swarm: StageSwarmSnapshot::default(),
             title_overrides: Vec::new(),
-            next_blank_stage: 1,
+            next_blank_stage: ProjectId::new(1),
             theme_dark: true,
             backdrop_visible: true,
             next_file_diff_request: 1,
@@ -1031,11 +983,11 @@ impl StageBus {
     #[tell]
     fn report_stage_upgrade(&mut self, notice: StageUpgradeNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match &notice.state {
-            StageUpgradeState::Rebuilding { stage_name, .. } | StageUpgradeState::Failed { stage_name, .. } => {
-                self.stage_upgrades.insert(stage_name.clone(), notice.clone());
+            StageUpgradeState::Rebuilding { stage, .. } | StageUpgradeState::Failed { stage, .. } => {
+                self.stage_upgrades.insert(*stage, notice.clone());
             }
-            StageUpgradeState::Ready { stage_name } => {
-                self.stage_upgrades.remove(stage_name);
+            StageUpgradeState::Ready { stage } => {
+                self.stage_upgrades.remove(stage);
             }
         }
         turn.to(&self.observers).send(&notice)?;
@@ -1056,14 +1008,17 @@ impl StageBus {
     #[tell]
     fn report_state(&mut self, mut state: StageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let prev_pin = self.active_board_pin();
-        if let Some((_, custom_title)) = self.title_overrides.iter().find(|(id, _)| *id == state.id) {
-            state.title = custom_title.clone();
+        if let Some(project) = state.id.project() {
+            self.next_blank_stage = self.next_blank_stage.max(project.next());
+            if let Some((_, custom_title)) = self.title_overrides.iter().find(|(id, _)| *id == project) {
+                state.title = custom_title.clone();
+            }
         }
         if let Some(existing) = self.stage_states.iter_mut().find(|item| item.id == state.id) {
             *existing = state;
         } else {
             self.stage_states.push(state);
-            self.stage_states.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
+            self.stage_states.sort_by_key(|item| item.id);
         }
         let next_pin = self.active_board_pin();
         if next_pin != prev_pin {
@@ -1078,8 +1033,7 @@ impl StageBus {
             StageBusCommand::SelectStage(target) => {
                 self.select_stage_command(target, turn)?;
             }
-            StageBusCommand::SetLensPin(pin) => {
-                let next_pin = LensPinOverride::from_option(pin);
+            StageBusCommand::SetLensPin(next_pin) => {
                 if self.lens_pin != next_pin {
                     self.lens_pin = next_pin;
                     let board_pin = self.active_board_pin();
@@ -1089,10 +1043,10 @@ impl StageBus {
                 }
             }
             StageBusCommand::CreateBlankStage { title } => {
-                self.create_blank_stage(&title, 1, turn)?;
+                self.create_blank_stage(&title, ProjectId::new(1), turn)?;
             }
-            StageBusCommand::CreateBlankStageAt { title, min_number } => {
-                self.create_blank_stage(&title, min_number, turn)?;
+            StageBusCommand::CreateBlankStageAt { title, min_project } => {
+                self.create_blank_stage(&title, min_project, turn)?;
             }
             StageBusCommand::RegisterRestoredStage { id, title } => {
                 self.register_restored_stage(id, title, turn)?;
@@ -1101,7 +1055,7 @@ impl StageBus {
                 self.register_imported_stage(id, title, summary, activate, turn)?;
             }
             StageBusCommand::RenameStage { id, title } => {
-                self.rename_stage(&id, &title, turn)?;
+                self.rename_stage(id, &title, turn)?;
             }
             StageBusCommand::SetStageRect(rect) => {
                 self.stage_rect = StageRectState::from_option(rect);
@@ -1158,8 +1112,8 @@ impl StageBus {
             StageBusCommand::Swarm(action) => {
                 self.dispatch_swarm_action(&action, turn)?;
             }
-            StageBusCommand::DismissStageUpgrade(stage_name) => {
-                self.stage_upgrades.remove(&stage_name);
+            StageBusCommand::DismissStageUpgrade(stage) => {
+                self.stage_upgrades.remove(&stage);
             }
         }
         Ok(())
@@ -1176,7 +1130,7 @@ impl StageBus {
 
     #[tell]
     fn withdraw_stage_tools(&mut self, withdraw: WithdrawStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.stage_tools.withdraw(withdraw.stage_id.as_str(), turn)
+        self.stage_tools.withdraw(withdraw.project, turn)
     }
 
     #[tell]
@@ -1185,7 +1139,7 @@ impl StageBus {
         subscribe: SubscribeStageTools,
         turn: &mut Turn<'_, Self, Speaks<StageToolsHearing>>,
     ) -> Result<(), Fault> {
-        self.stage_tools.subscribe_stage(subscribe.stage_id.as_str(), turn)
+        self.stage_tools.subscribe_stage(subscribe.project, turn)
     }
 
     #[tell]
@@ -1194,7 +1148,7 @@ impl StageBus {
         unsubscribe: UnsubscribeStageTools,
         turn: &mut Turn<'_, Self, Speaks<StageToolsHearing>>,
     ) -> Result<(), Fault> {
-        self.stage_tools.unsubscribe_stage(unsubscribe.stage_id.as_str(), turn);
+        self.stage_tools.unsubscribe_stage(unsubscribe.project, turn);
         Ok(())
     }
 
@@ -1266,9 +1220,10 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        BackdropControl, OfferStageTools, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest,
-        StageHubSnapshot, StageRuntimeFault, StageState, StageToolsOffered, StageUpgradeNotice, StageUpgradeState,
-        SubscribeBackdrop, SubscribeObserver, SubscribeStage, VOID_STAGE_ID, WithdrawStageTools,
+        BackdropControl, BoardStage, HeadRef, OfferStageTools, ProjectId, StageBus, StageBusCommand, StageBusConfig,
+        StageControl, StageGuest, StageHubSnapshot, StageId, StageRuntimeFault, StageState, StageToolsOffered,
+        StageUpgradeNotice, StageUpgradeState, SubscribeBackdrop, SubscribeObserver, SubscribeStage,
+        WithdrawStageTools,
     };
     use aethereal_actor::{
         Answered, Beginning, Conforms, Ended, Fault, Listed, Speaks, Subscribers, Turn, actor, path,
@@ -1354,7 +1309,7 @@ mod tests {
         assert_eq!(
             harness.state(stage)?.received,
             vec![
-                StageControl::SetActiveStage(Str::from_static(VOID_STAGE_ID)),
+                StageControl::SetActiveStage(BoardStage::Void),
                 StageControl::SetThemeDark(true),
                 StageControl::SetThemeDark(false),
             ],
@@ -1432,7 +1387,7 @@ mod tests {
         fn begin(_: NarrowStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             let bus = path::<StageBus>(()).protocol::<StageGuest>();
             let state = StageState {
-                id: Str::from_static("narrow-demo"),
+                id: StageId::Project(ProjectId::new(42)),
                 title: Str::from_static("Narrow Demo"),
                 summary: Str::from_static("Connected via StageGuest"),
                 actions: Vec::new(),
@@ -1442,7 +1397,7 @@ mod tests {
                 is_blank: false,
             };
             let offer = OfferStageTools {
-                stage_id: Str::from_static("narrow-demo"),
+                project: ProjectId::new(42),
                 tools: vec![ToolSheet::json::<StageBusConfig>(
                     Str::from_static("ping_stage"),
                     Str::from_static("Ping narrow demo"),
@@ -1476,7 +1431,7 @@ mod tests {
             if let Answered::Yes(reply) = answered {
                 self.offered.push(reply);
                 let bus = path::<StageBus>(()).protocol::<StageGuest>();
-                turn.to(bus).send(&WithdrawStageTools { stage_id: Str::from_static("narrow-demo") })?;
+                turn.to(bus).send(&WithdrawStageTools { project: ProjectId::new(42) })?;
             }
             Ok(())
         }
@@ -1489,7 +1444,7 @@ mod tests {
     struct EvolvedStageBus {
         stages: Subscribers<(StageControl,)>,
         reported: Vec<StageState>,
-        withdrawn: Vec<Str>,
+        withdrawn: Vec<ProjectId>,
         extra_v2_generation: u64,
     }
 
@@ -1508,7 +1463,7 @@ mod tests {
         ) -> Result<(), Fault> {
             let who = *turn.from();
             if self.stages.subscribe(turn, who) {
-                turn.to(who).send(&StageControl::SetActiveStage(Str::from_static("narrow-demo")))?;
+                turn.to(who).send(&StageControl::SetActiveStage(BoardStage::Project(ProjectId::new(42))))?;
             }
             Ok(())
         }
@@ -1529,7 +1484,7 @@ mod tests {
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
         fn withdraw_stage_tools(&mut self, withdraw: WithdrawStageTools) -> Result<(), Fault> {
-            self.withdrawn.push(withdraw.stage_id);
+            self.withdrawn.push(withdraw.project);
             Ok(())
         }
 
@@ -1558,17 +1513,17 @@ mod tests {
 
         let rebuilding = StageUpgradeNotice {
             state: StageUpgradeState::Rebuilding {
-                stage_name: Str::from_static("my-stage"),
+                stage: ProjectId::new(5),
                 kind: Str::from_static("bloomery.my_stage"),
-                branch: Str::from_static("engine/main"),
+                branch: HeadRef::EngineMain,
                 crate_dir: Str::from_static("crates/my-stage"),
             },
         };
         let failed = StageUpgradeNotice {
             state: StageUpgradeState::Failed {
-                stage_name: Str::from_static("broken-stage"),
+                stage: ProjectId::new(6),
                 kind: Str::from_static("bloomery.broken"),
-                branch: Str::from_static("branch/desk-broken"),
+                branch: HeadRef::Branch(Str::from_static("desk-broken")),
                 crate_dir: Str::from_static("crates/broken-stage"),
                 diagnostics: Str::from_static("error[E0425]: cannot find value"),
             },
@@ -1596,7 +1551,7 @@ mod tests {
         let obs = obs_harness.root::<ObserverProbe>();
 
         obs_harness.tell(obs_bus, &rebuilding)?;
-        let ready = StageUpgradeNotice { state: StageUpgradeState::Ready { stage_name: Str::from_static("my-stage") } };
+        let ready = StageUpgradeNotice { state: StageUpgradeState::Ready { stage: ProjectId::new(5) } };
         obs_harness.tell(obs_bus, &ready)?;
         obs_harness.tell(obs_bus, &failed)?;
         obs_harness.settle();
@@ -1604,7 +1559,7 @@ mod tests {
         assert_eq!(obs_harness.state(obs)?.upgrades, vec![rebuilding, ready, failed]);
         assert!(obs_harness.state(obs)?.faults.is_empty());
 
-        obs_harness.tell(obs_bus, &StageBusCommand::DismissStageUpgrade(Str::from_static("broken-stage")))?;
+        obs_harness.tell(obs_bus, &StageBusCommand::DismissStageUpgrade(ProjectId::new(6)))?;
         obs_harness.settle();
         assert!(obs_harness.state(obs_bus)?.stage_upgrades.is_empty());
 
@@ -1630,7 +1585,7 @@ mod tests {
         let bus = harness.root::<StageBus>();
 
         assert_eq!(harness.state(stage)?.offered, vec![StageToolsOffered::Accepted { revision: 1 }]);
-        assert!(harness.state(bus)?.stage_states.iter().any(|item| item.id.as_str() == "narrow-demo"));
+        assert!(harness.state(bus)?.stage_states.iter().any(|item| item.id == StageId::Project(ProjectId::new(42))));
 
         // Against an evolved StageBus that dropped every Desk/Queue/Backdrop/Upgrade handler and added private fields,
         // NarrowStage still resolves by KindKey + StageGuest::RELYING and communicates cleanly.
@@ -1648,11 +1603,11 @@ mod tests {
         let evolved_stage = evolved_harness.root::<NarrowStage>();
         let stage_state = evolved_harness.state(evolved_stage)?;
         assert_eq!(stage_state.offered, vec![StageToolsOffered::Accepted { revision: 1 }]);
-        assert_eq!(stage_state.controls, vec![StageControl::SetActiveStage(Str::from_static("narrow-demo"))]);
+        assert_eq!(stage_state.controls, vec![StageControl::SetActiveStage(BoardStage::Project(ProjectId::new(42)))]);
 
         let bus_state = evolved_harness.state(evolved_bus)?;
         assert_eq!(bus_state.reported.len(), 1);
-        assert_eq!(bus_state.withdrawn, vec![Str::from_static("narrow-demo")]);
+        assert_eq!(bus_state.withdrawn, vec![ProjectId::new(42)]);
         assert_eq!(bus_state.extra_v2_generation, 2);
 
         Ok(())
@@ -1661,16 +1616,15 @@ mod tests {
     #[test]
     fn stage_codename_is_deterministic_distinct_and_replaces_boring_stage_numbers() {
         // Catches duplicate default codenames across the first 500+ projects or regressions back to "Stage N".
-        use crate::stage_codename;
         use std::collections::BTreeSet;
 
-        assert_eq!(stage_codename(1).as_str(), "Bubble Shiba");
-        assert_eq!(stage_codename(6).as_str(), "Velvet Finch");
-        assert_ne!(stage_codename(6).as_str(), "Stage 6");
+        assert_eq!(ProjectId::new(1).codename().as_str(), "Bubble Shiba");
+        assert_eq!(ProjectId::new(6).codename().as_str(), "Velvet Finch");
+        assert_ne!(ProjectId::new(6).codename().as_str(), "Stage 6");
 
         let mut seen = BTreeSet::new();
         for number in 1..=600_u32 {
-            let name = stage_codename(number);
+            let name = ProjectId::new(number).codename();
             assert!(!name.as_str().starts_with("Stage "), "unexpected boring title for {number}: {name}");
             assert!(seen.insert(name.clone()), "collision at stage-{number}: {name}");
         }

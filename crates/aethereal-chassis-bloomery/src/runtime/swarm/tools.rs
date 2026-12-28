@@ -9,7 +9,7 @@ use crate::runtime::swarm::{
     AppendAck, ArtifactReadContext, INPUT_BYTES, PendingAppend, PendingEvent, PendingImageRead, SwarmDirector,
 };
 use aethereal_actor::{Answered, Fault, Reply, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
+use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ProjectId, ReadArtifact, SwarmRunId};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{
     ReadArtifactImage, ReadArtifactImageOutput, SwarmBoardAck, SwarmBoardSlice, SwarmPostBoard, SwarmProposeSuggestion,
@@ -18,8 +18,8 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_swarm::{
     NodeId, NodeKind, NodePhase, PanelVerdict, QuorumRule, SwarmArtifactRequested, SwarmBoardPosted,
-    SwarmNodeTransitioned, SwarmRunCompleted, SwarmSuggestionProposed, SwarmTasteForkRaised, SwarmVerdictRecorded,
-    Verdict, VerdictKind, aggregate_panel_verdicts, format_summary_with_metrics, select_gate_visual_rounds,
+    SwarmNodeTransitioned, SwarmRunCompleted, SwarmSlotKey, SwarmSuggestionProposed, SwarmTasteForkRaised,
+    SwarmVerdictRecorded, TasteForkId, Verdict, VerdictKind, aggregate_panel_verdicts, select_gate_visual_rounds,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, ToolSpec};
@@ -55,7 +55,7 @@ fn handle_read_board(
     };
 
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
 
     let max_items = usize::try_from(request.limit).unwrap_or(usize::MAX);
@@ -79,10 +79,10 @@ fn handle_post_board(
     };
 
     if !director.runs.contains_key(&request.run_id) {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     }
 
-    let seq = director.alloc_board_seq(&request.run_id);
+    let seq = director.alloc_board_seq(request.run_id);
     let author = if request.kind.as_str() == "owner" {
         Str::from_static("owner")
     } else {
@@ -122,19 +122,19 @@ fn handle_submit_artifact(
     };
 
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
     if state.graph.node(&request.node_id).is_none() {
         return Ok(Reply::Now(Called::Refused(text!(
             "unknown node `{}` in run `{}`",
             request.node_id.as_str(),
-            request.run_id.as_str()
+            request.run_id
         ))));
     }
 
     let mut artifact_digests = request.artifact_digests;
-    let slot_session =
-        director.slot_sessions.get(&(request.run_id.clone(), request.node_id.clone())).map(|b| b.session.clone());
+    let slot_key = SwarmSlotKey::new(request.run_id, request.node_id.clone());
+    let slot_session = director.slot_sessions.get(&slot_key).map(|b| b.session.clone());
     if let Some(session) = slot_session {
         for captured in director.take_session_captured_digests(&session) {
             if !artifact_digests.contains(&captured) {
@@ -142,15 +142,15 @@ fn handle_submit_artifact(
             }
         }
     }
-    let summary = format_summary_with_metrics(request.summary.as_str(), &request.metrics);
     let note = text!("Recorded artifact submission for node `{}`", request.node_id.as_str());
     let event = SwarmNodeTransitioned {
         run_id: request.run_id,
         node_id: request.node_id,
         phase: NodePhase::Done,
         branch: request.branch,
-        summary,
+        summary: request.summary,
         artifact_digests,
+        metrics: request.metrics,
     };
     let output_bytes = to_bytes(&SwarmSubmissionAck { accepted: true, note })?;
     let (held, later) = turn.hold();
@@ -178,13 +178,13 @@ fn handle_submit_verdict(
     };
 
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
     let Some(node) = state.graph.node(&request.gate_id) else {
         return Ok(Reply::Now(Called::Refused(text!(
             "unknown gate `{}` in run `{}`",
             request.gate_id.as_str(),
-            request.run_id.as_str()
+            request.run_id
         ))));
     };
     let (required_panel_size, quorum_rule) = match &node.kind {
@@ -197,7 +197,7 @@ fn handle_submit_verdict(
             return Ok(Reply::Now(Called::Refused(text!(
                 "node `{}` in run `{}` is not an ExpertGate",
                 request.gate_id.as_str(),
-                request.run_id.as_str()
+                request.run_id
             ))));
         }
     };
@@ -218,7 +218,7 @@ fn handle_submit_verdict(
         do_not_regress: request.do_not_regress,
     };
 
-    let panel_key = (request.run_id.clone(), request.gate_id.clone());
+    let panel_key = SwarmSlotKey::new(request.run_id, request.gate_id.clone());
     let bucket = director.pending_panel_verdicts.entry(panel_key.clone()).or_default();
     if let Some(existing) = bucket.iter_mut().find(|item| item.judge_id == verdict.judge_id) {
         *existing = verdict;
@@ -257,7 +257,7 @@ fn handle_submit_verdict(
 #[allow(clippy::too_many_arguments, reason = "panel quorum finalization bundles validated gate metadata")]
 fn finalize_panel_quorum(
     director: &mut SwarmDirector,
-    run_id: Str,
+    run_id: SwarmRunId,
     gate_id: NodeId,
     quorum_rule: QuorumRule,
     collected_count: usize,
@@ -284,7 +284,7 @@ fn finalize_panel_quorum(
         aggregated.rework_votes,
         aggregated.taste_fork_votes
     );
-    let board_seq = director.alloc_board_seq(&run_id);
+    let board_seq = director.alloc_board_seq(run_id);
     let board_kind = if aggregated.kind == VerdictKind::Analysis {
         Str::from_static("analysis")
     } else {
@@ -292,7 +292,7 @@ fn finalize_panel_quorum(
     };
     let board_body = format_verdict_board_body(verdict_label, &aggregated, verdicts);
     events.push(PendingEvent::BoardPosted(SwarmBoardPosted {
-        run_id: run_id.clone(),
+        run_id,
         seq: board_seq,
         author: gate_id.0.clone(),
         kind: board_kind,
@@ -300,12 +300,12 @@ fn finalize_panel_quorum(
         artifact_digests: stage_digests.clone(),
     }));
     events.push(PendingEvent::VerdictRecorded(SwarmVerdictRecorded {
-        run_id: run_id.clone(),
+        run_id,
         gate_id: gate_id.clone(),
         verdict: aggregated,
     }));
     if is_taste_fork {
-        let fork_id = text!("fork-{}-{total_turns}", gate_id.as_str());
+        let fork_id = TasteForkId::new(gate_id.clone(), total_turns);
         events.push(PendingEvent::TasteForkRaised(SwarmTasteForkRaised {
             run_id,
             fork_id,
@@ -405,7 +405,7 @@ fn handle_propose_suggestion(
     };
 
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
 
     let normalized_key = request.dedupe_key.as_str().trim().to_ascii_lowercase();
@@ -413,18 +413,18 @@ fn handle_propose_suggestion(
         .suggestions
         .iter()
         .find(|item| item.category == request.category && item.dedupe_key.as_str() == normalized_key)
-        .map(|item| item.suggestion_id.clone());
-    let existing_pending = director.find_pending_suggestion_id(&request.run_id, request.category, &normalized_key);
+        .map(|item| item.suggestion_id);
+    let existing_pending = director.find_pending_suggestion_id(request.run_id, request.category, &normalized_key);
     let existing_id = existing_folded.or(existing_pending);
 
     let (suggestion_id, deduplicated) = match existing_id {
         Some(id) => (id, true),
-        None => (director.alloc_suggestion_id(&request.run_id), false),
+        None => (director.alloc_suggestion_id(request.run_id), false),
     };
 
     let event = SwarmSuggestionProposed {
         run_id: request.run_id,
-        suggestion_id: suggestion_id.clone(),
+        suggestion_id,
         category: request.category,
         dedupe_key: request.dedupe_key,
         title: request.title,
@@ -457,19 +457,19 @@ fn handle_publish_report(
     };
 
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
     if state.graph.node(&request.node_id).is_none() {
         return Ok(Reply::Now(Called::Refused(text!(
             "unknown node `{}` in run `{}`",
             request.node_id.as_str(),
-            request.run_id.as_str()
+            request.run_id
         ))));
     }
 
-    let seq = director.alloc_board_seq(&request.run_id);
+    let seq = director.alloc_board_seq(request.run_id);
     let board_post = SwarmBoardPosted {
-        run_id: request.run_id.clone(),
+        run_id: request.run_id,
         seq,
         author: request.node_id.0.clone(),
         kind: Str::from_static("report"),
@@ -477,12 +477,13 @@ fn handle_publish_report(
         artifact_digests: Vec::new(),
     };
     let node_done = SwarmNodeTransitioned {
-        run_id: request.run_id.clone(),
+        run_id: request.run_id,
         node_id: request.node_id,
         phase: NodePhase::Done,
         branch: None,
         summary: request.title.clone(),
         artifact_digests: Vec::new(),
+        metrics: Vec::new(),
     };
     let completed = SwarmRunCompleted { run_id: request.run_id, summary: request.title };
     let output_bytes = to_bytes(&SwarmReportAck { seq })?;
@@ -624,10 +625,10 @@ fn handle_request_artifact(
         }
     };
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
-    if request.target_project.as_str().trim().is_empty() {
-        return Ok(Reply::Now(Called::Refused(Str::from_static("`target_project` must not be empty"))));
+    if request.target_project == ProjectId::new(0) {
+        return Ok(Reply::Now(Called::Refused(Str::from_static("`target_project` must be non-zero"))));
     }
     if request.specification.as_str().trim().is_empty() {
         return Ok(Reply::Now(Called::Refused(Str::from_static("`specification` must not be empty"))));
@@ -636,7 +637,7 @@ fn handle_request_artifact(
         return Ok(Reply::Now(Called::Refused(text!(
             "unknown node `{}` in run `{}`",
             request.node_id.as_str(),
-            request.run_id.as_str()
+            request.run_id
         ))));
     }
     if let Some(mount_path) = &request.mount_path {
@@ -645,12 +646,12 @@ fn handle_request_artifact(
         }
     }
 
-    let request_id = director.alloc_request_id(&request.run_id);
+    let request_id = director.alloc_request_id(request.run_id);
     let event = SwarmArtifactRequested {
         run_id: request.run_id,
-        request_id: request_id.clone(),
+        request_id,
         requesting_node: request.node_id,
-        target_project: request.target_project.clone(),
+        target_project: request.target_project,
         specification: request.specification,
         fulfilled_digest: None,
         oracle_constraints: request.oracle_constraints,
@@ -658,13 +659,9 @@ fn handle_request_artifact(
         source_head: None,
     };
     let ack = SwarmRequestArtifactAck {
-        request_id: request_id.clone(),
+        request_id,
         parked: true,
-        note: text!(
-            "Routed federated request `{}` to `{}` inbox",
-            request_id.as_str(),
-            request.target_project.as_str()
-        ),
+        note: text!("Routed federated request `{request_id}` to `{}` inbox", request.target_project),
     };
     let output_bytes = to_bytes(&ack)?;
     let (held, later) = turn.hold();

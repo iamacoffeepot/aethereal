@@ -3,7 +3,8 @@
 
 use crate::critique::{CritiqueCard, InfoFence};
 use crate::mounts::PinnedMount;
-use aethereal_data::{Digest, Evolve, Plain, Str, text};
+use aethereal_bloomery_journal::{ProjectId, SwarmRunId};
+use aethereal_data::{Digest, Evolve, Key, Plain, Str, text};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::error::Error;
@@ -59,6 +60,162 @@ impl NodeId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+}
+
+impl Key for StageId {}
+
+impl Key for NodeId {}
+
+/// Composite typed key identifying one spawned ACP slot (`(run, node)`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[kind(name = "bloomery.swarm.slot_key")]
+pub struct SwarmSlotKey {
+    /// Owning swarm run identifier.
+    pub run: SwarmRunId,
+    /// Node identifier within that run's graph.
+    pub node: NodeId,
+}
+
+impl Key for SwarmSlotKey {}
+
+impl SwarmSlotKey {
+    /// Constructs a slot key from its run and node identifiers.
+    #[must_use]
+    pub const fn new(run: SwarmRunId, node: NodeId) -> Self {
+        Self { run, node }
+    }
+}
+
+impl fmt::Display for SwarmSlotKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.run, self.node.as_str())
+    }
+}
+
+/// Typed identifier for one escalated `TasteFork` decision card.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[kind(name = "bloomery.swarm.taste_fork_id")]
+pub struct TasteForkId {
+    /// Originating gate node identifier.
+    pub gate: NodeId,
+    /// Monotonic turn or sequence counter within the run.
+    pub turn: u32,
+}
+
+impl Key for TasteForkId {}
+
+impl TasteForkId {
+    /// Constructs a taste-fork identifier from its gate and turn counter.
+    #[must_use]
+    pub const fn new(gate: NodeId, turn: u32) -> Self {
+        Self { gate, turn }
+    }
+}
+
+impl fmt::Display for TasteForkId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.gate.as_str(), self.turn)
+    }
+}
+
+/// Typed identifier for one cross-project federated artifact request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[kind(name = "bloomery.swarm.artifact_request_id")]
+pub struct ArtifactRequestId {
+    /// Requesting swarm run identifier.
+    pub run: SwarmRunId,
+    /// 1-based monotonic request sequence assigned by the host director.
+    pub seq: u64,
+}
+
+impl Key for ArtifactRequestId {}
+
+impl ArtifactRequestId {
+    /// Constructs an artifact request identifier from its requesting run and sequence number.
+    #[must_use]
+    pub const fn new(run: SwarmRunId, seq: u64) -> Self {
+        Self { run, seq }
+    }
+
+    /// Default local mount path inside the requesting swarm's isolated branch.
+    #[must_use]
+    pub fn default_mount_path(self) -> Str {
+        text!("mounts/r{}-{}", self.run.raw(), self.seq)
+    }
+}
+
+impl fmt::Display for ArtifactRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#req{}", self.run, self.seq)
+    }
+}
+
+/// Typed identifier for one background `Watcher` suggestion row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
+#[kind(name = "bloomery.swarm.suggestion_id")]
+pub struct SuggestionId {
+    /// Owning swarm run identifier.
+    pub run: SwarmRunId,
+    /// 1-based monotonic suggestion sequence assigned by the host director.
+    pub seq: u64,
+}
+
+impl Key for SuggestionId {}
+
+impl SuggestionId {
+    /// Constructs a suggestion identifier from its owning run and sequence number.
+    #[must_use]
+    pub const fn new(run: SwarmRunId, seq: u64) -> Self {
+        Self { run, seq }
+    }
+}
+
+impl fmt::Display for SuggestionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#sug{}", self.run, self.seq)
+    }
+}
+
+/// Structured numeric ceiling or floor attached to an [`OracleRef`] (fixed-point micro-units so `Eq` and `Plain` hold).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Plain, Evolve)]
+#[kind(name = "bloomery.swarm.oracle_threshold")]
+pub struct OracleThreshold {
+    /// Normalized canonical metric key matching [`crate::visual::MetricReadout::name`].
+    pub key: Str,
+    /// Human-readable metric display label (for example `"Triangles"`, `"Frame Time"`).
+    pub display_name: Str,
+    /// Spelled-out or standard unit label (for example `"tris"`, `"millis"`, `"%"`).
+    pub unit: Str,
+    /// Fixed-point numeric threshold scaled by `1_000_000` (`1.0` => `1_000_000`).
+    pub limit_micros: i64,
+    /// Concise human-formatted bound text (for example `"260000"`, `"1.0"`).
+    pub limit_text: Str,
+    /// Whether passing values must be greater than or equal to `limit_micros`.
+    pub higher_is_better: bool,
+}
+
+impl OracleThreshold {
+    /// Fixed-point scaling factor (`1e6`) for [`Self::limit_micros`].
+    pub const MICROS_PER_UNIT: f64 = 1_000_000.0;
+
+    /// Constructs a structured upper-bound threshold (`actual <= limit`).
+    #[must_use]
+    pub const fn max(key: Str, display_name: Str, unit: Str, limit_micros: i64, limit_text: Str) -> Self {
+        Self { key, display_name, unit, limit_micros, limit_text, higher_is_better: false }
+    }
+
+    /// Constructs a structured lower-bound threshold (`actual >= limit`).
+    #[must_use]
+    pub const fn min(key: Str, display_name: Str, unit: Str, limit_micros: i64, limit_text: Str) -> Self {
+        Self { key, display_name, unit, limit_micros, limit_text, higher_is_better: true }
+    }
+
+    /// Numeric bound converted back to `f64` for comparison against worker metric readouts.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, reason = "metric bounds are bounded human-scale quantities")]
+    pub fn limit_value(&self) -> f64 {
+        (self.limit_micros as f64) / Self::MICROS_PER_UNIT
     }
 }
 
@@ -144,25 +301,34 @@ impl SlotConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.oracle_ref")]
 pub struct OracleRef {
-    /// Human-readable label (for example, `"refs/cast_reference_sheet.png"` or `"frame_budget_millis = 1.0"`).
+    /// Human-readable label (for example, `"refs/cast_reference_sheet.png"` or `"Frame Time <= 1.0 millis"`).
     pub label: Str,
     /// Optional content-addressed BLAKE3 digest pinning a read-only cross-project or local artifact.
     pub pinned_digest: Option<Digest>,
-    /// Optional source project id when mounted read-only from another isolated project.
-    pub source_project: Option<Str>,
+    /// Optional source project when mounted read-only from another isolated project.
+    pub source_project: Option<ProjectId>,
+    /// Optional structured numeric ceiling or floor evaluated without string splitting.
+    #[evolve(default)]
+    pub threshold: Option<OracleThreshold>,
 }
 
 impl OracleRef {
-    /// Creates an unpinned symbolic oracle reference (such as a budget or local project path).
+    /// Creates an unpinned symbolic oracle reference (such as a local project path or prose requirement).
     #[must_use]
-    pub fn labeled(label: Str) -> Self {
-        Self { label, pinned_digest: None, source_project: None }
+    pub const fn labeled(label: Str) -> Self {
+        Self { label, pinned_digest: None, source_project: None, threshold: None }
+    }
+
+    /// Creates a structured numeric-threshold oracle reference.
+    #[must_use]
+    pub const fn with_threshold(label: Str, threshold: OracleThreshold) -> Self {
+        Self { label, pinned_digest: None, source_project: None, threshold: Some(threshold) }
     }
 
     /// Creates a read-only BLAKE3-pinned cross-project artifact mount.
     #[must_use]
-    pub fn pinned(label: Str, source_project: Str, digest: Digest) -> Self {
-        Self { label, pinned_digest: Some(digest), source_project: Some(source_project) }
+    pub const fn pinned(label: Str, source_project: ProjectId, digest: Digest) -> Self {
+        Self { label, pinned_digest: Some(digest), source_project: Some(source_project), threshold: None }
     }
 }
 

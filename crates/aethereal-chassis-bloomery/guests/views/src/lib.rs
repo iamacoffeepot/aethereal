@@ -17,11 +17,11 @@ mod version;
 mod view;
 
 pub use agent::{
-    AGENT_SESSION_PREFIX, AgentAnswer, AgentConfig, AgentConfigChanged, AgentCreated, AgentDetail, AgentGeneration,
-    AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed, AgentPatchLinked, AgentPhase, AgentPinned,
-    AgentPrompted, AgentQuery, AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged, AgentRosterSnapshot,
-    AgentRosterState, AgentScope, AgentSummary, AgentThoughtLevel, AgentTimelineItem, AgentView,
-    DEFAULT_ACTIVE_LRU_CAP, LinkedPatch, is_agent_session,
+    AgentAnswer, AgentConfig, AgentConfigChanged, AgentCreated, AgentDetail, AgentGeneration, AgentGenerationOpened,
+    AgentId, AgentModelChoice, AgentPatchClosed, AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentQuery,
+    AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged, AgentRosterSnapshot, AgentRosterState, AgentScope,
+    AgentSessionId, AgentSummary, AgentThoughtLevel, AgentTimelineItem, AgentView, DEFAULT_ACTIVE_LRU_CAP, HeadRef,
+    LinkedPatch, ProjectId, StageId, SwarmRunId, agent_wire_session_id,
 };
 pub use branch::{BranchHead, BranchQuery, BranchSnapshot, BranchView, desk_branch, is_source_head};
 pub use build::{

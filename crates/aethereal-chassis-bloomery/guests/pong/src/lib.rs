@@ -7,7 +7,9 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D arcade physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageGuest, StageState, SubscribeStage};
+use aethereal_bloomery_stage::{
+    BoardStage, ProjectId, StageAction, StageBus, StageControl, StageGuest, StageId, StageState, SubscribeStage,
+};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::{Align, Colour, Font};
@@ -220,7 +222,7 @@ impl Pong {
     fn stage_state(&self) -> StageState {
         let current = self.screen.id();
         StageState {
-            id: Str::from_static("pong"),
+            id: StageId::Project(ProjectId::PONG),
             title: Str::from_static("Pong"),
             summary: text!("{} - {} · Rally {}", self.left_score, self.right_score, self.rally),
             actions: vec![
@@ -562,7 +564,7 @@ impl Pong {
 
 #[cfg(all(feature = "bundled", not(target_arch = "wasm32")))]
 impl aethereal_ui::DefaultPin for Pong {
-    const PIN: PinName = PinName::new("pong");
+    const PIN: PinName = PinName::new("project-1");
     const LAYER: aethereal_ui::PinLayer = aethereal_ui::PinLayer::Board;
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_PONG_WASM"));
 }
@@ -613,17 +615,17 @@ impl Pong {
     fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
             StageControl::SetActiveStage(target) => {
-                let active = target.as_str() == "pong";
+                let active = target == BoardStage::Project(ProjectId::PONG);
                 if self.stage_active != active {
                     self.stage_active = active;
                     self.publish_state(turn)?;
                 }
             }
-            StageControl::SetPaused { stage, paused } if stage.as_str() == "pong" => {
+            StageControl::SetPaused { stage, paused } if stage == ProjectId::PONG => {
                 self.stage_paused = paused;
                 self.publish_state(turn)?;
             }
-            StageControl::StepFrames { stage, count } if stage.as_str() == "pong" => {
+            StageControl::StepFrames { stage, count } if stage == ProjectId::PONG => {
                 if self.screen == PongScreen::Title {
                     self.start_match();
                 }
@@ -633,7 +635,7 @@ impl Pong {
                 }
                 self.publish_state(turn)?;
             }
-            StageControl::TriggerAction { stage, action } if stage.as_str() == "pong" => {
+            StageControl::TriggerAction { stage, action } if stage == ProjectId::PONG => {
                 if let Some(target) = PongScreen::parse(action.as_str()) {
                     if matches!(target, PongScreen::Playing | PongScreen::Paused) && self.screen == PongScreen::Title {
                         self.left_score = 2;

@@ -161,7 +161,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
     harness.tell(
         bus,
         &StageState {
-            id: Str::from_static("pong"),
+            id: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
             title: Str::from_static("Live Pong"),
             summary: Str::from_static("Score 2 - 1"),
             actions: Vec::new(),
@@ -178,10 +178,10 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
             workers: Vec::new(),
             patches: vec![QueuedPatch {
                 id: 42,
-                stage: Str::from_static("pong"),
+                stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
                 title: Str::from_static("Live patch must stay untouched"),
                 summary: Str::from_static("Do not discard from sandbox"),
-                branch: Str::from_static("live/patch-42"),
+                branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("patch-42")),
                 files_touched: Str::from_static("guests/pong/src/lib.rs"),
                 merge_status: MergeStatus::Clean,
                 merge_error: Str::empty(),
@@ -196,7 +196,12 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
             ..Default::default()
         },
     )?;
-    harness.tell(bus, &StageBusCommand::SelectStage(Str::from_static("pong")))?;
+    harness.tell(
+        bus,
+        &StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
+            aethereal_bloomery_stage::ProjectId::PONG,
+        )),
+    )?;
     run(&mut harness, 2);
 
     // Open real compiled `bloomery.desk` inside an offscreen `UiSandbox`.

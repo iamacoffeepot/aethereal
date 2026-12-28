@@ -2,7 +2,11 @@
 //! machine (Bloomery ADR-0006).
 
 use crate::critique::{InfoFence, PanelVerdict};
-use crate::graph::{NodeId, SlotConfig, StageId, SwarmGraph, SwarmGraphOp};
+use crate::graph::{
+    ArtifactRequestId, NodeId, SlotConfig, StageId, SuggestionId, SwarmGraph, SwarmGraphOp, TasteForkId,
+};
+use crate::visual::MetricReadout;
+use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_data::{Digest, Evolve, Plain, Str};
 use alloc::vec::Vec;
 
@@ -73,7 +77,7 @@ pub enum PauseReason {
     /// Subjective or panel-split `TasteFork` requires owner choice.
     TasteFork {
         /// Identifier of the waiting taste-fork card.
-        fork_id: Str,
+        fork_id: TasteForkId,
     },
     /// Rework edge hit `SwarmLimits::max_rework_rounds`.
     ReworkLimitReached {
@@ -90,7 +94,7 @@ pub enum PauseReason {
     /// Run is parked awaiting a federated cross-project artifact digest.
     AwaitingFederatedArtifact {
         /// Request identifier waiting for fulfillment.
-        request_id: Str,
+        request_id: ArtifactRequestId,
     },
 }
 
@@ -99,9 +103,9 @@ pub enum PauseReason {
 #[kind(name = "bloomery.swarm.run_started")]
 pub struct SwarmRunStarted {
     /// Unique run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Project / `StageAgentScope` identifier owning this run.
-    pub project_id: Str,
+    pub stage: WorkspaceStageId,
     /// Human-readable run goal.
     pub goal: Str,
     /// Initial validated graph topology.
@@ -114,7 +118,7 @@ pub struct SwarmRunStarted {
 #[kind(name = "bloomery.swarm.graph_mutated")]
 pub struct SwarmGraphMutated {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Atomic mutation operations to apply.
     #[evolve(nested)]
     pub ops: Vec<SwarmGraphOp>,
@@ -127,18 +131,21 @@ pub struct SwarmGraphMutated {
 #[kind(name = "bloomery.swarm.node_transitioned")]
 pub struct SwarmNodeTransitioned {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Node that changed phase.
     pub node_id: NodeId,
     /// New phase.
     #[evolve(nested)]
     pub phase: NodePhase,
     /// Optional branch ref produced by this node (for Stage Receipts and `Files` jump links).
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     /// Optional short outcome summary (for example, `"0.58 ms, 274k tris"`).
     pub summary: Str,
     /// Optional visual or build artifact digests emitted during this turn.
     pub artifact_digests: Vec<Digest>,
+    /// Structured quantitative metric readouts reported by this turn.
+    #[evolve(default)]
+    pub metrics: Vec<MetricReadout>,
 }
 
 /// Journal event 4: a message, handoff, or owner directive was posted to the shared Swarm Board.
@@ -146,7 +153,7 @@ pub struct SwarmNodeTransitioned {
 #[kind(name = "bloomery.swarm.board_posted")]
 pub struct SwarmBoardPosted {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Monotonic sequence number assigned on append.
     pub seq: u64,
     /// Author node id (or `"owner"` / `"director"`).
@@ -164,7 +171,7 @@ pub struct SwarmBoardPosted {
 #[kind(name = "bloomery.swarm.verdict_recorded")]
 pub struct SwarmVerdictRecorded {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Gate node that produced the verdict.
     pub gate_id: NodeId,
     /// Aggregated panel verdict.
@@ -176,9 +183,9 @@ pub struct SwarmVerdictRecorded {
 #[kind(name = "bloomery.swarm.suggestion_proposed")]
 pub struct SwarmSuggestionProposed {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Unique suggestion identifier.
-    pub suggestion_id: Str,
+    pub suggestion_id: SuggestionId,
     /// Category filter column.
     pub category: SuggestionCategory,
     /// Normalized deduplication key paired with `category`.
@@ -196,9 +203,9 @@ pub struct SwarmSuggestionProposed {
 #[kind(name = "bloomery.swarm.suggestion_resolved")]
 pub struct SwarmSuggestionResolved {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Suggestion being resolved.
-    pub suggestion_id: Str,
+    pub suggestion_id: SuggestionId,
     /// Resolution action (`Promoted` or `Dismissed`).
     pub action: SuggestionResolution,
     /// Optional target worker node receiving the promoted task (defaults to the first worker in the graph).
@@ -210,9 +217,9 @@ pub struct SwarmSuggestionResolved {
 #[kind(name = "bloomery.swarm.taste_fork_raised")]
 pub struct SwarmTasteForkRaised {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Unique fork identifier.
-    pub fork_id: Str,
+    pub fork_id: TasteForkId,
     /// Originating gate node.
     pub gate_id: NodeId,
     /// Question presented to the owner.
@@ -228,9 +235,9 @@ pub struct SwarmTasteForkRaised {
 #[kind(name = "bloomery.swarm.taste_fork_answered")]
 pub struct SwarmTasteForkAnswered {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Fork being answered.
-    pub fork_id: Str,
+    pub fork_id: TasteForkId,
     /// Chosen option or freeform steering note.
     pub choice: Str,
     /// When true, advances past the gate; when false, routes back for rework with `choice` as steering.
@@ -242,13 +249,13 @@ pub struct SwarmTasteForkAnswered {
 #[kind(name = "bloomery.swarm.artifact_requested")]
 pub struct SwarmArtifactRequested {
     /// Requesting run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Unique cross-project request identifier.
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     /// Worker node parked on this dependency.
     pub requesting_node: NodeId,
     /// Target isolated project id (never mutated directly by this swarm).
-    pub target_project: Str,
+    pub target_project: ProjectId,
     /// Requested artifact label and oracle constraints.
     pub specification: Str,
     /// Optional fulfilled BLAKE3 digest; `None` parks the worker, `Some(digest)` wakes it with the pinned mount.
@@ -261,7 +268,7 @@ pub struct SwarmArtifactRequested {
     pub mount_path: Option<Str>,
     /// Optional upstream Journal head symbol recorded on fulfillment (for read-only `BranchLink` attribution).
     #[evolve(default)]
-    pub source_head: Option<Str>,
+    pub source_head: Option<HeadRef>,
 }
 
 /// Journal event 11: the swarm paused and hibernated active sessions.
@@ -269,7 +276,7 @@ pub struct SwarmArtifactRequested {
 #[kind(name = "bloomery.swarm.run_paused")]
 pub struct SwarmRunPaused {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Why the run paused.
     pub reason: PauseReason,
 }
@@ -279,7 +286,7 @@ pub struct SwarmRunPaused {
 #[kind(name = "bloomery.swarm.run_resumed")]
 pub struct SwarmRunResumed {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
 }
 
 /// Journal event 13: the swarm completed cleanly (or was stopped permanently).
@@ -287,7 +294,7 @@ pub struct SwarmRunResumed {
 #[kind(name = "bloomery.swarm.run_completed")]
 pub struct SwarmRunCompleted {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Final status summary.
     pub summary: Str,
 }
@@ -297,9 +304,9 @@ pub struct SwarmRunCompleted {
 #[kind(name = "bloomery.swarm.head_advanced")]
 pub struct SwarmHeadAdvanced {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// New canonical head digest or commit label.
-    pub head_ref: Str,
+    pub head_ref: HeadRef,
     /// Monotonic host clock timestamp in milliseconds (handed in by the chassis; never read via `Instant::now`).
     pub now_millis: u64,
 }
@@ -375,7 +382,7 @@ pub enum SwarmEffect {
         /// Originating stage id.
         stage_id: StageId,
         /// Branch ref containing the verified changes.
-        branch: Option<Str>,
+        branch: Option<HeadRef>,
         /// Short review summary.
         summary: Str,
     },
@@ -389,11 +396,11 @@ pub enum SwarmEffect {
     /// Emit a typed cross-project `ArtifactRequest` into `target_project`'s inbox without mutating its tree.
     EmitArtifactRequest {
         /// Unique request identifier.
-        request_id: Str,
+        request_id: ArtifactRequestId,
         /// Requesting worker node parked on this dependency.
         requesting_node: NodeId,
         /// Target isolated project id.
-        target_project: Str,
+        target_project: ProjectId,
         /// Requested artifact specification and oracle bounds.
         specification: Str,
         /// Structured oracle constraints forwarded to the target project's inbox.

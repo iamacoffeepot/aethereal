@@ -244,11 +244,42 @@ impl TrajectoryPhase {
     }
 }
 
+/// Typed identifier for one `sabi-attention` frame, separating its external wire id from its extracted symbol name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "bloomery.stage.attention_frame_id")]
+pub struct AttentionFrameId {
+    /// Original external `sabi-attention` frame identifier used for verdict persistence.
+    pub wire_id: Str,
+    /// Extracted symbol or display segment parsed once at external `sabi-attention` ingress.
+    pub symbol: Str,
+}
+
+impl AttentionFrameId {
+    /// Parses an external `sabi-attention` frame identifier (such as `"kind:symbol"`) once at the crate boundary.
+    #[must_use]
+    pub fn from_external(raw: &str) -> Self {
+        let symbol = raw.split_once(':').map_or(raw, |(_, tail)| tail);
+        Self { wire_id: Str::copy_str(raw), symbol: Str::copy_str(symbol) }
+    }
+
+    /// External wire identifier string for `verdicts.jsonl` persistence.
+    #[must_use]
+    pub fn wire_str(&self) -> &str {
+        self.wire_id.as_str()
+    }
+
+    /// Extracted symbol segment for UI display and cross-referencing.
+    #[must_use]
+    pub fn symbol_str(&self) -> &str {
+        self.symbol.as_str()
+    }
+}
+
 /// One encountered, addressed, or discharged `sabi-attention` item displayed in Review.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.attention_item")]
 pub struct AttentionItem {
-    pub frame_id: Str,
+    pub frame_id: AttentionFrameId,
     pub fingerprint: Str,
     pub axis: Str,
     pub role: AttentionFrameRole,

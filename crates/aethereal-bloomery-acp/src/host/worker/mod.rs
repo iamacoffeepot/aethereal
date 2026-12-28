@@ -11,7 +11,7 @@ use crate::host::locks::SlotLocks;
 use crate::mail::{
     ApplySessionConfig, ApplySessionRemote, ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME,
     LIST_STAGE_TOOLS_NAME, Prewarm, Registered, RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionConfig,
-    SessionStage, StageToolSnapshot, StageToolsWorker, StopSession, Undriven,
+    SessionKey, SessionStage, StageToolSnapshot, StageToolsWorker, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Bound)]
 #[kind(name = "bloomery.acp.worker_config")]
 pub struct WorkerConfig {
-    pub key: u64,
+    pub key: SessionKey,
     pub root: ActorRef<AcpSessions>,
     pub scope: ToolScope,
     pub stage: SessionStage,
@@ -276,7 +276,7 @@ pub enum Fetching {
 #[derive(Bound)]
 #[kind(name = "bloomery.acp.session")]
 pub struct AcpSession {
-    key: u64,
+    key: SessionKey,
     root: ActorRef<AcpSessions>,
     scope: ToolScope,
     opened: SessionOpened,
@@ -343,7 +343,7 @@ impl AcpSession {
             desired_mode,
             prewarming: false,
             tools_offered: false,
-            stage_scope: config.stage.normalized(),
+            stage_scope: config.stage,
             stage_tools: config.stage_tools,
             offered_stage_tools: Vec::new(),
             bridge_tools: BridgeToolsState::Unoffered,

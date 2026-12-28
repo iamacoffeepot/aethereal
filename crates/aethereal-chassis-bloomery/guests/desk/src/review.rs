@@ -11,8 +11,9 @@ use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_journal::{Blob, Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
     CritiqueVerdict, DomainReviewCard, LoadPatchFileDiff, MetricStatus, PatchFileDiffLoaded, QueuedPatch,
-    ReviewAudioCommand, ReviewDomain, StageBus, StageBusCommand, StageSwarmAction,
+    ReviewAudioCommand, ReviewDomain, StageBus, StageBusCommand, StageSwarmAction, SwarmRunId,
 };
+use aethereal_bloomery_swarm::TasteForkId;
 use aethereal_data::{Budget, Digest, Str, from_bytes, text};
 use aethereal_lattice::controls::{LightboxAction, LightboxItem, LightboxState, SegmentItem, SegmentItems};
 use aethereal_lattice::palette::Palette;
@@ -140,11 +141,11 @@ pub enum ReviewAudioPlayState {
 /// Center `Review` surface reusing `#1163`'s `DomainReviewCard` and `#1161`'s `Lightbox`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenSwarmReview {
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     pub title: Str,
     pub subtitle: Str,
     pub badge_label: Str,
-    pub fork_id: Option<Str>,
+    pub fork_id: Option<TasteForkId>,
     pub approve_label: Str,
     pub rework_label: Str,
     pub card: DomainReviewCard,

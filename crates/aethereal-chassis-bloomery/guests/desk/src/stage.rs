@@ -10,7 +10,8 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    StageArtifactRequestStatus, StageBusCommand, StageRect, StageState, VOID_STAGE_ID, WorkerPhase, is_void_stage,
+    LensPin, ProjectId, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageId, StageRect, StageState,
+    WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
@@ -63,18 +64,14 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn active_stage_id(&self) -> &str {
-        if self.stage_hub.active_stage.is_empty() {
-            VOID_STAGE_ID
-        } else {
-            self.stage_hub.active_stage.as_str()
-        }
+    pub const fn active_stage_id(&self) -> StageId {
+        self.stage_hub.active_stage
     }
 
     #[must_use]
     pub fn active_stage_state(&self) -> Option<&StageState> {
         let active = self.active_stage_id();
-        self.stage_hub.stages.iter().find(|item| item.id.as_str() == active)
+        self.stage_hub.stages.iter().find(|item| item.id == active)
     }
 
     #[must_use]
@@ -108,8 +105,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn is_on_void(&self) -> bool {
-        is_void_stage(self.active_stage_id())
+    pub const fn is_on_void(&self) -> bool {
+        self.active_stage_id().is_void()
     }
 
     #[must_use]
@@ -147,7 +144,7 @@ impl Desk {
         if self.is_scratchpad_lens_active() {
             return Str::from_static("scratchpad");
         }
-        Str::copy_str(self.active_stage_id())
+        self.active_stage_id().pin_label().unwrap_or_else(|| Str::from_static("void"))
     }
 
     #[must_use]
@@ -209,7 +206,11 @@ impl Desk {
         let now_scratchpad = next == StageLens::Scratchpad;
         self.active_lens = next;
         if was_scratchpad != now_scratchpad {
-            let pin = now_scratchpad.then_some(Str::from_static("scratchpad"));
+            let pin = if now_scratchpad {
+                LensPin::Scratchpad
+            } else {
+                LensPin::Stage
+            };
             self.send_stage_command(&StageBusCommand::SetLensPin(pin), turn)?;
         }
         self.sync_backdrop_visibility(turn)
@@ -220,113 +221,124 @@ impl Desk {
         let current = self.active_stage_id();
         let other_worker_or_patch = self.stage_hub.workers.iter().any(|job| {
             matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
-                && job.stage.as_str() != current
-        }) || self.stage_hub.patches.iter().any(|patch| patch.stage.as_str() != current);
+                && job.stage != current
+        }) || self.stage_hub.patches.iter().any(|patch| patch.stage != current);
         if other_worker_or_patch {
             return true;
         }
         let other_active_swarm = self.stage_hub.swarm.runs.iter().any(|run| {
             run.is_active()
-                && run.project_id.as_str() != current
-                && !self.is_stage_archived(run.project_id.as_str())
-                && !self.is_stage_deleted(run.project_id.as_str())
+                && run.stage != current
+                && !self.is_stage_archived(run.stage)
+                && !self.is_stage_deleted(run.stage)
         });
         let other_inbound_request = self.stage_hub.swarm.artifact_requests.iter().any(|req| {
-            req.target_project.as_str() != current
-                && !self.is_stage_archived(req.target_project.as_str())
-                && !self.is_stage_deleted(req.target_project.as_str())
+            let target = StageId::Project(req.target_project);
+            target != current
+                && !self.is_stage_archived(target)
+                && !self.is_stage_deleted(target)
                 && matches!(req.status, StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress)
         });
         other_active_swarm || other_inbound_request || self.has_stage_upgrades()
     }
 
     #[must_use]
-    pub fn all_project_entries(&self) -> Vec<(Str, Str, bool)> {
-        let mut entries: Vec<(Str, Str, bool)> = Vec::new();
-        if let Some(found) = self.stage_hub.stages.iter().find(|item| is_void_stage(item.id.as_str())) {
+    pub fn all_project_entries(&self) -> Vec<(StageId, Str, bool)> {
+        let mut entries: Vec<(StageId, Str, bool)> = Vec::new();
+        if let Some(found) = self.stage_hub.stages.iter().find(|item| item.id.is_void()) {
             let title = if found.title.is_empty() {
                 Str::from_static("Void")
             } else {
                 found.title.clone()
             };
-            entries.push((found.id.clone(), title, found.is_blank));
+            entries.push((StageId::Void, title, found.is_blank));
         } else {
-            entries.push((Str::from_static(VOID_STAGE_ID), Str::from_static("Void"), false));
+            entries.push((StageId::Void, Str::from_static("Void"), false));
         }
         for state in &self.stage_hub.stages {
-            if is_void_stage(state.id.as_str()) {
+            if state.id.is_void() {
                 continue;
             }
             let title = if state.title.is_empty() {
-                stage_display_name(state.id.as_str(), &self.stage_hub.stages)
+                stage_display_name(state.id, &self.stage_hub.stages)
             } else {
                 state.title.clone()
             };
-            entries.push((state.id.clone(), title, state.is_blank));
+            entries.push((state.id, title, state.is_blank));
         }
         for upgrade in self.stage_upgrade_entries() {
-            if entries.iter().any(|(existing_id, _, _)| existing_id == &upgrade.stage_name) {
+            let stage = StageId::Project(upgrade.stage);
+            if entries.iter().any(|(existing_id, _, _)| *existing_id == stage) {
                 continue;
             }
-            entries.push((upgrade.stage_name.clone(), upgrade.stage_name.clone(), false));
+            entries.push((stage, upgrade.stage.codename(), false));
         }
         entries
     }
 
-    /// Allocates a minimum stage number strictly above every `"stage-<N>"` identifier seen across live stages,
+    /// Allocates a fresh [`ProjectId`] strictly above every project identifier seen across live stages,
     /// archived/deleted stages, stage upgrades, and all historical project-scoped agents, workers, or patches.
     #[must_use]
-    pub fn next_fresh_stage_number(&self) -> u32 {
-        let mut next = 1_u32;
-        let bump = |candidate: &str, acc: &mut u32| {
-            if let Some(num) = aethereal_bloomery_stage::parse_stage_number(candidate) {
-                *acc = (*acc).max(num.saturating_add(1));
-            }
+    pub fn next_fresh_project_id(&self) -> ProjectId {
+        let mut next = ProjectId::new(1);
+        let bump = |project: ProjectId, acc: &mut ProjectId| {
+            *acc = (*acc).max(project.next());
         };
         for stage in &self.stage_hub.stages {
-            bump(stage.id.as_str(), &mut next);
+            if let Some(project) = stage.id.project() {
+                bump(project, &mut next);
+            }
         }
-        for stage_id in &self.archived_stages {
-            bump(stage_id.as_str(), &mut next);
+        for &project in &self.archived_stages {
+            bump(project, &mut next);
         }
-        for stage_id in &self.deleted_stages {
-            bump(stage_id.as_str(), &mut next);
+        for &project in &self.deleted_stages {
+            bump(project, &mut next);
         }
         for upgrade in self.stage_upgrade_entries() {
-            bump(upgrade.stage_name.as_str(), &mut next);
+            bump(upgrade.stage, &mut next);
         }
         for agent in &self.stage_hub.agents {
-            if let aethereal_bloomery_stage::StageAgentScope::Project(project) = &agent.scope {
-                bump(project.as_str(), &mut next);
+            if let StageAgentScope::Project(project) = agent.scope {
+                bump(project, &mut next);
             }
         }
         for worker in &self.stage_hub.workers {
-            bump(worker.stage.as_str(), &mut next);
+            if let Some(project) = worker.stage.project() {
+                bump(project, &mut next);
+            }
         }
         for patch in &self.stage_hub.patches {
-            bump(patch.stage.as_str(), &mut next);
+            if let Some(project) = patch.stage.project() {
+                bump(project, &mut next);
+            }
+        }
+        for run in &self.stage_hub.swarm.runs {
+            if let Some(project) = run.stage.project() {
+                bump(project, &mut next);
+            }
         }
         next
     }
 
     #[must_use]
-    pub fn is_stage_archived(&self, stage_id: &str) -> bool {
-        self.archived_stages.iter().any(|archived| archived.as_str() == stage_id)
+    pub fn is_stage_archived(&self, stage: StageId) -> bool {
+        stage.project().is_some_and(|project| self.archived_stages.contains(&project))
     }
 
     #[must_use]
-    pub fn is_stage_deleted(&self, stage_id: &str) -> bool {
-        self.deleted_stages.iter().any(|deleted| deleted.as_str() == stage_id)
+    pub fn is_stage_deleted(&self, stage: StageId) -> bool {
+        stage.project().is_some_and(|project| self.deleted_stages.contains(&project))
     }
 
     #[must_use]
-    pub fn is_project_expanded(&self, stage_id: &str) -> bool {
-        self.expanded_projects.iter().any(|expanded| expanded.as_str() == stage_id)
+    pub fn is_project_expanded(&self, stage: StageId) -> bool {
+        self.expanded_projects.contains(&stage)
     }
 
-    pub fn ensure_project_expanded(&mut self, stage_id: &Str) {
-        if !self.is_project_expanded(stage_id.as_str()) {
-            self.expanded_projects.push(stage_id.clone());
+    pub fn ensure_project_expanded(&mut self, stage: StageId) {
+        if !self.is_project_expanded(stage) {
+            self.expanded_projects.push(stage);
         }
     }
 
@@ -337,14 +349,14 @@ impl Desk {
         self.all_project_entries()
             .into_iter()
             .enumerate()
-            .filter(|(_, (id, _, _))| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
+            .filter(|(_, (id, _, _))| !self.is_stage_archived(*id) && !self.is_stage_deleted(*id))
             .map(|(index, (id, title, is_blank))| {
                 let stage_index = index as u64;
-                let is_rebuilding = self.is_stage_rebuilding(id.as_str());
-                let is_upgrade_failed = self.is_stage_upgrade_failed(id.as_str());
-                let active = !is_rebuilding && active_id == id.as_str();
-                let expanded = !is_rebuilding && !is_upgrade_failed && self.is_project_expanded(id.as_str());
-                let badge = self.stage_activity_badge(id.as_str());
+                let is_rebuilding = id.project().is_some_and(|p| self.is_stage_rebuilding(p));
+                let is_upgrade_failed = id.project().is_some_and(|p| self.is_stage_upgrade_failed(p));
+                let active = !is_rebuilding && active_id == id;
+                let expanded = !is_rebuilding && !is_upgrade_failed && self.is_project_expanded(id);
+                let badge = self.stage_activity_badge(id);
                 let has_activity = !badge.is_empty();
                 let meta = if is_rebuilding {
                     Str::from_static("Rebuilding…")
@@ -352,7 +364,7 @@ impl Desk {
                     Str::from_static("Out of date")
                 } else if has_activity {
                     badge
-                } else if is_void_stage(id.as_str()) {
+                } else if id.is_void() {
                     Str::from_static("Studio")
                 } else if is_blank {
                     Str::from_static("Blank")
@@ -360,11 +372,11 @@ impl Desk {
                     Str::empty()
                 };
                 let has_meta = !meta.is_empty();
-                let swarm_badge = self.project_swarm_badge(id.as_str());
+                let swarm_badge = self.project_swarm_badge(id);
                 let has_swarm_badge = !swarm_badge.is_empty();
                 let mut subtabs = Vec::new();
                 if expanded {
-                    let primary_label = if is_void_stage(id.as_str()) {
+                    let primary_label = if id.is_void() {
                         Str::from_static("Void")
                     } else {
                         Str::from_static("Game")
@@ -398,11 +410,11 @@ impl Desk {
                     self.project_dot_colour(active, has_activity)
                 };
                 let agents = if expanded {
-                    self.project_sidebar_agents(id.as_str())
+                    self.project_sidebar_agents(id)
                 } else {
                     Vec::new()
                 };
-                let can_archive = !is_void_stage(id.as_str()) && !is_rebuilding && !is_upgrade_failed;
+                let can_archive = !id.is_void() && !is_rebuilding && !is_upgrade_failed;
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
@@ -428,7 +440,7 @@ impl Desk {
         self.all_project_entries()
             .into_iter()
             .enumerate()
-            .filter(|(_, (id, _, _))| self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
+            .filter(|(_, (id, _, _))| self.is_stage_archived(*id) && !self.is_stage_deleted(*id))
             .map(|(index, (id, title, _))| ArchivedProjectItem { index: index as u64, id, title })
             .collect()
     }
@@ -485,17 +497,17 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn stage_activity_badge(&self, stage_id: &str) -> Str {
+    pub fn stage_activity_badge(&self, stage_id: StageId) -> Str {
         let workers = self
             .stage_hub
             .workers
             .iter()
             .filter(|job| {
-                job.stage.as_str() == stage_id
+                job.stage == stage_id
                     && matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
             })
             .count();
-        let patches = self.stage_hub.patches.iter().filter(|patch| patch.stage.as_str() == stage_id).count();
+        let patches = self.stage_hub.patches.iter().filter(|patch| patch.stage == stage_id).count();
         format_activity_counts(workers, patches)
     }
 
@@ -518,7 +530,7 @@ impl Desk {
             return Ok(());
         }
         let frame_index = u32::try_from(self.recording.frames.len() + 1).unwrap_or(u32::MAX);
-        let stage = Str::copy_str(self.active_stage_id());
+        let stage = self.active_stage_id();
         let tick = self.active_stage_tick();
         let summary = Str::copy_str(self.active_stage_summary());
         let stroke_count = u32::try_from(self.strokes.len()).unwrap_or(u32::MAX);
@@ -543,20 +555,17 @@ impl Desk {
         self.recordings.iter().flat_map(|seq| seq.frames.iter()).filter_map(|frame| frame.media).collect()
     }
 
-    pub fn select_stage(&mut self, target: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_stage(&mut self, target: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
-        let resolved = if target.is_empty() {
-            Str::from_static(VOID_STAGE_ID)
-        } else {
-            target
-        };
-        self.archived_stages.retain(|archived| archived != &resolved);
-        self.ensure_project_expanded(&resolved);
-        let prev_stage = self.stage_hub.active_stage.clone();
-        let target_changed = prev_stage != resolved;
-        self.stage_hub.active_stage = resolved.clone();
+        if let Some(project) = target.project() {
+            self.archived_stages.retain(|archived| *archived != project);
+        }
+        self.ensure_project_expanded(target);
+        let prev_stage = self.stage_hub.active_stage;
+        let target_changed = prev_stage != target;
+        self.stage_hub.active_stage = target;
         for state in &mut self.stage_hub.stages {
-            state.active = state.id == resolved;
+            state.active = state.id == target;
         }
         if target_changed {
             self.clear_submitted_markup();
@@ -564,15 +573,15 @@ impl Desk {
             self.active_lens = StageLens::Game;
             if let Some(patch_id) = self.open_review.patch_id() {
                 let patch_matches =
-                    self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.stage == resolved);
+                    self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.stage == target);
                 if !patch_matches {
                     let _ = self.open_review.close();
                 }
             }
             self.refresh_review_view_cache();
-            self.sync_active_agent_for_stage(prev_stage.as_str(), resolved.as_str(), turn)?;
+            self.sync_active_agent_for_stage(prev_stage, target, turn)?;
         }
-        self.send_stage_command(&StageBusCommand::SelectStage(resolved), turn)?;
+        self.send_stage_command(&StageBusCommand::SelectStage(target), turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -601,10 +610,10 @@ impl Desk {
     }
 
     pub fn enqueue_animated_step(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_on_void() {
+        let StageId::Project(project) = self.active_stage_id() else {
             return Ok(());
-        }
-        let active = Str::copy_str(self.active_stage_id());
+        };
+        let active = StageId::Project(project);
         self.set_stage_paused(true, turn)?;
         if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
             state.tick = state.tick.saturating_add(1);
@@ -612,7 +621,7 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
         let remaining = count.saturating_sub(1);
         if remaining > 0 {
-            self.step_pending.enqueue(active, remaining);
+            self.step_pending.enqueue(project, remaining);
             turn.subscribe::<Tick>();
         } else if self.recording.active {
             self.record_step_frame(text!("step +{count}"), turn)?;
@@ -621,10 +630,10 @@ impl Desk {
     }
 
     pub fn step_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_on_void() {
+        let StageId::Project(project) = self.active_stage_id() else {
             return Ok(());
-        }
-        let active = Str::copy_str(self.active_stage_id());
+        };
+        let active = StageId::Project(project);
         self.set_stage_paused(true, turn)?;
         if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
             state.tick = state.tick.saturating_add(u64::from(count));

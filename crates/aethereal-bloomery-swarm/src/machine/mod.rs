@@ -14,13 +14,15 @@ use crate::events::{
     SwarmVerdictRecorded,
 };
 use crate::graph::{
-    EdgeCondition, NodeId, NodeKind, OracleRef, PausePolicy, SlotConfig, StageId, SwarmGraph, SwarmGraphOp,
+    ArtifactRequestId, EdgeCondition, NodeId, NodeKind, OracleRef, PausePolicy, SlotConfig, StageId, SuggestionId,
+    SwarmGraph, SwarmGraphOp, TasteForkId,
 };
 use crate::mounts::PinnedMount;
 use crate::visual::{
     VisualRound, build_parity_gate_directive, build_visual_gate_directive, graph_has_visual_or_metric_oracles,
-    parse_metric_readouts, select_gate_visual_rounds,
+    select_gate_visual_rounds,
 };
+use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_data::{Digest, Plain, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -48,7 +50,7 @@ pub struct NodeRuntimeState {
     /// Current node lifecycle phase.
     pub phase: NodePhase,
     /// Most recent isolated branch ref produced by this node.
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     /// Most recent outcome summary string.
     pub last_summary: Str,
     /// Total turns completed on this node.
@@ -68,7 +70,7 @@ pub struct StageReceipt {
     /// Current short status label (`"idle"`, `"working"`, `"rework"`, `"pass"`, `"taste-fork"`).
     pub status: Str,
     /// Most recent branch produced by workers in this stage.
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     /// Short outcome summary.
     pub summary: Str,
     /// Visual or build artifact digests emitted by this stage.
@@ -82,7 +84,7 @@ pub struct StageReceipt {
 #[kind(name = "bloomery.swarm.suggestion_record")]
 pub struct SuggestionRecord {
     /// Unique suggestion id.
-    pub suggestion_id: Str,
+    pub suggestion_id: SuggestionId,
     /// Category column.
     pub category: SuggestionCategory,
     /// Normalized deduplication key paired with `category`.
@@ -112,11 +114,11 @@ pub struct PendingMutation {
 #[kind(name = "bloomery.swarm.artifact_wait")]
 pub struct ArtifactWait {
     /// Unique request id.
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     /// Worker node parked on this artifact.
     pub requesting_node: NodeId,
     /// Target isolated project id.
-    pub target_project: Str,
+    pub target_project: ProjectId,
     /// Specification and oracle bounds.
     pub specification: Str,
     /// Fulfilled BLAKE3 digest once published by the target project.
@@ -126,16 +128,16 @@ pub struct ArtifactWait {
     /// Optional local mount path for the read-only pinned `BranchLink`.
     pub mount_path: Option<Str>,
     /// Optional upstream Journal head symbol reported on fulfillment.
-    pub source_head: Option<Str>,
+    pub source_head: Option<HeadRef>,
 }
 
 /// Complete foldable state of one project-scoped swarm run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmState {
     /// Active run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Owning isolated project / `StageAgentScope` id.
-    pub project_id: Str,
+    pub stage: WorkspaceStageId,
     /// Run goal text.
     pub goal: Str,
     /// Active versioned swarm topology.
@@ -155,9 +157,9 @@ pub struct SwarmState {
     /// Live graph mutations queued for turn-boundary safe-points.
     pub pending_mutations: Vec<PendingMutation>,
     /// Waiting `TasteFork` cards indexed by `fork_id`.
-    pub active_forks: BTreeMap<Str, SwarmTasteForkRaised>,
+    pub active_forks: BTreeMap<TasteForkId, SwarmTasteForkRaised>,
     /// Outbound cross-project `ArtifactRequest`s indexed by `request_id`.
-    pub artifact_waits: BTreeMap<Str, ArtifactWait>,
+    pub artifact_waits: BTreeMap<ArtifactRequestId, ArtifactWait>,
     /// Prompts queued behind `max_concurrent_sessions` or while paused.
     pub queued_prompts: Vec<(NodeId, Str)>,
     /// Last monotonic host timestamp (millis) when background `Watcher` waves ran.
@@ -175,8 +177,8 @@ impl SwarmState {
     #[must_use]
     pub fn new(graph: SwarmGraph) -> Self {
         Self {
-            run_id: Str::from_static(""),
-            project_id: Str::from_static(""),
+            run_id: SwarmRunId::new(0),
+            stage: WorkspaceStageId::Void,
             goal: Str::from_static(""),
             graph,
             status: RunStatus::Idle,
@@ -243,8 +245,8 @@ fn on_run_started(state: &mut SwarmState, started: &SwarmRunStarted, effects: &m
         return;
     }
 
-    state.run_id = started.run_id.clone();
-    state.project_id = started.project_id.clone();
+    state.run_id = started.run_id;
+    state.stage = started.stage;
     state.goal = started.goal.clone();
     state.graph = started.graph.clone();
     state.status = RunStatus::Running;
@@ -328,8 +330,7 @@ fn on_node_transitioned(state: &mut SwarmState, transition: &SwarmNodeTransition
     }
 
     if let Some(stage_id) = stage_id {
-        let parsed_metrics = parse_metric_readouts(transition.summary.as_str());
-        if !transition.artifact_digests.is_empty() || !parsed_metrics.is_empty() {
+        if !transition.artifact_digests.is_empty() || !transition.metrics.is_empty() {
             let prior_count = state.visual_rounds.iter().filter(|round| round.node_id == transition.node_id).count();
             let round_number = u16::try_from(prior_count.saturating_add(1)).unwrap_or(u16::MAX);
             state.visual_rounds.push(VisualRound {
@@ -338,7 +339,7 @@ fn on_node_transitioned(state: &mut SwarmState, transition: &SwarmNodeTransition
                 stage_id: stage_id.clone(),
                 artifact_digests: transition.artifact_digests.clone(),
                 summary: transition.summary.clone(),
-                metrics: parsed_metrics,
+                metrics: transition.metrics.clone(),
             });
         }
         if let Some(receipt) = state.stage_receipts.get_mut(&stage_id) {
@@ -479,7 +480,7 @@ fn on_verdict_recorded(state: &mut SwarmState, recorded: &SwarmVerdictRecorded, 
             }
         }
         VerdictKind::TasteFork => {
-            let fork_id = text!("fork-{}-{}", recorded.gate_id.as_str(), state.total_turns);
+            let fork_id = TasteForkId::new(recorded.gate_id.clone(), state.total_turns);
             let reason = PauseReason::TasteFork { fork_id };
             pause_run(state, reason, effects);
         }
@@ -526,7 +527,7 @@ fn route_into_target(
     }
 }
 
-fn find_latest_branch(state: &SwarmState, preferred: &NodeId) -> Option<Str> {
+fn find_latest_branch(state: &SwarmState, preferred: &NodeId) -> Option<HeadRef> {
     if let Some(branch) = state.nodes.get(preferred).and_then(|runtime| runtime.branch.clone()) {
         return Some(branch);
     }
@@ -586,7 +587,7 @@ fn on_suggestion_proposed(state: &mut SwarmState, proposed: &SwarmSuggestionProp
     }
 
     state.suggestions.push(SuggestionRecord {
-        suggestion_id: proposed.suggestion_id.clone(),
+        suggestion_id: proposed.suggestion_id,
         category: proposed.category,
         dedupe_key: normalized_key,
         title: proposed.title.clone(),
@@ -668,13 +669,12 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
         }
         for node in &mut state.graph.nodes {
             if let NodeKind::Oracle { oracles } = &mut node.kind {
-                oracles.push(OracleRef::pinned(request.specification.clone(), request.target_project.clone(), digest));
+                oracles.push(OracleRef::pinned(request.specification.clone(), request.target_project, digest));
                 break;
             }
         }
-        let mount_path = resolved_mount.unwrap_or_else(|| text!("mounts/{}", request.request_id.as_str()));
-        let source_head = request.source_head.clone().unwrap_or_else(|| request.target_project.clone());
-        let mount = PinnedMount::tree(mount_path.clone(), source_head, None, digest);
+        let mount_path = resolved_mount.unwrap_or_else(|| request.request_id.default_mount_path());
+        let mount = PinnedMount::tree(mount_path.clone(), request.target_project, None, digest);
         if mount.validate().is_ok() {
             state.graph.pinned_mounts.retain(|existing| existing.mount_path != mount_path);
             state.graph.pinned_mounts.push(mount);
@@ -687,8 +687,8 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
         }
         let directive = text!(
             "Federated artifact {} fulfilled from {} (pinned read-only at {})",
-            request.request_id.as_str(),
-            request.target_project.as_str(),
+            request.request_id,
+            request.target_project,
             mount_path.as_str()
         );
         dispatch_or_queue_node(state, &request.requesting_node, directive, effects);
@@ -696,11 +696,11 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
     }
 
     state.artifact_waits.insert(
-        request.request_id.clone(),
+        request.request_id,
         ArtifactWait {
-            request_id: request.request_id.clone(),
+            request_id: request.request_id,
             requesting_node: request.requesting_node.clone(),
-            target_project: request.target_project.clone(),
+            target_project: request.target_project,
             specification: request.specification.clone(),
             fulfilled_digest: None,
             oracle_constraints: request.oracle_constraints.clone(),
@@ -712,16 +712,15 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
         runtime.phase = NodePhase::Waiting;
     }
     effects.push(SwarmEffect::EmitArtifactRequest {
-        request_id: request.request_id.clone(),
+        request_id: request.request_id,
         requesting_node: request.requesting_node.clone(),
-        target_project: request.target_project.clone(),
+        target_project: request.target_project,
         specification: request.specification.clone(),
         oracle_constraints: request.oracle_constraints.clone(),
         mount_path: request.mount_path.clone(),
     });
     if state.active_session_count() == 0 {
-        state.status =
-            RunStatus::Paused(PauseReason::AwaitingFederatedArtifact { request_id: request.request_id.clone() });
+        state.status = RunStatus::Paused(PauseReason::AwaitingFederatedArtifact { request_id: request.request_id });
     }
 }
 
@@ -762,7 +761,7 @@ fn on_head_advanced(state: &mut SwarmState, head: &SwarmHeadAdvanced, effects: &
         })
         .collect();
 
-    let directive = text!("Audit canonical head {} (read-only)", head.head_ref.as_str());
+    let directive = text!("Audit canonical head {} (read-only)", head.head_ref);
     for (node_id, stage_id, slot) in watchers {
         if state.spawned_slots.insert(node_id.clone()) {
             effects.push(SwarmEffect::SpawnAcpSlot { node_id: node_id.clone(), stage_id, slot: slot.clone() });
@@ -780,7 +779,7 @@ fn pause_run(state: &mut SwarmState, reason: PauseReason, effects: &mut Vec<Swar
     hibernate_active_slots(state, effects);
     let detail = match reason {
         PauseReason::OwnerRequested => text!("Paused by owner"),
-        PauseReason::TasteFork { fork_id } => text!("TasteFork awaiting owner choice: {}", fork_id.as_str()),
+        PauseReason::TasteFork { fork_id } => text!("TasteFork awaiting owner choice: {fork_id}"),
         PauseReason::ReworkLimitReached { node_id } => {
             text!("Rework limit reached on node {}", node_id.as_str())
         }
@@ -789,7 +788,7 @@ fn pause_run(state: &mut SwarmState, reason: PauseReason, effects: &mut Vec<Swar
             text!("Round checkpoint after gate {}", gate_id.as_str())
         }
         PauseReason::AwaitingFederatedArtifact { request_id } => {
-            text!("Waiting on federated artifact {}", request_id.as_str())
+            text!("Waiting on federated artifact {request_id}")
         }
     };
     effects.push(SwarmEffect::NotifyOwner { title: text!("Swarm paused"), detail });

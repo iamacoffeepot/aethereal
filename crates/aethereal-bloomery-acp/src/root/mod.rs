@@ -12,13 +12,13 @@ mod tests;
 
 use crate::mail::{
     BindSessionRemote, BindSessionStage, HibernateSession, McpListening, Register, Registered, RemoteEndpointTarget,
-    SessionConfig, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, UpdateStageTools,
+    SessionConfig, SessionKey, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, UpdateStageTools,
 };
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
 use aethereal_actor::{ActorRef, Held, JobId, ProtocolRef, Reply, Time, Top, actor};
-use aethereal_bloomery_journal::{Advanced, Lane, Seq};
+use aethereal_bloomery_journal::{Advanced, Lane, ProjectId, Seq};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_tools::ToolScope;
@@ -126,7 +126,7 @@ pub struct Worker {
 /// A registration held until the stack listens.
 #[derive(Bound)]
 pub struct Waiting {
-    pub(crate) key: u64,
+    pub(crate) key: SessionKey,
     pub(crate) held: Held<Registered>,
 }
 
@@ -164,15 +164,15 @@ pub struct AcpSessions {
     pub(crate) page: Page,
     pub(crate) lane: Lane,
     pub(crate) port: Port,
-    pub(crate) workers: BTreeMap<u64, Worker>,
+    pub(crate) workers: BTreeMap<SessionKey, Worker>,
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) subscribers: Vec<Subscriber>,
     pub desired_configs: BTreeMap<SessionId, Vec<SessionConfig>>,
-    pub session_stages: BTreeMap<SessionId, Str>,
+    pub session_stages: BTreeMap<SessionId, ProjectId>,
     pub session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
-    pub stage_tools: BTreeMap<Str, StageToolSnapshot>,
+    pub stage_tools: BTreeMap<ProjectId, StageToolSnapshot>,
     pub(crate) hibernated: BTreeSet<SessionId>,
-    pub(crate) next: u64,
+    pub(crate) next: SessionKey,
 }
 
 /// What the root handles, each written in `host`'s driver: every build reads what it takes and answers from the
@@ -267,7 +267,7 @@ impl AcpSessions {
     /// Associates `bind.session` with `bind.stage` for live stage tool visibility.
     #[tell]
     fn bind_session_stage(&mut self, bind: BindSessionStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_bind_session_stage(bind, turn)
+        self.handle_bind_session_stage(&bind, turn)
     }
 
     /// Binds `bind.session` to a remote Streamable HTTP/WebSocket ACP endpoint (or clears it back to local stdio).
@@ -276,7 +276,7 @@ impl AcpSessions {
         self.handle_bind_session_remote(bind, turn)
     }
 
-    /// Updates the live stage tool snapshot for `update.stage_id` and pushes it strictly to bound session workers.
+    /// Updates the live stage tool snapshot for `update.project` and pushes it strictly to bound session workers.
     #[tell]
     fn update_stage_tools(&mut self, update: UpdateStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_update_stage_tools(update, turn)

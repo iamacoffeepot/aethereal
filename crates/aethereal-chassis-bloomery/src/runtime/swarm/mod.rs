@@ -23,15 +23,15 @@ pub use federation::{
     mount_pinned_links_in_tree, pinned_mount_to_branch_link,
 };
 pub use fences::{
-    build_slot_system_prompt, build_swarm_session_opened, expected_session_tool_names, is_swarm_slot_session,
-    session_stage_for_fence, slot_session_configs, swarm_slot_session_id, swarm_worker_branch,
+    build_slot_system_prompt, build_swarm_session_opened, expected_session_tool_names, session_stage_for_fence,
+    slot_session_configs, swarm_slot_session_id, swarm_worker_branch,
 };
 
 use aethereal_actor::{Answered, Beginning, Ending, Fault, Held, Level, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, HibernateSession, RemoteEndpointTarget, SessionStage};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved,
-    Journal, Listen, Ref, SchemaRead, Seq, Symbol,
+    HeadRef, Journal, Listen, ProjectId, Ref, SchemaRead, Seq, StageId as WorkspaceStageId, SwarmRunId, Symbol,
 };
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_programs::{
@@ -40,11 +40,11 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_stage::{DomainReviewCard, StageBus, StageSwarmAction, SubscribeSwarmBridge};
 use aethereal_bloomery_swarm::{
-    InfoFence, NodeId, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory, SuggestionResolution,
-    SwarmArtifactRequested, SwarmBlueprint, SwarmBoardPosted, SwarmEffect, SwarmGraph, SwarmGraphMutated, SwarmGraphOp,
-    SwarmHeadAdvanced, SwarmNodeTransitioned, SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted,
-    SwarmState, SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
-    SwarmVerdictRecorded, Verdict,
+    ArtifactRequestId, InfoFence, NodeId, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory,
+    SuggestionId, SuggestionResolution, SwarmArtifactRequested, SwarmBlueprint, SwarmBoardPosted, SwarmEffect,
+    SwarmGraph, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced, SwarmNodeTransitioned, SwarmRunCompleted,
+    SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmSlotKey, SwarmState, SwarmSuggestionProposed,
+    SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded, TasteForkId, Verdict,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::Release;
@@ -98,9 +98,9 @@ impl Default for SwarmDirectorConfig {
 #[kind(name = "bloomery.swarm_director.start_run")]
 pub struct StartSwarmRun {
     /// Unique swarm run identifier.
-    pub run_id: Str,
-    /// Owning isolated project / `StageAgentScope` identifier.
-    pub project_id: Str,
+    pub run_id: SwarmRunId,
+    /// Owning workspace stage.
+    pub stage: WorkspaceStageId,
     /// Human-readable run goal.
     pub goal: Str,
     /// Initial swarm topology graph (validated before appending).
@@ -112,7 +112,7 @@ pub struct StartSwarmRun {
 #[kind(name = "bloomery.swarm_director.mutate_graph")]
 pub struct MutateSwarmGraph {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Atomic graph mutation operations.
     pub ops: Vec<SwarmGraphOp>,
     /// When true, actively running affected workers receive `CancelSlot` before the mutation applies.
@@ -124,9 +124,9 @@ pub struct MutateSwarmGraph {
 #[kind(name = "bloomery.swarm_director.resolve_suggestion")]
 pub struct ResolveSwarmSuggestion {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Suggestion identifier being resolved.
-    pub suggestion_id: Str,
+    pub suggestion_id: SuggestionId,
     /// Owner decision (`Promoted` or `Dismissed`).
     pub action: SuggestionResolution,
     /// Optional target worker node receiving the promoted task.
@@ -138,9 +138,9 @@ pub struct ResolveSwarmSuggestion {
 #[kind(name = "bloomery.swarm_director.answer_taste_fork")]
 pub struct AnswerSwarmTasteFork {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Waiting fork identifier.
-    pub fork_id: Str,
+    pub fork_id: TasteForkId,
     /// Owner choice label or freeform steering note.
     pub choice: Str,
     /// When true, advances past the gate; when false, routes back for rework with `choice`.
@@ -152,7 +152,7 @@ pub struct AnswerSwarmTasteFork {
 #[kind(name = "bloomery.swarm_director.pause_run")]
 pub struct PauseSwarmRun {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Pause reason recorded on the durable `SwarmRunPaused` event.
     pub reason: PauseReason,
 }
@@ -162,7 +162,7 @@ pub struct PauseSwarmRun {
 #[kind(name = "bloomery.swarm_director.resume_run")]
 pub struct ResumeSwarmRun {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
 }
 
 /// Control request: stop a swarm run permanently and cancel its active ACP sessions.
@@ -170,7 +170,7 @@ pub struct ResumeSwarmRun {
 #[kind(name = "bloomery.swarm_director.stop_run")]
 pub struct StopSwarmRun {
     /// Target run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Final completion summary.
     pub summary: Str,
 }
@@ -179,7 +179,7 @@ pub struct StopSwarmRun {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.launch_fulfillment_swarm")]
 pub struct LaunchFulfillmentSwarm {
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     pub blueprint: SwarmBlueprint,
 }
 
@@ -187,16 +187,16 @@ pub struct LaunchFulfillmentSwarm {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.fulfill_artifact_request")]
 pub struct FulfillSwarmArtifactRequest {
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     pub digest: Digest,
-    pub source_head: Option<Str>,
+    pub source_head: Option<HeadRef>,
 }
 
 /// Control request: decline a federated cross-project artifact request with a human-readable reason.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.decline_artifact_request")]
 pub struct DeclineSwarmArtifactRequest {
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     pub reason: Str,
 }
 
@@ -207,7 +207,7 @@ pub enum SwarmCommandAck {
     /// The command's durable journal event committed cleanly.
     Accepted {
         /// Target run identifier.
-        run_id: Str,
+        run_id: SwarmRunId,
     },
     /// The command failed validation or journal append failed.
     Refused {
@@ -226,7 +226,7 @@ pub struct QuerySwarmDirector;
 #[kind(name = "bloomery.swarm_director.slot_binding")]
 pub struct SwarmSlotBinding {
     /// Owning swarm run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Target node identifier.
     pub node_id: NodeId,
     /// Deterministic ACP session identifier bound to this slot.
@@ -234,7 +234,7 @@ pub struct SwarmSlotBinding {
     /// Enforced tool fence for this slot.
     pub fence: InfoFence,
     /// Isolated feature branch assigned to `Worker` slots, if any.
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     /// Remote Streamable HTTP/WebSocket ACP endpoint URL when running remotely, `None` for local stdio profiles.
     pub remote_endpoint: Option<Str>,
 }
@@ -244,9 +244,9 @@ pub struct SwarmSlotBinding {
 #[kind(name = "bloomery.swarm_director.notification")]
 pub struct SwarmNotification {
     /// Originating run identifier.
-    pub run_id: Str,
-    /// Originating isolated project identifier.
-    pub project_id: Str,
+    pub run_id: SwarmRunId,
+    /// Originating workspace stage.
+    pub stage: WorkspaceStageId,
     /// Short notification title.
     pub title: Str,
     /// Detailed explanation or checkpoint prompt.
@@ -258,13 +258,13 @@ pub struct SwarmNotification {
 #[kind(name = "bloomery.swarm_director.queued_patch")]
 pub struct SwarmQueuedPatch {
     /// Originating run identifier.
-    pub run_id: Str,
-    /// Originating isolated project identifier.
-    pub project_id: Str,
+    pub run_id: SwarmRunId,
+    /// Originating workspace stage.
+    pub stage: WorkspaceStageId,
     /// Passing stage identifier.
     pub stage_id: StageId,
     /// Isolated worker branch containing verified changes, if any.
-    pub branch: Option<Str>,
+    pub branch: Option<HeadRef>,
     /// Concise review summary.
     pub summary: Str,
     /// Optional visual/metric/critique Domain Review Card assembled for `Atelier` / `Crystallize` runs.
@@ -276,13 +276,13 @@ pub struct SwarmQueuedPatch {
 #[kind(name = "bloomery.swarm_director.outbound_artifact_request")]
 pub struct SwarmOutboundArtifactRequest {
     /// Requesting run identifier.
-    pub run_id: Str,
-    /// Requesting isolated project identifier.
-    pub source_project: Str,
+    pub run_id: SwarmRunId,
+    /// Requesting workspace stage.
+    pub source_stage: WorkspaceStageId,
     /// Unique federated request identifier.
-    pub request_id: Str,
+    pub request_id: ArtifactRequestId,
     /// Target isolated project identifier (never mutated directly).
-    pub target_project: Str,
+    pub target_project: ProjectId,
     /// Specification and oracle bounds.
     pub specification: Str,
 }
@@ -292,9 +292,9 @@ pub struct SwarmOutboundArtifactRequest {
 #[kind(name = "bloomery.swarm_director.run_view_state")]
 pub struct SwarmRunViewState {
     /// Run identifier.
-    pub run_id: Str,
-    /// Owning isolated project identifier.
-    pub project_id: Str,
+    pub run_id: SwarmRunId,
+    /// Owning workspace stage.
+    pub stage: WorkspaceStageId,
     /// Run goal.
     pub goal: Str,
     /// Current version of the live graph.
@@ -427,7 +427,7 @@ enum MainSourceState {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.pending_effect")]
 struct PendingEffect {
-    run_id: Str,
+    run_id: SwarmRunId,
     effect: SwarmEffect,
 }
 
@@ -471,7 +471,7 @@ enum PendingEvent {
 #[kind(name = "bloomery.swarm_director.append_ack")]
 enum AppendAck {
     None,
-    Command { held: Held<SwarmCommandAck>, run_id: Str },
+    Command { held: Held<SwarmCommandAck>, run_id: SwarmRunId },
     ToolCall { held: Held<Called>, output_bytes: Vec<u8> },
 }
 
@@ -515,17 +515,17 @@ pub struct SwarmDirector {
     main_source_state: MainSourceState,
     deferred_effects: Vec<PendingEffect>,
     offered_tools: Vec<Withdraw>,
-    runs: Ephemeral<BTreeMap<Str, SwarmState>>,
-    run_titles: BTreeMap<Str, Str>,
-    archived_runs: BTreeSet<Str>,
-    next_run_seq: u64,
-    next_board_seq: BTreeMap<Str, u64>,
-    next_suggestion_seq: BTreeMap<Str, u64>,
-    next_request_seq: BTreeMap<Str, u64>,
-    pending_panel_verdicts: Ephemeral<BTreeMap<(Str, NodeId), Vec<Verdict>>>,
-    slot_sessions: Ephemeral<BTreeMap<(Str, NodeId), SwarmSlotBinding>>,
-    slot_activity: Ephemeral<BTreeMap<(Str, NodeId), SlotLiveActivity>>,
-    session_to_slot: BTreeMap<SessionId, (Str, NodeId)>,
+    runs: Ephemeral<BTreeMap<SwarmRunId, SwarmState>>,
+    run_titles: BTreeMap<SwarmRunId, Str>,
+    archived_runs: BTreeSet<SwarmRunId>,
+    next_run_seq: u32,
+    next_board_seq: BTreeMap<SwarmRunId, u64>,
+    next_suggestion_seq: BTreeMap<SwarmRunId, u64>,
+    next_request_seq: BTreeMap<SwarmRunId, u64>,
+    pending_panel_verdicts: Ephemeral<BTreeMap<SwarmSlotKey, Vec<Verdict>>>,
+    slot_sessions: Ephemeral<BTreeMap<SwarmSlotKey, SwarmSlotBinding>>,
+    slot_activity: Ephemeral<BTreeMap<SwarmSlotKey, SlotLiveActivity>>,
+    session_to_slot: BTreeMap<SessionId, SwarmSlotKey>,
     bound_session_stages: BTreeMap<SessionId, SessionStage>,
     bound_session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
     hibernated_sessions: Vec<SessionId>,
@@ -533,8 +533,8 @@ pub struct SwarmDirector {
     notifications: Vec<SwarmNotification>,
     queued_patches: Vec<SwarmQueuedPatch>,
     outbound_artifact_requests: Vec<SwarmOutboundArtifactRequest>,
-    federated_requests: BTreeMap<Str, FederatedArtifactRecord>,
-    fulfillment_run_to_request: BTreeMap<Str, Str>,
+    federated_requests: BTreeMap<ArtifactRequestId, FederatedArtifactRecord>,
+    fulfillment_run_to_request: BTreeMap<SwarmRunId, ArtifactRequestId>,
     pinned_branch_links: Vec<PinnedBranchLinkRecord>,
     pending_image_reads: Ephemeral<BTreeMap<u64, PendingImageRead>>,
     next_image_read_id: u64,
@@ -560,11 +560,11 @@ impl SwarmDirector {
     }
 
     /// Sends `HibernateSession` for every ACP slot session bound to `run_id` so zero child processes survive stop.
-    fn hibernate_run_slot_sessions(&mut self, run_id: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn hibernate_run_slot_sessions(&mut self, run_id: SwarmRunId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sessions: Vec<SessionId> = self
             .slot_sessions
             .values()
-            .filter(|binding| &binding.run_id == run_id)
+            .filter(|binding| binding.run_id == run_id)
             .map(|binding| binding.session.clone())
             .collect();
         for session in sessions {
@@ -579,11 +579,11 @@ impl SwarmDirector {
     /// Sends `HibernateSession` once per replayed slot belonging to a historical `Completed`, `Paused`, or `Failed`
     /// run after startup journal replay settles, ensuring zero idle child ACP processes survive restart.
     fn reap_inactive_replayed_slots(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let inactive_runs: BTreeSet<Str> = self
+        let inactive_runs: BTreeSet<SwarmRunId> = self
             .runs
             .iter()
             .filter(|(_, state)| matches!(state.status, RunStatus::Completed | RunStatus::Paused(_)))
-            .map(|(run_id, _)| run_id.clone())
+            .map(|(run_id, _)| *run_id)
             .collect();
         if inactive_runs.is_empty() {
             return Ok(());
@@ -603,8 +603,8 @@ impl SwarmDirector {
         Ok(())
     }
 
-    fn alloc_board_seq(&mut self, run_id: &Str) -> u64 {
-        let entry = self.next_board_seq.entry(run_id.clone()).or_insert(1);
+    fn alloc_board_seq(&mut self, run_id: SwarmRunId) -> u64 {
+        let entry = self.next_board_seq.entry(run_id).or_insert(1);
         let assigned = *entry;
         *entry = entry.saturating_add(1);
         assigned
@@ -620,34 +620,34 @@ impl SwarmDirector {
         self.session_captured_digests.remove(session).unwrap_or_default()
     }
 
-    fn alloc_suggestion_id(&mut self, run_id: &Str) -> Str {
-        let entry = self.next_suggestion_seq.entry(run_id.clone()).or_insert(1);
+    fn alloc_suggestion_id(&mut self, run_id: SwarmRunId) -> SuggestionId {
+        let entry = self.next_suggestion_seq.entry(run_id).or_insert(1);
         let assigned = *entry;
         *entry = entry.saturating_add(1);
-        text!("sug-{}-{assigned}", run_id.as_str())
+        SuggestionId::new(run_id, assigned)
     }
 
-    pub fn alloc_request_id(&mut self, run_id: &Str) -> Str {
-        let entry = self.next_request_seq.entry(run_id.clone()).or_insert(1);
+    pub fn alloc_request_id(&mut self, run_id: SwarmRunId) -> ArtifactRequestId {
+        let entry = self.next_request_seq.entry(run_id).or_insert(1);
         let assigned = *entry;
         *entry = entry.saturating_add(1);
-        text!("req-{}-{assigned}", run_id.as_str())
+        ArtifactRequestId::new(run_id, assigned)
     }
 
     fn find_pending_suggestion_id(
         &self,
-        run_id: &Str,
+        run_id: SwarmRunId,
         category: SuggestionCategory,
         normalized_key: &str,
-    ) -> Option<Str> {
+    ) -> Option<SuggestionId> {
         for batch in &self.pending_appends {
             for event in &batch.events {
                 if let PendingEvent::SuggestionProposed(proposed) = event {
-                    let same_run = &proposed.run_id == run_id;
+                    let same_run = proposed.run_id == run_id;
                     let same_category = proposed.category == category;
                     let same_key = proposed.dedupe_key.as_str().trim().to_ascii_lowercase() == normalized_key;
                     if same_run && same_category && same_key {
-                        return Some(proposed.suggestion_id.clone());
+                        return Some(proposed.suggestion_id);
                     }
                 }
             }
@@ -716,8 +716,8 @@ impl SwarmDirector {
             .runs
             .values()
             .map(|state| SwarmRunViewState {
-                run_id: state.run_id.clone(),
-                project_id: state.project_id.clone(),
+                run_id: state.run_id,
+                stage: state.stage,
                 goal: state.goal.clone(),
                 graph_version: state.graph.version,
                 status: state.status.clone(),
@@ -901,25 +901,21 @@ impl SwarmDirector {
         request: StartSwarmRun,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
-        if request.run_id.as_str().trim().is_empty() {
-            return Ok(Reply::Now(SwarmCommandAck::Refused { reason: Str::from_static("run_id cannot be empty") }));
+        if request.run_id == SwarmRunId::new(0) {
+            return Ok(Reply::Now(SwarmCommandAck::Refused { reason: Str::from_static("run_id must be non-zero") }));
         }
         if self.runs.contains_key(&request.run_id) {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("swarm run `{}` already exists", request.run_id.as_str()),
+                reason: text!("swarm run `{}` already exists", request.run_id),
             }));
         }
         if let Err(error) = request.graph.validate() {
             return Ok(Reply::Now(SwarmCommandAck::Refused { reason: text!("invalid swarm graph: {error}") }));
         }
 
-        let run_id = request.run_id.clone();
-        let event = SwarmRunStarted {
-            run_id: request.run_id,
-            project_id: request.project_id,
-            goal: request.goal,
-            graph: request.graph,
-        };
+        let run_id = request.run_id;
+        let event =
+            SwarmRunStarted { run_id: request.run_id, stage: request.stage, goal: request.goal, graph: request.graph };
         let (held, later) = turn.hold();
         self.enqueue_append(
             PendingAppend {
@@ -939,7 +935,7 @@ impl SwarmDirector {
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         if !self.runs.contains_key(&request.run_id) {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown swarm run `{}`", request.run_id.as_str()),
+                reason: text!("unknown swarm run `{}`", request.run_id),
             }));
         }
         if request.ops.is_empty() {
@@ -948,7 +944,7 @@ impl SwarmDirector {
             }));
         }
 
-        let run_id = request.run_id.clone();
+        let run_id = request.run_id;
         let event = SwarmGraphMutated { run_id: request.run_id, ops: request.ops, interrupt: request.interrupt };
         let (held, later) = turn.hold();
         self.enqueue_append(
@@ -966,21 +962,17 @@ impl SwarmDirector {
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         let Some(state) = self.runs.get(&request.run_id) else {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown swarm run `{}`", request.run_id.as_str()),
+                reason: text!("unknown swarm run `{}`", request.run_id),
             }));
         };
         let exists = state.suggestions.iter().any(|item| item.suggestion_id == request.suggestion_id);
         if !exists {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!(
-                    "unknown suggestion `{}` in run `{}`",
-                    request.suggestion_id.as_str(),
-                    request.run_id.as_str()
-                ),
+                reason: text!("unknown suggestion `{}` in run `{}`", request.suggestion_id, request.run_id),
             }));
         }
 
-        let run_id = request.run_id.clone();
+        let run_id = request.run_id;
         let event = SwarmSuggestionResolved {
             run_id: request.run_id,
             suggestion_id: request.suggestion_id,
@@ -1006,16 +998,16 @@ impl SwarmDirector {
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         let Some(state) = self.runs.get(&request.run_id) else {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown swarm run `{}`", request.run_id.as_str()),
+                reason: text!("unknown swarm run `{}`", request.run_id),
             }));
         };
         if !state.active_forks.contains_key(&request.fork_id) {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown taste fork `{}` in run `{}`", request.fork_id.as_str(), request.run_id.as_str()),
+                reason: text!("unknown taste fork `{}` in run `{}`", request.fork_id, request.run_id),
             }));
         }
 
-        let run_id = request.run_id.clone();
+        let run_id = request.run_id;
         let event = SwarmTasteForkAnswered {
             run_id: request.run_id,
             fork_id: request.fork_id,
@@ -1041,11 +1033,11 @@ impl SwarmDirector {
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         if !self.runs.contains_key(&request.run_id) {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown swarm run `{}`", request.run_id.as_str()),
+                reason: text!("unknown swarm run `{}`", request.run_id),
             }));
         }
 
-        let run_id = request.run_id.clone();
+        let run_id = request.run_id;
         let event = SwarmRunPaused { run_id: request.run_id, reason: request.reason };
         let (held, later) = turn.hold();
         self.enqueue_append(
@@ -1063,11 +1055,11 @@ impl SwarmDirector {
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         if !self.runs.contains_key(&request.run_id) {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown swarm run `{}`", request.run_id.as_str()),
+                reason: text!("unknown swarm run `{}`", request.run_id),
             }));
         }
 
-        let run_id = request.run_id.clone();
+        let run_id = request.run_id;
         let event = SwarmRunResumed { run_id: request.run_id };
         let (held, later) = turn.hold();
         self.enqueue_append(
@@ -1081,13 +1073,13 @@ impl SwarmDirector {
     fn stop_run(&mut self, request: StopSwarmRun, turn: &mut Turn<'_, Self>) -> Result<Reply<SwarmCommandAck>, Fault> {
         if !self.runs.contains_key(&request.run_id) {
             return Ok(Reply::Now(SwarmCommandAck::Refused {
-                reason: text!("unknown swarm run `{}`", request.run_id.as_str()),
+                reason: text!("unknown swarm run `{}`", request.run_id),
             }));
         }
 
-        let run_id = request.run_id.clone();
+        let run_id = request.run_id;
         let mut events = Vec::new();
-        let cancel_reason = text!("Swarm run `{}` stopped by owner", run_id.as_str());
+        let cancel_reason = text!("Swarm run `{run_id}` stopped by owner");
         let sessions_to_cancel: Vec<SessionId> = self
             .slot_sessions
             .values()
@@ -1101,7 +1093,7 @@ impl SwarmDirector {
             events.push(PendingEvent::SessionCancelled(SessionCancelled { session, reason: cancel_reason.clone() }));
         }
         events.push(PendingEvent::RunCompleted(SwarmRunCompleted { run_id: request.run_id, summary: request.summary }));
-        self.hibernate_run_slot_sessions(&run_id, turn)?;
+        self.hibernate_run_slot_sessions(run_id, turn)?;
         let (held, later) = turn.hold();
         self.enqueue_append(PendingAppend { events, ack: AppendAck::Command { held, run_id } }, turn)?;
         Ok(Reply::Later(later))
@@ -1114,7 +1106,7 @@ impl SwarmDirector {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         let (held, later) = turn.hold();
-        let _ = federation::launch_fulfillment_swarm(self, &request.request_id, request.blueprint, Some(held), turn)?;
+        let _ = federation::launch_fulfillment_swarm(self, request.request_id, request.blueprint, Some(held), turn)?;
         self.publish_stage_swarm_snapshot(turn)?;
         Ok(Reply::Later(later))
     }
@@ -1128,7 +1120,7 @@ impl SwarmDirector {
         let (held, later) = turn.hold();
         federation::fulfill_artifact_request(
             self,
-            &request.request_id,
+            request.request_id,
             request.digest,
             request.source_head,
             Some(held),
@@ -1145,7 +1137,7 @@ impl SwarmDirector {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<SwarmCommandAck>, Fault> {
         let (held, later) = turn.hold();
-        federation::decline_artifact_request(self, &request.request_id, request.reason, Some(held), turn)?;
+        federation::decline_artifact_request(self, request.request_id, request.reason, Some(held), turn)?;
         self.publish_stage_swarm_snapshot(turn)?;
         Ok(Reply::Later(later))
     }

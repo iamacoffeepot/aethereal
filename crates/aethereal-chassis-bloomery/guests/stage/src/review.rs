@@ -7,9 +7,9 @@
 
 use aethereal_bloomery_journal::{Blob, ErasedRef, Ref};
 use aethereal_bloomery_swarm::{
-    CritiqueCard, InfoFence, MetricReadout, MustFixItem, NodeKind, OracleBound, PanelVerdict, StageId, SwarmState,
+    CritiqueCard, InfoFence, MetricReadout, MustFixItem, NodeKind, OracleThreshold, PanelVerdict, StageId, SwarmState,
     SwarmTasteForkRaised, Verdict, VerdictKind, VisualRound, canonical_metric_key, collect_graph_oracles,
-    metric_display_name, parse_oracle_bounds,
+    collect_oracle_thresholds, metric_display_name,
 };
 use aethereal_data::{Digest, Evolve, Kind, KindId, Plain, Str, text};
 use aethereal_tools::ToolSpec;
@@ -602,7 +602,7 @@ pub fn build_swarm_visual_review_card(
     fork: Option<&SwarmTasteForkRaised>,
 ) -> Option<DomainReviewCard> {
     let oracles = collect_graph_oracles(&state.graph);
-    let bounds = parse_oracle_bounds(&oracles);
+    let bounds = collect_oracle_thresholds(&oracles);
 
     let scoped_rounds: Vec<&VisualRound> = state
         .visual_rounds
@@ -735,7 +735,7 @@ fn build_swarm_comparisons(
     out
 }
 
-fn build_swarm_metrics(metric_rounds: &[&VisualRound], bounds: &[OracleBound]) -> Vec<ReviewMetric> {
+fn build_swarm_metrics(metric_rounds: &[&VisualRound], bounds: &[OracleThreshold]) -> Vec<ReviewMetric> {
     let Some(latest) = metric_rounds.last() else {
         return Vec::new();
     };
@@ -756,7 +756,7 @@ fn build_swarm_metrics(metric_rounds: &[&VisualRound], bounds: &[OracleBound]) -
             readout.unit.clone()
         };
         let higher_is_better = matched_bound.map_or(readout.higher_is_better, |bound| bound.higher_is_better);
-        let budget_limit = matched_bound.map(|bound| bound.limit_value);
+        let budget_limit = matched_bound.map(OracleThreshold::limit_value);
         out.push(ReviewMetric { name, unit, before, after, higher_is_better, budget_limit });
     }
     out
@@ -1057,8 +1057,8 @@ mod tests {
         let _ = advance(
             &mut state,
             &SwarmEvent::RunStarted(SwarmRunStarted {
-                run_id: text!("swarm-council"),
-                project_id: text!("void"),
+                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
+                stage: aethereal_bloomery_journal::StageId::Void,
                 goal: text!("Audit"),
                 graph,
             }),
@@ -1066,7 +1066,7 @@ mod tests {
         let _ = advance(
             &mut state,
             &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-                run_id: text!("swarm-council"),
+                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
                 gate_id: NodeId::from_static("read-only-lenses"),
                 verdict: panel,
             }),

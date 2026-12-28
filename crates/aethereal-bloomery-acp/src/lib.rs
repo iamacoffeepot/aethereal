@@ -43,8 +43,8 @@ mod tracker;
 pub use host::{AcpSession, AcpStack, WorkerConfig, defaults};
 pub use mail::{
     BindSessionRemote, BindSessionStage, CALL_STAGE_TOOL_NAME, HibernateSession, LIST_STAGE_TOOLS_NAME,
-    RemoteEndpointTarget, SessionConfig, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
-    StageToolsWorker, ThoughtLevel, UpdateStageTools,
+    RemoteEndpointTarget, SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel,
+    StageToolSnapshot, StageToolsWorker, ThoughtLevel, UpdateStageTools,
 };
 pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;

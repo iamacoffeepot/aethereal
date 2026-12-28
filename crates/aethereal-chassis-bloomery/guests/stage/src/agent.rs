@@ -1,7 +1,8 @@
 //! Lightweight multi-agent projection and command vocabulary shared across [`StageBus`](crate::StageBus),
 //! `QueueBridge`, and `Desk`.
 
-use aethereal_data::{Plain, Str};
+use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId};
+use aethereal_data::{Plain, Str, text};
 
 /// Role of one projected Bloomery agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -12,13 +13,13 @@ pub enum StageAgentRole {
     Agent,
 }
 
-/// Scope of one projected Bloomery agent (`General` or `Project(id)`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+/// Scope of one projected Bloomery agent (`General` or `Project(ProjectId)`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.agent_scope")]
 pub enum StageAgentScope {
     #[default]
     General,
-    Project(Str),
+    Project(ProjectId),
 }
 
 /// Roster visibility bucket of one projected Bloomery agent.
@@ -93,13 +94,12 @@ impl Default for StageAgentRuntimeSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.agent_summary")]
 pub struct StageAgentSummary {
-    pub id: u64,
+    pub id: AgentId,
     pub role: StageAgentRole,
     pub scope: StageAgentScope,
     pub title: Str,
-    pub session: Str,
-    pub generation: u64,
-    pub branch: Str,
+    pub session: AgentSessionId,
+    pub branch: HeadRef,
     pub phase: StageAgentPhase,
     pub roster: StageAgentRoster,
     pub pinned: bool,
@@ -129,43 +129,43 @@ pub enum StageAgentAction {
         initial_prompt: Option<Str>,
     },
     Rename {
-        agent_id: u64,
+        agent_id: AgentId,
         title: Str,
     },
     Rescope {
-        agent_id: u64,
+        agent_id: AgentId,
         scope: StageAgentScope,
     },
     SetPinned {
-        agent_id: u64,
+        agent_id: AgentId,
         pinned: bool,
     },
     SetRoster {
-        agent_id: u64,
+        agent_id: AgentId,
         roster: StageAgentRoster,
     },
     SwitchConfig {
-        agent_id: u64,
+        agent_id: AgentId,
         profile: Str,
         model: Str,
         thought_level: StageThoughtLevel,
     },
     Prompt {
-        agent_id: u64,
+        agent_id: AgentId,
         content: Str,
     },
     OpenGeneration {
-        agent_id: u64,
+        agent_id: AgentId,
         reason: Str,
     },
     Hibernate {
-        agent_id: u64,
+        agent_id: AgentId,
     },
     Stop {
-        agent_id: u64,
+        agent_id: AgentId,
     },
     Compact {
-        agent_id: u64,
+        agent_id: AgentId,
     },
     ConfigureRuntime(StageAgentRuntimeSettings),
 }
@@ -178,7 +178,7 @@ pub enum StageAgentApplyOutcome {
     /// Action updated an existing agent or runtime setting.
     Updated,
     /// Action created a new worker agent with the given identifier.
-    Created(u64),
+    Created(AgentId),
 }
 
 /// Applies one [`StageAgentAction`] in-memory against an agent roster and runtime settings.
@@ -193,8 +193,16 @@ pub fn apply_stage_agent_action(
 ) -> StageAgentApplyOutcome {
     match action {
         StageAgentAction::Create { title, scope, profile, model, thought_level, .. } => {
-            let next_id = agents.iter().map(|item| item.id).max().unwrap_or(0).saturating_add(1);
-            agents.push(build_created_agent(next_id, title, scope, profile, model, *thought_level, available_profiles));
+            let next_id = agents.iter().map(|item| item.id).max().unwrap_or(AgentId::MAIN).next();
+            agents.push(build_created_agent(
+                next_id,
+                title,
+                *scope,
+                profile,
+                model,
+                *thought_level,
+                available_profiles,
+            ));
             StageAgentApplyOutcome::Created(next_id)
         }
         StageAgentAction::Rename { agent_id, title } => {
@@ -210,7 +218,7 @@ pub fn apply_stage_agent_action(
         }
         StageAgentAction::Rescope { agent_id, scope } => {
             if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
-                agent.scope = scope.clone();
+                agent.scope = *scope;
                 StageAgentApplyOutcome::Updated
             } else {
                 StageAgentApplyOutcome::Unchanged
@@ -268,7 +276,7 @@ pub fn apply_stage_agent_action(
         }
         StageAgentAction::Compact { agent_id } => {
             if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
-                agent.generation = agent.generation.saturating_add(1);
+                agent.session = agent.session.next_generation();
                 StageAgentApplyOutcome::Updated
             } else {
                 StageAgentApplyOutcome::Unchanged
@@ -279,9 +287,9 @@ pub fn apply_stage_agent_action(
 }
 
 fn build_created_agent(
-    next_id: u64,
+    next_id: AgentId,
     title: &Str,
-    scope: &StageAgentScope,
+    scope: StageAgentScope,
     profile: &Str,
     model: &Str,
     thought_level: StageThoughtLevel,
@@ -289,7 +297,7 @@ fn build_created_agent(
 ) -> StageAgentSummary {
     let trimmed = title.as_str().trim();
     let label = if trimmed.is_empty() {
-        aethereal_data::text!("Agent {next_id}")
+        text!("Agent {}", next_id.raw())
     } else {
         Str::copy_str(trimmed)
     };
@@ -301,11 +309,10 @@ fn build_created_agent(
     StageAgentSummary {
         id: next_id,
         role: StageAgentRole::Agent,
-        scope: scope.clone(),
+        scope,
         title: label,
-        session: aethereal_data::text!("agent-{next_id}-g1"),
-        generation: 1,
-        branch: aethereal_data::text!("branch/desk-agent-{next_id}"),
+        session: next_id.session(1),
+        branch: HeadRef::DeskAgent(next_id),
         phase: StageAgentPhase::Idle,
         roster: StageAgentRoster::Active,
         pinned: false,

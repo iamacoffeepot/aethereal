@@ -5,7 +5,7 @@ use crate::Desk;
 use crate::items::{DrawerTab, QueuedMessage};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::styles;
-use aethereal_bloomery_stage::{StageBusCommand, StageUpgradeNotice, StageUpgradeState};
+use aethereal_bloomery_stage::{HeadRef, ProjectId, StageBusCommand, StageUpgradeNotice, StageUpgradeState};
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use core::fmt::Write as _;
@@ -23,9 +23,9 @@ pub enum StageUpgradeEntryStatus {
 /// One stage currently rebuilding in the background or awaiting a user-triggered agent port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageUpgradeEntry {
-    pub stage_name: Str,
+    pub stage: ProjectId,
     pub kind: Str,
-    pub branch: Str,
+    pub branch: HeadRef,
     pub crate_dir: Str,
     pub status: StageUpgradeEntryStatus,
 }
@@ -35,7 +35,7 @@ pub struct StageUpgradeEntry {
 pub enum SelectedUpgradeCard {
     #[default]
     None,
-    Stage(Str),
+    Stage(ProjectId),
 }
 
 /// Ephemeral stage-upgrade workbench state stored in [`Desk`]'s view cache.
@@ -49,23 +49,18 @@ impl StageUpgradeWorkbench {
     /// Applies one incoming [`StageUpgradeNotice`] from `StageBus`.
     pub fn apply_notice(&mut self, notice: StageUpgradeNotice) {
         match notice.state {
-            StageUpgradeState::Rebuilding { stage_name, kind, branch, crate_dir } => {
-                let entry = StageUpgradeEntry {
-                    stage_name: stage_name.clone(),
-                    kind,
-                    branch,
-                    crate_dir,
-                    status: StageUpgradeEntryStatus::Rebuilding,
-                };
+            StageUpgradeState::Rebuilding { stage, kind, branch, crate_dir } => {
+                let entry =
+                    StageUpgradeEntry { stage, kind, branch, crate_dir, status: StageUpgradeEntryStatus::Rebuilding };
                 self.upsert(entry);
-                if matches!(&self.selected, SelectedUpgradeCard::Stage(open) if open == &stage_name) {
+                if matches!(&self.selected, SelectedUpgradeCard::Stage(open) if *open == stage) {
                     self.selected = self.next_failed_selection();
                 }
             }
-            StageUpgradeState::Failed { stage_name, kind, branch, crate_dir, diagnostics } => {
+            StageUpgradeState::Failed { stage, kind, branch, crate_dir, diagnostics } => {
                 let diagnostic_lines = split_diagnostic_lines(diagnostics.as_str());
                 let entry = StageUpgradeEntry {
-                    stage_name: stage_name.clone(),
+                    stage,
                     kind,
                     branch,
                     crate_dir,
@@ -73,20 +68,20 @@ impl StageUpgradeWorkbench {
                 };
                 self.upsert(entry);
                 if matches!(self.selected, SelectedUpgradeCard::None) {
-                    self.selected = SelectedUpgradeCard::Stage(stage_name);
+                    self.selected = SelectedUpgradeCard::Stage(stage);
                 }
             }
-            StageUpgradeState::Ready { stage_name } => {
-                self.remove(stage_name.as_str());
+            StageUpgradeState::Ready { stage } => {
+                self.remove(stage);
             }
         }
     }
 
     /// Removes any tracked upgrade entry for `stage_name` and moves the open card selection if needed.
-    pub fn remove(&mut self, stage_name: &str) -> Option<StageUpgradeEntry> {
-        let pos = self.entries.iter().position(|entry| entry.stage_name.as_str() == stage_name)?;
+    pub fn remove(&mut self, stage: ProjectId) -> Option<StageUpgradeEntry> {
+        let pos = self.entries.iter().position(|entry| entry.stage == stage)?;
         let removed = self.entries.remove(pos);
-        if matches!(&self.selected, SelectedUpgradeCard::Stage(open) if open.as_str() == stage_name) {
+        if matches!(&self.selected, SelectedUpgradeCard::Stage(open) if *open == stage) {
             self.selected = self.next_failed_selection();
         }
         Some(removed)
@@ -106,7 +101,7 @@ impl StageUpgradeWorkbench {
         };
         self.entries
             .iter()
-            .find(|entry| entry.stage_name == *target && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
+            .find(|entry| entry.stage == *target && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
     }
 
     /// Mutable access to the currently selected failed stage-upgrade entry, if any.
@@ -114,37 +109,38 @@ impl StageUpgradeWorkbench {
         let SelectedUpgradeCard::Stage(target) = &self.selected else {
             return None;
         };
-        let target_name = target.clone();
-        self.entries.iter_mut().find(|entry| {
-            entry.stage_name == target_name && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. })
-        })
+        let target_stage = *target;
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.stage == target_stage && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
     }
 
     /// Selects a failed stage-upgrade entry by `stage_name`.
-    pub fn select_failed(&mut self, stage_name: &Str) -> bool {
-        let exists = self.entries.iter().any(|entry| {
-            entry.stage_name == *stage_name && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. })
-        });
+    pub fn select_failed(&mut self, stage: ProjectId) -> bool {
+        let exists = self
+            .entries
+            .iter()
+            .any(|entry| entry.stage == stage && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }));
         if exists {
-            self.selected = SelectedUpgradeCard::Stage(stage_name.clone());
+            self.selected = SelectedUpgradeCard::Stage(stage);
         }
         exists
     }
 
     /// Whether `stage_name` is currently in `Rebuilding` state.
     #[must_use]
-    pub fn is_rebuilding(&self, stage_name: &str) -> bool {
-        self.entries.iter().any(|entry| {
-            entry.stage_name.as_str() == stage_name && matches!(entry.status, StageUpgradeEntryStatus::Rebuilding)
-        })
+    pub fn is_rebuilding(&self, stage: ProjectId) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.stage == stage && matches!(entry.status, StageUpgradeEntryStatus::Rebuilding))
     }
 
     /// Whether `stage_name` is currently in `Failed` state.
     #[must_use]
-    pub fn is_failed(&self, stage_name: &str) -> bool {
-        self.entries.iter().any(|entry| {
-            entry.stage_name.as_str() == stage_name && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. })
-        })
+    pub fn is_failed(&self, stage: ProjectId) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.stage == stage && matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
     }
 
     /// Number of stages currently rebuilding in the background.
@@ -154,7 +150,7 @@ impl StageUpgradeWorkbench {
     }
 
     fn upsert(&mut self, entry: StageUpgradeEntry) {
-        if let Some(existing) = self.entries.iter_mut().find(|item| item.stage_name == entry.stage_name) {
+        if let Some(existing) = self.entries.iter_mut().find(|item| item.stage == entry.stage) {
             *existing = entry;
         } else {
             self.entries.push(entry);
@@ -165,7 +161,7 @@ impl StageUpgradeWorkbench {
         self.entries
             .iter()
             .find(|entry| matches!(entry.status, StageUpgradeEntryStatus::Failed { .. }))
-            .map_or(SelectedUpgradeCard::None, |entry| SelectedUpgradeCard::Stage(entry.stage_name.clone()))
+            .map_or(SelectedUpgradeCard::None, |entry| SelectedUpgradeCard::Stage(entry.stage))
     }
 }
 
@@ -230,14 +226,14 @@ impl Desk {
 
     /// Whether `stage_name` is currently rebuilding in the background.
     #[must_use]
-    pub fn is_stage_rebuilding(&self, stage_name: &str) -> bool {
-        self.drawer_cache.stage_upgrades.is_rebuilding(stage_name)
+    pub fn is_stage_rebuilding(&self, stage: ProjectId) -> bool {
+        self.drawer_cache.stage_upgrades.is_rebuilding(stage)
     }
 
     /// Whether `stage_name` failed automatic upgrade rebuild and awaits user action.
     #[must_use]
-    pub fn is_stage_upgrade_failed(&self, stage_name: &str) -> bool {
-        self.drawer_cache.stage_upgrades.is_failed(stage_name)
+    pub fn is_stage_upgrade_failed(&self, stage: ProjectId) -> bool {
+        self.drawer_cache.stage_upgrades.is_failed(stage)
     }
 
     /// Number of stages currently rebuilding in the background.
@@ -280,7 +276,7 @@ impl Desk {
         let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed() else {
             return Str::empty();
         };
-        text!("{} · Out of date", entry.stage_name)
+        text!("{} · Out of date", entry.stage.codename())
     }
 
     /// Concise guidance prompt shown inside the failed stage-upgrade card.
@@ -300,9 +296,7 @@ impl Desk {
         if !entry.kind.is_empty() {
             parts.push(text!("kind: {}", entry.kind));
         }
-        if !entry.branch.is_empty() {
-            parts.push(text!("branch: {}", entry.branch));
-        }
+        parts.push(text!("branch: {}", entry.branch));
         if !entry.crate_dir.is_empty() {
             parts.push(text!("crate: {}", entry.crate_dir));
         }
@@ -382,10 +376,10 @@ impl Desk {
     /// Opens the calm upgrade notice card for a failed stage by name and reveals the Chat pane.
     pub fn select_failed_stage_upgrade_by_name(
         &mut self,
-        stage_name: &Str,
+        stage: ProjectId,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if !self.drawer_cache.stage_upgrades.select_failed(stage_name) {
+        if !self.drawer_cache.stage_upgrades.select_failed(stage) {
             return Ok(());
         }
         self.drawer_tab = DrawerTab::Chat;
@@ -409,21 +403,21 @@ impl Desk {
 
     /// Dismisses the currently open failed stage-upgrade notice cleanly.
     pub fn dismiss_failed_stage_upgrade_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage_name.clone());
+        let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage);
         let Some(stage_name) = selected else {
             return Ok(());
         };
-        let _ = self.drawer_cache.stage_upgrades.remove(stage_name.as_str());
+        let _ = self.drawer_cache.stage_upgrades.remove(stage_name);
         self.send_stage_command(&StageBusCommand::DismissStageUpgrade(stage_name), turn)
     }
 
     /// Dispatches a pre-seeded migration prompt through Desk's existing chat submission path for the open failed stage.
     pub fn port_failed_stage_with_agent_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage_name.clone());
+        let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage);
         let Some(stage_name) = selected else {
             return Ok(());
         };
-        let Some(entry) = self.drawer_cache.stage_upgrades.remove(stage_name.as_str()) else {
+        let Some(entry) = self.drawer_cache.stage_upgrades.remove(stage_name) else {
             return Ok(());
         };
         let diagnostics = match entry.status {
@@ -431,9 +425,9 @@ impl Desk {
             StageUpgradeEntryStatus::Rebuilding => Str::empty(),
         };
         let prompt = build_stage_port_prompt(
-            entry.stage_name.as_str(),
+            entry.stage.pin_label().as_str(),
             entry.kind.as_str(),
-            entry.branch.as_str(),
+            entry.branch.to_ref_name().as_str(),
             entry.crate_dir.as_str(),
             diagnostics.as_str(),
         );
@@ -475,9 +469,9 @@ mod tests {
 
         workbench.apply_notice(StageUpgradeNotice {
             state: StageUpgradeState::Rebuilding {
-                stage_name: Str::from_static("arcade"),
+                stage: ProjectId::new(10),
                 kind: Str::from_static("bloomery.arcade"),
-                branch: Str::from_static("engine/main"),
+                branch: HeadRef::EngineMain,
                 crate_dir: Str::from_static("crates/arcade"),
             },
         });
@@ -485,9 +479,9 @@ mod tests {
 
         workbench.apply_notice(StageUpgradeNotice {
             state: StageUpgradeState::Rebuilding {
-                stage_name: Str::from_static("runner"),
+                stage: ProjectId::new(11),
                 kind: Str::from_static("bloomery.runner"),
-                branch: Str::from_static("engine/main"),
+                branch: HeadRef::EngineMain,
                 crate_dir: Str::from_static("crates/runner"),
             },
         });
@@ -495,20 +489,18 @@ mod tests {
 
         workbench.apply_notice(StageUpgradeNotice {
             state: StageUpgradeState::Failed {
-                stage_name: Str::from_static("arcade"),
+                stage: ProjectId::new(10),
                 kind: Str::from_static("bloomery.arcade"),
-                branch: Str::from_static("engine/main"),
+                branch: HeadRef::EngineMain,
                 crate_dir: Str::from_static("crates/arcade"),
                 diagnostics: Str::from_static("error[E0433]: unresolved import"),
             },
         });
         assert_eq!(workbench.rebuilding_count(), 1);
-        assert_eq!(workbench.selected_failed().map(|entry| entry.stage_name.as_str()), Some("arcade"));
+        assert_eq!(workbench.selected_failed().map(|entry| entry.stage), Some(ProjectId::new(10)));
 
-        workbench.apply_notice(StageUpgradeNotice {
-            state: StageUpgradeState::Ready { stage_name: Str::from_static("runner") },
-        });
+        workbench.apply_notice(StageUpgradeNotice { state: StageUpgradeState::Ready { stage: ProjectId::new(11) } });
         assert_eq!(workbench.rebuilding_count(), 0);
-        assert_eq!(workbench.selected_failed().map(|entry| entry.stage_name.as_str()), Some("arcade"));
+        assert_eq!(workbench.selected_failed().map(|entry| entry.stage), Some(ProjectId::new(10)));
     }
 }

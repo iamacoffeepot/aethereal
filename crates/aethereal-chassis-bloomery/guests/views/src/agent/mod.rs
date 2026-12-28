@@ -24,11 +24,11 @@ pub use snapshot::{
     LinkedPatch,
 };
 pub use types::{
-    AGENT_SESSION_PREFIX, AgentConfig, AgentId, AgentModelChoice, AgentPhase, AgentRole, AgentRosterState, AgentScope,
-    AgentThoughtLevel, DEFAULT_ACTIVE_LRU_CAP, is_agent_session,
+    AgentConfig, AgentId, AgentModelChoice, AgentPhase, AgentRole, AgentRosterState, AgentScope, AgentSessionId,
+    AgentThoughtLevel, DEFAULT_ACTIVE_LRU_CAP, HeadRef, ProjectId, StageId, SwarmRunId, agent_wire_session_id,
 };
 
-use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref, Seq};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref, Seq, Symbol};
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionCompacted, SessionFaulted, SessionId, ToolCallSettled, TurnCompleted, UserPrompted,
 };
@@ -46,8 +46,8 @@ struct AgentRecord {
     scope: AgentScope,
     title: Str,
     session: SessionId,
-    generation: u64,
-    branch: Str,
+    generation: u32,
+    branch: HeadRef,
     base_commit: Option<Ref<Commit>>,
     phase: AgentPhase,
     pinned: bool,
@@ -71,11 +71,11 @@ impl AgentRecord {
         self.role == AgentRole::Main || self.pinned || self.phase == AgentPhase::Running || self.open_patch_count() > 0
     }
 
-    fn behind_main(&self, main_commit: Option<Ref<Commit>>, branch_commits: &BTreeMap<Str, Ref<Commit>>) -> bool {
+    fn behind_main(&self, main_commit: Option<Ref<Commit>>, branch_commits: &BTreeMap<Symbol, Ref<Commit>>) -> bool {
         let Some(main) = main_commit else {
             return false;
         };
-        let tip = branch_commits.get(&self.branch).copied().or(self.base_commit);
+        let tip = self.branch.to_symbol().ok().and_then(|sym| branch_commits.get(&sym).copied()).or(self.base_commit);
         tip.is_some_and(|commit| commit != main)
     }
 
@@ -83,12 +83,12 @@ impl AgentRecord {
         &self,
         effective_bucket: AgentRosterState,
         main_commit: Option<Ref<Commit>>,
-        branch_commits: &BTreeMap<Str, Ref<Commit>>,
+        branch_commits: &BTreeMap<Symbol, Ref<Commit>>,
     ) -> AgentSummary {
         AgentSummary {
             agent_id: self.agent_id,
             role: self.role,
-            scope: self.scope.clone(),
+            scope: self.scope,
             title: self.title.clone(),
             session: self.session.clone(),
             generation: self.generation,
@@ -114,22 +114,32 @@ impl AgentRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentView {
     agents: BTreeMap<AgentId, AgentRecord>,
-    by_session: BTreeMap<SessionId, (AgentId, u64)>,
+    by_session: BTreeMap<SessionId, (AgentId, u32)>,
     main_commit: Option<Ref<Commit>>,
-    branch_commits: BTreeMap<Str, Ref<Commit>>,
+    branch_commits: BTreeMap<Symbol, Ref<Commit>>,
 }
 
 impl AgentView {
     /// Returns the next unused non-Main numeric agent identifier (`>= 1`).
     #[must_use]
-    pub fn next_agent_id(&self) -> u64 {
-        self.agents.keys().map(|id| id.0).max().map_or(1, |max_id| max_id.saturating_add(1).max(1))
+    pub fn next_agent_id(&self) -> AgentId {
+        self.agents.keys().copied().max().map_or(AgentId::new(1), |max_id| max_id.next().max(AgentId::new(1)))
     }
 
-    /// Looks up an agent owning feature branch `branch`.
+    /// Looks up an agent owning feature branch `branch` (matching canonical Merkle head ref).
     #[must_use]
-    pub fn agent_by_branch(&self, branch: &Str) -> Option<AgentId> {
-        self.agents.values().find(|record| &record.branch == branch).map(|record| record.agent_id)
+    pub fn agent_by_branch(&self, branch: &HeadRef) -> Option<AgentId> {
+        let target = branch.to_ref_name();
+        self.agents
+            .values()
+            .find(|record| &record.branch == branch || record.branch.to_ref_name() == target)
+            .map(|record| record.agent_id)
+    }
+
+    /// Whether `session` belongs to any durable tracked agent generation.
+    #[must_use]
+    pub fn has_session(&self, session: &SessionId) -> bool {
+        self.by_session.contains_key(session)
     }
 
     /// Computes the roster snapshot with Sticky + LRU(`active_lru_cap`) buckets.

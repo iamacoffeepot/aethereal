@@ -4,7 +4,7 @@ use crate::Desk;
 use crate::desk_state::OpenFile;
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, FileLinkRow, FileSearchMatchItem, PatchItem, QueueFilter,
-    StageLens, WorkerItem, worker_phase_label, worker_step_items,
+    StageLens, WorkerItem, stage_display_name, worker_phase_label, worker_step_items,
 };
 use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
@@ -260,16 +260,12 @@ impl Desk {
 
     fn filtered_workers(&self) -> Vec<&WorkerJob> {
         let active = self.active_stage_id();
-        self.stage_hub.workers.iter().filter(|job| self.is_queue_filter_all() || active == job.stage.as_str()).collect()
+        self.stage_hub.workers.iter().filter(|job| self.is_queue_filter_all() || active == job.stage).collect()
     }
 
     fn filtered_patches(&self) -> Vec<&QueuedPatch> {
         let active = self.active_stage_id();
-        self.stage_hub
-            .patches
-            .iter()
-            .filter(|patch| self.is_queue_filter_all() || active == patch.stage.as_str())
-            .collect()
+        self.stage_hub.patches.iter().filter(|patch| self.is_queue_filter_all() || active == patch.stage).collect()
     }
 
     #[must_use]
@@ -426,15 +422,17 @@ impl Desk {
         for run in &self.stage_hub.swarm.runs {
             for stage in &run.stages {
                 if let Some(branch) = &stage.branch {
-                    if !names.contains(branch) {
-                        names.push(branch.clone());
+                    let ref_name = branch.to_ref_name();
+                    if !names.contains(&ref_name) {
+                        names.push(ref_name);
                     }
                 }
             }
             for node in &run.nodes {
                 if let Some(branch) = &node.branch {
-                    if !names.contains(branch) {
-                        names.push(branch.clone());
+                    let ref_name = branch.to_ref_name();
+                    if !names.contains(&ref_name) {
+                        names.push(ref_name);
                     }
                 }
             }
@@ -776,9 +774,9 @@ impl Desk {
             return Str::empty();
         };
         if patch.files_touched.is_empty() {
-            patch.branch.clone()
+            patch.branch.to_ref_name()
         } else {
-            text!("{} · {}", patch.branch.as_str(), patch.files_touched.as_str())
+            text!("{} · {}", patch.branch, patch.files_touched.as_str())
         }
     }
 
@@ -938,7 +936,7 @@ impl Desk {
                 let has_stream_preview = !stream_preview.is_empty();
                 WorkerItem {
                     id: job.id,
-                    stage: job.stage.clone(),
+                    stage: stage_display_name(job.stage, &self.stage_hub.stages),
                     intent: job.intent.clone(),
                     phase: job.phase,
                     failed: job.phase == WorkerPhase::Failed,
@@ -978,7 +976,7 @@ impl Desk {
                 let has_sabi_row = has_override_alert || has_sabi_meta;
                 PatchItem {
                     id: patch.id,
-                    stage: patch.stage.clone(),
+                    stage: stage_display_name(patch.stage, &self.stage_hub.stages),
                     title: patch.title.clone(),
                     files_touched: patch.files_touched.clone(),
                     clean,

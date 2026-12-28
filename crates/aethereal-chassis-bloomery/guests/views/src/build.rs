@@ -7,7 +7,7 @@ use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildFailed, BuildProgress, BuildRecord, BuildRequested, BuildStatus, SabiToolchain,
     StepCompleted, StepFailed,
 };
-use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, Ref, Seq, Symbol};
+use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, ProjectId, Ref, Seq, Symbol};
 use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -89,8 +89,8 @@ pub enum StagePinLayer {
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.stage_pinned")]
 pub struct StagePinned {
-    /// Pin name on `CorkBoard` (for example `stage-1` or `pong`).
-    pub name: Str,
+    /// Stable isolated project stage identifier pinned onto `CorkBoard`.
+    pub stage: ProjectId,
     /// Actor kind exported by `modules` and pinned under `name`.
     pub kind: KindName,
     /// Normalized draw layer on `CorkBoard`.

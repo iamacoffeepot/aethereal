@@ -6,7 +6,6 @@ use crate::items::DrawerTab;
 use crate::live::DeskToolCall;
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_bundle::{BundleMode, ExportBloom, ExportBloomOutcome};
-use aethereal_bloomery_stage::is_void_stage;
 use aethereal_data::{Budget, Str, from_bytes, text};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 
@@ -45,7 +44,7 @@ impl Desk {
     #[must_use]
     pub fn bloom_export_output_draft(&self) -> String {
         let state = &self.drawer_cache.bloom_export;
-        if state.synced_stage_id == self.active_stage_id() && !state.output_path_draft.is_empty() {
+        if state.synced_stage == Some(self.active_stage_id()) && !state.output_path_draft.is_empty() {
             state.output_path_draft.clone()
         } else {
             format!("{}.bloom", self.active_export_slug())
@@ -56,7 +55,7 @@ impl Desk {
     #[must_use]
     pub fn bloom_export_effective_mode(&self) -> BundleMode {
         let state = &self.drawer_cache.bloom_export;
-        if state.synced_stage_id == self.active_stage_id() {
+        if state.synced_stage == Some(self.active_stage_id()) {
             state.mode
         } else if self.active_export_builtin().is_empty() {
             BundleMode::Hybrid
@@ -81,7 +80,7 @@ impl Desk {
     #[must_use]
     pub fn bloom_export_status(&self) -> Str {
         let state = &self.drawer_cache.bloom_export;
-        if state.synced_stage_id == self.active_stage_id() {
+        if state.synced_stage == Some(self.active_stage_id()) {
             Str::copy_str(&state.status)
         } else {
             Str::empty()
@@ -92,14 +91,14 @@ impl Desk {
     #[must_use]
     pub fn bloom_export_has_status(&self) -> bool {
         let state = &self.drawer_cache.bloom_export;
-        state.synced_stage_id == self.active_stage_id() && !state.status.is_empty()
+        state.synced_stage == Some(self.active_stage_id()) && !state.status.is_empty()
     }
 
     /// Whether [`Self::bloom_export_status`] represents an error.
     #[must_use]
     pub fn bloom_export_is_error(&self) -> bool {
         let state = &self.drawer_cache.bloom_export;
-        state.synced_stage_id == self.active_stage_id() && state.is_error
+        state.synced_stage == Some(self.active_stage_id()) && state.is_error
     }
 
     /// Whether the Export button is enabled.
@@ -129,20 +128,20 @@ impl Desk {
     /// Active project slug used for default `.bloom` filenames.
     fn active_export_slug(&self) -> String {
         let active = self.active_stage_id();
-        if is_void_stage(active) {
+        if active.is_void() {
             String::from("void")
         } else {
-            active.to_owned()
+            active.pin_label().map_or_else(|| String::from("void"), |s| s.as_str().to_owned())
         }
     }
 
     /// Active project human title for the Export tab header.
     fn active_export_title(&self) -> String {
         let active = self.active_stage_id();
-        self.all_project_entries()
-            .into_iter()
-            .find(|(id, _, _)| id.as_str() == active)
-            .map_or_else(|| active.to_owned(), |(_, title, _)| title.as_str().to_owned())
+        self.all_project_entries().into_iter().find(|(id, _, _)| *id == active).map_or_else(
+            || active.pin_label().map_or_else(|| String::from("void"), |s| s.as_str().to_owned()),
+            |(_, title, _)| title.as_str().to_owned(),
+        )
     }
 
     /// Built-in bundled screen slug when the active stage is a built-in screen.
@@ -156,8 +155,8 @@ impl Desk {
 
     /// Syncs `drawer_cache.bloom_export` to the currently active stage if it changed.
     pub fn sync_bloom_export_to_active_stage(&mut self) {
-        let stage_id = self.active_stage_id().to_owned();
-        if self.drawer_cache.bloom_export.synced_stage_id == stage_id {
+        let stage = self.active_stage_id();
+        if self.drawer_cache.bloom_export.synced_stage == Some(stage) {
             return;
         }
         let slug = self.active_export_slug();
@@ -169,7 +168,7 @@ impl Desk {
             BundleMode::PlayOnly
         };
         self.drawer_cache.bloom_export = BloomExportState {
-            synced_stage_id: stage_id,
+            synced_stage: Some(stage),
             project_title: title,
             builtin_screen: builtin,
             project_dir_draft: String::new(),

@@ -271,10 +271,10 @@ fn sample_domain_review_patch(blobs: &StagedReviewBlobs) -> QueuedPatch {
 
     QueuedPatch {
         id: 7,
-        stage: Str::from_static("pong"),
+        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
         title: Str::from_static("Character turntable & audio polish"),
         summary: Str::from_static("Refines character lighting, mesh budget, and stereo reverb tail."),
-        branch: Str::from_static("branch/desk-turntable"),
+        branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("desk-turntable")),
         files_touched: Str::from_static("2 files"),
         merge_status: MergeStatus::Clean,
         merge_error: Str::empty(),

@@ -49,7 +49,7 @@ impl Desk {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
             return Ok(());
         };
-        if self.active_stage_id() != patch.stage.as_str() {
+        if self.active_stage_id() != patch.stage {
             self.select_stage(patch.stage, turn)?;
         }
         self.open_review = OpenReview::Patch(id);
@@ -275,11 +275,11 @@ impl Desk {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id) else {
             return;
         };
-        let stage = stage_display_name(patch.stage.as_str(), &self.stage_hub.stages);
+        let stage = stage_display_name(patch.stage, &self.stage_hub.stages);
         self.state.type_line(format!(
             "Resolve the overlapping hunks in queued patch '{}' from {} onto {} and prepare it for merge.",
             patch.title.as_str(),
-            patch.branch.as_str(),
+            patch.branch.to_ref_name().as_str(),
             stage,
         ));
         self.drawer_tab = DrawerTab::Chat;

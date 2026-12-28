@@ -3,7 +3,7 @@
 use crate::canvas::{DockAnchor, Stroke};
 use crate::items::EffortLevel;
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_stage::StageRect;
+use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
@@ -17,7 +17,7 @@ pub enum StepPending {
     #[default]
     Idle,
     Stepping {
-        stage: Str,
+        stage: ProjectId,
         frames: u32,
     },
 }
@@ -27,9 +27,9 @@ impl StepPending {
         matches!(self, Self::Stepping { .. })
     }
 
-    pub fn enqueue(&mut self, stage: Str, remaining: u32) {
+    pub fn enqueue(&mut self, stage: ProjectId, remaining: u32) {
         if let Self::Stepping { stage: current, frames } = self {
-            if current == &stage {
+            if *current == stage {
                 *frames = frames.saturating_add(remaining);
                 return;
             }
@@ -359,13 +359,13 @@ impl ReviewSabiPanel {
 pub enum ActiveAgent {
     #[default]
     Main,
-    Agent(u64),
+    Agent(AgentId),
     Draft(u64),
 }
 
 impl ActiveAgent {
     #[must_use]
-    pub const fn agent_id(self) -> Option<u64> {
+    pub const fn agent_id(self) -> Option<AgentId> {
         match self {
             Self::Main | Self::Draft(_) => None,
             Self::Agent(id) => Some(id),
@@ -391,7 +391,7 @@ impl ActiveAgent {
     }
 
     #[must_use]
-    pub const fn is_agent(self, id: u64) -> bool {
+    pub fn is_agent(self, id: AgentId) -> bool {
         matches!(self, Self::Agent(current) if current == id)
     }
 }
@@ -401,7 +401,7 @@ impl ActiveAgent {
 #[kind(name = "bloomery.desk.open_agent_tab")]
 pub enum OpenAgentTab {
     Draft(u64),
-    Agent(u64),
+    Agent(AgentId),
 }
 
 /// Local draft agent tab created immediately on `+` before its first prompt initializes a branch and ACP session.
@@ -409,7 +409,7 @@ pub enum OpenAgentTab {
 #[kind(name = "bloomery.desk.draft_agent_tab")]
 pub struct DraftAgentTab {
     pub id: u64,
-    pub project: Str,
+    pub project: StageId,
     pub profile: Str,
     pub model: SessionModelChoice,
     pub effort: EffortLevel,
@@ -432,9 +432,9 @@ pub enum PendingDraftBind {
     None,
     Awaiting {
         draft_id: u64,
-        project: Str,
+        project: StageId,
         title: Str,
-        known_max_agent_id: u64,
+        known_max_agent_id: AgentId,
     },
 }
 
@@ -460,12 +460,12 @@ impl FileIndexRoot {
 pub enum OpenAgentStage {
     #[default]
     None,
-    Agent(u64),
+    Agent(AgentId),
 }
 
 impl OpenAgentStage {
     #[must_use]
-    pub const fn agent_id(self) -> Option<u64> {
+    pub const fn agent_id(self) -> Option<AgentId> {
         match self {
             Self::None => None,
             Self::Agent(id) => Some(id),
@@ -524,7 +524,7 @@ pub enum InlineAgentRename {
     #[default]
     Idle,
     Editing {
-        agent_id: u64,
+        agent_id: AgentId,
         draft: Str,
     },
 }

@@ -8,7 +8,9 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageGuest, StageState, SubscribeStage};
+use aethereal_bloomery_stage::{
+    BoardStage, ProjectId, StageAction, StageBus, StageControl, StageGuest, StageId, StageState, SubscribeStage,
+};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Font;
@@ -203,7 +205,7 @@ impl Sandbox {
 
     fn stage_state(&self) -> StageState {
         StageState {
-            id: Str::from_static("sandbox"),
+            id: StageId::Project(ProjectId::SANDBOX),
             title: Str::from_static("Particle Sandbox"),
             summary: text!(
                 "{} orbs · {}",
@@ -351,7 +353,7 @@ impl Sandbox {
 
 #[cfg(all(feature = "bundled", not(target_arch = "wasm32")))]
 impl aethereal_ui::DefaultPin for Sandbox {
-    const PIN: PinName = PinName::new("sandbox");
+    const PIN: PinName = PinName::new("project-2");
     const LAYER: aethereal_ui::PinLayer = aethereal_ui::PinLayer::Board;
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_SANDBOX_WASM"));
 }
@@ -395,24 +397,24 @@ impl Sandbox {
     fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
             StageControl::SetActiveStage(target) => {
-                let active = target.as_str() == "sandbox";
+                let active = target == BoardStage::Project(ProjectId::SANDBOX);
                 if self.stage_active != active {
                     self.stage_active = active;
                     self.publish_state(turn)?;
                 }
             }
-            StageControl::SetPaused { stage, paused } if stage.as_str() == "sandbox" => {
+            StageControl::SetPaused { stage, paused } if stage == ProjectId::SANDBOX => {
                 self.stage_paused = paused;
                 self.publish_state(turn)?;
             }
-            StageControl::StepFrames { stage, count } if stage.as_str() == "sandbox" => {
+            StageControl::StepFrames { stage, count } if stage == ProjectId::SANDBOX => {
                 let steps = count.clamp(1, 300);
                 for _ in 0..steps {
                     self.step_physics(FIXED_STEP_SECONDS);
                 }
                 self.publish_state(turn)?;
             }
-            StageControl::TriggerAction { stage, action } if stage.as_str() == "sandbox" => {
+            StageControl::TriggerAction { stage, action } if stage == ProjectId::SANDBOX => {
                 match action.as_str() {
                     "burst" => self.spawn_burst(12),
                     "gravity" => self.gravity_enabled = !self.gravity_enabled,

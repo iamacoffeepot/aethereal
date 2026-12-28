@@ -208,7 +208,7 @@ impl Scratchpad {
     fn stage_control(&mut self, control: StageControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
             StageControl::SetActiveStage(target) => {
-                self.active = target.as_str() == "scratchpad";
+                self.active = target.is_scratchpad();
             }
             StageControl::SetThemeDark(dark) => {
                 self.theme_dark = dark;

@@ -17,7 +17,7 @@ We need a single coherent workspace model where:
 1. **Multi-project coordination over `StageBus` (`aethereal-bloomery-stage`):**
    - `StageBus` is the shared coordination actor between the live host, `CorkBoard` (`aethereal-ui`), `QueueBridge`, and `Desk`.
    - Stages are registered and switched via typed `StageBusCommand` messages (`SelectStage`, `RegisterImportedStage`, `CreateBlankStage`, `RenameStage`, `ArchiveStage`, `RestoreStage`, `DeleteStage`, etc.), keeping `Desk` completely decoupled from how individual stage screens are pinned or compiled.
-   - **`Void` is a first-class project** (`VOID_STAGE_ID`) representing Bloomery's own studio/application workspace rather than a special-case screen. It uses the exact same workbench layout, agent roster, and patch queue as user projects while rendering the void backdrop unless customized.
+   - **`Void` is a first-class project** (`StageId::Void`) representing Bloomery's own studio/application workspace rather than a special-case screen. It uses the exact same workbench layout, agent roster, and patch queue as user projects while rendering the void backdrop unless customized.
    - Imported `.bloom` projects (`StageBusCommand::RegisterImportedStage`, Bloomery ADR-0001) and user-created blank projects appear as ordinary entries in the Projects sidebar with their own `Game` and `Scratchpad` stage lenses.
 
 2. **Flat per-project peer agents with lazy draft tabs:**

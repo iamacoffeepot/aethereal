@@ -635,16 +635,17 @@ fn parse_truncated_summary_counts(hunk: &str) -> Option<(u32, u32)> {
 mod tests {
     use super::*;
     use aethereal_bloomery_stage::{AttentionSummary, CostSummary, MergeStatus, PatchDiffStats};
+    use aethereal_bloomery_stage::{HeadRef, ProjectId, StageId};
     use core::fmt::Write as _;
 
     #[test]
     fn parse_patch_files_drops_empty_directory_entry_when_files_exist() {
         let patch = QueuedPatch {
             id: 1,
-            stage: Str::from_static("stage-1"),
+            stage: StageId::Project(ProjectId::new(1)),
             title: Str::from_static("Add game"),
             summary: Str::empty(),
-            branch: Str::from_static("branch/test"),
+            branch: HeadRef::Branch(Str::from_static("test")),
             files_touched: Str::empty(),
             merge_status: MergeStatus::Clean,
             merge_error: Str::empty(),
@@ -693,10 +694,10 @@ mod tests {
 
         let patch = QueuedPatch {
             id: 2,
-            stage: Str::from_static("stage-1"),
+            stage: StageId::Project(ProjectId::new(1)),
             title: Str::from_static("Add Piano Score Inspector"),
             summary: Str::from_static("New 7-file piano inspector crate."),
-            branch: Str::from_static("branch/piano"),
+            branch: HeadRef::Branch(Str::from_static("piano")),
             files_touched: Str::from_static("7 files"),
             merge_status: MergeStatus::Clean,
             merge_error: Str::empty(),
@@ -731,10 +732,10 @@ mod tests {
         // loading/retry states, or file fold/unfold toggling.
         let patch = QueuedPatch {
             id: 3,
-            stage: Str::from_static("stage-1"),
+            stage: StageId::Project(ProjectId::new(1)),
             title: Str::from_static("Large module"),
             summary: Str::from_static("Adds large lib.rs and edits main.rs."),
-            branch: Str::from_static("branch/large"),
+            branch: HeadRef::Branch(Str::from_static("large")),
             files_touched: Str::from_static("2 files"),
             merge_status: MergeStatus::Clean,
             merge_error: Str::empty(),

@@ -4,7 +4,9 @@ use super::{JournalAppend, JournalAppendState, JournalHead, PendingJournalEvent,
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_bloomery_llm::SessionCancelled;
-use aethereal_bloomery_stage::{AttentionVerdict, StageBus, StageQueueSync, SteeringCadence, WorkerPhase};
+use aethereal_bloomery_stage::{
+    AttentionFrameId, AttentionVerdict, StageBus, StageQueueSync, SteeringCadence, WorkerPhase,
+};
 use aethereal_data::{Str, to_bytes};
 use aethereal_tools::Called;
 
@@ -82,7 +84,7 @@ impl QueueBridge {
     pub fn record_attention_verdict(
         &mut self,
         patch_id: u64,
-        frame_id: &Str,
+        frame_id: &AttentionFrameId,
         fingerprint: &Str,
         verdict: AttentionVerdict,
         turn: &mut Turn<'_, Self>,

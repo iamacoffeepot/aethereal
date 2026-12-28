@@ -11,7 +11,7 @@ use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
     BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ProjectsSidebarNode, RightPanelNode, TitlebarNode,
 };
-use aethereal_bloomery_stage::{StageHubSnapshot, StageState, void_stage_state};
+use aethereal_bloomery_stage::{ProjectId, StageHubSnapshot, StageId, StageState, void_stage_state};
 use aethereal_data::Str;
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -45,11 +45,11 @@ fn assert_clean_audit(report: &ScreenInspected, label: &str) {
 
 fn docked_snapshot() -> StageHubSnapshot {
     StageHubSnapshot {
-        active_stage: Str::from_static("pong"),
+        active_stage: StageId::Project(ProjectId::PONG),
         stages: vec![
             void_stage_state(false),
             StageState {
-                id: Str::from_static("pong"),
+                id: StageId::Project(ProjectId::PONG),
                 title: Str::from_static("Pong"),
                 summary: Str::from_static("Live pong"),
                 actions: Vec::new(),

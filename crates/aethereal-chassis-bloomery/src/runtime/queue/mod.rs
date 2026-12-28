@@ -36,8 +36,8 @@ use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadIs, Journal, Listen, ReadEntries, Ref,
-    SchemaRead, Seq,
+    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadIs, HeadRef, Journal, Listen, ReadEntries,
+    Ref, SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
@@ -57,7 +57,7 @@ use aethereal_bloomery_views::{
 };
 use aethereal_data::{Bound, Budget, Ephemeral, KindId, Plain, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
 const INPUT_BYTES: usize = 1 << 20;
@@ -207,8 +207,8 @@ impl PendingEnqueue {
 pub enum WorkerOrigin {
     Session(SessionId),
     SessionBuild { session: SessionId, build: Seq },
-    Agent { agent_id: AgentId, session: SessionId, branch: Str },
-    AgentBuild { agent_id: AgentId, session: SessionId, branch: Str, build: Seq },
+    Agent { agent_id: AgentId, session: SessionId, branch: HeadRef },
+    AgentBuild { agent_id: AgentId, session: SessionId, branch: HeadRef, build: Seq },
     StandaloneBuild(Seq),
 }
 
@@ -233,7 +233,7 @@ impl WorkerOrigin {
         }
     }
 
-    fn has_branch(&self, branch: &Str) -> bool {
+    fn has_branch(&self, branch: &HeadRef) -> bool {
         match self {
             Self::Agent { branch: ours, .. } | Self::AgentBuild { branch: ours, .. } => ours == branch,
             Self::Session(_) | Self::SessionBuild { .. } | Self::StandaloneBuild(_) => false,
@@ -346,6 +346,7 @@ pub struct QueueBridge {
     pub review_store: Ephemeral<ReviewCardStore>,
     pub file_diffs: Ephemeral<FileDiffLoader>,
     pub agent_view: Ephemeral<AgentView>,
+    pub swarm_sessions: Ephemeral<BTreeSet<SessionId>>,
     schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
     pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
     journal_append_state: JournalAppendState,
@@ -383,6 +384,7 @@ impl QueueBridge {
             review_store: Ephemeral::default(),
             file_diffs: Ephemeral::default(),
             agent_view: Ephemeral::default(),
+            swarm_sessions: Ephemeral::default(),
             schemas: Ephemeral::default(),
             pending_schema_entries: Ephemeral::default(),
             journal_append_state: JournalAppendState::Idle,
@@ -475,7 +477,7 @@ impl QueueBridge {
             StageToolWorker::Active(endpoint) => StageToolsWorker::Active(endpoint),
         };
         let update =
-            UpdateStageTools { stage_id: changed.stage_id, revision: changed.revision, tools: changed.tools, worker };
+            UpdateStageTools { project: changed.project, revision: changed.revision, tools: changed.tools, worker };
         turn.to(path::<AcpSessions>(())).send(&update)?;
         Ok(())
     }
@@ -567,14 +569,17 @@ impl QueueBridge {
         self.runtime_settings.active_lru_cap.clamp(1, 32)
     }
 
-    pub fn alloc_agent_id(&mut self) -> u64 {
-        let next = self.next_worker_id.max(self.agent_view.next_agent_id());
-        self.next_worker_id = next.saturating_add(1);
-        next
+    pub fn alloc_agent_id(&mut self) -> AgentId {
+        let next_num = self.next_worker_id.max(u64::from(self.agent_view.next_agent_id().raw()));
+        let id = AgentId::new(u32::try_from(next_num).unwrap_or(u32::MAX));
+        self.next_worker_id = u64::from(id.next().raw());
+        id
     }
 
     pub fn alloc_worker_id(&mut self) -> u64 {
-        self.alloc_agent_id()
+        let next = self.next_worker_id.max(u64::from(self.agent_view.next_agent_id().raw()));
+        self.next_worker_id = next.saturating_add(1);
+        next
     }
 }
 

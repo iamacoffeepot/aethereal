@@ -241,7 +241,10 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             title: Str::from_static("Render Worker"),
             kind: StageSwarmNodeKind::Worker,
             phase: NodePhase::Working,
-            branch: Some(Str::from_static("branch/swarm-1-worker")),
+            branch: Some(aethereal_bloomery_journal::HeadRef::SwarmWorker {
+                run: aethereal_bloomery_journal::SwarmRunId::new(1),
+                lane: Str::from_static("worker"),
+            }),
             target_slice: Str::from_static("src/renderer"),
             provider: Str::from_static("agy"),
             model: Str::from_static("pro"),
@@ -323,9 +326,10 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
 }
 
 fn sample_swarm_suggestions() -> Vec<SuggestionRecord> {
+    let run = aethereal_bloomery_journal::SwarmRunId::new(1);
     vec![
         SuggestionRecord {
-            suggestion_id: Str::from_static("sug-1"),
+            suggestion_id: aethereal_bloomery_swarm::SuggestionId::new(run, 1),
             category: SuggestionCategory::Perf,
             dedupe_key: Str::from_static("cache-atlas"),
             title: Str::from_static("Reuse glyph atlas scratch buffer"),
@@ -334,7 +338,7 @@ fn sample_swarm_suggestions() -> Vec<SuggestionRecord> {
             status: SuggestionStatus::Open,
         },
         SuggestionRecord {
-            suggestion_id: Str::from_static("sug-2"),
+            suggestion_id: aethereal_bloomery_swarm::SuggestionId::new(run, 2),
             category: SuggestionCategory::Simplify,
             dedupe_key: Str::from_static("merge-branches"),
             title: Str::from_static("Collapse duplicate clamp helper"),
@@ -345,14 +349,18 @@ fn sample_swarm_suggestions() -> Vec<SuggestionRecord> {
     ]
 }
 
-fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blob>) -> StageSwarmSummary {
+fn sample_active_swarm(
+    project: aethereal_bloomery_journal::ProjectId,
+    stage_png: Ref<Blob>,
+    board_png: Ref<Blob>,
+) -> StageSwarmSummary {
     let n_oracle = NodeId::from_static("oracle");
     let n_worker = NodeId::from_static("worker-render");
     let n_gate = NodeId::from_static("gate-code");
 
     StageSwarmSummary {
-        run_id: Str::from_static("swarm-1"),
-        project_id,
+        run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
+        stage: aethereal_bloomery_journal::StageId::Project(project),
         title: Str::from_static("Swarm 1"),
         goal: Str::from_static("Optimize studio renderer and enforce zero regressions"),
         blueprint: SwarmBlueprint::Foundry,
@@ -369,7 +377,10 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
                 title: Str::from_static("Authoring"),
                 order: 0,
                 status: Str::from_static("working"),
-                branch: Some(Str::from_static("branch/swarm-1-worker")),
+                branch: Some(aethereal_bloomery_journal::HeadRef::SwarmWorker {
+                    run: aethereal_bloomery_journal::SwarmRunId::new(1),
+                    lane: Str::from_static("worker"),
+                }),
                 summary: Str::from_static("Produced branch/swarm-1-worker with 2 updated shaders."),
                 rework_rounds: 1,
                 artifact_digests: vec![stage_png.digest()],
@@ -423,7 +434,7 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
         }],
         suggestions: sample_swarm_suggestions(),
         active_forks: vec![StageSwarmFork {
-            fork_id: Str::from_static("fork-1"),
+            fork_id: aethereal_bloomery_swarm::TasteForkId::new(NodeId::from_static("gate-code"), 1),
             gate_id: NodeId::from_static("gate-code"),
             prompt: Str::from_static("Prefer crisp pixel outline or soft anti-aliased edge?"),
             options: vec![Str::from_static("Crisp Outline"), Str::from_static("Soft Edge")],
@@ -501,7 +512,8 @@ fn desk_swarm_topology_board_lightbox_inspectors_and_files_branch_jump_audit_cle
 
     let stage_png = stage_swarm_png(&mut harness, [90, 180, 140, 255])?;
     let board_png = stage_swarm_png(&mut harness, [210, 120, 90, 255])?;
-    let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
     let run_summary = sample_active_swarm(active_project, stage_png, board_png);
     harness.tell(
         bus,
@@ -634,31 +646,29 @@ fn submit_desk_atelier_round(
     millis: &'static str,
     digest: aethereal_data::Digest,
 ) {
-    use aethereal_bloomery_swarm::{
-        MetricReadout, SwarmEvent, SwarmNodeTransitioned, advance, format_summary_with_metrics,
-    };
+    use aethereal_bloomery_journal::{HeadRef, SwarmRunId};
+    use aethereal_bloomery_swarm::{MetricReadout, SwarmEvent, SwarmNodeTransitioned, advance};
+    let run = SwarmRunId::new(77);
     let _ = advance(
         state,
         &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
-            run_id: Str::from_static("atelier-desk"),
+            run_id: run,
             node_id: NodeId::from_static("lookdev-lane"),
             phase: NodePhase::Done,
-            branch: Some(Str::from_static("branch/swarm-atelier-desk-lookdev")),
-            summary: format_summary_with_metrics(
-                label,
-                &[
-                    MetricReadout::lower_is_better(
-                        Str::from_static("triangles"),
-                        Str::from_static("tris"),
-                        Str::from_static(tris),
-                    ),
-                    MetricReadout::lower_is_better(
-                        Str::from_static("frame_millis"),
-                        Str::from_static("millis"),
-                        Str::from_static(millis),
-                    ),
-                ],
-            ),
+            branch: Some(HeadRef::SwarmWorker { run, lane: Str::from_static("lookdev") }),
+            summary: Str::copy_str(label),
+            metrics: vec![
+                MetricReadout::lower_is_better(
+                    Str::from_static("triangles"),
+                    Str::from_static("tris"),
+                    Str::from_static(tris),
+                ),
+                MetricReadout::lower_is_better(
+                    Str::from_static("frame_millis"),
+                    Str::from_static("millis"),
+                    Str::from_static(millis),
+                ),
+            ],
             artifact_digests: vec![digest],
         }),
     );
@@ -666,7 +676,7 @@ fn submit_desk_atelier_round(
 
 fn build_visual_gatekeeping_atelier_summary(
     harness: &mut Harness<Bench>,
-    active_project: Str,
+    active_project: aethereal_bloomery_journal::ProjectId,
 ) -> Result<StageSwarmSummary, Unheard> {
     use aethereal_bloomery_stage::project_swarm_state;
     use aethereal_bloomery_swarm::{
@@ -680,17 +690,39 @@ fn build_visual_gatekeeping_atelier_summary(
     let graph = atelier(
         Str::from_static("assets/hero"),
         vec![
-            OracleRef::pinned(Str::from_static("refs/hero_canon.png"), Str::from_static("canon"), oracle_png.digest()),
-            OracleRef::labeled(Str::from_static("max_triangles = 260000")),
-            OracleRef::labeled(Str::from_static("frame_budget_millis = 1.0")),
+            OracleRef::pinned(
+                Str::from_static("refs/hero_canon.png"),
+                aethereal_bloomery_journal::ProjectId::new(90),
+                oracle_png.digest(),
+            ),
+            OracleRef::with_threshold(
+                Str::from_static("Triangles <= 260000"),
+                aethereal_bloomery_swarm::OracleThreshold::max(
+                    Str::from_static("triangles"),
+                    Str::from_static("Triangles"),
+                    Str::from_static("tris"),
+                    260_000_000_000,
+                    Str::from_static("260000"),
+                ),
+            ),
+            OracleRef::with_threshold(
+                Str::from_static("Frame Time <= 1.0 millis"),
+                aethereal_bloomery_swarm::OracleThreshold::max(
+                    Str::from_static("frame_millis"),
+                    Str::from_static("Frame Time"),
+                    Str::from_static("millis"),
+                    1_000_000,
+                    Str::from_static("1.0"),
+                ),
+            ),
         ],
     );
     let mut state = SwarmState::new(graph.clone());
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: Str::from_static("atelier-desk"),
-            project_id: active_project,
+            run_id: aethereal_bloomery_journal::SwarmRunId::new(77),
+            stage: aethereal_bloomery_journal::StageId::Project(active_project),
             goal: Str::from_static("Hero portrait visual gatekeeping"),
             graph,
         }),
@@ -700,7 +732,7 @@ fn build_visual_gatekeeping_atelier_summary(
         let _ = advance(
             state,
             &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-                run_id: Str::from_static("atelier-desk"),
+                run_id: aethereal_bloomery_journal::SwarmRunId::new(77),
                 gate_id: NodeId::from_static("blind-visual-panel"),
                 verdict,
             }),
@@ -736,8 +768,8 @@ fn build_visual_gatekeeping_atelier_summary(
     let _ = advance(
         &mut state,
         &SwarmEvent::TasteForkRaised(SwarmTasteForkRaised {
-            run_id: Str::from_static("atelier-desk"),
-            fork_id: Str::from_static("fork-visual-1"),
+            run_id: aethereal_bloomery_journal::SwarmRunId::new(77),
+            fork_id: aethereal_bloomery_swarm::TasteForkId::new(NodeId::from_static("blind-visual-panel"), 1),
             gate_id: NodeId::from_static("blind-visual-panel"),
             prompt: Str::from_static("Warm sunset rim light vs. neutral studio key?"),
             options: vec![Str::from_static("Approve Warm Rim"), Str::from_static("Request Cool Pass")],
@@ -761,7 +793,8 @@ fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visu
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-    let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
     let summary = build_visual_gatekeeping_atelier_summary(&mut harness, active_project)?;
     harness.tell(
         bus,
@@ -869,18 +902,21 @@ fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visu
 }
 
 fn sample_federated_requests(
-    active_project: &Str,
-    run_id: &Str,
+    active_project: aethereal_bloomery_journal::ProjectId,
+    run_id: aethereal_bloomery_journal::SwarmRunId,
 ) -> Vec<aethereal_bloomery_stage::StageArtifactRequest> {
+    use aethereal_bloomery_journal::{ProjectId, SwarmRunId};
     use aethereal_bloomery_stage::{StageArtifactRequest, StageArtifactRequestStatus};
+    use aethereal_bloomery_swarm::ArtifactRequestId;
 
+    let world_run = SwarmRunId::new(7);
     vec![
         StageArtifactRequest {
-            request_id: Str::from_static("req-inbound-1"),
-            source_run_id: Str::from_static("swarm-world-7"),
-            source_project: Str::from_static("project/world-village"),
+            request_id: ArtifactRequestId::new(world_run, 1),
+            source_run_id: world_run,
+            source_stage: aethereal_bloomery_journal::StageId::Project(ProjectId::new(50)),
             requesting_node: NodeId::from_static("builder"),
-            target_project: active_project.clone(),
+            target_project: active_project,
             specification: Str::from_static("Stone bell tower kit"),
             oracle_constraints: vec![Str::from_static("max_triangles = 120000")],
             mount_path: Some(Str::from_static("mounts/bell-tower")),
@@ -891,11 +927,11 @@ fn sample_federated_requests(
             decline_reason: None,
         },
         StageArtifactRequest {
-            request_id: Str::from_static("req-outbound-2"),
-            source_run_id: run_id.clone(),
-            source_project: active_project.clone(),
+            request_id: ArtifactRequestId::new(run_id, 2),
+            source_run_id: run_id,
+            source_stage: aethereal_bloomery_journal::StageId::Project(active_project),
             requesting_node: NodeId::from_static("builder"),
-            target_project: Str::from_static("project/audio-atelier"),
+            target_project: ProjectId::new(51),
             specification: Str::from_static("Bell chime impulse pack"),
             oracle_constraints: Vec::new(),
             mount_path: Some(Str::from_static("mounts/bell-chime")),
@@ -919,11 +955,12 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-    let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
     let stage_png = stage_swarm_png(&mut harness, [95, 165, 195, 255])?;
     let board_png = stage_swarm_png(&mut harness, [185, 130, 95, 255])?;
 
-    let mut run_summary = sample_active_swarm(active_project.clone(), stage_png, board_png);
+    let mut run_summary = sample_active_swarm(active_project, stage_png, board_png);
     if let Some(worker) = run_summary.nodes.iter_mut().find(|n| n.kind == StageSwarmNodeKind::Worker) {
         worker.is_remote_transport = true;
         worker.provider = Str::from_static("https://acp.example.invalid/v1/rpc");
@@ -932,11 +969,11 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     }
     run_summary.pinned_mounts.push(PinnedMount::tree(
         Str::from_static("mounts/wren"),
-        Str::from_static("project/character-atelier"),
+        aethereal_bloomery_journal::ProjectId::new(52),
         Some(Str::from_static("exports/wren")),
         aethereal_data::Digest::of(b"wren-sculpt-pinned"),
     ));
-    let artifact_requests = sample_federated_requests(&active_project, &run_summary.run_id);
+    let artifact_requests = sample_federated_requests(active_project, run_summary.run_id);
 
     harness
         .tell(bus, &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![run_summary], artifact_requests } })?;
@@ -951,7 +988,7 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     harness.settle();
     run(&mut harness, 3);
 
-    let badge = harness.state(desk)?.project_swarm_badge(active_project.as_str());
+    let badge = harness.state(desk)?.project_swarm_badge(aethereal_bloomery_journal::StageId::Project(active_project));
     assert!(badge.as_str().contains("● 1") && badge.as_str().contains("1 req"), "sidebar badge: {badge}");
     let report = inspect(&mut harness, desk)?;
     assert!(report.nodes.iter().any(|n| n.text.contains("ARTIFACT REQUESTS")));
@@ -962,7 +999,13 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     let _ = click_button_containing(&mut harness, desk, "Fulfill")?;
     harness.settle();
     run(&mut harness, 2);
-    assert!(!harness.state(desk)?.project_swarm_badge(active_project.as_str()).as_str().contains("req"));
+    assert!(
+        !harness
+            .state(desk)?
+            .project_swarm_badge(aethereal_bloomery_journal::StageId::Project(active_project))
+            .as_str()
+            .contains("req")
+    );
 
     let _ = click_button_containing(&mut harness, desk, "Render Worker")?;
     harness.settle();
@@ -1049,9 +1092,10 @@ fn desk_swarm_horizontal_pipeline_unclipped_draft_blueprints_and_live_activity_a
     assert_draft_blueprints_and_horizontal_stages(&draft_report);
     audit_all_four_themes(&mut harness, desk, "Swarm Draft blueprint bar & horizontal pipeline")?;
 
-    let active_project = harness.state(desk)?.active_stage_id().to_owned();
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
     let png_ref = stage_swarm_png(&mut harness, [64, 180, 120, 255])?;
-    let mut run_summary = sample_active_swarm(Str::from_owned(active_project), png_ref, png_ref);
+    let mut run_summary = sample_active_swarm(active_project, png_ref, png_ref);
     run_summary.stages[0].status = Str::from_static("running");
     run_summary.stages[1].status = Str::from_static("failed");
     run_summary.nodes[1].phase = NodePhase::Working;
@@ -1103,7 +1147,9 @@ fn desk_swarm_horizontal_pipeline_unclipped_draft_blueprints_and_live_activity_a
     Ok(())
 }
 
-fn build_council_analysis_state(active_project: &str) -> aethereal_bloomery_swarm::SwarmState {
+fn build_council_analysis_state(
+    active_project: aethereal_bloomery_journal::ProjectId,
+) -> aethereal_bloomery_swarm::SwarmState {
     use aethereal_bloomery_swarm::{
         MustFixItem, NodeId, OracleRef, QuorumRule, SwarmEvent, SwarmRunStarted, SwarmState, SwarmVerdictRecorded,
         Verdict, VerdictKind, advance, aggregate_panel_verdicts, council,
@@ -1114,8 +1160,8 @@ fn build_council_analysis_state(active_project: &str) -> aethereal_bloomery_swar
     let _ = advance(
         &mut state,
         &SwarmEvent::RunStarted(SwarmRunStarted {
-            run_id: Str::from_static("swarm-council-ui"),
-            project_id: Str::copy_str(active_project),
+            run_id: aethereal_bloomery_journal::SwarmRunId::new(20),
+            stage: aethereal_bloomery_journal::StageId::Project(active_project),
             goal: Str::from_static("Audit Round 2"),
             graph,
         }),
@@ -1137,7 +1183,7 @@ fn build_council_analysis_state(active_project: &str) -> aethereal_bloomery_swar
     let _ = advance(
         &mut state,
         &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
-            run_id: Str::from_static("swarm-council-ui"),
+            run_id: aethereal_bloomery_journal::SwarmRunId::new(20),
             gate_id: NodeId::from_static("read-only-lenses"),
             verdict: analysis_panel,
         }),
@@ -1149,8 +1195,8 @@ fn verify_projects_dot_tracks_only_active_other_stage_swarms(
     harness: &mut Harness<Bench>,
     desk: ActorRef<Desk>,
     state: &mut aethereal_bloomery_swarm::SwarmState,
-    active_project: &str,
-    other_project: &Str,
+    active_project: aethereal_bloomery_journal::ProjectId,
+    other_project: aethereal_bloomery_journal::ProjectId,
 ) -> Result<(), Unheard> {
     use aethereal_bloomery_stage::{
         StageArtifactRequest, StageArtifactRequestStatus, StageSwarmStatus, project_swarm_state,
@@ -1160,8 +1206,8 @@ fn verify_projects_dot_tracks_only_active_other_stage_swarms(
     let bus = harness.root::<StageBus>();
     let council_running = project_swarm_state(state, Str::from_static("Council · Round 2"), false);
     let mut other_running = council_running.clone();
-    other_running.run_id = Str::from_static("swarm-other-running");
-    other_running.project_id = other_project.clone();
+    other_running.run_id = aethereal_bloomery_journal::SwarmRunId::new(21);
+    other_running.stage = aethereal_bloomery_journal::StageId::Project(other_project);
     other_running.status = StageSwarmStatus::Running;
 
     harness.tell(
@@ -1183,7 +1229,7 @@ fn verify_projects_dot_tracks_only_active_other_stage_swarms(
     let _ = advance(
         state,
         &SwarmEvent::RunCompleted(SwarmRunCompleted {
-            run_id: Str::from_static("swarm-council-ui"),
+            run_id: aethereal_bloomery_journal::SwarmRunId::new(20),
             summary: Str::from_static("Completed"),
         }),
     );
@@ -1191,8 +1237,8 @@ fn verify_projects_dot_tracks_only_active_other_stage_swarms(
     let mut other_completed = other_running;
     other_completed.status = StageSwarmStatus::Completed;
     let mut other_archived = council_running;
-    other_archived.run_id = Str::from_static("swarm-other-archived");
-    other_archived.project_id = other_project.clone();
+    other_archived.run_id = aethereal_bloomery_journal::SwarmRunId::new(22);
+    other_archived.stage = aethereal_bloomery_journal::StageId::Project(other_project);
     other_archived.archived = true;
 
     harness.tell(
@@ -1212,11 +1258,14 @@ fn verify_projects_dot_tracks_only_active_other_stage_swarms(
     );
 
     let pending_req = StageArtifactRequest {
-        request_id: Str::from_static("req-other-1"),
-        source_run_id: Str::from_static("swarm-council-ui"),
-        source_project: Str::copy_str(active_project),
+        request_id: aethereal_bloomery_swarm::ArtifactRequestId::new(
+            aethereal_bloomery_journal::SwarmRunId::new(20),
+            1,
+        ),
+        source_run_id: aethereal_bloomery_journal::SwarmRunId::new(20),
+        source_stage: aethereal_bloomery_journal::StageId::Project(active_project),
         requesting_node: NodeId::from_static("read-only-lenses"),
-        target_project: other_project.clone(),
+        target_project: other_project,
         specification: Str::from_static("Verify shader"),
         oracle_constraints: Vec::new(),
         mount_path: None,
@@ -1260,22 +1309,23 @@ fn desk_swarm_analysis_critique_labels_projects_dot_and_hairline_buttons_audit_f
     harness.settle();
     run(&mut harness, 3);
 
-    let active_project = harness.state(desk)?.active_stage_id().to_owned();
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
     let other_project = harness
         .state(desk)?
         .all_project_entries()
         .into_iter()
-        .map(|(id, _, _)| id)
-        .find(|id| id.as_str() != active_project.as_str())
-        .unwrap_or_else(|| Str::from_static("stage-other"));
+        .filter_map(|(id, _, _)| id.project())
+        .find(|id| *id != active_project)
+        .unwrap_or(aethereal_bloomery_journal::ProjectId::SANDBOX);
 
-    let mut state = build_council_analysis_state(&active_project);
+    let mut state = build_council_analysis_state(active_project);
     verify_projects_dot_tracks_only_active_other_stage_swarms(
         &mut harness,
         desk,
         &mut state,
-        &active_project,
-        &other_project,
+        active_project,
+        other_project,
     )?;
 
     let mut active_council_done = project_swarm_state(&state, Str::from_static("Council · Round 2"), false);
@@ -1347,13 +1397,18 @@ fn rect_overlaps(a: aethereal_math::Rect2, b: aethereal_math::Rect2) -> bool {
     overlap_x && overlap_y
 }
 
-fn make_council_tab_run(project_id: &str, run_id: &str, title: &str, status: StageSwarmStatus) -> StageSwarmSummary {
+fn make_council_tab_run(
+    project: aethereal_bloomery_journal::ProjectId,
+    run_id: aethereal_bloomery_journal::SwarmRunId,
+    title: &str,
+    status: StageSwarmStatus,
+) -> StageSwarmSummary {
     use aethereal_bloomery_stage::project_swarm_state;
 
-    let mut state = build_council_analysis_state(project_id);
-    state.run_id = Str::copy_str(run_id);
+    let mut state = build_council_analysis_state(project);
+    state.run_id = run_id;
     let mut summary = project_swarm_state(&state, Str::copy_str(title), false);
-    summary.run_id = Str::copy_str(run_id);
+    summary.run_id = run_id;
     summary.status = status;
     summary
 }
@@ -1430,13 +1485,14 @@ fn desk_swarm_tab_strip_four_tabs_zero_findings_and_disjoint_rects_across_four_t
     harness.settle();
     run(&mut harness, 3);
 
-    let active_project = harness.state(desk)?.active_stage_id().to_owned();
-    let runs: Vec<StageSwarmSummary> = (1..=4)
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+    let runs: Vec<StageSwarmSummary> = (1_u32..=4)
         .map(|idx| {
             make_council_tab_run(
-                &active_project,
-                &format!("swarm-{idx}"),
-                &format!("Council · swarm-{idx}"),
+                active_project,
+                aethereal_bloomery_journal::SwarmRunId::new(idx),
+                &format!("Council · #{idx}"),
                 if idx == 4 {
                     StageSwarmStatus::Running
                 } else {
@@ -1476,12 +1532,12 @@ fn desk_swarm_tab_strip_four_tabs_zero_findings_and_disjoint_rects_across_four_t
         assert_swarm_tab_strip_disjoint(&report, 4, &format!("Swarm 4-tab strip ({theme_name})"));
     }
 
-    let six_runs: Vec<StageSwarmSummary> = (1..=6)
+    let six_runs: Vec<StageSwarmSummary> = (1_u32..=6)
         .map(|idx| {
             make_council_tab_run(
-                &active_project,
-                &format!("swarm-{idx}"),
-                &format!("Council · swarm-{idx}"),
+                active_project,
+                aethereal_bloomery_journal::SwarmRunId::new(idx),
+                &format!("Council · #{idx}"),
                 StageSwarmStatus::Completed,
             )
         })
@@ -1517,9 +1573,20 @@ fn desk_swarm_launch_auto_selects_newly_created_run_instead_of_older_run() -> Re
     harness.settle();
     run(&mut harness, 3);
 
-    let active_project = harness.state(desk)?.active_stage_id().to_owned();
-    let run_one = make_council_tab_run(&active_project, "swarm-1", "Council · swarm-1", StageSwarmStatus::Completed);
-    let run_two = make_council_tab_run(&active_project, "swarm-2", "Council · swarm-2", StageSwarmStatus::Completed);
+    let active_project =
+        harness.state(desk)?.active_stage_id().project().unwrap_or(aethereal_bloomery_journal::ProjectId::PONG);
+    let run_one = make_council_tab_run(
+        active_project,
+        aethereal_bloomery_journal::SwarmRunId::new(1),
+        "Council · #1",
+        StageSwarmStatus::Completed,
+    );
+    let run_two = make_council_tab_run(
+        active_project,
+        aethereal_bloomery_journal::SwarmRunId::new(2),
+        "Council · #2",
+        StageSwarmStatus::Completed,
+    );
 
     harness.tell(
         bus,
@@ -1547,9 +1614,9 @@ fn desk_swarm_launch_auto_selects_newly_created_run_instead_of_older_run() -> Re
     let active_summary =
         harness.state(desk)?.displayed_swarm_summary().expect("Desk must select the newly launched swarm run");
     assert_eq!(
-        active_summary.run_id.as_str(),
-        "swarm-3",
-        "Desk must auto-select the newly launched swarm-3 instead of falling back to swarm-2"
+        active_summary.run_id,
+        aethereal_bloomery_journal::SwarmRunId::new(3),
+        "Desk must auto-select the newly launched swarm #3 instead of falling back to #2"
     );
     let active_tab =
         harness.state(desk)?.swarm_tab_items().into_iter().find(|tab| tab.active).expect("active swarm tab item");

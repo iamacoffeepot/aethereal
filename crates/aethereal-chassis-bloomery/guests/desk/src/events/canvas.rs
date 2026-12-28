@@ -18,7 +18,7 @@ impl Desk {
         if !self.recording.active {
             let id = self.next_recording_id;
             self.next_recording_id = self.next_recording_id.saturating_add(1);
-            let stage = Str::copy_str(self.active_stage_id());
+            let stage = text!("{}", self.active_stage_id());
             self.recording = RecordingSession { active: true, id, stage, frames: Vec::new() };
             turn.subscribe::<Tick>();
             return Ok(());

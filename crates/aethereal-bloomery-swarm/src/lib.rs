@@ -35,18 +35,19 @@ pub use events::{
     SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded,
 };
 pub use graph::{
-    DEFAULT_MAX_CONCURRENT_SESSIONS, DEFAULT_MAX_REWORK_ROUNDS, DEFAULT_MAX_TURNS, DEFAULT_TURN_TIMEOUT_MILLIS,
-    DEFAULT_WATCHER_COOLDOWN_MILLIS, Edge, EdgeCondition, EdgeId, GraphValidationError, Node, NodeId, NodeKind,
-    OracleRef, PausePolicy, SlotConfig, SlotTransport, Stage, StageId, SwarmGraph, SwarmGraphOp, SwarmLimits,
+    ArtifactRequestId, DEFAULT_MAX_CONCURRENT_SESSIONS, DEFAULT_MAX_REWORK_ROUNDS, DEFAULT_MAX_TURNS,
+    DEFAULT_TURN_TIMEOUT_MILLIS, DEFAULT_WATCHER_COOLDOWN_MILLIS, Edge, EdgeCondition, EdgeId, GraphValidationError,
+    Node, NodeId, NodeKind, OracleRef, OracleThreshold, PausePolicy, SlotConfig, SlotTransport, Stage, StageId,
+    SuggestionId, SwarmGraph, SwarmGraphOp, SwarmLimits, SwarmSlotKey, TasteForkId,
 };
 pub use machine::{
     ArtifactWait, NodeRuntimeState, PendingMutation, RunStatus, StageReceipt, SuggestionRecord, SwarmState, advance,
 };
 #[cfg(feature = "manifest")]
 pub use manifest::{SWARM_TOML_NAME, SwarmManifest, SwarmManifestError, parse_swarm_toml};
-pub use mounts::{PinnedMount, PinnedMountKind, parse_hex_digest, short_digest_hex, validate_relative_mount_path};
+pub use mounts::{PinnedMount, PinnedMountKind, short_digest_hex, validate_relative_mount_path};
 pub use visual::{
-    MetricReadout, OracleBound, VisualRound, build_parity_gate_directive, build_visual_gate_directive,
-    canonical_metric_key, collect_graph_oracles, format_summary_with_metrics, graph_has_visual_or_metric_oracles,
-    metric_display_name, parse_metric_readouts, parse_oracle_bounds, select_gate_visual_rounds,
+    MetricReadout, VisualRound, build_parity_gate_directive, build_visual_gate_directive, canonical_metric_key,
+    collect_graph_oracles, collect_oracle_thresholds, graph_has_visual_or_metric_oracles, metric_display_name,
+    select_gate_visual_rounds,
 };

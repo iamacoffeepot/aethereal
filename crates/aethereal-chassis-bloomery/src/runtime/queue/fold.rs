@@ -2,9 +2,9 @@
 
 use super::artifacts::BuildAnalyseStep;
 use super::{MAX_RECENT_STEPS, MainCommitHead, QueueBridge, WorkerOrigin, WorkerRecord, review};
-use crate::runtime::swarm::is_swarm_slot_session;
+use crate::runtime::swarm::swarm_slot_session_id;
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
-use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, Ref, StageId};
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
 };
@@ -12,11 +12,11 @@ use aethereal_bloomery_programs::EnqueuePatch;
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
 use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
 use aethereal_bloomery_swarm::{
-    SwarmGraphMutated, SwarmNodeTransitioned, SwarmRunStarted, SwarmTasteForkAnswered, SwarmTasteForkRaised,
-    SwarmVerdictRecorded,
+    SwarmGraphMutated, SwarmGraphOp, SwarmNodeTransitioned, SwarmRunStarted, SwarmSlotKey, SwarmTasteForkAnswered,
+    SwarmTasteForkRaised, SwarmVerdictRecorded,
 };
 use aethereal_bloomery_tree::Commit;
-use aethereal_bloomery_views::{AgentCreated, MAIN_SOURCE, is_agent_session};
+use aethereal_bloomery_views::{AgentCreated, AgentScope, MAIN_SOURCE};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
 use std::collections::BTreeMap;
 
@@ -46,10 +46,22 @@ impl QueueBridge {
             .on(|event: HeadMoved| self.on_head_moved(&event))
             .on(|event: DomainReviewAttached| review::apply_domain_review_attached(self, &event))
             .on(|event: SwarmRunStarted| {
+                for node in &event.graph.nodes {
+                    if let Ok(session) = swarm_slot_session_id(&SwarmSlotKey::new(event.run_id, node.id.clone())) {
+                        self.swarm_sessions.insert(session);
+                    }
+                }
                 self.review_store.record_swarm_run(&event);
                 false
             })
             .on(|event: SwarmGraphMutated| {
+                for op in &event.ops {
+                    if let SwarmGraphOp::AddNode(node) | SwarmGraphOp::InsertGateOnEdge { gate: node, .. } = op {
+                        if let Ok(session) = swarm_slot_session_id(&SwarmSlotKey::new(event.run_id, node.id.clone())) {
+                            self.swarm_sessions.insert(session);
+                        }
+                    }
+                }
                 self.review_store.record_swarm_mutation(&event);
                 false
             })
@@ -70,7 +82,8 @@ impl QueueBridge {
     }
 
     fn on_agent_created(&mut self, entry: &Entry, created: AgentCreated) -> bool {
-        self.next_worker_id = self.next_worker_id.max(created.agent_id.0.saturating_add(1));
+        let worker_id = u64::from(created.agent_id.raw());
+        self.next_worker_id = self.next_worker_id.max(worker_id.saturating_add(1));
         if created.initial_prompt.is_none() {
             return false;
         }
@@ -78,8 +91,12 @@ impl QueueBridge {
             record.started_at_millis = entry.recorded_at_millis;
             return false;
         }
+        let stage = match created.scope {
+            AgentScope::General => StageId::Void,
+            AgentScope::Project(project) => StageId::Project(project),
+        };
         self.workers.push(WorkerRecord {
-            id: created.agent_id.0,
+            id: worker_id,
             origin: WorkerOrigin::Agent {
                 agent_id: created.agent_id,
                 session: created.session,
@@ -87,8 +104,8 @@ impl QueueBridge {
             },
             started_at_millis: entry.recorded_at_millis,
             job: WorkerJob {
-                id: created.agent_id.0,
-                stage: created.scope.label(),
+                id: worker_id,
+                stage,
                 intent: created.title,
                 phase: WorkerPhase::Editing,
                 detail: text!("Starting on {}", created.branch),
@@ -101,10 +118,10 @@ impl QueueBridge {
     }
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
-        if is_swarm_slot_session(&prompted.session) {
+        if self.swarm_sessions.contains(&prompted.session) {
             return false;
         }
-        if is_agent_session(&prompted.session) {
+        if self.agent_view.has_session(&prompted.session) {
             if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
                 record.started_at_millis = entry.recorded_at_millis;
                 record.job.phase = WorkerPhase::Editing;
@@ -131,7 +148,7 @@ impl QueueBridge {
                 started_at_millis: entry.recorded_at_millis,
                 job: WorkerJob {
                     id,
-                    stage: Str::from_static("workspace"),
+                    stage: StageId::Void,
                     intent,
                     phase: WorkerPhase::Editing,
                     detail: Str::from_static("Reading workspace and planning edits"),
@@ -358,12 +375,11 @@ pub fn elapsed_seconds(started_at_millis: u64, now_millis: u64) -> u32 {
 }
 
 /// Infers a short stage tag from a compiled guest crate name (for example `aethereal-bloomery-pong` -> `pong`).
-fn infer_stage_from_target(target: &str) -> Str {
-    let stripped = target.strip_prefix("aethereal-bloomery-").unwrap_or(target);
-    if stripped.is_empty() {
-        Str::from_static("stage")
-    } else {
-        Str::copy_str(stripped)
+fn infer_stage_from_target(target: &str) -> StageId {
+    match target.strip_prefix("aethereal-bloomery-").unwrap_or(target) {
+        "pong" => StageId::Project(ProjectId::PONG),
+        "sandbox" => StageId::Project(ProjectId::SANDBOX),
+        _ => StageId::Void,
     }
 }
 

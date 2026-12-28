@@ -12,8 +12,8 @@ use super::{
 use aethereal_acp::ProfileList;
 use aethereal_actor::{Answered, Fault, Held, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, DispatchOutcome, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead,
-    Seq,
+    ArtifactRead, DispatchOutcome, EntriesRead, Entry, HeadRef, Journal, ProjectId, ReadArtifact, ReadEntries,
+    ReadSchema, Ref, SchemaRead, Seq, StageId,
 };
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ViewQueried;
@@ -426,7 +426,8 @@ impl QueueBridge {
                 self.finish_enqueue_patch(held, request, parents, base_tree, clean, turn)
             }
             PendingEnqueue::LoadingSteerArtifacts { held, request } => {
-                let outcome = self.sabi.evaluate_build_steering(request.stage.as_str(), artifacts);
+                let stage = parse_stage_boundary(request.stage.as_str());
+                let outcome = self.sabi.evaluate_build_steering(stage, artifacts);
                 let bytes = to_bytes(&outcome)?;
                 let called = Called::output(turn, bytes);
                 turn.answer(held, &called)?;
@@ -451,8 +452,19 @@ impl QueueBridge {
             MergeStatus::Overlaps
         };
 
+        let branch = parse_head_ref_boundary(request.branch.as_str());
+        let stage = self
+            .agent_view
+            .agent_by_branch(&branch)
+            .and_then(|agent_id| self.agent_view.detail(agent_id, 0))
+            .map(|detail| match detail.summary.scope {
+                aethereal_bloomery_views::AgentScope::General => StageId::Void,
+                aethereal_bloomery_views::AgentScope::Project(project) => StageId::Project(project),
+            })
+            .filter(|resolved| !resolved.is_void())
+            .unwrap_or_else(|| parse_stage_boundary(request.stage.as_str()));
         let commit_sha = format!("{}", request.commit.digest());
-        let evaluation = self.sabi.evaluate_enqueue(&request, &commit_sha);
+        let evaluation = self.sabi.evaluate_enqueue(&request, stage, &commit_sha);
         let (cost, attention, tracked_frames) = match evaluation {
             SabiEvaluation::Ready { cost, attention, tracked_frames } => (cost, attention, tracked_frames),
             SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } => {
@@ -468,25 +480,26 @@ impl QueueBridge {
         self.next_patch_id = self.next_patch_id.saturating_add(1);
 
         // Graduate the build worker once its verified patch enters Ready to Review.
-        self.workers
-            .retain(|record| !record.origin.has_build(request.build) && !record.origin.has_branch(&request.branch));
+        let branch_name = branch.to_ref_name();
+        self.workers.retain(|record| !record.origin.has_build(request.build) && !record.origin.has_branch(&branch));
         // Replace any older queued patch on the same branch so re-submissions update in place cleanly.
         for existing in &self.patches {
-            if existing.patch.branch == request.branch {
+            if existing.patch.branch == branch || existing.patch.branch.to_ref_name() == branch_name {
                 self.sabi.forget_patch(existing.patch.id);
             }
         }
-        self.patches.retain(|existing| existing.patch.branch != request.branch);
+        self.patches
+            .retain(|existing| existing.patch.branch != branch && existing.patch.branch.to_ref_name() != branch_name);
 
         let open_hotspots = attention.open_hotspots;
         let discharged_count = attention.discharged_count;
-        let review_cards = self.review_store.cards_for(&request.branch, Some(patch_id));
+        let review_cards = self.review_store.cards_for(&branch, Some(patch_id));
         let patch = QueuedPatch {
             id: patch_id,
-            stage: request.stage.clone(),
+            stage,
             title: request.title,
             summary: request.summary,
-            branch: request.branch,
+            branch,
             files_touched: request.files_touched.clone(),
             merge_status,
             merge_error: Str::empty(),
@@ -502,7 +515,7 @@ impl QueueBridge {
             review_cards,
         };
         self.sabi.register_patch_frames(patch_id, tracked_frames);
-        self.sabi.register_patch_attention_report(patch_id, request.stage.clone(), request.attention_report_json);
+        self.sabi.register_patch_attention_report(patch_id, stage, request.attention_report_json);
         let patch_title = patch.title.clone();
         let patch_branch = patch.branch.clone();
         let base_commit = self.main_commit.commit().or_else(|| parents.first().copied());
@@ -555,5 +568,30 @@ impl QueueBridge {
             self.sync_stage_bus(turn)?;
         }
         Ok(())
+    }
+}
+
+fn parse_stage_boundary(raw: &str) -> StageId {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("pong") {
+        return StageId::Project(ProjectId::PONG);
+    }
+    if trimmed.eq_ignore_ascii_case("sandbox") {
+        return StageId::Project(ProjectId::SANDBOX);
+    }
+    if let Ok(number) = trimmed.parse::<u32>() {
+        if number > 0 {
+            return StageId::Project(ProjectId::new(number));
+        }
+    }
+    StageId::Void
+}
+
+fn parse_head_ref_boundary(raw: &str) -> HeadRef {
+    match raw.trim() {
+        "engine/main" | "" => HeadRef::EngineMain,
+        "engine/deployed" => HeadRef::EngineDeployed,
+        "engine/upstream" => HeadRef::EngineUpstream,
+        other => HeadRef::Branch(Str::copy_str(other)),
     }
 }

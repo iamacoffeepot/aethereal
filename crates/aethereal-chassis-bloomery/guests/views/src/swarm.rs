@@ -5,12 +5,14 @@
 //! right `Swarm` tab strip), full run snapshots (for the Center Topology Map and contextual inspector), and bounded
 //! Swarm Board slices (for `swarm_read_board`).
 
+use aethereal_bloomery_journal::{StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_swarm::{
-    ArtifactWait, NodeRuntimeState, PendingMutation, RunStatus, StageReceipt, SuggestionRecord, SwarmArtifactRequested,
-    SwarmBoardPosted, SwarmEvent, SwarmGraph, SwarmGraphMutated, SwarmHeadAdvanced, SwarmNodeTransitioned,
-    SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmState, SwarmSuggestionProposed,
-    SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded, advance,
+    ArtifactWait, NodeId, NodeRuntimeState, PendingMutation, RunStatus, StageReceipt, SuggestionRecord,
+    SwarmArtifactRequested, SwarmBoardPosted, SwarmEvent, SwarmGraph, SwarmGraphMutated, SwarmHeadAdvanced,
+    SwarmNodeTransitioned, SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmState,
+    SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
+    SwarmVerdictRecorded, advance,
 };
 use aethereal_data::{Plain, Str};
 use alloc::boxed::Box;
@@ -24,17 +26,17 @@ pub enum SwarmQuery {
     /// Lists swarm run summaries (optionally filtered to one isolated `project_id`), newest first.
     Overview {
         /// When `Some`, returns runs owned by that isolated project only.
-        project_id: Option<Str>,
+        stage: Option<WorkspaceStageId>,
     },
     /// Full state snapshot for one swarm run.
     Run {
         /// Target run identifier.
-        run_id: Str,
+        run_id: SwarmRunId,
     },
     /// Bounded slice of Swarm Board posts after `since_seq` for `run_id`.
     Board {
         /// Target run identifier.
-        run_id: Str,
+        run_id: SwarmRunId,
         /// Return posts with `seq > since_seq`.
         since_seq: u64,
         /// Maximum number of posts returned.
@@ -47,9 +49,9 @@ pub enum SwarmQuery {
 #[kind(name = "bloomery.swarm_run_summary")]
 pub struct SwarmRunSummary {
     /// Unique run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Owning isolated project id.
-    pub project_id: Str,
+    pub stage: WorkspaceStageId,
     /// Run goal text.
     pub goal: Str,
     /// Blueprint or custom topology label.
@@ -75,9 +77,9 @@ pub struct SwarmRunSummary {
 #[kind(name = "bloomery.swarm_run_snapshot")]
 pub struct SwarmRunSnapshot {
     /// Unique run identifier.
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     /// Owning isolated project id.
-    pub project_id: Str,
+    pub stage: WorkspaceStageId,
     /// Run goal text.
     pub goal: Str,
     /// Active versioned swarm topology.
@@ -87,7 +89,7 @@ pub struct SwarmRunSnapshot {
     /// Total turns dispatched so far.
     pub total_turns: u32,
     /// Per-node runtime telemetry keyed by node identifier string.
-    pub nodes: BTreeMap<Str, NodeRuntimeState>,
+    pub nodes: BTreeMap<NodeId, NodeRuntimeState>,
     /// Stage outcome receipts in graph stage order.
     pub stage_receipts: Vec<StageReceipt>,
     /// Chronological Swarm Board posts.
@@ -117,8 +119,8 @@ pub enum SwarmAnswer {
 /// Pure view folding all `bloomery.swarm.*` journal events via `aethereal_bloomery_swarm::advance`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SwarmView {
-    runs: BTreeMap<Str, SwarmState>,
-    order: Vec<Str>,
+    runs: BTreeMap<SwarmRunId, SwarmState>,
+    order: Vec<SwarmRunId>,
 }
 
 impl SwarmView {
@@ -126,11 +128,11 @@ impl SwarmView {
     #[must_use]
     pub fn answer(&self, query: &SwarmQuery) -> SwarmAnswer {
         match query {
-            SwarmQuery::Overview { project_id } => {
+            SwarmQuery::Overview { stage } => {
                 let mut rows = Vec::new();
                 for run_id in self.order.iter().rev() {
                     if let Some(state) = self.runs.get(run_id) {
-                        if project_id.as_ref().is_some_and(|filter| &state.project_id != filter) {
+                        if stage.is_some_and(|filter| state.stage != filter) {
                             continue;
                         }
                         rows.push(summarize(state));
@@ -150,8 +152,8 @@ impl SwarmView {
         }
     }
 
-    fn fold_existing(&mut self, run_id: &Str, event: &SwarmEvent) {
-        if let Some(state) = self.runs.get_mut(run_id) {
+    fn fold_existing(&mut self, run_id: SwarmRunId, event: &SwarmEvent) {
+        if let Some(state) = self.runs.get_mut(&run_id) {
             let _ = advance(state, event);
         }
     }
@@ -160,8 +162,8 @@ impl SwarmView {
 fn summarize(state: &SwarmState) -> SwarmRunSummary {
     let waiting_artifacts = state.artifact_waits.values().filter(|wait| wait.fulfilled_digest.is_none()).count();
     SwarmRunSummary {
-        run_id: state.run_id.clone(),
-        project_id: state.project_id.clone(),
+        run_id: state.run_id,
+        stage: state.stage,
         goal: state.goal.clone(),
         blueprint_name: state.graph.blueprint_name.clone(),
         graph_version: state.graph.version,
@@ -181,10 +183,10 @@ fn snapshot_of(state: &SwarmState) -> SwarmRunSnapshot {
             stage_receipts.push(receipt.clone());
         }
     }
-    let nodes = state.nodes.iter().map(|(id, runtime)| (id.0.clone(), runtime.clone())).collect();
+    let nodes = state.nodes.clone();
     SwarmRunSnapshot {
-        run_id: state.run_id.clone(),
-        project_id: state.project_id.clone(),
+        run_id: state.run_id,
+        stage: state.stage,
         goal: state.goal.clone(),
         graph: state.graph.clone(),
         status: state.status.clone(),
@@ -215,11 +217,11 @@ impl SwarmView {
 
     #[on]
     fn run_started(&mut self, started: SwarmRunStarted) -> Result<(), FaultError> {
-        let run_id = started.run_id.clone();
+        let run_id = started.run_id;
         let mut state = SwarmState::new(started.graph.clone());
         let _ = advance(&mut state, &SwarmEvent::RunStarted(started));
         if !self.runs.contains_key(&run_id) {
-            self.order.push(run_id.clone());
+            self.order.push(run_id);
         }
         self.runs.insert(run_id, state);
         Ok(())
@@ -227,92 +229,92 @@ impl SwarmView {
 
     #[on]
     fn graph_mutated(&mut self, mutated: SwarmGraphMutated) -> Result<(), FaultError> {
-        let run_id = mutated.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::GraphMutated(mutated));
+        let run_id = mutated.run_id;
+        self.fold_existing(run_id, &SwarmEvent::GraphMutated(mutated));
         Ok(())
     }
 
     #[on]
     fn node_transitioned(&mut self, transitioned: SwarmNodeTransitioned) -> Result<(), FaultError> {
-        let run_id = transitioned.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::NodeTransitioned(transitioned));
+        let run_id = transitioned.run_id;
+        self.fold_existing(run_id, &SwarmEvent::NodeTransitioned(transitioned));
         Ok(())
     }
 
     #[on]
     fn board_posted(&mut self, posted: SwarmBoardPosted) -> Result<(), FaultError> {
-        let run_id = posted.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::BoardPosted(posted));
+        let run_id = posted.run_id;
+        self.fold_existing(run_id, &SwarmEvent::BoardPosted(posted));
         Ok(())
     }
 
     #[on]
     fn verdict_recorded(&mut self, recorded: SwarmVerdictRecorded) -> Result<(), FaultError> {
-        let run_id = recorded.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::VerdictRecorded(recorded));
+        let run_id = recorded.run_id;
+        self.fold_existing(run_id, &SwarmEvent::VerdictRecorded(recorded));
         Ok(())
     }
 
     #[on]
     fn suggestion_proposed(&mut self, proposed: SwarmSuggestionProposed) -> Result<(), FaultError> {
-        let run_id = proposed.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::SuggestionProposed(proposed));
+        let run_id = proposed.run_id;
+        self.fold_existing(run_id, &SwarmEvent::SuggestionProposed(proposed));
         Ok(())
     }
 
     #[on]
     fn suggestion_resolved(&mut self, resolved: SwarmSuggestionResolved) -> Result<(), FaultError> {
-        let run_id = resolved.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::SuggestionResolved(resolved));
+        let run_id = resolved.run_id;
+        self.fold_existing(run_id, &SwarmEvent::SuggestionResolved(resolved));
         Ok(())
     }
 
     #[on]
     fn taste_fork_raised(&mut self, raised: SwarmTasteForkRaised) -> Result<(), FaultError> {
-        let run_id = raised.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::TasteForkRaised(raised));
+        let run_id = raised.run_id;
+        self.fold_existing(run_id, &SwarmEvent::TasteForkRaised(raised));
         Ok(())
     }
 
     #[on]
     fn taste_fork_answered(&mut self, answered: SwarmTasteForkAnswered) -> Result<(), FaultError> {
-        let run_id = answered.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::TasteForkAnswered(answered));
+        let run_id = answered.run_id;
+        self.fold_existing(run_id, &SwarmEvent::TasteForkAnswered(answered));
         Ok(())
     }
 
     #[on]
     fn artifact_requested(&mut self, requested: SwarmArtifactRequested) -> Result<(), FaultError> {
-        let run_id = requested.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::ArtifactRequested(requested));
+        let run_id = requested.run_id;
+        self.fold_existing(run_id, &SwarmEvent::ArtifactRequested(requested));
         Ok(())
     }
 
     #[on]
     fn run_paused(&mut self, paused: SwarmRunPaused) -> Result<(), FaultError> {
-        let run_id = paused.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::RunPaused(paused));
+        let run_id = paused.run_id;
+        self.fold_existing(run_id, &SwarmEvent::RunPaused(paused));
         Ok(())
     }
 
     #[on]
     fn run_resumed(&mut self, resumed: SwarmRunResumed) -> Result<(), FaultError> {
-        let run_id = resumed.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::RunResumed(resumed));
+        let run_id = resumed.run_id;
+        self.fold_existing(run_id, &SwarmEvent::RunResumed(resumed));
         Ok(())
     }
 
     #[on]
     fn run_completed(&mut self, completed: SwarmRunCompleted) -> Result<(), FaultError> {
-        let run_id = completed.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::RunCompleted(completed));
+        let run_id = completed.run_id;
+        self.fold_existing(run_id, &SwarmEvent::RunCompleted(completed));
         Ok(())
     }
 
     #[on]
     fn head_advanced(&mut self, advanced: SwarmHeadAdvanced) -> Result<(), FaultError> {
-        let run_id = advanced.run_id.clone();
-        self.fold_existing(&run_id, &SwarmEvent::HeadAdvanced(advanced));
+        let run_id = advanced.run_id;
+        self.fold_existing(run_id, &SwarmEvent::HeadAdvanced(advanced));
         Ok(())
     }
 }

@@ -9,7 +9,9 @@ use super::scan::{RebuildSource, RestoredPin, RestoredStageGroup};
 use super::{Appending, Boot, CallingTool, Listing, PinningStage, PublishingStage, ReadingArtifact, Stage};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Sleep, Slept, Turn, path};
 use aethereal_bloomery_build::{BaseLayer, BuildGraph, BuildStatus, SabiToolchain};
-use aethereal_bloomery_journal::{Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Ref, Seq};
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, HeadRef, Journal, ReadArtifact, Ref, Seq,
+};
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{StageBus, StageUpgradeNotice, StageUpgradeState};
@@ -71,7 +73,7 @@ pub enum RebuildToolStep {
 #[kind(name = "bloomery.boot.pending_stage_rebuild")]
 pub struct PendingStageRebuild {
     pub label: Str,
-    pub branch: Str,
+    pub branch: HeadRef,
     pub crate_dir: Str,
     pub sources: Vec<RebuildSource>,
     pub pins: Vec<RestoredPin>,
@@ -557,7 +559,7 @@ impl<D: DefaultPins> Boot<D> {
                         pinned.layer
                     ),
                 );
-                Self::register_restored_board_stage(pinned.name.key().as_str(), pinned.layer, turn);
+                Self::register_restored_board_stage(current.stage, pinned.layer, turn);
                 true
             }
             Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {
@@ -566,7 +568,7 @@ impl<D: DefaultPins> Boot<D> {
                     format_args!("rebuilt stage pin `{}` is already pinned; head updated live", current.name.key()),
                 );
                 let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
-                Self::register_restored_board_stage(current.name.key().as_str(), layer, turn);
+                Self::register_restored_board_stage(current.stage, layer, turn);
                 true
             }
             other => {
@@ -575,7 +577,7 @@ impl<D: DefaultPins> Boot<D> {
                 turn.log(Level::Warn, format_args!("{detail}"));
                 Self::send_upgrade_notice(
                     StageUpgradeState::Failed {
-                        stage_name: Str::copy_str(current.name.key().as_str()),
+                        stage: current.stage,
                         kind: Str::copy_str(current.kind.as_str()),
                         branch: rebuild.branch.clone(),
                         crate_dir: rebuild.crate_dir.clone(),
@@ -590,14 +592,11 @@ impl<D: DefaultPins> Boot<D> {
         if !pinned_ok {
             return self.pump_rebuild_pins(generation, tools_revision, rebuild, rebuilt_modules, remaining, turn);
         }
-        Self::send_upgrade_notice(
-            StageUpgradeState::Ready { stage_name: Str::copy_str(current.name.key().as_str()) },
-            turn,
-        );
+        Self::send_upgrade_notice(StageUpgradeState::Ready { stage: current.stage }, turn);
 
         let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
         let persisted = StagePinned {
-            name: Str::copy_str(current.name.key().as_str()),
+            stage: current.stage,
             kind: current.kind,
             layer: to_stage_pin_layer(layer),
             at: current.at,
@@ -1090,22 +1089,10 @@ impl<D: DefaultPins> Boot<D> {
     }
 
     fn emit_stage_upgrade_rebuilding(rebuild: &PendingStageRebuild, turn: &mut Turn<'_, Self>) {
-        if rebuild.pins.is_empty() {
-            Self::send_upgrade_notice(
-                StageUpgradeState::Rebuilding {
-                    stage_name: rebuild.label.clone(),
-                    kind: Str::empty(),
-                    branch: rebuild.branch.clone(),
-                    crate_dir: rebuild.crate_dir.clone(),
-                },
-                turn,
-            );
-            return;
-        }
         for pin in &rebuild.pins {
             Self::send_upgrade_notice(
                 StageUpgradeState::Rebuilding {
-                    stage_name: Str::copy_str(pin.name.key().as_str()),
+                    stage: pin.stage,
                     kind: Str::copy_str(pin.kind.as_str()),
                     branch: rebuild.branch.clone(),
                     crate_dir: rebuild.crate_dir.clone(),
@@ -1117,23 +1104,10 @@ impl<D: DefaultPins> Boot<D> {
 
     fn emit_stage_upgrade_failed(rebuild: &PendingStageRebuild, diagnostics: &Str, turn: &mut Turn<'_, Self>) {
         let capped = cap_diagnostics(diagnostics);
-        if rebuild.pins.is_empty() {
-            Self::send_upgrade_notice(
-                StageUpgradeState::Failed {
-                    stage_name: rebuild.label.clone(),
-                    kind: Str::empty(),
-                    branch: rebuild.branch.clone(),
-                    crate_dir: rebuild.crate_dir.clone(),
-                    diagnostics: capped,
-                },
-                turn,
-            );
-            return;
-        }
         for pin in &rebuild.pins {
             Self::send_upgrade_notice(
                 StageUpgradeState::Failed {
-                    stage_name: Str::copy_str(pin.name.key().as_str()),
+                    stage: pin.stage,
                     kind: Str::copy_str(pin.kind.as_str()),
                     branch: rebuild.branch.clone(),
                     crate_dir: rebuild.crate_dir.clone(),

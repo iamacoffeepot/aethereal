@@ -204,7 +204,7 @@ fn append_events(harness: &mut Harness<Headless>, expect_head: Seq, batch: &Batc
 fn open_scoped_agent_session(
     harness: &mut Harness<Headless>,
     head: Seq,
-    agent_id: u64,
+    agent_id: u32,
     session_name: &str,
     scope: AgentScope,
 ) -> Result<(Seq, SessionId), Unheard> {
@@ -217,7 +217,7 @@ fn open_scoped_agent_session(
                 agent_id: AgentId(agent_id),
                 session: session.clone(),
                 generation: 1,
-                branch: text!("branch/test-agent-{agent_id}"),
+                branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(agent_id)),
                 role: AgentRole::Agent,
                 scope,
                 title: text!("Test Agent {agent_id}"),
@@ -330,7 +330,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
 
     // 1. stage-1 offers piano_insert_note on StageBus.
     let offer = OfferStageTools {
-        stage_id: Str::from_static("stage-1"),
+        project: aethereal_bloomery_journal::ProjectId::new(1),
         tools: LivePianoStage::router_for_version(1).sheets(),
         worker: stage1_actor.protocol(),
     };
@@ -339,12 +339,21 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     assert_eq!(harness.answer(offered)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
 
     // 2. Open three chat sessions: stage-1, stage-2, and void.
-    let (head, stage1_session) =
-        open_scoped_agent_session(&mut harness, Seq::ZERO, 1, "agent-1-g1", AgentScope::Project(text!("stage-1")))?;
-    let (head, stage2_session) =
-        open_scoped_agent_session(&mut harness, head, 2, "agent-2-g1", AgentScope::Project(text!("stage-2")))?;
-    let (_head, void_session) =
-        open_scoped_agent_session(&mut harness, head, 3, "agent-3-g1", AgentScope::Project(text!("void")))?;
+    let (head, stage1_session) = open_scoped_agent_session(
+        &mut harness,
+        Seq::ZERO,
+        1,
+        "agent-1-g1",
+        AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+    )?;
+    let (head, stage2_session) = open_scoped_agent_session(
+        &mut harness,
+        head,
+        2,
+        "agent-2-g1",
+        AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(2)),
+    )?;
+    let (_head, void_session) = open_scoped_agent_session(&mut harness, head, 3, "agent-3-g1", AgentScope::General)?;
 
     wait_until_mcp_has_tool(&mut harness, &stage1_session, "piano_insert_note", true);
     wait_until_mcp_has_tool(&mut harness, &stage2_session, LIST_STAGE_TOOLS_NAME, true);
@@ -370,7 +379,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     let listed_json = decode_called_json(&mut harness, &listed);
     let tree = read_json(&listed_json, &mut Budget::new(1 << 16)).expect("valid list_stage_tools JSON");
     let root_view = JsonView::root(&tree);
-    assert_eq!(root_view.field("stage_id").and_then(|v| v.text()), Some("stage-1"));
+    assert_eq!(root_view.field("project_id").and_then(|v| v.i64()), Some(1));
     assert_eq!(root_view.field("revision").and_then(|v| v.i64()), Some(1));
     assert!(listed_json.contains("piano_insert_note"), "list_stage_tools output: {listed_json}");
 
@@ -439,7 +448,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
 
     // 1. Register v1 (`piano_insert_note`) and open stage-1 chat session.
     let offer_v1 = OfferStageTools {
-        stage_id: Str::from_static("stage-1"),
+        project: aethereal_bloomery_journal::ProjectId::new(1),
         tools: LivePianoStage::router_for_version(1).sheets(),
         worker: stage_v1.protocol(),
     };
@@ -447,14 +456,19 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     harness.settle();
     assert_eq!(harness.answer(offered)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
 
-    let (head, stage1_session) =
-        open_scoped_agent_session(&mut harness, Seq::ZERO, 1, "agent-1-g1", AgentScope::Project(text!("stage-1")))?;
+    let (head, stage1_session) = open_scoped_agent_session(
+        &mut harness,
+        Seq::ZERO,
+        1,
+        "agent-1-g1",
+        AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+    )?;
     wait_until_mcp_has_tool(&mut harness, &stage1_session, "piano_insert_note", true);
     let initial_worker_actor = harness.state(sessions)?.session_worker(&stage1_session).expect("worker alive");
 
     // 2. Hot-reload stage-1 mid-session onto stage_v2 with a brand-new tool (`piano_transpose`), zero chat restart!
     let offer_v2 = OfferStageTools {
-        stage_id: Str::from_static("stage-1"),
+        project: aethereal_bloomery_journal::ProjectId::new(1),
         tools: LivePianoStage::router_for_version(2).sheets(),
         worker: stage_v2.protocol(),
     };
@@ -527,7 +541,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
 
     // 4. Re-register on stage_v1 and verify AgentRescoped to General immediately revokes stage tools from Mcp.
     let reoffer = OfferStageTools {
-        stage_id: Str::from_static("stage-1"),
+        project: aethereal_bloomery_journal::ProjectId::new(1),
         tools: LivePianoStage::router_for_version(1).sheets(),
         worker: stage_v1.protocol(),
     };

@@ -1,37 +1,19 @@
 //! Core multi-agent identifier, role, scope, roster-bucket, phase, and configuration vocabulary.
 
+pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
 use aethereal_bloomery_llm::{AgentProfileName, IdError, ModelId, SessionId};
 use aethereal_data::{Plain, Str, text};
-
-/// Session ID prefix used by isolated multi-agent sessions (`agent-<id>-g<gen>`).
-pub const AGENT_SESSION_PREFIX: &str = "agent-";
 
 /// Default maximum number of non-sticky idle agents kept on the Active bar before spilling to Recent history.
 pub const DEFAULT_ACTIVE_LRU_CAP: u32 = 8;
 
-/// Stable numeric identifier for one durable Bloomery agent across all of its session generations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "bloomery.agent_id")]
-pub struct AgentId(pub u64);
-
-impl AgentId {
-    /// Reserved root identifier for Main.
-    pub const MAIN: Self = Self(0);
-
-    /// Derives the ACP [`SessionId`] for `generation` of this agent (`agent-<id>-g<generation>`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`IdError`] if the formatted identifier exceeds [`SessionId`] bounds.
-    pub fn session_id(self, generation: u64) -> Result<SessionId, IdError> {
-        SessionId::from_text(text!("{AGENT_SESSION_PREFIX}{}-g{generation}", self.0))
-    }
-}
-
-/// Whether `session` belongs to a multi-agent session created via [`AgentCreated`](super::AgentCreated) or [`AgentGenerationOpened`](super::AgentGenerationOpened).
-#[must_use]
-pub fn is_agent_session(session: &SessionId) -> bool {
-    session.as_str().starts_with(AGENT_SESSION_PREFIX)
+/// Formats a typed [`AgentSessionId`] into the generic [`SessionId`] wire token at the `aethereal-bloomery-llm` boundary.
+///
+/// # Errors
+///
+/// Returns [`IdError`] if the formatted wire key exceeds [`SessionId`] bounds.
+pub fn agent_wire_session_id(session: AgentSessionId) -> Result<SessionId, IdError> {
+    SessionId::from_text(session.wire_session_key())
 }
 
 /// Structural role of an agent. Both `Main` and `Agent` receive the full isolated workbench; `Main` additionally
@@ -56,39 +38,45 @@ impl AgentRole {
     }
 }
 
-/// Whether an agent belongs to a specific project stage or to the general workspace.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+/// Whether an agent belongs to a specific isolated project stage or to the general workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_scope")]
 pub enum AgentScope {
     #[default]
     General,
-    Project(Str),
+    Project(ProjectId),
 }
 
 impl AgentScope {
-    /// Parses a user/tool scope string (`None`, empty, `"general"`, or `"workspace"` map to [`Self::General`]).
+    /// Converts a workspace [`StageId`] into an [`AgentScope`] (`Void` -> `General`).
     #[must_use]
-    pub fn parse(raw: Option<&str>) -> Self {
-        let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
-            return Self::General;
-        };
-        if trimmed.eq_ignore_ascii_case("general") || trimmed.eq_ignore_ascii_case("workspace") {
-            return Self::General;
+    pub const fn from_stage(stage: StageId) -> Self {
+        match stage {
+            StageId::Void => Self::General,
+            StageId::Project(project) => Self::Project(project),
         }
-        Self::Project(Str::copy_str(trimmed))
     }
 
-    /// Short display/wire label for this scope.
+    /// Converts an optional positive numeric project id (for external tool boundaries) into an [`AgentScope`].
     #[must_use]
-    pub fn label(&self) -> Str {
+    pub const fn from_project_number(project: Option<u32>) -> Self {
+        match project {
+            Some(n) if n > 0 => Self::Project(ProjectId::new(n)),
+            _ => Self::General,
+        }
+    }
+
+    /// Short display label for this scope.
+    #[must_use]
+    pub fn label(self) -> Str {
         match self {
             Self::General => Str::from_static("general"),
-            Self::Project(project) => project.clone(),
+            Self::Project(project) => text!("{project}"),
         }
     }
 }
 
-/// Visibility bucket of an agent in Bloomery's roster.
+/// Visibility bucket of an agent in Bloomery'''s roster.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_roster_state")]
 pub enum AgentRosterState {
@@ -112,7 +100,7 @@ impl AgentRosterState {
     }
 }
 
-/// Durable execution phase of an agent's active session generation.
+/// Durable execution phase of an agent'''s active session generation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_phase")]
 pub enum AgentPhase {
@@ -136,7 +124,7 @@ impl AgentPhase {
     }
 }
 
-/// Model selection for an agent: either the ACP provider's default or an explicit validated [`ModelId`].
+/// Model selection for an agent: either the ACP provider'''s default or an explicit validated [`ModelId`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_model_choice")]
 pub enum AgentModelChoice {
@@ -146,32 +134,29 @@ pub enum AgentModelChoice {
 }
 
 impl AgentModelChoice {
-    /// Parses an optional raw model identifier (`None`, empty, or `"default"` yields [`Self::ProviderDefault`]).
+    /// Parses a model string (`None` or empty maps to [`Self::ProviderDefault`]).
     ///
     /// # Errors
     ///
-    /// Returns [`IdError`] if a non-empty string fails [`ModelId::parse`].
-    pub fn parse_optional(raw: Option<&str>) -> Result<Self, IdError> {
+    /// Returns [`IdError`] if a non-empty explicit model string is not a valid [`ModelId`].
+    pub fn parse(raw: Option<&str>) -> Result<Self, IdError> {
         let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
             return Ok(Self::ProviderDefault);
         };
-        if trimmed.eq_ignore_ascii_case("default") {
-            return Ok(Self::ProviderDefault);
-        }
         Ok(Self::Explicit(ModelId::parse(trimmed)?))
     }
 
-    /// Explicit model string, or empty string when [`Self::ProviderDefault`].
+    /// Borrowed model string when an explicit model is chosen.
     #[must_use]
-    pub fn wire_label(&self) -> Str {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
-            Self::ProviderDefault => Str::empty(),
-            Self::Explicit(id) => Str::copy_str(id.as_str()),
+            Self::ProviderDefault => None,
+            Self::Explicit(model) => Some(model.as_str()),
         }
     }
 }
 
-/// Reasoning effort selection for an agent.
+/// Reasoning effort / thought level configured on an agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_thought_level")]
 pub enum AgentThoughtLevel {
@@ -183,38 +168,36 @@ pub enum AgentThoughtLevel {
 }
 
 impl AgentThoughtLevel {
-    /// Parses a thought-level string (`"low"`, `"medium"`, `"high"`, or `"default"`).
+    /// Parses a thought level string (empty/unknown defaults to [`Self::ProviderDefault`]).
     #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-            return Some(Self::ProviderDefault);
-        }
+    pub fn parse(raw: Option<&str>) -> Self {
+        let Some(trimmed) = raw.map(str::trim) else {
+            return Self::ProviderDefault;
+        };
         if trimmed.eq_ignore_ascii_case("low") {
-            return Some(Self::Low);
+            Self::Low
+        } else if trimmed.eq_ignore_ascii_case("medium") || trimmed.eq_ignore_ascii_case("med") {
+            Self::Medium
+        } else if trimmed.eq_ignore_ascii_case("high") {
+            Self::High
+        } else {
+            Self::ProviderDefault
         }
-        if trimmed.eq_ignore_ascii_case("medium") {
-            return Some(Self::Medium);
-        }
-        if trimmed.eq_ignore_ascii_case("high") {
-            return Some(Self::High);
-        }
-        None
     }
 
-    /// Lowercase wire name, or `None` when [`Self::ProviderDefault`].
+    /// Lowercase wire/display name for this thought level.
     #[must_use]
-    pub const fn explicit_str(self) -> Option<&'static str> {
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::ProviderDefault => None,
-            Self::Low => Some("low"),
-            Self::Medium => Some("medium"),
-            Self::High => Some("high"),
+            Self::ProviderDefault => "default",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
         }
     }
 }
 
-/// Active provider, model, and reasoning-effort configuration for an agent.
+/// Provider, model, and effort configuration carried on agent lifecycle events.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_config")]
 pub struct AgentConfig {

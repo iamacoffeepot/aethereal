@@ -47,8 +47,8 @@ use aethereal_bloomery_tree::programs::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentAnswer, AgentCreated, AgentGenerationOpened, AgentPrompted, AgentQuery, AgentRole, AgentScope, AgentView,
-    BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, GenesisQuery, GenesisView,
-    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt, is_agent_session,
+    BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, GenesisQuery, GenesisView, HeadRef,
+    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::vec;
@@ -212,7 +212,7 @@ pub struct DeskReactor;
 /// Parameters needed to open one ACP session on an isolated feature branch.
 struct OpenSessionSpec {
     session: SessionId,
-    branch: Str,
+    branch: HeadRef,
     base_commit: Option<Ref<Commit>>,
     profile: AgentProfileName,
     mode: SessionTools,
@@ -251,7 +251,9 @@ async fn open_agent_session(spec: OpenSessionSpec, env: &mut ReactorEnv<Reads, E
         .copied()
         .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
 
-    let branch_symbol = Symbol::parse(spec.branch.as_str())
+    let branch_symbol = spec
+        .branch
+        .to_symbol()
         .map_err(|error| FaultError::new(text!("invalid session feature branch `{}`: {error}", spec.branch)))?;
     let branch_head = Head::<Commit>::new(branch_symbol);
     let heads = env
@@ -299,7 +301,7 @@ async fn ensure_desk_session_open(session: &SessionId, env: &mut ReactorEnv<Read
     open_agent_session(
         OpenSessionSpec {
             session: session.clone(),
-            branch: Str::copy_str(branch.symbol().as_str()),
+            branch: HeadRef::Branch(Str::copy_str(branch.symbol().as_str())),
             base_commit: None,
             profile,
             mode: SessionTools::Main,
@@ -313,8 +315,8 @@ async fn ensure_desk_session_open(session: &SessionId, env: &mut ReactorEnv<Read
 fn agent_prompt_prefix(
     role: AgentRole,
     title: &Str,
-    scope: &AgentScope,
-    branch: &Str,
+    scope: AgentScope,
+    branch: &HeadRef,
     reason: Option<&Str>,
 ) -> Option<Str> {
     if role == AgentRole::Main {
@@ -364,13 +366,15 @@ async fn checkpoint_session_workspace(
         .query::<GenesisView>(&GenesisQuery::DeskOf(session.clone()))
         .await
         .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
-    if genesis.desk.is_none() && agent_summary.is_none() && !is_agent_session(session) {
+    if genesis.desk.is_none() && agent_summary.is_none() {
         return Ok(());
     }
 
     let branch_head = match &agent_summary {
         Some(summary) => {
-            let symbol = Symbol::parse(summary.branch.as_str())
+            let symbol = summary
+                .branch
+                .to_symbol()
                 .map_err(|error| FaultError::new(text!("invalid agent branch `{}`: {error}", summary.branch)))?;
             Head::<Commit>::new(symbol)
         }
@@ -450,7 +454,7 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(created.role, &created.title, &created.scope, &created.branch, None);
+        let prompt_prefix = agent_prompt_prefix(created.role, &created.title, created.scope, &created.branch, None);
         let opened = open_agent_session(
             OpenSessionSpec {
                 session: created.session.clone(),
@@ -490,7 +494,7 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(summary.role, &summary.title, &summary.scope, &summary.branch, None);
+        let prompt_prefix = agent_prompt_prefix(summary.role, &summary.title, summary.scope, &summary.branch, None);
         if !open_agent_session(
             OpenSessionSpec {
                 session: summary.session.clone(),
@@ -529,7 +533,7 @@ impl DeskReactor {
             AgentRole::Agent => SessionTools::Agent,
         };
         let prompt_prefix =
-            agent_prompt_prefix(summary.role, &summary.title, &summary.scope, &opened.branch, Some(&opened.reason));
+            agent_prompt_prefix(summary.role, &summary.title, summary.scope, &opened.branch, Some(&opened.reason));
         let _ = open_agent_session(
             OpenSessionSpec {
                 session: opened.session,

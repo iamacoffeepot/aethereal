@@ -6,7 +6,7 @@
 //! source tools and `ReadOnlyWatcher` slots never receive write or queue tools.
 
 use aethereal_bloomery_acp::{SessionConfig, SessionStage, ThoughtLevel};
-use aethereal_bloomery_journal::{Blob, Ref, Symbol};
+use aethereal_bloomery_journal::{Blob, HeadRef, Ref, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_bloomery_llm::{
     AcpDriver, AgentProfileName, ModelId, SessionBuilder, SessionId, SessionOpened, Slot, SlotName, ToolName, field,
 };
@@ -19,11 +19,11 @@ use aethereal_bloomery_programs::{
     SwarmSubmitVerdictProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_swarm::{
-    CritiqueCard, InfoFence, Node, NodeId, NodeKind, QuorumRule, SlotConfig, SwarmGraph, offered_tools,
+    CritiqueCard, InfoFence, Node, NodeId, NodeKind, QuorumRule, SlotConfig, SwarmGraph, SwarmSlotKey, offered_tools,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{EditFileInput, ReadFile, ReadFileInput, SearchTree, SearchTreeInput};
-use aethereal_bloomery_views::{BRANCH_PREFIX, WORKSPACE_SLOT};
+use aethereal_bloomery_views::WORKSPACE_SLOT;
 use aethereal_data::{Str, text};
 
 /// Canonical capability identifier mapped to a live Bloomery MCP program tool name.
@@ -86,31 +86,19 @@ fn fence_uses_workspace(fence: InfoFence) -> bool {
 /// Only `ScopedWorker` slots bind to their isolated project's live stage tools; blind evaluators, read-only watchers,
 /// and council synthesizers stay [`SessionStage::Unscoped`] so mutable stage tools never leak across the fence.
 #[must_use]
-pub fn session_stage_for_fence(project_id: &Str, fence: InfoFence) -> SessionStage {
-    match fence {
-        InfoFence::ScopedWorker => SessionStage::from_option(Some(project_id.clone())),
-        InfoFence::VisualOnly
-        | InfoFence::CodeReadOnly
-        | InfoFence::ReadOnlyWatcher
-        | InfoFence::CouncilSynthesizer => SessionStage::Unscoped,
+pub const fn session_stage_for_fence(stage: WorkspaceStageId, fence: InfoFence) -> SessionStage {
+    match (fence, stage) {
+        (InfoFence::ScopedWorker, WorkspaceStageId::Project(project)) => SessionStage::Project(project),
+        _ => SessionStage::Unscoped,
     }
 }
 
-/// Whether `session` belongs to a `SwarmDirector`-managed slot (`swarm-*`).
-///
-/// `QueueBridge` skips these sessions when building standalone workspace worker cards so Swarm slots never leak
-/// phantom `workspace` workers past `HibernateSession`.
-#[must_use]
-pub fn is_swarm_slot_session(session: &SessionId) -> bool {
-    session.as_str().starts_with("swarm-")
-}
-
-/// Deterministically derives the bounded [`SessionId`] for `(run_id, node_id)` (`swarm-<run>-<node>`).
+/// Deterministically derives the bounded wire [`SessionId`] for a typed [`SwarmSlotKey`] at the LLM boundary.
 ///
 /// Sanitizes disallowed bytes into `'-'` and shortens overlong keys with a deterministic FNV-1a 64-bit suffix so
-/// every `(run_id, node_id)` maps cleanly within [`SessionId::MAX_BYTES`].
-pub fn swarm_slot_session_id(run_id: &str, node_id: &NodeId) -> Result<SessionId, Str> {
-    let raw = format!("swarm-{run_id}-{}", node_id.as_str());
+/// every slot key maps cleanly within [`SessionId::MAX_BYTES`].
+pub fn swarm_slot_session_id(key: &SwarmSlotKey) -> Result<SessionId, Str> {
+    let raw = format!("swarm-{}-{}", key.run.raw(), key.node.as_str());
     let mut sanitized = String::with_capacity(raw.len());
     for ch in raw.chars() {
         let allowed = ch.is_ascii_alphanumeric() || ch == '-' || ch == '_';
@@ -133,11 +121,10 @@ pub fn swarm_slot_session_id(run_id: &str, node_id: &NodeId) -> Result<SessionId
     SessionId::parse(&candidate).map_err(|error| text!("invalid swarm slot session id `{candidate}`: {error}"))
 }
 
-/// Deterministic isolated feature branch ref (`branch/swarm-<run>-<node>`) for a `Worker` node.
-pub fn swarm_worker_branch(run_id: &str, node_id: &NodeId) -> Result<Symbol, Str> {
-    let session = swarm_slot_session_id(run_id, node_id)?;
-    let branch_text = text!("{BRANCH_PREFIX}{}", session.as_str());
-    Symbol::parse(branch_text.as_str()).map_err(|error| text!("invalid swarm worker branch `{branch_text}`: {error:?}"))
+/// Deterministic typed isolated feature branch [`HeadRef`] for a `Worker` node slot.
+#[must_use]
+pub fn swarm_worker_branch(key: &SwarmSlotKey) -> HeadRef {
+    HeadRef::SwarmWorker { run: key.run, lane: key.node.0.clone() }
 }
 
 /// Translates explicit `model` and `effort` overrides on [`SlotConfig`] into [`SessionConfig`] messages for
@@ -170,11 +157,11 @@ pub fn slot_session_configs(slot: &SlotConfig) -> Vec<SessionConfig> {
 /// isolated branch and locked oracle list; watchers receive read-only hygiene instructions.
 #[must_use]
 pub fn build_slot_system_prompt(
-    run_id: &Str,
+    run_id: SwarmRunId,
     goal: &Str,
     node: &Node,
     graph: &SwarmGraph,
-    branch: Option<&str>,
+    branch: Option<&HeadRef>,
 ) -> Str {
     let mut oracles = Vec::new();
     for item in &graph.nodes {
@@ -192,27 +179,26 @@ pub fn build_slot_system_prompt(
 
     match &node.kind {
         NodeKind::Worker { target_slice, .. } => {
-            let branch_note = branch.unwrap_or("isolated-branch");
+            let branch_note = branch.map_or_else(|| Str::from_static("isolated-branch"), HeadRef::to_ref_name);
             let mount_summary = if graph.pinned_mounts.is_empty() {
                 String::from("none")
             } else {
                 graph
                     .pinned_mounts
                     .iter()
-                    .map(|m| format!("{} (from {}, read-only)", m.mount_path.as_str(), m.source_project.as_str()))
+                    .map(|m| format!("{} (from {}, read-only)", m.mount_path.as_str(), m.source_project))
                     .collect::<Vec<_>>()
                     .join(", ")
             };
             text!(
-                "You are Swarm Worker `{}` (`{}`) for run `{}`. Goal: {}. Target slice: `{}`. Isolated branch: `{}`. \
+                "You are Swarm Worker `{}` (`{}`) for run `{run_id}`. Goal: {}. Target slice: `{}`. Isolated branch: `{}`. \
                  Oracles: {}. Pinned cross-project mounts: {}. Use only offered Bloomery MCP tools; call \
                  `swarm_submit_artifact` when your turn is ready or `swarm_request_artifact` for cross-project inputs.",
                 node.id.as_str(),
                 node.title.as_str(),
-                run_id.as_str(),
                 goal.as_str(),
                 target_slice.as_str(),
-                branch_note,
+                branch_note.as_str(),
                 oracle_summary,
                 mount_summary
             )
@@ -223,90 +209,81 @@ pub fn build_slot_system_prompt(
         NodeKind::Watcher { card, .. } => {
             let checklist = card.checklist.iter().map(Str::as_str).collect::<Vec<_>>().join("; ");
             text!(
-                "You are read-only Watcher `{}` (`{}`) for run `{}`. Checklist: {}. Calibration: {}. Emit concrete \
+                "You are read-only Watcher `{}` (`{}`) for run `{run_id}`. Checklist: {}. Calibration: {}. Emit concrete \
                  deduplicated improvements with `swarm_propose_suggestion`; never mutate code.",
                 node.id.as_str(),
                 card.title.as_str(),
-                run_id.as_str(),
                 checklist,
                 card.calibration_anchor.as_str()
             )
         }
         NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => {
-            text!("Swarm slot `{}` for run `{}`", node.id.as_str(), run_id.as_str())
+            text!("Swarm slot `{}` for run `{run_id}`", node.id.as_str())
         }
     }
 }
 
 fn build_expert_gate_prompt(
-    run_id: &Str,
+    run_id: SwarmRunId,
     goal: &Str,
     node_id: &NodeId,
     card: &CritiqueCard,
     fence: InfoFence,
     oracle_summary: &str,
 ) -> Str {
+    let run_num = run_id.raw();
     let checklist = card.checklist.iter().map(Str::as_str).collect::<Vec<_>>().join("; ");
     if fence == InfoFence::CouncilSynthesizer {
         return text!(
-            "You are Council Synthesizer `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. Calibration: {}. \
-             Oracles: {}. First call `swarm_read_board` with `run_id = \"{}\"` to review prior lens findings, \
-             then when finished call `swarm_publish_report(run_id = \"{}\", node_id = \"{}\", title, body)`.",
+            "You are Council Synthesizer `{}` (`{}`) for run `{run_id}`. Goal: {}. Checklist: {}. Calibration: {}. \
+             Oracles: {}. First call `swarm_read_board` with `run_id = {run_num}` to review prior lens findings, \
+             then when finished call `swarm_publish_report(run_id = {run_num}, node_id = \"{}\", title, body)`.",
             node_id.as_str(),
             card.title.as_str(),
-            run_id.as_str(),
             goal.as_str(),
             checklist,
             card.calibration_anchor.as_str(),
             oracle_summary,
-            run_id.as_str(),
-            run_id.as_str(),
             node_id.as_str()
         );
     }
     if card.quorum == QuorumRule::DiagnosticAnalysisOnly {
         return text!(
-            "You are read-only Diagnostic Expert Gate `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. \
+            "You are read-only Diagnostic Expert Gate `{}` (`{}`) for run `{run_id}`. Goal: {}. Checklist: {}. \
              Calibration: {}. Oracles: {}. Never mutate code. When finished, call \
-             `swarm_submit_verdict(run_id = \"{}\", gate_id = \"{}\", judge_id = \"{}\", kind = Analysis, summary, must_fix, do_not_regress)`.",
+             `swarm_submit_verdict(run_id = {run_num}, gate_id = \"{}\", judge_id = \"{}\", kind = Analysis, summary, must_fix, do_not_regress)`.",
             node_id.as_str(),
             card.title.as_str(),
-            run_id.as_str(),
             goal.as_str(),
             checklist,
             card.calibration_anchor.as_str(),
             oracle_summary,
-            run_id.as_str(),
             node_id.as_str(),
             node_id.as_str()
         );
     }
     if fence == InfoFence::VisualOnly {
         return text!(
-            "You are a blind Visual Gate evaluator (`{}`) for run `{}`. Evaluate only the rendered visual \
+            "You are a blind Visual Gate evaluator (`{}`) for run `{run_id}`. Evaluate only the rendered visual \
              artifacts using offered visual tools. Checklist: {}. Calibration: {}. Oracles: {}. When finished, \
-             call `swarm_submit_verdict(run_id = \"{}\", gate_id = \"{}\", judge_id = \"{}\", kind = Pass | Rework | TasteFork, summary, must_fix, do_not_regress)`.",
+             call `swarm_submit_verdict(run_id = {run_num}, gate_id = \"{}\", judge_id = \"{}\", kind = Pass | Rework | TasteFork, summary, must_fix, do_not_regress)`.",
             node_id.as_str(),
-            run_id.as_str(),
             checklist,
             card.calibration_anchor.as_str(),
             oracle_summary,
-            run_id.as_str(),
             node_id.as_str(),
             node_id.as_str()
         );
     }
     text!(
-        "You are Expert Gate `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. Calibration: {}. \
-         Oracles: {}. When finished, call `swarm_submit_verdict(run_id = \"{}\", gate_id = \"{}\", judge_id = \"{}\", kind = Pass | Rework | TasteFork, summary, must_fix, do_not_regress)`.",
+        "You are Expert Gate `{}` (`{}`) for run `{run_id}`. Goal: {}. Checklist: {}. Calibration: {}. \
+         Oracles: {}. When finished, call `swarm_submit_verdict(run_id = {run_num}, gate_id = \"{}\", judge_id = \"{}\", kind = Pass | Rework | TasteFork, summary, must_fix, do_not_regress)`.",
         node_id.as_str(),
         card.title.as_str(),
-        run_id.as_str(),
         goal.as_str(),
         checklist,
         card.calibration_anchor.as_str(),
         oracle_summary,
-        run_id.as_str(),
         node_id.as_str(),
         node_id.as_str()
     )

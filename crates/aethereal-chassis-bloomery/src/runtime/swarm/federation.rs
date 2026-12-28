@@ -6,13 +6,13 @@ use crate::runtime::swarm::{
     SwarmOutboundArtifactRequest,
 };
 use aethereal_actor::{Fault, Held, Reply, Turn};
-use aethereal_bloomery_journal::{Blob, ErasedRef, Ref, Symbol};
+use aethereal_bloomery_journal::{Blob, ErasedRef, HeadRef, ProjectId, Ref, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_bloomery_stage::{
     StageArtifactRequest, StageArtifactRequestStatus, blueprint_display_label, build_blueprint_graph,
 };
 use aethereal_bloomery_swarm::{
-    NodeId, OracleRef, PinnedMount, PinnedMountKind, SwarmArtifactRequested, SwarmBlueprint, SwarmBoardPosted,
-    SwarmRunStarted, short_digest_hex,
+    ArtifactRequestId, NodeId, OracleRef, PinnedMount, PinnedMountKind, SwarmArtifactRequested, SwarmBlueprint,
+    SwarmBoardPosted, SwarmRunStarted, short_digest_hex,
 };
 use aethereal_bloomery_tree::{BranchLink, LinkTarget, Tree, TreeError, TreePath, TreeRead, TreeWrite, put_link};
 use aethereal_data::{Digest, Kind, KindId, Plain, Str, text};
@@ -27,14 +27,14 @@ pub enum FederatedArtifactStatus {
     /// `target_project` launched an isolated fulfillment swarm (`fulfillment_run_id`).
     InProgress {
         /// Isolated swarm run fulfilling this request inside `target_project`.
-        fulfillment_run_id: Str,
+        fulfillment_run_id: SwarmRunId,
     },
     /// Fulfilled with an immutable BLAKE3 digest and mounted read-only into the requester's branch.
     Fulfilled {
         /// Content-addressed BLAKE3 digest of the published artifact (`Tree` or `Blob`).
         digest: Digest,
-        /// Optional upstream Journal head symbol where the artifact was published.
-        source_head: Option<Str>,
+        /// Optional upstream Journal head reference where the artifact was published.
+        source_head: Option<HeadRef>,
     },
     /// Declined by `target_project`'s owner.
     Declined {
@@ -47,11 +47,11 @@ pub enum FederatedArtifactStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.federated_artifact_record")]
 pub struct FederatedArtifactRecord {
-    pub request_id: Str,
-    pub source_run_id: Str,
-    pub source_project: Str,
+    pub request_id: ArtifactRequestId,
+    pub source_run_id: SwarmRunId,
+    pub source_stage: WorkspaceStageId,
     pub requesting_node: NodeId,
-    pub target_project: Str,
+    pub target_project: ProjectId,
     pub specification: Str,
     pub oracle_constraints: Vec<Str>,
     pub mount_path: Option<Str>,
@@ -65,7 +65,7 @@ impl FederatedArtifactRecord {
         let (status, fulfillment_run_id, fulfilled_digest, source_head, decline_reason) = match &self.status {
             FederatedArtifactStatus::Pending => (StageArtifactRequestStatus::Pending, None, None, None, None),
             FederatedArtifactStatus::InProgress { fulfillment_run_id } => {
-                (StageArtifactRequestStatus::InProgress, Some(fulfillment_run_id.clone()), None, None, None)
+                (StageArtifactRequestStatus::InProgress, Some(*fulfillment_run_id), None, None, None)
             }
             FederatedArtifactStatus::Fulfilled { digest, source_head } => {
                 (StageArtifactRequestStatus::Fulfilled, None, Some(*digest), source_head.clone(), None)
@@ -75,11 +75,11 @@ impl FederatedArtifactRecord {
             }
         };
         StageArtifactRequest {
-            request_id: self.request_id.clone(),
-            source_run_id: self.source_run_id.clone(),
-            source_project: self.source_project.clone(),
+            request_id: self.request_id,
+            source_run_id: self.source_run_id,
+            source_stage: self.source_stage,
             requesting_node: self.requesting_node.clone(),
-            target_project: self.target_project.clone(),
+            target_project: self.target_project,
             specification: self.specification.clone(),
             oracle_constraints: self.oracle_constraints.clone(),
             mount_path: self.mount_path.clone(),
@@ -96,7 +96,7 @@ impl FederatedArtifactRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.pinned_branch_link")]
 pub struct PinnedBranchLinkRecord {
-    pub run_id: Str,
+    pub run_id: SwarmRunId,
     pub mount_path: Str,
     pub link: BranchLink,
 }
@@ -107,7 +107,9 @@ pub fn pinned_mount_to_branch_link(mount: &PinnedMount) -> Result<(TreePath, Bra
     mount.validate()?;
     let local_path = TreePath::parse(mount.mount_path.as_str())
         .map_err(|error| text!("invalid mount path `{}`: {error}", mount.mount_path.as_str()))?;
-    let head = parse_project_head_symbol(mount.source_project.as_str())?;
+    let head = HeadRef::Project(mount.source_project)
+        .to_symbol()
+        .map_err(|error| text!("invalid upstream project symbol `{}`: {error:?}", mount.source_project))?;
     let source_path = match &mount.source_path {
         Some(raw) => Some(
             TreePath::parse(raw.as_str())
@@ -145,7 +147,7 @@ pub fn mount_fulfilled_artifact_link<S: TreeRead + TreeWrite>(
     store: &mut S,
     base_tree: Ref<Tree>,
     mount_path: &str,
-    source_project: &str,
+    source_project: ProjectId,
     source_path: Option<&str>,
     fulfilled_digest: Digest,
     kind: PinnedMountKind,
@@ -155,7 +157,7 @@ where
 {
     let mount = PinnedMount {
         mount_path: Str::copy_str(mount_path),
-        source_project: Str::copy_str(source_project),
+        source_project,
         source_path: source_path.map(Str::copy_str),
         pinned_digest: fulfilled_digest,
         kind,
@@ -163,20 +165,6 @@ where
     let (local_path, link) = pinned_mount_to_branch_link(&mount)?;
     let next_tree = put_link(store, base_tree, &local_path, link.clone()).map_err(|error| format_tree_error(&error))?;
     Ok((next_tree, link))
-}
-
-/// Parses a project id or Journal head symbol into a validated [`Symbol`] (normalizing bare ids such as `"proj-kits"`
-/// into `"project/proj-kits"`).
-pub fn parse_project_head_symbol(source_project: &str) -> Result<Symbol, Str> {
-    let trimmed = source_project.trim();
-    if trimmed.is_empty() {
-        return Err(Str::from_static("source project head symbol must not be empty"));
-    }
-    if let Ok(sym) = Symbol::parse(trimmed) {
-        return Ok(sym);
-    }
-    let normalized = text!("project/{trimmed}");
-    Symbol::parse(normalized.as_str()).map_err(|error| text!("invalid upstream project symbol `{trimmed}`: {error:?}"))
 }
 
 fn link_target_from_digest(digest: Digest, kind: PinnedMountKind) -> Result<LinkTarget, Str> {
@@ -201,38 +189,32 @@ fn format_tree_error<E: Display>(error: &TreeError<E>) -> Str {
 /// Folds a durable [`SwarmArtifactRequested`] journal event into [`SwarmDirector`]'s cross-project inbox table so
 /// inbound and outbound request state survives full journal replay deterministically.
 pub fn fold_artifact_requested(director: &mut SwarmDirector, event: &SwarmArtifactRequested) {
-    let source_project =
-        director.runs.get(&event.run_id).map_or_else(|| Str::from_static(""), |state| state.project_id.clone());
+    let source_stage = director.runs.get(&event.run_id).map_or(WorkspaceStageId::Void, |state| state.stage);
 
     if let Some(digest) = event.fulfilled_digest {
         let mount_path = event
             .mount_path
             .clone()
             .or_else(|| director.federated_requests.get(&event.request_id).and_then(|r| r.mount_path.clone()))
-            .unwrap_or_else(|| text!("mounts/{}", event.request_id.as_str()));
-        let source_head = event.source_head.clone().unwrap_or_else(|| event.target_project.clone());
+            .unwrap_or_else(|| event.request_id.default_mount_path());
         if let Ok((_, link)) =
-            pinned_mount_to_branch_link(&PinnedMount::tree(mount_path.clone(), source_head, None, digest))
+            pinned_mount_to_branch_link(&PinnedMount::tree(mount_path.clone(), event.target_project, None, digest))
         {
             director.pinned_branch_links.retain(|item| !(item.run_id == event.run_id && item.mount_path == mount_path));
-            director.pinned_branch_links.push(PinnedBranchLinkRecord {
-                run_id: event.run_id.clone(),
-                mount_path,
-                link,
-            });
+            director.pinned_branch_links.push(PinnedBranchLinkRecord { run_id: event.run_id, mount_path, link });
         }
         if let Some(existing) = director.federated_requests.get_mut(&event.request_id) {
             existing.status = FederatedArtifactStatus::Fulfilled { digest, source_head: event.source_head.clone() };
             return;
         }
         director.federated_requests.insert(
-            event.request_id.clone(),
+            event.request_id,
             FederatedArtifactRecord {
-                request_id: event.request_id.clone(),
-                source_run_id: event.run_id.clone(),
-                source_project,
+                request_id: event.request_id,
+                source_run_id: event.run_id,
+                source_stage,
                 requesting_node: event.requesting_node.clone(),
-                target_project: event.target_project.clone(),
+                target_project: event.target_project,
                 specification: event.specification.clone(),
                 oracle_constraints: event.oracle_constraints.clone(),
                 mount_path: event.mount_path.clone(),
@@ -242,12 +224,12 @@ pub fn fold_artifact_requested(director: &mut SwarmDirector, event: &SwarmArtifa
         return;
     }
 
-    director.federated_requests.entry(event.request_id.clone()).or_insert_with(|| FederatedArtifactRecord {
-        request_id: event.request_id.clone(),
-        source_run_id: event.run_id.clone(),
-        source_project,
+    director.federated_requests.entry(event.request_id).or_insert_with(|| FederatedArtifactRecord {
+        request_id: event.request_id,
+        source_run_id: event.run_id,
+        source_stage,
         requesting_node: event.requesting_node.clone(),
-        target_project: event.target_project.clone(),
+        target_project: event.target_project,
         specification: event.specification.clone(),
         oracle_constraints: event.oracle_constraints.clone(),
         mount_path: event.mount_path.clone(),
@@ -255,32 +237,32 @@ pub fn fold_artifact_requested(director: &mut SwarmDirector, event: &SwarmArtifa
     });
 }
 
-/// Routes an emitted `SwarmEffect::EmitArtifactRequest` from `source_project` into `target_project`'s durable inbox.
+/// Routes an emitted `SwarmEffect::EmitArtifactRequest` from `source_stage` into `target_project`'s durable inbox.
 #[allow(clippy::too_many_arguments, reason = "explicit typed fields from SwarmEffect::EmitArtifactRequest")]
 pub fn route_outbound_request(
     director: &mut SwarmDirector,
-    source_run_id: Str,
-    source_project: Str,
+    source_run_id: SwarmRunId,
+    source_stage: WorkspaceStageId,
     requesting_node: NodeId,
-    request_id: Str,
-    target_project: Str,
+    request_id: ArtifactRequestId,
+    target_project: ProjectId,
     specification: Str,
     oracle_constraints: Vec<Str>,
     mount_path: Option<Str>,
 ) {
     if !director.outbound_artifact_requests.iter().any(|item| item.request_id == request_id) {
         director.outbound_artifact_requests.push(SwarmOutboundArtifactRequest {
-            run_id: source_run_id.clone(),
-            source_project: source_project.clone(),
-            request_id: request_id.clone(),
-            target_project: target_project.clone(),
+            run_id: source_run_id,
+            source_stage,
+            request_id,
+            target_project,
             specification: specification.clone(),
         });
     }
-    director.federated_requests.entry(request_id.clone()).or_insert_with(|| FederatedArtifactRecord {
+    director.federated_requests.entry(request_id).or_insert_with(|| FederatedArtifactRecord {
         request_id,
         source_run_id,
-        source_project,
+        source_stage,
         requesting_node,
         target_project,
         specification,
@@ -293,17 +275,14 @@ pub fn route_outbound_request(
 /// Spawns an isolated fulfillment swarm inside `target_project` for an inbound `Pending` artifact request.
 pub fn launch_fulfillment_swarm(
     director: &mut SwarmDirector,
-    request_id: &Str,
+    request_id: ArtifactRequestId,
     blueprint: SwarmBlueprint,
     held: Option<Held<SwarmCommandAck>>,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Option<Reply<SwarmCommandAck>>, Fault> {
-    let Some(record) = director.federated_requests.get(request_id).cloned() else {
+    let Some(record) = director.federated_requests.get(&request_id).cloned() else {
         if let Some(held) = held {
-            turn.answer(
-                held,
-                &SwarmCommandAck::Refused { reason: text!("unknown artifact request `{}`", request_id.as_str()) },
-            )?;
+            turn.answer(held, &SwarmCommandAck::Refused { reason: text!("unknown artifact request `{request_id}`") })?;
         }
         return Ok(None);
     };
@@ -311,23 +290,17 @@ pub fn launch_fulfillment_swarm(
         if let Some(held) = held {
             turn.answer(
                 held,
-                &SwarmCommandAck::Refused {
-                    reason: text!("artifact request `{}` is no longer pending", request_id.as_str()),
-                },
+                &SwarmCommandAck::Refused { reason: text!("artifact request `{request_id}` is no longer pending") },
             )?;
         }
         return Ok(None);
     }
 
     let fulfillment_run_id = director.alloc_run_id();
-    let title = text!("{} · Fulfill {}", blueprint_display_label(blueprint), request_id.as_str());
-    director.run_titles.insert(fulfillment_run_id.clone(), title);
+    let title = text!("{} · Fulfill {request_id}", blueprint_display_label(blueprint));
+    director.run_titles.insert(fulfillment_run_id, title);
 
-    let mut oracles = vec![OracleRef::labeled(text!(
-        "Federated request {} from {}",
-        request_id.as_str(),
-        record.source_project.as_str()
-    ))];
+    let mut oracles = vec![OracleRef::labeled(text!("Federated request {request_id} from {}", record.source_stage))];
     for constraint in &record.oracle_constraints {
         if !constraint.as_str().trim().is_empty() {
             oracles.push(OracleRef::labeled(constraint.clone()));
@@ -341,14 +314,14 @@ pub fn launch_fulfillment_swarm(
         return Ok(None);
     }
 
-    if let Some(entry) = director.federated_requests.get_mut(request_id) {
-        entry.status = FederatedArtifactStatus::InProgress { fulfillment_run_id: fulfillment_run_id.clone() };
+    if let Some(entry) = director.federated_requests.get_mut(&request_id) {
+        entry.status = FederatedArtifactStatus::InProgress { fulfillment_run_id };
     }
-    director.fulfillment_run_to_request.insert(fulfillment_run_id.clone(), request_id.clone());
+    director.fulfillment_run_to_request.insert(fulfillment_run_id, request_id);
 
     let started = SwarmRunStarted {
-        run_id: fulfillment_run_id.clone(),
-        project_id: record.target_project,
+        run_id: fulfillment_run_id,
+        stage: WorkspaceStageId::Project(record.target_project),
         goal: record.specification,
         graph,
     };
@@ -362,18 +335,15 @@ pub fn launch_fulfillment_swarm(
 /// the read-only `BranchLink` (`follow: false`).
 pub fn fulfill_artifact_request(
     director: &mut SwarmDirector,
-    request_id: &Str,
+    request_id: ArtifactRequestId,
     digest: Digest,
-    source_head: Option<Str>,
+    source_head: Option<HeadRef>,
     held: Option<Held<SwarmCommandAck>>,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<(), Fault> {
-    let Some(record) = director.federated_requests.get(request_id).cloned() else {
+    let Some(record) = director.federated_requests.get(&request_id).cloned() else {
         if let Some(held) = held {
-            turn.answer(
-                held,
-                &SwarmCommandAck::Refused { reason: text!("unknown artifact request `{}`", request_id.as_str()) },
-            )?;
+            turn.answer(held, &SwarmCommandAck::Refused { reason: text!("unknown artifact request `{request_id}`") })?;
         }
         return Ok(());
     };
@@ -384,30 +354,30 @@ pub fn fulfill_artifact_request(
         return Ok(());
     }
 
-    let resolved_head = source_head.or_else(|| Some(record.target_project.clone()));
-    if let Some(entry) = director.federated_requests.get_mut(request_id) {
+    let resolved_head = source_head.or(Some(HeadRef::Project(record.target_project)));
+    if let Some(entry) = director.federated_requests.get_mut(&request_id) {
         entry.status = FederatedArtifactStatus::Fulfilled { digest, source_head: resolved_head.clone() };
     }
 
-    let mount_path = record.mount_path.clone().unwrap_or_else(|| text!("mounts/{}", record.request_id.as_str()));
+    let mount_path = record.mount_path.clone().unwrap_or_else(|| record.request_id.default_mount_path());
     let short = short_digest_hex(digest);
-    let seq = director.alloc_board_seq(&record.source_run_id);
+    let seq = director.alloc_board_seq(record.source_run_id);
     let board_post = SwarmBoardPosted {
-        run_id: record.source_run_id.clone(),
+        run_id: record.source_run_id,
         seq,
         author: Str::from_static("director"),
         kind: Str::from_static("artifact"),
         body: text!(
             "Federated artifact {} fulfilled by {} (pinned {} at {} read-only)",
-            record.request_id.as_str(),
-            record.target_project.as_str(),
+            record.request_id,
+            record.target_project,
             short.as_str(),
             mount_path.as_str()
         ),
         artifact_digests: Vec::new(),
     };
     let fulfilled_event = SwarmArtifactRequested {
-        run_id: record.source_run_id.clone(),
+        run_id: record.source_run_id,
         request_id: record.request_id,
         requesting_node: record.requesting_node,
         target_project: record.target_project,
@@ -430,17 +400,14 @@ pub fn fulfill_artifact_request(
 /// Declines an inbound `ArtifactRequest` with `reason`, posting a durable notice onto the requesting swarm's board.
 pub fn decline_artifact_request(
     director: &mut SwarmDirector,
-    request_id: &Str,
+    request_id: ArtifactRequestId,
     reason: Str,
     held: Option<Held<SwarmCommandAck>>,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<(), Fault> {
-    let Some(record) = director.federated_requests.get(request_id).cloned() else {
+    let Some(record) = director.federated_requests.get(&request_id).cloned() else {
         if let Some(held) = held {
-            turn.answer(
-                held,
-                &SwarmCommandAck::Refused { reason: text!("unknown artifact request `{}`", request_id.as_str()) },
-            )?;
+            turn.answer(held, &SwarmCommandAck::Refused { reason: text!("unknown artifact request `{request_id}`") })?;
         }
         return Ok(());
     };
@@ -449,25 +416,25 @@ pub fn decline_artifact_request(
     } else {
         reason
     };
-    if let Some(entry) = director.federated_requests.get_mut(request_id) {
+    if let Some(entry) = director.federated_requests.get_mut(&request_id) {
         entry.status = FederatedArtifactStatus::Declined { reason: resolved_reason.clone() };
     }
     director.notifications.push(SwarmNotification {
-        run_id: record.source_run_id.clone(),
-        project_id: record.source_project,
-        title: text!("Artifact request {} declined", record.request_id.as_str()),
+        run_id: record.source_run_id,
+        stage: record.source_stage,
+        title: text!("Artifact request {} declined", record.request_id),
         detail: resolved_reason.clone(),
     });
-    let seq = director.alloc_board_seq(&record.source_run_id);
+    let seq = director.alloc_board_seq(record.source_run_id);
     let board_post = SwarmBoardPosted {
-        run_id: record.source_run_id.clone(),
+        run_id: record.source_run_id,
         seq,
         author: Str::from_static("director"),
         kind: Str::from_static("artifact"),
         body: text!(
             "Federated artifact {} declined by {}: {}",
-            record.request_id.as_str(),
-            record.target_project.as_str(),
+            record.request_id,
+            record.target_project,
             resolved_reason.as_str()
         ),
         artifact_digests: Vec::new(),
@@ -479,11 +446,11 @@ pub fn decline_artifact_request(
 /// Automatically fulfills a linked federated `ArtifactRequest` when its isolated fulfillment swarm completes cleanly.
 pub fn maybe_auto_fulfill_completed_run(
     director: &mut SwarmDirector,
-    completed_run_id: &Str,
+    completed_run_id: SwarmRunId,
     summary: &Str,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<(), Fault> {
-    let Some(request_id) = director.fulfillment_run_to_request.remove(completed_run_id) else {
+    let Some(request_id) = director.fulfillment_run_to_request.remove(&completed_run_id) else {
         return Ok(());
     };
     let Some(record) = director.federated_requests.get(&request_id) else {
@@ -492,8 +459,8 @@ pub fn maybe_auto_fulfill_completed_run(
     if !matches!(record.status, FederatedArtifactStatus::InProgress { .. }) {
         return Ok(());
     }
-    let (digest, source_head) = director.runs.get(completed_run_id).map_or_else(
-        || (Digest::of(summary.as_bytes()), Some(record.target_project.clone())),
+    let (digest, source_head) = director.runs.get(&completed_run_id).map_or_else(
+        || (Digest::of(summary.as_bytes()), Some(HeadRef::Project(record.target_project))),
         |state| {
             let emitted_digest = state
                 .visual_rounds
@@ -508,9 +475,9 @@ pub fn maybe_auto_fulfill_completed_run(
                 .values()
                 .rev()
                 .find_map(|receipt| receipt.branch.clone())
-                .or_else(|| Some(state.project_id.clone()));
+                .or_else(|| state.stage.project().map(HeadRef::Project));
             (emitted_digest, branch_head)
         },
     );
-    fulfill_artifact_request(director, &request_id, digest, source_head, None, turn)
+    fulfill_artifact_request(director, request_id, digest, source_head, None, turn)
 }

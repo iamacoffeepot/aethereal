@@ -16,7 +16,7 @@ use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
 use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole};
-use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_stage::{ProjectId, StageBusCommand, StageId};
 use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge};
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
@@ -125,8 +125,10 @@ impl Desk {
         } else if self.active_stage_is_blank() {
             let stage_id = self.active_stage_id();
             let stage_title = self.active_stage_title();
+            let project_num = stage_id.project().map_or(1, ProjectId::number);
+            let pin_label = stage_id.pin_label().unwrap_or_else(|| Str::from_static("project-1"));
             text!(
-                "[Active project: Blank stage \"{stage_title}\" (id: `{stage_id}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, declaring `#[actor(..., depends(StageBus: StageGuest))]`, addressing `StageBus` through `path::<StageBus>(()).protocol::<StageGuest>()` to send `SubscribeStage` and `StageState {{ id: \"{stage_id}\", title: \"<Game Name>\", is_blank: false, .. }}`, and handling `StageControl`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{stage_id}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `path::<StageBus>(()).protocol::<StageGuest>()` with `OfferStageTools` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
+                "[Active project: Blank stage \"{stage_title}\" (project_id: `{project_num}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, declaring `#[actor(..., depends(StageBus: StageGuest))]`, addressing `StageBus` through `path::<StageBus>(()).protocol::<StageGuest>()` to send `SubscribeStage` and `StageState {{ id: StageId::Project(ProjectId::new({project_num})), title: \"<Game Name>\", is_blank: false, .. }}`, and handling `StageControl`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{pin_label}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `path::<StageBus>(()).protocol::<StageGuest>()` with `OfferStageTools` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
                 prompt.as_str()
             )
         } else {
@@ -621,6 +623,27 @@ impl Desk {
     }
 
     /// Handles lightweight local slash commands (`/rename`, `/state`, `/action`) directly from Main's prompt.
+    fn restore_project_slash_command(&mut self, arg: &str, now_secs: u64) {
+        let parsed_project = arg.parse::<u32>().ok().filter(|&n| n > 0).map(ProjectId::new);
+        self.state.type_line(String::new());
+        self.draft_doc = Document::default();
+        self.chat_open = true;
+        self.wall_now_secs = now_secs;
+        if let Some(project) = parsed_project {
+            let stage_id = StageId::Project(project);
+            if self.is_stage_deleted(stage_id) || self.is_stage_archived(stage_id) {
+                self.deleted_stages.retain(|id| *id != project);
+                self.archived_stages.retain(|id| *id != project);
+                self.ensure_project_expanded(stage_id);
+                self.thread.notice(text!("Restored project **{project}**."), now_secs);
+            } else {
+                self.thread.notice(text!("No archived or soft-deleted project `{project}`."), now_secs);
+            }
+        } else {
+            self.thread.notice(text!("Pass a numeric project id (for example `/restore-project 3`)."), now_secs);
+        }
+    }
+
     pub fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
         let trimmed = self.state.draft().trim();
         if trimmed.eq_ignore_ascii_case("/compact") {
@@ -646,44 +669,28 @@ impl Desk {
             if self.deleted_stages.is_empty() {
                 self.thread.notice(Str::from_static("No soft-deleted projects."), now_secs);
             } else {
-                let list = self.deleted_stages.iter().map(Str::as_str).collect::<Vec<_>>().join(", ");
+                let list = self.deleted_stages.iter().map(|p| format!("{}", p.number())).collect::<Vec<_>>().join(", ");
                 self.thread
                     .notice(text!("Soft-deleted projects: {list}. Restore with `/restore-project <id>`."), now_secs);
             }
             return Ok(true);
         }
-        if let Some(rest) = trimmed.strip_prefix("/restore-project ") {
-            let stage_id = Str::copy_str(rest.trim());
-            if !stage_id.is_empty() {
-                self.state.type_line(String::new());
-                self.draft_doc = Document::default();
-                self.chat_open = true;
-                let now_secs = turn.wall_time().secs();
-                self.wall_now_secs = now_secs;
-                if self.is_stage_deleted(stage_id.as_str()) || self.is_stage_archived(stage_id.as_str()) {
-                    self.deleted_stages.retain(|id| id != &stage_id);
-                    self.archived_stages.retain(|id| id != &stage_id);
-                    self.ensure_project_expanded(&stage_id);
-                    self.thread.notice(text!("Restored project **{stage_id}**."), now_secs);
-                } else {
-                    self.thread.notice(text!("No archived or soft-deleted project named `{stage_id}`."), now_secs);
-                }
-                return Ok(true);
-            }
+        if let Some(arg) = trimmed.strip_prefix("/restore-project ").map(str::trim).filter(|s| !s.is_empty()) {
+            let arg = arg.to_owned();
+            self.restore_project_slash_command(&arg, turn.wall_time().secs());
+            return Ok(true);
         }
         if let Some(rest) = trimmed.strip_prefix("/rename ") {
             let new_title = rest.trim();
             if !new_title.is_empty() {
-                let active_id = Str::copy_str(self.active_stage_id());
-                if !self.is_on_void() {
+                if let StageId::Project(project) = self.active_stage_id() {
                     let title = Str::copy_str(new_title);
-                    if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active_id) {
+                    if let Some(state) =
+                        self.stage_hub.stages.iter_mut().find(|item| item.id == StageId::Project(project))
+                    {
                         state.title = title.clone();
                     }
-                    self.send_stage_command(
-                        &StageBusCommand::RenameStage { id: active_id, title: title.clone() },
-                        turn,
-                    )?;
+                    self.send_stage_command(&StageBusCommand::RenameStage { id: project, title: title.clone() }, turn)?;
                     self.state.type_line(String::new());
                     self.draft_doc = Document::default();
                     let now_secs = turn.wall_time().secs();
@@ -697,23 +704,28 @@ impl Desk {
         if let Some(rest) = action_arg {
             let query = rest.trim();
             if !query.is_empty() {
-                let active_id = Str::copy_str(self.active_stage_id());
-                let matched = self.active_stage_state().and_then(|state| {
-                    state.actions.iter().find(|item| {
-                        item.id.as_str().eq_ignore_ascii_case(query) || item.label.as_str().eq_ignore_ascii_case(query)
-                    })
-                });
-                let (action_id, display_label) = matched.map_or_else(
-                    || (Str::copy_str(query), Str::copy_str(query)),
-                    |item| (item.id.clone(), item.label.clone()),
-                );
-                self.send_stage_command(&StageBusCommand::TriggerAction { stage: active_id, action: action_id }, turn)?;
-                self.state.type_line(String::new());
-                self.draft_doc = Document::default();
-                let now_secs = turn.wall_time().secs();
-                self.wall_now_secs = now_secs;
-                self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
-                return Ok(true);
+                if let StageId::Project(project) = self.active_stage_id() {
+                    let matched = self.active_stage_state().and_then(|state| {
+                        state.actions.iter().find(|item| {
+                            item.id.as_str().eq_ignore_ascii_case(query)
+                                || item.label.as_str().eq_ignore_ascii_case(query)
+                        })
+                    });
+                    let (action_id, display_label) = matched.map_or_else(
+                        || (Str::copy_str(query), Str::copy_str(query)),
+                        |item| (item.id.clone(), item.label.clone()),
+                    );
+                    self.send_stage_command(
+                        &StageBusCommand::TriggerAction { stage: project, action: action_id },
+                        turn,
+                    )?;
+                    self.state.type_line(String::new());
+                    self.draft_doc = Document::default();
+                    let now_secs = turn.wall_time().secs();
+                    self.wall_now_secs = now_secs;
+                    self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

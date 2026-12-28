@@ -14,7 +14,7 @@ use aethereal_bloomery_bundle::{
     ExportBloomOutcome,
 };
 use aethereal_bloomery_bundle::{BloomInspection, BundleMode, inspect_bloom};
-use aethereal_bloomery_journal::{Batch, Cause, Head, Symbol};
+use aethereal_bloomery_journal::{Batch, Cause, Head, HeadRef, ProjectId};
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::import_archive;
 use aethereal_bloomery_tree::{Commit, CommitWrite, LandedBlob, LandedHistory, land_tree_and_commits};
@@ -80,6 +80,7 @@ pub struct BundleLoaderConfig;
 #[kind(name = "bloomery.bundle.load_file")]
 pub struct LoadFile {
     pub path: Str,
+    pub stage: ProjectId,
 }
 
 /// Prepared `.bloom` import payload produced off-turn by [`BundleLoader`].
@@ -87,7 +88,13 @@ pub struct LoadFile {
 #[kind(name = "bloomery.bundle.loaded_file")]
 #[allow(clippy::large_enum_variant, reason = "one-shot off-turn job reply carrying loaded bundle payload")]
 pub enum LoadedFile {
-    Ready { inspection: BloomInspection, wasm: Option<Bytes>, branch: Str, blobs: Vec<Bytes>, batch: Option<Bytes> },
+    Ready {
+        inspection: BloomInspection,
+        wasm: Option<Bytes>,
+        branch: Option<HeadRef>,
+        blobs: Vec<Bytes>,
+        batch: Option<Bytes>,
+    },
     Failed(Str),
 }
 
@@ -104,7 +111,7 @@ impl BundleLoader {
 
     #[request]
     fn load(&mut self, req: LoadFile, turn: &mut BlockingTurn<'_, Self>) -> Result<LoadedFile, Fault> {
-        let result = prepare_import(Path::new(req.path.as_str()), turn);
+        let result = prepare_import(Path::new(req.path.as_str()), req.stage, turn);
         turn.close();
 
         Ok(result)
@@ -112,7 +119,7 @@ impl BundleLoader {
 }
 
 /// Reads, statically audits, and prepares engine blobs + journal branch batch for `path`.
-fn prepare_import(path: &Path, turn: &mut BlockingTurn<'_, BundleLoader>) -> LoadedFile {
+fn prepare_import(path: &Path, stage: ProjectId, turn: &mut BlockingTurn<'_, BundleLoader>) -> LoadedFile {
     let bundle = match read_bloom_file(path) {
         Ok(bundle) => bundle,
         Err(why) => return LoadedFile::Failed(text!("{why}")),
@@ -132,10 +139,10 @@ fn prepare_import(path: &Path, turn: &mut BlockingTurn<'_, BundleLoader>) -> Loa
 
     let (branch, blobs, batch) = match &bundle.source {
         Some(tree) => {
-            let branch_name = format!("project/{}", bundle.manifest.id);
-            let symbol = match Symbol::parse(&branch_name) {
+            let head_ref = HeadRef::Project(stage);
+            let symbol = match head_ref.to_symbol() {
                 Ok(symbol) => symbol,
-                Err(why) => return LoadedFile::Failed(text!("invalid project branch '{branch_name}': {why}")),
+                Err(why) => return LoadedFile::Failed(text!("invalid project branch '{head_ref}': {why}")),
             };
             let mut store = MemoryStore::new();
             let root_tree = match import_archive(tree, &mut store) {
@@ -175,9 +182,9 @@ fn prepare_import(path: &Path, turn: &mut BlockingTurn<'_, BundleLoader>) -> Loa
             let Ok(batch_blob) = turn.put(encoded_batch) else {
                 return LoadedFile::Failed(text!("engine had no room to store journal batch"));
             };
-            (Str::copy_str(&branch_name), staged, Some(batch_blob))
+            (Some(head_ref), staged, Some(batch_blob))
         }
-        None => (Str::empty(), Vec::new(), None),
+        None => (None, Vec::new(), None),
     };
 
     LoadedFile::Ready { inspection, wasm, branch, blobs, batch }

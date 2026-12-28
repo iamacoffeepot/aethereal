@@ -10,7 +10,7 @@ use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
-    StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
+    AgentId, StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
     StageHibernationPolicy, StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
@@ -470,7 +470,7 @@ impl Desk {
         self.wall_now_secs = now_secs;
         match self.active_agent {
             ActiveAgent::Agent(agent_id) => {
-                let next_gen = self.active_agent_summary().map_or(2, |item| item.generation.saturating_add(1));
+                let next_gen = self.active_agent_summary().map_or(2, |item| item.session.generation.saturating_add(1));
                 let action = StageAgentAction::Compact { agent_id };
                 self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
                 self.thread.notice(
@@ -655,28 +655,28 @@ impl Desk {
                     return true;
                 }
                 agent.title.as_str().to_ascii_lowercase().contains(&needle)
-                    || agent.branch.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.branch.to_ref_name().as_str().to_ascii_lowercase().contains(&needle)
                     || agent.detail.as_str().to_ascii_lowercase().contains(&needle)
                     || agent.profile.as_str().to_ascii_lowercase().contains(&needle)
                     || agent.model.as_str().to_ascii_lowercase().contains(&needle)
             })
             .map(|agent| {
-                let scope_label = match &agent.scope {
-                    StageAgentScope::General => "general",
-                    StageAgentScope::Project(project) => project.as_str(),
+                let scope_label = match agent.scope {
+                    StageAgentScope::General => Str::from_static("general"),
+                    StageAgentScope::Project(project) => text!("{project}"),
                 };
                 let model_bit = if agent.model.is_empty() {
                     agent.profile.as_str()
                 } else {
                     agent.model.as_str()
                 };
-                let meta = text!("{scope_label} · gen {} · {model_bit}", agent.generation);
+                let meta = text!("{scope_label} · gen {} · {model_bit}", agent.session.generation);
                 let archived = agent.roster == StageAgentRoster::Archived;
                 HistoryAgentItem {
-                    id: agent.id,
+                    id: u64::from(agent.id.raw()),
                     title: agent.title.clone(),
                     meta,
-                    branch: agent.branch.clone(),
+                    branch: agent.branch.to_ref_name(),
                     detail: agent.detail.clone(),
                     bucket_label: Str::from_static(if archived {
                         "Archived"
@@ -714,13 +714,15 @@ impl Desk {
     }
 
     /// Moves one agent in History into `Archived`.
-    pub fn archive_agent_by_id(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn archive_agent_by_id(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         let action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)
     }
 
     /// Soft-deletes one agent from the History UI while keeping its immutable journal intact.
-    pub fn delete_agent_by_id(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn delete_agent_by_id(&mut self, raw_agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         let action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Deleted };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)
     }

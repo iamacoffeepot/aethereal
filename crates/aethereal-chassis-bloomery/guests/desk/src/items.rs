@@ -6,7 +6,7 @@ use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{StageState, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageState, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
@@ -109,7 +109,7 @@ pub enum StageLens {
     /// Full-width Stage Well Visual Review for a Swarm `TasteFork` or visual Stage Outcome (`DomainReviewCard`).
     SwarmReview,
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
-    Agent { agent_id: u64 },
+    Agent { agent_id: AgentId },
     /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.
     History,
     /// Full-width Stage Well source and Markdown viewer for the active workspace file.
@@ -218,7 +218,7 @@ pub struct ProjectSubtabItem {
 #[allow(clippy::struct_excessive_bools, reason = "flat declarative view! projection item")]
 pub struct ProjectSidebarItem {
     pub index: u64,
-    pub id: Str,
+    pub id: StageId,
     pub title: Str,
     pub active: bool,
     pub disabled: bool,
@@ -280,7 +280,7 @@ pub struct HistoryPopoverItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedProjectItem {
     pub index: u64,
-    pub id: Str,
+    pub id: StageId,
     pub title: Str,
 }
 
@@ -374,7 +374,7 @@ pub struct ReviewAttentionRow {
 pub struct RecordedFrame {
     pub frame_index: u32,
     pub tick: u64,
-    pub stage: Str,
+    pub stage: StageId,
     pub trigger: Str,
     pub summary: Str,
     pub stroke_count: u32,
@@ -552,17 +552,17 @@ pub fn format_exact_utc(seconds: u64) -> Str {
 
 /// Short human-readable stage title for an id (`pong` -> `Pong`, `sandbox` -> `Particle Sandbox`).
 #[must_use]
-pub fn stage_display_name(stage_id: &str, stages: &[StageState]) -> Str {
-    if let Some(found) = stages.iter().find(|item| item.id.as_str() == stage_id) {
+pub fn stage_display_name(stage: StageId, stages: &[StageState]) -> Str {
+    if let Some(found) = stages.iter().find(|item| item.id == stage) {
         if !found.title.is_empty() {
             return found.title.clone();
         }
     }
-    match stage_id {
-        "pong" => Str::from_static("Pong"),
-        "sandbox" => Str::from_static("Particle Sandbox"),
-        other => aethereal_bloomery_stage::parse_stage_number(other)
-            .map_or_else(|| Str::copy_str(other), aethereal_bloomery_stage::stage_codename),
+    match stage {
+        StageId::Void => Str::from_static("Void"),
+        StageId::Project(ProjectId::PONG) => Str::from_static("Pong"),
+        StageId::Project(ProjectId::SANDBOX) => Str::from_static("Particle Sandbox"),
+        StageId::Project(project) => project.codename(),
     }
 }
 

@@ -13,8 +13,8 @@ use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_acp::{AcpSessions, PermissionPolicy, SessionStage};
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
-    ReadEntries, Ref, Seq,
+    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, HeadRef, Journal,
+    JournalSettings, ProjectId, ReadEntries, Ref, Seq, StageId as WorkspaceStageId, SwarmRunId,
 };
 use aethereal_bloomery_llm::{
     MediaRef, MediaType, SessionCancelled, SessionId, SessionOpened, ToolCallInput, ToolCallSettled, ToolName,
@@ -29,9 +29,10 @@ use aethereal_bloomery_stage::{
     StageSwarmStatus,
 };
 use aethereal_bloomery_swarm::{
-    InfoFence, Node, NodeId, NodeKind, OracleRef, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory,
-    SuggestionResolution, SwarmBoardPosted, SwarmGraphOp, SwarmRunCompleted, SwarmRunPaused, SwarmRunStarted,
-    SwarmTasteForkRaised, SwarmVerdictRecorded, VerdictKind, atelier, code_advisor_watchers, council, foundry,
+    InfoFence, Node, NodeId, NodeKind, OracleRef, OracleThreshold, PauseReason, RunStatus, SlotConfig, StageId,
+    SuggestionCategory, SuggestionResolution, SwarmBoardPosted, SwarmGraphOp, SwarmRunCompleted, SwarmRunPaused,
+    SwarmRunStarted, SwarmSlotKey, SwarmTasteForkRaised, SwarmVerdictRecorded, TasteForkId, VerdictKind, atelier,
+    code_advisor_watchers, council, foundry,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY};
@@ -273,21 +274,23 @@ fn foundry_run_spawns_architect_with_exact_scoped_worker_tool_allowlist() -> Res
     let asked = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-1"),
-            project_id: text!("pong"),
+            run_id: SwarmRunId::new(22),
+            stage: WorkspaceStageId::Project(ProjectId::PONG),
             goal: text!("Build Lightbox widget"),
             graph,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-1") }));
+    assert_eq!(harness.answer(asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(22) }));
 
     let entries = read_all_journal_entries(&mut harness)?;
     let started = decoded_events::<SwarmRunStarted>(&entries);
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0].run_id.as_str(), "foundry-1");
+    assert_eq!(started[0].run_id, SwarmRunId::new(22));
 
-    let expected_session = swarm_slot_session_id("foundry-1", &NodeId::from_static("architect")).expect("session id");
+    let expected_session =
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(22), NodeId::from_static("architect")))
+            .expect("session id");
     let opened = decoded_events::<SessionOpened>(&entries);
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].session, expected_session);
@@ -326,7 +329,7 @@ fn foundry_run_spawns_architect_with_exact_scoped_worker_tool_allowlist() -> Res
     assert_eq!(prompts[0].content.as_str(), "Build Lightbox widget");
 
     let state = harness.state(director)?;
-    assert_eq!(state.bound_session_stages.get(&expected_session), Some(&SessionStage::Project(text!("pong"))));
+    assert_eq!(state.bound_session_stages.get(&expected_session), Some(&SessionStage::Project(ProjectId::PONG)));
 
     Ok(())
 }
@@ -335,7 +338,7 @@ fn submit_atelier_panel_verdicts(harness: &mut Harness<Headless>) -> Result<(), 
     let judge_1 = call_swarm_tool::<SwarmSubmitVerdict>(
         harness,
         &SwarmSubmitVerdict {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             gate_id: NodeId::from_static("blind-visual-panel"),
             judge_id: text!("panelist-1"),
             kind: VerdictKind::Pass,
@@ -349,7 +352,7 @@ fn submit_atelier_panel_verdicts(harness: &mut Harness<Headless>) -> Result<(), 
     let judge_2 = call_swarm_tool::<SwarmSubmitVerdict>(
         harness,
         &SwarmSubmitVerdict {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             gate_id: NodeId::from_static("blind-visual-panel"),
             judge_id: text!("panelist-2"),
             kind: VerdictKind::TasteFork,
@@ -363,7 +366,7 @@ fn submit_atelier_panel_verdicts(harness: &mut Harness<Headless>) -> Result<(), 
     let judge_3 = call_swarm_tool::<SwarmSubmitVerdict>(
         harness,
         &SwarmSubmitVerdict {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             gate_id: NodeId::from_static("blind-visual-panel"),
             judge_id: text!("panelist-3"),
             kind: VerdictKind::Pass,
@@ -380,7 +383,7 @@ fn assert_suggestion_dedupe(harness: &mut Harness<Headless>) -> Result<(), Unhea
     let sug_1 = call_swarm_tool::<SwarmProposeSuggestion>(
         harness,
         &SwarmProposeSuggestion {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             category: SuggestionCategory::Perf,
             dedupe_key: text!("  Shader-Alloc "),
             title: text!("Reuse uniform scratch buffer"),
@@ -391,7 +394,7 @@ fn assert_suggestion_dedupe(harness: &mut Harness<Headless>) -> Result<(), Unhea
     let sug_2 = call_swarm_tool::<SwarmProposeSuggestion>(
         harness,
         &SwarmProposeSuggestion {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             category: SuggestionCategory::Perf,
             dedupe_key: text!("shader-alloc"),
             title: text!("Reuse uniform scratch buffer (v2)"),
@@ -416,19 +419,19 @@ fn tool_round_trips_board_artifact_multipanel_verdict_and_dedupe() -> Result<(),
     let atelier_run = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("atelier-1"),
-            project_id: text!("hero-lookdev"),
+            run_id: SwarmRunId::new(23),
+            stage: WorkspaceStageId::Project(ProjectId::new(57)),
             goal: text!("Portrait turnaround"),
             graph: atelier(text!("assets/hero"), vec![OracleRef::labeled(text!("canon/hero.md"))]),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(atelier_run)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-1") }));
+    assert_eq!(harness.answer(atelier_run)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(23) }));
 
     let post_1 = call_swarm_tool::<SwarmPostBoard>(
         &mut harness,
         &SwarmPostBoard {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             kind: text!("handoff"),
             body: text!("Round 1 draft rendered"),
             artifact_digests: Vec::new(),
@@ -437,7 +440,7 @@ fn tool_round_trips_board_artifact_multipanel_verdict_and_dedupe() -> Result<(),
     let post_2 = call_swarm_tool::<SwarmPostBoard>(
         &mut harness,
         &SwarmPostBoard {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             kind: text!("note"),
             body: text!("Lighting calibrated"),
             artifact_digests: Vec::new(),
@@ -448,7 +451,7 @@ fn tool_round_trips_board_artifact_multipanel_verdict_and_dedupe() -> Result<(),
 
     let slice = call_swarm_tool::<SwarmReadBoard>(
         &mut harness,
-        &SwarmReadBoard { run_id: text!("atelier-1"), since_seq: 1, limit: 10 },
+        &SwarmReadBoard { run_id: SwarmRunId::new(23), since_seq: 1, limit: 10 },
     )?;
     assert_eq!(slice.head_seq, 2);
     assert_eq!(slice.posts.len(), 1);
@@ -457,9 +460,9 @@ fn tool_round_trips_board_artifact_multipanel_verdict_and_dedupe() -> Result<(),
     let submitted = call_swarm_tool::<SwarmSubmitArtifact>(
         &mut harness,
         &SwarmSubmitArtifact {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             node_id: NodeId::from_static("lookdev-lane"),
-            branch: Some(text!("branch/swarm-atelier-1-lookdev-lane")),
+            branch: Some(HeadRef::Branch(Str::from_static("swarm-atelier-1-lookdev-lane"))),
             summary: text!("Hero turnaround v1"),
             artifact_digests: Vec::new(),
             metrics: Vec::new(),
@@ -479,19 +482,22 @@ fn tool_round_trips_board_artifact_multipanel_verdict_and_dedupe() -> Result<(),
     let answered_fork = harness.ask(
         director,
         &AnswerSwarmTasteFork {
-            run_id: text!("atelier-1"),
+            run_id: SwarmRunId::new(23),
             fork_id: forks[0].fork_id.clone(),
             choice: text!("Approve warm rim lighting"),
             approve_advance: true,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(answered_fork)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-1") }));
+    assert_eq!(
+        harness.answer(answered_fork)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(23) })
+    );
 
     assert_suggestion_dedupe(&mut harness)?;
 
     let snapshot = query_director(&mut harness)?;
-    let atelier_state = snapshot.runs.iter().find(|run| run.run_id.as_str() == "atelier-1").expect("atelier run");
+    let atelier_state = snapshot.runs.iter().find(|run| run.run_id == SwarmRunId::new(23)).expect("atelier run");
     assert_eq!(atelier_state.open_suggestions, 1);
     assert_eq!(atelier_state.waiting_taste_forks, 0);
     assert_eq!(atelier_state.status, RunStatus::Running);
@@ -508,19 +514,19 @@ fn council_publish_report_records_board_post_and_completes_run() -> Result<(), U
     let council_run = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("council-1"),
-            project_id: text!("audit"),
+            run_id: SwarmRunId::new(24),
+            stage: WorkspaceStageId::Project(ProjectId::new(58)),
             goal: text!("Audit rendering seams"),
             graph: council(vec![OracleRef::labeled(text!("ADR-0056"))]),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(council_run)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-1") }));
+    assert_eq!(harness.answer(council_run)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(24) }));
 
     let report_ack = call_swarm_tool::<SwarmPublishReport>(
         &mut harness,
         &SwarmPublishReport {
-            run_id: text!("council-1"),
+            run_id: SwarmRunId::new(24),
             node_id: NodeId::from_static("synthesizer"),
             title: text!("Rendering Seam Audit"),
             body: text!("1. Keep viewport residency automatic."),
@@ -530,12 +536,12 @@ fn council_publish_report_records_board_post_and_completes_run() -> Result<(), U
 
     let final_entries = read_all_journal_entries(&mut harness)?;
     let board_posts = decoded_events::<SwarmBoardPosted>(&final_entries);
-    assert!(board_posts.iter().any(|post| post.run_id.as_str() == "council-1" && post.kind.as_str() == "report"));
+    assert!(board_posts.iter().any(|post| post.run_id == SwarmRunId::new(24) && post.kind.as_str() == "report"));
     let completed = decoded_events::<SwarmRunCompleted>(&final_entries);
-    assert!(completed.iter().any(|done| done.run_id.as_str() == "council-1"));
+    assert!(completed.iter().any(|done| done.run_id == SwarmRunId::new(24)));
 
     let final_snapshot = query_director(&mut harness)?;
-    let council_state = final_snapshot.runs.iter().find(|run| run.run_id.as_str() == "council-1").expect("council run");
+    let council_state = final_snapshot.runs.iter().find(|run| run.run_id == SwarmRunId::new(24)).expect("council run");
     assert_eq!(council_state.status, RunStatus::Completed);
     Ok(())
 }
@@ -550,19 +556,19 @@ fn resolve_suggestion_promotes_and_dismisses_cleanly() -> Result<(), Unheard> {
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-sug"),
-            project_id: text!("desk"),
+            run_id: SwarmRunId::new(25),
+            stage: WorkspaceStageId::Project(ProjectId::new(59)),
             goal: text!("Refine topology layout"),
             graph: foundry(text!("ui-widgets"), Vec::new()),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-sug") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(25) }));
 
     let sug_promote = call_swarm_tool::<SwarmProposeSuggestion>(
         &mut harness,
         &SwarmProposeSuggestion {
-            run_id: text!("foundry-sug"),
+            run_id: SwarmRunId::new(25),
             category: SuggestionCategory::Simplify,
             dedupe_key: text!("flatten-hit-test"),
             title: text!("Flatten nested edge hit-test"),
@@ -573,7 +579,7 @@ fn resolve_suggestion_promotes_and_dismisses_cleanly() -> Result<(), Unheard> {
     let sug_dismiss = call_swarm_tool::<SwarmProposeSuggestion>(
         &mut harness,
         &SwarmProposeSuggestion {
-            run_id: text!("foundry-sug"),
+            run_id: SwarmRunId::new(25),
             category: SuggestionCategory::Boilerplate,
             dedupe_key: text!("nit-rename"),
             title: text!("Rename local temp"),
@@ -585,33 +591,35 @@ fn resolve_suggestion_promotes_and_dismisses_cleanly() -> Result<(), Unheard> {
     let dismiss_ack = harness.ask(
         director,
         &ResolveSwarmSuggestion {
-            run_id: text!("foundry-sug"),
+            run_id: SwarmRunId::new(25),
             suggestion_id: sug_dismiss.suggestion_id,
             action: SuggestionResolution::Dismissed,
             target_worker: None,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(dismiss_ack)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-sug") }));
+    assert_eq!(harness.answer(dismiss_ack)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(25) }));
 
     let promote_ack = harness.ask(
         director,
         &ResolveSwarmSuggestion {
-            run_id: text!("foundry-sug"),
+            run_id: SwarmRunId::new(25),
             suggestion_id: sug_promote.suggestion_id,
             action: SuggestionResolution::Promoted,
             target_worker: Some(NodeId::from_static("builder")),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(promote_ack)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-sug") }));
+    assert_eq!(harness.answer(promote_ack)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(25) }));
 
     let snapshot = query_director(&mut harness)?;
-    let run = snapshot.runs.iter().find(|r| r.run_id.as_str() == "foundry-sug").expect("foundry run");
+    let run = snapshot.runs.iter().find(|r| r.run_id == SwarmRunId::new(25)).expect("foundry run");
     assert_eq!(run.open_suggestions, 0);
     assert_eq!(run.dismissed_suggestions, 1);
 
-    let builder_session = swarm_slot_session_id("foundry-sug", &NodeId::from_static("builder")).expect("session id");
+    let builder_session =
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(25), NodeId::from_static("builder")))
+            .expect("session id");
     let entries = read_all_journal_entries(&mut harness)?;
     let prompts = decoded_events::<UserPrompted>(&entries);
     assert!(
@@ -633,14 +641,14 @@ fn mutate_swarm_graph_applies_safe_immediately_and_defers_in_flight_worker() -> 
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-mut"),
-            project_id: text!("engine"),
+            run_id: SwarmRunId::new(26),
+            stage: WorkspaceStageId::Project(ProjectId::new(60)),
             goal: text!("Upgrade renderer pass"),
             graph: foundry(text!("render-pass"), Vec::new()),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-mut") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(26) }));
 
     let extra_watcher = Node {
         id: NodeId::from_static("perf-watcher"),
@@ -651,23 +659,23 @@ fn mutate_swarm_graph_applies_safe_immediately_and_defers_in_flight_worker() -> 
     let immediate = harness.ask(
         director,
         &MutateSwarmGraph {
-            run_id: text!("foundry-mut"),
+            run_id: SwarmRunId::new(26),
             ops: vec![SwarmGraphOp::AddNode(extra_watcher)],
             interrupt: false,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(immediate)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-mut") }));
+    assert_eq!(harness.answer(immediate)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(26) }));
 
     let after_immediate = query_director(&mut harness)?;
-    let run = after_immediate.runs.iter().find(|r| r.run_id.as_str() == "foundry-mut").expect("run");
+    let run = after_immediate.runs.iter().find(|r| r.run_id == SwarmRunId::new(26)).expect("run");
     assert_eq!(run.graph_version, 2);
     assert_eq!(run.pending_mutations, 0);
 
     let deferred = harness.ask(
         director,
         &MutateSwarmGraph {
-            run_id: text!("foundry-mut"),
+            run_id: SwarmRunId::new(26),
             ops: vec![SwarmGraphOp::UpdateNodeConfig {
                 node: NodeId::from_static("architect"),
                 slot: SlotConfig { model: text!("claude-sonnet"), ..SlotConfig::local(InfoFence::ScopedWorker) },
@@ -676,17 +684,17 @@ fn mutate_swarm_graph_applies_safe_immediately_and_defers_in_flight_worker() -> 
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(deferred)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-mut") }));
+    assert_eq!(harness.answer(deferred)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(26) }));
 
     let after_deferred = query_director(&mut harness)?;
-    let run_deferred = after_deferred.runs.iter().find(|r| r.run_id.as_str() == "foundry-mut").expect("run");
+    let run_deferred = after_deferred.runs.iter().find(|r| r.run_id == SwarmRunId::new(26)).expect("run");
     assert_eq!(run_deferred.graph_version, 2);
     assert_eq!(run_deferred.pending_mutations, 1);
 
     let interrupt_mutation = harness.ask(
         director,
         &MutateSwarmGraph {
-            run_id: text!("foundry-mut"),
+            run_id: SwarmRunId::new(26),
             ops: vec![SwarmGraphOp::UpdateNodeConfig {
                 node: NodeId::from_static("architect"),
                 slot: SlotConfig { model: text!("claude-opus"), ..SlotConfig::local(InfoFence::ScopedWorker) },
@@ -697,10 +705,11 @@ fn mutate_swarm_graph_applies_safe_immediately_and_defers_in_flight_worker() -> 
     settle_swarm(&mut harness);
     assert_eq!(
         harness.answer(interrupt_mutation)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-mut") })
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(26) })
     );
 
-    let arch_session = swarm_slot_session_id("foundry-mut", &NodeId::from_static("architect")).expect("session id");
+    let arch_session = swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(26), NodeId::from_static("architect")))
+        .expect("session id");
     let entries = read_all_journal_entries(&mut harness)?;
     let cancellations = decoded_events::<SessionCancelled>(&entries);
     assert!(cancellations.iter().any(|cancel| cancel.session == arch_session));
@@ -719,23 +728,24 @@ fn pause_swarm_run_hibernates_active_slots_without_cancelling() -> Result<(), Un
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-pause"),
-            project_id: text!("pong"),
+            run_id: SwarmRunId::new(27),
+            stage: WorkspaceStageId::Project(ProjectId::PONG),
             goal: text!("Tune paddle physics"),
             graph: foundry(text!("pong-core"), Vec::new()),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-pause") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(27) }));
 
-    let paused = harness
-        .ask(director, &PauseSwarmRun { run_id: text!("foundry-pause"), reason: PauseReason::OwnerRequested })?;
+    let paused =
+        harness.ask(director, &PauseSwarmRun { run_id: SwarmRunId::new(27), reason: PauseReason::OwnerRequested })?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(paused)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-pause") }));
+    assert_eq!(harness.answer(paused)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(27) }));
 
-    let arch_session = swarm_slot_session_id("foundry-pause", &NodeId::from_static("architect")).expect("session id");
+    let arch_session = swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(27), NodeId::from_static("architect")))
+        .expect("session id");
     let snapshot = query_director(&mut harness)?;
-    let run = snapshot.runs.iter().find(|r| r.run_id.as_str() == "foundry-pause").expect("run");
+    let run = snapshot.runs.iter().find(|r| r.run_id == SwarmRunId::new(27)).expect("run");
     assert_eq!(run.status, RunStatus::Paused(PauseReason::OwnerRequested));
     assert!(snapshot.hibernated_sessions.contains(&arch_session));
     assert!(snapshot.cancelled_sessions.is_empty());
@@ -744,18 +754,18 @@ fn pause_swarm_run_hibernates_active_slots_without_cancelling() -> Result<(), Un
     assert_eq!(decoded_events::<SwarmRunPaused>(&entries).len(), 1);
     assert!(decoded_events::<SessionCancelled>(&entries).is_empty());
 
-    let resumed = harness.ask(director, &ResumeSwarmRun { run_id: text!("foundry-pause") })?;
+    let resumed = harness.ask(director, &ResumeSwarmRun { run_id: SwarmRunId::new(27) })?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(resumed)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-pause") }));
+    assert_eq!(harness.answer(resumed)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(27) }));
 
     let resumed_snapshot = query_director(&mut harness)?;
-    let resumed_run = resumed_snapshot.runs.iter().find(|r| r.run_id.as_str() == "foundry-pause").expect("run");
+    let resumed_run = resumed_snapshot.runs.iter().find(|r| r.run_id == SwarmRunId::new(27)).expect("run");
     assert_eq!(resumed_run.status, RunStatus::Running);
 
     let stopped =
-        harness.ask(director, &StopSwarmRun { run_id: text!("foundry-pause"), summary: text!("Stopped by owner") })?;
+        harness.ask(director, &StopSwarmRun { run_id: SwarmRunId::new(27), summary: text!("Stopped by owner") })?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(stopped)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-pause") }));
+    assert_eq!(harness.answer(stopped)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(27) }));
 
     let final_entries = read_all_journal_entries(&mut harness)?;
     let cancellations = decoded_events::<SessionCancelled>(&final_entries);
@@ -833,21 +843,21 @@ fn visual_only_and_read_only_watcher_enforce_strict_tool_fences() -> Result<(), 
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("atelier-fence"),
-            project_id: text!("sculpt"),
+            run_id: SwarmRunId::new(28),
+            stage: WorkspaceStageId::Project(ProjectId::new(10)),
             goal: text!("Evaluate sculpt turnaround"),
             graph: atelier(text!("assets/sculpt"), vec![OracleRef::labeled(text!("refs/sheet.png"))]),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-fence") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(28) }));
 
     let _ = call_swarm_tool::<SwarmSubmitArtifact>(
         &mut harness,
         &SwarmSubmitArtifact {
-            run_id: text!("atelier-fence"),
+            run_id: SwarmRunId::new(28),
             node_id: NodeId::from_static("lookdev-lane"),
-            branch: Some(text!("branch/swarm-atelier-fence-lookdev-lane")),
+            branch: Some(HeadRef::Branch(Str::from_static("swarm-atelier-fence-lookdev-lane"))),
             summary: text!("Rendered 3 views"),
             artifact_digests: Vec::new(),
             metrics: Vec::new(),
@@ -857,9 +867,11 @@ fn visual_only_and_read_only_watcher_enforce_strict_tool_fences() -> Result<(), 
     advance_main_head_cas(&mut harness)?;
 
     let visual_session =
-        swarm_slot_session_id("atelier-fence", &NodeId::from_static("blind-visual-panel")).expect("session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(28), NodeId::from_static("blind-visual-panel")))
+            .expect("session");
     let watcher_session =
-        swarm_slot_session_id("atelier-fence", &NodeId::from_static("budget-watcher")).expect("session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(28), NodeId::from_static("budget-watcher")))
+            .expect("session");
 
     let entries = read_all_journal_entries(&mut harness)?;
     let opened = decoded_events::<SessionOpened>(&entries);
@@ -927,11 +939,11 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::Launch {
-            project_id: Str::from_static("pong"),
+            stage: WorkspaceStageId::Project(ProjectId::PONG),
             blueprint: aethereal_bloomery_swarm::SwarmBlueprint::Foundry,
             title: Str::from_static("Pong Polish"),
             goal: Str::from_static("Tighten paddle physics and add audio"),
-            branch: Str::from_static("engine/main"),
+            branch: Some(HeadRef::EngineMain),
         }),
     )?;
     settle_swarm(&mut harness);
@@ -939,19 +951,19 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
     let after_launch = read_stage_snapshot(&mut harness)?;
     assert_eq!(after_launch.swarm.runs.len(), 1, "Launch must publish one active swarm run onto StageBus");
     let run = &after_launch.swarm.runs[0];
-    let run_id = run.run_id.clone();
-    assert_eq!(run.project_id.as_str(), "pong");
+    let run_id = run.run_id;
+    assert_eq!(run.stage, WorkspaceStageId::Project(ProjectId::PONG));
     assert_eq!(run.title.as_str(), "Pong Polish");
     assert_eq!(run.status, StageSwarmStatus::Running);
-    assert_eq!(after_launch.swarm.active_count_for_project("pong"), 1);
+    assert_eq!(after_launch.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 1);
 
     // 2. Pause -> Resume via StageBusCommand::Swarm.
-    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Pause { run_id: run_id.clone() }))?;
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Pause { run_id }))?;
     settle_swarm(&mut harness);
     let paused_snap = read_stage_snapshot(&mut harness)?;
     assert_eq!(paused_snap.swarm.runs[0].status, StageSwarmStatus::Paused, "Pause must project Paused status");
 
-    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Resume { run_id: run_id.clone() }))?;
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Resume { run_id }))?;
     settle_swarm(&mut harness);
     let resumed_snap = read_stage_snapshot(&mut harness)?;
     assert_eq!(resumed_snap.swarm.runs[0].status, StageSwarmStatus::Running, "Resume must project Running status");
@@ -960,7 +972,7 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::PostDirective {
-            run_id: run_id.clone(),
+            run_id,
             target_node: None,
             message: Str::from_static("Keep frame budget under 1.0ms"),
         }),
@@ -985,7 +997,7 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::InjectExpertGate {
-            run_id: run_id.clone(),
+            run_id,
             stage_id: worker_stage_id,
             after_node: worker_node_id,
             role: Str::from_static("Pixel-Parity Gate"),
@@ -1011,13 +1023,13 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
 fn verify_stage_bus_suggestions_archive_and_stop(
     harness: &mut Harness<Headless>,
     bus: ActorRef<StageBus>,
-    run_id: Str,
+    run_id: SwarmRunId,
 ) -> Result<(), Unheard> {
     // 5. Propose two suggestions via MCP tool, then Promote one and Dismiss the other via StageBusCommand::Swarm.
     let ack_a = call_swarm_tool::<SwarmProposeSuggestion>(
         harness,
         &SwarmProposeSuggestion {
-            run_id: run_id.clone(),
+            run_id,
             category: SuggestionCategory::Perf,
             dedupe_key: Str::from_static("hot-loop-alloc"),
             title: Str::from_static("Hoist Vec allocation out of render loop"),
@@ -1028,7 +1040,7 @@ fn verify_stage_bus_suggestions_archive_and_stop(
     let ack_b = call_swarm_tool::<SwarmProposeSuggestion>(
         harness,
         &SwarmProposeSuggestion {
-            run_id: run_id.clone(),
+            run_id,
             category: SuggestionCategory::Simplify,
             dedupe_key: Str::from_static("unused-helper"),
             title: Str::from_static("Inline single-call helper"),
@@ -1041,7 +1053,7 @@ fn verify_stage_bus_suggestions_archive_and_stop(
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::ResolveSuggestion {
-            run_id: run_id.clone(),
+            run_id,
             suggestion_id: ack_a.suggestion_id,
             resolution: SuggestionResolution::Promoted,
         }),
@@ -1049,7 +1061,7 @@ fn verify_stage_bus_suggestions_archive_and_stop(
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::ResolveSuggestion {
-            run_id: run_id.clone(),
+            run_id,
             suggestion_id: ack_b.suggestion_id,
             resolution: SuggestionResolution::Dismissed,
         }),
@@ -1060,23 +1072,23 @@ fn verify_stage_bus_suggestions_archive_and_stop(
     assert_eq!(sug_snap.swarm.runs[0].dismissed_suggestion_count(), 1);
 
     // 6. Archive -> Unarchive -> Stop via StageBusCommand::Swarm.
-    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id: run_id.clone() }))?;
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id }))?;
     settle_swarm(harness);
     let archived_snap = read_stage_snapshot(harness)?;
-    assert_eq!(archived_snap.swarm.archived_count_for_project("pong"), 1);
-    assert_eq!(archived_snap.swarm.active_count_for_project("pong"), 0);
+    assert_eq!(archived_snap.swarm.archived_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 1);
+    assert_eq!(archived_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 0);
 
-    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::UnarchiveRun { run_id: run_id.clone() }))?;
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::UnarchiveRun { run_id }))?;
     settle_swarm(harness);
     let unarchived_snap = read_stage_snapshot(harness)?;
-    assert_eq!(unarchived_snap.swarm.archived_count_for_project("pong"), 0);
-    assert_eq!(unarchived_snap.swarm.active_count_for_project("pong"), 1);
+    assert_eq!(unarchived_snap.swarm.archived_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 0);
+    assert_eq!(unarchived_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 1);
 
     harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Stop { run_id }))?;
     settle_swarm(harness);
     let stopped_snap = read_stage_snapshot(harness)?;
     assert_eq!(stopped_snap.swarm.runs[0].status, StageSwarmStatus::Completed, "Stop must complete the swarm run");
-    assert_eq!(stopped_snap.swarm.active_count_for_project("pong"), 0);
+    assert_eq!(stopped_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 0);
     Ok(())
 }
 
@@ -1469,9 +1481,9 @@ fn submit_atelier_lookdev_round(
     let _ = call_swarm_tool::<SwarmSubmitArtifact>(
         harness,
         &SwarmSubmitArtifact {
-            run_id: text!("atelier-v3"),
+            run_id: SwarmRunId::new(9),
             node_id: NodeId::from_static("lookdev-lane"),
-            branch: Some(text!("branch/swarm-atelier-v3-lookdev")),
+            branch: Some(HeadRef::Branch(Str::from_static("swarm-atelier-v3-lookdev"))),
             summary: text!("{summary}"),
             artifact_digests: vec![digest],
             metrics: vec![
@@ -1543,7 +1555,7 @@ fn submit_atelier_panel_votes(
         let _ = call_swarm_tool::<SwarmSubmitVerdict>(
             harness,
             &SwarmSubmitVerdict {
-                run_id: text!("atelier-v3"),
+                run_id: SwarmRunId::new(9),
                 gate_id: NodeId::from_static("blind-visual-panel"),
                 judge_id: Str::from_static(judge),
                 kind,
@@ -1560,11 +1572,10 @@ fn assert_atelier_stage_projection(
     harness: &mut Harness<Headless>,
     oracle_digest: Digest,
     r2_digest: Digest,
-) -> Result<Str, Unheard> {
+) -> Result<TasteForkId, Unheard> {
     use aethereal_bloomery_stage::{CritiqueVerdict, MetricStatus, ReviewDomain};
     let stage_snap = read_stage_snapshot(harness)?;
-    let run_view =
-        stage_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "atelier-v3").expect("atelier-v3 projected");
+    let run_view = stage_snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(9)).expect("atelier-v3 projected");
     assert!(run_view.visual_rounds.len() >= 3, "expected Oracle + R1 + R2 visual rounds");
     let oracle_node = run_view.nodes.iter().find(|n| n.id.as_str() == "oracle").expect("oracle node");
     assert_eq!(oracle_node.artifact_digests, vec![oracle_digest]);
@@ -1587,6 +1598,7 @@ fn assert_atelier_stage_projection(
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "full multi-round Atelier visual gatekeeping E2E test")]
 fn atelier_visual_gatekeeping_rounds_taste_fork_and_domain_review_card() -> Result<(), Unheard> {
     // Catches broken end-to-end Phase 3 Atelier visual gatekeeping (BlindFresh R1 -> Rework ->
     // ChecklistDelta R2 -> TasteFork -> DomainReviewCard -> AnswerTasteFork -> EnqueuePatch).
@@ -1602,26 +1614,45 @@ fn atelier_visual_gatekeeping_rounds_taste_fork_and_domain_review_card() -> Resu
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("atelier-v3"),
-            project_id: text!("sculpt"),
+            run_id: SwarmRunId::new(9),
+            stage: WorkspaceStageId::Project(ProjectId::new(10)),
             goal: text!("Hero portrait lookdev"),
             graph: atelier(
                 text!("assets/hero"),
                 vec![
-                    OracleRef::pinned(text!("refs/hero_canon.png"), text!("canon"), oracle_png.digest()),
-                    OracleRef::labeled(text!("max_triangles = 260000")),
-                    OracleRef::labeled(text!("frame_budget_millis = 1.0")),
+                    OracleRef::pinned(text!("refs/hero_canon.png"), ProjectId::new(11), oracle_png.digest()),
+                    OracleRef::with_threshold(
+                        text!("Triangles <= 260000"),
+                        OracleThreshold::max(
+                            text!("triangles"),
+                            text!("Triangles"),
+                            text!("tris"),
+                            260_000_000_000,
+                            text!("260000"),
+                        ),
+                    ),
+                    OracleRef::with_threshold(
+                        text!("Frame Time <= 1.0 millis"),
+                        OracleThreshold::max(
+                            text!("frame_millis"),
+                            text!("Frame Time"),
+                            text!("millis"),
+                            1_000_000,
+                            text!("1.0"),
+                        ),
+                    ),
                 ],
             ),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-v3") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(9) }));
 
     submit_atelier_lookdev_round(&mut harness, "SECRET_R1_PROSE_MUST_NOT_LEAK", r1_png.digest(), "274000", "1.15")?;
 
     let gate_session =
-        swarm_slot_session_id("atelier-v3", &NodeId::from_static("blind-visual-panel")).expect("gate session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(9), NodeId::from_static("blind-visual-panel")))
+            .expect("gate session");
     let entries_r1 = read_all_journal_entries(&mut harness)?;
     let r1_prompts: Vec<UserPrompted> = decoded_events::<UserPrompted>(&entries_r1)
         .into_iter()
@@ -1669,7 +1700,7 @@ fn atelier_visual_gatekeeping_rounds_taste_fork_and_domain_review_card() -> Resu
     let answered = harness.ask(
         director,
         &AnswerSwarmTasteFork {
-            run_id: text!("atelier-v3"),
+            run_id: SwarmRunId::new(9),
             fork_id,
             choice: text!("Approve warm rim"),
             approve_advance: true,
@@ -1682,7 +1713,7 @@ fn atelier_visual_gatekeeping_rounds_taste_fork_and_domain_review_card() -> Resu
     let atelier_patch = dir_snap
         .queued_patches
         .iter()
-        .find(|p| p.run_id.as_str() == "atelier-v3")
+        .find(|p| p.run_id == SwarmRunId::new(9))
         .expect("approved TasteFork must enqueue patch");
     assert!(atelier_patch.review_card.is_some(), "Atelier EnqueuePatch must carry assembled DomainReviewCard");
     Ok(())
@@ -1703,14 +1734,23 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
     let crys_started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("crys-v1"),
-            project_id: text!("sculpt"),
+            run_id: SwarmRunId::new(10),
+            stage: WorkspaceStageId::Project(ProjectId::new(10)),
             goal: text!("Port prototype to runtime"),
             graph: crystallize(
                 text!("crates/runtime-hero"),
                 vec![
-                    OracleRef::pinned(text!("refs/prototype_lock.png"), text!("proto"), oracle_png.digest()),
-                    OracleRef::labeled(text!("max_pixel_diff = 0.02")),
+                    OracleRef::pinned(text!("refs/prototype_lock.png"), ProjectId::new(12), oracle_png.digest()),
+                    OracleRef::with_threshold(
+                        text!("Pixel Diff <= 0.02 %"),
+                        OracleThreshold::max(
+                            text!("pixel_diff"),
+                            text!("Pixel Diff"),
+                            text!("%"),
+                            20_000,
+                            text!("0.02"),
+                        ),
+                    ),
                 ],
             ),
         },
@@ -1721,9 +1761,9 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
     let _ = call_swarm_tool::<SwarmSubmitArtifact>(
         &mut harness,
         &SwarmSubmitArtifact {
-            run_id: text!("crys-v1"),
+            run_id: SwarmRunId::new(10),
             node_id: NodeId::from_static("converter"),
-            branch: Some(text!("branch/swarm-crys-v1-converter")),
+            branch: Some(HeadRef::Branch(Str::from_static("swarm-crys-v1-converter"))),
             summary: text!("Converted mesh"),
             artifact_digests: Vec::new(),
             metrics: Vec::new(),
@@ -1731,16 +1771,17 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
     )?;
 
     let builder_session =
-        swarm_slot_session_id("crys-v1", &NodeId::from_static("parity-builder")).expect("parity-builder session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(10), NodeId::from_static("parity-builder")))
+            .expect("parity-builder session");
     append_captured_sandbox_png(&mut harness, builder_session, crys_png)?;
 
     // Submit with empty artifact_digests -> SwarmDirector merges auto-captured `crys_png` digest!
     let _ = call_swarm_tool::<SwarmSubmitArtifact>(
         &mut harness,
         &SwarmSubmitArtifact {
-            run_id: text!("crys-v1"),
+            run_id: SwarmRunId::new(10),
             node_id: NodeId::from_static("parity-builder"),
-            branch: Some(text!("branch/swarm-crys-v1-parity")),
+            branch: Some(HeadRef::Branch(Str::from_static("swarm-crys-v1-parity"))),
             summary: text!("Built wasm32 parity runtime"),
             artifact_digests: Vec::new(),
             metrics: vec![MetricReadout::lower_is_better(text!("pixel_diff"), text!("%"), text!("0.01"))],
@@ -1750,7 +1791,7 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
     let _ = call_swarm_tool::<SwarmSubmitVerdict>(
         &mut harness,
         &SwarmSubmitVerdict {
-            run_id: text!("crys-v1"),
+            run_id: SwarmRunId::new(10),
             gate_id: NodeId::from_static("parity-gate"),
             judge_id: text!("parity-judge"),
             kind: VerdictKind::Pass,
@@ -1764,7 +1805,7 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
     let crys_patch = final_snap
         .queued_patches
         .iter()
-        .find(|p| p.run_id.as_str() == "crys-v1")
+        .find(|p| p.run_id == SwarmRunId::new(10))
         .expect("Crystallize pass must enqueue patch");
     let crys_card = crys_patch.review_card.as_ref().expect("Crystallize patch must carry DomainReviewCard");
     assert_eq!(crys_card.comparisons.len(), 1);
@@ -1806,7 +1847,7 @@ fn pinned_cross_project_branch_links_read_through_and_enforce_read_only_write_fe
     let base_tree = store.write_tree(&Tree::empty()).expect("write requesting base tree");
     let mount = PinnedMount::tree(
         text!("mounts/character-a"),
-        text!("project/character-atelier"),
+        ProjectId::new(23),
         Some(text!("exports")),
         exports_tree.digest(),
     );
@@ -1823,7 +1864,7 @@ fn pinned_cross_project_branch_links_read_through_and_enforce_read_only_write_fe
         &mut store,
         mounted_tree,
         "mounts/bell-tower.bin",
-        "proj-kits",
+        ProjectId::new(21),
         Some("exports/bell-tower.bin"),
         upstream_blob.digest(),
         PinnedMountKind::Blob,
@@ -1855,9 +1896,9 @@ fn verify_declined_federated_request(harness: &mut Harness<Headless>) -> Result<
     let ack2: SwarmRequestArtifactAck = call_swarm_tool::<SwarmRequestArtifact>(
         harness,
         &SwarmRequestArtifact {
-            run_id: text!("run-world"),
+            run_id: SwarmRunId::new(11),
             node_id: NodeId::from_static("builder"),
-            target_project: text!("proj-audio"),
+            target_project: ProjectId::new(22),
             specification: text!("Church bell sound bank"),
             oracle_constraints: Vec::new(),
             mount_path: Some(text!("mounts/bell-audio")),
@@ -1865,10 +1906,7 @@ fn verify_declined_federated_request(harness: &mut Harness<Headless>) -> Result<
     )?;
     let decline_asked = harness.ask(
         director,
-        &DeclineSwarmArtifactRequest {
-            request_id: ack2.request_id.clone(),
-            reason: text!("Out of scope for milestone"),
-        },
+        &DeclineSwarmArtifactRequest { request_id: ack2.request_id, reason: text!("Out of scope for milestone") },
     )?;
     settle_swarm(harness);
     assert!(matches!(harness.answer(decline_asked)?, Answered::Yes(SwarmCommandAck::Accepted { .. })));
@@ -1881,7 +1919,7 @@ fn verify_declined_federated_request(harness: &mut Harness<Headless>) -> Result<
         .find(|r| r.request_id == ack2.request_id)
         .expect("declined request projected");
     assert_eq!(req2.status, StageArtifactRequestStatus::Declined);
-    assert_eq!(stage_snap.swarm.inbound_pending_requests_for_project("proj-audio"), 0);
+    assert_eq!(stage_snap.swarm.inbound_pending_requests_for_stage(WorkspaceStageId::Project(ProjectId::new(22))), 0);
     Ok(())
 }
 
@@ -1903,21 +1941,21 @@ fn federated_artifact_request_full_cycle_parks_routes_fulfills_declines_and_pins
     let start_asked = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("run-world"),
-            project_id: text!("proj-world"),
+            run_id: SwarmRunId::new(11),
+            stage: WorkspaceStageId::Project(ProjectId::new(20)),
             goal: text!("Assemble village square with bell tower"),
             graph,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(start_asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("run-world") }));
+    assert_eq!(harness.answer(start_asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(11) }));
 
     let ack: SwarmRequestArtifactAck = call_swarm_tool::<SwarmRequestArtifact>(
         &mut harness,
         &SwarmRequestArtifact {
-            run_id: text!("run-world"),
+            run_id: SwarmRunId::new(11),
             node_id: NodeId::from_static("architect"),
-            target_project: text!("proj-kits"),
+            target_project: ProjectId::new(21),
             specification: text!("Stone bell tower kit"),
             oracle_constraints: vec![text!("max_triangles = 120000"), text!("pbr_materials = true")],
             mount_path: Some(text!("mounts/bell-tower")),
@@ -1926,17 +1964,20 @@ fn federated_artifact_request_full_cycle_parks_routes_fulfills_declines_and_pins
     assert!(ack.parked);
 
     let snap = query_director(&mut harness)?;
-    let world_run = snap.runs.iter().find(|r| r.run_id.as_str() == "run-world").expect("world run present");
+    let world_run = snap.runs.iter().find(|r| r.run_id == SwarmRunId::new(11)).expect("world run present");
     assert_eq!(
         world_run.status,
-        RunStatus::Paused(PauseReason::AwaitingFederatedArtifact { request_id: ack.request_id.clone() })
+        RunStatus::Paused(PauseReason::AwaitingFederatedArtifact { request_id: ack.request_id })
     );
-    assert_eq!(read_stage_snapshot(&mut harness)?.swarm.inbound_pending_requests_for_project("proj-kits"), 1);
+    assert_eq!(
+        read_stage_snapshot(&mut harness)?
+            .swarm
+            .inbound_pending_requests_for_stage(WorkspaceStageId::Project(ProjectId::new(21))),
+        1
+    );
 
-    let launch_asked = harness.ask(
-        director,
-        &LaunchFulfillmentSwarm { request_id: ack.request_id.clone(), blueprint: SwarmBlueprint::Foundry },
-    )?;
+    let launch_asked = harness
+        .ask(director, &LaunchFulfillmentSwarm { request_id: ack.request_id, blueprint: SwarmBlueprint::Foundry })?;
     settle_swarm(&mut harness);
     let Answered::Yes(SwarmCommandAck::Accepted { run_id: fulfillment_run_id }) = harness.answer(launch_asked)? else {
         panic!("expected fulfillment swarm Accepted");
@@ -1953,17 +1994,17 @@ fn federated_artifact_request_full_cycle_parks_routes_fulfills_declines_and_pins
         &FulfillSwarmArtifactRequest {
             request_id: ack.request_id,
             digest: artifact_digest,
-            source_head: Some(text!("project/proj-kits")),
+            source_head: Some(HeadRef::Project(ProjectId::new(21))),
         },
     )?;
     settle_swarm(&mut harness);
     assert!(matches!(harness.answer(fulfill_asked)?, Answered::Yes(SwarmCommandAck::Accepted { .. })));
 
     let final_snap = query_director(&mut harness)?;
-    let unparked = final_snap.runs.iter().find(|r| r.run_id.as_str() == "run-world").expect("world run");
+    let unparked = final_snap.runs.iter().find(|r| r.run_id == SwarmRunId::new(11)).expect("world run");
     assert_eq!(unparked.status, RunStatus::Running, "fulfillment must unpark Project A's swarm");
     assert!(final_snap.pinned_branch_links.iter().any(|rec| {
-        rec.run_id.as_str() == "run-world"
+        rec.run_id == SwarmRunId::new(11)
             && rec.mount_path.as_str() == "mounts/bell-tower"
             && !rec.link.follow
             && rec.link.target.tree().map(|r| r.digest()) == Some(artifact_digest)
@@ -2089,14 +2130,14 @@ fn remote_http_acp_loopback_achieves_full_parity_with_permission_fence_and_journ
     let start_asked = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("run-remote"),
-            project_id: text!("proj-remote"),
+            run_id: SwarmRunId::new(29),
+            stage: WorkspaceStageId::Project(ProjectId::new(61)),
             goal: text!("Verify remote ACP transport parity"),
             graph,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(start_asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("run-remote") }));
+    assert_eq!(harness.answer(start_asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(29) }));
 
     let mut final_loopback = LoopbackRemoteSnapshot::default();
     waiting::until(BUDGET, || {
@@ -2122,7 +2163,7 @@ fn remote_http_acp_loopback_achieves_full_parity_with_permission_fence_and_journ
         harness.settle_blocking();
         if let Ok(snap) = query_director(&mut harness) {
             if snap.slots.iter().any(|s| s.remote_endpoint.as_ref() == Some(&endpoint))
-                && snap.runs.iter().any(|r| r.run_id.as_str() == "run-remote" && r.total_turns >= 1)
+                && snap.runs.iter().any(|r| r.run_id == SwarmRunId::new(29) && r.total_turns >= 1)
             {
                 director_snap = snap;
                 return true;
@@ -2161,7 +2202,7 @@ auth_secret = "remote_acp_key"
 
 [[mounts]]
 mount_path = "mounts/canon"
-source_project = "project/character-atelier"
+source_project = 23
 digest = "{pin_digest}"
 kind = "tree"
 "#
@@ -2191,7 +2232,7 @@ kind = "tree"
         "--journal",
         journal_dir.to_str().expect("utf8 path"),
         "--run-id",
-        "headless-smoke",
+        "42",
         "--loopback-acp",
         "--max-steps",
         "240",
@@ -2272,28 +2313,29 @@ fn council_completes_two_stages_on_turn_completed_with_live_tool_activity_and_pr
     let lenses_node = graph.node(&NodeId::from_static("read-only-lenses")).expect("lenses node");
     let synth_node = graph.node(&NodeId::from_static("synthesizer")).expect("synth node");
     let lenses_prompt =
-        super::build_slot_system_prompt(&text!("council-e2e"), &text!("Audit swarm"), lenses_node, &graph, None);
+        super::build_slot_system_prompt(SwarmRunId::new(30), &text!("Audit swarm"), lenses_node, &graph, None);
     let synth_prompt =
-        super::build_slot_system_prompt(&text!("council-e2e"), &text!("Audit swarm"), synth_node, &graph, None);
+        super::build_slot_system_prompt(SwarmRunId::new(30), &text!("Audit swarm"), synth_node, &graph, None);
     assert!(lenses_prompt.as_str().contains("swarm_submit_verdict"));
-    assert!(lenses_prompt.as_str().contains("council-e2e"));
+    assert!(lenses_prompt.as_str().contains("30"));
     assert!(synth_prompt.as_str().contains("swarm_publish_report"));
     assert!(synth_prompt.as_str().contains("synthesizer"));
 
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("council-e2e"),
-            project_id: text!("audit"),
+            run_id: SwarmRunId::new(30),
+            stage: WorkspaceStageId::Project(ProjectId::new(58)),
             goal: text!("Audit swarm stabilization"),
             graph,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-e2e") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(30) }));
 
     let lenses_session =
-        swarm_slot_session_id("council-e2e", &NodeId::from_static("read-only-lenses")).expect("lenses session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(30), NodeId::from_static("read-only-lenses")))
+            .expect("lenses session");
     append_journal_event(
         &mut harness,
         &ToolWaveDispatched {
@@ -2315,7 +2357,7 @@ fn council_completes_two_stages_on_turn_completed_with_live_tool_activity_and_pr
     let Answered::Yes(mid_snap) = harness.answer(mid_ask)? else {
         return Err(Unheard::Program(String::from("mid ReadStageSnapshot unanswered")));
     };
-    let mid_run = mid_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "council-e2e").expect("council stage run");
+    let mid_run = mid_snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(30)).expect("council stage run");
     assert_eq!(mid_run.stages[0].status.as_str(), "running");
     let mid_lenses = mid_run.nodes.iter().find(|n| n.id.as_str() == "read-only-lenses").expect("lenses stage node");
     assert_eq!(mid_lenses.tool_calls_count, 2);
@@ -2332,7 +2374,8 @@ fn council_completes_two_stages_on_turn_completed_with_live_tool_activity_and_pr
     )?;
 
     let synth_session =
-        swarm_slot_session_id("council-e2e", &NodeId::from_static("synthesizer")).expect("synth session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(30), NodeId::from_static("synthesizer")))
+            .expect("synth session");
     let after_lenses_entries = read_all_journal_entries(&mut harness)?;
     let opened = decoded_events::<SessionOpened>(&after_lenses_entries);
     assert!(
@@ -2351,7 +2394,7 @@ fn council_completes_two_stages_on_turn_completed_with_live_tool_activity_and_pr
     )?;
 
     let final_snap = query_director(&mut harness)?;
-    let run = final_snap.runs.iter().find(|r| r.run_id.as_str() == "council-e2e").expect("council final run");
+    let run = final_snap.runs.iter().find(|r| r.run_id == SwarmRunId::new(30)).expect("council final run");
     assert_eq!(run.status, RunStatus::Completed);
 
     let stage_ask = harness.ask(bus, &ReadStageSnapshot)?;
@@ -2359,7 +2402,7 @@ fn council_completes_two_stages_on_turn_completed_with_live_tool_activity_and_pr
     let Answered::Yes(stage_snap) = harness.answer(stage_ask)? else {
         return Err(Unheard::Program(String::from("final ReadStageSnapshot unanswered")));
     };
-    let stage_run = stage_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "council-e2e").expect("stage run");
+    let stage_run = stage_snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(30)).expect("stage run");
     assert!(stage_run.board.iter().any(|p| p.kind.as_str() == "analysis" && p.body.as_str().contains("Lens findings")));
     assert!(
         stage_run.board.iter().any(|p| p.kind.as_str() == "report" && p.body.as_str().contains("Final Council Report"))
@@ -2384,16 +2427,17 @@ fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_compl
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-tc"),
-            project_id: text!("engine"),
+            run_id: SwarmRunId::new(31),
+            stage: WorkspaceStageId::Project(ProjectId::new(60)),
             goal: text!("Ship stabilization fixes"),
             graph: foundry(text!("swarm"), Vec::new()),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-tc") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(31) }));
 
-    let arch_session = swarm_slot_session_id("foundry-tc", &NodeId::from_static("architect")).expect("arch session");
+    let arch_session = swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(31), NodeId::from_static("architect")))
+        .expect("arch session");
     append_journal_event(
         &mut harness,
         &TurnCompleted {
@@ -2405,7 +2449,8 @@ fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_compl
     )?;
 
     let builder_session =
-        swarm_slot_session_id("foundry-tc", &NodeId::from_static("builder")).expect("builder session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(31), NodeId::from_static("builder")))
+            .expect("builder session");
     append_journal_event(
         &mut harness,
         &TurnCompleted {
@@ -2417,7 +2462,8 @@ fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_compl
     )?;
 
     let reviewer_session =
-        swarm_slot_session_id("foundry-tc", &NodeId::from_static("adversarial-reviewer")).expect("reviewer session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(31), NodeId::from_static("adversarial-reviewer")))
+            .expect("reviewer session");
     append_journal_event(
         &mut harness,
         &TurnCompleted {
@@ -2433,7 +2479,7 @@ fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_compl
     let Answered::Yes(snap) = harness.answer(ask)? else {
         return Err(Unheard::Program(String::from("ReadStageSnapshot unanswered")));
     };
-    let run = snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-tc").expect("foundry run");
+    let run = snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(31)).expect("foundry run");
     assert!(run.board.iter().any(|p| p.kind.as_str() == "handoff" && p.body.as_str().contains("Architecture plan")));
     assert!(
         run.board.iter().any(|p| p.kind.as_str() == "gate-note" && p.body.as_str().contains("minor naming question"))
@@ -2443,13 +2489,14 @@ fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_compl
     assert_eq!(run.active_forks.len(), 1);
     assert_eq!(run.active_forks[0].options, vec![text!("Pass & Advance"), text!("Request Rework")]);
 
-    let resume = harness.ask(director, &ResumeSwarmRun { run_id: text!("foundry-tc") })?;
+    let resume = harness.ask(director, &ResumeSwarmRun { run_id: SwarmRunId::new(31) })?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(resume)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-tc") }));
+    assert_eq!(harness.answer(resume)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(31) }));
 
     advance_main_head_cas(&mut harness)?;
     let watcher_session =
-        swarm_slot_session_id("foundry-tc", &NodeId::from_static("code-advisor")).expect("watcher session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(31), NodeId::from_static("code-advisor")))
+            .expect("watcher session");
     append_journal_event(
         &mut harness,
         &TurnCompleted {
@@ -2465,7 +2512,7 @@ fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_compl
     let Answered::Yes(final_snap) = harness.answer(final_ask)? else {
         return Err(Unheard::Program(String::from("final ReadStageSnapshot unanswered")));
     };
-    let final_run = final_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-tc").expect("final run");
+    let final_run = final_snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(31)).expect("final run");
     let watcher = final_run.nodes.iter().find(|n| n.id.as_str() == "code-advisor").expect("watcher");
     assert_eq!(watcher.phase, NodePhase::Done);
     assert!(final_run.board.iter().any(|p| p.kind.as_str() == "watcher" && p.body.as_str().contains("Hygiene check")));
@@ -2487,23 +2534,24 @@ fn session_faulted_marks_node_failed_posts_board_fault_and_pauses_run() -> Resul
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-fault"),
-            project_id: text!("engine"),
+            run_id: SwarmRunId::new(32),
+            stage: WorkspaceStageId::Project(ProjectId::new(60)),
             goal: text!("Verify fault recovery"),
             graph: foundry(text!("runtime"), Vec::new()),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-fault") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(32) }));
 
-    let arch_session = swarm_slot_session_id("foundry-fault", &NodeId::from_static("architect")).expect("arch session");
+    let arch_session = swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(32), NodeId::from_static("architect")))
+        .expect("arch session");
     append_journal_event(
         &mut harness,
         &SessionFaulted { session: arch_session, detail: text!("ACP child exited with code 1") },
     )?;
 
     let dir_snap = query_director(&mut harness)?;
-    let run = dir_snap.runs.iter().find(|r| r.run_id.as_str() == "foundry-fault").expect("fault run");
+    let run = dir_snap.runs.iter().find(|r| r.run_id == SwarmRunId::new(32)).expect("fault run");
     assert_eq!(run.status, RunStatus::Paused(PauseReason::OwnerRequested));
 
     let ask = harness.ask(bus, &ReadStageSnapshot)?;
@@ -2511,7 +2559,7 @@ fn session_faulted_marks_node_failed_posts_board_fault_and_pauses_run() -> Resul
     let Answered::Yes(stage_snap) = harness.answer(ask)? else {
         return Err(Unheard::Program(String::from("ReadStageSnapshot unanswered")));
     };
-    let stage_run = stage_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-fault").expect("stage run");
+    let stage_run = stage_snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(32)).expect("stage run");
     assert_eq!(stage_run.status, StageSwarmStatus::Paused);
     assert_eq!(stage_run.stages[0].status.as_str(), "failed");
     let arch = stage_run.nodes.iter().find(|n| n.id.as_str() == "architect").expect("architect node");
@@ -2538,19 +2586,19 @@ fn inject_gate_from_stage_uses_monotonic_ids_without_collision_after_removal() -
     let started = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-inject"),
-            project_id: text!("engine"),
+            run_id: SwarmRunId::new(33),
+            stage: WorkspaceStageId::Project(ProjectId::new(60)),
             goal: text!("Verify unique gate IDs"),
             graph: foundry(text!("ui"), Vec::new()),
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-inject") }));
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(33) }));
 
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::InjectExpertGate {
-            run_id: text!("foundry-inject"),
+            run_id: SwarmRunId::new(33),
             stage_id: StageId::from_static("stage-build"),
             after_node: NodeId::from_static("builder"),
             role: text!("Adversarial Code Reviewer"),
@@ -2561,21 +2609,18 @@ fn inject_gate_from_stage_uses_monotonic_ids_without_collision_after_removal() -
     let remove_ack = harness.ask(
         director,
         &MutateSwarmGraph {
-            run_id: text!("foundry-inject"),
+            run_id: SwarmRunId::new(33),
             ops: vec![SwarmGraphOp::RemoveNode(NodeId::from_static("code-advisor"))],
             interrupt: false,
         },
     )?;
     settle_swarm(&mut harness);
-    assert_eq!(
-        harness.answer(remove_ack)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-inject") })
-    );
+    assert_eq!(harness.answer(remove_ack)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(33) }));
 
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::InjectExpertGate {
-            run_id: text!("foundry-inject"),
+            run_id: SwarmRunId::new(33),
             stage_id: StageId::from_static("stage-build"),
             after_node: NodeId::from_static("builder"),
             role: text!("Pixel-Parity Gate"),
@@ -2588,7 +2633,7 @@ fn inject_gate_from_stage_uses_monotonic_ids_without_collision_after_removal() -
     let Answered::Yes(snap) = harness.answer(ask)? else {
         return Err(Unheard::Program(String::from("ReadStageSnapshot unanswered")));
     };
-    let run = snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-inject").expect("run");
+    let run = snap.swarm.runs.iter().find(|r| r.run_id == SwarmRunId::new(33)).expect("run");
     let injected_ids: Vec<&str> =
         run.nodes.iter().map(|n| n.id.as_str()).filter(|id| id.starts_with("gate-injected-")).collect();
     assert_eq!(injected_ids.len(), 2, "both injected gates must coexist without ID collision: {injected_ids:?}");
@@ -2614,8 +2659,8 @@ fn verify_council_analysis_board_and_report_reap(harness: &mut Harness<Headless>
     let council_start = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("council-r2"),
-            project_id: text!("audit"),
+            run_id: SwarmRunId::new(34),
+            stage: WorkspaceStageId::Project(ProjectId::new(58)),
             goal: text!("Audit Swarm Round 2 polish"),
             graph: council(vec![OracleRef::labeled(text!("ADR-0006"))]),
         },
@@ -2623,13 +2668,13 @@ fn verify_council_analysis_board_and_report_reap(harness: &mut Harness<Headless>
     settle_swarm(harness);
     assert_eq!(
         harness.answer(council_start)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-r2") })
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(34) })
     );
 
     let verdict_ack = call_swarm_tool::<SwarmSubmitVerdict>(
         harness,
         &SwarmSubmitVerdict {
-            run_id: text!("council-r2"),
+            run_id: SwarmRunId::new(34),
             gate_id: NodeId::from_static("read-only-lenses"),
             judge_id: text!("lens-1"),
             kind: VerdictKind::Analysis,
@@ -2646,7 +2691,7 @@ fn verify_council_analysis_board_and_report_reap(harness: &mut Harness<Headless>
 
     let board_slice = call_swarm_tool::<SwarmReadBoard>(
         harness,
-        &SwarmReadBoard { run_id: text!("council-r2"), since_seq: 0, limit: 16 },
+        &SwarmReadBoard { run_id: SwarmRunId::new(34), since_seq: 0, limit: 16 },
     )?;
     assert_eq!(board_slice.posts.len(), 1, "settled single-panel Analysis verdict must post to Swarm Board");
     assert_eq!(board_slice.posts[0].kind.as_str(), "analysis");
@@ -2658,7 +2703,7 @@ fn verify_council_analysis_board_and_report_reap(harness: &mut Harness<Headless>
     let report_ack = call_swarm_tool::<SwarmPublishReport>(
         harness,
         &SwarmPublishReport {
-            run_id: text!("council-r2"),
+            run_id: SwarmRunId::new(34),
             node_id: NodeId::from_static("synthesizer"),
             title: text!("Round 2 Polish Report"),
             body: text!("All findings synthesized cleanly."),
@@ -2667,16 +2712,18 @@ fn verify_council_analysis_board_and_report_reap(harness: &mut Harness<Headless>
     assert_eq!(report_ack.seq, 2);
 
     let lenses_session =
-        swarm_slot_session_id("council-r2", &NodeId::from_static("read-only-lenses")).expect("lenses session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(34), NodeId::from_static("read-only-lenses")))
+            .expect("lenses session");
     let synth_session =
-        swarm_slot_session_id("council-r2", &NodeId::from_static("synthesizer")).expect("synth session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(34), NodeId::from_static("synthesizer")))
+            .expect("synth session");
     let dir_snap = query_director(harness)?;
     assert!(dir_snap.hibernated_sessions.contains(&lenses_session), "Stage 1 Done slot must be hibernated");
     assert!(dir_snap.hibernated_sessions.contains(&synth_session), "Stage 2 Done slot must be hibernated");
 
     let stage_snap = read_stage_snapshot(harness)?;
     let council_view =
-        stage_snap.swarm.runs.iter().find(|run| run.run_id.as_str() == "council-r2").expect("council stage view");
+        stage_snap.swarm.runs.iter().find(|run| run.run_id == SwarmRunId::new(34)).expect("council stage view");
     assert_eq!(council_view.stages[1].status.as_str(), "done", "Stage 2 must display done, never paused");
     let lenses_view = council_view.nodes.iter().find(|n| n.id.as_str() == "read-only-lenses").expect("lenses view");
     let synth_view = council_view.nodes.iter().find(|n| n.id.as_str() == "synthesizer").expect("synth view");
@@ -2693,8 +2740,8 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
     let atelier_start = harness.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("atelier-r2"),
-            project_id: text!("art"),
+            run_id: SwarmRunId::new(35),
+            stage: WorkspaceStageId::Project(ProjectId::new(62)),
             goal: text!("Verify blind panel quorum board visibility"),
             graph: atelier(text!("assets/hero"), vec![OracleRef::labeled(text!("silhouette"))]),
         },
@@ -2702,15 +2749,15 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
     settle_swarm(harness);
     assert_eq!(
         harness.answer(atelier_start)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-r2") })
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(35) })
     );
 
     let _ = call_swarm_tool::<SwarmSubmitArtifact>(
         harness,
         &SwarmSubmitArtifact {
-            run_id: text!("atelier-r2"),
+            run_id: SwarmRunId::new(35),
             node_id: NodeId::from_static("lookdev-lane"),
-            branch: Some(text!("branch/atelier-r2")),
+            branch: Some(HeadRef::Branch(Str::from_static("atelier-r2"))),
             summary: text!("Round 1 lookdev sheet"),
             artifact_digests: Vec::new(),
             metrics: Vec::new(),
@@ -2721,7 +2768,7 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
         let partial_ack = call_swarm_tool::<SwarmSubmitVerdict>(
             harness,
             &SwarmSubmitVerdict {
-                run_id: text!("atelier-r2"),
+                run_id: SwarmRunId::new(35),
                 gate_id: NodeId::from_static("blind-visual-panel"),
                 judge_id: text!("{judge_id}"),
                 kind: VerdictKind::Rework,
@@ -2737,7 +2784,7 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
         assert!(!partial_ack.quorum_reached);
         let blind_slice = call_swarm_tool::<SwarmReadBoard>(
             harness,
-            &SwarmReadBoard { run_id: text!("atelier-r2"), since_seq: 0, limit: 16 },
+            &SwarmReadBoard { run_id: SwarmRunId::new(35), since_seq: 0, limit: 16 },
         )?;
         assert!(
             blind_slice.posts.is_empty(),
@@ -2748,7 +2795,7 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
     let final_panel_ack = call_swarm_tool::<SwarmSubmitVerdict>(
         harness,
         &SwarmSubmitVerdict {
-            run_id: text!("atelier-r2"),
+            run_id: SwarmRunId::new(35),
             gate_id: NodeId::from_static("blind-visual-panel"),
             judge_id: text!("panel-3"),
             kind: VerdictKind::Rework,
@@ -2765,7 +2812,7 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
 
     let settled_slice = call_swarm_tool::<SwarmReadBoard>(
         harness,
-        &SwarmReadBoard { run_id: text!("atelier-r2"), since_seq: 0, limit: 16 },
+        &SwarmReadBoard { run_id: SwarmRunId::new(35), since_seq: 0, limit: 16 },
     )?;
     assert_eq!(settled_slice.posts.len(), 1, "settling 3-panel quorum must publish aggregated verdict to Board");
     assert_eq!(settled_slice.posts[0].kind.as_str(), "verdict");
@@ -2773,13 +2820,15 @@ fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headles
     assert!(settled_slice.posts[0].body.as_str().contains("view:front"));
     assert!(settled_slice.posts[0].body.as_str().contains("Silhouette contour"));
 
-    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Stop { run_id: text!("atelier-r2") }))?;
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Stop { run_id: SwarmRunId::new(35) }))?;
     settle_swarm(harness);
     let after_stop = query_director(harness)?;
     let builder_session =
-        swarm_slot_session_id("atelier-r2", &NodeId::from_static("lookdev-lane")).expect("builder session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(35), NodeId::from_static("lookdev-lane")))
+            .expect("builder session");
     let panel_session =
-        swarm_slot_session_id("atelier-r2", &NodeId::from_static("blind-visual-panel")).expect("panel session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(35), NodeId::from_static("blind-visual-panel")))
+            .expect("panel session");
     assert!(after_stop.hibernated_sessions.contains(&builder_session));
     assert!(after_stop.hibernated_sessions.contains(&panel_session));
     Ok(())
@@ -2829,8 +2878,8 @@ fn seed_completed_council_and_paused_foundry(journal_root: &Path) -> Result<(), 
     let start_council = boot_one.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("council-replay"),
-            project_id: text!("app"),
+            run_id: SwarmRunId::new(36),
+            stage: WorkspaceStageId::Project(ProjectId::new(63)),
             goal: text!("Verify two-stage completed run replay reap"),
             graph: council(vec![OracleRef::labeled(text!("zero-leaked-acp"))]),
         },
@@ -2838,13 +2887,13 @@ fn seed_completed_council_and_paused_foundry(journal_root: &Path) -> Result<(), 
     settle_swarm(&mut boot_one);
     assert_eq!(
         boot_one.answer(start_council)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-replay") })
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(36) })
     );
 
     let verdict_ack = call_swarm_tool::<SwarmSubmitVerdict>(
         &mut boot_one,
         &SwarmSubmitVerdict {
-            run_id: text!("council-replay"),
+            run_id: SwarmRunId::new(36),
             gate_id: NodeId::from_static("read-only-lenses"),
             judge_id: text!("lens-1"),
             kind: VerdictKind::Analysis,
@@ -2862,7 +2911,7 @@ fn seed_completed_council_and_paused_foundry(journal_root: &Path) -> Result<(), 
     let _ = call_swarm_tool::<SwarmPublishReport>(
         &mut boot_one,
         &SwarmPublishReport {
-            run_id: text!("council-replay"),
+            run_id: SwarmRunId::new(36),
             node_id: NodeId::from_static("synthesizer"),
             title: text!("Replay Reap Report"),
             body: text!("Completed cleanly before restart."),
@@ -2872,8 +2921,8 @@ fn seed_completed_council_and_paused_foundry(journal_root: &Path) -> Result<(), 
     let start_paused = boot_one.ask(
         director,
         &StartSwarmRun {
-            run_id: text!("foundry-paused"),
-            project_id: text!("app"),
+            run_id: SwarmRunId::new(37),
+            stage: WorkspaceStageId::Project(ProjectId::new(63)),
             goal: text!("Verify paused run replay reap"),
             graph: foundry(text!("src/"), vec![OracleRef::labeled(text!("pause-reap"))]),
         },
@@ -2881,16 +2930,13 @@ fn seed_completed_council_and_paused_foundry(journal_root: &Path) -> Result<(), 
     settle_swarm(&mut boot_one);
     assert_eq!(
         boot_one.answer(start_paused)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-paused") })
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(37) })
     );
 
-    let pause_ask = boot_one
-        .ask(director, &PauseSwarmRun { run_id: text!("foundry-paused"), reason: PauseReason::OwnerRequested })?;
+    let pause_ask =
+        boot_one.ask(director, &PauseSwarmRun { run_id: SwarmRunId::new(37), reason: PauseReason::OwnerRequested })?;
     settle_swarm(&mut boot_one);
-    assert_eq!(
-        boot_one.answer(pause_ask)?,
-        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-paused") })
-    );
+    assert_eq!(boot_one.answer(pause_ask)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: SwarmRunId::new(37) }));
     Ok(())
 }
 
@@ -2909,16 +2955,19 @@ fn startup_journal_replay_reaps_historical_completed_and_paused_swarm_slots() ->
     settle_swarm(&mut boot_two);
 
     let lenses_session =
-        swarm_slot_session_id("council-replay", &NodeId::from_static("read-only-lenses")).expect("lenses session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(36), NodeId::from_static("read-only-lenses")))
+            .expect("lenses session");
     let synth_session =
-        swarm_slot_session_id("council-replay", &NodeId::from_static("synthesizer")).expect("synth session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(36), NodeId::from_static("synthesizer")))
+            .expect("synth session");
     let paused_worker_session =
-        swarm_slot_session_id("foundry-paused", &NodeId::from_static("architect")).expect("architect session");
+        swarm_slot_session_id(&SwarmSlotKey::new(SwarmRunId::new(37), NodeId::from_static("architect")))
+            .expect("architect session");
 
     let snap = query_director(&mut boot_two)?;
-    let council_run = snap.runs.iter().find(|r| r.run_id.as_str() == "council-replay").expect("replayed council run");
+    let council_run = snap.runs.iter().find(|r| r.run_id == SwarmRunId::new(36)).expect("replayed council run");
     assert_eq!(council_run.status, RunStatus::Completed);
-    let paused_run = snap.runs.iter().find(|r| r.run_id.as_str() == "foundry-paused").expect("replayed paused run");
+    let paused_run = snap.runs.iter().find(|r| r.run_id == SwarmRunId::new(37)).expect("replayed paused run");
     assert_eq!(paused_run.status, RunStatus::Paused(PauseReason::OwnerRequested));
 
     assert!(

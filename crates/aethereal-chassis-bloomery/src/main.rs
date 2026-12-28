@@ -42,7 +42,7 @@ mod native {
     use aethereal_bloomery_journal::Journal;
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_bloomery_stage::{StageFrameUpdate, SubscribeFrameBridge};
+    use aethereal_bloomery_stage::{BoardStage, StageFrameUpdate, SubscribeFrameBridge};
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
@@ -144,8 +144,12 @@ mod native {
                         rect.map(|r| Rect2 { min: Vec2::new(r.x, r.y), max: Vec2::new(r.x + r.width, r.y + r.height) });
                     turn.to(path::<StudioBoard>(())).send(&SetBoardViewport { rect: mapped })?;
                 }
-                StageFrameUpdate::SetActivePin(pin) => {
-                    let filter = pin.map_or(BoardPinFilter::None, BoardPinFilter::Only);
+                StageFrameUpdate::SetActivePin(target) => {
+                    let filter = match target {
+                        BoardStage::Void => BoardPinFilter::None,
+                        BoardStage::Scratchpad => BoardPinFilter::Only(aethereal_data::Str::from_static("scratchpad")),
+                        BoardStage::Project(project) => BoardPinFilter::Only(project.pin_label()),
+                    };
                     turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
                 }
             }
