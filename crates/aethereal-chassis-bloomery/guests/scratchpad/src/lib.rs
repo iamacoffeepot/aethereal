@@ -213,10 +213,7 @@ impl Scratchpad {
             StageControl::SetThemeDark(dark) => {
                 self.theme_dark = dark;
             }
-            StageControl::SetPaused { .. }
-            | StageControl::StepFrames { .. }
-            | StageControl::TriggerAction { .. }
-            | StageControl::SetBackdropVisible(_) => {}
+            StageControl::SetPaused { .. } | StageControl::StepFrames { .. } | StageControl::TriggerAction { .. } => {}
         }
         Ok(())
     }

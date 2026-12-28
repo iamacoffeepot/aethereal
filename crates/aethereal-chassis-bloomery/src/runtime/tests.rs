@@ -350,7 +350,7 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 pub mod booting {
     use super::engine;
     use crate::runtime::{
-        ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, Stage,
+        ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, SabiSeed, Stage,
         TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
     };
     use crate::tests::{Bench, run};
@@ -370,6 +370,7 @@ pub mod booting {
     use aethereal_bloomery_program::{Driver, decode};
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_chassis_headless::guest::Runtime;
+    use aethereal_data::Str;
     use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
     use aethereal_files::{
         ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart,
@@ -531,6 +532,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<SabiSeed>()
             .root::<Driver>()
             .root::<Reactors>()
             .root::<HttpsEffects>()
@@ -1415,6 +1417,611 @@ pub mod booting {
             .expect("healthy sibling stage still restored after corrupt stage failed");
         assert_eq!(healthy.kind, KindName::new("bloomery.pong"));
         assert_eq!(healthy.layer, PinLayer::Board);
+
+        Ok(())
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "bloomery.test.rebuild_mode")]
+    enum StubRebuildMode {
+        Succeed {
+            wasm: Ref<Blob>,
+            tree: Ref<aethereal_bloomery_tree::Tree>,
+            toolchain: Ref<aethereal_bloomery_build::SabiToolchain>,
+            base: Ref<aethereal_bloomery_build::BaseLayer>,
+            graph: Ref<aethereal_bloomery_build::BuildGraph>,
+        },
+        Fail {
+            failed_crate: Str,
+            detail: Str,
+            tree: Ref<aethereal_bloomery_tree::Tree>,
+            toolchain: Ref<aethereal_bloomery_build::SabiToolchain>,
+            base: Ref<aethereal_bloomery_build::BaseLayer>,
+            graph: Ref<aethereal_bloomery_build::BuildGraph>,
+        },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "bloomery.test.rebuild_tool_hit")]
+    enum RebuildToolHit {
+        Plan,
+        Request,
+        Wait,
+    }
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "bloomery.test.boot_probe_config")]
+    struct BootProbeConfig;
+
+    #[derive(aethereal_data::Bound)]
+    #[kind(name = "bloomery.test.boot_probe")]
+    struct BootProbe {
+        faults: Vec<aethereal_bloomery_stage::StageRuntimeFault>,
+        hits: Vec<RebuildToolHit>,
+    }
+
+    impl<H: Host> Bootstrap<H> for BootProbe {
+        const SECTION: &'static str = "test_boot_probe";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), BootProbeConfig)?;
+            Ok(())
+        }
+    }
+
+    #[aethereal_actor::actor(depends(crate::StageBus))]
+    impl BootProbe {
+        fn begin(
+            _: BootProbeConfig,
+            turn: &mut aethereal_actor::Beginning<'_, Self>,
+        ) -> Result<Self, aethereal_actor::Fault> {
+            turn.to(aethereal_actor::path::<crate::StageBus>(())).send(&aethereal_bloomery_stage::SubscribeObserver)?;
+            Ok(Self { faults: Vec::new(), hits: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_snapshot(&mut self, _: aethereal_bloomery_stage::StageHubSnapshot) -> Result<(), aethereal_actor::Fault> {
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_fault(
+            &mut self,
+            fault: aethereal_bloomery_stage::StageRuntimeFault,
+        ) -> Result<(), aethereal_actor::Fault> {
+            self.faults.push(fault);
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_hit(&mut self, hit: RebuildToolHit) -> Result<(), aethereal_actor::Fault> {
+            self.hits.push(hit);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "bloomery.test.rebuild_tools_stub_config")]
+    struct RebuildToolsStubConfig;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "bloomery.test.rebuild_tools_offering")]
+    struct RebuildToolsOffering;
+
+    #[derive(aethereal_data::Bound)]
+    #[kind(name = "bloomery.test.rebuild_tools_stub")]
+    struct RebuildToolsStub {
+        mode: Option<StubRebuildMode>,
+    }
+
+    impl<H: Host> Bootstrap<H> for RebuildToolsStub {
+        const SECTION: &'static str = "test_rebuild_tools_stub";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), RebuildToolsStubConfig)?;
+            Ok(())
+        }
+    }
+
+    #[aethereal_actor::actor(depends(Tools, BootProbe))]
+    impl RebuildToolsStub {
+        fn begin(
+            _: RebuildToolsStubConfig,
+            turn: &mut aethereal_actor::Beginning<'_, Self>,
+        ) -> Result<Self, aethereal_actor::Fault> {
+            use aethereal_bloomery_programs::{PlanCrateGraph, RequestBuild, WaitForBuild};
+            use aethereal_tools::{Offer, ToolSheet};
+
+            let tools = vec![
+                ToolSheet::json_spec::<PlanCrateGraph>(),
+                ToolSheet::json_spec::<RequestBuild>(),
+                ToolSheet::json_spec::<WaitForBuild>(),
+            ];
+            let worker = turn.me().protocol();
+            turn.to(aethereal_actor::path::<Tools>(())).ask(&Offer { tools, worker }, &RebuildToolsOffering)?;
+            Ok(Self { mode: None })
+        }
+
+        #[answer]
+        #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
+        fn offered(
+            &mut self,
+            _: (Answered<aethereal_tools::Offered>, RebuildToolsOffering),
+        ) -> Result<(), aethereal_actor::Fault> {
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn set_mode(&mut self, mode: StubRebuildMode) -> Result<(), aethereal_actor::Fault> {
+            self.mode = Some(mode);
+            Ok(())
+        }
+
+        #[request]
+        fn call(
+            &mut self,
+            call: aethereal_tools::Call,
+            turn: &mut aethereal_actor::Turn<'_, Self>,
+        ) -> Result<aethereal_tools::Called, aethereal_actor::Fault> {
+            use aethereal_bloomery_build::{
+                BuildGraph, BuildRecord, BuildRequested, BuildStatus, CrateNode, CrateType,
+            };
+            use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, RequestBuild, WaitForBuild};
+            use aethereal_bloomery_tree::TreePath;
+            use aethereal_bloomery_views::{BuildEntry, BuildSnapshot};
+            use aethereal_data::text;
+            use aethereal_tools::{Called, ToolSpec};
+
+            let Some(mode) = &self.mode else {
+                return Ok(Called::Refused(Str::from_static("stub rebuild mode not configured")));
+            };
+            match call.tool.as_str() {
+                <PlanCrateGraph as ToolSpec>::NAME => {
+                    turn.to(aethereal_actor::path::<BootProbe>(())).send(&RebuildToolHit::Plan)?;
+                    let graph = BuildGraph {
+                        target: text!("my_pong"),
+                        crates: vec![CrateNode {
+                            name: text!("my_pong"),
+                            crate_type: CrateType::Cdylib,
+                            edition: text!("2024"),
+                            source_root: TreePath::parse("my_pong").ok(),
+                            root_file: TreePath::parse("src/lib.rs").expect("valid root_file"),
+                            cfgs: Vec::new(),
+                            env: Vec::new(),
+                            deps: Vec::new(),
+                            extra_args: Vec::new(),
+                        }],
+                    };
+                    Ok(Called::output(turn, to_bytes(&graph)?))
+                }
+                <RequestBuild as ToolSpec>::NAME => {
+                    turn.to(aethereal_actor::path::<BootProbe>(())).send(&RebuildToolHit::Request)?;
+                    Ok(Called::output(turn, to_bytes(&BuildQueued { build: Seq::new(900) })?))
+                }
+                <WaitForBuild as ToolSpec>::NAME => {
+                    turn.to(aethereal_actor::path::<BootProbe>(())).send(&RebuildToolHit::Wait)?;
+                    let (tree, toolchain, base, graph, status) = match mode {
+                        StubRebuildMode::Succeed { wasm, tree, toolchain, base, graph } => (
+                            *tree,
+                            *toolchain,
+                            *base,
+                            *graph,
+                            BuildStatus::Completed {
+                                wasm: *wasm,
+                                cached_steps: 0,
+                                ran_steps: 3,
+                                diagnostics: Str::empty(),
+                            },
+                        ),
+                        StubRebuildMode::Fail { failed_crate, detail, tree, toolchain, base, graph } => (
+                            *tree,
+                            *toolchain,
+                            *base,
+                            *graph,
+                            BuildStatus::Failed {
+                                failed_crate: failed_crate.clone(),
+                                detail: detail.clone(),
+                                diagnostics: Str::empty(),
+                            },
+                        ),
+                    };
+                    let snapshot = BuildSnapshot {
+                        toolchain: Some(toolchain),
+                        base: Some(base),
+                        ended: vec![BuildEntry {
+                            build: Seq::new(900),
+                            record: BuildRecord {
+                                request: BuildRequested { target: text!("my_pong"), tree, toolchain, base, graph },
+                                completed_steps: 3,
+                                failed_steps: Vec::new(),
+                                status,
+                            },
+                        }],
+                        ..BuildSnapshot::default()
+                    };
+                    Ok(Called::output(turn, to_bytes(&snapshot)?))
+                }
+                other => Ok(Called::Refused(text!("unexpected stub tool `{other}`"))),
+            }
+        }
+    }
+
+    fn launch_with_rebuild_stub(
+        vault: Arc<Memory>,
+        started_millis: u64,
+        boot_settings: BootSettings,
+        stub_mode: Option<StubRebuildMode>,
+    ) -> Result<Harness<Bench>, Unheard> {
+        let program = Bench::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .with_guests(Arc::new(Runtime::default()))
+            .with_engine(engine())
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<Files>()
+            .root::<Library>()
+            .root::<Tools>()
+            .root::<Tcp>()
+            .root::<Http>()
+            .root::<Journal>()
+            .root::<SabiSeed>()
+            .root::<Driver>()
+            .root::<Reactors>()
+            .root::<HttpsEffects>()
+            .root::<ToolsEffects>()
+            .root::<LibraryEffects>()
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root::<AcpSessions>()
+            .root::<crate::StageBus>()
+            .root::<BootProbe>()
+            .root::<CorkBoard<Board>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>();
+        if let Some(mode) = stub_mode {
+            let built = program
+                .root::<RebuildToolsStub>()
+                .root_with::<Boot<Board>>(boot_settings)
+                .draws::<(CorkBoard<Board>,)>()
+                .build()
+                .map_err(|error| Unheard::Program(error.to_string()))?;
+            let mut harness = Harness::over(built)?;
+            harness.set_wall_time(WallTime::from_millis(started_millis));
+            let services =
+                Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+            Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+            Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+            let stub = harness.root::<RebuildToolsStub>();
+            harness.tell(stub, &mode)?;
+            return Ok(harness);
+        }
+        let built = program
+            .root_with::<Boot<Board>>(boot_settings)
+            .draws::<(CorkBoard<Board>,)>()
+            .build()
+            .map_err(|error| Unheard::Program(error.to_string()))?;
+        let mut harness = Harness::over(built)?;
+        harness.set_wall_time(WallTime::from_millis(started_millis));
+        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+        Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+
+        Ok(harness)
+    }
+
+    struct SeededStaleStage {
+        tree: Ref<aethereal_bloomery_tree::Tree>,
+        toolchain: Ref<aethereal_bloomery_build::SabiToolchain>,
+        base: Ref<aethereal_bloomery_build::BaseLayer>,
+        graph: Ref<aethereal_bloomery_build::BuildGraph>,
+        fresh_pong_ref: Ref<Blob>,
+    }
+
+    fn seed_journal_with_stale_stage(
+        vault: &Arc<Memory>,
+        stale_wasm: Vec<u8>,
+        seed_sabi_heads: bool,
+    ) -> Result<SeededStaleStage, Unheard> {
+        use aethereal_bloomery_build::{
+            BaseLayer, BuildCompleted, BuildGraph, BuildRequested, CrateNode, CrateType, SabiToolchain,
+        };
+        use aethereal_bloomery_journal::{
+            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
+        };
+        use aethereal_bloomery_tree::{Tree, TreePath};
+        use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN, StagePinLayer, StagePinned};
+        use aethereal_data::{KindName, text};
+        use aethereal_ui::DefaultPin as _;
+
+        let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
+        let mut harness = launch_with_boot(Arc::clone(vault), 1_000, settings)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let fresh_pong = crate::Pong::WASM.to_vec();
+        let journal = harness.root::<Journal>();
+        for payload in [&stale_wasm, &fresh_pong] {
+            let blob = harness.put(payload.clone())?;
+            let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(blob) })?;
+            assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+        }
+
+        let mut batch = Batch::new();
+        let tree = batch.stage(&Tree::new(BTreeMap::new()))?;
+        let analyse = batch.stage(&Blob(b"analyse".to_vec()))?;
+        let emit = batch.stage(&Blob(b"emit".to_vec()))?;
+        let link = batch.stage(&Blob(b"link".to_vec()))?;
+        let toolchain = batch.stage(&SabiToolchain { analyse, emit, link })?;
+        let base = batch.stage(&BaseLayer {
+            triple: text!("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: Vec::new(),
+            artifacts: Vec::new(),
+        })?;
+        let graph = batch.stage(&BuildGraph {
+            target: text!("my_pong"),
+            crates: vec![CrateNode {
+                name: text!("my_pong"),
+                crate_type: CrateType::Cdylib,
+                edition: text!("2024"),
+                source_root: TreePath::parse("my_pong").ok(),
+                root_file: TreePath::parse("src/lib.rs").expect("valid root_file"),
+                cfgs: Vec::new(),
+                env: Vec::new(),
+                deps: Vec::new(),
+                extra_args: Vec::new(),
+            }],
+        })?;
+        let stale_ref = batch.stage(&Blob(stale_wasm))?;
+        let fresh_pong_ref = batch.stage(&Blob(fresh_pong))?;
+
+        if seed_sabi_heads {
+            batch.event(&SABI_TOOLCHAIN.move_to(toolchain).into_event(), Cause::Seed)?;
+            batch.event(&BASE_LAYER.move_to(base).into_event(), Cause::Seed)?;
+        }
+
+        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let build_req_seq = Seq::new(
+            head.value()
+                + if seed_sabi_heads {
+                    3
+                } else {
+                    1
+                },
+        );
+        batch.event(&BuildRequested { target: text!("my_pong"), tree, toolchain, base, graph }, Cause::Seed)?;
+        batch.event(
+            &BuildCompleted {
+                build: build_req_seq,
+                target: text!("my_pong"),
+                wasm: stale_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 0,
+                ran_steps: 2,
+            },
+            Cause::Seed,
+        )?;
+        batch.event(
+            &StagePinned {
+                name: text!("stage-1"),
+                kind: KindName::new("bloomery.pong"),
+                layer: StagePinLayer::Board,
+                at: None,
+                modules: vec![stale_ref],
+            },
+            Cause::Seed,
+        )?;
+
+        let batch_bytes = harness.put(to_bytes(&batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        drop(harness);
+
+        Ok(SeededStaleStage { tree, toolchain, base, graph, fresh_pong_ref })
+    }
+
+    #[test]
+    fn boot_auto_rebuilds_incompatible_stage_without_detached_fault_and_persists_pin() -> Result<(), Unheard> {
+        // Catches an upgraded Studio emitting a red Detached fault for a stale user-stage `.wasm` that fails Library
+        // publish, failing to auto-rebuild & pin it live, or failing to persist a refreshed StagePinned so the next
+        // cold restart pins immediately without rebuilding again.
+        use aethereal_data::KindName;
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
+
+        let vault = Arc::new(Memory::default());
+        let seeded = seed_journal_with_stale_stage(&vault, b"stale-pre-upgrade-wasm".to_vec(), true)?;
+
+        let mode = StubRebuildMode::Succeed {
+            wasm: seeded.fresh_pong_ref,
+            tree: seeded.tree,
+            toolchain: seeded.toolchain,
+            base: seeded.base,
+            graph: seeded.graph,
+        };
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+        let stages = booted(&mut harness);
+        assert_eq!(stages.last(), Some(&Stage::Done));
+        assert!(stages.contains(&Stage::RebuildingStages), "Boot entered background RebuildingStages");
+
+        let probe = harness.root::<BootProbe>();
+        assert!(
+            harness.state(probe)?.faults.is_empty(),
+            "auto-rebuilt stale stage must not emit a red Detached StageRuntimeFault: {:?}",
+            harness.state(probe)?.faults
+        );
+        assert_eq!(
+            harness.state(probe)?.hits,
+            vec![RebuildToolHit::Plan, RebuildToolHit::Request, RebuildToolHit::Wait],
+            "stale stage must be rebuilt exactly once via plan_crate_graph -> request_build -> wait_for_build"
+        );
+
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        let pinned = screens
+            .iter()
+            .find(|screen| screen.name == PinName::new("stage-1"))
+            .expect("rebuilt stage-1 must be pinned live onto CorkBoard");
+        assert_eq!(pinned.kind, KindName::new("bloomery.pong"));
+        assert_eq!(pinned.layer, PinLayer::Board);
+        drop(harness);
+
+        // Cold restart #3 WITHOUT any rebuild tools: must restore directly from the refreshed StagePinned immediately!
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 3_000, BootSettings::default(), None)?;
+        let stages = booted(&mut harness);
+        assert_eq!(stages.last(), Some(&Stage::Done));
+        assert!(
+            !stages.contains(&Stage::RebuildingStages),
+            "subsequent cold restart must pin directly from refreshed StagePinned without rebuilding"
+        );
+        let probe = harness.root::<BootProbe>();
+        assert!(harness.state(probe)?.faults.is_empty());
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("stage-1")));
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_auto_rebuilds_when_pin_screen_refuses_compatibility_mismatch() -> Result<(), Unheard> {
+        // Catches a stale `.wasm` that passes Library::PublishBytes but fails CorkBoard::PinScreen with a compatibility
+        // refusal (NoHead / Missing / Nonconforming / Config) emitting Detached instead of queuing a Sabi rebuild.
+        use aethereal_data::KindName;
+        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+
+        let vault = Arc::new(Memory::default());
+        // Scratchpad::WASM publishes into Library cleanly, but does not export `bloomery.pong`, so PinScreen refuses
+        // with `Refused::NoHead` ("no code is published for `bloomery.pong`"), exercising handle_restore_pinned.
+        let seeded = seed_journal_with_stale_stage(&vault, crate::Scratchpad::WASM.to_vec(), true)?;
+
+        let mode = StubRebuildMode::Succeed {
+            wasm: seeded.fresh_pong_ref,
+            tree: seeded.tree,
+            toolchain: seeded.toolchain,
+            base: seeded.base,
+            graph: seeded.graph,
+        };
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+        let stages = booted(&mut harness);
+        assert_eq!(stages.last(), Some(&Stage::Done));
+        assert!(stages.contains(&Stage::RebuildingStages));
+
+        let probe = harness.root::<BootProbe>();
+        assert!(
+            harness.state(probe)?.faults.is_empty(),
+            "PinScreen compatibility refusal recovered by auto-rebuild must not emit StageRuntimeFault: {:?}",
+            harness.state(probe)?.faults
+        );
+        assert_eq!(
+            harness.state(probe)?.hits,
+            vec![RebuildToolHit::Plan, RebuildToolHit::Request, RebuildToolHit::Wait]
+        );
+
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        let pinned = screens
+            .iter()
+            .find(|screen| screen.name == PinName::new("stage-1"))
+            .expect("stage-1 pinned live after PinScreen refusal triggered auto-rebuild");
+        assert_eq!(pinned.kind, KindName::new("bloomery.pong"));
+        assert_eq!(pinned.layer, PinLayer::Board);
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_auto_rebuild_attempts_at_most_once_and_reports_fault_when_rebuild_fails() -> Result<(), Unheard> {
+        // Catches infinite rebuild loops or silent hangs when a stale stage's Sabi auto-rebuild fails to compile.
+        use aethereal_data::text;
+        use aethereal_ui::{ListScreens, ScreenList};
+
+        let vault = Arc::new(Memory::default());
+        let seeded = seed_journal_with_stale_stage(&vault, b"stale-pre-upgrade-wasm".to_vec(), true)?;
+
+        let mode = StubRebuildMode::Fail {
+            failed_crate: text!("my_pong"),
+            detail: text!("type mismatch after upgrade"),
+            tree: seeded.tree,
+            toolchain: seeded.toolchain,
+            base: seeded.base,
+            graph: seeded.graph,
+        };
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let probe = harness.root::<BootProbe>();
+        let hits = harness.state(probe)?.hits.clone();
+        assert_eq!(
+            hits,
+            vec![RebuildToolHit::Plan, RebuildToolHit::Request, RebuildToolHit::Wait],
+            "failed auto-rebuild must be attempted at most once per boot"
+        );
+        let faults = harness.state(probe)?.faults.clone();
+        assert_eq!(faults.len(), 1, "failed auto-rebuild must fall back to one actionable fault");
+        assert!(
+            faults[0].detail.as_str().contains("type mismatch after upgrade"),
+            "fault detail must surface rebuild failure reason: {}",
+            faults[0].detail
+        );
+
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("desk")));
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("void")));
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_falls_back_cleanly_when_sabi_toolchain_is_unseeded() -> Result<(), Unheard> {
+        // Catches Boot hanging while waiting for BuildView/SabiSeed in headless or test launches where Sabi is not
+        // seeded.
+        let vault = Arc::new(Memory::default());
+        let seeded = seed_journal_with_stale_stage(&vault, b"stale-pre-upgrade-wasm".to_vec(), false)?;
+
+        let mode = StubRebuildMode::Succeed {
+            wasm: seeded.fresh_pong_ref,
+            tree: seeded.tree,
+            toolchain: seeded.toolchain,
+            base: seeded.base,
+            graph: seeded.graph,
+        };
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let probe = harness.root::<BootProbe>();
+        assert!(
+            harness.state(probe)?.hits.is_empty(),
+            "must not invoke Sabi build tools when toolchain/BASE_LAYER are unseeded"
+        );
+        let faults = harness.state(probe)?.faults.clone();
+        assert_eq!(faults.len(), 1, "unseeded Sabi fallback must emit one actionable warning");
+        assert!(
+            faults[0].detail.as_str().contains("not seeded"),
+            "fault detail should explain Sabi is not seeded: {}",
+            faults[0].detail
+        );
 
         Ok(())
     }

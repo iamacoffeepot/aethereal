@@ -19,7 +19,7 @@ mod tools;
 
 pub use seed::{
     Appending as SeedAppending, BaseSource, Bundle, Keeping, Laid, MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed,
-    Preparing, Programs, ProgramsFile, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedSettings, SeedOutcome,
-    SeedSource, SeedStage, Seeded, SetSource, ToolchainSource, gunzip, load, seeded,
+    Preparing, Programs, ProgramsFile, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedReady, SabiSeedSettings,
+    SeedOutcome, SeedSource, SeedStage, Seeded, SetSource, ToolchainSource, WaitSabiSeed, gunzip, load, seeded,
 };
 pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying, Reading};

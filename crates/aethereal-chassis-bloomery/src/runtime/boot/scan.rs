@@ -2,9 +2,10 @@
 
 use super::super::queue::resolve_stage_pin_layer;
 use super::super::release::{ACTIVE_REACTORS, DEPLOYED_SOURCE, RELEASE_HEAD, Release};
-use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref};
+use aethereal_bloomery_build::{BuildCompleted, BuildGraph, BuildRequested};
+use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref, Seq};
 use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled};
-use aethereal_bloomery_tree::Commit;
+use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{AgentCreated, AgentRescoped, AgentScope, BuildDeployed, StagePinLayer, StagePinned};
 use aethereal_data::{Budget, Digest, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json, text};
 use aethereal_ui::{PinLayer, PinName, PinnedScreen};
@@ -46,6 +47,26 @@ pub enum DeployedHead {
     At(Ref<Commit>),
 }
 
+/// Provenance of one Sabi-built `.wasm` module recovered from [`BuildRequested`] + [`BuildCompleted`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.build_source_origin")]
+pub struct BuildSourceOrigin {
+    pub target: Str,
+    pub tree: Ref<Tree>,
+    pub graph: Ref<BuildGraph>,
+}
+
+/// Source provenance used by [`Boot`](super::Boot) to rebuild an incompatible restored stage against the current
+/// `BASE_LAYER`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.rebuild_source")]
+pub enum RebuildSource {
+    /// Original Sabi build request that produced the deployed `.wasm` module.
+    Build(BuildSourceOrigin),
+    /// Fallback source tree + `crate_dir` recovered from deploy history and `submit_patch` metadata.
+    CrateDir { tree: Ref<Tree>, crate_dir: Str },
+}
+
 /// Legacy pin hint extracted from historical `submit_patch` or `pin_screen` tool calls when a journal predates
 /// [`StagePinned`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -55,6 +76,15 @@ pub struct LegacyPinHint {
     pub kind: Option<KindName>,
     pub layer: Option<PinLayer>,
     pub at: Option<u32>,
+}
+
+/// `crate_dir` hint extracted from settled `submit_patch` tool calls for fallback source recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.legacy_crate_dir_hint")]
+pub struct LegacyCrateDirHint {
+    pub crate_dir: Str,
+    pub pin_name: Option<PinName>,
+    pub kind: Option<KindName>,
 }
 
 /// One pin to restore onto `CorkBoard` after its module group is published into `Library`.
@@ -73,6 +103,9 @@ pub struct RestoredPin {
 pub struct RestoredStageGroup {
     pub modules: Vec<Ref<Blob>>,
     pub pins: Vec<RestoredPin>,
+    /// Source provenance matching `modules` 1:1 when every module in the group can be rebuilt against the current
+    /// `BASE_LAYER`; empty when source provenance is unavailable.
+    pub rebuild_sources: Vec<RebuildSource>,
 }
 
 /// Folded journal state collected by [`Boot`](super::Boot) in one sequential scan before seeding, refreshing, or
@@ -87,6 +120,10 @@ pub struct JournalScanState {
     pub stage_pins: BTreeMap<Str, StagePinned>,
     pub project_stages: Vec<Str>,
     pub legacy_pin_hints: Vec<LegacyPinHint>,
+    pub legacy_crate_dirs: Vec<LegacyCrateDirHint>,
+    pub build_requests: BTreeMap<Seq, BuildSourceOrigin>,
+    pub module_origins: BTreeMap<Ref<Blob>, BuildSourceOrigin>,
+    pub module_trees: BTreeMap<Ref<Blob>, Ref<Tree>>,
 }
 
 impl JournalScanState {
@@ -94,9 +131,12 @@ impl JournalScanState {
     pub fn apply_page(&mut self, page: &[Entry]) {
         let empty = BTreeMap::new();
         for entry in page {
+            let seq = entry.seq;
             let _ = entry
                 .dispatch(&empty)
                 .on(|moved: HeadMoved| self.on_head_moved(moved))
+                .on(|requested: BuildRequested| self.on_build_requested(seq, requested))
+                .on(|completed: BuildCompleted| self.on_build_completed(&completed))
                 .on(|deployed: BuildDeployed| self.on_build_deployed(deployed))
                 .on(|pinned: StagePinned| self.on_stage_pinned(pinned))
                 .on(|created: AgentCreated| self.record_project_scope(&created.scope))
@@ -131,8 +171,9 @@ impl JournalScanState {
                 used_names.insert(Str::copy_str(pin_name.key().as_str()));
                 vec![RestoredPin { name: pin_name, kind: pinned.kind.clone(), layer, at: pinned.at }]
             };
+            let rebuild_sources = self.resolve_rebuild_sources(&pinned.modules, &pins);
             covered_kinds.insert(pinned.kind.clone());
-            groups.push(RestoredStageGroup { modules: pinned.modules.clone(), pins });
+            groups.push(RestoredStageGroup { modules: pinned.modules.clone(), pins, rebuild_sources });
         }
 
         let DeployedHead::At(deployed_commit) = self.deployed_head else {
@@ -160,7 +201,8 @@ impl JournalScanState {
             pins.push(pin);
         }
 
-        groups.push(RestoredStageGroup { modules: deployed.modules.clone(), pins });
+        let rebuild_sources = self.resolve_rebuild_sources(&deployed.modules, &pins);
+        groups.push(RestoredStageGroup { modules: deployed.modules.clone(), pins, rebuild_sources });
         groups
     }
 
@@ -178,9 +220,23 @@ impl JournalScanState {
         }
     }
 
+    fn on_build_requested(&mut self, seq: Seq, requested: BuildRequested) {
+        self.build_requests
+            .insert(seq, BuildSourceOrigin { target: requested.target, tree: requested.tree, graph: requested.graph });
+    }
+
+    fn on_build_completed(&mut self, completed: &BuildCompleted) {
+        if let Some(origin) = self.build_requests.get(&completed.build).cloned() {
+            self.module_origins.insert(completed.wasm, origin);
+        }
+    }
+
     fn on_build_deployed(&mut self, deployed: BuildDeployed) {
         if deployed.builds.is_empty() {
             self.stage_pins.clear();
+        }
+        for &module in &deployed.modules {
+            self.module_trees.insert(module, deployed.tree);
         }
         self.deploys_by_commit.insert(deployed.commit, deployed);
     }
@@ -223,9 +279,60 @@ impl JournalScanState {
         } else {
             parse_pin_hint_value(&tree, tree.root())
         };
+        if tool == "submit_patch" {
+            if let Some(crate_dir) = tree.member(*root_span, "crate_dir").and_then(json_str) {
+                let trimmed = crate_dir.trim();
+                if !trimmed.is_empty() {
+                    self.legacy_crate_dirs.push(LegacyCrateDirHint {
+                        crate_dir: Str::copy_str(trimmed),
+                        pin_name: hint.as_ref().map(|pin| pin.name.clone()),
+                        kind: hint.as_ref().and_then(|pin| pin.kind.clone()),
+                    });
+                }
+            }
+        }
         if let Some(hint) = hint {
             self.legacy_pin_hints.push(hint);
         }
+    }
+
+    fn resolve_rebuild_sources(&self, modules: &[Ref<Blob>], pins: &[RestoredPin]) -> Vec<RebuildSource> {
+        if modules.is_empty() {
+            return Vec::new();
+        }
+        let mut resolved = Vec::with_capacity(modules.len());
+        for &module in modules {
+            if let Some(origin) = self.module_origins.get(&module) {
+                resolved.push(RebuildSource::Build(origin.clone()));
+            } else if modules.len() == 1 {
+                let Some(&tree) = self.module_trees.get(&module) else {
+                    return Vec::new();
+                };
+                let Some(crate_dir) = self.find_crate_dir_hint(pins) else {
+                    return Vec::new();
+                };
+                resolved.push(RebuildSource::CrateDir { tree, crate_dir });
+            } else {
+                return Vec::new();
+            }
+        }
+
+        resolved
+    }
+
+    fn find_crate_dir_hint(&self, pins: &[RestoredPin]) -> Option<Str> {
+        for pin in pins {
+            if let Some(found) = self
+                .legacy_crate_dirs
+                .iter()
+                .rev()
+                .find(|hint| hint.pin_name.as_ref() == Some(&pin.name) || hint.kind.as_ref() == Some(&pin.kind))
+            {
+                return Some(found.crate_dir.clone());
+            }
+        }
+
+        None
     }
 
     fn recover_legacy_pin(&self, kind: &KindName, sole_kind: bool, used_names: &mut BTreeSet<Str>) -> RestoredPin {

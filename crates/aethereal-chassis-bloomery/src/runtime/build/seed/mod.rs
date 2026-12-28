@@ -20,7 +20,7 @@ pub use source::{
     gunzip, load, seeded,
 };
 
-use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Level, Top, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Held, Level, Reply, Top, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Ref, Seq, Stage as Keep, StagePayload,
@@ -291,11 +291,52 @@ pub struct Appending;
 #[kind(name = "bloomery.sabi_seed.preparing")]
 pub struct Preparing;
 
+/// Asks [`SabiSeed`] to answer once startup seeding has settled (or immediately if it has already settled).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.wait")]
+pub struct WaitSabiSeed;
+
+/// Settled startup outcome answered to [`WaitSabiSeed`], including the target toolchain and base layer references when
+/// configured.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.ready")]
+pub struct SabiSeedReady {
+    /// How startup seeding settled.
+    pub outcome: SeedOutcome,
+    /// Target toolchain reference laid down by the seed, if any.
+    pub toolchain: Option<Ref<SabiToolchain>>,
+    /// Target base layer reference laid down by the seed, if any.
+    pub base: Option<Ref<BaseLayer>>,
+}
+
+/// Target toolchain and base layer references recorded once startup seeding settles.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.settled_refs")]
+enum SettledRefs {
+    #[default]
+    Unset,
+    Recorded {
+        toolchain: Option<Ref<SabiToolchain>>,
+        base: Option<Ref<BaseLayer>>,
+    },
+}
+
+impl SettledRefs {
+    const fn refs(&self) -> (Option<Ref<SabiToolchain>>, Option<Ref<BaseLayer>>) {
+        match self {
+            Self::Unset => (None, None),
+            Self::Recorded { toolchain, base } => (*toolchain, *base),
+        }
+    }
+}
+
 /// Seeds Sabi's toolchain and a base layer in the journal as a launch begins, when `--sabi.…` names where from.
-#[derive(Debug, Bound)]
+#[derive(Bound)]
 #[kind(name = "bloomery.sabi_seed")]
 pub struct SabiSeed {
     stage: SeedStage,
+    settled: SettledRefs,
+    waiters: Vec<Held<SabiSeedReady>>,
 }
 
 impl SabiSeed {
@@ -326,16 +367,35 @@ impl SabiSeed {
     /// Reads and lays out the seed when one is named.
     fn begin(config: SabiSeedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let Some(source) = config.source else {
-            return Ok(Self { stage: SeedStage::Done(SeedOutcome::Unconfigured) });
+            return Ok(Self {
+                stage: SeedStage::Done(SeedOutcome::Unconfigured),
+                settled: SettledRefs::Unset,
+                waiters: Vec::new(),
+            });
         };
         let Ok(preparer) = turn.spawn::<SabiSeedPreparer>(&(), SabiSeedPreparerConfig) else {
             return Ok(Self {
                 stage: SeedStage::Done(SeedOutcome::Failed { detail: text!("the seed preparer could not start") }),
+                settled: SettledRefs::Unset,
+                waiters: Vec::new(),
             });
         };
         turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing)?;
 
-        Ok(Self { stage: SeedStage::Preparing })
+        Ok(Self { stage: SeedStage::Preparing, settled: SettledRefs::Unset, waiters: Vec::new() })
+    }
+
+    /// Answers immediately once seeding has settled, or holds the caller until startup seeding completes.
+    #[request]
+    fn wait_ready(&mut self, _: WaitSabiSeed, turn: &mut Turn<'_, Self>) -> Result<Reply<SabiSeedReady>, Fault> {
+        if let SeedStage::Done(outcome) = &self.stage {
+            let (toolchain, base) = self.settled.refs();
+            return Ok(Reply::Now(SabiSeedReady { outcome: outcome.clone(), toolchain, base }));
+        }
+        let (held, later) = turn.hold();
+        self.waiters.push(held);
+
+        Ok(Reply::Later(later))
     }
 
     /// The seed, laid out: the log is read for where its heads point.
@@ -419,8 +479,7 @@ impl SabiSeed {
 
         if is_in_place {
             turn.log(Level::Info, "sabi seed already in place");
-            self.stage = SeedStage::Done(SeedOutcome::InPlace);
-            return Ok(());
+            return self.finish(SeedOutcome::InPlace, laid.toolchain, laid.base, turn);
         }
 
         self.stage = SeedStage::Keeping { laid, head, in_flight: 0 };
@@ -459,9 +518,10 @@ impl SabiSeed {
         };
         match answered {
             Answered::Yes(Appended::Committed { first, .. }) => {
+                let toolchain = laid.toolchain;
+                let base = laid.base;
                 turn.log(Level::Info, format_args!("sabi seed appended seq={first:?}"));
-                self.stage = SeedStage::Done(SeedOutcome::Seeded { first });
-                Ok(())
+                self.finish(SeedOutcome::Seeded { first }, toolchain, base, turn)
             }
             // Another writer moved the log: the heads are read again, as it may have moved them.
             Answered::Yes(Appended::HeadMoved { .. }) => {
@@ -511,10 +571,33 @@ impl SabiSeed {
         Ok(())
     }
 
+    /// Transitions seeding to `Done` and answers every parked [`WaitSabiSeed`] caller.
+    fn finish(
+        &mut self,
+        outcome: SeedOutcome,
+        toolchain: Option<Ref<SabiToolchain>>,
+        base: Option<Ref<BaseLayer>>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.settled = SettledRefs::Recorded { toolchain, base };
+        self.stage = SeedStage::Done(outcome.clone());
+        let reply = SabiSeedReady { outcome, toolchain, base };
+        for held in self.waiters.drain(..) {
+            turn.answer(held, &reply)?;
+        }
+
+        Ok(())
+    }
+
     /// Ends the launch's seeding as failed, saying why.
     fn fail(&mut self, detail: Str, turn: &mut Turn<'_, Self>) {
         turn.log(Level::Error, format_args!("sabi seed failed: {detail}"));
-        self.stage = SeedStage::Done(SeedOutcome::Failed { detail });
+        let outcome = SeedOutcome::Failed { detail };
+        self.stage = SeedStage::Done(outcome.clone());
+        let reply = SabiSeedReady { outcome, toolchain: None, base: None };
+        for held in self.waiters.drain(..) {
+            let _ = turn.answer(held, &reply);
+        }
     }
 }
 
