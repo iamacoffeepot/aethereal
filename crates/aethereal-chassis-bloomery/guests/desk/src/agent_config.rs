@@ -1,14 +1,17 @@
 //! Dynamic `(profile, model, effort)` picker, queued mid-turn config handoff, runtime hibernation/LRU preferences,
 //! and full-stage `StageLens::History` browser logic for [`Desk`].
 
-use super::Desk;
 use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
 use super::items::{
     ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label,
 };
-use aethereal_actor::{Fault, Turn};
+use super::live::DeskModelQuery;
+use super::{Desk, ModelProbeStatus};
+use aethereal_actor::{Answered, Fault, Tick, Turn, path};
+use aethereal_bloomery_acp::{AcpSessions, ProfileModels, QueryProfileModels};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles;
+use aethereal_bloomery_llm::AgentProfileName;
 use aethereal_bloomery_stage::{
     AgentId, StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
     StageHibernationPolicy, StageThoughtLevel,
@@ -16,6 +19,7 @@ use aethereal_bloomery_stage::{
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::SvgSource;
+use core::f32::consts::TAU;
 use core::mem;
 
 impl Desk {
@@ -50,7 +54,7 @@ impl Desk {
     }
 
     /// Effective model catalog for the active provider: live ACP-reported models on this session, else cached live
-    /// models for this provider profile, else the built-in fallback catalog for known providers.
+    /// models for this provider profile. Never synthesizes hardcoded fallback model names.
     #[must_use]
     pub fn effective_available_models(&self) -> Vec<Str> {
         if !self.session_capabilities.available_models.is_empty() {
@@ -63,7 +67,144 @@ impl Desk {
                 return cached.clone();
             }
         }
-        fallback_models_for_profile(profile.as_str()).iter().map(|model| Str::from_static(model)).collect()
+        Vec::new()
+    }
+
+    /// Whether the active provider's live ACP model catalog is still loading (not yet reported and not errored).
+    #[must_use]
+    pub fn is_loading_models(&self) -> bool {
+        if self.is_sandbox()
+            || self.agent_notice.is_severe()
+            || self.effective_model_choice().as_str().is_some()
+            || !self.effective_available_models().is_empty()
+        {
+            return false;
+        }
+        let profile = self.effective_profile_name();
+        let key = normalize_profile_key(profile.as_str());
+        self.runtime_sync
+            .model_probes
+            .iter()
+            .find(|(existing, _)| existing == &key)
+            .is_some_and(|(_, status)| matches!(status, ModelProbeStatus::Loading | ModelProbeStatus::AwaitingStream))
+    }
+
+    /// Whether any live `QueryProfileModels` RPC is currently in flight to `AcpSessions` (drives spinner animation).
+    #[must_use]
+    pub fn has_in_flight_model_probe(&self) -> bool {
+        self.runtime_sync.model_probes.iter().any(|(_, status)| *status == ModelProbeStatus::Loading)
+    }
+
+    /// Whether the model picker popover should display its quiet `"Loading models…"` spinner row.
+    #[must_use]
+    pub fn show_model_loading_row(&self) -> bool {
+        self.is_loading_models()
+    }
+
+    /// Whether the model picker popover should display the selectable model list.
+    #[must_use]
+    pub fn show_model_picker_list(&self) -> bool {
+        !self.is_loading_models()
+    }
+
+    /// Minimal circular loading arc SVG shown beside `"Loading…"` while awaiting live ACP models.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn model_spinner_icon(&self) -> SvgSource {
+        marks::spinner()
+    }
+
+    /// Quantized rotation angle in radians for the inline model-loading spinner (`1.0s` full turn at 8 Hz).
+    #[must_use]
+    pub fn model_spinner_angle(&self) -> f32 {
+        const SPINNER_CYCLE_NANOS: u64 = 1_000_000_000;
+        if !self.has_in_flight_model_probe() {
+            return 0.0;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let phase = (self.animation_nanos() % SPINNER_CYCLE_NANOS) as f32 / SPINNER_CYCLE_NANOS as f32;
+        phase * TAU
+    }
+
+    /// Clears any loading/unavailable probe status once live ACP models arrive for `profile`.
+    pub fn clear_profile_model_probe(&mut self, profile: &str) {
+        let key = normalize_profile_key(profile);
+        self.runtime_sync.model_probes.retain(|(existing, _)| existing != &key);
+    }
+
+    /// Marks `profile`'s live model catalog unavailable so the loading spinner settles quietly to `"Default"`.
+    pub fn mark_profile_models_unavailable(&mut self, profile: &str) {
+        let key = normalize_profile_key(profile);
+        self.set_profile_model_probe_status(&key, ModelProbeStatus::Unavailable);
+    }
+
+    fn set_profile_model_probe_status(&mut self, key: &Str, status: ModelProbeStatus) {
+        if let Some((_, slot)) = self.runtime_sync.model_probes.iter_mut().find(|(existing, _)| existing == key) {
+            *slot = status;
+        } else {
+            self.runtime_sync.model_probes.push((key.clone(), status));
+        }
+    }
+
+    /// Queries `AcpSessions` for `profile`'s real live model catalog when not yet cached and not already probed.
+    pub fn ensure_profile_models_queried(&mut self, profile: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        let key = normalize_profile_key(profile);
+        if self.provider_model_catalog.iter().any(|(existing, models)| existing == &key && !models.is_empty()) {
+            self.clear_profile_model_probe(key.as_str());
+            return Ok(());
+        }
+        if self.runtime_sync.model_probes.iter().any(|(existing, _)| existing == &key) {
+            return Ok(());
+        }
+        let Ok(agent_profile) = AgentProfileName::parse(key.as_str()) else {
+            return Ok(());
+        };
+        self.set_profile_model_probe_status(&key, ModelProbeStatus::Loading);
+        turn.subscribe::<Tick>();
+        turn.to(path::<AcpSessions>(()))
+            .ask(&QueryProfileModels { profile: agent_profile }, &DeskModelQuery { profile: key })?;
+        Ok(())
+    }
+
+    /// Handles the live `AcpSessions::QueryProfileModels` reply for `query.profile`.
+    pub fn on_profile_models_queried(&mut self, answered: Answered<ProfileModels>, query: &DeskModelQuery) {
+        match answered {
+            Answered::Yes(ProfileModels::Known { profile, current, available }) => {
+                let models: Vec<Str> = available.iter().map(|model| Str::copy_str(model.as_str())).collect();
+                if !models.is_empty() {
+                    self.cache_provider_models(profile.as_str(), &models);
+                }
+                self.clear_profile_model_probe(profile.as_str());
+                let active_key = normalize_profile_key(self.effective_profile_name().as_str());
+                if active_key == normalize_profile_key(profile.as_str())
+                    && self.session_capabilities.available_models.is_empty()
+                {
+                    self.session_capabilities.profile = Str::copy_str(profile.as_str());
+                    if let Some(current_id) = current {
+                        self.session_capabilities.current_model =
+                            SessionModelChoice::Explicit(Str::copy_str(current_id.as_str()));
+                    }
+                    self.session_capabilities.available_models = models;
+                }
+            }
+            Answered::Yes(ProfileModels::AuthRequired { profile, .. } | ProfileModels::Unavailable { profile, .. }) => {
+                self.mark_profile_models_unavailable(profile.as_str());
+            }
+            Answered::No(_) => {
+                // No `AcpSessions` actor is mounted (such as a standalone UI bench): stay in `AwaitingStream` so the
+                // UI shows `"Loading…"` until a live `SessionConnected` event arrives without burning idle `Tick`s.
+                let already_known = self
+                    .provider_model_catalog
+                    .iter()
+                    .any(|(existing, models)| existing == &query.profile && !models.is_empty());
+                if !already_known {
+                    self.set_profile_model_probe_status(&query.profile, ModelProbeStatus::AwaitingStream);
+                }
+            }
+        }
     }
 
     /// Effective profile name for the active chat (selected override, active agent profile, reported profile, or first).
@@ -259,15 +400,19 @@ impl Desk {
         }
     }
 
-    /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`gemini-2.5-pro` / `Default`).
+    /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`<live model>`, `"Loading…"`, or `"Default"`).
     #[must_use]
     pub fn composer_model_label(&self) -> Str {
         if let Some(model_name) = self.effective_model_choice().as_str() {
             return compact_model_label(model_name);
         }
-        self.effective_available_models()
-            .first()
-            .map_or_else(|| Str::from_static("Default"), |first| compact_model_label(first.as_str()))
+        if let Some(first) = self.effective_available_models().first() {
+            return compact_model_label(first.as_str());
+        }
+        if self.is_loading_models() {
+            return Str::from_static("Loading…");
+        }
+        Str::from_static("Default")
     }
 
     /// Muted-gray effort label shown beside the model name (`High` / `Med` / `Low`).
@@ -295,6 +440,9 @@ impl Desk {
         let current_effort = self.effort;
         let models = self.effective_available_models();
         if models.is_empty() {
+            if self.is_loading_models() {
+                return Vec::new();
+            }
             return vec![ModelSubmenuItem {
                 id: 0,
                 label: Str::from_static("Default"),
@@ -436,6 +584,9 @@ impl Desk {
                 }
                 draft.model = model.clone();
                 draft.effort = effort;
+            }
+            if !profile.is_empty() {
+                self.ensure_profile_models_queried(profile.as_str(), turn)?;
             }
             return Ok(());
         }
@@ -791,18 +942,5 @@ pub fn provider_vendor_subtitle(profile: &str) -> Str {
         "claude" => Str::from_static("Anthropic"),
         "codex" => Str::from_static("OpenAI"),
         _ => Str::empty(),
-    }
-}
-
-/// Built-in fallback model catalog per provider profile used before a live ACP session reports `available_models`
-/// (such as on initial startup or brand-new Draft tabs).
-#[must_use]
-pub fn fallback_models_for_profile(profile: &str) -> &'static [&'static str] {
-    match profile.trim().to_ascii_lowercase().as_str() {
-        "" | "agy" | "antigravity" => &["gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-5", "claude-opus-4-5"],
-        "claude" => &["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
-        "codex" => &["gpt-5.3-codex", "o3", "o4-mini"],
-        "gemini" => &["gemini-2.5-pro", "gemini-2.5-flash"],
-        _ => &[],
     }
 }

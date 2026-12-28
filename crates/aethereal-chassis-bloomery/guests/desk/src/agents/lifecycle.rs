@@ -517,6 +517,9 @@ impl Desk {
     pub fn recover_active_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_detached = self.agent_notice.is_detached();
         self.agent_notice = AgentConnectionNotice::Healthy;
+        let active_profile = self.effective_profile_name();
+        self.clear_profile_model_probe(active_profile.as_str());
+        self.ensure_profile_models_queried(active_profile.as_str(), turn)?;
         if let ActiveAgent::Agent(agent_id) = self.active_agent {
             if is_detached {
                 let action = StageAgentAction::OpenGeneration {

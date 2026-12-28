@@ -4,11 +4,11 @@ use crate::Desk;
 use crate::canvas::ResizeHandle;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, agent_notice_action_btn,
-    agent_rename_bar, agent_rename_input, archived_project_row, archived_project_title, archived_restore_btn,
-    archived_restore_text, full_width_popup, horizontal_rim, project_action_btn, project_chevron_btn, project_group,
-    project_meta_text, project_row_content, project_row_inner, project_row_shell, project_select_btn,
-    project_subtab_btn, project_subtab_guide, project_subtab_text, project_subtabs_col, project_subtabs_wrap,
-    project_swarm_badge, project_swarm_badge_text, project_title_text, projects_archived_footer,
+    agent_notice_action_text, agent_rename_bar, agent_rename_input, archived_project_row, archived_project_title,
+    archived_restore_btn, archived_restore_text, full_width_popup, horizontal_rim, project_action_btn,
+    project_chevron_btn, project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell,
+    project_select_btn, project_subtab_btn, project_subtab_guide, project_subtab_text, project_subtabs_col,
+    project_subtabs_wrap, project_swarm_badge, project_swarm_badge_text, project_title_text, projects_archived_footer,
     projects_archived_label, projects_archived_list, projects_archived_toggle, projects_new_btn,
     projects_new_menu_caption, projects_new_text, projects_sidebar_body, projects_sidebar_header,
     projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle,
@@ -27,10 +27,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                     name: projects_new_btn,
                     side: Side::Below,
                     inside: Inside::Closes,
-                    style: projects_new_btn(self.projects_sidebar_width_pixels()) {
-                        hover_background: self.projects_new_hover_bg(),
-                        press_background: self.projects_new_press_bg(),
-                    },
+                    style: projects_new_btn(self.theme, self.projects_sidebar_width_pixels()),
                     Row { style: project_row_inner,
                         Text { style: projects_new_text(self.theme), "+ New Project" }
                     }
@@ -68,9 +65,9 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                     blur: Raises::Nothing,
                 }
                 Button {
-                    style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    style: agent_notice_action_btn(self.theme),
                     click => self.submit_project_rename(),
-                    Text { style: agent_dropdown_label(self.theme, true), "Save" }
+                    Text { style: agent_notice_action_text(self.theme, false), "Save" }
                 }
                 Button {
                     style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },

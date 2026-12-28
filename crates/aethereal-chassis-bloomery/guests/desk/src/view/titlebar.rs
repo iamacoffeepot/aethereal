@@ -55,10 +55,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                 }
                 Button {
                     name: projects_sidebar_btn,
-                    style: topbar_panel_toggle_btn(self.theme, self.projects_sidebar_open()) {
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
+                    style: topbar_panel_toggle_btn(self.theme, self.projects_sidebar_open()),
                     tooltip: "{self.projects_sidebar_tooltip()}",
                     tooltip_delay: self.tip_delay(),
                     tooltip_style: tip_box(self.theme),
@@ -284,10 +281,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                 }
                 Button {
                     name: right_panel_btn,
-                    style: topbar_panel_toggle_btn(self.theme, self.right_panel_open()) {
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
+                    style: topbar_panel_toggle_btn(self.theme, self.right_panel_open()),
                     tooltip: "{self.right_panel_tooltip()}",
                     tooltip_delay: self.tip_delay(),
                     tooltip_style: tip_box(self.theme),

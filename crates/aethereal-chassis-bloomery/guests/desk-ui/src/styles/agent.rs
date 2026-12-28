@@ -45,20 +45,24 @@ aethereal_ui::style! {
         text_flow: Flow::Ellipsis,
     }
 
-    /// Quiet icon/text control inside the agent bar (`📌`, `⤢`, `+`, `⋯`).
+    /// Quiet 1px neutral hairline icon/text control inside the agent bar (`+`, history, pop-out).
     pub agent_bar_icon_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
-        let fill_bg = if active {
-            palette.btn_bg
-        } else {
-            Colour::CLEAR
-        };
         width: 24,
         height: 24,
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         radius: 5,
-        background: fill_bg,
+        background: if active { palette.accent_bg } else { palette.btn_bg },
+        border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.btn_border },
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.ink_muted },
+        },
+        shrink: 0.0,
     }
 
     /// Label for text-glyph controls (`+`, `⋯`, `⤢`, `📌`) inside the agent bar.
@@ -194,51 +198,136 @@ pub fn agent_rename_input(theme: WorkbenchTheme) -> Style {
     }
 }
 
-/// Quiet non-blocking banner shown at the top of chat when an agent is Hibernated, Detached, Unavailable, or `AuthRequired`.
+/// Outer padding wrapper giving the inline agent notice banner breathing room inside the Chat pane.
+#[must_use]
+pub fn agent_notice_banner_wrap() -> Style {
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 8.0, 2.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Calm non-blocking banner shown at the top of chat when an agent is Hibernated, Detached, Unavailable, or `AuthRequired`.
 #[must_use]
 pub fn agent_notice_banner(theme: WorkbenchTheme, severe: bool) -> Style {
     let palette = chrome(theme);
     Style {
         width: Length::Share(1.0),
-        padding: pad(10.0, 10.0, 6.0, 6.0),
-        gap: gap(0.0, 8.0),
+        padding: pad(10.0, 10.0, 7.0, 7.0),
+        gap: gap(10.0, 0.0),
+        radius: 7.0,
         align_items: Alignment::Center,
+        justify_content: Distribute::SpaceBetween,
         background: if severe {
-            palette.stop_bg
+            palette.alert_bg
         } else {
             palette.tool_group_bg
         },
+        border: Border {
+            width: 1.0,
+            colour: if severe {
+                palette.alert_border
+            } else {
+                palette.card_border
+            },
+        },
+        shrink: 0.0,
         ..Style::default()
     }
 }
 
-/// Copy inside the degraded connection banner.
+/// Wrapping copy inside the degraded connection banner or read-only footer.
 #[must_use]
 pub fn agent_notice_text(theme: WorkbenchTheme, severe: bool) -> Style {
     let palette = chrome(theme);
     Style {
         grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
         font: Font::Sans,
-        font_size: 11.0,
+        font_size: 11.5,
         colour: if severe {
-            palette.stop_ink
+            palette.alert_ink
         } else {
             palette.ink_secondary
         },
+        text_flow: Flow::Wraps,
         ..Style::default()
     }
 }
 
-/// Compact recovery action button inside the degraded connection banner (`Continue from Journal` / `Retry`).
+/// Compact 1px hairline action button for inline rename `Save`, read-only footer actions, and `Open in Dock`.
 #[must_use]
 pub fn agent_notice_action_btn(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
     Style {
-        height: Length::Pixels(22.0),
-        padding: pad(8.0, 8.0, 0.0, 0.0),
+        height: Length::Pixels(24.0),
+        padding: pad(9.0, 9.0, 0.0, 0.0),
         align_items: Alignment::Center,
-        radius: 4.0,
+        justify_content: Distribute::Center,
+        radius: 5.0,
         background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Some(Border { width: 1.0, colour: palette.ink_muted }),
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Non-shrinking recovery hairline button (`Continue` / `Retry`) inside [`agent_notice_banner`].
+#[must_use]
+pub fn agent_notice_banner_btn(theme: WorkbenchTheme, severe: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        height: Length::Pixels(24.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        radius: 5.0,
+        background: if severe {
+            palette.alert_btn_bg
+        } else {
+            palette.btn_bg
+        },
+        border: Border {
+            width: 1.0,
+            colour: if severe {
+                palette.alert_btn_border
+            } else {
+                palette.btn_border
+            },
+        },
+        hover_border: Some(Border {
+            width: 1.0,
+            colour: if severe {
+                palette.alert_ink
+            } else {
+                palette.ink_muted
+            },
+        }),
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Non-clipping label inside [`agent_notice_banner_btn`] and [`agent_notice_action_btn`].
+#[must_use]
+pub fn agent_notice_action_text(theme: WorkbenchTheme, severe: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if severe {
+            palette.alert_ink
+        } else {
+            palette.ink_primary
+        },
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
         ..Style::default()
     }
 }
@@ -387,7 +476,7 @@ pub fn agent_timeline_kind(theme: WorkbenchTheme, is_error: bool) -> Style {
         font: Font::Mono,
         font_size: 10.0,
         colour: if is_error {
-            palette.stop_ink
+            palette.dot_danger
         } else {
             palette.ink_muted
         },
@@ -506,10 +595,16 @@ pub fn history_search_placeholder(theme: WorkbenchTheme) -> Style {
     }
 }
 
-/// Non-wrapping label for pill action buttons (`Open in Dock`, `Continue from Journal`, `Retry`).
+/// Non-wrapping label for pill action buttons (`Open in Dock`, `Continue`, `Retry`).
 #[must_use]
 pub fn agent_action_btn_text(theme: WorkbenchTheme) -> Style {
-    Style { font_size: 11.5, colour: chrome(theme).accent_ink, text_flow: Flow::Unbroken, ..Style::default() }
+    Style {
+        font_size: 11.5,
+        colour: chrome(theme).accent_ink,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+        ..Style::default()
+    }
 }
 
 /// Horizontal pure Agent Tab Bar row at the top of the Chat pane.

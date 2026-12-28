@@ -280,39 +280,43 @@ aethereal_ui::style! {
         gap: gap(5.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Compact uppercase language pill (`JSON`, `RUST`, `CODE`) inside an oversized code header.
+    /// Restrained monospaced 1px outline chip (`JSON`, `RUST`, `CODE`) inside an oversized code header.
     pub code_lang_pill(theme: WorkbenchTheme) {
         radius: 4.0,
         padding: pad(5.0, 5.0, 1.0, 1.0),
-        background: chrome(theme).chip_bg,
-        border: Border { width: 1.0, colour: chrome(theme).chip_border },
+        background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: chrome(theme).card_border },
         align_items: Alignment::Center,
         shrink: 0.0,
     }
     /// Language label inside `code_lang_pill`.
     pub code_lang_text(theme: WorkbenchTheme) {
         font: Font::Mono,
-        font_size: 11.0,
-        colour: chrome(theme).ink_primary,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
     }
     /// Compact line and byte count readout inside an oversized code header.
     pub code_stats_text(theme: WorkbenchTheme) {
         font: Font::Sans,
         font_size: 11.5,
-        colour: chrome(theme).ink_secondary,
+        colour: chrome(theme).ink_muted,
         grow: 1.0,
         shrink: 1.0,
         basis: Length::Pixels(0.0),
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
     }
-    /// Borderless quiet secondary action button (`Expand`/`Collapse` and `Copy`) inside an oversized code header.
-    pub code_action_btn {
+    /// Quiet 1px neutral hairline action button (`Expand`/`Collapse` and `Copy`) inside an oversized code header.
+    pub code_action_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
         min_width: Length::Pixels(24.0),
-        min_height: Length::Pixels(24.0),
+        min_height: Length::Pixels(22.0),
         radius: 5.0,
-        padding: pad(6.0, 6.0, 3.0, 3.0),
+        padding: pad(7.0, 7.0, 2.0, 2.0),
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

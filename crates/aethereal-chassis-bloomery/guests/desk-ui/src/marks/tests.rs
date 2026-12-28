@@ -3,7 +3,7 @@
 use super::{
     Document, PETAL_TURN, archive, bloom_turn, blossom, drawer_panel, file, folder, git_branch, history,
     more_horizontal, panel_collapse, pause, play, pop_out, provider_antigravity, provider_claude, provider_codex,
-    provider_gemini, provider_generic, reload, seal, stamens,
+    provider_gemini, provider_generic, reload, seal, spinner, stamens,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::SvgSource;
@@ -35,6 +35,7 @@ fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
         (Document::ProviderCodex, provider_codex()),
         (Document::ProviderGemini, provider_gemini()),
         (Document::ProviderGeneric, provider_generic()),
+        (Document::Spinner, spinner()),
     ];
 
     for (document, source) in &handed {

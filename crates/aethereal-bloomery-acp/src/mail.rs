@@ -3,7 +3,7 @@
 use crate::Token;
 use aethereal_actor::ProtocolRef;
 use aethereal_bloomery_journal::{ErasedRef, ProjectId, Seq, StageId};
-use aethereal_bloomery_llm::{ModeId, ModelId, SessionId, UserPrompted};
+use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
 use aethereal_data::{Bound, FixedStr, Key, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 
@@ -354,4 +354,26 @@ pub struct BindSessionRemote {
 #[kind(name = "bloomery.acp.apply_session_remote")]
 pub struct ApplySessionRemote {
     pub remote: Option<RemoteEndpointTarget>,
+}
+
+/// Asks [`AcpSessions`](crate::AcpSessions) for the live model catalog of `profile`.
+///
+/// Returns cached live models immediately when already reported by a connected session or prior probe; otherwise opens
+/// a short-lived ACP connection (`initialize` + `session/new`, then `close`) to read the provider's real model list.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.query_profile_models")]
+pub struct QueryProfileModels {
+    pub profile: AgentProfileName,
+}
+
+/// Result of a live [`QueryProfileModels`] probe against an ACP provider profile.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.profile_models")]
+pub enum ProfileModels {
+    /// The provider reported its live model catalog (and optional active default model).
+    Known { profile: AgentProfileName, current: Option<ModelId>, available: Vec<ModelId> },
+    /// The provider requires sign-in before reporting models.
+    AuthRequired { profile: AgentProfileName, detail: Str },
+    /// The provider could not be started or did not report models.
+    Unavailable { profile: AgentProfileName, detail: Str },
 }

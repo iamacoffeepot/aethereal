@@ -49,6 +49,9 @@ impl AcpSessions {
             workers: BTreeMap::new(),
             waiting: Vec::new(),
             subscribers: Vec::new(),
+            last_connected: BTreeMap::new(),
+            cached_profile_models: BTreeMap::new(),
+            model_probes: Vec::new(),
             desired_configs: BTreeMap::new(),
             session_stages: BTreeMap::new(),
             session_remotes: BTreeMap::new(),
@@ -146,17 +149,19 @@ impl AcpSessions {
         Reply::Later(later)
     }
 
-    /// Tells `listener` what the session's agent says from now on.
-    pub(crate) fn handle_subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) {
+    /// Tells `listener` what the session's agent says from now on, replaying any cached `SessionConnected` snapshot.
+    pub(crate) fn handle_subscribe_stream(&mut self, subscribe: &SubscribeStream, turn: &mut Turn<'_, Self>) {
         let already = self
             .subscribers
             .iter()
             .any(|sub| sub.session == subscribe.session && sub.listener.id() == subscribe.listener.id());
-        if already {
-            return;
+        if !already {
+            turn.watch(subscribe.listener);
+            self.subscribers.push(Subscriber { session: subscribe.session.clone(), listener: subscribe.listener });
         }
-        turn.watch(subscribe.listener);
-        self.subscribers.push(Subscriber { session: subscribe.session, listener: subscribe.listener });
+        if let Some(cached) = self.last_connected.get(&subscribe.session) {
+            let _ = turn.to(subscribe.listener).send(cached);
+        }
     }
 
     /// Stops telling `listener` about `unsubscribe.session`'s live agent stream.
@@ -165,8 +170,20 @@ impl AcpSessions {
             .retain(|sub| !(sub.session == unsubscribe.session && sub.listener.id() == unsubscribe.listener.id()));
     }
 
-    /// What a session's agent said, from its worker: told to each of the session's subscribers.
+    /// What a session's agent said, from its worker: cached when `SessionConnected` and told to each subscriber.
     pub(crate) fn handle_stream(&mut self, event: &AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match &event.event {
+            StreamEvent::SessionConnected { profile, models, .. } => {
+                self.last_connected.insert(event.session.clone(), event.clone());
+                self.record_connected_profile_models(profile, models, turn)?;
+            }
+            StreamEvent::SessionDetached { .. }
+            | StreamEvent::ProviderUnavailable { .. }
+            | StreamEvent::AuthRequired { .. } => {
+                self.last_connected.remove(&event.session);
+            }
+            _ => {}
+        }
         for subscriber in self.subscribers.iter().filter(|subscriber| subscriber.session == event.session) {
             turn.to(subscriber.listener).send(event)?;
         }

@@ -159,7 +159,7 @@ impl Desk {
         let palette = styles::chrome(self.theme);
         match phase {
             StageAgentPhase::Running => self.working_dot_colour(),
-            StageAgentPhase::Faulted => palette.stop_ink,
+            StageAgentPhase::Faulted => palette.dot_danger,
             StageAgentPhase::Stopped | StageAgentPhase::Idle => palette.ink_muted,
         }
     }
@@ -328,7 +328,7 @@ impl Desk {
     #[must_use]
     pub fn agent_notice_action_label(&self) -> &'static str {
         if self.agent_notice.is_detached() {
-            "Continue from Journal"
+            "Continue"
         } else {
             "Retry"
         }
