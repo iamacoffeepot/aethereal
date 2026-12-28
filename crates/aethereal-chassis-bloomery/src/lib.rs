@@ -21,6 +21,8 @@
 mod desk_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod splash;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -38,3 +40,5 @@ pub use aethereal_bloomery_stage::{
     BackdropControl, MergeStatus, PatchDiffStats, QueuedPatch, StageAction, StageBus, StageBusCommand, StageControl,
     StageFrameUpdate, StageHubSnapshot, StageRect, StageState, SubscribeBackdrop, WorkerJob, WorkerPhase,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use splash::{BootSplash, BootSplashConfig, BootSplashControl, DismissBootSplash, UpdateBootSplash};

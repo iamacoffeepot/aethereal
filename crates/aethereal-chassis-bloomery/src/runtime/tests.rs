@@ -2025,6 +2025,93 @@ pub mod booting {
 
         Ok(())
     }
+
+    #[test]
+    fn boot_drives_native_splash_through_startup_phases_and_dismisses_once_desk_is_pinned() -> Result<(), Unheard> {
+        // Catches Boot failing to update BootSplash while bundled defaults compile and workspace opens, failing to
+        // dismiss and close BootSplash once Desk is pinned, or leaking a splash entry into CorkBoard::list_screens.
+        use crate::splash::BootSplash;
+        use aethereal_ui::ListScreens;
+        use core::time::Duration;
+
+        let vault = Arc::new(Memory::default());
+        let program = Bench::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .with_guests(Arc::new(Runtime::default()))
+            .with_engine(engine())
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<BootSplash>()
+            .root::<Files>()
+            .root::<Library>()
+            .root::<Tools>()
+            .root::<Tcp>()
+            .root::<Http>()
+            .root::<Journal>()
+            .root::<SabiSeed>()
+            .root::<Driver>()
+            .root::<Reactors>()
+            .root::<HttpsEffects>()
+            .root::<ToolsEffects>()
+            .root::<LibraryEffects>()
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root::<AcpSessions>()
+            .root::<crate::StageBus>()
+            .root::<CorkBoard<Board>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
+            .root_with::<Boot<Board>>(BootSettings::default())
+            .draws::<(CorkBoard<Board>, BootSplash)>();
+        let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+        let mut harness = Harness::over(built)?;
+        harness.set_wall_time(WallTime::from_millis(1_000));
+        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+        Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+
+        let boot = harness.root::<Boot<Board>>();
+        let board = harness.root::<CorkBoard<Board>>();
+        let splash = harness.root::<BootSplash>();
+        let mut observed_phases: Vec<String> = vec![harness.state(splash)?.state().phase().as_str().to_owned()];
+
+        harness.wait_until(|harness| {
+            if harness.step_turns().is_empty() && !harness.pump_one_blocking() {
+                harness.advance(Duration::from_millis(16));
+            }
+            if let Ok(live_splash) = harness.state(splash) {
+                let phase = live_splash.state().phase().as_str().to_owned();
+                if observed_phases.last() != Some(&phase) {
+                    observed_phases.push(phase);
+                }
+            }
+            let boot_done = harness.state(boot)?.stage() == Stage::Done;
+            let splash_closed = matches!(harness.state(splash), Err(Unheard::NoState));
+            Ok((boot_done && splash_closed).then_some(()))
+        })?;
+
+        assert!(
+            observed_phases.iter().any(|phase| phase == "Compiling Studio runtime…"),
+            "expected BootSplash to show compiling phase, saw {observed_phases:?}"
+        );
+        assert!(
+            observed_phases.iter().any(|phase| phase == "Opening Desk & workspace…"),
+            "expected BootSplash to show opening workspace phase, saw {observed_phases:?}"
+        );
+        assert!(
+            matches!(harness.state(splash), Err(Unheard::NoState)),
+            "BootSplash must close cleanly after Desk is pinned and boot finishes"
+        );
+
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(listed) = harness.answer(asked)? else {
+            panic!("CorkBoard did not answer ListScreens");
+        };
+        let names: Vec<&str> = listed.screens.iter().map(|screen| screen.name.key().as_str()).collect();
+        assert_eq!(names, vec!["void", "desk"], "steady-state CorkBoard list_screens must not contain splash");
+
+        Ok(())
+    }
 }
 
 /// The desk's request markup as the agent reads it: the prompt text [`format_desk_prompt`] makes of a [`DeskRequested`].
