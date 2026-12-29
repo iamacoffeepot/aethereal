@@ -10,6 +10,7 @@ mod diff;
 mod git;
 mod review;
 mod sabi;
+pub mod stage;
 mod swarm;
 mod tools;
 mod upgrade;
@@ -40,6 +41,7 @@ pub use sabi::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
+pub use stage::{Stage, StageActor};
 pub use swarm::{
     StageArtifactRequest, StageArtifactRequestStatus, StageSwarmAction, StageSwarmBoardPost, StageSwarmEdge,
     StageSwarmFork, StageSwarmNode, StageSwarmNodeKind, StageSwarmSnapshot, StageSwarmStage, StageSwarmStatus,
@@ -61,6 +63,85 @@ use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str};
 use aethereal_tools::{ToolSheet, Tooling};
 use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Items named by [`stage!`], [`stage::handles!`], and [`stage::depends!`] so stage crates need not import them.
+#[doc(hidden)]
+pub mod __private {
+    pub use aethereal_actor::{Anyone, Carries, Conforms, Fault, Handles, ProtocolPath, Takes, Turn};
+    pub use aethereal_ui::Unpin;
+}
+
+/// A stage's `Handles`: [`StageControl`] and [`aethereal_ui::Unpin`], followed by each of `$own`.
+///
+/// Re-exported as `aethereal_bloomery_stage::stage::handles!` for `#[actor(..., with(aethereal_bloomery_stage::stage))]`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! stage_handles {
+    ($($own:ty),* $(,)?) => {
+        ($crate::StageControl, $crate::__private::Unpin, $($own,)*)
+    };
+}
+
+/// A stage's `Depends`: narrowed [`StageBus`]: [`StageGuest`], followed by each of `$own`.
+///
+/// Re-exported as `aethereal_bloomery_stage::stage::depends!` for `#[actor(..., with(aethereal_bloomery_stage::stage))]`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! stage_depends {
+    ($($own:ty),* $(,)?) => {
+        ($crate::__private::ProtocolPath<$crate::StageBus, $crate::StageGuest>, $($own,)*)
+    };
+}
+
+/// Implements [`StageControl`] and [`aethereal_ui::Unpin`] actor handlers for `$stage`, delegating to its [`Stage`]
+/// implementation and proving [`StageActor`] conformance at compile time.
+///
+/// Pair with `#[actor(..., with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]` (or
+/// `#[actor(..., with(aethereal_bloomery_stage::stage))]` for headless stages) and call [`stage::begin`] in `fn begin`.
+#[macro_export]
+macro_rules! stage {
+    ($stage:ty) => {
+        impl $crate::__private::Takes<$crate::StageControl> for $stage {
+            type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::StageControl> for $stage {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::StageControl> for $stage {
+            type Returns = ();
+
+            fn handle(
+                &mut self,
+                control: $crate::StageControl,
+                turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                $crate::stage::__handle_control(self, control, turn)
+            }
+        }
+
+        impl $crate::__private::Takes<$crate::__private::Unpin> for $stage {
+            type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::__private::Unpin> for $stage {
+            type Answers = ();
+        }
+
+        impl $crate::__private::Handles<$crate::__private::Unpin> for $stage {
+            type Returns = ();
+
+            fn handle(
+                &mut self,
+                _: $crate::__private::Unpin,
+                turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                $crate::stage::__handle_unpin(self, turn)
+            }
+        }
+    };
+}
 
 /// Constructs the built-in pinned Void [`StageState`] entry.
 #[must_use]
@@ -440,7 +521,6 @@ pub struct SubscribeQueueBridge;
 #[kind(name = "bloomery.stage.bus_config")]
 pub struct StageBusConfig;
 
-type StageHearing = (StageControl,);
 type BackdropHearing = (BackdropControl,);
 /// Narrow protocol covering the user-stage-facing messages on [`StageBus`].
 ///
@@ -497,7 +577,7 @@ struct PendingFileDiff {
 #[kind(name = "bloomery.stage.bound_actor")]
 struct BoundStageActor {
     stage: BoardStage,
-    actor: ProtocolRef<StageHearing>,
+    actor: ProtocolRef<StageActor>,
     path: ActorPath,
     last_active_sent: bool,
 }
@@ -507,7 +587,7 @@ struct BoundStageActor {
 #[kind(name = "bloomery.stage.unbound_actor")]
 struct UnboundStageActor {
     path: ActorPath,
-    actor: ProtocolRef<StageHearing>,
+    actor: ProtocolRef<StageActor>,
 }
 
 /// Held [`OfferStageTools`] request buffered until [`BindStageActor`] assigns the caller's [`ProjectId`].
@@ -524,7 +604,7 @@ struct PendingToolOffer {
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bus")]
 pub struct StageBus {
-    stages: Subscribers<StageHearing>,
+    stages: Subscribers<StageActor>,
     actor_bindings: BTreeMap<ActorPath, BoardStage>,
     bound_stages: Vec<BoundStageActor>,
     unbound_stages: Vec<UnboundStageActor>,
@@ -1006,7 +1086,7 @@ impl StageBus {
     fn subscribe_stage(
         &mut self,
         _: SubscribeStage,
-        turn: &mut Turn<'_, Self, Speaks<StageHearing>>,
+        turn: &mut Turn<'_, Self, Speaks<StageActor>>,
     ) -> Result<(), Fault> {
         let who = *turn.from();
         if !self.stages.subscribe(turn, who) {
@@ -1548,13 +1628,13 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
 mod tests {
     use super::{
         AllocateProjectId, BackdropControl, BindStageActor, BoardStage, HeadRef, OfferStageTools, ProjectId,
-        PublishStageState, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest, StageHubSnapshot,
-        StageId, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice, StageUpgradeState, SubscribeBackdrop,
-        SubscribeObserver, SubscribeStage, WithdrawStageTools,
+        PublishStageState, Stage, StageAction, StageActor, StageBus, StageBusCommand, StageBusConfig, StageControl,
+        StageGuest, StageHubSnapshot, StageId, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice,
+        StageUpgradeState, SubscribeBackdrop, SubscribeObserver, SubscribeStage, WithdrawStageTools, stage,
     };
     use aethereal_actor::{
-        Actor, ActorRef, Answered, Beginning, Conforms, Declared, Ended, Fault, Listed, Root, Speaks, Subscribers,
-        Table as _, Turn, actor, path,
+        Actor, ActorRef, Answered, Beginning, Conforms, Declared, Ended, Fault, Listed, ProtocolRef, Root, Speaks,
+        Subscribers, Table as _, Turn, actor, path,
     };
     use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, Schema, SchemaNodes, Str};
     use aethereal_substrate::Engine;
@@ -1572,18 +1652,43 @@ mod tests {
         received: Vec<StageControl>,
     }
 
-    #[actor(depends(StageBus: StageGuest))]
-    impl StageProbe {
-        fn begin(_: StageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
-            Ok(Self { received: Vec::new() })
+    impl Stage for StageProbe {
+        const PUBLISHES_STATE: bool = false;
+
+        fn title(&self) -> Str {
+            Str::from_static("Stage Probe")
         }
 
-        #[tell]
-        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn on_control(&mut self, control: StageControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            self.received.push(control);
+        fn on_active(&mut self, active: bool) {
+            self.received.push(StageControl::SetActive(active));
+        }
+
+        fn on_theme(&mut self, dark: bool) {
+            self.received.push(StageControl::SetThemeDark(dark));
+        }
+
+        fn on_paused(&mut self, paused: bool) {
+            self.received.push(StageControl::SetPaused(paused));
+        }
+
+        fn on_step(&mut self, frames: u32) {
+            self.received.push(StageControl::StepFrames(frames));
+        }
+
+        fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(StageControl::TriggerAction(Str::copy_str(action)));
             Ok(())
+        }
+    }
+
+    crate::stage!(StageProbe);
+
+    #[actor(with(crate::stage))]
+    impl StageProbe {
+        fn begin(_: StageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let probe = Self { received: Vec::new() };
+            stage::begin(&probe, turn)?;
+            Ok(probe)
         }
     }
 
@@ -1596,30 +1701,49 @@ mod tests {
     #[derive(Bound)]
     #[kind(name = "bloomery.stage.test.multi_stage_probe")]
     struct MultiStageProbe {
+        title: Str,
         received: Vec<StageControl>,
     }
 
-    #[actor(key = u64, depends(StageBus: StageGuest))]
-    impl MultiStageProbe {
-        fn begin(config: MultiStageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            let bus = path::<StageBus>(()).protocol::<StageGuest>();
-            turn.to(bus).send(&SubscribeStage)?.send(&PublishStageState {
-                title: config.title,
-                summary: Str::from_static("Ready"),
-                actions: Vec::new(),
-                paused: false,
-                active: false,
-                tick: 0,
-                is_blank: false,
-            })?;
-            Ok(Self { received: Vec::new() })
+    impl Stage for MultiStageProbe {
+        fn title(&self) -> Str {
+            self.title.clone()
         }
 
-        #[tell]
-        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn on_control(&mut self, control: StageControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            self.received.push(control);
+        fn summary(&self) -> Str {
+            Str::from_static("Ready")
+        }
+
+        fn on_active(&mut self, active: bool) {
+            self.received.push(StageControl::SetActive(active));
+        }
+
+        fn on_theme(&mut self, dark: bool) {
+            self.received.push(StageControl::SetThemeDark(dark));
+        }
+
+        fn on_paused(&mut self, paused: bool) {
+            self.received.push(StageControl::SetPaused(paused));
+        }
+
+        fn on_step(&mut self, frames: u32) {
+            self.received.push(StageControl::StepFrames(frames));
+        }
+
+        fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.received.push(StageControl::TriggerAction(Str::copy_str(action)));
             Ok(())
+        }
+    }
+
+    crate::stage!(MultiStageProbe);
+
+    #[actor(key = u64, with(crate::stage))]
+    impl MultiStageProbe {
+        fn begin(config: MultiStageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let probe = Self { title: config.title, received: Vec::new() };
+            stage::begin(&probe, turn)?;
+            Ok(probe)
         }
     }
 
@@ -1753,19 +1877,49 @@ mod tests {
         offered: Vec<StageToolsOffered>,
     }
 
-    #[actor(depends(StageBus: StageGuest))]
+    impl Stage for NarrowStage {
+        fn title(&self) -> Str {
+            Str::from_static("Narrow Demo")
+        }
+
+        fn summary(&self) -> Str {
+            Str::from_static("Connected via StageGuest")
+        }
+
+        fn tick(&self) -> u64 {
+            1
+        }
+
+        fn on_active(&mut self, active: bool) {
+            self.controls.push(StageControl::SetActive(active));
+        }
+
+        fn on_theme(&mut self, dark: bool) {
+            self.controls.push(StageControl::SetThemeDark(dark));
+        }
+
+        fn on_paused(&mut self, paused: bool) {
+            self.controls.push(StageControl::SetPaused(paused));
+        }
+
+        fn on_step(&mut self, frames: u32) {
+            self.controls.push(StageControl::StepFrames(frames));
+        }
+
+        fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.controls.push(StageControl::TriggerAction(Str::copy_str(action)));
+            Ok(())
+        }
+    }
+
+    crate::stage!(NarrowStage);
+
+    #[actor(with(crate::stage))]
     impl NarrowStage {
         fn begin(_: NarrowStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let narrow = Self { controls: Vec::new(), offered: Vec::new() };
+            stage::begin(&narrow, turn)?;
             let bus = path::<StageBus>(()).protocol::<StageGuest>();
-            let report = PublishStageState {
-                title: Str::from_static("Narrow Demo"),
-                summary: Str::from_static("Connected via StageGuest"),
-                actions: Vec::new(),
-                paused: false,
-                active: false,
-                tick: 1,
-                is_blank: false,
-            };
             let offer = OfferStageTools {
                 tools: vec![ToolSheet::json::<StageBusConfig>(
                     Str::from_static("ping_stage"),
@@ -1774,15 +1928,8 @@ mod tests {
                 )],
                 worker: turn.me().protocol(),
             };
-            turn.to(bus).send(&SubscribeStage)?.send(&report)?.ask_bare(&offer)?;
-            Ok(Self { controls: Vec::new(), offered: Vec::new() })
-        }
-
-        #[tell]
-        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
-        fn on_control(&mut self, control: StageControl) -> Result<(), Fault> {
-            self.controls.push(control);
-            Ok(())
+            turn.to(bus).ask_bare(&offer)?;
+            Ok(narrow)
         }
 
         #[request]
@@ -1811,7 +1958,7 @@ mod tests {
     #[derive(Bound)]
     #[kind(name = "bloomery.stage.bus")]
     struct EvolvedStageBus {
-        stages: Subscribers<(StageControl,)>,
+        stages: Subscribers<StageActor>,
         reported: Vec<PublishStageState>,
         withdraw_count: u32,
         extra_v2_generation: u64,
@@ -1828,7 +1975,7 @@ mod tests {
         fn subscribe_stage(
             &mut self,
             _: SubscribeStage,
-            turn: &mut Turn<'_, Self, Speaks<(StageControl,)>>,
+            turn: &mut Turn<'_, Self, Speaks<StageActor>>,
         ) -> Result<(), Fault> {
             let who = *turn.from();
             if self.stages.subscribe(turn, who) {
@@ -2079,6 +2226,202 @@ mod tests {
             ]
         );
 
+        Ok(())
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.lifecycle_stage_config")]
+    struct LifecycleStageConfig;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.lifecycle_stage")]
+    struct LifecycleStage {
+        active: bool,
+        paused: bool,
+        theme_dark: bool,
+        ticks: u64,
+        last_action: Str,
+        unpin_calls: u32,
+    }
+
+    impl Stage for LifecycleStage {
+        fn title(&self) -> Str {
+            Str::from_static("Lifecycle Demo")
+        }
+
+        fn summary(&self) -> Str {
+            self.last_action.clone()
+        }
+
+        fn actions(&self) -> Vec<StageAction> {
+            vec![StageAction {
+                id: Str::from_static("boost"),
+                label: Str::from_static("Boost"),
+                active: self.last_action.as_str() == "boost",
+            }]
+        }
+
+        fn paused(&self) -> bool {
+            self.paused
+        }
+
+        fn active(&self) -> bool {
+            self.active
+        }
+
+        fn tick(&self) -> u64 {
+            self.ticks
+        }
+
+        fn on_active(&mut self, active: bool) {
+            self.active = active;
+        }
+
+        fn on_theme(&mut self, dark: bool) {
+            self.theme_dark = dark;
+        }
+
+        fn on_paused(&mut self, paused: bool) {
+            self.paused = paused;
+        }
+
+        fn on_step(&mut self, frames: u32) {
+            self.ticks = self.ticks.saturating_add(u64::from(frames));
+        }
+
+        fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.last_action = Str::copy_str(action);
+            Ok(())
+        }
+
+        fn on_unpin(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.unpin_calls += 1;
+            Ok(())
+        }
+    }
+
+    crate::stage!(LifecycleStage);
+
+    #[actor(with(crate::stage))]
+    impl LifecycleStage {
+        fn begin(_: LifecycleStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let demo = Self {
+                active: false,
+                paused: false,
+                theme_dark: true,
+                ticks: 0,
+                last_action: Str::from_static("idle"),
+                unpin_calls: 0,
+            };
+            stage::begin(&demo, turn)?;
+            Ok(demo)
+        }
+    }
+
+    #[test]
+    fn stage_trait_wires_stage_actor_protocol_lifecycle_and_unpin_close() -> Result<(), Unheard> {
+        // Catches `trait Stage` + `stage!` drifting from `StageActor`, failing to re-publish updated state after
+        // targeted controls, or failing to close the actor on `Unpin`.
+        fn assert_stage_actor<T: Conforms<StageActor>>() {}
+        assert_stage_actor::<LifecycleStage>();
+        assert_eq!(StageActor::RELYING.len(), 2, "StageActor freezes StageControl and Unpin");
+
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<LifecycleStage>(&(), LifecycleStageConfig)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        let bus = harness.root::<StageBus>();
+        let demo = harness.root::<LifecycleStage>();
+        let demo_path = ActorPath::from_root(&PathSegment::new(LifecycleStage::NAME, &()));
+        let project = ProjectId::new(1);
+        harness.settle();
+
+        harness.tell(bus, &BindStageActor { actor: demo_path, stage: BoardStage::Project(project) })?;
+        harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(project)))?;
+        harness.tell(bus, &StageBusCommand::SetPaused(true))?;
+        harness.tell(bus, &StageBusCommand::StepFrames(5))?;
+        harness.tell(bus, &StageBusCommand::TriggerAction { stage: project, action: Str::from_static("boost") })?;
+        harness.tell(bus, &StageBusCommand::SetThemeDark(false))?;
+        harness.settle();
+
+        let state = harness.state(demo)?;
+        assert!(state.active);
+        assert!(state.paused);
+        assert!(!state.theme_dark);
+        assert_eq!(state.ticks, 5);
+        assert_eq!(state.last_action.as_str(), "boost");
+
+        let bus_state = harness
+            .state(bus)?
+            .stage_states
+            .iter()
+            .find(|entry| entry.id == StageId::Project(project))
+            .cloned()
+            .expect("LifecycleStage published state to StageBus");
+        assert_eq!(bus_state.title.as_str(), "Lifecycle Demo");
+        assert_eq!(bus_state.summary.as_str(), "boost");
+        assert!(bus_state.active);
+        assert!(bus_state.paused);
+        assert_eq!(bus_state.tick, 5);
+
+        // Sending Unpin via the StageActor protocol closes the stage actor cleanly.
+        let target: ProtocolRef<StageActor> = demo.protocol();
+        harness.tell(target, &aethereal_ui::Unpin)?;
+        harness.settle();
+        assert!(harness.state(demo).is_err(), "Unpin must close the stage actor via stage!");
+        Ok(())
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage.test.incomplete_stage_config")]
+    struct IncompleteStageConfig;
+
+    #[derive(Bound)]
+    #[kind(name = "bloomery.stage.test.incomplete_stage")]
+    struct IncompleteStage {
+        received: Vec<StageControl>,
+    }
+
+    #[actor(depends(StageBus: StageGuest))]
+    impl IncompleteStage {
+        fn begin(_: IncompleteStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            // Send through an erased `ProtocolRef<StageGuest>` to exercise StageBus's runtime `Speaks<StageActor>` guard.
+            if let Some(bus) = turn.found(&path::<StageBus>(()).protocol::<StageGuest>()) {
+                turn.to(bus).send(&SubscribeStage)?;
+            }
+            Ok(Self { received: Vec::new() })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_control(&mut self, control: StageControl) -> Result<(), Fault> {
+            self.received.push(control);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stage_bus_refuses_subscribe_stage_from_actor_missing_unpin() -> Result<(), Unheard> {
+        // Catches `StageBus::subscribe_stage` reverting to `(StageControl,)` and admitting stages that omit `Unpin`.
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<IncompleteStage>(&(), IncompleteStageConfig)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        let bus = harness.root::<StageBus>();
+        let incomplete = harness.root::<IncompleteStage>();
+        harness.settle();
+
+        harness.tell(bus, &StageBusCommand::SetThemeDark(false))?;
+        harness.settle();
+
+        assert!(
+            harness.state(incomplete)?.received.is_empty(),
+            "StageBus must refuse SubscribeStage from an actor that does not conform to StageActor (missing Unpin)"
+        );
         Ok(())
     }
 }

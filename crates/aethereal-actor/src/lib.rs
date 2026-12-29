@@ -91,7 +91,7 @@ pub use buffer::{Buffer, BufferGroup, Pool, Utf8Buffer, Utf8BufferGroup};
 #[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
 pub use declared::{
-    AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, DeclaredRef, Depends, DependsIter,
+    AnsweredAlike, At, Both, ByName, CarriedBy, Carries, Conforms, Covers, Declared, DeclaredRef, Depends, DependsIter,
     DependsOn, DependsOnProtocol, Down, Each, Handled, HandledBy, HandledList, Handler, Handles, Kinds, Last,
     LastProtocol, Listed, Listing, Lists, Many, Narrow, One, Others, Pick, Protocol, ProtocolRootsHold, Reached,
     Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Takes, Through, TypeList, Unreached, Untaken,

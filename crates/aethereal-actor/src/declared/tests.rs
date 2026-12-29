@@ -401,3 +401,155 @@ fn only_a_type_the_program_declares_is_native_not_a_guests_of_its_id_nor_the_out
     assert!(!by_guest[0].is_native());
     assert!(!outside.is_native());
 }
+
+#[test]
+fn actor_with_multiple_libraries_joins_handles_and_depends_into_one_declaration() {
+    // Catches `#[actor(with(a, b))]` dropping handlers or dependencies from either library or losing narrowed
+    // protocol reliances when composing two library handler modules beside an actor's own handlers (ADR-0059).
+    use crate::{Anyone, Beginning, Carries, Fault, Handles, Listed, ProtocolPath, Takes, Turn, actor, path, protocol};
+    use aethereal_data::Plain;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.alpha")]
+    struct Alpha;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.beta")]
+    struct Beta;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.own")]
+    struct Own;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.ping")]
+    struct Ping;
+
+    #[protocol(Ping)]
+    struct PingProto;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.dep_a")]
+    struct DepA;
+
+    #[actor]
+    impl DepA {
+        fn begin(dep: Self) -> Result<Self, Fault> {
+            Ok(dep)
+        }
+
+        #[tell]
+        fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.dep_b")]
+    struct DepB;
+
+    #[actor]
+    impl DepB {
+        fn begin(dep: Self) -> Result<Self, Fault> {
+            Ok(dep)
+        }
+
+        #[tell]
+        fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    mod lib_a {
+        pub use crate::test_multi_with_lib_a_depends as depends;
+        pub use crate::test_multi_with_lib_a_handles as handles;
+    }
+
+    mod lib_b {
+        pub use crate::test_multi_with_lib_b_depends as depends;
+        pub use crate::test_multi_with_lib_b_handles as handles;
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.multi_with.composed")]
+    struct Composed;
+
+    impl Takes<Alpha> for Composed {
+        type From = Anyone;
+    }
+    impl Carries<Alpha> for Composed {
+        type Answers = ();
+    }
+    impl Handles<Alpha> for Composed {
+        type Returns = ();
+        fn handle(&mut self, _: Alpha, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    impl Takes<Beta> for Composed {
+        type From = Anyone;
+    }
+    impl Carries<Beta> for Composed {
+        type Answers = ();
+    }
+    impl Handles<Beta> for Composed {
+        type Returns = ();
+        fn handle(&mut self, _: Beta, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[actor(with(lib_a, lib_b))]
+    impl Composed {
+        fn begin(actor: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<DepA>(())).send(&Ping)?;
+            turn.to(path::<DepB>(()).protocol::<PingProto>()).send(&Ping)?;
+            Ok(actor)
+        }
+
+        #[tell]
+        fn own(&mut self, _: Own) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    let declared = Declared::of::<Composed>();
+    assert!(declared.lists(KindId::of::<Alpha>()), "first library handler must be declared");
+    assert!(declared.lists(KindId::of::<Beta>()), "second library handler must be declared");
+    assert!(declared.lists(KindId::of::<Own>()), "actor's own handler must be declared");
+    let dep_b = declared
+        .depends()
+        .find(|segment| segment.name == DepB::NAME)
+        .expect("second library narrowed dependency must be declared");
+    assert_eq!(dep_b.relying.as_slice(), PingProto::RELYING);
+    assert!(declared.depends().any(|segment| segment.name == DepA::NAME));
+}
+
+#[macro_export]
+macro_rules! test_multi_with_lib_a_handles {
+    ($($own:ty),* $(,)?) => {
+        (Alpha, $($own,)*)
+    };
+}
+
+#[macro_export]
+macro_rules! test_multi_with_lib_a_depends {
+    ($($own:ty),* $(,)?) => {
+        (DepA, $($own,)*)
+    };
+}
+
+#[macro_export]
+macro_rules! test_multi_with_lib_b_handles {
+    ($($own:ty),* $(,)?) => {
+        (Beta, $($own,)*)
+    };
+}
+
+#[macro_export]
+macro_rules! test_multi_with_lib_b_depends {
+    ($($own:ty),* $(,)?) => {
+        (ProtocolPath<DepB, PingProto>, $($own,)*)
+    };
+}

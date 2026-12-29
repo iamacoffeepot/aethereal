@@ -323,7 +323,7 @@ impl Inventory {
 ```
 
 - **A library module, such as `aethereal_ui::screen`, provides two macros, `handles!(collected…)` and `depends!(own…)`.** `#[actor(with(aethereal_ui::screen))]` emits `type Handles = aethereal_ui::screen::handles!(<collected kinds>);`, the block's kinds with the library's, and `type Depends = aethereal_ui::screen::depends!(<own types>);`, which merges the library's `depends` with the actor's own: a screen reaches `Renderer` and `Windows`, and `Inventory` adds `Game`. Each macro takes the block's entries, comma-separated, and answers the whole tuple.
-- **`aethereal_ui::screen` is the screen's runtime module,** which re-exports the crate's `handles!` and `depends!`; they stay at the crate's root too, as `#[macro_export]` puts them. A block takes in one library, `with(library)`.
+- **`aethereal_ui::screen` is the screen's runtime module,** which re-exports the crate's `handles!` and `depends!`; they stay at the crate's root too, as `#[macro_export]` puts them. A block takes in one or more libraries, `with(library)` or `with(first, second, …)`; when more than one library is listed, their `handles!` lists compose via `aethereal_actor::Both<L, R>` and their `depends!` tuples compose as a nested tuple of `Depends`.
 - **The library keeps writing its own handler impls,** as `screen!` does today through `view!` (ADR-0056).
 - **The one-block rule applies to what the author writes.** The library's generated impls were never part of the author's block.
 - **`sends!` and `Controls::Sends` go away** with every other sends list.

@@ -78,6 +78,19 @@ impl KindName {
         self.text()
     }
 
+    /// Copies a compile-time static kind name inside a `const` context.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime-owned kind name parsed via [`Self::parse`].
+    #[must_use]
+    pub const fn copy_static(&self) -> Self {
+        match &self.0 {
+            Cow::Borrowed(text) => Self(Cow::Borrowed(text)),
+            Cow::Owned(_) => panic!("copy_static only runs on compile-time static kind names"),
+        }
+    }
+
     /// The name's last segment, what follows its last `.`, or the whole name when it has none: the section a derived
     /// `Bootstrap` reads its settings from (ADR-0029).
     #[must_use]

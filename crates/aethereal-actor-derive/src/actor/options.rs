@@ -42,8 +42,8 @@ pub struct Options {
     pub depends: Vec<DepEntry>,
     /// The types it spawns.
     pub spawns: Vec<Type>,
-    /// Whose handlers it takes in beside its own.
-    pub library: Library,
+    /// Library modules whose handlers and dependencies it takes in beside its own.
+    pub libraries: Vec<Path>,
     /// The builds that run it.
     pub run: Run,
     /// Where its turns run: inside the steps, or apart from them (ADR-0072).
@@ -96,21 +96,13 @@ impl Run {
     }
 }
 
-/// Whose handlers an actor takes in beside its own.
-pub enum Library {
-    /// Only its own.
-    Own,
-    /// The library module at this path, whose `handles!` and `depends!` merge its lists with the actor's.
-    With(Path),
-}
-
 /// One option as it is written.
 enum Written {
     Key(Type),
     Parent(Type),
     Depends(Vec<DepEntry>),
     Spawns(Vec<Type>),
-    With(Path),
+    With(Vec<Path>),
     Run(LitStr),
     Blocking,
     Deadline(LitInt),
@@ -132,7 +124,7 @@ impl Written {
             return Ok(Self::Spawns(types(meta)?));
         }
         if meta.path.is_ident("with") {
-            return Ok(Self::With(library(meta)?));
+            return Ok(Self::With(libraries(meta)?));
         }
         if meta.path.is_ident("run") {
             return Ok(Self::Run(feature(meta)?));
@@ -176,7 +168,7 @@ impl Options {
             parent: parse_quote!(::aethereal_actor::Top),
             depends: Vec::new(),
             spawns: Vec::new(),
-            library: Library::Own,
+            libraries: Vec::new(),
             run: Run::Always,
             color: Color::Sync,
         };
@@ -192,7 +184,7 @@ impl Options {
                     spawns = listed.first().cloned();
                     options.spawns = listed;
                 }
-                Written::With(library) => options.library = Library::With(library),
+                Written::With(libraries) => options.libraries = libraries,
                 Written::Run(feature) => options.run = Run::With(feature),
                 Written::Blocking => is_blocking = true,
                 Written::Deadline(millis) => deadline = Some(millis),
@@ -260,20 +252,16 @@ fn types(meta: &ParseNestedMeta<'_>) -> syn::Result<Vec<Type>> {
     Ok(types.into_iter().collect())
 }
 
-/// The one library module in the parentheses after `with`.
-fn library(meta: &ParseNestedMeta<'_>) -> syn::Result<Path> {
+/// One or more library modules in the parentheses after `with`.
+fn libraries(meta: &ParseNestedMeta<'_>) -> syn::Result<Vec<Path>> {
     let content;
     parenthesized!(content in meta.input);
-    let paths = Punctuated::<Path, Token![,]>::parse_terminated(&content)?;
-    let mut paths = paths.into_iter();
-    let Some(library) = paths.next() else {
-        return Err(meta.error("`with(…)` names the library module whose handlers the actor takes in"));
-    };
-    if let Some(second) = paths.next() {
-        return Err(syn::Error::new_spanned(second, "an actor takes in one library's handlers, `with(library)`"));
+    let paths: Vec<Path> = Punctuated::<Path, Token![,]>::parse_terminated(&content)?.into_iter().collect();
+    if paths.is_empty() {
+        return Err(meta.error("`with(…)` names one or more library modules whose handlers the actor takes in"));
     }
 
-    Ok(library)
+    Ok(paths)
 }
 
 /// The one feature in `run(with = "…")`, the builds that run the actor: written out, as which builds only address an

@@ -7,8 +7,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]
 
-use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_stage::{PublishStageState, StageAction, StageBus, StageControl, StageGuest, SubscribeStage};
+use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor};
+use aethereal_bloomery_stage::{Stage, StageAction, stage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Font;
@@ -201,37 +201,8 @@ impl Sandbox {
         }
     }
 
-    fn stage_state(&self) -> PublishStageState {
-        PublishStageState {
-            title: Str::from_static("Particle Sandbox"),
-            summary: text!(
-                "{} orbs · {}",
-                self.orbs.len(),
-                if self.gravity_enabled {
-                    "Gravity ON"
-                } else {
-                    "Zero-G"
-                }
-            ),
-            actions: vec![
-                StageAction { id: Str::from_static("burst"), label: Str::from_static("Burst +12"), active: false },
-                StageAction {
-                    id: Str::from_static("gravity"),
-                    label: Str::from_static(self.gravity_label()),
-                    active: self.gravity_enabled,
-                },
-                StageAction { id: Str::from_static("reset"), label: Str::from_static("Reset"), active: false },
-            ],
-            paused: self.stage_paused,
-            active: self.stage_active,
-            tick: self.sim_tick,
-            is_blank: false,
-        }
-    }
-
     fn publish_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&self.stage_state())?;
-        Ok(())
+        stage::publish(self, turn)
     }
 }
 
@@ -355,11 +326,79 @@ impl aethereal_ui::DefaultPin for Sandbox {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_SANDBOX_WASM"));
 }
 
-#[actor(parent = Anywhere, key = u64, depends(StageBus: StageGuest), with(aethereal_ui::screen))]
+impl Stage for Sandbox {
+    fn title(&self) -> Str {
+        Str::from_static("Particle Sandbox")
+    }
+
+    fn summary(&self) -> Str {
+        text!(
+            "{} orbs · {}",
+            self.orbs.len(),
+            if self.gravity_enabled {
+                "Gravity ON"
+            } else {
+                "Zero-G"
+            }
+        )
+    }
+
+    fn actions(&self) -> Vec<StageAction> {
+        vec![
+            StageAction { id: Str::from_static("burst"), label: Str::from_static("Burst +12"), active: false },
+            StageAction {
+                id: Str::from_static("gravity"),
+                label: Str::from_static(self.gravity_label()),
+                active: self.gravity_enabled,
+            },
+            StageAction { id: Str::from_static("reset"), label: Str::from_static("Reset"), active: false },
+        ]
+    }
+
+    fn paused(&self) -> bool {
+        self.stage_paused
+    }
+
+    fn active(&self) -> bool {
+        self.stage_active
+    }
+
+    fn tick(&self) -> u64 {
+        self.sim_tick
+    }
+
+    fn on_active(&mut self, active: bool) {
+        self.stage_active = active;
+    }
+
+    fn on_paused(&mut self, paused: bool) {
+        self.stage_paused = paused;
+    }
+
+    fn on_step(&mut self, frames: u32) {
+        let steps = frames.clamp(1, 300);
+        for _ in 0..steps {
+            self.step_physics(FIXED_STEP_SECONDS);
+        }
+    }
+
+    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            "burst" => self.spawn_burst(12),
+            "gravity" => self.gravity_enabled = !self.gravity_enabled,
+            "reset" => self.reset_arena(),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+aethereal_bloomery_stage::stage!(Sandbox);
+
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]
 impl Sandbox {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&SubscribeStage)?;
         let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
         let mut sandbox = Self {
             ui,
@@ -372,7 +411,7 @@ impl Sandbox {
             sim_tick: 0,
         };
         sandbox.spawn_burst(20);
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).send(&sandbox.stage_state())?;
+        stage::begin(&sandbox, turn)?;
         Ok(sandbox)
     }
 
@@ -389,43 +428,27 @@ impl Sandbox {
         }
         Ok(())
     }
+}
 
-    #[tell]
-    fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match control {
-            StageControl::SetActive(active) => {
-                if self.stage_active != active {
-                    self.stage_active = active;
-                    self.publish_state(turn)?;
-                }
-            }
-            StageControl::SetPaused(paused) => {
-                self.stage_paused = paused;
-                self.publish_state(turn)?;
-            }
-            StageControl::StepFrames(count) => {
-                let steps = count.clamp(1, 300);
-                for _ in 0..steps {
-                    self.step_physics(FIXED_STEP_SECONDS);
-                }
-                self.publish_state(turn)?;
-            }
-            StageControl::TriggerAction(action) => {
-                match action.as_str() {
-                    "burst" => self.spawn_burst(12),
-                    "gravity" => self.gravity_enabled = !self.gravity_enabled,
-                    "reset" => self.reset_arena(),
-                    _ => {}
-                }
-                self.publish_state(turn)?;
-            }
-            StageControl::SetThemeDark(_) => {}
-        }
-        Ok(())
-    }
+#[cfg(test)]
+mod tests {
+    use super::Sandbox;
+    use aethereal_actor::{Conforms, Declared, Listed};
+    use aethereal_bloomery_stage::{StageActor, StageBus, StageGuest};
+    use aethereal_data::Kind;
+    use aethereal_ui::Pinned;
 
-    #[tell]
-    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) {
-        turn.close();
+    #[test]
+    fn sandbox_conforms_to_stage_actor_and_freezes_strictly_stage_guest() {
+        // Catches Sandbox dropping StageActor/Pinned conformance or drifting to a concrete `depends(StageBus)`.
+        fn assert_stage_actor<T: Conforms<StageActor> + Conforms<Pinned>>() {}
+        assert_stage_actor::<Sandbox>();
+
+        let declared = Declared::of::<Sandbox>();
+        let stage_dep = declared
+            .depends()
+            .find(|segment| segment.name == StageBus::NAME)
+            .expect("Sandbox declares a dependency on StageBus");
+        assert_eq!(stage_dep.relying.as_slice(), StageGuest::RELYING);
     }
 }
