@@ -148,13 +148,13 @@ aethereal_ui::style! {
         gap: gap(5.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Compact `[stage]` tag inside a queue card.
+    /// Soft non-interactive borderless `[stage]` tag inside a queue card.
     pub stage_tag(theme: WorkbenchTheme) {
         height: Length::Pixels(18.0),
         radius: 4.0,
-        padding: pad(5.0, 5.0, 0.0, 0.0),
-        background: chrome(theme).sidebar_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        background: chrome(theme).chip_bg,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -294,32 +294,34 @@ aethereal_ui::style! {
         colour: chrome(theme).dot_danger,
         text_flow: Flow::Unbroken,
     }
-    /// Segmented tab strip (`Chat | Swarm | Queue | Files | Export`) inside the right-side Studio Drawer header.
-    pub drawer_tab_strip(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
+    /// Borderless tab strip (`Chat | Swarm | Queue | Files | Export`) harmonized with the center lens strip.
+    pub drawer_tab_strip(_theme: WorkbenchTheme) {
         height: Length::Pixels(26.0),
-        radius: 7.0,
-        padding: if theme.is_dark() { pad(0.0, 0.0, 0.0, 0.0) } else { pad(2.0, 2.0, 0.0, 0.0) },
-        gap: if theme.is_dark() { gap(3.0, 0.0) } else { gap(2.0, 0.0) },
-        background: if theme.is_dark() { Colour::CLEAR } else { palette.sidebar_bg },
-        border: Border {
-            width: if theme.is_dark() { 0.0 } else { 1.0 },
-            colour: if theme.is_dark() { Colour::CLEAR } else { palette.btn_border },
-        },
+        padding: pad(0.0, 0.0, 0.0, 0.0),
+        gap: gap(3.0, 0.0),
+        background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// One tab button inside `drawer_tab_strip` (calm borderless fill on dark, bordered pill on Washi Light).
+    /// One tab button inside `drawer_tab_strip` with explicit resting/hover/press fills to avoid overlay tint flicker.
     pub drawer_tab_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
-        height: Length::Pixels(if theme.is_dark() { 23.0 } else { 22.0 }),
-        radius: if theme.is_dark() { 6.0_f32 } else { 5.0_f32 },
+        height: Length::Pixels(23.0),
+        radius: 6.0,
         padding: pad(8.0, 8.0, 0.0, 0.0),
         background: if active { palette.accent_bg } else { Colour::CLEAR },
-        border: Border {
-            width: if active && !theme.is_dark() { 1.0 } else { 0.0 },
-            colour: if active && !theme.is_dark() { palette.accent_border } else { Colour::CLEAR },
+        hover_background: if active {
+            palette.accent_bg
+        } else {
+            Colour { alpha: 0.07, ..palette.ink_primary }
         },
+        press_background: if active {
+            palette.accent_bg
+        } else {
+            Colour { alpha: 0.12, ..palette.ink_primary }
+        },
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -461,7 +463,7 @@ aethereal_ui::style! {
         padding: pad(0.0, 0.0, 3.0, 2.0),
         font: Font::Sans,
         font_size: 12.0,
-        colour: chrome(theme).ink_muted,
+        colour: chrome(theme).text_placeholder,
         text_flow: Flow::Ellipsis,
     }
     /// Quiet 1px neutral hairline-outlined `.*` regex toggle inside `file_search_box`, matching the composer `MD` pill.
@@ -503,13 +505,18 @@ aethereal_ui::style! {
     }
     /// Quiet 1px neutral hairline-outlined `↑` / `↓` match navigation button beside the search match count.
     pub file_search_nav_btn(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         width: Length::Pixels(22.0),
-        height: Length::Pixels(20.0),
+        height: Length::Pixels(22.0),
         radius: 4.5,
-        background: if enabled { chrome(theme).card_bg } else { Colour::CLEAR },
+        background: if enabled { palette.card_bg } else { Colour::CLEAR },
         border: Border {
             width: 1.0,
-            colour: if enabled { chrome(theme).input_border } else { Colour { alpha: 0.45, ..chrome(theme).input_border } },
+            colour: if enabled { palette.btn_border } else { palette.disabled_border },
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: if enabled { palette.btn_hover_border } else { palette.disabled_border },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -517,9 +524,10 @@ aethereal_ui::style! {
     }
     /// Arrow label inside `file_search_nav_btn`.
     pub file_search_nav_text(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         font: Font::Mono,
         font_size: 11.5,
-        colour: if enabled { chrome(theme).ink_secondary } else { Colour { alpha: 0.45, ..chrome(theme).ink_muted } },
+        colour: if enabled { palette.ink_secondary } else { palette.disabled_ink },
         text_flow: Flow::Unbroken,
     }
     /// Clickable matching line snippet row in the Files search matches preview list.
@@ -656,8 +664,8 @@ aethereal_ui::style! {
         radius: 5.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),
         background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: palette.card_border },
-        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -1000,10 +1008,10 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Wraps,
     }
-    /// Quiet borderless inline `×` icon button on a worker or patch row for atomic Cancel/Discard.
+    /// Quiet borderless inline `×` icon button (`22x22px` hit target) for atomic Cancel/Discard/Delete.
     pub queue_inline_x_btn {
-        width: Length::Pixels(20.0),
-        height: Length::Pixels(20.0),
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(22.0),
         radius: 5.0,
         background: Colour::CLEAR,
         align_items: Alignment::Center,

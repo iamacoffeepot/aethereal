@@ -3,6 +3,7 @@
 
 use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface};
 use aethereal_lattice::styles::{gap, pad};
+use aethereal_math::Vec2;
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
 
@@ -60,7 +61,7 @@ aethereal_ui::style! {
         },
         hover_border: Border {
             width: 1.0,
-            colour: if active { palette.accent_border } else { palette.ink_muted },
+            colour: if active { palette.accent_border } else { palette.btn_hover_border },
         },
         shrink: 0.0,
     }
@@ -110,12 +111,12 @@ pub fn agent_meta_chip_text(theme: WorkbenchTheme, actionable: bool) -> Style {
     }
 }
 
-/// Inline dropdown panel below the agent bar (used for switcher list and `⋯` overflow menu).
+/// Inline dropdown panel below the agent bar and sidebar actions (constrained `<= 230px` so sidebar menus never overhang).
 #[must_use]
 pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
     Style {
-        width: Length::Pixels(244.0),
-        padding: pad(8.0, 8.0, 6.0, 6.0),
+        width: Length::Pixels(224.0),
+        padding: pad(6.0, 6.0, 6.0, 6.0),
         gap: gap(0.0, 2.0),
         ..desk_popover_surface(theme)
     }
@@ -272,7 +273,7 @@ pub fn agent_notice_action_btn(theme: WorkbenchTheme) -> Style {
         radius: 5.0,
         background: palette.btn_bg,
         border: Border { width: 1.0, colour: palette.btn_border },
-        hover_border: Some(Border { width: 1.0, colour: palette.ink_muted }),
+        hover_border: Some(Border { width: 1.0, colour: palette.btn_hover_border }),
         shrink: 0.0,
         ..Style::default()
     }
@@ -306,7 +307,7 @@ pub fn agent_notice_banner_btn(theme: WorkbenchTheme, severe: bool) -> Style {
             colour: if severe {
                 palette.alert_ink
             } else {
-                palette.ink_muted
+                palette.btn_hover_border
             },
         }),
         shrink: 0.0,
@@ -589,7 +590,7 @@ pub fn history_search_placeholder(theme: WorkbenchTheme) -> Style {
     Style {
         font_size: 12.0,
         padding: pad(9.0, 8.0, 0.0, 0.0),
-        colour: chrome(theme).ink_muted,
+        colour: chrome(theme).text_placeholder,
         text_flow: Flow::Unbroken,
         ..Style::default()
     }
@@ -678,12 +679,12 @@ pub fn agent_tab_title(theme: WorkbenchTheme, active: bool) -> Style {
     }
 }
 
-/// Compact inline `⋯` or `×` icon button inside an agent tab pill.
+/// Compact inline `⋯` or `×` icon button inside an agent tab pill (`22x22px` hit target).
 #[must_use]
 pub fn agent_tab_inline_btn() -> Style {
     Style {
-        width: Length::Pixels(18.0),
-        height: Length::Pixels(18.0),
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(22.0),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         radius: 4.0,
@@ -721,13 +722,14 @@ pub fn agent_context_branch_text(theme: WorkbenchTheme) -> Style {
     }
 }
 
-/// Lightweight History popover panel anchored beneath the `⏱` button inside Chat.
+/// Lightweight History popover panel anchored beneath the `⏱` button inside Chat with clean right window inset.
 #[must_use]
 pub fn agent_history_popover_panel(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Pixels(272.0),
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 6.0),
+        translate: Vec2::new(-8.0, 0.0),
         ..desk_popover_surface(theme)
     }
 }

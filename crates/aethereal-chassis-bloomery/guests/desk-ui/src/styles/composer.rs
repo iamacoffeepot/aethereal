@@ -138,10 +138,10 @@ aethereal_ui::style! {
     }
     /// Individual dismissible markup/pin/recording chip bounded cleanly inside the rail width.
     pub markup_chip(theme: WorkbenchTheme) {
-        height: Length::Pixels(22.0),
-        max_width: Length::Pixels(168.0),
+        height: Length::Pixels(24.0),
+        max_width: Length::Pixels(176.0),
         radius: 6.0,
-        padding: pad(6.0, 4.0, 0.0, 0.0),
+        padding: pad(7.0, 2.0, 0.0, 0.0),
         gap: gap(4.0, 0.0),
         background: chrome(theme).chip_bg,
         border: Border { width: 1.0, colour: chrome(theme).chip_border },
@@ -161,12 +161,15 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_primary,
         text_flow: Flow::Unbroken,
     }
-    /// Inline remove (`x`) button inside one dismissible markup chip.
+    /// Inline remove (`x`) button inside one dismissible markup chip (`22x22px` hit target).
     pub markup_chip_remove_btn(theme: WorkbenchTheme) {
-        width: Length::Pixels(15.0),
-        height: Length::Pixels(15.0),
-        radius: 3.0,
-        background: chrome(theme).sidebar_bg,
+        let palette = chrome(theme);
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(22.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        hover_background: Colour { alpha: 0.09, ..palette.ink_primary },
+        press_background: Colour { alpha: 0.14, ..palette.ink_primary },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -190,21 +193,35 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Provider selector hairline chip (`Antigravity`), muted when locked after an agent session initializes.
+    /// Provider selector hairline chip (`Antigravity`), unified with `model_effort_btn` at rest and quietly muted when locked.
     pub provider_chip_btn(theme: WorkbenchTheme, locked: bool) {
         let palette = chrome(theme);
+        let resting_border = if locked && !theme.is_dark() {
+            palette.disabled_border
+        } else {
+            palette.btn_border
+        };
         height: Length::Pixels(24.0),
         radius: 6.0,
         padding: pad(7.0, 7.0, 0.0, 0.0),
         gap: gap(4.0, 0.0),
-        background: if locked { Colour::CLEAR } else { palette.btn_bg },
+        background: if locked {
+            Colour { alpha: 0.78, ..palette.btn_bg }
+        } else {
+            palette.btn_bg
+        },
+        hover_background: if locked {
+            Colour { alpha: 0.78, ..palette.btn_bg }
+        } else {
+            palette.btn_bg
+        },
         border: Border {
             width: 1.0,
-            colour: if locked { palette.deck_rim } else { palette.btn_border },
+            colour: resting_border,
         },
         hover_border: Border {
             width: 1.0,
-            colour: if locked { palette.deck_rim } else { palette.ink_muted },
+            colour: if locked { resting_border } else { palette.btn_hover_border },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -241,7 +258,7 @@ aethereal_ui::style! {
         gap: gap(5.0, 0.0),
         background: palette.btn_bg,
         border: Border { width: 1.0, colour: palette.btn_border },
-        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -287,8 +304,8 @@ aethereal_ui::style! {
     /// Inline pop-out paint drawer holding Pen/Arrow/Box icon buttons, separator, and 4 circular ink swatches.
     pub paint_drawer(theme: WorkbenchTheme) {
         radius: 9.0,
-        padding: pad(3.0, 5.0, 3.0, 3.0),
-        gap: gap(3.0, 0.0),
+        padding: pad(3.0, 4.0, 2.0, 2.0),
+        gap: gap(2.0, 0.0),
         background: chrome(theme).paint_drawer_bg,
         border: Border { width: 1.0, colour: chrome(theme).card_border },
         align_items: Alignment::Center,
@@ -329,15 +346,20 @@ aethereal_ui::style! {
         background: chrome(theme).sidebar_rim,
         shrink: 0.0,
     }
-    /// Circular ink colour swatch button inside the inline paint drawer.
+    /// Circular ink colour swatch button with a `22x22px` hit target framing a centered `14px` colour dot.
     pub swatch_btn(theme: WorkbenchTheme, ink: u8, active: bool) {
-        width: Length::Pixels(14.0),
-        height: Length::Pixels(14.0),
-        radius: 7.0,
+        let palette = chrome(theme);
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(22.0),
+        radius: 11.0,
         background: INKS[usize::from(ink).min(INKS.len() - 1)],
         border: Border {
-            width: if active { 2.0 } else { 1.0 },
-            colour: if active { chrome(theme).swatch_ring } else { chrome(theme).btn_border },
+            width: if active { 2.5 } else { 4.0 },
+            colour: if active { palette.swatch_ring } else { palette.paint_drawer_bg },
+        },
+        hover_border: Border {
+            width: if active { 2.5 } else { 3.0 },
+            colour: if active { palette.swatch_ring } else { palette.btn_hover_border },
         },
         shrink: 0.0,
     }
@@ -412,7 +434,7 @@ aethereal_ui::style! {
         justify_self: SelfAlign::Own(Alignment::Start),
         font: Font::Sans,
         font_size: 13.0,
-        colour: chrome(theme).ink_muted,
+        colour: chrome(theme).text_placeholder,
         text_flow: Flow::Wraps,
     }
     /// Scrollable rendered Markdown preview box bounded to match `prompt_input`'s 6-line cap.
