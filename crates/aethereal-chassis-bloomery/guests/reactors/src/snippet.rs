@@ -81,10 +81,11 @@ fn parse_screen_hint_line(rest: &str) -> Option<String> {
     }
 
     let name = rest.split_whitespace().next().unwrap_or("");
-    if name.is_empty() {
+    let base = name.split(':').next().unwrap_or("");
+    if base.is_empty() {
         None
     } else {
-        Some(String::from(name))
+        Some(String::from(base))
     }
 }
 
