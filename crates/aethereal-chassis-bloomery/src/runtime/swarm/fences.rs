@@ -13,16 +13,16 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_program::Program as _;
 use aethereal_bloomery_programs::{
     BuildStatusProgram, CaptureUiSandboxProgram, CommitWorkspace, CommitWorkspaceProgram, InspectUiSandboxProgram,
-    OpenBuildUiSandboxProgram, ReadArtifactImageProgram, RequestBuild, RequestBuildProgram, SteeredEditFileOutput,
-    SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, SwarmPostBoardProgram, SwarmProposeSuggestionProgram,
-    SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmRequestArtifactProgram, SwarmSubmitArtifactProgram,
-    SwarmSubmitVerdictProgram, WaitForBuildProgram,
+    OpenBuildUiSandboxProgram, ReadArtifactImageProgram, RequestBuild, RequestBuildProgram, SearchTreeProgram,
+    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, SwarmPostBoardProgram,
+    SwarmProposeSuggestionProgram, SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmRequestArtifactProgram,
+    SwarmSubmitArtifactProgram, SwarmSubmitVerdictProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_swarm::{
     CritiqueCard, InfoFence, Node, NodeId, NodeKind, QuorumRule, SlotConfig, SwarmGraph, SwarmSlotKey, offered_tools,
 };
 use aethereal_bloomery_tree::Tree;
-use aethereal_bloomery_tree::programs::{EditFileInput, ReadFile, ReadFileInput, SearchTree, SearchTreeInput};
+use aethereal_bloomery_tree::programs::{EditFileInput, ReadFile, ReadFileInput, SearchTreeInput};
 use aethereal_bloomery_views::WORKSPACE_SLOT;
 use aethereal_data::{Str, text};
 
@@ -459,7 +459,7 @@ fn offer_workspace_capability(
         }
         "bloomery.source_search_tree" => {
             builder
-                .offer::<SearchTree>(name, programs)
+                .offer::<SearchTreeProgram>(name, programs)
                 .map_err(|error| text!("failed to offer search_tree: {error:?}"))?
                 .bind_input(field!(SearchTreeInput::tree), slot_ref)
                 .map_err(|error| text!("failed to bind search_tree input: {error:?}"))?;

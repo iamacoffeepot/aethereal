@@ -9,7 +9,7 @@ use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::state::Submission;
 use aethereal_bloomery_stage::{StageAgentAction, StageBusCommand};
-use aethereal_bloomery_views::DeskRequested;
+use aethereal_bloomery_views::{DeskRequested, format_markup_prompt};
 use aethereal_data::{Str, text};
 use aethereal_ui::markdown::Document;
 use core::mem;
@@ -63,10 +63,11 @@ impl Desk {
             let text = self.compose_outbound_text();
             let strokes = mem::take(&mut self.strokes);
             let pins = self.picked_pins();
+            let pin_sources = self.picked_pin_sources();
             let media = self.collect_recording_media();
             let id = self.next_queued_message_id;
             self.next_queued_message_id = self.next_queued_message_id.saturating_add(1);
-            self.queued_messages.push(QueuedMessage { id, text, attachments, strokes, pins, media });
+            self.queued_messages.push(QueuedMessage { id, text, attachments, strokes, pins, pin_sources, media });
             self.state.type_line(String::new());
             self.draft_doc = Document::default();
             self.clear_submitted_markup();
@@ -100,13 +101,27 @@ impl Desk {
                 return Ok(());
             }
             if let ActiveAgent::Agent(agent_id) = self.active_agent {
+                let pins = self.picked_pins();
+                let pin_sources = self.picked_pin_sources();
+                let strokes = self.strokes.clone();
+                let sources = pin_sources
+                    .iter()
+                    .map(|entry| aethereal_ui::SourceLocation {
+                        file: entry.source.file.clone(),
+                        line: entry.source.line,
+                        style: entry.source.style.clone(),
+                    })
+                    .collect();
+                let base_content = self.outbound_request_text(&sent_text);
+                let content =
+                    format_markup_prompt(&base_content, self.ui.logical_size(), &strokes, &pins, &pin_sources, &[]);
                 self.chat_open = true;
                 self.sent_attachments = attachments;
                 self.tool = ToolMode::None;
                 self.pen_preview.clear();
                 self.clear_submitted_markup();
                 self.presubscribe_agent_prompt_session(agent_id, turn)?;
-                let action = StageAgentAction::Prompt { agent_id, content: self.outbound_request_text(&sent_text) };
+                let action = StageAgentAction::Prompt { agent_id, content, sources };
                 self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
                 turn.subscribe::<Tick>();
                 return Ok(());
@@ -126,6 +141,7 @@ impl Desk {
                 strokes: self.strokes.clone(),
                 pins: self.picked_pins(),
                 media: recording_media,
+                pin_sources: self.picked_pin_sources(),
             };
             self.chat_open = true;
             self.sent_attachments = attachments;

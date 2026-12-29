@@ -4,7 +4,7 @@ use super::{CanvasState, DockAnchor, INKS, InspectAction, dock_gutters};
 use aethereal_data::{ActorPath, text};
 use aethereal_math::{Rect2, Vec2, Vec3};
 use aethereal_render::draw_list::Pointer;
-use aethereal_render::inspect::{ElementKind, InspectProperty};
+use aethereal_render::inspect::{ElementKind, InspectProperty, SourceLocation};
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
 use aethereal_ui::Str;
 use aethereal_ui::{
@@ -44,6 +44,8 @@ pub struct HoveredInspect {
     pub radius: f32,
     /// Number of GPU-picked layers underneath the cursor.
     pub layer_count: u32,
+    /// Optional compile-time source span recorded by `view!`.
+    pub source: Option<SourceLocation>,
 }
 
 impl HoveredInspect {
@@ -552,6 +554,7 @@ mod tests {
             rect: Some(rect),
             radius: 8.0,
             layer_count: 3,
+            source: None,
         }
     }
 

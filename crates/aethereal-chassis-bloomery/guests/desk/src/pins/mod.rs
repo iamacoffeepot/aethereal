@@ -7,7 +7,7 @@ pub use aethereal_bloomery_desk_ui::highlight::{HighlightTarget, TargetHighlight
 use super::Desk;
 use super::canvas::HoveredInspect;
 use super::xray::short_actor_segment;
-use aethereal_bloomery_views::{InspectedElement, PickPin, PinTarget, ScreenOf};
+use aethereal_bloomery_views::{ElementSource, InspectedElement, PickPin, PinSource, PinTarget, ScreenOf};
 use aethereal_data::{Kind, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_ui::{KeyPath, Laid};
@@ -28,6 +28,7 @@ pub enum Anchor {
 pub struct HeldPin {
     pub pin: PickPin,
     pub anchor: Anchor,
+    pub source: Option<ElementSource>,
 }
 
 /// The part of `laid` the screen shows: its border box cut to what clips it, none when nothing of it shows.
@@ -74,6 +75,17 @@ impl Desk {
         self.pins.iter().map(|held| held.pin.clone()).collect()
     }
 
+    /// Returns compile-time [`PinSource`] records for any pinned X-ray elements that carry `view!` source spans.
+    #[must_use]
+    pub fn picked_pin_sources(&self) -> Vec<PinSource> {
+        self.pins
+            .iter()
+            .filter_map(|held| {
+                held.source.as_ref().map(|source| PinSource { pin_id: held.pin.id, source: source.clone() })
+            })
+            .collect()
+    }
+
     /// Lets go of every pin whose token the draft no longer holds, as a person deleting a token means.
     pub fn release_unnamed_pins(&mut self) {
         let draft = self.state.draft();
@@ -84,7 +96,7 @@ impl Desk {
     pub fn drop_spot(&mut self, at: Vec2) {
         let id = self.take_pin_id();
         let pin = PickPin { id, label: text!(":pin_{id}:"), at, target: PinTarget::Spot };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None });
     }
 
     /// Pins a GPU-picked [`HoveredInspect`] target into the composer as a compact chip token with full structured
@@ -100,6 +112,11 @@ impl Desk {
             kind: <Self as Kind>::NAME,
             actor: hovered.actor.clone(),
         };
+        let source = hovered.source.as_ref().map(|loc| ElementSource {
+            file: loc.file.clone(),
+            line: loc.line,
+            style: loc.style.clone(),
+        });
         let element = InspectedElement {
             screen,
             key: hovered.chip.clone(),
@@ -108,7 +125,7 @@ impl Desk {
             bounds,
         };
         let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
-        self.hold(HeldPin { pin, anchor });
+        self.hold(HeldPin { pin, anchor, source });
     }
 
     /// Pins one diff line from the open Full-Stage Review (`:review/<file>:L<num>:`) directly into the composer.
@@ -129,7 +146,7 @@ impl Desk {
         let id = self.take_pin_id();
         let label = text!(":review/{short_path}:L{line_number}:");
         let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None });
     }
 
     /// Fallback when GPU picking finds nothing under the clicked pixel.
@@ -137,7 +154,7 @@ impl Desk {
         let id = self.take_pin_id();
         let label = text!(":backdrop_{id}:");
         let pin = PickPin { id, label, at, target: PinTarget::Backdrop };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None });
     }
 
     /// The next pin's number, counted on from the last.

@@ -5,6 +5,7 @@ use super::{
     InspectScreen, InspectedNode, LayoutFinding, LayoutFindingKind, LayoutSeverity, NodeVisibility, ScreenInspected,
 };
 use crate::screen::popups::{self, Stands, Surface, Touch};
+use crate::screen::resolve_node_source;
 use crate::screen::{Last, Screen, collect_descendant_text, flat_of};
 use crate::style::{composite_over, contrast_ratio, perceptual_distance};
 use crate::table::Focus;
@@ -103,6 +104,7 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
 
         let include_node = in_focus && (request.include_non_interactive || interactive);
         if include_node {
+            let source = resolve_node_source(tree, path, node);
             nodes.push(InspectedNode {
                 path: path_str,
                 name: node.name().map(Str::from_static),
@@ -112,6 +114,7 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
                 visibility,
                 interactive,
                 is_scroll,
+                source,
             });
         }
     }

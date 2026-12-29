@@ -453,3 +453,112 @@ mod link_tests {
         );
     }
 }
+
+#[cfg(feature = "vault")]
+#[test]
+fn edit_files_in_vault_applies_batched_edits_stages_batch_and_infers_crate_dir() {
+    use crate::programs::{SearchTreeInput, edit_files_in_vault, search_tree_in_vault};
+    use crate::samples::name;
+    use crate::{Node, Tree};
+    use aethereal_bloomery_journal::memory::Memory;
+    use aethereal_bloomery_journal::{Seq, Vault};
+    use aethereal_data::{Str, text};
+    use alloc::collections::BTreeMap;
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    fn block_ready<F: Future>(future: F) -> F::Output {
+        let mut future = pin!(future);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("Memory vault future unexpectedly yielded Pending"),
+        }
+    }
+
+    let mut builder = Builder::new();
+    let mut src_files = BTreeMap::new();
+    src_files.insert(name("lib.rs"), builder.file(b"pub fn colour() -> &'static str {\n    \"#262b36\"\n}\n"));
+    src_files.insert(name("old.rs"), builder.file(b"pub const DEAD: u32 = 1;\n"));
+    let src_dir = builder.batch.stage(&Tree::new(src_files)).expect("src dir stages");
+
+    let mut demo_entries = BTreeMap::new();
+    demo_entries.insert(name("Cargo.toml"), builder.file(b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"));
+    demo_entries.insert(name("src"), Node::Directory(src_dir));
+    let demo_dir = builder.batch.stage(&Tree::new(demo_entries)).expect("demo dir stages");
+
+    let mut crates_entries = BTreeMap::new();
+    crates_entries.insert(name("demo"), Node::Directory(demo_dir));
+    let crates_dir = builder.batch.stage(&Tree::new(crates_entries)).expect("crates dir stages");
+
+    let mut root_entries = BTreeMap::new();
+    root_entries.insert(name("crates"), Node::Directory(crates_dir));
+    let base = builder.batch.stage(&Tree::new(root_entries)).expect("root stages");
+
+    let vault = Memory::default();
+    let _ = block_ready(vault.open()).expect("vault opens");
+    let (artifacts, events, schemas) = builder.into_batch().into_parts();
+    let _ = block_ready(vault.append(Seq::ZERO, 1, events, artifacts, schemas)).expect("seed batch appends");
+
+    let edits = vec![
+        (
+            path("crates/demo/src/lib.rs"),
+            FileEdit::Replace {
+                old: Str::from_static("\"#262b36\""),
+                new: Str::from_static("\"#3b82f6\""),
+                replace_all: false,
+            },
+        ),
+        (
+            path("crates/demo/src/extra.rs"),
+            FileEdit::Write { content: Str::from_static("pub const EXTRA: bool = true;\n") },
+        ),
+        (path("crates/demo/src/old.rs"), FileEdit::Delete),
+    ];
+
+    let (new_tree, edit_batch, inferred_crate_dir) =
+        block_ready(edit_files_in_vault(&vault, base, &edits)).expect("edit_files_in_vault succeeds");
+
+    assert_ne!(new_tree, base);
+    assert_eq!(inferred_crate_dir, Some(text!("crates/demo")));
+    assert!(!edit_batch.artifacts().is_empty());
+
+    let (edit_artifacts, edit_events, edit_schemas) = edit_batch.into_parts();
+    let _ =
+        block_ready(vault.append(Seq::ZERO, 2, edit_events, edit_artifacts, edit_schemas)).expect("edit batch appends");
+
+    let found = block_ready(search_tree_in_vault(
+        &vault,
+        &SearchTreeInput {
+            tree: new_tree,
+            query: Str::from_static("#3b82f6"),
+            path: None,
+            glob: None,
+            case_insensitive: Some(false),
+            regex: Some(false),
+            context_lines: Some(0),
+            max_matches: None,
+        },
+    ))
+    .expect("search updated tree");
+    assert_eq!(found.matches.len(), 1);
+    assert_eq!(found.matches[0].path.as_str(), "crates/demo/src/lib.rs");
+
+    let deleted = block_ready(search_tree_in_vault(
+        &vault,
+        &SearchTreeInput {
+            tree: new_tree,
+            query: Str::from_static("DEAD"),
+            path: None,
+            glob: None,
+            case_insensitive: Some(false),
+            regex: Some(false),
+            context_lines: Some(0),
+            max_matches: None,
+        },
+    ))
+    .expect("search deleted file");
+    assert!(deleted.matches.is_empty());
+}

@@ -16,7 +16,10 @@ mod shape;
 mod tests;
 
 pub use compare::{Difference, Relaid};
-pub use element::{Element, node_in_screen, section_axis, styled_in_screen, whole, windows};
+pub use element::{
+    Element, node_in_screen, node_in_screen_sourced, node_sourced, section_axis, styled_in_screen,
+    styled_in_screen_sourced, styled_sourced, whole, windows,
+};
 pub use memo::{ByPath, Composite, Folding, Inputs, Look, Memos, same};
 pub use shape::{Reshaped, Shape, Was};
 
@@ -221,11 +224,23 @@ impl Borrow<[Segment]> for KeyPath {
 
 /// One node of a tree: a widget, its style, and its children, told apart from its siblings by its segment; and what
 /// its markup's `drag` and `drop` make of it, a widget dragged and one dropped on (ADR-0056: Drag and drop is one path).
+/// Compile-time source location (`file!()`, `line!()`, and optional style symbol) attached to a [`Node`] by `view!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceSpan {
+    /// Source file path recorded by `file!()`.
+    pub file: &'static str,
+    /// 1-indexed line number recorded by `line!()`.
+    pub line: u32,
+    /// Optional style function name applied to this node in `view!`.
+    pub style: Option<&'static str>,
+}
+
 pub struct Node {
     segment: Segment,
     widget: Box<dyn Built>,
     style: Style,
     children: Vec<Self>,
+    source: Option<&'static SourceSpan>,
     extras: Extras,
     memo: Memo,
     stamps: Stamps,
@@ -343,7 +358,16 @@ impl Node {
     pub fn new<W: Widget>(segment: Segment, widget: W, style: Style, children: Vec<Self>) -> Self {
         let stamps = Stamps::UNMERGED;
 
-        Self { segment, widget: Box::new(widget), style, children, extras: Extras::Plain, memo: Memo::Plain, stamps }
+        Self {
+            segment,
+            widget: Box::new(widget),
+            style,
+            children,
+            source: None,
+            extras: Extras::Plain,
+            memo: Memo::Plain,
+            stamps,
+        }
     }
 
     /// It, styled `style` in place of its own: a composite's root styled where it is placed.
@@ -419,6 +443,19 @@ impl Node {
     /// Its author-declared markup name (`as Name` in `view!`), when named.
     pub(crate) fn name(&self) -> Option<&'static str> {
         self.extras.name()
+    }
+
+    /// Attaches a static compile-time [`SourceSpan`] to this node with zero heap allocation.
+    #[must_use]
+    pub const fn with_source(mut self, source: &'static SourceSpan) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// Compile-time source location attached to this node by `view!`, when present.
+    #[must_use]
+    pub const fn source(&self) -> Option<&'static SourceSpan> {
+        self.source
     }
 
     /// A temporary placeholder node marking a `widget!` composite's `children` slot while [`Self::relay_carrying`]

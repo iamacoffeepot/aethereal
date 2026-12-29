@@ -9,7 +9,8 @@ use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq, StageId};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
-use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, diff_trees_in};
+use aethereal_bloomery_tree::TreePath;
+use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, FileEdit, diff_trees_in, find_enclosing_crate_dir};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
 use aethereal_data::{Plain, Str, text};
@@ -190,134 +191,297 @@ pub enum PatchSubmitted {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SubmitPatchProgram;
 
+/// One file edit inside [`EditAndPreview`] or [`ApplyTreeEdits`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.file_patch")]
+pub struct FilePatch {
+    /// Path of the file to edit from the tree's root.
+    pub path: TreePath,
+    /// Edit operation (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, `Delete`).
+    pub edit: FileEdit,
+}
+
+/// Host `SourceTools` request applying batched file edits over `Vault` and committing the resulting Merkle tree
+/// artifacts into `Journal` so subsequent build/diff calls in the same compound turn can read them immediately.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.apply_tree_edits")]
+pub struct ApplyTreeEdits {
+    /// Base workspace tree to apply `edits` onto.
+    pub tree: Ref<Tree>,
+    /// Ordered file edits to apply.
+    pub edits: Vec<FilePatch>,
+}
+
+/// Result of [`ApplyTreeEdits`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.tree_edits_applied")]
+pub struct TreeEditsApplied {
+    /// New Merkle tree root after applying `edits`, durably staged in `Journal`.
+    pub new_tree: Ref<Tree>,
+    /// Number of edits applied.
+    pub edits_applied: u32,
+    /// Nearest enclosing crate directory containing `Cargo.toml` for the edited files, if found.
+    pub inferred_crate_dir: Option<Str>,
+}
+
+impl ToolSpec for ApplyTreeEdits {
+    const NAME: &'static str = "apply_tree_edits";
+    const DOC: &'static str = "Applies batched file edits onto a Merkle tree directly via the host Vault and commits                                the new tree artifacts into the Journal.";
+
+    type Input = Self;
+    type Output = TreeEditsApplied;
+}
+
+/// Input of `edit_and_preview`: apply one or more workspace file edits, auto-infer `crate_dir` when omitted, commit
+/// onto `branch`, compile via Sabi, diff against `engine/main`, and queue the verified patch into Ready to Review in
+/// one tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.edit_and_preview")]
+pub struct EditAndPreview {
+    /// Workspace tree to edit and build (bound automatically to the session's workspace slot).
+    pub tree: Ref<Tree>,
+    /// Feature branch to commit onto (`branch/<name>`, never `engine/main`).
+    pub branch: Str,
+    /// Ordered file edits to apply before building (may be empty if the workspace was already edited).
+    pub edits: Vec<FilePatch>,
+    /// Optional crate directory holding `Cargo.toml`; auto-inferred from the first edited path when omitted.
+    pub crate_dir: Option<Str>,
+    /// Optional short patch title for Ready to Review; defaults to `Update <crate>`.
+    pub title: Option<Str>,
+    /// Optional executive summary for Full-Stage Review.
+    pub summary: Option<Str>,
+    /// Optional target stage identifier.
+    pub stage: Option<StageId>,
+    /// Optional board pin for a new screen crate.
+    pub pin: Option<DeployPin>,
+    /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
+    pub timeout_millis: Option<u32>,
+    /// Optional explicit semantic-fingerprint discharges when keeping flagged `sabi-attention` findings intentionally.
+    pub attention_discharges: Option<Vec<AttentionDischargeInput>>,
+}
+
+/// Result of `edit_and_preview`: always returns the updated `new_tree` (so the workspace slot advances even on build
+/// failure) alongside the [`PatchSubmitted`] build/queue outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.edit_and_preview_output")]
+pub struct EditAndPreviewOutput {
+    /// Workspace tree after applying `edits` (bound back to the session's workspace slot).
+    pub new_tree: Ref<Tree>,
+    /// Number of files modified by `edits` in this call.
+    pub edits_applied: u32,
+    /// Resolved crate directory built by Sabi.
+    pub crate_dir: Str,
+    /// Commit, build, diff, and Ready-to-Review queue outcome.
+    pub outcome: PatchSubmitted,
+}
+
+/// Single-call compound edit + build + queue-for-review program (`edit_and_preview`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EditAndPreviewProgram;
+
+impl Program for EditAndPreviewProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.build.edit_and_preview");
+    const DOC: &'static str = "Apply file `edits`, infer `crate_dir` if omitted, commit to `branch`, compile via                                Sabi, diff against `engine/main`, and queue into Ready to Review in one call. Never                                mutates `engine/main`. Returns full compiler `diagnostics` on `BuildFailed` while                                keeping your edits in the workspace.";
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = EditAndPreview;
+    type Result = EditAndPreviewOutput;
+
+    async fn run(&self, input: &EditAndPreview, env: &mut Env<Self::Mode>) -> Result<EditAndPreviewOutput, FaultError> {
+        let (current_tree, edits_applied, inferred_crate_dir) = if input.edits.is_empty() {
+            (input.tree, 0, None)
+        } else {
+            let apply_req = ApplyTreeEdits { tree: input.tree, edits: input.edits.clone() };
+            let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
+            (applied.new_tree, applied.edits_applied, applied.inferred_crate_dir)
+        };
+
+        let explicit_or_inferred = input
+            .crate_dir
+            .as_ref()
+            .and_then(clean_non_empty)
+            .or_else(|| inferred_crate_dir.as_ref().and_then(clean_non_empty));
+        let crate_dir = match explicit_or_inferred {
+            Some(dir) => dir,
+            None => infer_crate_dir_from_diff(env, current_tree).await?,
+        };
+        let title = input
+            .title
+            .as_ref()
+            .and_then(clean_non_empty)
+            .unwrap_or_else(|| text!("Update {}", crate_dir_leaf(&crate_dir)));
+        let request = SubmitPatch {
+            tree: current_tree,
+            branch: input.branch.clone(),
+            crate_dir: crate_dir.clone(),
+            title,
+            summary: input.summary.clone(),
+            stage: input.stage,
+            pin: input.pin.clone(),
+            timeout_millis: input.timeout_millis,
+            build: None,
+            attention_discharges: input.attention_discharges.clone(),
+        };
+        let outcome = run_submit_patch(&request, env).await?;
+
+        Ok(EditAndPreviewOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
+    }
+}
+
 impl Program for SubmitPatchProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
-    const DOC: &'static str = "Commits the workspace onto `branch`, plans `crate_dir` as a guest crate graph, compiles it via Sabi, diffs against `engine/main`, and places the verified patch into Bloomery's Ready to Review queue for the user to inspect, live-preview, and merge. Never mutates `engine/main` or `engine/deployed` directly. When Sabi compilation fails, nothing is queued and `BuildFailed` returns the exact `failed_crate`, `detail`, and compiler `diagnostics` so you can fix the code and call `submit_patch` again.";
+    const DOC: &'static str = "Commit workspace to `branch`, compile `crate_dir` via Sabi, diff against                                `engine/main`, and queue into Ready to Review. Never mutates `engine/main`. Returns                                `BuildFailed` with compiler `diagnostics` on error.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = SubmitPatch;
     type Result = PatchSubmitted;
 
     async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<PatchSubmitted, FaultError> {
-        let title =
-            clean_non_empty(&input.title).unwrap_or_else(|| text!("Update {}", crate_dir_leaf(&input.crate_dir)));
-        let summary = input
-            .summary
-            .as_ref()
-            .and_then(clean_non_empty)
-            .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", input.crate_dir, input.branch));
+        run_submit_patch(input, env).await
+    }
+}
 
-        let committed: WorkspaceCommitted = env
-            .call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message: title.clone() })
-            .await?;
-        let build = match input.build {
-            Some(existing) => existing,
-            None => {
-                let graph = env
-                    .call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() })
-                    .await?;
-                env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?.build
-            }
-        };
-        let snapshot = env.call_typed(&WaitForBuild { build, timeout_millis: input.timeout_millis }).await?;
+/// Infers the enclosing crate directory from the first changed file against `engine/main`.
+async fn infer_crate_dir_from_diff(
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+    tree: Ref<Tree>,
+) -> Result<Str, FaultError> {
+    let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
+    let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
+    let diff = diff_trees_in(env, main_tree, tree, None, Some(false), Some(0), None).await?;
+    for file in &diff.files {
+        if file.kind == EntryKind::Directory {
+            continue;
+        }
+        if let Some(dir) = find_enclosing_crate_dir(env, tree, &file.path).await? {
+            return Ok(dir);
+        }
+    }
 
-        let status = snapshot
-            .ended
-            .into_iter()
-            .chain(snapshot.active)
-            .chain(snapshot.queued)
-            .find(|entry| entry.build == build)
-            .map(|entry| entry.record.status);
+    Err(FaultError::new(Str::from_static("could not infer `crate_dir` from edited files: pass `crate_dir` explicitly")))
+}
 
-        let (cached_steps, ran_steps, diagnostics) = match status {
-            Some(BuildStatus::Completed { cached_steps, ran_steps, diagnostics, .. }) => {
-                (cached_steps, ran_steps, cap_diagnostics(diagnostics))
-            }
-            Some(BuildStatus::Failed { failed_crate, detail, diagnostics }) => {
-                return Ok(PatchSubmitted::BuildFailed {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build,
-                    failed_crate,
-                    detail,
-                    diagnostics: cap_diagnostics(diagnostics),
-                });
-            }
-            Some(BuildStatus::Running) | None => {
-                return Ok(PatchSubmitted::TimedOut {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build,
-                });
-            }
-        };
+async fn run_submit_patch(
+    input: &SubmitPatch,
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+) -> Result<PatchSubmitted, FaultError> {
+    let title = clean_non_empty(&input.title).unwrap_or_else(|| text!("Update {}", crate_dir_leaf(&input.crate_dir)));
+    let summary = input
+        .summary
+        .as_ref()
+        .and_then(clean_non_empty)
+        .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", input.crate_dir, input.branch));
 
-        let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
-        let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
-        let diff = diff_trees_in(env, main_tree, committed.tree, None, Some(true), Some(3), None).await?;
-        let changed_files: Vec<&DiffFile> =
-            diff.files.iter().filter(|file| file.kind != EntryKind::Directory).collect();
-        let files_changed = u32::try_from(changed_files.len()).unwrap_or(u32::MAX);
-        let added_lines = changed_files.iter().fold(0u32, |total, file| total.saturating_add(file.added_lines));
-        let removed_lines = changed_files.iter().fold(0u32, |total, file| total.saturating_add(file.removed_lines));
-        let files_touched = format_files_touched(changed_files.len());
-        let diff_lines = format_unified_diff(&changed_files);
+    let commit_req = CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message: title.clone() };
+    let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
+    let build = match input.build {
+        Some(existing) => existing,
+        None => {
+            let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() };
+            let graph = env.call_typed(&plan_req).await?;
+            let build_req = RequestBuild { tree: committed.tree, graph };
+            env.call_typed(&build_req).await?.build
+        }
+    };
+    let wait_req = WaitForBuild { build, timeout_millis: input.timeout_millis };
+    let snapshot = env.call_typed(&wait_req).await?;
 
-        let enqueued: PatchEnqueued = env
-            .call_typed(&EnqueuePatch {
-                stage: input.stage,
-                title,
-                summary,
-                branch: input.branch.clone(),
-                crate_dir: input.crate_dir.clone(),
-                commit: committed.commit,
-                tree: committed.tree,
-                build,
-                pin: input.pin.clone(),
-                files_touched,
-                files_changed,
-                added_lines,
-                removed_lines,
-                diff_lines,
-                cost_ledger_text: None,
-                cost_survey_text: None,
-                attention_report_json: None,
-                baseline_attention_json: None,
-                discharge_ledger_json: None,
-                attention_config_toml: None,
-                discharges: input.attention_discharges.clone().unwrap_or_default(),
-            })
-            .await?;
+    let status = snapshot
+        .ended
+        .into_iter()
+        .chain(snapshot.active)
+        .chain(snapshot.queued)
+        .find(|entry| entry.build == build)
+        .map(|entry| entry.record.status);
 
-        match enqueued {
-            PatchEnqueued::Queued { patch_id, stage, files_touched, clean, .. } => Ok(PatchSubmitted::Queued {
-                patch_id,
-                stage,
+    let (cached_steps, ran_steps, diagnostics) = match status {
+        Some(BuildStatus::Completed { cached_steps, ran_steps, diagnostics, .. }) => {
+            (cached_steps, ran_steps, cap_diagnostics(diagnostics))
+        }
+        Some(BuildStatus::Failed { failed_crate, detail, diagnostics }) => {
+            return Ok(PatchSubmitted::BuildFailed {
                 commit: committed.commit,
                 tree: committed.tree,
                 changed: committed.changed,
                 build,
-                cached_steps,
-                ran_steps,
-                diagnostics,
-                files_touched,
-                clean,
-            }),
-            PatchEnqueued::NeedsAttention { open_defects, open_hotspots, findings_card } => {
-                Ok(PatchSubmitted::NeedsAttention {
-                    commit: committed.commit,
-                    tree: committed.tree,
-                    changed: committed.changed,
-                    build,
-                    open_defects,
-                    open_hotspots,
-                    findings_card,
-                })
+                failed_crate,
+                detail,
+                diagnostics: cap_diagnostics(diagnostics),
+            });
+        }
+        Some(BuildStatus::Running) | None => {
+            return Ok(PatchSubmitted::TimedOut {
+                commit: committed.commit,
+                tree: committed.tree,
+                changed: committed.changed,
+                build,
+            });
+        }
+    };
+
+    let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
+    let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
+    let diff = diff_trees_in(env, main_tree, committed.tree, None, Some(true), Some(3), None).await?;
+    let changed_files: Vec<&DiffFile> = diff.files.iter().filter(|file| file.kind != EntryKind::Directory).collect();
+    let files_changed = u32::try_from(changed_files.len()).unwrap_or(u32::MAX);
+    let added_lines = changed_files.iter().fold(0u32, |total, file| total.saturating_add(file.added_lines));
+    let removed_lines = changed_files.iter().fold(0u32, |total, file| total.saturating_add(file.removed_lines));
+    let files_touched = format_files_touched(changed_files.len());
+    let diff_lines = format_unified_diff(&changed_files);
+
+    let enqueue_req = EnqueuePatch {
+        stage: input.stage,
+        title,
+        summary,
+        branch: input.branch.clone(),
+        crate_dir: input.crate_dir.clone(),
+        commit: committed.commit,
+        tree: committed.tree,
+        build,
+        pin: input.pin.clone(),
+        files_touched,
+        files_changed,
+        added_lines,
+        removed_lines,
+        diff_lines,
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: input.attention_discharges.clone().unwrap_or_default(),
+    };
+    let enqueued: PatchEnqueued = env.call_typed(&enqueue_req).await?;
+
+    let submitted = match enqueued {
+        PatchEnqueued::Queued { patch_id, stage, files_touched, clean, .. } => PatchSubmitted::Queued {
+            patch_id,
+            stage,
+            commit: committed.commit,
+            tree: committed.tree,
+            changed: committed.changed,
+            build,
+            cached_steps,
+            ran_steps,
+            diagnostics,
+            files_touched,
+            clean,
+        },
+        PatchEnqueued::NeedsAttention { open_defects, open_hotspots, findings_card } => {
+            PatchSubmitted::NeedsAttention {
+                commit: committed.commit,
+                tree: committed.tree,
+                changed: committed.changed,
+                build,
+                open_defects,
+                open_hotspots,
+                findings_card,
             }
         }
-    }
+    };
+
+    Ok(submitted)
 }
 
 /// Returns a trimmed copy when `value` contains non-whitespace text.

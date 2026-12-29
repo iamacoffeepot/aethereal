@@ -22,7 +22,8 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole,
-    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, agent_wire_session_id,
+    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, ElementSource,
+    agent_wire_session_id,
 };
 use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called};
@@ -236,8 +237,8 @@ pub fn handle_stage_agent_action(
         StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
             return handle_switch_config(bridge, agent_id, &profile, &model, thought_level, turn);
         }
-        StageAgentAction::Prompt { agent_id, content } => {
-            return handle_prompt_agent(bridge, agent_id, content, turn);
+        StageAgentAction::Prompt { agent_id, content, sources } => {
+            return handle_prompt_agent(bridge, agent_id, content, sources, turn);
         }
         StageAgentAction::OpenGeneration { agent_id, reason } => open_stage_generation_event(bridge, agent_id, reason),
         StageAgentAction::Compact { agent_id } => {
@@ -345,6 +346,7 @@ fn handle_prompt_agent(
     bridge: &mut QueueBridge,
     id: AgentId,
     content: Str,
+    sources: Vec<aethereal_ui::SourceLocation>,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     if content.as_str().trim().is_empty() {
@@ -373,10 +375,13 @@ fn handle_prompt_agent(
             }
         }
     }
+    let element_sources =
+        sources.into_iter().map(|loc| ElementSource { file: loc.file, line: loc.line, style: loc.style }).collect();
     bridge.pending_events.push_back(PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
         agent_id: id,
         content,
         media: Vec::new(),
+        sources: element_sources,
     })));
     bridge.pump_journal_append(turn)
 }

@@ -2503,6 +2503,7 @@ mod desk_prompt {
             strokes,
             pins,
             media: Vec::new(),
+            pin_sources: Vec::new(),
         }
     }
 

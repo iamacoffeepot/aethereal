@@ -126,6 +126,28 @@ pub enum PinTarget {
     Element(InspectedElement),
 }
 
+/// Compile-time source location (`file`, 1-indexed `line`, and optional `style` symbol) attached to an X-ray pin.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[kind(name = "bloomery.element_source")]
+pub struct ElementSource {
+    /// Source file path recorded by `file!()`.
+    pub file: Str,
+    /// 1-indexed source line number recorded by `line!()`.
+    pub line: u32,
+    /// Optional style function symbol applied to this element in `view!`.
+    pub style: Option<Str>,
+}
+
+/// Associates a [`PickPin::id`] with its compile-time [`ElementSource`] on [`DeskRequested`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[kind(name = "bloomery.pin_source")]
+pub struct PinSource {
+    /// Identifier of the matching [`PickPin`].
+    pub pin_id: u32,
+    /// Compile-time source location recorded by `view!`.
+    pub source: ElementSource,
+}
+
 /// An element the X-ray inspector picked, as its screen laid it out when it was picked.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.inspected_element")]
@@ -170,6 +192,9 @@ pub struct DeskRequested {
     pub pins: Vec<PickPin>,
     /// Binary media attachments (e.g. screenshots / images) staged in the journal for this request.
     pub media: Vec<MediaRef>,
+    /// Optional compile-time source spans keyed by `PickPin::id` for Turn-1 X-ray snippet injection.
+    #[evolve(default)]
+    pub pin_sources: Vec<PinSource>,
 }
 
 fn count_badge_part(count: usize, singular: &'static str, plural: &'static str) -> Str {
@@ -201,24 +226,48 @@ pub fn format_attachment_badge(strokes: usize, pins: usize, media: usize) -> Str
 /// which the attached screenshot shows.
 #[must_use]
 pub fn format_desk_prompt(requested: &DeskRequested) -> Str {
-    if requested.pins.is_empty() && requested.strokes.is_empty() {
-        return requested.text.clone();
+    format_desk_prompt_with_snippets(requested, &[])
+}
+
+/// Formats `requested` with optional resolved source snippets keyed by `PickPin::id`.
+#[must_use]
+pub fn format_desk_prompt_with_snippets(requested: &DeskRequested, snippets: &[(u32, Str)]) -> Str {
+    format_markup_prompt(
+        &requested.text,
+        requested.viewport,
+        &requested.strokes,
+        &requested.pins,
+        &requested.pin_sources,
+        snippets,
+    )
+}
+
+/// Formats `prose` followed by a `[Viewport markup]` section whenever `pins` or `strokes` are non-empty.
+#[must_use]
+pub fn format_markup_prompt(
+    prose: &Str,
+    viewport: Vec2,
+    strokes: &[Stroke],
+    pins: &[PickPin],
+    pin_sources: &[PinSource],
+    snippets: &[(u32, Str)],
+) -> Str {
+    if pins.is_empty() && strokes.is_empty() {
+        return prose.clone();
     }
 
-    let mut out = String::from(requested.text.as_str());
+    let mut out = String::from(prose.as_str());
     if !out.is_empty() {
         out.push_str("\n\n");
     }
-    let _ = write!(
-        out,
-        "[Viewport markup] (logical pixels of a {:.0}x{:.0} viewport)",
-        requested.viewport.x, requested.viewport.y
-    );
+    let _ = write!(out, "[Viewport markup] (logical pixels of a {:.0}x{:.0} viewport)", viewport.x, viewport.y);
 
-    for pin in &requested.pins {
-        write_pin(&mut out, pin);
+    for pin in pins {
+        let source = pin_sources.iter().find(|entry| entry.pin_id == pin.id).map(|entry| &entry.source);
+        let snippet = snippets.iter().find(|(id, _)| *id == pin.id).map(|(_, text)| text.as_str());
+        write_pin(&mut out, pin, source, snippet);
     }
-    for stroke in &requested.strokes {
+    for stroke in strokes {
         match stroke {
             Stroke::Pen { ink, points } => {
                 if let (Some(first), Some(last)) = (points.first(), points.last()) {
@@ -278,7 +327,7 @@ pub fn format_desk_prompt(requested: &DeskRequested) -> Str {
 
 /// Writes `pin` as one item of the markup summary: a spot or the backdrop on one line, an inspected element with
 /// what the inspector read of it on the lines beneath.
-fn write_pin(out: &mut String, pin: &PickPin) {
+fn write_pin(out: &mut String, pin: &PickPin, source: Option<&ElementSource>, snippet: Option<&str>) {
     let label = pin.label.as_str();
     let (x, y) = (pin.at.x, pin.at.y);
     match &pin.target {
@@ -309,6 +358,15 @@ fn write_pin(out: &mut String, pin: &PickPin) {
                 bounds.width(),
                 bounds.height(),
             );
+            if let Some(source) = source {
+                let _ = write!(out, "\n  source: {}:{}", source.file.as_str(), source.line);
+                if let Some(style) = &source.style {
+                    let _ = write!(out, " (style: {})", style.as_str());
+                }
+            }
+            if let Some(code) = snippet {
+                let _ = write!(out, "\n{code}");
+            }
         }
     }
 }

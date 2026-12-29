@@ -38,6 +38,8 @@ git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-s
 # The tree programs (ADR-0068, §6): reading, listing, editing, and diffing trees as pure programs, offered to sessions
 # and run by the driver. Off by default, so the core depends on the journal's vocabulary alone.
 programs = ["dep:aethereal-bloomery-program", "dep:regex-automata"]
+# Direct native host search over `Vault` (same semantics as `SearchTree`, without per-blob WASM round-trips).
+vault = ["programs", "aethereal-bloomery-journal/actor"]
 
 [dev-dependencies]
 # The programs' tests run them on the driver beside the journal, over a vault in memory (ADR-0064).

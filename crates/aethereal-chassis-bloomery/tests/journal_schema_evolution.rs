@@ -416,6 +416,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
             strokes: Vec::new(),
             pins: Vec::new(),
             media: Vec::new(),
+            pin_sources: Vec::new(),
         },
         &[],
     );
@@ -479,7 +480,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
     );
     verify_and_evolve_kind(
         ledger,
-        &AgentPrompted { agent_id: AgentId(1), content: text!("go"), media: Vec::new() },
+        &AgentPrompted { agent_id: AgentId(1), content: text!("go"), media: Vec::new(), sources: Vec::new() },
         &[],
     );
     verify_and_evolve_kind(

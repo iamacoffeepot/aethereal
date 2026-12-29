@@ -300,3 +300,311 @@ pub(super) fn replaced(
         ))),
     }
 }
+
+#[cfg(feature = "vault")]
+pub use vault_edit::edit_files_in_vault;
+
+#[cfg(feature = "vault")]
+mod vault_edit {
+    use super::{FileEdit, apply_batch, fault, file_contents, keeping_mode, present, replace_lines, replaced, text_of};
+    use crate::store::reference_of;
+    use crate::{
+        MemoryError, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite, find_enclosing_link, lookup, remove, write,
+    };
+    use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Stored, Vault, framing};
+    use aethereal_bloomery_program::FaultError;
+    use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text};
+    use alloc::collections::btree_map::Entry;
+    use alloc::collections::{BTreeMap, BTreeSet};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    const VAULT_DECODE_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+
+    /// Applies one or more `(path, FileEdit)` operations directly against a host [`Vault`], staging every newly
+    /// written blob and directory spine into a [`Batch`] in child-before-parent order and returning
+    /// `(new_tree, batch, inferred_crate_dir)`.
+    pub async fn edit_files_in_vault(
+        vault: &dyn Vault,
+        root: Ref<Tree>,
+        edits: &[(TreePath, FileEdit)],
+    ) -> Result<(Ref<Tree>, Batch, Option<Str>), FaultError> {
+        let mut overlay = VaultOverlay::new();
+        let mut current_tree = root;
+        for (path, edit) in edits {
+            current_tree = apply_vault_edit(&mut overlay, vault, current_tree, path, edit).await?;
+        }
+
+        let inferred_crate_dir = infer_vault_crate_dir(&mut overlay, vault, current_tree, edits).await?;
+        let batch = overlay.stage_into_batch(current_tree)?;
+
+        Ok((current_tree, batch, inferred_crate_dir))
+    }
+
+    struct VaultOverlay {
+        trees: BTreeMap<Ref<Tree>, Tree>,
+        blobs: BTreeMap<Ref<Blob>, Blob>,
+        written_trees: BTreeSet<Ref<Tree>>,
+        written_blobs: BTreeSet<Ref<Blob>>,
+    }
+
+    fn decode_vault_entry<T: Kind + Plain>(digest: Digest, found: Found<Stored>) -> Result<T, FaultError> {
+        let stored = match found {
+            Found::Found(stored) => stored,
+            Found::Missing => {
+                return Err(FaultError::new(text!("missing artifact {digest} in vault")));
+            }
+        };
+        let payload = framing::verify(&stored.framed, digest, KindId::of::<T>())
+            .map_err(|_| FaultError::new(text!("corrupt or mismatched artifact {digest} in vault")))?;
+
+        from_bytes::<T>(payload, &mut Budget::new(VAULT_DECODE_BUDGET_BYTES))
+            .map_err(|error| FaultError::new(text!("failed to decode vault artifact {digest}: {error}")))
+    }
+
+    impl VaultOverlay {
+        const fn new() -> Self {
+            Self {
+                trees: BTreeMap::new(),
+                blobs: BTreeMap::new(),
+                written_trees: BTreeSet::new(),
+                written_blobs: BTreeSet::new(),
+            }
+        }
+
+        async fn fetch_tree(&mut self, vault: &dyn Vault, reference: Ref<Tree>) -> Result<(), FaultError> {
+            if self.trees.contains_key(&reference) {
+                return Ok(());
+            }
+            let found = vault
+                .read_artifact(reference.digest())
+                .await
+                .map_err(|_| FaultError::new(Str::from_static("failed to read tree from vault")))?;
+            let tree: Tree = decode_vault_entry(reference.digest(), found)?;
+            self.trees.insert(reference, tree);
+
+            Ok(())
+        }
+
+        async fn fetch_blob(&mut self, vault: &dyn Vault, reference: Ref<Blob>) -> Result<Blob, FaultError> {
+            if let Some(blob) = self.blobs.get(&reference) {
+                return Ok(blob.clone());
+            }
+            let found = vault
+                .read_artifact(reference.digest())
+                .await
+                .map_err(|_| FaultError::new(Str::from_static("failed to read blob from vault")))?;
+            let blob: Blob = decode_vault_entry(reference.digest(), found)?;
+            self.blobs.insert(reference, blob.clone());
+
+            Ok(blob)
+        }
+
+        async fn fetch_path(
+            &mut self,
+            vault: &dyn Vault,
+            root: Ref<Tree>,
+            path: Option<&TreePath>,
+        ) -> Result<(), FaultError> {
+            let mut names = path.into_iter().flat_map(TreePath::names);
+            let mut next = Some(root);
+            while let Some(tree) = next {
+                self.fetch_tree(vault, tree).await?;
+                next = self
+                    .trees
+                    .get(&tree)
+                    .and_then(|fetched| names.next().and_then(|name| fetched.get(&name).and_then(Node::readable_tree)));
+            }
+
+            Ok(())
+        }
+
+        fn put_blob(
+            &mut self,
+            tree: Ref<Tree>,
+            path: &TreePath,
+            existing: Option<&Node>,
+            blob: Blob,
+        ) -> Result<Ref<Tree>, FaultError> {
+            let reference = reference_of(&blob).map_err(fault)?;
+            let next = write(self, tree, path, keeping_mode(existing, reference)).map_err(fault)?;
+            if next != tree {
+                self.blobs.insert(reference, blob);
+                self.written_blobs.insert(reference);
+            }
+
+            Ok(next)
+        }
+
+        fn stage_into_batch(self, root: Ref<Tree>) -> Result<Batch, FaultError> {
+            let mut batch = Batch::new();
+            if !self.written_trees.contains(&root) {
+                return Ok(batch);
+            }
+
+            let mut order: Vec<Ref<Tree>> = Vec::new();
+            let mut visited: BTreeSet<Ref<Tree>> = BTreeSet::new();
+            let mut blobs_to_stage: BTreeSet<Ref<Blob>> = BTreeSet::new();
+            let mut stack: Vec<(Ref<Tree>, bool)> = vec![(root, false)];
+
+            while let Some((current, expanded)) = stack.pop() {
+                if expanded {
+                    order.push(current);
+                    continue;
+                }
+                if !visited.insert(current) {
+                    continue;
+                }
+                stack.push((current, true));
+                if let Some(tree) = self.trees.get(&current) {
+                    for node in tree.entries.values() {
+                        match node {
+                            Node::Directory(child) if self.written_trees.contains(child) => {
+                                stack.push((*child, false));
+                            }
+                            Node::File(blob) | Node::Executable(blob) if self.written_blobs.contains(blob) => {
+                                blobs_to_stage.insert(*blob);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            for blob_ref in blobs_to_stage {
+                if let Some(blob) = self.blobs.get(&blob_ref) {
+                    batch.stage(blob).map_err(fault)?;
+                }
+            }
+            for tree_ref in order {
+                if let Some(tree) = self.trees.get(&tree_ref) {
+                    batch.stage(tree).map_err(fault)?;
+                }
+            }
+
+            Ok(batch)
+        }
+    }
+
+    impl TreeRead for VaultOverlay {
+        type Error = MemoryError;
+
+        fn read_tree(&self, tree: Ref<Tree>) -> Result<Tree, MemoryError> {
+            self.trees.get(&tree).cloned().ok_or_else(|| MemoryError::Missing { digest: tree.digest() })
+        }
+    }
+
+    impl TreeWrite for VaultOverlay {
+        fn write_tree(&mut self, tree: &Tree) -> Result<Ref<Tree>, MemoryError> {
+            let reference = reference_of(tree)?;
+            if let Entry::Vacant(vacant) = self.trees.entry(reference) {
+                vacant.insert(tree.clone());
+                self.written_trees.insert(reference);
+            }
+
+            Ok(reference)
+        }
+    }
+
+    async fn apply_vault_edit(
+        overlay: &mut VaultOverlay,
+        vault: &dyn Vault,
+        current_tree: Ref<Tree>,
+        path: &TreePath,
+        edit: &FileEdit,
+    ) -> Result<Ref<Tree>, FaultError> {
+        overlay.fetch_path(vault, current_tree, path.parent().as_ref()).await?;
+        if let Some((link_path, link)) = find_enclosing_link(overlay, current_tree, path).map_err(fault)? {
+            let error = TreeError::<MemoryError>::read_only_link(path.clone(), link_path, link.head);
+            return Err(fault(error));
+        }
+        let existing = lookup(overlay, current_tree, path).map_err(fault)?;
+
+        match edit {
+            FileEdit::Write { content } => {
+                if let Some(node) = &existing {
+                    file_contents(path, node)?;
+                }
+                overlay.put_blob(current_tree, path, existing.as_ref(), Blob(content.as_bytes().to_vec()))
+            }
+            FileEdit::Replace { old, new, replace_all } => {
+                let node = present(path, existing)?;
+                let blob = overlay.fetch_blob(vault, file_contents(path, &node)?).await?;
+                let text = text_of(path, blob)?;
+                let updated = replaced(path, &text, old, new, *replace_all)?;
+                overlay.put_blob(current_tree, path, Some(&node), Blob(updated.into_bytes()))
+            }
+            FileEdit::ReplaceLines { start_line, end_line, content } => {
+                let node = present(path, existing)?;
+                let blob = overlay.fetch_blob(vault, file_contents(path, &node)?).await?;
+                let text = text_of(path, blob)?;
+                let updated = replace_lines(path, &text, *start_line, *end_line, content)?;
+                overlay.put_blob(current_tree, path, Some(&node), Blob(updated.into_bytes()))
+            }
+            FileEdit::Batch { edits: sub_edits } => {
+                let node = present(path, existing)?;
+                let blob = overlay.fetch_blob(vault, file_contents(path, &node)?).await?;
+                let text = text_of(path, blob)?;
+                let updated = apply_batch(path, &text, sub_edits)?;
+                overlay.put_blob(current_tree, path, Some(&node), Blob(updated.into_bytes()))
+            }
+            FileEdit::Move { to } => apply_vault_move(overlay, vault, current_tree, path, existing, to).await,
+            FileEdit::Delete => {
+                if let Node::Directory(_) = present(path, existing)? {
+                    return Err(fault(format_args!("{path} is a directory")));
+                }
+                Ok(remove(overlay, current_tree, path).map_err(fault)?.root)
+            }
+        }
+    }
+
+    async fn apply_vault_move(
+        overlay: &mut VaultOverlay,
+        vault: &dyn Vault,
+        current_tree: Ref<Tree>,
+        path: &TreePath,
+        existing: Option<Node>,
+        to: &TreePath,
+    ) -> Result<Ref<Tree>, FaultError> {
+        let node = present(path, existing)?;
+        if let Node::Directory(_) = node {
+            return Err(fault(format_args!("{path} is a directory")));
+        }
+        if to == path {
+            return Ok(current_tree);
+        }
+
+        overlay.fetch_path(vault, current_tree, to.parent().as_ref()).await?;
+        if let Some((link_path, link)) = find_enclosing_link(overlay, current_tree, to).map_err(fault)? {
+            let error = TreeError::<MemoryError>::read_only_link(to.clone(), link_path, link.head);
+            return Err(fault(error));
+        }
+        if let Some(Node::Directory(_)) = lookup(overlay, current_tree, to).map_err(fault)? {
+            return Err(fault(format_args!("{to} is a directory")));
+        }
+
+        let moved = write(overlay, current_tree, to, node).map_err(fault)?;
+        Ok(remove(overlay, moved, path).map_err(fault)?.root)
+    }
+
+    async fn infer_vault_crate_dir(
+        overlay: &mut VaultOverlay,
+        vault: &dyn Vault,
+        tree: Ref<Tree>,
+        edits: &[(TreePath, FileEdit)],
+    ) -> Result<Option<Str>, FaultError> {
+        for (path, _) in edits {
+            let mut cursor = path.parent();
+            while let Some(dir) = cursor {
+                overlay.fetch_path(vault, tree, Some(&dir)).await?;
+                let manifest = TreePath::from_text(text!("{}/Cargo.toml", dir.as_str())).map_err(fault)?;
+                if let Some(Node::File(_) | Node::Executable(_)) = lookup(overlay, tree, &manifest).map_err(fault)? {
+                    return Ok(Some(Str::copy_str(dir.as_str())));
+                }
+                cursor = dir.parent();
+            }
+        }
+
+        Ok(None)
+    }
+}

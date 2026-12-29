@@ -23,6 +23,7 @@ mod history;
 mod inspect;
 mod links;
 mod sandbox;
+mod search;
 mod steer;
 mod submit;
 mod swarm;
@@ -35,7 +36,7 @@ pub use agent::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
     ListAgentsProgram, ReadAgentTranscript, ReadAgentTranscriptProgram, SpawnAgent, SpawnAgentProgram,
 };
-pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
+pub use board::{BoardScreens, InspectScreenProgram, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
 pub use branch::{
     BranchMerged, CommitWorkspace, CommitWorkspaceProgram, CreateBranch, CreateBranchProgram, ListBranches,
     ListBranchesProgram, MergeBranch, MergeBranchProgram, MergeHow, WorkspaceCommitted,
@@ -58,12 +59,14 @@ pub use sandbox::{
     CaptureUiSandboxProgram, CloseUiSandboxProgram, DriveUiSandboxProgram, InspectUiSandboxProgram,
     ListUiSandboxesProgram, OpenBuildUiSandbox, OpenBuildUiSandboxProgram, OpenUiSandboxProgram,
 };
+pub use search::{NativeSearchTree, SearchTreeProgram};
 pub use steer::{
     CheckSteeringCadence, EditSteeringOutcome, EvaluateBuildSteering, SteeredEditFileOutput, SteeredEditFileProgram,
     SteeringCadenceChecked,
 };
 pub use submit::{
-    AttentionDischargeInput, EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram,
+    ApplyTreeEdits, AttentionDischargeInput, EditAndPreview, EditAndPreviewOutput, EditAndPreviewProgram, EnqueuePatch,
+    FilePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram, TreeEditsApplied,
 };
 pub use swarm::{
     ReadArtifactImage, ReadArtifactImageOutput, ReadArtifactImageProgram, SwarmBoardAck, SwarmBoardSlice,
@@ -80,8 +83,9 @@ aethereal_bloomery_program::bundle!(
     aethereal_bloomery_tree::programs::EditFile,
     SteeredEditFileProgram,
     aethereal_bloomery_tree::programs::DiffTrees,
-    aethereal_bloomery_tree::programs::SearchTree,
+    SearchTreeProgram,
     BoardScreens,
+    InspectScreenProgram,
     PinScreenProgram,
     UnpinScreenProgram,
     ReorderScreenProgram,
@@ -92,6 +96,7 @@ aethereal_bloomery_program::bundle!(
     PublishBuildProgram,
     DeployCrateProgram,
     SubmitPatchProgram,
+    EditAndPreviewProgram,
     ListBranchesProgram,
     CreateBranchProgram,
     CommitWorkspaceProgram,

@@ -1962,6 +1962,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         &StageBusCommand::Agent(StageAgentAction::Prompt {
             agent_id,
             content: Str::from_static("Continue after stop"),
+            sources: Vec::new(),
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_followup.value() + 2)?;
@@ -1991,6 +1992,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         &StageBusCommand::Agent(StageAgentAction::Prompt {
             agent_id,
             content: Str::from_static("Urgent queued follow-up"),
+            sources: Vec::new(),
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_interrupt.value() + 3)?;

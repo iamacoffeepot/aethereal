@@ -383,6 +383,7 @@ impl<'markup> Emitter<'markup> {
             ),
             Kind::Widget(path) => self.widget(element, path, place, scope, styling, appended),
         };
+
         if let Naming::Named(name) = &element.naming {
             self.name(name, place);
             let label = name.to_string();
@@ -618,6 +619,33 @@ impl<'markup> Emitter<'markup> {
         (event_setup, first_event_local)
     }
 
+    /// Returns an inline `const` `&'static SourceSpan` expression for named, styled, or interactive widget nodes.
+    fn source_span_expr(element: &Element, span: Span) -> Option<TokenStream> {
+        let attach = matches!(element.naming, Naming::Named(_))
+            || !matches!(element.look, Look::Unstyled)
+            || !element.events.is_empty();
+        if !attach {
+            return None;
+        }
+        let style_symbol = match &element.look {
+            Look::Named(styled) | Look::Extended(styled, _) => {
+                let name = styled.path.segments.last().map(|seg| seg.ident.to_string());
+                name.map_or_else(
+                    || quote_spanned!(span=> ::core::option::Option::None),
+                    |sym| quote_spanned!(span=> ::core::option::Option::Some(#sym)),
+                )
+            }
+            Look::Unstyled => quote_spanned!(span=> ::core::option::Option::None),
+        };
+        Some(quote_spanned!(span=> const {
+            &::aethereal_ui::SourceSpan {
+                file: ::core::file!(),
+                line: ::core::line!(),
+                style: #style_symbol,
+            }
+        }))
+    }
+
     /// Builds the `Element::node`, `Element::styled`, `Element::node_in_screen`, or `Element::build_relayed`
     /// expression for a widget element.
     #[allow(clippy::too_many_arguments)]
@@ -633,6 +661,7 @@ impl<'markup> Emitter<'markup> {
         span: Span,
     ) -> (TokenStream, TokenStream) {
         let segment = &place.segment;
+        let source_ref = Self::source_span_expr(element, span);
         if !carries_payload {
             let screen = self.owner.screen();
             let plain_repeat = matches!(element.repeat, Repeat::Once);
@@ -640,15 +669,25 @@ impl<'markup> Emitter<'markup> {
                 if let Some(screen) = screen {
                     let segments = self.owner.segments(&place.path);
                     let path_fn = quote_spanned!(span=> || ::aethereal_ui::KeyPath::of(#segments));
-                    let node = match (styling, &element.look) {
-                        (Styling::Own, Look::Unstyled) => {
+                    let node = match (styling, &element.look, source_ref) {
+                        (Styling::Own, Look::Unstyled, Some(source)) => {
+                            quote_spanned!(span=> ::aethereal_ui::node_in_screen_sourced(#widget, #segment, #children, &#screen, #path_fn, #source))
+                        }
+                        (Styling::Own, Look::Unstyled, None) => {
                             quote_spanned!(span=> ::aethereal_ui::node_in_screen(#widget, #segment, #children, &#screen, #path_fn))
                         }
-                        (Styling::Own, look) => {
+                        (Styling::Own, look, Some(source)) => {
+                            let style = Self::look(look);
+                            quote_spanned!(span=> ::aethereal_ui::styled_in_screen_sourced(#widget, #segment, #style, #children, &#screen, #path_fn, #source))
+                        }
+                        (Styling::Own, look, None) => {
                             let style = Self::look(look);
                             quote_spanned!(span=> ::aethereal_ui::styled_in_screen(#widget, #segment, #style, #children, &#screen, #path_fn))
                         }
-                        (Styling::Given(style), _) => {
+                        (Styling::Given(style), _, Some(source)) => {
+                            quote_spanned!(span=> ::aethereal_ui::styled_in_screen_sourced(#widget, #segment, #style, #children, &#screen, #path_fn, #source))
+                        }
+                        (Styling::Given(style), _, None) => {
                             quote_spanned!(span=> ::aethereal_ui::styled_in_screen(#widget, #segment, #style, #children, &#screen, #path_fn))
                         }
                     };
@@ -656,15 +695,25 @@ impl<'markup> Emitter<'markup> {
                     return (TokenStream::new(), node);
                 }
             }
-            let node = match (styling, &element.look) {
-                (Styling::Own, Look::Unstyled) => {
+            let node = match (styling, &element.look, source_ref) {
+                (Styling::Own, Look::Unstyled, Some(source)) => {
+                    quote_spanned!(span=> ::aethereal_ui::node_sourced(#widget, #segment, #children, #source))
+                }
+                (Styling::Own, Look::Unstyled, None) => {
                     quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))
                 }
-                (Styling::Own, look) => {
+                (Styling::Own, look, Some(source)) => {
+                    let style = Self::look(look);
+                    quote_spanned!(span=> ::aethereal_ui::styled_sourced(#widget, #segment, #style, #children, #source))
+                }
+                (Styling::Own, look, None) => {
                     let style = Self::look(look);
                     quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
                 }
-                (Styling::Given(style), _) => {
+                (Styling::Given(style), _, Some(source)) => {
+                    quote_spanned!(span=> ::aethereal_ui::styled_sourced(#widget, #segment, #style, #children, #source))
+                }
+                (Styling::Given(style), _, None) => {
                     quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
                 }
             };

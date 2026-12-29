@@ -136,3 +136,174 @@ fn search_short_circuits_blob_batches_when_max_matches_is_hit() {
     // Round 0 = root tree, Round 1 = first blob batch (32 blobs); second batch of 8 blobs was NEVER fetched!
     assert_eq!(stock.rounds().len(), 2);
 }
+
+#[cfg(feature = "vault")]
+#[test]
+fn native_vault_search_matches_program_semantics() {
+    // Catches divergence between `search_tree_in_vault` and WASI `SearchTree` across literal, case-insensitive,
+    // regex, glob, scoped path, context lines, max_matches, binary skipping, and multi-directory trees.
+    use crate::programs::search_tree_in_vault;
+    use aethereal_bloomery_journal::memory::Memory;
+    use aethereal_bloomery_journal::{Seq, Vault as _};
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    fn block_ready<F: Future>(future: F) -> F::Output {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pinned = pin!(future);
+        match pinned.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("in-memory vault future must complete immediately"),
+        }
+    }
+
+    let mut built = Builder::new();
+    let alpha = built.file(b"fn alpha() {\n    let value = 42;\n    println!(\"Alpha\");\n}\n");
+    let beta = built.file(b"fn beta() {\n    let other = 99;\n}\n");
+    let doc = built.file(b"# Guide\nSee alpha() for details.\n");
+    let binary = built.file(&[0x00, b'a', b'l', b'p', b'h', b'a']);
+    let src = built.directory([("alpha.rs", alpha), ("beta.rs", beta)]);
+    let docs = built.directory([("guide.md", doc)]);
+    let root = built.directory([("bin.dat", binary), ("docs", Node::Directory(docs)), ("src", Node::Directory(src))]);
+    let batch = built.into_batch();
+
+    let vault = Memory::default();
+    let _ = block_ready(vault.open()).expect("memory vault opens");
+    let (artifacts, events, schemas) = batch.clone().into_parts();
+    let _ = block_ready(vault.append(Seq::ZERO, 1, events, artifacts, schemas)).expect("batch appends");
+    let mut stock = Stock::of(&batch);
+
+    let cases = [
+        SearchTreeInput {
+            tree: root,
+            query: text!("alpha"),
+            path: None,
+            glob: Some(text!("*.rs")),
+            regex: Some(false),
+            case_insensitive: Some(false),
+            context_lines: Some(1),
+            max_matches: None,
+        },
+        SearchTreeInput {
+            tree: root,
+            query: text!("ALPHA"),
+            path: None,
+            glob: None,
+            regex: Some(false),
+            case_insensitive: Some(true),
+            context_lines: None,
+            max_matches: None,
+        },
+        SearchTreeInput {
+            tree: root,
+            query: text!(r"let\s+\w+\s*=\s*\d+;"),
+            path: Some(path("src")),
+            glob: Some(text!("src/**/*.rs")),
+            regex: Some(true),
+            case_insensitive: None,
+            context_lines: Some(2),
+            max_matches: Some(1),
+        },
+        SearchTreeInput {
+            tree: root,
+            query: text!("alpha"),
+            path: Some(path("src/alpha.rs")),
+            glob: None,
+            regex: None,
+            case_insensitive: None,
+            context_lines: None,
+            max_matches: None,
+        },
+    ];
+    for input in &cases {
+        let program_out = stock.run::<SearchTree>(input).expect("program search succeeds");
+        let vault_out = block_ready(search_tree_in_vault(&vault, input)).expect("vault search succeeds");
+        assert_eq!(vault_out, program_out);
+    }
+
+    let empty_err = block_ready(search_tree_in_vault(
+        &vault,
+        &SearchTreeInput {
+            tree: root,
+            query: text!(""),
+            path: None,
+            glob: None,
+            regex: None,
+            case_insensitive: None,
+            context_lines: None,
+            max_matches: None,
+        },
+    ));
+    assert!(empty_err.is_err());
+}
+
+#[cfg(feature = "vault")]
+#[test]
+fn native_vault_search_handles_realistic_multi_crate_tree() {
+    use crate::programs::search_tree_in_vault;
+    use aethereal_bloomery_journal::memory::Memory;
+    use aethereal_bloomery_journal::{Seq, Vault};
+    use alloc::format;
+    use alloc::string::String;
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    fn block_ready<F: Future>(future: F) -> F::Output {
+        let mut fut = pin!(future);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("Memory vault future did not resolve immediately"),
+        }
+    }
+
+    // Realistic 600-file multi-crate workspace tree scanned natively over Vault.
+    let mut large = Builder::new();
+    let mut crate_dirs = BTreeMap::new();
+    for crate_idx in 0..12u32 {
+        let mut src_files = BTreeMap::new();
+        for file_idx in 0..50u32 {
+            let body = if crate_idx == 7 && file_idx == 33 {
+                String::from("pub fn projects_new_btn() -> Style { Style { radius: 6.0, ..Default::default() } }\n")
+            } else {
+                format!(
+                    "pub fn module_{crate_idx}_{file_idx}() -> u32 {{\n    let x = {file_idx};\n    x + {crate_idx}\n}}\n"
+                )
+            };
+            src_files.insert(name(&format!("mod_{file_idx:02}.rs")), large.file(body.as_bytes()));
+        }
+        let src_dir = large.batch.stage(&Tree::new(src_files)).expect("src dir stages");
+        let mut crate_entries = BTreeMap::new();
+        crate_entries.insert(name("src"), Node::Directory(src_dir));
+        let crate_dir = large.batch.stage(&Tree::new(crate_entries)).expect("crate dir stages");
+        crate_dirs.insert(name(&format!("crate_{crate_idx:02}")), Node::Directory(crate_dir));
+    }
+    let large_root = large.batch.stage(&Tree::new(crate_dirs)).expect("large root stages");
+    let large_vault = Memory::default();
+    let _ = block_ready(large_vault.open()).expect("large vault opens");
+    let (large_artifacts, large_events, large_schemas) = large.into_batch().into_parts();
+    let _ = block_ready(large_vault.append(Seq::ZERO, 1, large_events, large_artifacts, large_schemas))
+        .expect("large batch appends");
+
+    let large_out = block_ready(search_tree_in_vault(
+        &large_vault,
+        &SearchTreeInput {
+            tree: large_root,
+            query: text!("projects_new_btn"),
+            path: None,
+            glob: Some(text!("*.rs")),
+            regex: Some(false),
+            case_insensitive: Some(false),
+            context_lines: Some(0),
+            max_matches: Some(10),
+        },
+    ))
+    .expect("large vault search succeeds");
+    assert_eq!(large_out.files_searched, 600);
+    assert_eq!(large_out.matches.len(), 1);
+    assert_eq!(large_out.matches[0].path.as_str(), "crate_07/src/mod_33.rs");
+    assert_eq!(large_out.matches[0].line, 1);
+}

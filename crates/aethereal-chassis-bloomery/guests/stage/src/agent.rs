@@ -153,6 +153,7 @@ pub enum StageAgentAction {
     Prompt {
         agent_id: AgentId,
         content: Str,
+        sources: Vec<aethereal_ui::SourceLocation>,
     },
     OpenGeneration {
         agent_id: AgentId,

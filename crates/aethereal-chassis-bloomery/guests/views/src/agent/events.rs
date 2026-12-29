@@ -1,6 +1,7 @@
 //! Durable journal event kinds driving Bloomery's unified multi-agent lifecycle.
 
 use super::{AgentConfig, AgentId, AgentRole, AgentRosterState, AgentScope, HeadRef};
+use crate::ElementSource;
 use aethereal_bloomery_llm::{MediaRef, SessionId};
 use aethereal_data::{Evolve, Plain, Str};
 use alloc::vec::Vec;
@@ -80,6 +81,9 @@ pub struct AgentPrompted {
     pub agent_id: AgentId,
     pub content: Str,
     pub media: Vec<MediaRef>,
+    /// Optional X-ray element source spans attached to this prompt for Turn-1 code snippet injection.
+    #[evolve(default)]
+    pub sources: Vec<ElementSource>,
 }
 
 /// Durable journal event associating a Ready-to-Review patch with the agent whose branch produced it.

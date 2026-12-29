@@ -462,6 +462,7 @@ pub fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredInspect {
         rect: None,
         radius: 0.0,
         layer_count,
+        source: None,
     }
 }
 
@@ -487,6 +488,7 @@ pub fn build_described_hover(hit: &InspectHit, described: &EntryDescribed, layer
                 rect: Some(shifted),
                 radius: 0.0,
                 layer_count,
+                source: None,
             }
         }
         EntryDescribed::Unknown => build_actor_hover(hit, layer_count),
@@ -521,6 +523,7 @@ fn build_scene_hover(hit: &InspectHit, scene: &DescribedScene, layer_count: u32)
         rect,
         radius: 0.0,
         layer_count,
+        source: None,
     }
 }
 
@@ -562,6 +565,7 @@ fn build_element_hover(hit: &InspectHit, el: &DescribedElement, layer_count: u32
         rect,
         radius: el.radius,
         layer_count,
+        source: el.source.clone(),
     }
 }
 
@@ -675,6 +679,7 @@ mod tests {
             radius: 10.0,
             interactive: true,
             properties: vec![InspectProperty::bool("interactive", true)],
+            source: None,
         })
     }
 
@@ -741,6 +746,7 @@ mod tests {
             radius: 15.0,
             interactive: true,
             properties: vec![InspectProperty::bool("interactive", true)],
+            source: None,
         });
         let hovered = build_described_hover(&hit, &described, 3);
         assert_eq!(hovered.kind, ElementKind::Control);
