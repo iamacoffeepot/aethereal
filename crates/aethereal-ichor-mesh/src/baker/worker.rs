@@ -26,7 +26,7 @@ const READ_BYTES_PER_BYTE: usize = 16;
 
 /// What a [`BakeWorker`] begins from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.mesh.bake_worker_config")]
+#[kind(name = "ichor.mesh.bake_worker_config")]
 pub struct BakeWorkerConfig {
     pub slab_cells: u32,
 }
@@ -36,14 +36,14 @@ pub struct BakeWorkerConfig {
 /// Every one carries the document, the same each time, as a blocking turn reads only the blobs its own mail pins
 /// (ADR-0072). The first slab reads it, and the last writes its key.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.bake_slab")]
+#[kind(name = "ichor.mesh.bake_slab")]
 pub struct BakeSlab {
     pub document: Document,
 }
 
 /// What [`BakeSlab`] is answered with.
 #[derive(Debug, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.slabbed")]
+#[kind(name = "ichor.mesh.slabbed")]
 pub enum Slabbed {
     /// Another is wanted.
     More,
@@ -70,7 +70,7 @@ impl Resource for Making {}
 
 /// Makes one bake, and closes.
 #[derive(Bound)]
-#[kind(name = "aether.ichor.mesh.bake_worker")]
+#[kind(name = "ichor.mesh.bake_worker")]
 pub struct BakeWorker {
     slab_cells: u32,
     making: Handle<Making>,

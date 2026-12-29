@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 /// A character: its bones, its solids and ribbons, the expressions its solids take, and the light it gives.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.sdf.form")]
+#[kind(name = "ichor.sdf.form")]
 pub struct Form {
     /// The bones the nodes, the stations, and the glows name.
     pub skeleton: Skeleton,

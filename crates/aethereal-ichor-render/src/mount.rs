@@ -4,7 +4,7 @@ use aethereal_math::Vec3;
 
 /// Told to [`Stage`](crate::Stage): how its picture lies on the paper. It opens as [`Mount::Open`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.mount")]
+#[kind(name = "ichor.render.mount")]
 pub enum Mount {
     /// To every edge, as a scene does.
     Open,

@@ -7,7 +7,7 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 
 /// Why a baker does not begin: a slab of no cells would never end a bake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.mesh.no_cells")]
+#[kind(name = "ichor.mesh.no_cells")]
 pub struct NoCells;
 
 /// Begins the baker with what its settings say. A browser's program lists it with [`Pace::EachTick`].

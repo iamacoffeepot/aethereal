@@ -4,7 +4,7 @@ use aethereal_math::Vec3;
 
 /// The light a scene is painted in, on characters and world alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "aether.ichor.render.mood")]
+#[kind(name = "ichor.render.mood")]
 pub enum StorybookMood {
     /// Cool north light on cream paper.
     #[default]
@@ -19,7 +19,7 @@ pub enum StorybookMood {
 
 /// Told to [`Stage`](crate::Stage): the mood to turn to, over so long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.set_mood")]
+#[kind(name = "ichor.render.set_mood")]
 pub struct SetMood {
     /// The mood.
     pub mood: StorybookMood,

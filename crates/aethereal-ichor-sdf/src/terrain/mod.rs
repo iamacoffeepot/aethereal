@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 /// The ground, as heights on a square grid: one at each corner of its cells, row by row along `+Z`.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.sdf.terrain")]
+#[kind(name = "ichor.sdf.terrain")]
 pub struct Terrain {
     /// Where the first height stands, and what the heights are above.
     pub corner: Vec3,

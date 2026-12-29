@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 /// How a form's bones move: what is authored of a character beside its form.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.rig.spec")]
+#[kind(name = "ichor.rig.spec")]
 pub struct RigSpec {
     /// The bone that all but the legs is carried by, which leans.
     pub center: BoneId,

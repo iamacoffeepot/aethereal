@@ -39,7 +39,7 @@ use state::{Act, Next, Underfoot};
 
 /// What a [`Performer`] begins with.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.performer_config")]
+#[kind(name = "ichor.render.performer_config")]
 pub struct PerformerConfig {
     pub role: Role,
     pub studio: Studio,
@@ -50,7 +50,7 @@ pub struct PerformerConfig {
 
 /// Where the scene is seen from, as far as how finely a thing is drawn goes. Told to every performer as it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.vantage")]
+#[kind(name = "ichor.render.vantage")]
 pub struct Vantage {
     pub eye: Vec3,
     /// How wide a pixel is on what is a metre away, in metres.
@@ -66,7 +66,7 @@ pub enum Role {
 
 /// The ground a rig stands on. Told to every performer as it is swapped in.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.ichor.render.floor")]
+#[kind(name = "ichor.render.floor")]
 pub enum Floor {
     /// The level plane at height 0.
     Level,
@@ -76,7 +76,7 @@ pub enum Floor {
 
 /// Asks a performer to be drawn as `costume` says. Answered with [`Performed`] once it is.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.perform")]
+#[kind(name = "ichor.render.perform")]
 pub struct Perform {
     pub costume: Costume,
 }
@@ -90,7 +90,7 @@ pub enum Costume {
 
 /// What [`Perform`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.performed")]
+#[kind(name = "ichor.render.performed")]
 pub enum Performed {
     Drawn,
     Refused(CharacterRefused),
@@ -98,13 +98,13 @@ pub enum Performed {
 
 /// Tells a performer that its entity left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.exit")]
+#[kind(name = "ichor.render.exit")]
 pub struct Exit;
 
 /// Told to the stage at each `Tick`: where an entity is, for the key light's shadow to cover, and its soles, for the
 /// ground to darken beneath.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.footprint")]
+#[kind(name = "ichor.render.footprint")]
 pub struct Footprint {
     pub entity: EntityId,
     pub bounds: Aabb,
@@ -113,14 +113,14 @@ pub struct Footprint {
 
 /// Told to the stage in the turn that swaps the ground in.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.ichor.render.ground_laid")]
+#[kind(name = "ichor.render.ground_laid")]
 pub struct GroundLaid {
     pub terrain: Bytes,
 }
 
 /// Which fitting a bake, or a thing the renderer was asked for, is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.sewing")]
+#[kind(name = "ichor.render.sewing")]
 pub struct Sewing {
     number: u64,
     what: Piece,
@@ -146,7 +146,7 @@ pub enum Piece {
 /// Draws one entity, or the ground: it holds its meshes, its materials, its pose, and its rig, which it steps at each
 /// `Tick`.
 #[derive(Bound)]
-#[kind(name = "aether.ichor.render.performer")]
+#[kind(name = "ichor.render.performer")]
 pub struct Performer {
     role: Role,
     studio: Studio,

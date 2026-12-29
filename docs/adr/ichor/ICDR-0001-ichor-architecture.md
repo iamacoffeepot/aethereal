@@ -70,7 +70,7 @@ pub struct Bone { pub name: Str, pub parent: Parent, pub rest: RigidPose }   // 
 pub enum Parent { Root, Bone(BoneId) }   // a parent comes before its child
 
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.sdf.form")]
+#[kind(name = "ichor.sdf.form")]
 pub struct Form {
     pub skeleton: Skeleton,
     pub materials: u16,                  // how many materials its ids name
@@ -141,7 +141,7 @@ pub struct Glow { pub bone: BoneId, pub at: Vec3, pub colour: Vec3, pub reach_me
 
 /// The ground, as heights on a square grid: one at each corner of its cells, row by row along `+Z`.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.sdf.terrain")]
+#[kind(name = "ichor.sdf.terrain")]
 pub struct Terrain {
     pub corner: Vec3,                // where the first height stands, and what the heights are above
     pub cell_meters: f32,
@@ -286,14 +286,14 @@ pub struct Detail { pub cell_meters: f32, pub halvings: u8 }   // the coarsest c
 
 /// What `Baker` is set up with, by a program that knows its host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.mesh.baker_config")]
+#[kind(name = "ichor.mesh.baker_config")]
 pub struct BakerConfig { pub pace: Pace, pub slab_cells: u32 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Pace { Eager, EachTick }   // the next slab at once, or one slab a `Tick`
 
 /// Asks `Baker` for the meshes of a form and of what it wears. Answered with `Baked`.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.bake")]
+#[kind(name = "ichor.mesh.bake")]
 pub struct Bake {
     pub form: Bytes,           // a `Form`, as plain data
     pub sculpts: Vec<Bytes>,   // files of pre-baked mesh sculpts worn with the form
@@ -302,11 +302,11 @@ pub struct Bake {
 
 /// Asks `Baker` for the ground's mesh, a cell's two triangles as `Heights` cuts them. Answered with `Baked`.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.bake_ground")]
+#[kind(name = "ichor.mesh.bake_ground")]
 pub struct BakeGround { pub terrain: Bytes }              // a `Terrain`, as plain data
 
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.baked")]
+#[kind(name = "ichor.mesh.baked")]
 pub enum Baked { Made(BakedForm), Refused(BakeRefused) }
 
 #[derive(Debug, Clone, PartialEq, Bound)]
@@ -388,7 +388,7 @@ impl DualQuat {
 }
 
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.rig.spec")]
+#[kind(name = "ichor.rig.spec")]
 pub struct RigSpec {
     pub center: BoneId,
     pub mass_kilograms: f32,      // what a push moves it by
@@ -423,7 +423,7 @@ pub enum Habit {
 
 /// What whoever inhabits the character wants of it, held until the next.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.rig.intent")]
+#[kind(name = "ichor.rig.intent")]
 pub struct Intent { pub velocity: Vec3, pub facing: Vec3, pub gaze: Gaze, pub expressions: Vec<Wanted> }
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 pub enum Gaze { Ahead, At(Vec3) }
@@ -444,7 +444,7 @@ impl Ground for Heights {
 }
 
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.rig.state")]
+#[kind(name = "ichor.rig.state")]
 pub struct Rig { .. }
 impl Rig {
     /// Standing at `at` as if on level ground at its height, both of its steps the same.
@@ -544,22 +544,22 @@ pub struct Material {
 pub enum Medium { Skin, Iris, Hair, Cloth, Brass, Enamel, Stone, Bark, Foliage, Gloss, Ink, Glass }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.mood")]
+#[kind(name = "ichor.render.mood")]
 pub enum StorybookMood { MorningAtelierPaper, GoldenRembrandt, MoonlitDream, CandlelitEmber }
 
 /// Told to `Stage`: the mood to turn to, over so long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.set_mood")]
+#[kind(name = "ichor.render.set_mood")]
 pub struct SetMood { pub mood: StorybookMood, pub over_nanos: u64 }
 
 /// Told to `Stage`: the wind to turn to, which the air takes up over a few seconds (ICDR-0007).
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.set_wind")]
+#[kind(name = "ichor.render.set_wind")]
 pub struct SetWind { pub wind: Wind }   // of the rig's crate, whose `Air` it moves
 
 /// Told to `Stage`: where the scene is seen from.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.look")]
+#[kind(name = "ichor.render.look")]
 pub struct Look { pub eye: RigidPose, pub vertical_radians: f32, pub near_meters: f32, pub far_meters: f32 }
 
 /// One thing that stands in the scene: a character, a creature, or a landmark. 0 is the ground's and the dressing's.
@@ -588,39 +588,39 @@ pub enum CharacterRefused {
 
 /// Asks `Stage` for a new entity, standing at `at`. Answered with `Entered` once it is drawn.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.enter")]
+#[kind(name = "ichor.render.enter")]
 pub struct Enter { pub entity: EntityId, pub at: RigidPose, pub character: Character }
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.entered")]
+#[kind(name = "ichor.render.entered")]
 pub enum Entered { Entered(EntityId), Taken(EntityId), Refused(CharacterRefused) }
 
 /// Asks `Stage` to draw an entity from another form, where it stands and as it moves. Answered with `Replaced`.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.replace")]
+#[kind(name = "ichor.render.replace")]
 pub struct Replace { pub entity: EntityId, pub character: Character }
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.replaced")]
+#[kind(name = "ichor.render.replaced")]
 pub enum Replaced { Replaced(EntityId), Absent(EntityId), Refused(CharacterRefused) }
 
 /// Asks `Stage` to take an entity away. Answered with `Left`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.leave")]
+#[kind(name = "ichor.render.leave")]
 pub struct Leave { pub entity: EntityId }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.left")]
+#[kind(name = "ichor.render.left")]
 pub enum Left { Left(EntityId), Absent(EntityId) }
 
 /// Told to `Stage` by an entity's inhabitant, and passed on to its `Performer`.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.direct")]
+#[kind(name = "ichor.render.direct")]
 pub struct Direct { pub entity: EntityId, pub intent: Intent }
 
 /// Asks `Stage` for the ground, in place of the last. Answered with `Grounded` as it is swapped in, drawn and stood on.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.set_ground")]
+#[kind(name = "ichor.render.set_ground")]
 pub struct SetGround { pub terrain: Bytes, pub materials: Vec<Material> }   // a `Terrain`, as plain data
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.grounded")]
+#[kind(name = "ichor.render.grounded")]
 pub enum Grounded { Set, Refused(GroundRefused) }
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 pub enum GroundRefused {
@@ -633,7 +633,7 @@ pub enum GroundRefused {
 
 /// Every light one entity carries, told to `Stage` by its `Performer` in place of all it told before.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.entity_lights")]
+#[kind(name = "ichor.render.entity_lights")]
 pub struct EntityLights { pub entity: EntityId, pub lights: Vec<LocalLight> }
 /// One light: 32 bytes, as the shader reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -641,10 +641,10 @@ pub struct LocalLight { pub at: Vec3, pub reach_meters: f32, pub colour: Vec3, p
 
 /// Asks `Stage` what a program of the world's own binds to be lit as the stage is. Answered with `Shared`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.share")]
+#[kind(name = "ichor.render.share")]
 pub struct Share;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.shared")]
+#[kind(name = "ichor.render.shared")]
 pub enum Shared { Shared(SceneBindings), Renderer }   // `Renderer`: the renderer refused the stage its frames
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct SceneBindings {
@@ -656,63 +656,63 @@ pub struct SceneBindings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.stage_config")]
+#[kind(name = "ichor.render.stage_config")]
 pub struct StageConfig { pub target: StageTarget, pub mood: StorybookMood, pub look: Look }
 /// Where a stage draws its picture, the same for as long as it stands (ICDR-0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.stage_target")]
+#[kind(name = "ichor.render.stage_target")]
 pub enum StageTarget { Window(WindowId), Texture { size: Size, format: TextureFormat } }
 
 /// Asks `Stage` for the texture its picture is drawn into. Answered with `Output` once its frames are made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.output_texture")]
+#[kind(name = "ichor.render.output_texture")]
 pub struct OutputTexture;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.output")]
+#[kind(name = "ichor.render.output")]
 pub enum Output { Texture(TextureId), Window(WindowId), Renderer }   // `Renderer`: it refused the stage its frames
 
 /// The passes of the stage's two frames, named by type.
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.casts")]
+#[kind(name = "ichor.render.casts")]
 pub struct Casts;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.census")]
+#[kind(name = "ichor.render.census")]
 pub struct Census;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.surfaces")]
+#[kind(name = "ichor.render.surfaces")]
 pub struct Surfaces;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.inked")]
+#[kind(name = "ichor.render.inked")]
 pub struct Inked;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.veils")]
+#[kind(name = "ichor.render.veils")]
 pub struct Veils;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.glare")]
+#[kind(name = "ichor.render.glare")]
 pub struct Glare;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.soften_across")]
+#[kind(name = "ichor.render.soften_across")]
 pub struct SoftenAcross;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.soften_down")]
+#[kind(name = "ichor.render.soften_down")]
 pub struct SoftenDown;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.glow")]
+#[kind(name = "ichor.render.glow")]
 pub struct Glow;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.glow_across")]
+#[kind(name = "ichor.render.glow_across")]
 pub struct GlowAcross;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.glow_down")]
+#[kind(name = "ichor.render.glow_down")]
 pub struct GlowDown;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.glow_across_wide")]
+#[kind(name = "ichor.render.glow_across_wide")]
 pub struct GlowAcrossWide;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.halo")]
+#[kind(name = "ichor.render.halo")]
 pub struct Halo;
 #[derive(Debug, Clone, Copy, Plain)]
-#[kind(name = "aether.ichor.render.compose")]
+#[kind(name = "ichor.render.compose")]
 pub struct Compose;
 impl Pass for Casts {}
 impl Pass for Census {}

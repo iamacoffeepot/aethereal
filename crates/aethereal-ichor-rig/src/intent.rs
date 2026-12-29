@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 /// What whoever inhabits the character wants of it, held until the next. Its numbers are finite.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.rig.intent")]
+#[kind(name = "ichor.rig.intent")]
 pub struct Intent {
     /// Where it is to go, in metres a second. What of it is up or down is not read.
     pub velocity: Vec3,
