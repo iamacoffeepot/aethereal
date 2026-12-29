@@ -142,7 +142,7 @@ impl OpenWriter {
     /// has it: small artifacts are stored inline in the database transaction, larger ones are written to `blobs/` first,
     /// answered fresh when the record is new.
     fn stage(&mut self, schema: &KindSchema, payload: &[u8], recorded_at_millis: u64) -> Result<Kept, Unkept> {
-        let framed = framing::frame(schema.kind_id, payload);
+        let framed = framing::frame(schema.kind_key, schema.kind_id, payload);
         let digest = Digest::of(&framed);
         let inline = if framed.len() <= INLINE_BLOB_LIMIT_BYTES {
             Some(framed.as_slice())

@@ -1,0 +1,33 @@
+[package]
+name = "aethereal-ichor-asset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Characters, motions, and scenes kept as bundles of files: a manifest, slots that say their kind, and finding them across linked branches (ICDR-0009)"
+
+[features]
+# Bundles kept in Bloomery trees, and found across the branches a tree links (ADR-0068). Without it a bundle is read
+# from whatever holds files.
+bloomery = ["dep:aethereal-bloomery-journal", "dep:aethereal-bloomery-tree"]
+
+[dependencies]
+# The blob references a `Character` holds.
+aethereal-actor = { path = "../aethereal-actor" }
+# The ledger's vocabulary alone, as a program guest builds it.
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false, optional = true }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", default-features = false, optional = true }
+# A manifest is kept as JSON (ADR-0007).
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
+aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-render = { path = "../aethereal-ichor-render", default-features = false }
+aethereal-ichor-rig = { path = "../aethereal-ichor-rig" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+
+[dev-dependencies]
+aethereal-math = { path = "../aethereal-math" }
+# The tests put a character's blobs in an engine, and read them back.
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

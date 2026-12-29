@@ -1,0 +1,182 @@
+//! Reading a bundle, wherever its files are kept.
+
+use crate::{
+    AssetError, AssetKind, AssetManifest, CharacterSlot, MANIFEST_FILE, MOST_SLOT_BYTES, Materials,
+    decode_manifest_json, decode_slot,
+};
+use aethereal_actor::{Bytes, Refused};
+use aethereal_data::{Kind, Str, unframe_kind};
+use aethereal_ichor_mesh::{Detail, SculptRead};
+use aethereal_ichor_render::{Character, Likeness};
+use aethereal_ichor_rig::RigSpec;
+use aethereal_ichor_sdf::Form;
+use alloc::vec::Vec;
+use core::str::from_utf8;
+
+/// Where the files of one bundle are kept.
+pub trait AssetSource {
+    /// The bytes of the file `file_name`, named from the bundle's own directory: none when there is no such file.
+    ///
+    /// The name is whatever a manifest says, so a source refuses one that leads out of the bundle.
+    ///
+    /// # Errors
+    ///
+    /// [`AssetError::Source`] when the file cannot be read.
+    fn read(&self, file_name: &str) -> Result<Option<Vec<u8>>, AssetError>;
+}
+
+/// The manifest of the bundle in `source`.
+///
+/// # Errors
+///
+/// [`AssetError::NoManifest`] when there is none, and why it is refused when it is not one.
+pub fn load_manifest(source: &dyn AssetSource) -> Result<AssetManifest, AssetError> {
+    let bytes = source.read(MANIFEST_FILE)?.ok_or(AssetError::NoManifest)?;
+
+    read_manifest(&bytes)
+}
+
+/// The manifest whose file is `bytes`.
+pub fn read_manifest(bytes: &[u8]) -> Result<AssetManifest, AssetError> {
+    let json = from_utf8(bytes).map_err(|_| AssetError::ManifestText)?;
+
+    decode_manifest_json(json)
+}
+
+/// The character of the bundle in `source`, its form to be cut as finely as `detail` says.
+///
+/// A character holds its documents as blobs, which only an engine makes, so `put` makes them: in a turn,
+/// `|bytes| turn.put(bytes)`. It is called once every file is read and found to be of its kind. Whether the documents
+/// fit one another is for the stage to say, as it is of any character.
+///
+/// # Errors
+///
+/// [`AssetError::WrongKind`] when the asset is no character, [`AssetError::EmptySlot`] when it lacks one of its four
+/// documents, and what is wrong [`At`](AssetError::At) the first file that is not there or is refused.
+pub fn load_character(
+    source: &dyn AssetSource,
+    detail: Detail,
+    mut put: impl FnMut(Vec<u8>) -> Result<Bytes, Refused>,
+) -> Result<Character, AssetError> {
+    let AssetManifest { kind, slots, .. } = load_manifest(source)?;
+    if kind != AssetKind::Character {
+        return Err(AssetError::WrongKind { wanted: AssetKind::Character, given: kind });
+    }
+
+    let form = needed(source, slots.form.as_ref(), CharacterSlot::Form, |file| document::<Form>(&file))?;
+    let rig = needed(source, slots.rig.as_ref(), CharacterSlot::Rig, |file| document::<RigSpec>(&file))?;
+    let likeness: Likeness =
+        needed(source, slots.likeness.as_ref(), CharacterSlot::Likeness, |file| decode_slot(&file, MOST_SLOT_BYTES))?;
+    let Materials(materials) =
+        needed(source, slots.materials.as_ref(), CharacterSlot::Materials, |file| decode_slot(&file, MOST_SLOT_BYTES))?;
+    let sculpts: Vec<Vec<u8>> =
+        slots.sculpts.iter().map(|file| read_file(source, file, sculpt)).collect::<Result<_, _>>()?;
+
+    Ok(Character {
+        form: put(form)?,
+        sculpts: sculpts.into_iter().map(&mut put).collect::<Result<_, _>>()?,
+        rig: put(rig)?,
+        materials,
+        likeness,
+        detail,
+    })
+}
+
+/// What `read` makes of the file that `slot` names.
+fn needed<T>(
+    source: &dyn AssetSource,
+    file: Option<&Str>,
+    slot: CharacterSlot,
+    read: impl FnOnce(Vec<u8>) -> Result<T, AssetError>,
+) -> Result<T, AssetError> {
+    let file = file.ok_or(AssetError::EmptySlot(slot))?;
+
+    read_file(source, file, read)
+}
+
+/// What `read` makes of the file `file`, or what is wrong at it.
+fn read_file<T>(
+    source: &dyn AssetSource,
+    file: &Str,
+    read: impl FnOnce(Vec<u8>) -> Result<T, AssetError>,
+) -> Result<T, AssetError> {
+    let found = source.read(file).and_then(|bytes| bytes.ok_or(AssetError::MissingFile));
+
+    found.and_then(read).map_err(|error| error.at(file))
+}
+
+/// The document of the kind `T` that a slot's file keeps, as the plain data that a character holds.
+fn document<T: Kind>(file: &[u8]) -> Result<Vec<u8>, AssetError> {
+    Ok(unframe_kind::<T>(file)?.to_vec())
+}
+
+/// A sculpt's file as it is, once its head says that this release reads it.
+fn sculpt(file: Vec<u8>) -> Result<Vec<u8>, AssetError> {
+    SculptRead::new(&file)?;
+
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::{Kept, character_bundle, detail, spec};
+    use crate::{encode_manifest_json, encode_slot};
+    use aethereal_data::{FrameError, text};
+    use aethereal_ichor_mesh::SculptRefused;
+
+    /// Why the bundle in `kept` is no character. Nothing is put, as every file is read first.
+    fn refused(kept: &Kept) -> Option<AssetError> {
+        load_character(kept, detail(), |_| panic!("a blob was put of a bundle that is refused")).err()
+    }
+
+    #[test]
+    fn a_character_is_refused_at_the_file_that_is_wrong() -> Result<(), AssetError> {
+        // Catches a slot read as another slot's kind, a refusal that does not say which file to make again, a missing
+        // file passed over, and a blob put for a character that never comes.
+        let whole = Kept::of(&character_bundle()?)?;
+        let with = |file: &'static str, bytes: Vec<u8>| {
+            let mut kept = whole.clone();
+            kept.files.insert(Str::from_static(file), bytes);
+            refused(&kept)
+        };
+
+        let swapped = with("form.bin", encode_slot(&spec())?);
+        let wrong = AssetError::Slot(FrameError::WrongKind { expected: Form::KEY, found: RigSpec::KEY });
+        assert_eq!(swapped, Some(wrong.at(&text!("form.bin"))));
+        assert!(swapped.is_some_and(|error| !error.is_outdated()));
+
+        let short = AssetError::Slot(FrameError::Truncated { length: 0 }).at(&text!("materials.bin"));
+        assert_eq!(with("materials.bin", Vec::new()), Some(short));
+
+        let older = with("hair.sculpt", [0; 20].into());
+        assert_eq!(older, Some(AssetError::Sculpt(SculptRefused::Layout).at(&text!("hair.sculpt"))));
+        assert!(older.is_some_and(|error| error.is_outdated()));
+
+        let mut missing = whole.clone();
+        missing.files.remove("rig.bin");
+        assert_eq!(refused(&missing), Some(AssetError::MissingFile.at(&text!("rig.bin"))));
+
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_no_whole_character_is_refused_by_its_manifest() -> Result<(), AssetError> {
+        // Catches a motion entered on a stage, and a slot that is left out taken for one that is empty by choice.
+        let (mut manifest, files) = character_bundle()?;
+        let mut kept = Kept::of(&(manifest.clone(), files))?;
+        manifest.slots.likeness = None;
+        kept.files.insert(Str::from_static(MANIFEST_FILE), encode_manifest_json(&manifest)?.as_bytes().to_vec());
+        assert_eq!(refused(&kept), Some(AssetError::EmptySlot(CharacterSlot::Likeness)));
+
+        manifest.kind = AssetKind::Motion;
+        kept.files.insert(Str::from_static(MANIFEST_FILE), encode_manifest_json(&manifest)?.as_bytes().to_vec());
+        let wrong = AssetError::WrongKind { wanted: AssetKind::Character, given: AssetKind::Motion };
+        assert_eq!(refused(&kept), Some(wrong));
+
+        kept.files.remove(MANIFEST_FILE);
+        assert_eq!(refused(&kept), Some(AssetError::NoManifest));
+
+        Ok(())
+    }
+}

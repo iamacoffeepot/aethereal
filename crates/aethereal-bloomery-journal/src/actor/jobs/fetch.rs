@@ -88,7 +88,7 @@ impl Job for FetchMany {
 
 /// Verifies `stored` against `digest` and puts its verified payload as a blob.
 fn verify_and_put(digest: Digest, Stored { kind_key, kind_id, framed }: Stored, job: &mut Running) -> ArtifactRead {
-    let Ok(payload) = framing::verify(&framed, digest, kind_id) else {
+    let Ok(payload) = framing::verify(&framed, digest, kind_key, kind_id) else {
         return ArtifactRead::Corrupt;
     };
 

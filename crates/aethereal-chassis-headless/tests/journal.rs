@@ -285,7 +285,7 @@ fn what_is_kept_is_read_back_after_a_restart() -> Result<(), Unheard> {
     assert_eq!(artifact(&mut harness, staged_blob.digest())?, found(&Blob(b"raw".to_vec())));
     assert_eq!(artifact(&mut harness, staged_text.digest())?, found(&Text(text!("text"))));
     assert_eq!(artifact(&mut harness, blob.digest())?, found(&Blob(b"bytes".to_vec())));
-    let notes = framing::address(KindId::of::<Text>(), &to_bytes(&Text(text!("notes")))?);
+    let notes = framing::address(Text::KEY, KindId::of::<Text>(), &to_bytes(&Text(text!("notes")))?);
     assert_eq!(
         artifact(&mut harness, report.digest())?,
         found(&Report { blob, notes: vec![reference::<Text>(notes)] })

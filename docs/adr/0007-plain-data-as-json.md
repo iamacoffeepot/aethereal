@@ -76,7 +76,17 @@ A struct with no fields is `{}`.
 
 **`to_json` refuses bytes that are not a value of the schema,** by every rule a decoder of ADR-0002 has: a boolean byte that is neither `0` nor `1`, a selector that names no variant, map keys out of order, bytes left over. What it writes is therefore always text its own reader accepts.
 
-**The writer has one output for one value.** It writes no whitespace, a struct's fields in declared order, and a map's members in the key order of ADR-0002. A string escapes only `"`, `\`, and the control characters below `U+0020`.
+**`to_json` has one output for one value.** It writes no whitespace, a struct's fields in declared order, and a map's members in the key order of ADR-0002. A string escapes only `"`, `\`, and the control characters below `U+0020`.
+
+**JSON kept to be read by people has a second layout, `to_json_pretty`.** A file in a repository is read as a diff, where one line for the whole value shows nothing. The layout is one too: each member and element on a line of its own, two spaces in for each value it lies within, a space after a member's colon, an empty array or object on its line, and no line's end after the last bracket.
+
+```rust
+pub fn to_json_pretty(schema: &SchemaNodes, bytes: &[u8], budget: &mut Budget) -> Result<Json, JsonError> { .. }
+impl Json { pub fn pretty(&self, budget: &mut Budget) -> Result<Json, JsonError> { .. } }
+impl Tree<'_> { pub fn write_pretty(&self, value: &Value<'_>, out: &mut String, budget: &mut Budget) -> Result<(), JsonError> { .. } }
+```
+
+It is written from a read tree, so an object's members are in name order, a struct's fields among them, and `from_json` reads it as it reads any order. The walk keeps its own stack. An indent grows with the depth, so a short text nested deep would be written as gigabytes: the text is charged to the budget, and an indent before it is written.
 
 **JSON that is not a plain value's is written and read through the same crate.** A protocol's own JSON (an HTTP API's body, a JSON-RPC envelope) is written with `JsonObject` and `JsonArray`, which set members apart, escape names and strings as the writer above does, and close what they open. What they write is wire text, a `Str` (or bytes, for a body sent as it is), not a `Json`: a member written raw and a number written by its `Display` are not read again. Such text is read into a `JsonTree` under `Budget::for_json`, 64 bytes of budget for each byte of text and never less than 4096, enough for the densest text of its length, and looked into through `JsonView`, whose every lookup answers none for a value of another kind.
 

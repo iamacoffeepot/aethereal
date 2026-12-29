@@ -14,6 +14,7 @@ mod hex;
 mod integer;
 mod key;
 pub mod layout;
+mod pretty;
 pub mod reader;
 #[cfg(test)]
 pub mod rows;
@@ -26,6 +27,7 @@ mod view;
 pub use build::{JsonArray, JsonObject};
 pub use error::{JsonError, JsonFault, JsonForm, JsonPath, JsonStep, TextFault};
 pub use from_json::{from_json, from_value, from_value_at};
+pub use pretty::to_json_pretty;
 pub use schema::{is_object, json_schema, json_schema_at};
 pub use text::Json;
 pub use to_json::{to_json, to_json_at};

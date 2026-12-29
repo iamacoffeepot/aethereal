@@ -2,7 +2,8 @@
 //!
 //! The byte layout is ADR-0002, the schema vocabulary ADR-0003, and the
 //! codec over a boundary, with `Plain` and the Rust types that implement it,
-//! ADR-0004. A program's configuration, the sections its roots read, is
+//! ADR-0004. A value kept behind the kind it is of, a typed blob, is ADR-0063.
+//! A program's configuration, the sections its roots read, is
 //! ADR-0028, in [`config`].
 
 #![no_std]
@@ -27,6 +28,7 @@ mod field;
 mod file_path;
 mod fixed_str;
 mod fnv;
+mod frame;
 #[cfg(feature = "json")]
 mod json;
 mod key;
@@ -48,6 +50,10 @@ pub use evolve::{Evolve, EvolveError, evolve_field, evolve_nested};
 pub use file_path::FilePath;
 pub use fixed_str::{FixedStr, TooLong};
 pub use fnv::Fnv;
+pub use frame::{
+    FrameError, KIND_PREFIX_BYTES, KindHead, frame_bytes, from_framed_bytes, peek_kind, to_framed_bytes, unframe_bytes,
+    unframe_kind,
+};
 #[cfg(feature = "json")]
 pub use json::escape::write as write_json_string;
 #[cfg(feature = "json")]
@@ -57,7 +63,7 @@ pub use json::tree::{Member as JsonMember, Tree as JsonTree, Value as JsonValue}
 #[cfg(feature = "json")]
 pub use json::{
     Json, JsonArray, JsonError, JsonFault, JsonForm, JsonObject, JsonPath, JsonStep, JsonView, TextFault, from_json,
-    from_value, from_value_at, is_object, json_schema, json_schema_at, to_json, to_json_at,
+    from_value, from_value_at, is_object, json_schema, json_schema_at, to_json, to_json_at, to_json_pretty,
 };
 pub use key::Key;
 pub use kind::{IntoKinds, Kind, KindId, KindKey, KindName};

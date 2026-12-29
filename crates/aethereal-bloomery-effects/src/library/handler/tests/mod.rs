@@ -158,14 +158,14 @@ fn bytes_the_journal_keeps_that_are_not_the_blob_named_are_corrupt() -> Result<(
     let rotted_bytes = Stored {
         kind_key: Blob::KEY,
         kind_id: KindId::of::<Blob>(),
-        framed: framing::frame(KindId::of::<Blob>(), &to_bytes(&Blob(FIRST_LAMP.to_vec()))?),
+        framed: framing::frame(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(FIRST_LAMP.to_vec()))?),
     };
     let unreadable_payload = vec![0xff];
-    let unreadable = framing::address(KindId::of::<Blob>(), &unreadable_payload);
+    let unreadable = framing::address(Blob::KEY, KindId::of::<Blob>(), &unreadable_payload);
     let unreadable_bytes = Stored {
         kind_key: Blob::KEY,
         kind_id: KindId::of::<Blob>(),
-        framed: framing::frame(KindId::of::<Blob>(), &unreadable_payload),
+        framed: framing::frame(Blob::KEY, KindId::of::<Blob>(), &unreadable_payload),
     };
 
     for (digest, stored) in [(rotted, rotted_bytes), (unreadable, unreadable_bytes)] {

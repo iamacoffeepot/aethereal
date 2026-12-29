@@ -72,6 +72,7 @@ fn the_sabi_base_holds_the_desk_s_libraries_and_ichor_s() {
     let graph = Graph::of(&workspace.join(SABI_BASE), &workspace);
     let named = [
         "aethereal-bloomery-desk",
+        "aethereal-ichor-asset",
         "aethereal-ichor-mesh",
         "aethereal-ichor-render",
         "aethereal-ichor-rig",

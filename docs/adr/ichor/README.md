@@ -8,3 +8,4 @@ Architecture records for the Ichor SDF, baking, rigging, and painterly rendering
 - [ICDR-0004](ICDR-0004-shading.md): How a scene is painted (`aethereal-ichor-render`)
 - [ICDR-0007](ICDR-0007-air.md): The air is one field, which shaders and rigs read alike
 - [ICDR-0008](ICDR-0008-rigging-v2-and-attention.md): Rigging in four layers, and what a motion must answer for
+- [ICDR-0009](ICDR-0009-assets.md): Assets are bundles of files, found across linked branches (`aethereal-ichor-asset`)
