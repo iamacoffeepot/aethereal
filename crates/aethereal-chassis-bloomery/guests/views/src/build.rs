@@ -130,6 +130,10 @@ pub struct BuildSnapshot {
     /// The prebuilt third-party crates the base layer holds, by name: what a crate may name as
     /// `DepTarget::Prebuilt`.
     pub prebuilt_crates: Vec<Str>,
+    /// The source tree baseline corresponding to the seeded [`BaseLayer`], captured from `engine/deployed` when
+    /// `build/base` was seeded (or at genesis) so `plan_crate_graph` can detect workspace crates modified relative to
+    /// the prebuilt base layer even after subsequent deploys.
+    pub base_tree: Option<Ref<Tree>>,
     /// What is deployed, once `engine/deployed` is set.
     pub deployed: Option<Deployment>,
     /// The build the driver works on: the earliest requested of those that have not ended.
@@ -154,6 +158,8 @@ pub struct BuildView {
     progress: BuildProgress,
     /// The commit `engine/main` points at.
     main: Option<Ref<Commit>>,
+    /// The source tree baseline matching the seeded [`BaseLayer`].
+    base_tree: Option<Ref<Tree>>,
     /// The commit `engine/deployed` points at, and its tree.
     deployed: Option<(Ref<Commit>, Ref<Tree>)>,
     /// The latest deploy recorded.
@@ -169,6 +175,7 @@ impl BuildView {
             base: self.base,
             sysroot_crates: self.sysroot_crates.clone(),
             prebuilt_crates: self.prebuilt_crates.clone(),
+            base_tree: self.base_tree,
             deployed: self.deployment(),
             ..BuildSnapshot::default()
         };
@@ -272,7 +279,11 @@ impl BuildView {
                         .read(base)
                         .await
                         .map_err(|error| FaultError::new(text!("the base layer does not read: {error:?}")))?;
+                    let changed = self.base != Some(base);
                     self.base = Some(base);
+                    if changed {
+                        self.base_tree = self.deployed.map(|(_, tree)| tree);
+                    }
                     self.sysroot_crates = layer.sysroot_crate_names();
                     self.prebuilt_crates = layer.prebuilt_crate_names();
                 }
@@ -290,6 +301,9 @@ impl BuildView {
                         .map_err(|error| FaultError::new(text!("the deployed commit does not read: {error:?}")))?
                         .tree;
                     self.deployed = Some((commit, tree));
+                    if self.base_tree.is_none() {
+                        self.base_tree = Some(tree);
+                    }
                 }
             }
             _ => {}

@@ -14,6 +14,7 @@ use aethereal_wasi::{
 };
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::Barrier;
 use std::thread::{self, ScopedJoinHandle};
 use std::{env, fs, process};
 
@@ -883,4 +884,130 @@ fn runs_after_a_cancel_run_to_their_end_and_their_macro_hosts_with_them() {
     let invoked = macro_chunks(&executor, &settings, &wasm, &[&program]);
 
     assert_eq!(invoked, [Chunk::Stdout(b"macro:".to_vec()), Chunk::Stdout(b"tokens".to_vec()), Chunk::ExitedOk]);
+}
+
+/// Encodes `value` as an unsigned LEB128 byte sequence for hand-assembled WebAssembly sections.
+fn leb(mut value: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        let mut byte = u8::try_from(value & 0x7f).unwrap_or(0);
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        bytes.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+
+    bytes
+}
+
+/// Wraps `payload` as a WebAssembly section with id `id`.
+fn wasm_section(id: u8, payload: &[u8]) -> Vec<u8> {
+    let mut section = vec![id];
+    section.extend(leb(payload.len()));
+    section.extend_from_slice(payload);
+
+    section
+}
+
+/// Encodes `items` as a WebAssembly vector.
+fn wasm_vec(items: &[Vec<u8>]) -> Vec<u8> {
+    [leb(items.len()), items.concat()].concat()
+}
+
+/// Encodes `text` as a WebAssembly UTF-8 name.
+fn wasm_name(text: &str) -> Vec<u8> {
+    [leb(text.len()), text.as_bytes().to_vec()].concat()
+}
+
+/// A minimal preview-1 WASI module that exports a 1-page linear `memory` and `_start`, throws and catches a
+/// WebAssembly exception (allocating the store's lazy GC heap out of the pooling `MemoryPool`), and spins briefly so
+/// sibling concurrent runs overlap while holding both memories.
+fn throwing_wasi_module(iterations: u32) -> Vec<u8> {
+    let types = wasm_vec(&[vec![0x60, 1, 0x7f, 0], vec![0x60, 0, 0]]);
+    let functions = wasm_vec(&[vec![1]]);
+    let memories = wasm_vec(&[vec![0x00, 0x01]]);
+    let tags = wasm_vec(&[vec![0x00, 0x00]]);
+    let exports = wasm_vec(&[[wasm_name("memory"), vec![2, 0]].concat(), [wasm_name("_start"), vec![0, 0]].concat()]);
+    let mut body = vec![
+        1, 1, 0x7f, // 1 local i32 (index 0)
+        0x02, 0x7f, // block (result i32)
+        0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, // try_table (catch 0 0)
+        0x41, 42, // i32.const 42
+        0x08, 0x00, // throw 0
+        0x0b, // end try_table
+        0x41, 0,    // i32.const 0
+        0x0b, // end block
+        0x1a, // drop caught value
+        0x41, // i32.const iterations (signed LEB128 via unsigned loop below)
+    ];
+    let mut signed = i64::from(iterations);
+    loop {
+        let byte = u8::try_from(signed & 0x7f).unwrap_or(0);
+        signed >>= 7;
+        let done = (signed == 0 && (byte & 0x40) == 0) || (signed == -1 && (byte & 0x40) != 0);
+        body.push(if done {
+            byte
+        } else {
+            byte | 0x80
+        });
+        if done {
+            break;
+        }
+    }
+    body.extend([
+        0x21, 0, // local.set 0
+        0x03, 0x40, // loop
+        0x20, 0, // local.get 0
+        0x41, 1,    // i32.const 1
+        0x6b, // i32.sub
+        0x22, 0, // local.tee 0
+        0x0d, 0,    // br_if 0
+        0x0b, // end loop
+        0x0b, // end func
+    ]);
+    let bodies = wasm_vec(&[[leb(body.len()), body].concat()]);
+
+    [
+        b"\0asm\x01\0\0\0".to_vec(),
+        wasm_section(1, &types),
+        wasm_section(3, &functions),
+        wasm_section(5, &memories),
+        wasm_section(13, &tags),
+        wasm_section(7, &exports),
+        wasm_section(10, &bodies),
+    ]
+    .concat()
+}
+
+#[test]
+fn concurrent_pooled_wasi_runs_with_exceptions_do_not_exhaust_memory_stripe() {
+    // Catches `WasmWasiExecutor`'s pooled `throughput_engine` exhausting memory stripe 0 (`maximum concurrent limit
+    // of 4 for memory stripe 0 reached`) when `most_concurrent_runs` parallel Sabi steps each hold a linear memory
+    // and allocate a lazy GC heap for WebAssembly exceptions simultaneously.
+    let settings = WasiSettings { most_concurrent_runs: 4, most_fuel: 0, ..settings() };
+    let executor = WasmWasiExecutor::new(&settings).unwrap_or_else(|unstarted| panic!("{unstarted}"));
+    let wasm = throwing_wasi_module(2_000_000);
+    let barrier = Barrier::new(4);
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    executor.run(run_of(&settings, &wasm, b""), &Uncancellable)
+                })
+            })
+            .collect();
+        for (index, handle) in handles.into_iter().enumerate() {
+            let outcome = handle.join().unwrap_or_else(|_| panic!("worker {index} panicked"));
+            assert!(
+                matches!(outcome, WasiOutcome::Exited(ref exited) if exited.exit_code == 0),
+                "concurrent run {index} failed: {outcome:?}"
+            );
+        }
+    });
 }

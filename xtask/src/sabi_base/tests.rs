@@ -4,6 +4,7 @@ use super::graph::{Described, GraphCrate, GraphMacro, describe, patch};
 use super::pack::{Bundle, Store, gzip, libraries, packed_sets};
 use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Module, Object, Ref, SourceTree, frame};
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
@@ -140,11 +141,22 @@ fn a_built_graph_packs_each_crate_as_it_was_packed_two_versions_of_one_name_apar
     let described = Described {
         sysroot: Some(sysroot),
         crates: vec![
-            GraphCrate { id: String::from("old"), crate_name: String::from("miniz_oxide"), deps: Vec::new() },
-            GraphCrate { id: String::from("new"), crate_name: String::from("miniz_oxide"), deps: Vec::new() },
+            GraphCrate {
+                id: String::from("old"),
+                crate_name: String::from("miniz_oxide"),
+                source_dir: None,
+                deps: Vec::new(),
+            },
+            GraphCrate {
+                id: String::from("new"),
+                crate_name: String::from("miniz_oxide"),
+                source_dir: None,
+                deps: Vec::new(),
+            },
             GraphCrate {
                 id: String::from("flate"),
                 crate_name: String::from("flate"),
+                source_dir: None,
                 deps: vec![String::from("old"), String::from("new")],
             },
         ],
@@ -214,7 +226,12 @@ fn a_graph_is_described_with_its_sysroot_crates_and_procedural_macros_its_paths_
     assert_eq!(described.sysroot, Some(Digest::of(b"sysroot")));
     assert_eq!(
         described.crates,
-        [GraphCrate { id: String::from("views"), crate_name: String::from("views"), deps: Vec::new() }]
+        [GraphCrate {
+            id: String::from("views"),
+            crate_name: String::from("views"),
+            source_dir: None,
+            deps: Vec::new()
+        }]
     );
     let expected = GraphMacro {
         crate_name: String::from("derive_it"),
@@ -222,4 +239,84 @@ fn a_graph_is_described_with_its_sysroot_crates_and_procedural_macros_its_paths_
         program,
     };
     assert_eq!(described.proc_macros, [expected]);
+}
+
+#[test]
+fn default_work_dir_respects_cargo_target_dir_and_falls_back_to_workspace_target() {
+    // Catches `pack-sabi-base` ignoring `CARGO_TARGET_DIR` and writing staging outputs into `<repo>/target/sabi-base`.
+    let root = Path::new("/workspace/repo");
+    assert_eq!(
+        super::default_work_dir(root, Some(OsStr::new("/cache/target"))),
+        PathBuf::from("/cache/target/sabi-base")
+    );
+    assert_eq!(super::default_work_dir(root, Some(OsStr::new(""))), PathBuf::from("/workspace/repo/target/sabi-base"));
+    assert_eq!(super::default_work_dir(root, None), PathBuf::from("/workspace/repo/target/sabi-base"));
+}
+
+#[test]
+fn clean_work_dir_removes_stale_staging_outputs_without_touching_unrelated_files() {
+    // Catches `pack-sabi-base` leaving stale staged graphs, logs, or unit outputs across workspace edits.
+    let dir = Dir::new("clean-work");
+    let keep = dir.0.join("keep.txt");
+    let stale_graph = dir.0.join("base-graph.json");
+    let stale_out = dir.0.join("out").join("unit.o");
+    let stale_sources = dir.0.join("sources").join("lib.rs");
+    fs::create_dir_all(stale_out.parent().unwrap_or(&dir.0)).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(stale_sources.parent().unwrap_or(&dir.0)).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&keep, b"keep").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&stale_graph, b"{}").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&stale_out, b"old").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&stale_sources, b"old").unwrap_or_else(|e| panic!("{e}"));
+
+    super::clean_work_dir(&dir.0).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert!(!stale_graph.exists(), "stale graph removed");
+    assert!(!dir.0.join("out").exists(), "stale out dir removed");
+    assert!(!dir.0.join("sources").exists(), "stale sources dir removed");
+    assert!(keep.exists(), "unrelated file preserved");
+}
+
+#[test]
+fn workspace_source_digests_tracks_workspace_edits_and_ignores_target_and_external_crates() {
+    // Catches base-bundle freshness fingerprints missing edits to workspace crates, hashing nested `target/` outputs,
+    // or including external registry crates outside the workspace.
+    let workspace = Dir::new("ws-digest");
+    let external = Dir::new("ext-digest");
+    let crate_dir = workspace.0.join("crates").join("sample");
+    let src_dir = crate_dir.join("src");
+    let target_dir = crate_dir.join("target");
+    fs::create_dir_all(&src_dir).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(&target_dir).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(crate_dir.join("Cargo.toml"), b"[package]\nname = \"sample\"\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(src_dir.join("lib.rs"), b"pub fn v() -> u32 { 1 }").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(target_dir.join("ignored.o"), b"a").unwrap_or_else(|e| panic!("{e}"));
+
+    let crates = vec![
+        GraphCrate {
+            id: String::from("sample@0.1.0"),
+            crate_name: String::from("sample"),
+            source_dir: Some(crate_dir),
+            deps: Vec::new(),
+        },
+        GraphCrate {
+            id: String::from("ext@1.0.0"),
+            crate_name: String::from("ext"),
+            source_dir: Some(external.0.clone()),
+            deps: Vec::new(),
+        },
+    ];
+
+    let first = super::workspace_source_digests(&workspace.0, &crates)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_eq!(first.len(), 1, "only workspace crates are fingerprinted");
+    assert!(first.contains_key("crates/sample"));
+
+    fs::write(target_dir.join("ignored.o"), b"changed build artifact").unwrap_or_else(|e| panic!("{e}"));
+    let after_target = super::workspace_source_digests(&workspace.0, &crates)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_eq!(first, after_target, "target/ changes do not alter source digest");
+
+    fs::write(src_dir.join("lib.rs"), b"pub fn v() -> u32 { 2 }").unwrap_or_else(|e| panic!("{e}"));
+    let after_edit = super::workspace_source_digests(&workspace.0, &crates)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_ne!(first["crates/sample"], after_edit["crates/sample"], "source edits change digest");
 }

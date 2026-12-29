@@ -14,7 +14,7 @@ use self::rebuild::{
 use self::restore::ActiveRestore;
 use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
 use super::asked::Asked as _;
-use super::build::{SabiSeed, SabiSeedReady};
+use super::build::{CheckBaseFreshness, SabiSeed, SabiSeedReady};
 use super::bundle::ImportBloom;
 use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
@@ -413,6 +413,9 @@ impl<D: DefaultPins> Boot<D> {
     /// Asks the board to say where it stands.
     fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+        if let Some(GenesisSource::Directory(source_dir)) = &config.genesis {
+            turn.to(path::<SabiSeed>(())).send(&CheckBaseFreshness { source_dir: source_dir.clone() })?;
+        }
 
         Ok(Self {
             stage: Stage::WaitingBoard,

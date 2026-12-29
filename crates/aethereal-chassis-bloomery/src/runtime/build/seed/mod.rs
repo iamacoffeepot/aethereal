@@ -11,9 +11,12 @@
 //!                                                   ─ Stage × blobs, Append { toolchain, base, head moves } ─> Journal
 //! ```
 
+mod freshness;
 mod source;
 #[cfg(test)]
 pub mod tests;
+
+pub use freshness::{BaseFreshness, check_base_freshness};
 
 pub use source::{
     BaseSource, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SetSource, ToolchainSource,
@@ -31,6 +34,7 @@ use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// How many entries each page of the log read while checking the heads holds.
 const PAGE_ENTRIES: u32 = 256;
@@ -170,6 +174,76 @@ pub enum SabiSeedPrepared {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.preparer_config")]
 pub struct SabiSeedPreparerConfig;
+
+/// Asks [`SabiSeed`] to run a non-blocking freshness check of its configured libraries bundle against `source_dir`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.check_freshness")]
+pub struct CheckBaseFreshness {
+    /// Local workspace source directory (`--boot.source-dir`).
+    pub source_dir: Str,
+}
+
+/// Configuration for [`BaseFreshnessChecker`]: the bundle file and local workspace source directory to compare.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.freshness_checker_config")]
+pub struct BaseFreshnessCheckerConfig {
+    bundle_path: Str,
+    source_dir: Str,
+}
+
+/// Trigger message sent to [`BaseFreshnessChecker`] so the check runs on its blocking turn off the step thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.run_freshness_check")]
+pub struct RunFreshnessCheck;
+
+/// Blocking child of [`SabiSeed`] that verifies the configured prebuilt base bundle against `--boot.source-dir` off
+/// the step thread and logs a warning if stale (ADR-0072).
+#[derive(Debug, Plain)]
+#[kind(name = "bloomery.sabi_seed.freshness_checker")]
+pub struct BaseFreshnessChecker {
+    bundle_path: Str,
+    source_dir: Str,
+}
+
+#[actor(blocking, parent = SabiSeed)]
+impl BaseFreshnessChecker {
+    fn begin(config: BaseFreshnessCheckerConfig) -> Result<Self, Fault> {
+        Ok(Self { bundle_path: config.bundle_path, source_dir: config.source_dir })
+    }
+
+    #[tell]
+    fn run(&mut self, _: RunFreshnessCheck, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+        let bundle = Path::new(self.bundle_path.as_str());
+        let source = Path::new(self.source_dir.as_str());
+        if let Some(BaseFreshness::Stale { crates, via_sidecar }) = check_base_freshness(bundle, source) {
+            let preview_limit = 8;
+            let shown = crates.iter().take(preview_limit).cloned().collect::<Vec<_>>().join(", ");
+            let suffix = if crates.len() > preview_limit {
+                format!(", and {} more", crates.len() - preview_limit)
+            } else {
+                String::new()
+            };
+            let method = if via_sidecar {
+                "digest mismatch against .sources.toml"
+            } else {
+                "workspace files newer than bundle (no .sources.toml sidecar)"
+            };
+            turn.log(
+                Level::Warn,
+                format_args!(
+                    "Sabi base bundle `{}` is stale relative to `{}` ({method}) for {} crate(s): {shown}{suffix}; \
+                     run `cargo xtask pack-sabi-base` to refresh",
+                    self.bundle_path,
+                    self.source_dir,
+                    crates.len(),
+                ),
+            );
+        }
+
+        Ok(())
+    }
+}
 
 /// Blocking child of [`SabiSeed`] that reads and hashes the seed toolchain from disk off the step thread (ADR-0072).
 #[derive(Debug, Plain)]
@@ -331,6 +405,15 @@ impl SettledRefs {
     }
 }
 
+/// Prebuilt libraries bundle path retained by [`SabiSeed`] for non-blocking startup freshness checks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.libraries_bundle")]
+enum LibrariesBundle {
+    #[default]
+    Unconfigured,
+    Path(Str),
+}
+
 /// Seeds Sabi's toolchain and a base layer in the journal as a launch begins, when `--sabi.…` names where from.
 #[derive(Bound)]
 #[kind(name = "bloomery.sabi_seed")]
@@ -338,6 +421,7 @@ pub struct SabiSeed {
     stage: SeedStage,
     settled: SettledRefs,
     waiters: Vec<Held<SabiSeedReady>>,
+    libraries_bundle: LibrariesBundle,
 }
 
 impl SabiSeed {
@@ -363,7 +447,7 @@ impl<H: Host> Bootstrap<H> for SabiSeed {
     }
 }
 
-#[actor(parent = Top, depends(Journal), spawns(SabiSeedPreparer))]
+#[actor(parent = Top, depends(Journal), spawns(SabiSeedPreparer, BaseFreshnessChecker))]
 impl SabiSeed {
     /// Reads and lays out the seed when one is named.
     fn begin(config: SabiSeedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -372,13 +456,19 @@ impl SabiSeed {
                 stage: SeedStage::Done(SeedOutcome::Unconfigured),
                 settled: SettledRefs::Unset,
                 waiters: Vec::new(),
+                libraries_bundle: LibrariesBundle::Unconfigured,
             });
+        };
+        let libraries_bundle = match source.base.as_ref().and_then(|base| base.libraries.as_ref()) {
+            Some(SetSource::Bundle(path)) => LibrariesBundle::Path(path.clone()),
+            Some(SetSource::Sabi(_)) | None => LibrariesBundle::Unconfigured,
         };
         let Ok(preparer) = turn.spawn::<SabiSeedPreparer>(&(), SabiSeedPreparerConfig) else {
             return Ok(Self {
                 stage: SeedStage::Done(SeedOutcome::Failed { detail: text!("the seed preparer could not start") }),
                 settled: SettledRefs::Unset,
                 waiters: Vec::new(),
+                libraries_bundle,
             });
         };
         splash::notify_beginning(
@@ -387,7 +477,22 @@ impl SabiSeed {
         )?;
         turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing)?;
 
-        Ok(Self { stage: SeedStage::Preparing, settled: SettledRefs::Unset, waiters: Vec::new() })
+        Ok(Self { stage: SeedStage::Preparing, settled: SettledRefs::Unset, waiters: Vec::new(), libraries_bundle })
+    }
+
+    /// Runs a lightweight non-blocking freshness check of the configured prebuilt libraries bundle against
+    /// `source_dir` on a background blocking child.
+    #[tell]
+    fn check_freshness(&mut self, check: CheckBaseFreshness, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let LibrariesBundle::Path(bundle_path) = self.libraries_bundle.clone() else {
+            return Ok(());
+        };
+        let config = BaseFreshnessCheckerConfig { bundle_path, source_dir: check.source_dir };
+        if let Ok(checker) = turn.spawn::<BaseFreshnessChecker>(&(), config) {
+            turn.to(checker).send(&RunFreshnessCheck)?;
+        }
+
+        Ok(())
     }
 
     /// Answers immediately once seeding has settled, or holds the caller until startup seeding completes.

@@ -23,7 +23,7 @@ use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_tree::{BlobRead, Name, Node, Tree, TreeError, TreePath, TreeRead, lookup};
 use aethereal_data::{Plain, Str, text};
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use toml::{Table, Value};
 
 /// The cfg the target is compiled with, as Bloomery's build scripts build each guest.
@@ -48,6 +48,10 @@ const LARGE_CRATE_CODEGEN_UNITS: &str = "-Ccodegen-units=4";
 
 /// Omit DWARF debug info on guest builds to cut emit time and output size.
 const NO_DEBUGINFO: &str = "-Cdebuginfo=0";
+
+/// Strip DWARF debug sections and symbol `name` tables from linked guest `cdylib` modules (`--strip-all` in Wild,
+/// which preserves the custom `aethereal.declared` section while cutting linked `.wasm` size by ~40-46%).
+const STRIP_SYMBOLS: &str = "-Cstrip=symbols";
 
 /// An artifact a plan needs read from the journal before it goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -116,9 +120,19 @@ pub enum Planned {
 /// Plans the graph that builds the crate at `crate_dir` of `tree` (the tree's root when none), resolving dependencies
 /// against `prebuilt`, the names of the base layer's prebuilt crates as `build_status` lists them, from what `sources`
 /// has read of the tree.
+///
+/// When `baseline` is provided and differs from `tree`, any workspace path-dependency crate whose Merkle subtree in
+/// `tree` differs from `baseline` (along with its transitive reverse dependents in the workspace) is automatically
+/// promoted out of `prebuilt` so edits to prebuilt workspace crates are never silently masked.
 #[must_use]
-pub fn plan(sources: &Sources, tree: Ref<Tree>, crate_dir: Option<&TreePath>, prebuilt: &[Str]) -> Planned {
-    let planner = Planner { sources, tree, prebuilt };
+pub fn plan(
+    sources: &Sources,
+    tree: Ref<Tree>,
+    crate_dir: Option<&TreePath>,
+    prebuilt: &[Str],
+    baseline: Option<Ref<Tree>>,
+) -> Planned {
+    let planner = Planner { sources, tree, prebuilt, baseline };
     match planner.graph(crate_dir) {
         Ok(graph) => Planned::Graph(graph),
         Err(Halt::Read(unread)) => Planned::Read(unread),
@@ -216,6 +230,7 @@ struct Planner<'a> {
     sources: &'a Sources,
     tree: Ref<Tree>,
     prebuilt: &'a [Str],
+    baseline: Option<Ref<Tree>>,
 }
 
 impl Planner<'_> {
@@ -223,8 +238,10 @@ impl Planner<'_> {
     /// settled, as one dependent's feature can turn on a dependency, until nothing more is turned on.
     fn graph(&self, target: Option<&TreePath>) -> Result<BuildGraph, Halt> {
         let target: Dir = target.cloned();
+        let target_crate = self.krate(target.as_ref())?;
+        let dirty = self.dirty_prebuilt(&target, &target_crate)?;
         let mut order: Vec<Dir> = vec![target.clone()];
-        let mut crates: BTreeMap<Dir, Crate> = BTreeMap::from([(target.clone(), self.krate(target.as_ref())?)]);
+        let mut crates: BTreeMap<Dir, Crate> = BTreeMap::from([(target.clone(), target_crate)]);
         let mut seeds: BTreeMap<Dir, BTreeSet<Str>> =
             BTreeMap::from([(target.clone(), BTreeSet::from([text!("default")]))]);
         let mut resolved: BTreeMap<Dir, (Activated, Vec<CrateDep>)> = BTreeMap::new();
@@ -239,7 +256,7 @@ impl Planner<'_> {
                 let mut deps = Vec::new();
                 for dep in krate.deps.iter().filter(|dep| !dep.optional || activated.optional.contains(&dep.key)) {
                     let extern_name = extern_name(&dep.key);
-                    match self.resolve(&krate, dep)? {
+                    match self.resolve(&krate, dep, &dirty)? {
                         Resolved::Prebuilt(name) => {
                             deps.push(CrateDep { extern_name, target: DepTarget::Prebuilt(name) });
                         }
@@ -299,22 +316,125 @@ impl Planner<'_> {
         Ok(graph)
     }
 
-    /// Where `dep`, a dependency of `owner`, is taken from: the base layer when it holds one crate of its name, the
-    /// tree when it is a path dependency the base layer holds none, or several versions, of.
-    fn resolve(&self, owner: &Crate, dep: &Dependency) -> Result<Resolved, Halt> {
+    /// Prebuilt workspace crates reachable from `target` whose Merkle subtree differs from `baseline`, together with
+    /// every transitive reverse dependent in the workspace so a modified prebuilt crate is compiled alongside every
+    /// crate that depends on it.
+    fn dirty_prebuilt(&self, target: &Dir, target_crate: &Crate) -> Result<BTreeSet<Str>, Halt> {
+        let Some(base_tree) = self.baseline else {
+            return Ok(BTreeSet::new());
+        };
+        if base_tree == self.tree {
+            return Ok(BTreeSet::new());
+        }
+
+        let mut order: Vec<Dir> = vec![target.clone()];
+        let mut manifests: BTreeMap<Dir, Crate> = BTreeMap::from([(target.clone(), target_crate.clone())]);
+        let mut seeds: BTreeMap<Dir, BTreeSet<Str>> =
+            BTreeMap::from([(target.clone(), BTreeSet::from([text!("default")]))]);
+        let mut reverse: BTreeMap<Dir, BTreeSet<Dir>> = BTreeMap::new();
+        let mut dirty_dirs: BTreeSet<Dir> = BTreeSet::new();
+
+        loop {
+            let mut changed = false;
+            let mut index = 0;
+            while let Some(dir) = order.get(index).cloned() {
+                index += 1;
+                let krate = manifests[&dir].clone();
+                let activated = activate(&krate, &seeds[&dir]);
+                for dep in krate.deps.iter().filter(|dep| !dep.optional || activated.optional.contains(&dep.key)) {
+                    let Some(dep_dir) = dep.path.clone() else {
+                        continue;
+                    };
+                    let Some(current) = self.dir_tree_ref(self.tree, dep_dir.as_ref())? else {
+                        continue;
+                    };
+                    reverse.entry(dep_dir.clone()).or_default().insert(dir.clone());
+                    if !manifests.contains_key(&dep_dir) {
+                        if manifests.len() >= MOST_CRATES {
+                            continue;
+                        }
+                        let dep_crate = self.krate(dep_dir.as_ref())?;
+                        let previous = self.dir_tree_ref(base_tree, dep_dir.as_ref())?;
+                        if Some(current) != previous {
+                            dirty_dirs.insert(dep_dir.clone());
+                        }
+                        manifests.insert(dep_dir.clone(), dep_crate);
+                        seeds.insert(dep_dir.clone(), BTreeSet::new());
+                        order.push(dep_dir.clone());
+                        changed = true;
+                    }
+                    let mut wanted: BTreeSet<Str> = dep.features.iter().cloned().collect();
+                    if dep.default_features {
+                        wanted.insert(text!("default"));
+                    }
+                    wanted.extend(
+                        activated
+                            .forwarded
+                            .iter()
+                            .filter(|(key, _)| *key == dep.key)
+                            .map(|(_, feature)| feature.clone()),
+                    );
+                    let seeded = seeds.entry(dep_dir).or_default();
+                    let before = seeded.len();
+                    seeded.extend(wanted);
+                    changed |= seeded.len() != before;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let mut queue: VecDeque<Dir> = dirty_dirs.iter().cloned().collect();
+        while let Some(dir) = queue.pop_front() {
+            let Some(parents) = reverse.get(&dir) else {
+                continue;
+            };
+            for parent in parents {
+                let is_non_target = parent != target;
+                if is_non_target && dirty_dirs.insert(parent.clone()) {
+                    queue.push_back(parent.clone());
+                }
+            }
+        }
+
+        let names =
+            dirty_dirs.iter().filter_map(|dir| manifests.get(dir)).map(|krate| extern_name(&krate.name)).collect();
+
+        Ok(names)
+    }
+
+    /// The Merkle subtree reference of `dir` inside `root`, or `None` when `dir` is absent or not a directory.
+    fn dir_tree_ref(&self, root: Ref<Tree>, dir: Option<&TreePath>) -> Result<Option<Ref<Tree>>, Halt> {
+        let Some(path) = dir else {
+            return Ok(Some(root));
+        };
+        match lookup(self.sources, root, path) {
+            Ok(Some(Node::Directory(sub))) => Ok(Some(sub)),
+            Ok(Some(_) | None) => Ok(None),
+            Err(TreeError::Store(unread)) => Err(Halt::Read(unread)),
+            Err(error) => Err(Halt::Refused(text!("`{path}`: {error}"))),
+        }
+    }
+
+    /// Where `dep`, a dependency of `owner`, is taken from: the base layer when it holds one crate of its name and
+    /// `dirty` does not mark that workspace crate modified, or the tree when it is a path dependency that is modified,
+    /// absent from the base layer, or ambiguous across several prebuilt versions.
+    fn resolve(&self, owner: &Crate, dep: &Dependency, dirty: &BTreeSet<Str>) -> Result<Resolved, Halt> {
         let rustc_name = extern_name(&dep.package);
         let held = self.prebuilt.iter().filter(|name| **name == rustc_name).count();
+        let is_dirty = dirty.contains(&rustc_name);
 
-        match (held, &dep.path) {
-            (1, _) => Ok(Resolved::Prebuilt(rustc_name)),
-            (_, Some(dir)) => Ok(Resolved::Tree(dir.clone())),
-            (0, None) => Err(Halt::Refused(text!(
+        match (held, is_dirty, &dep.path) {
+            (1, false, _) => Ok(Resolved::Prebuilt(rustc_name)),
+            (_, _, Some(dir)) => Ok(Resolved::Tree(dir.clone())),
+            (0, _, None) | (1, true, None) => Err(Halt::Refused(text!(
                 "`{}` depends on `{}`, which is neither a prebuilt crate of the base layer (`build_status` lists them \
                  as `prebuilt_crates`) nor a path dependency in the tree",
                 owner.name,
                 dep.package
             ))),
-            (versions, None) => Err(Halt::Refused(text!(
+            (versions, _, None) => Err(Halt::Refused(text!(
                 "`{}` depends on `{}`, of which the base layer holds {versions} versions a dependency cannot tell \
                  apart: give it a path in the tree to compile it from there",
                 owner.name,
@@ -601,7 +721,10 @@ fn node(
     } else {
         SMALL_CRATE_CODEGEN_UNITS
     };
-    let extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
+    let mut extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
+    if is_target {
+        extra_args.push(Str::from_static(STRIP_SYMBOLS));
+    }
 
     CrateNode {
         name: krate.name.clone(),

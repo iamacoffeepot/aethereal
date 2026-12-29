@@ -82,6 +82,8 @@ pub struct GraphCrate {
     pub id: String,
     /// The name rustc gives it.
     pub crate_name: String,
+    /// The directory holding the crate's sources, when the graph records one.
+    pub source_dir: Option<PathBuf>,
     /// The id of each crate of the graph it depends on directly.
     pub deps: Vec<String>,
 }
@@ -123,9 +125,11 @@ pub fn describe(graph: &Value, base_dir: &Path) -> Result<Described, Failure> {
     for krate in list(graph, "crates")? {
         let deps = krate.get("deps").and_then(Value::as_array).into_iter().flatten();
         let deps = deps.map(|dep| text(dep, "id").map(str::to_owned)).collect::<Result<_, _>>()?;
+        let source_dir = krate.get("source_dir").and_then(Value::as_str).map(|dir| base_dir.join(Path::new(dir)));
         crates.push(GraphCrate {
             id: text(krate, "id")?.to_owned(),
             crate_name: text(krate, "crate_name")?.to_owned(),
+            source_dir,
             deps,
         });
     }

@@ -27,11 +27,23 @@ fn tree_of(store: &mut MemoryStore, files: &[(&str, &[u8])]) -> Ref<Tree> {
 /// What planning `crate_dir` of `root` against `prebuilt` comes to, each directory and file it asks for read from
 /// `store` as the journal would answer it, one at a time.
 fn planned(store: &MemoryStore, root: Ref<Tree>, crate_dir: &str, prebuilt: &[&str]) -> Result<BuildGraph, Str> {
+    planned_with_baseline(store, root, crate_dir, prebuilt, None)
+}
+
+/// What planning `crate_dir` of `root` against `prebuilt` and optional `baseline` comes to, reading unread entries from
+/// `store` one at a time.
+fn planned_with_baseline(
+    store: &MemoryStore,
+    root: Ref<Tree>,
+    crate_dir: &str,
+    prebuilt: &[&str],
+    baseline: Option<Ref<Tree>>,
+) -> Result<BuildGraph, Str> {
     let prebuilt: Vec<Str> = prebuilt.iter().copied().map(Str::copy_str).collect();
     let crate_dir = directory(crate_dir)?;
     let mut sources = Sources::default();
     loop {
-        match plan(&sources, root, crate_dir.as_ref(), &prebuilt) {
+        match plan(&sources, root, crate_dir.as_ref(), &prebuilt, baseline) {
             Planned::Graph(graph) => return Ok(graph),
             Planned::Refused(why) => return Err(why),
             Planned::Read(Unread::Tree(tree)) => {
@@ -294,7 +306,10 @@ fn small_crates_plan_one_codegen_unit_and_large_crates_plan_four_with_debuginfo_
     let mut store = MemoryStore::new();
     let small_root = tree_of(&mut store, &[("widget/Cargo.toml", manifest), ("widget/src/lib.rs", b"")]);
     let small_graph = planned(&store, small_root, "widget", &[]).unwrap_or_else(|why| panic!("small plans: {why}"));
-    assert_eq!(node(&small_graph, "widget").extra_args, [text!("-Ccodegen-units=1"), text!("-Cdebuginfo=0")]);
+    assert_eq!(
+        node(&small_graph, "widget").extra_args,
+        [text!("-Ccodegen-units=1"), text!("-Cdebuginfo=0"), text!("-Cstrip=symbols")]
+    );
 
     let large_files: Vec<(String, &[u8])> = iter::once((String::from("widget/Cargo.toml"), manifest.as_slice()))
         .chain((0..10).map(|index| (format!("widget/src/mod_{index}.rs"), b"".as_slice())))
@@ -302,7 +317,10 @@ fn small_crates_plan_one_codegen_unit_and_large_crates_plan_four_with_debuginfo_
     let borrowed: Vec<(&str, &[u8])> = large_files.iter().map(|(path, bytes)| (path.as_str(), *bytes)).collect();
     let large_root = tree_of(&mut store, &borrowed);
     let large_graph = planned(&store, large_root, "widget", &[]).unwrap_or_else(|why| panic!("large plans: {why}"));
-    assert_eq!(node(&large_graph, "widget").extra_args, [text!("-Ccodegen-units=4"), text!("-Cdebuginfo=0")]);
+    assert_eq!(
+        node(&large_graph, "widget").extra_args,
+        [text!("-Ccodegen-units=4"), text!("-Cdebuginfo=0"), text!("-Cstrip=symbols")]
+    );
 }
 
 #[test]
@@ -342,4 +360,98 @@ aethereal-ui = { path = "../aethereal-ui" }
         "guest plan never reaches aethereal_substrate: {:?}",
         app.deps
     );
+}
+
+#[test]
+fn editing_a_prebuilt_workspace_crate_auto_promotes_it_and_its_transitive_dependents() {
+    // Catches `plan_crate_graph` silently masking edits to a prebuilt workspace crate (such as `desk-ui` or a deeper
+    // dependency like `lattice`) by resolving it to `DepTarget::Prebuilt` instead of compiling the edited crate and
+    // its transitive reverse dependents from the tree.
+    let lattice_manifest = b"[package]\nname = \"aethereal-lattice\"\nedition = \"2024\"\n";
+    let desk_ui_manifest = b"[package]\nname = \"aethereal-bloomery-desk-ui\"\nedition = \"2024\"\n\
+[dependencies]\naethereal-lattice = { path = \"../lattice\" }\n";
+    let desk_manifest = b"[package]\nname = \"aethereal-bloomery-desk\"\nedition = \"2024\"\n\
+[dependencies]\naethereal-bloomery-desk-ui = { path = \"../desk-ui\" }\n\
+aethereal-lattice = { path = \"../lattice\" }\n";
+    let prebuilt = ["aethereal_bloomery_desk_ui", "aethereal_lattice"];
+
+    let mut store = MemoryStore::new();
+    let baseline = tree_of(
+        &mut store,
+        &[
+            ("crates/lattice/Cargo.toml", lattice_manifest),
+            ("crates/lattice/src/lib.rs", b"pub fn tone() -> u32 { 1 }"),
+            ("crates/desk-ui/Cargo.toml", desk_ui_manifest),
+            ("crates/desk-ui/src/lib.rs", b"pub fn chrome() -> u32 { aethereal_lattice::tone() }"),
+            ("crates/desk/Cargo.toml", desk_manifest),
+            ("crates/desk/src/lib.rs", b"pub fn render() -> u32 { aethereal_bloomery_desk_ui::chrome() }"),
+        ],
+    );
+
+    // Editing only the target crate keeps untouched prebuilt workspace crates prebuilt.
+    let desk_only = tree_of(
+        &mut store,
+        &[
+            ("crates/lattice/Cargo.toml", lattice_manifest),
+            ("crates/lattice/src/lib.rs", b"pub fn tone() -> u32 { 1 }"),
+            ("crates/desk-ui/Cargo.toml", desk_ui_manifest),
+            ("crates/desk-ui/src/lib.rs", b"pub fn chrome() -> u32 { aethereal_lattice::tone() }"),
+            ("crates/desk/Cargo.toml", desk_manifest),
+            ("crates/desk/src/lib.rs", b"pub fn render() -> u32 { 42 }"),
+        ],
+    );
+    let clean = planned_with_baseline(&store, desk_only, "crates/desk", &prebuilt, Some(baseline))
+        .unwrap_or_else(|why| panic!("desk-only edit plans: {why}"));
+    assert_eq!(clean.crates.len(), 1, "untouched prebuilt deps stay prebuilt: {clean:?}");
+    assert!(
+        node(&clean, "aethereal-bloomery-desk").deps.iter().all(|dep| matches!(dep.target, DepTarget::Prebuilt(_)))
+    );
+
+    // Editing `desk-ui` promotes `desk-ui` out of prebuilt into a Workspace Rlib while keeping `lattice` prebuilt.
+    let edited_ui = tree_of(
+        &mut store,
+        &[
+            ("crates/lattice/Cargo.toml", lattice_manifest),
+            ("crates/lattice/src/lib.rs", b"pub fn tone() -> u32 { 1 }"),
+            ("crates/desk-ui/Cargo.toml", desk_ui_manifest),
+            ("crates/desk-ui/src/lib.rs", b"pub fn chrome() -> u32 { 0x3b82f6 }"),
+            ("crates/desk/Cargo.toml", desk_manifest),
+            ("crates/desk/src/lib.rs", b"pub fn render() -> u32 { aethereal_bloomery_desk_ui::chrome() }"),
+        ],
+    );
+    let two_crate = planned_with_baseline(&store, edited_ui, "crates/desk", &prebuilt, Some(baseline))
+        .unwrap_or_else(|why| panic!("desk-ui edit plans: {why}"));
+    assert_eq!(two_crate.crates.len(), 2, "desk-ui + desk both compile: {two_crate:?}");
+    let desk_node = node(&two_crate, "aethereal-bloomery-desk");
+    assert!(desk_node.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("aethereal-bloomery-desk-ui"))));
+    assert!(desk_node.deps.iter().any(|dep| dep.target == DepTarget::Prebuilt(text!("aethereal_lattice"))));
+    let ui_node = node(&two_crate, "aethereal-bloomery-desk-ui");
+    assert_eq!(ui_node.crate_type, CrateType::Rlib);
+    assert!(
+        !ui_node.extra_args.iter().any(|arg| arg.as_str() == "-Cstrip=symbols"),
+        "only cdylib targets carry -Cstrip=symbols"
+    );
+
+    // Editing transitive dep `lattice` promotes both `lattice` and its reverse dependent `desk-ui`.
+    let edited_lattice = tree_of(
+        &mut store,
+        &[
+            ("crates/lattice/Cargo.toml", lattice_manifest),
+            ("crates/lattice/src/lib.rs", b"pub fn tone() -> u32 { 2 }"),
+            ("crates/desk-ui/Cargo.toml", desk_ui_manifest),
+            ("crates/desk-ui/src/lib.rs", b"pub fn chrome() -> u32 { aethereal_lattice::tone() }"),
+            ("crates/desk/Cargo.toml", desk_manifest),
+            ("crates/desk/src/lib.rs", b"pub fn render() -> u32 { aethereal_bloomery_desk_ui::chrome() }"),
+        ],
+    );
+    let cascade = planned_with_baseline(&store, edited_lattice, "crates/desk", &prebuilt, Some(baseline))
+        .unwrap_or_else(|why| panic!("transitive lattice edit plans: {why}"));
+    assert_eq!(cascade.crates.len(), 3, "lattice + desk-ui + desk all compile: {cascade:?}");
+    let cascade_ui = node(&cascade, "aethereal-bloomery-desk-ui");
+    assert!(cascade_ui.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("aethereal-lattice"))));
+    let cascade_desk = node(&cascade, "aethereal-bloomery-desk");
+    assert!(
+        cascade_desk.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("aethereal-bloomery-desk-ui")))
+    );
+    assert!(cascade_desk.deps.iter().any(|dep| dep.target == DepTarget::Workspace(text!("aethereal-lattice"))));
 }

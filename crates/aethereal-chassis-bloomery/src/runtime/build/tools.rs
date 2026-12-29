@@ -133,7 +133,19 @@ enum Pending {
     /// `plan_crate_graph`, asking `BuildView` for the prebuilt crates.
     Planning { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath> },
     /// `plan_crate_graph`, reading the tree as the plan meets it.
-    Gathering { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath>, prebuilt: Vec<Str>, sources: Sources },
+    Gathering(Box<Gathering>),
+}
+
+/// State held while `plan_crate_graph` reads tree directories and manifests from the journal.
+#[derive(Bound)]
+#[kind(name = "bloomery.build_tools.gathering")]
+struct Gathering {
+    held: Held<Called>,
+    tree: Ref<Tree>,
+    crate_dir: Option<TreePath>,
+    prebuilt: Vec<Str>,
+    baseline: Option<Ref<Tree>>,
+    sources: Sources,
 }
 
 /// The tools `plan_crate_graph`, `request_build`, `wait_for_build`, and `build_status`, each held until `BuildView` or
@@ -247,18 +259,22 @@ impl BuildTools {
                 self.append(call, held, batch, turn)?;
             }
             Pending::Planning { held, tree, crate_dir } => {
-                let prebuilt = match snapshot {
-                    Ok(snapshot) => snapshot.prebuilt_crates,
+                let (prebuilt, baseline) = match snapshot {
+                    Ok(snapshot) => {
+                        let baseline = snapshot.base_tree.or_else(|| snapshot.deployed.map(|deployed| deployed.tree));
+                        (snapshot.prebuilt_crates, baseline)
+                    }
                     Err(why) => {
                         turn.answer(held, &Called::Refused(why))?;
                         return Ok(());
                     }
                 };
-                let gathering = Pending::Gathering { held, tree, crate_dir, prebuilt, sources: Sources::default() };
+                let gathering =
+                    Box::new(Gathering { held, tree, crate_dir, prebuilt, baseline, sources: Sources::default() });
                 self.plan(call, gathering, turn)?;
             }
             // A call appending its request, parked waiting, or reading the tree asked nothing of the view: left as-is.
-            other @ (Pending::Requesting { .. } | Pending::Waiting { .. } | Pending::Gathering { .. }) => {
+            other @ (Pending::Requesting { .. } | Pending::Waiting { .. } | Pending::Gathering(_)) => {
                 self.calls.insert(call, other);
             }
         }
@@ -273,23 +289,23 @@ impl BuildTools {
         (answered, Reading { call, wanted }): (Answered<ArtifactRead>, Reading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Pending::Gathering { held, tree, crate_dir, prebuilt, mut sources }) = self.calls.remove(&call) else {
+        let Some(Pending::Gathering(mut gathering)) = self.calls.remove(&call) else {
             return Ok(());
         };
         let kept = match wanted {
-            Unread::Tree(reference) => {
-                turn.artifact::<Tree>(reference.digest(), answered).map(|read| sources.keep_tree(reference, read))
-            }
-            Unread::Blob(reference) => {
-                turn.artifact::<Blob>(reference.digest(), answered).map(|read| sources.keep_blob(reference, read))
-            }
+            Unread::Tree(reference) => turn
+                .artifact::<Tree>(reference.digest(), answered)
+                .map(|read| gathering.sources.keep_tree(reference, read)),
+            Unread::Blob(reference) => turn
+                .artifact::<Blob>(reference.digest(), answered)
+                .map(|read| gathering.sources.keep_blob(reference, read)),
         };
         if let Err(why) = kept {
-            turn.answer(held, &Called::Refused(text!("the tree does not read: {why}")))?;
+            turn.answer(gathering.held, &Called::Refused(text!("the tree does not read: {why}")))?;
             return Ok(());
         }
 
-        self.plan(call, Pending::Gathering { held, tree, crate_dir, prebuilt, sources }, turn)
+        self.plan(call, gathering, turn)
     }
 
     /// What became of a request's append: answered with its build once committed, made again when another writer moved
@@ -413,23 +429,27 @@ impl BuildTools {
 impl BuildTools {
     /// Makes the plan `gathering` holds from what it has read: answered with its graph or its refusal, or held while the
     /// journal reads what it needs next.
-    fn plan(&mut self, call: u64, gathering: Pending, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Pending::Gathering { held, tree, crate_dir, prebuilt, sources } = gathering else {
-            return Ok(());
-        };
-        match plan(&sources, tree, crate_dir.as_ref(), &prebuilt) {
+    fn plan(&mut self, call: u64, gathering: Box<Gathering>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let planned = plan(
+            &gathering.sources,
+            gathering.tree,
+            gathering.crate_dir.as_ref(),
+            &gathering.prebuilt,
+            gathering.baseline,
+        );
+        match planned {
             Planned::Graph(graph) => {
                 let called = Called::output(turn, to_bytes(&graph)?);
-                turn.answer(held, &called)?;
+                turn.answer(gathering.held, &called)?;
             }
-            Planned::Refused(why) => turn.answer(held, &Called::Refused(why))?,
+            Planned::Refused(why) => turn.answer(gathering.held, &Called::Refused(why))?,
             Planned::Read(wanted) => {
                 let digest = match wanted {
                     Unread::Tree(reference) => reference.digest(),
                     Unread::Blob(reference) => reference.digest(),
                 };
                 turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Reading { call, wanted })?;
-                self.calls.insert(call, Pending::Gathering { held, tree, crate_dir, prebuilt, sources });
+                self.calls.insert(call, Pending::Gathering(gathering));
             }
         }
 

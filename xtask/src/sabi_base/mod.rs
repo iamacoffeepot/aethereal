@@ -14,10 +14,14 @@ mod tests;
 
 use crate::cargo::{root, run as run_step};
 use crate::failure::Failure;
+use aethereal_bloomery_tree::MemoryStore;
+use aethereal_bloomery_tree::archive::{default_workspace_filter, import_archive, snapshot_directory};
 use pack::{Bundle, Store, code_of, gzip, libraries, packed_sets, write_file};
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -27,8 +31,18 @@ const MANIFEST: &str = "crates/aethereal-chassis-bloomery/guests/desk/Cargo.toml
 /// The target the libraries are compiled for: the one Bloomery's builds link for.
 const TARGET: &str = "wasm32-unknown-unknown";
 
-/// Where a build's work goes beneath the workspace's root when `--work` names nowhere.
-const DEFAULT_WORK: &str = "target/sabi-base";
+/// Subdirectory name under `CARGO_TARGET_DIR` (or `<workspace>/target`) when `--work` is omitted.
+const WORK_SUBDIR: &str = "sabi-base";
+
+/// Generated files cleared from a build work directory before each run so stale graphs or logs are never reused.
+const STALE_WORK_FILES: [&str; 3] = ["build-graph.json", "base-graph.json", "pipe.log"];
+
+/// Generated directories cleared from a build work directory before each run so stale staged sources or outputs are
+/// never reused across workspace edits.
+const STALE_WORK_DIRS: [&str; 4] = ["out", "macros", "sources", "target"];
+
+/// File suffix appended to the packed bundle path for the workspace crate source-digest sidecar.
+const SOURCES_SIDECAR_SUFFIX: &str = ".sources.toml";
 
 /// What `cargo xtask pack-sabi-base` was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +96,8 @@ pub enum Source {
 pub fn run(request: &Request) -> Result<(), Failure> {
     let (graph_path, log, store, programs) = match &request.source {
         Source::Build { sabi_repo, programs, store, work, pipe } => {
-            let work = work.clone().unwrap_or_else(|| root().join(DEFAULT_WORK));
+            let target_dir = env::var_os("CARGO_TARGET_DIR");
+            let work = work.clone().unwrap_or_else(|| default_work_dir(root(), target_dir.as_deref()));
             let (graph, log) = build(sabi_repo, programs, store, &work, pipe.as_deref())?;
             (graph, log, store.clone(), Some(programs.clone()))
         }
@@ -131,6 +146,20 @@ pub fn run(request: &Request) -> Result<(), Failure> {
             library.metadata.digest()
         );
     }
+    let source_digests = workspace_source_digests(root(), &described.crates)?;
+    if !source_digests.is_empty() {
+        let sidecar = sources_sidecar_path(&request.out);
+        let mut crates_table = toml::Table::new();
+        for (path, digest) in &source_digests {
+            crates_table.insert(path.clone(), toml::Value::String(digest.clone()));
+        }
+        let mut root_table = toml::Table::new();
+        root_table.insert(String::from("crates"), toml::Value::Table(crates_table));
+        let rendered =
+            toml::to_string_pretty(&root_table).map_err(|error| Failure::new(format_args!("sidecar: {error}")))?;
+        write_file(&sidecar, rendered.as_bytes())?;
+        println!("fingerprint crates={} out={}", source_digests.len(), sidecar.display());
+    }
     let proc_macros = set.libraries.iter().filter(|library| code_of(library) == "proc-macro").count();
     println!(
         "packed libraries={} proc_macros={proc_macros} artifacts={} raw_bytes={} bytes={} set={} out={}",
@@ -154,6 +183,7 @@ fn build(
     work: &Path,
     pipe: Option<&Path>,
 ) -> Result<(PathBuf, String), Failure> {
+    clean_work_dir(work)?;
     let built_graph = work.join("build-graph.json");
     let manifest = root().join(MANIFEST);
     let mut graph = sabi_command(sabi_repo, "cargo");
@@ -240,4 +270,80 @@ fn sysroot_of(programs: &Path) -> Result<sabi_contracts::Digest, Failure> {
         hex.ok_or_else(|| Failure::new(format_args!("refused {}: it names no libraries=", programs.display())))?;
 
     graph::digest(hex.trim())
+}
+
+/// Resolves the default staging work directory: `$CARGO_TARGET_DIR/sabi-base` when `cargo_target_dir` is set and
+/// non-empty, otherwise `<workspace_root>/target/sabi-base`.
+pub fn default_work_dir(workspace_root: &Path, cargo_target_dir: Option<&OsStr>) -> PathBuf {
+    if let Some(dir) = cargo_target_dir.filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir).join(WORK_SUBDIR);
+    }
+
+    workspace_root.join("target").join(WORK_SUBDIR)
+}
+
+/// Removes stale staging files and subdirectories created by earlier `pack-sabi-base` runs inside `work` without
+/// touching unrelated files or Sabi's content-addressed `--store`.
+pub fn clean_work_dir(work: &Path) -> Result<(), Failure> {
+    for file in STALE_WORK_FILES {
+        let path = work.join(file);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Failure::new(format_args!("failed to remove stale {}: {error}", path.display())));
+            }
+        }
+    }
+    for dir in STALE_WORK_DIRS {
+        let path = work.join(dir);
+        match fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Failure::new(format_args!("failed to remove stale {}: {error}", path.display())));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Sidecar path beside `bundle_out` holding per-crate workspace source digests (`<bundle>.sources.json`).
+pub fn sources_sidecar_path(bundle_out: &Path) -> PathBuf {
+    let mut name = OsString::from(bundle_out.as_os_str());
+    name.push(SOURCES_SIDECAR_SUFFIX);
+
+    PathBuf::from(name)
+}
+
+/// Computes deterministic BLAKE3 source digests (via `aethereal-bloomery-tree`'s `snapshot_directory` with
+/// `default_workspace_filter`) for every crate in `crates` whose `source_dir` lies beneath `workspace_root`.
+pub fn workspace_source_digests(
+    workspace_root: &Path,
+    crates: &[graph::GraphCrate],
+) -> Result<BTreeMap<String, String>, Failure> {
+    let canonical_root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let mut digests = BTreeMap::new();
+    for krate in crates {
+        let Some(source_dir) = &krate.source_dir else {
+            continue;
+        };
+        let canonical_dir = fs::canonicalize(source_dir).unwrap_or_else(|_| source_dir.clone());
+        let Ok(relative) = canonical_dir.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        let key = relative.to_string_lossy().replace('\\', "/");
+        if digests.contains_key(&key) {
+            continue;
+        }
+        let archive = snapshot_directory(&canonical_dir, default_workspace_filter)
+            .map_err(|error| Failure::new(format_args!("failed to snapshot {}: {error}", canonical_dir.display())))?;
+        let mut store = MemoryStore::new();
+        let tree_ref = import_archive(&archive, &mut store)
+            .map_err(|error| Failure::new(format_args!("failed to hash {}: {error}", canonical_dir.display())))?;
+        digests.insert(key, tree_ref.digest().to_string());
+    }
+
+    Ok(digests)
 }
