@@ -20,8 +20,8 @@ use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ReactorSettings, Reactors, ViewFault, ViewFaultReason, ViewName,
 };
 use aethereal_bloomery_stage::{
-    AttentionResolution, AttentionVerdict, MergeStatus, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault,
-    SteeringCadence, SubscribeObserver, TrajectoryPhase, WorkerPhase,
+    AttentionResolution, AttentionVerdict, MergeStatus, StageAgentSummary, StageBus, StageBusCommand, StageHubSnapshot,
+    StageRuntimeFault, SteeringCadence, SubscribeObserver, TrajectoryPhase, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
@@ -1021,25 +1021,9 @@ fn read_recorded_verdict(
     harness: &mut Harness<Headless>,
     journal: ActorRef<Journal>,
 ) -> Result<super::AttentionVerdictRecorded, Unheard> {
-    for _ in 0..200 {
-        harness.settle_blocking();
-        let head_ask = harness.ask(journal, &GetHead)?;
-        harness.settle_blocking();
-        if let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? {
-            if head >= Seq::new(2) {
-                break;
-            }
-        }
-    }
-
-    let read_ask = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 32 })?;
-    harness.settle();
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(read_ask)? else {
-        panic!("expected Journal entries");
-    };
-    let page_bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-    let page = from_bytes::<Vec<Entry>>(&page_bytes, &mut Budget::new(65_536))?;
-    let recorded_entry = page
+    wait_for_journal_head(harness, journal, 2)?;
+    let entries = read_journal_entries_since(harness, journal, Seq::ZERO)?;
+    let recorded_entry = entries
         .iter()
         .find(|entry| entry.kind_key == <super::AttentionVerdictRecorded as Kind>::KEY)
         .expect("AttentionVerdictRecorded appended to Journal");
@@ -1388,15 +1372,9 @@ fn call_spawn_agent(
     let spawned: aethereal_bloomery_programs::AgentSpawned =
         from_bytes(&bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
     let observer = harness.root::<Observer>();
-    for _ in 0..200 {
-        harness.settle_blocking();
-        if harness.state(observer)?.latest.agents.iter().any(|agent| u64::from(agent.id.0) == spawned.agent_id) {
-            break;
-        }
-        let journal_ref = harness.root::<Journal>();
-        let ping = harness.ask(journal_ref, &GetHead)?;
-        let _ = harness.answer(ping)?;
-    }
+    wait_for_snapshot(harness, observer, |snapshot| {
+        snapshot.agents.iter().any(|agent| u64::from(agent.id.0) == spawned.agent_id)
+    })?;
     Ok(spawned)
 }
 
@@ -1545,20 +1523,9 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
             roster: StageAgentRoster::Archived,
         }),
     )?;
-    for _ in 0..200 {
-        harness.settle_blocking();
-        let snap = &harness.state(observer)?.latest;
-        if snap
-            .agents
-            .first()
-            .is_some_and(|a| a.title.as_str() == "Review Markdown Audit" && a.roster == StageAgentRoster::Archived)
-        {
-            break;
-        }
-        let journal_ref = harness.root::<Journal>();
-        let ping = harness.ask(journal_ref, &GetHead)?;
-        let _ = harness.answer(ping)?;
-    }
+    wait_for_first_agent(&mut harness, observer, |agent| {
+        agent.title.as_str() == "Review Markdown Audit" && agent.roster == StageAgentRoster::Archived
+    })?;
     let snap = &harness.state(observer)?.latest;
     assert_eq!(snap.agents[0].title.as_str(), "Review Markdown Audit");
     assert_eq!(snap.agents[0].roster, StageAgentRoster::Archived);
@@ -1570,29 +1537,11 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
     };
 
     harness.tell(bus, &StageBusCommand::CancelWorker(spawned.agent_id))?;
-    for _ in 0..200 {
-        harness.settle_blocking();
-        let ask = harness.ask(journal, &GetHead)?;
-        harness.settle_blocking();
-        if let Answered::Yes(HeadIs { head: current }) = harness.answer(ask)? {
-            if current > before_cancel {
-                break;
-            }
-        }
-        let journal_ref = harness.root::<Journal>();
-        let ping = harness.ask(journal_ref, &GetHead)?;
-        let _ = harness.answer(ping)?;
-    }
+    wait_for_journal_head(&mut harness, journal, before_cancel.value() + 1)?;
+    wait_for_snapshot(&mut harness, observer, |snapshot| snapshot.workers.is_empty())?;
     assert!(harness.state(observer)?.latest.workers.is_empty());
 
-    let read_req = harness.ask(journal, &ReadEntries { since: before_cancel, limit: 16 })?;
-    harness.settle();
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(read_req)? else {
-        panic!("expected journal entries");
-    };
-    let entries_bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-    let decoded: Vec<Entry> =
-        from_bytes(&entries_bytes, &mut Budget::new(1 << 18)).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let decoded = read_journal_entries_since(&mut harness, journal, before_cancel)?;
     assert!(decoded.iter().any(|entry| entry.kind_key == SessionCancelled::KEY));
     Ok(())
 }
@@ -1654,22 +1603,53 @@ fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Un
     Ok(())
 }
 
+/// Waits until the journal holds `target` entries. It writes them on a thread of the host's, which an idle engine says
+/// nothing about, so settling is no wait for one.
 fn wait_for_journal_head(
     harness: &mut Harness<Headless>,
     journal: ActorRef<Journal>,
     target: u64,
 ) -> Result<(), Unheard> {
-    for _ in 0..200 {
-        harness.settle();
-        let ask = harness.ask(journal, &GetHead)?;
-        harness.settle();
-        if let Answered::Yes(HeadIs { head }) = harness.answer(ask)? {
-            if head.value() >= target {
-                return Ok(());
-            }
+    let mut reached = 0;
+    let waited = harness.wait_until(|harness| {
+        let asked = harness.ask(journal, &GetHead)?;
+        if let Answered::Yes(HeadIs { head }) = harness.answer(asked)? {
+            reached = head.value();
         }
+
+        Ok((reached >= target).then_some(()))
+    });
+    assert!(!is_spent(&waited), "the journal's head reaches {target}, not {reached}");
+
+    waited
+}
+
+/// Waits until what the stage last told its observer `shows` what the test then asserts, or the harness's budget is
+/// spent: the assertion then fails naming where the stage stood. What the journal holds reaches the stage only after.
+fn wait_for_snapshot(
+    harness: &mut Harness<Headless>,
+    observer: ActorRef<Observer>,
+    shows: impl Fn(&StageHubSnapshot) -> bool,
+) -> Result<(), Unheard> {
+    let waited = harness.wait_until(|harness| Ok(shows(&harness.state(observer)?.latest).then_some(())));
+    if is_spent(&waited) {
+        return Ok(());
     }
-    panic!("journal head did not reach {target}");
+
+    waited
+}
+
+/// As [`wait_for_snapshot`], for the first agent the stage lists.
+fn wait_for_first_agent(
+    harness: &mut Harness<Headless>,
+    observer: ActorRef<Observer>,
+    shows: impl Fn(&StageAgentSummary) -> bool,
+) -> Result<(), Unheard> {
+    wait_for_snapshot(harness, observer, |snapshot| snapshot.agents.first().is_some_and(&shows))
+}
+
+const fn is_spent(waited: &Result<(), Unheard>) -> bool {
+    matches!(waited, Err(Unheard::Spent { .. }))
 }
 
 #[test]
@@ -1707,7 +1687,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, 1)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |_| true)?;
     assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
     let agent_id = harness.state(observer)?.latest.agents[0].id;
     assert_eq!(harness.state(observer)?.latest.agents[0].session.generation, 1);
@@ -1723,7 +1703,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, 2)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |agent| agent.model.as_str() == "gemini-2.5-flash")?;
     let after_same = &harness.state(observer)?.latest.agents[0];
     assert_eq!(after_same.session.generation, 1);
     assert_eq!(after_same.model.as_str(), "gemini-2.5-flash");
@@ -1740,7 +1720,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, 4)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 2)?;
     let after_cross = &harness.state(observer)?.latest.agents[0];
     assert_eq!(after_cross.session.generation, 2);
     assert_eq!(after_cross.profile.as_str(), "claude");
@@ -1749,7 +1729,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
     // Explicit Compact opens gen 3 while preserving agent identity.
     harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Compact { agent_id }))?;
     wait_for_journal_head(&mut harness, journal, 5)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 3)?;
     assert_eq!(harness.state(observer)?.latest.agents[0].session.generation, 3);
     Ok(())
 }
@@ -1989,7 +1969,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, 1)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |_| true)?;
     let created = harness.state(observer)?.latest.agents[0].clone();
     let agent_id = created.id;
     assert_eq!(created.session.generation, 1);
@@ -1999,7 +1979,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
 
     harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Stop { agent_id }))?;
     wait_for_journal_head(&mut harness, journal, after_seed.value() + 1)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |agent| agent.phase == StageAgentPhase::Stopped)?;
     assert_eq!(harness.state(observer)?.latest.agents[0].phase, StageAgentPhase::Stopped);
 
     let before_followup = Seq::new(after_seed.value() + 1);
@@ -2012,7 +1992,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_followup.value() + 2)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 2)?;
 
     let recovered = harness.state(observer)?.latest.agents[0].clone();
     assert_eq!(recovered.session.generation, 2, "follow-up on stopped agent bumps generation");
@@ -2042,7 +2022,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, before_interrupt.value() + 3)?;
-    harness.settle();
+    wait_for_first_agent(&mut harness, observer, |agent| agent.session.generation == 3)?;
 
     let after_interrupt = harness.state(observer)?.latest.agents[0].clone();
     assert_eq!(after_interrupt.session.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
