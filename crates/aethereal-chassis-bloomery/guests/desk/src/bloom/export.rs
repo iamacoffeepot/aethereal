@@ -179,7 +179,7 @@ impl Desk {
     fn active_export_builtin(&self) -> String {
         let slug = self.active_export_slug();
         match slug.as_str() {
-            "pong" | "sandbox" | "scratchpad" | "void" | "desk" => slug,
+            "pong" | "sandbox" | "void" | "desk" => slug,
             _ => String::new(),
         }
     }

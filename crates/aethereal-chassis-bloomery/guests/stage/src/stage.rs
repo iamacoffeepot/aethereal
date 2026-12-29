@@ -60,12 +60,6 @@ pub struct StageActor;
 /// Minimal stages only need to implement [`title`](Self::title); every state accessor and lifecycle hook has a
 /// sensible default. Stages never receive, store, or pass a [`ProjectId`](crate::ProjectId).
 pub trait Stage: Actor<Mode = SyncTurn> {
-    /// Whether this stage publishes [`PublishStageState`] updates to [`StageBus`] (defaults to `true`).
-    ///
-    /// Non-project studio lenses (such as Scratchpad) override this to `false` so they still receive
-    /// [`StageControl`] and [`Unpin`] without publishing project cards.
-    const PUBLISHES_STATE: bool = true;
-
     /// Display title shown in Bloomery's Projects sidebar and stage header.
     fn title(&self) -> Str;
 
@@ -141,8 +135,7 @@ pub trait Stage: Actor<Mode = SyncTurn> {
     }
 }
 
-/// Subscribes `stage` to [`StageBus`] over [`StageGuest`] and, when [`Stage::PUBLISHES_STATE`] is `true`, publishes
-/// its initial [`PublishStageState`].
+/// Subscribes `stage` to [`StageBus`] over [`StageGuest`] and publishes its initial [`PublishStageState`].
 pub fn begin<'a, A, M, I>(stage: &A, turn: &mut M) -> Result<(), Fault>
 where
     A: Stage + Conforms<StageActor> + DependsOnProtocol<StageBus, StageGuest, I>,
@@ -151,9 +144,7 @@ where
     let bus = path::<StageBus>(()).protocol::<StageGuest>();
     let mut target = turn.toward(bus);
     target.send(&SubscribeStage)?;
-    if A::PUBLISHES_STATE {
-        target.send(&stage.stage_state())?;
-    }
+    target.send(&stage.stage_state())?;
     Ok(())
 }
 
@@ -168,8 +159,8 @@ where
     Ok(())
 }
 
-/// Dispatches one inbound [`StageControl`] command to `stage`'s [`Stage`] hooks and re-publishes state when
-/// [`Stage::PUBLISHES_STATE`] is `true`. Invoked by [`crate::stage!`].
+/// Dispatches one inbound [`StageControl`] command to `stage`'s [`Stage`] hooks and re-publishes state.
+/// Invoked by [`crate::stage!`].
 #[doc(hidden)]
 pub fn __handle_control<A, I>(stage: &mut A, control: StageControl, turn: &mut Turn<'_, A>) -> Result<(), Fault>
 where
@@ -179,27 +170,21 @@ where
         StageControl::SetActive(active) => {
             let was_active = stage.active();
             stage.on_active(active);
-            if A::PUBLISHES_STATE && stage.active() != was_active {
+            if stage.active() != was_active {
                 publish(stage, turn)?;
             }
         }
         StageControl::SetPaused(paused) => {
             stage.on_paused(paused);
-            if A::PUBLISHES_STATE {
-                publish(stage, turn)?;
-            }
+            publish(stage, turn)?;
         }
         StageControl::StepFrames(frames) => {
             stage.on_step(frames);
-            if A::PUBLISHES_STATE {
-                publish(stage, turn)?;
-            }
+            publish(stage, turn)?;
         }
         StageControl::TriggerAction(action) => {
             stage.on_action(action.as_str(), turn)?;
-            if A::PUBLISHES_STATE {
-                publish(stage, turn)?;
-            }
+            publish(stage, turn)?;
         }
         StageControl::SetThemeDark(dark) => {
             stage.on_theme(dark);

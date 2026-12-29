@@ -233,7 +233,6 @@ impl Desk {
                 }
             }
             StageBusCommand::ReviewAudioPreview(_)
-            | StageBusCommand::SetLensPin(_)
             | StageBusCommand::SetStageRect(_)
             | StageBusCommand::SetThemeDark(_)
             | StageBusCommand::SetBackdropVisible(_)

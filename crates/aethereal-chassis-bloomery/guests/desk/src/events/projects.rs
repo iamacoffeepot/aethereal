@@ -1,7 +1,7 @@
 //! Project sidebar archive/restore/delete, undo toast, starter ideas, and in-place rename handlers for [`Desk`].
 
 use crate::desk_state::{ArchiveUndoToast, OpenAgentTab, OpenReview, ProjectRenameState};
-use crate::items::{DrawerTab, SCRATCHPAD_SUBTAB_SENTINEL, StageLens};
+use crate::items::{DrawerTab, StageLens};
 use crate::{Desk, DeskNode, ProjectsSidebarNode};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_stage::{
@@ -202,13 +202,6 @@ impl Desk {
         if patch_id == 0 {
             self.select_stage(stage_id, turn)?;
             self.set_active_lens(StageLens::Game, turn)?;
-            self.sync_stage_rect(turn)?;
-            self.settle_focus();
-            return Ok(());
-        }
-        if patch_id == SCRATCHPAD_SUBTAB_SENTINEL {
-            self.select_stage(stage_id, turn)?;
-            self.set_active_lens(StageLens::Scratchpad, turn)?;
             self.sync_stage_rect(turn)?;
             self.settle_focus();
             return Ok(());

@@ -2088,7 +2088,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
     harness.settle();
     assert_eq!(
         harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
-        Some(&StageFrameUpdate::SetActivePin(aethereal_bloomery_journal::BoardStage::Void))
+        Some(&StageFrameUpdate::SetActivePin(StageId::Void))
     );
 
     harness.tell(
@@ -2107,7 +2107,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
     harness.settle();
     assert_eq!(
         harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
-        Some(&StageFrameUpdate::SetActivePin(aethereal_bloomery_journal::BoardStage::Project(ProjectId::new(1))))
+        Some(&StageFrameUpdate::SetActivePin(StageId::Project(ProjectId::new(1))))
     );
     Ok(())
 }

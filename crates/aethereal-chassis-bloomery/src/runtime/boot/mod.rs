@@ -32,7 +32,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{BindStageActor, BoardStage, StageBus, StageRuntimeFault};
+use aethereal_bloomery_stage::{StageBus, StageRuntimeFault};
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
 use aethereal_data::{
@@ -465,13 +465,6 @@ impl<D: DefaultPins> Boot<D> {
             turn,
             &UpdateBootSplash::opening_workspace(Str::from_static("Checking workspace journal and tools"), 0.65),
         )?;
-        for screen in &screens {
-            if screen.layer == PinLayer::Board && screen.name.key().as_str() == "scratchpad" {
-                let _ = turn
-                    .to(path::<StageBus>(()))
-                    .send(&BindStageActor { actor: screen.actor.clone(), stage: BoardStage::Scratchpad });
-            }
-        }
         self.default_screens = screens;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
         self.stage = Stage::SyncingTools;

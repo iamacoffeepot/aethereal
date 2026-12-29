@@ -11,9 +11,7 @@ use aethereal_bloomery_programs::{
     RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{
-    BindStageActor, BoardStage, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault,
-};
+use aethereal_bloomery_stage::{BindStageActor, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
@@ -596,9 +594,7 @@ fn after_list_screens_for_preview(
             if let Some(project) =
                 bridge.patches.iter().find(|r| r.patch.id == ctx.patch_id).and_then(|r| r.patch.stage.project())
             {
-                let _ = turn
-                    .to(path::<StageBus>(()))
-                    .send(&BindStageActor { actor: screen.actor, stage: BoardStage::Project(project) });
+                let _ = turn.to(path::<StageBus>(())).send(&BindStageActor { actor: screen.actor, stage: project });
             }
         }
         return mark_previewing(bridge, ctx.patch_id, turn);
@@ -633,9 +629,7 @@ fn after_pin_for_preview(
             if let Some(project) =
                 bridge.patches.iter().find(|r| r.patch.id == ctx.patch_id).and_then(|r| r.patch.stage.project())
             {
-                let _ = turn
-                    .to(path::<StageBus>(()))
-                    .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(project) });
+                let _ = turn.to(path::<StageBus>(())).send(&BindStageActor { actor: pinned.actor, stage: project });
             }
         }
     }
@@ -896,9 +890,7 @@ fn after_list_screens_for_merge(
         .and_then(|list| list.screens.into_iter().find(|s| s.name == pin_spec.name && s.kind == kind));
     if let Some(screen) = existing_screen {
         if screen.layer == PinLayer::Board {
-            let _ = turn
-                .to(path::<StageBus>(()))
-                .send(&BindStageActor { actor: screen.actor, stage: BoardStage::Project(stage) });
+            let _ = turn.to(path::<StageBus>(())).send(&BindStageActor { actor: screen.actor, stage });
         }
         record_stage_pinned(bridge, persisted, turn)?;
         return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
@@ -938,9 +930,7 @@ fn after_pin_for_merge(
         return fail_merge_patch(bridge, ctx.patch_id, detail, turn);
     };
     if pinned.layer == PinLayer::Board {
-        let _ = turn
-            .to(path::<StageBus>(()))
-            .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(stage_pin.stage) });
+        let _ = turn.to(path::<StageBus>(())).send(&BindStageActor { actor: pinned.actor, stage: stage_pin.stage });
     }
 
     record_stage_pinned(bridge, stage_pin, turn)?;

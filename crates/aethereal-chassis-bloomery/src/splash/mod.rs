@@ -54,7 +54,7 @@ impl UpdateBootSplash {
     pub fn compiling_runtime() -> Self {
         Self {
             phase: Str::from_static("Compiling Studio runtime…"),
-            detail: Str::from_static("Compiling Void, Scratchpad, and Desk modules"),
+            detail: Str::from_static("Compiling Void and Desk modules"),
             progress: None,
         }
     }

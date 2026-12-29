@@ -60,7 +60,7 @@ const CORE_SYSTEM_PROMPT: &str = concat!(
     "- If `[Viewport markup]` or `[X-ray source context]` already includes a code/style snippet, skip ",
     "`search_tree`/`read_file` and edit directly on Turn 1.\n",
     "- Known screen crates under `crates/aethereal-chassis-bloomery/guests/`: `pong/src/lib.rs`, `sandbox/src/lib.rs`, ",
-    "`scratchpad/src/lib.rs` (when active lens is Scratchpad, edit ONLY `guests/scratchpad`), `backdrop/src/lib.rs`, ",
+    "`backdrop/src/lib.rs`, ",
     "`stage/src/lib.rs`, `desk/src/` + `desk-ui/src/`.\n",
     "- Prefer ONE `submit_patch` call: accepts optional inline `edits`, auto-infers `crate_dir` when omitted, commits ",
     "to your branch, compiles via Sabi, and by `mode` either checks compile diagnostics (`CheckOnly`), audits an ",

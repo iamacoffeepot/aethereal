@@ -14,7 +14,7 @@ use aethereal_bloomery_bundle::{BloomInspection, BloomLayer};
 use aethereal_bloomery_journal::{
     Append, Appended, HeadRef, Journal, ProjectId, Seq, Stage as StageArtifact, StagePayload, Staged,
 };
-use aethereal_bloomery_stage::{AllocateProjectId, BindStageActor, BoardStage, StageBusCommand};
+use aethereal_bloomery_stage::{AllocateProjectId, BindStageActor, StageBusCommand};
 use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, KeyName, Kind, KindName, Plain, Reader,
     Schema, Shape, Str, Writer, from_bytes, text, to_bytes,
@@ -413,7 +413,7 @@ impl<D: DefaultPins> BundleTools<D> {
                 pending.pinned = true;
                 if pinned.layer == PinLayer::Board {
                     turn.to(path::<StageBus>(()))
-                        .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(pending.stage) })?;
+                        .send(&BindStageActor { actor: pinned.actor, stage: pending.stage })?;
                 }
             }
             Answered::Yes(BoardReply::Done) => {

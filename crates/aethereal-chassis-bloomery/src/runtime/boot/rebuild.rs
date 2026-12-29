@@ -14,7 +14,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_programs::{BuildQueued, PlanCrateGraph, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{BindStageActor, BoardStage, StageBus, StageUpgradeNotice, StageUpgradeState};
+use aethereal_bloomery_stage::{BindStageActor, StageBus, StageUpgradeNotice, StageUpgradeState};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, StagePinLayer, StagePinned};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
@@ -562,7 +562,7 @@ impl<D: DefaultPins> Boot<D> {
                 if pinned.layer == PinLayer::Board {
                     let _ = turn
                         .to(path::<StageBus>(()))
-                        .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(current.stage) });
+                        .send(&BindStageActor { actor: pinned.actor, stage: current.stage });
                 }
                 Self::register_restored_board_stage(current.stage, pinned.layer, turn);
                 true

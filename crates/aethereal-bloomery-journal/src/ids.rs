@@ -122,56 +122,6 @@ impl fmt::Display for StageId {
     }
 }
 
-/// Active foreground target on Bloomery's `Board` layer: either a workspace stage or the built-in UI scratchpad lens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
-#[kind(name = "bloomery.board_stage")]
-pub enum BoardStage {
-    /// Built-in Void stage.
-    #[default]
-    Void,
-    /// Built-in UI scratchpad lens override.
-    Scratchpad,
-    /// Isolated project stage.
-    Project(ProjectId),
-}
-
-impl BoardStage {
-    /// Converts a workspace [`StageId`] into a board target.
-    #[must_use]
-    pub const fn from_stage(stage: StageId) -> Self {
-        match stage {
-            StageId::Void => Self::Void,
-            StageId::Project(project) => Self::Project(project),
-        }
-    }
-
-    /// Whether this board target is the built-in scratchpad lens.
-    #[must_use]
-    pub const fn is_scratchpad(self) -> bool {
-        matches!(self, Self::Scratchpad)
-    }
-
-    /// Inner [`ProjectId`] when targeting a project stage.
-    #[must_use]
-    pub const fn project(self) -> Option<ProjectId> {
-        match self {
-            Self::Project(project) => Some(project),
-            Self::Void | Self::Scratchpad => None,
-        }
-    }
-}
-
-/// Temporary `Board`-layer lens override controlled by `Desk`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
-#[kind(name = "bloomery.lens_pin")]
-pub enum LensPin {
-    /// Display the active project or Void stage.
-    #[default]
-    Stage,
-    /// Temporarily foreground the built-in UI scratchpad screen.
-    Scratchpad,
-}
-
 /// Stable numeric identifier for one durable Bloomery peer agent across all of its session generations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
 #[kind(name = "bloomery.agent_id")]
@@ -374,10 +324,6 @@ fn sanitize_head_segment(raw: &str, fallback: &str, max_bytes: usize) -> String 
 impl Key for ProjectId {}
 
 impl Key for StageId {}
-
-impl Key for BoardStage {}
-
-impl Key for LensPin {}
 
 impl Key for AgentId {}
 

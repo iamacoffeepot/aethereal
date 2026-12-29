@@ -11,7 +11,7 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    LensPin, ProjectId, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageId, StageRect, StageState,
+    ProjectId, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageId, StageRect, StageState,
     WorkerPhase,
 };
 use aethereal_data::{Str, text};
@@ -110,7 +110,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_blank_stage_hint(&self) -> bool {
-        self.show_stage_placeholder_canvas() && !self.has_stage_well_overlay() && !self.is_scratchpad_lens_active()
+        self.show_stage_placeholder_canvas() && !self.has_stage_well_overlay()
     }
 
     #[must_use]
@@ -205,9 +205,6 @@ impl Desk {
 
     #[must_use]
     pub fn inspect_stage_id(&self) -> Str {
-        if self.is_scratchpad_lens_active() {
-            return Str::from_static("scratchpad");
-        }
         self.active_stage_id().pin_label().unwrap_or_else(|| Str::from_static("void"))
     }
 
@@ -264,7 +261,6 @@ impl Desk {
         };
         let view_label = match self.active_lens {
             StageLens::Game => Str::from_static(self.game_lens_tab_label()),
-            StageLens::Scratchpad => Str::from_static("Scratchpad"),
             StageLens::Swarm => Str::from_static("Swarm"),
             StageLens::Review { .. } | StageLens::SwarmReview => Str::from_static("Review"),
             StageLens::Agent { .. } => Str::from_static("Agent"),
@@ -292,35 +288,14 @@ impl Desk {
         }
     }
 
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
-    pub const fn scratchpad_lens_tab_label(&self) -> &'static str {
-        "Scratchpad"
-    }
-
     #[must_use]
     pub fn is_game_lens_active(&self) -> bool {
         self.active_lens == StageLens::Game
     }
 
-    #[must_use]
-    pub fn is_scratchpad_lens_active(&self) -> bool {
-        self.active_lens == StageLens::Scratchpad
-    }
-
-    /// Switches [`Desk::active_lens`] and keeps [`StageBus`](aethereal_bloomery_stage::StageBus)'s board-pin override synchronized.
+    /// Switches [`Desk::active_lens`] and updates backdrop visibility accordingly.
     pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let was_scratchpad = self.active_lens == StageLens::Scratchpad;
-        let now_scratchpad = next == StageLens::Scratchpad;
         self.active_lens = next;
-        if was_scratchpad != now_scratchpad {
-            let pin = if now_scratchpad {
-                LensPin::Scratchpad
-            } else {
-                LensPin::Stage
-            };
-            self.send_stage_command(&StageBusCommand::SetLensPin(pin), turn)?;
-        }
         self.sync_backdrop_visibility(turn)
     }
 

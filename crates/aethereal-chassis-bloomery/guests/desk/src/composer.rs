@@ -105,11 +105,7 @@ impl Desk {
             let clean = sanitize_placeholder_title(agent.title.as_str());
             return text!("Message {clean}…");
         }
-        if self.is_scratchpad_lens_active() {
-            Str::from_static("Message agent (on Scratchpad)…")
-        } else {
-            text!("Message agent (on {})…", self.active_stage_title())
-        }
+        text!("Message agent (on {})…", self.active_stage_title())
     }
 
     /// Saves the current tab's unsent composer state under its active typed key and restores `next_key`'s draft.
@@ -188,12 +184,7 @@ impl Desk {
     /// Formats outbound request prose for the agent without cluttering the user's visible chat bubble.
     #[must_use]
     pub fn outbound_request_text(&self, prompt: &Str) -> Str {
-        if self.is_scratchpad_lens_active() {
-            text!(
-                "[Active lens: Scratchpad (`crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs`, pinned as `scratchpad`). Iterate ONLY in `guests/scratchpad` and queue updates via `submit_patch` on `crates/aethereal-chassis-bloomery/guests/scratchpad`; do not touch `guests/desk` unless explicitly asked to promote.]\n\n{}",
-                prompt.as_str()
-            )
-        } else if self.is_on_void() {
+        if self.is_on_void() {
             text!(
                 "[Active project: Void (Bloomery Studio shell & home canvas). Route Studio application changes through Void's Patch Queue.]\n\n{}",
                 prompt.as_str()

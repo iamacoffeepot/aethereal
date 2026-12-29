@@ -84,7 +84,7 @@ pub struct ExportBloom {
     /// Optional explicit path to a compiled `wasm32-unknown-unknown` `.wasm` module.
     #[flag(short = 'w')]
     pub wasm_path: Option<Str>,
-    /// Optional built-in bundled screen name (`"pong"`, `"sandbox"`, `"scratchpad"`, `"void"`, `"desk"`) to embed
+    /// Optional built-in bundled screen name (`"pong"`, `"sandbox"`, `"void"`, `"desk"`) to embed
     /// when `wasm_path` is omitted.
     #[flag(short = 'b')]
     pub builtin_screen: Option<Str>,

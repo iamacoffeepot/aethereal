@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Pure, actor-free UI widgets, styles, themes, syntax, diff review, and thread models for Bloomery Desk and UI scratchpads"
+description = "Pure, actor-free UI widgets, styles, themes, syntax, diff review, and thread models for Bloomery Desk"
 
 [dependencies]
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }

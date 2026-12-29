@@ -1,4 +1,4 @@
-//! Stage lens tab strip subview (Game, Scratchpad, Review, Agent, History, and File lenses).
+//! Stage lens tab strip subview (Stage/Canvas plus instanced Swarm, Review, Agent, History, and File lenses).
 
 use crate::Desk;
 use crate::styles::{
@@ -21,18 +21,6 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                         style: lens_tab_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.select_game_lens(),
                         Text { style: lens_tab_text(self.theme, self.is_game_lens_active()), "{self.game_lens_tab_label()}" }
-                    }
-                }
-            }
-            Column { style: lens_tab_divider(self.theme) }
-            Column { style: lens_tab_shell(self.theme, self.is_scratchpad_lens_active()),
-                Column { style: lens_tab_top_bar(self.theme, self.is_scratchpad_lens_active()) }
-                Row { style: lens_tab_body,
-                    Button {
-                        name: lens_scratchpad_tab,
-                        style: lens_tab_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                        click => self.select_scratchpad_lens(),
-                        Text { style: lens_tab_text(self.theme, self.is_scratchpad_lens_active()), "{self.scratchpad_lens_tab_label()}" }
                     }
                 }
             }

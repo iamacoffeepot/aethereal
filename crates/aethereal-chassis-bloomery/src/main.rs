@@ -42,14 +42,14 @@ mod native {
     use aethereal_bloomery_journal::Journal;
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_bloomery_stage::{BindStageActor, BoardStage, StageFrameUpdate, SubscribeFrameBridge};
+    use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings,
         SabiSeed, SourceTools, SwarmDirector,
     };
-    use aethereal_chassis_bloomery::{BootSplash, Desk, Scratchpad, StageBus, VoidBackdrop};
+    use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
@@ -68,10 +68,7 @@ mod native {
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{
-        BoardEvent, BoardPinFilter, BoardSubscribe, CorkBoard, DefaultPin, PinLayer, SetActiveBoardPin,
-        SetBoardViewport, UiSandbox,
-    };
+    use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport, UiSandbox};
     use aethereal_wasi::Wasi;
     use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
@@ -119,7 +116,7 @@ mod native {
         }
     }
 
-    type StudioPins = (VoidBackdrop, Scratchpad, Desk);
+    type StudioPins = (VoidBackdrop, Desk);
     type StudioBoard = CorkBoard<StudioPins>;
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -135,31 +132,7 @@ mod native {
     impl StageFrameBridge {
         fn begin(_: StageFrameBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             turn.to(path::<StageBus>(())).send(&SubscribeFrameBridge)?;
-            turn.to(path::<StudioBoard>(())).send(&BoardSubscribe)?;
             Ok(Self)
-        }
-
-        #[tell]
-        #[allow(clippy::unused_self, reason = "actor handler takes &mut self")]
-        fn board_event(&mut self, event: BoardEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            match event {
-                BoardEvent::Ready { screens } => {
-                    for screen in screens {
-                        if screen.layer == PinLayer::Board && screen.name == Scratchpad::PIN {
-                            turn.to(path::<StageBus>(()))
-                                .send(&BindStageActor { actor: screen.actor, stage: BoardStage::Scratchpad })?;
-                        }
-                    }
-                }
-                BoardEvent::ScreenPinned(screen)
-                    if screen.layer == PinLayer::Board && screen.name == Scratchpad::PIN =>
-                {
-                    turn.to(path::<StageBus>(()))
-                        .send(&BindStageActor { actor: screen.actor, stage: BoardStage::Scratchpad })?;
-                }
-                _ => {}
-            }
-            Ok(())
         }
 
         #[tell]
@@ -173,9 +146,8 @@ mod native {
                 }
                 StageFrameUpdate::SetActivePin(target) => {
                     let filter = match target {
-                        BoardStage::Void => BoardPinFilter::None,
-                        BoardStage::Scratchpad => BoardPinFilter::Only(aethereal_data::Str::from_static("scratchpad")),
-                        BoardStage::Project(project) => BoardPinFilter::Only(project.pin_label()),
+                        StageId::Void => BoardPinFilter::None,
+                        StageId::Project(project) => BoardPinFilter::Only(project.pin_label()),
                     };
                     turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
                 }
