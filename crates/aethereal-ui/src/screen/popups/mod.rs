@@ -17,11 +17,13 @@
 //! layer as a stock one does.
 
 mod exit;
+mod intent;
 mod layer;
 #[cfg(test)]
 mod tests;
 
 pub(super) use exit::{POPUP_ENTER_MOTION, PopupExits, SCRIM_OPACITY_SLOT};
+pub use intent::{DirectHit, HoverIntent, OpenDecision, PopupCorridorGeometry};
 #[cfg(test)]
 pub(super) use layer::place;
 pub(super) use layer::{Layers, Pending, lift, past_anchor, spans, spans_into};
@@ -33,13 +35,14 @@ use crate::input::{Hears, Used};
 use crate::table::{Focus, Table};
 use crate::tree::{Flat, KeyPath, Node, Shape};
 use crate::widget::{Arrange, Built, Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
-use aethereal_actor::{Answered, Level, Slept};
+use aethereal_actor::{Answered, Level, Slept, Time};
 use aethereal_data::Plain;
 use aethereal_math::Vec2;
 use aethereal_render::text::Colour;
 use core::iter;
 
-/// What a screen's sleep job is run for: a tooltip's hover delay, or sweeping expired dormant GPU layers.
+/// What a screen's sleep job is run for: a tooltip's hover delay, a hover-submenu intent hold, or sweeping expired
+/// dormant GPU layers.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.tipping")]
 pub enum Tipping {
@@ -47,6 +50,8 @@ pub enum Tipping {
     Tooltip { path: KeyPath, hover: u64 },
     /// A dormancy sweep for off-screen GPU layers armed at `epoch`.
     DormantLayers { epoch: u64 },
+    /// A hover-submenu safe-triangle hold or exit-grace expiry armed at `epoch`.
+    HoverIntent { epoch: u64 },
 }
 
 /// Where a node of a screen's tree stands as it draws, and whether the pointer and Tab reach what it lists.
@@ -543,6 +548,7 @@ impl Screen {
                 shut_any = true;
             }
         }
+        self.unkept.hover_intent.clear_tracked();
         if shut_any {
             self.fresh = Fresh::Stale;
         }
@@ -564,17 +570,22 @@ impl Screen {
         }
     }
 
-    /// Looks at each tooltip of the last tree built as the pointer stands: one whose anchor the pointer came onto
-    /// begins to wait, numbered by a hover of its own, with a sleep of its delay; one the pointer has left goes away,
-    /// and shuts if it was open.
-    pub(super) fn hover(&mut self, orders: &mut Orders) {
+    /// Looks at each tooltip and hover-triggered popup of the last tree built as the pointer stands at `now`: a
+    /// tooltip whose anchor the pointer came onto begins to wait with a sleep of its delay, while hover-triggered
+    /// popups honor seam bridges, diagonal safe-triangle aim corridors, and brief content exit grace.
+    pub(super) fn hover(&mut self, orders: &mut Orders, now: Time) {
         self.hover = Hover::Settled;
-        let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
+        if self.reached.is_empty() && self.unkept.hover_intent.reached_bridges_empty() {
+            self.unkept.hover_intent.clear_pointer();
+        }
+        let Worked { last: Last::Built(tree), hover_intent, .. } = &mut *self.unkept else {
             return;
         };
         let Ok(poppers) = tree.picked(pops) else {
             return;
         };
+
+        let mut hover_poppers = Vec::new();
         for (path, node) in &poppers {
             let Some(popper) = popper(node.widget()) else {
                 continue;
@@ -597,32 +608,98 @@ impl Screen {
                     }
                     popper.tip_to(&mut self.table, path, next);
                 }
-                Opens::Hovered { .. } => {
-                    let on = submenu_hovered(&self.reached, path);
-                    let was_open = popper.open(&self.table, path);
-                    if on && !was_open {
-                        popper.open_at(&mut self.table, path, None);
-                        self.fresh = Fresh::Stale;
-                    } else if !on && was_open {
-                        popper.shut(&mut self.table, path);
-                        self.fresh = Fresh::Stale;
-                    }
-                }
+                Opens::Hovered { .. } => hover_poppers.push((path, popper)),
                 Opens::Pressed { .. } | Opens::Secondary { .. } => {}
             }
+        }
+
+        let mut kept_open = Vec::new();
+        let mut suppressing_corridors = Vec::new();
+        let mut next_tracked = Vec::new();
+
+        // Evaluate currently open hover popups deepest-first so an active nested hover submenu keeps its enclosing
+        // hover menu open cleanly.
+        for &(path, popper) in hover_poppers.iter().rev() {
+            if !popper.open(&self.table, path) {
+                continue;
+            }
+            let hit_in_content = self.reached.iter().any(|hit| contains(path, hit));
+            let bridge_in_content = hover_intent.reached_bridges().iter().any(|bridge| contains(path, bridge));
+            let child_kept_open = kept_open.iter().any(|child| contains(path, child));
+            let direct = if hit_in_content || bridge_in_content || child_kept_open {
+                DirectHit::Content
+            } else if hovered(&self.reached, path) {
+                DirectHit::Anchor
+            } else if hover_intent.reached_bridges().iter().any(|bridge| bridge == path) {
+                DirectHit::Bridge
+            } else if hover_poppers.iter().any(|&(other, _)| {
+                let unrelated = other != path && !path.holds(other) && !other.holds(path);
+                unrelated && hovered(&self.reached, other)
+            }) {
+                DirectHit::OtherTrigger
+            } else {
+                DirectHit::Outside
+            };
+            match hover_intent.evaluate_open(path, direct, now) {
+                OpenDecision::Keep { phase, suppresses_siblings } => {
+                    kept_open.push(path.clone());
+                    if suppresses_siblings {
+                        suppressing_corridors.push(path.clone());
+                    }
+                    next_tracked.push((path.clone(), phase));
+                }
+                OpenDecision::Shut => {
+                    popper.shut(&mut self.table, path);
+                    self.fresh = Fresh::Stale;
+                }
+            }
+        }
+
+        // Evaluate closed hover popups in tree order, suppressing unrelated siblings while an open popup holds an
+        // active diagonal aim corridor.
+        for &(path, popper) in &hover_poppers {
+            if popper.open(&self.table, path) {
+                continue;
+            }
+            if !submenu_hovered(&self.reached, path) {
+                continue;
+            }
+            let suppressed = suppressing_corridors.iter().any(|holder| !holder.holds(path) && !path.holds(holder));
+            if suppressed {
+                continue;
+            }
+            popper.open_at(&mut self.table, path, None);
+            self.fresh = Fresh::Stale;
+            next_tracked.push((path.clone(), hover_intent.initial_phase()));
+        }
+
+        if let Some((delay, epoch)) = hover_intent.commit_pass(next_tracked, now) {
+            orders.sleep(delay, Tipping::HoverIntent { epoch });
         }
     }
 
     /// A screen sleep ended at `Time::ZERO` (for tests that do not advance dormancy timestamps).
     pub fn slept(&mut self, answered: Answered<Slept>, tipping: Tipping) -> Orders {
-        self.slept_at(answered, tipping, aethereal_actor::Time::ZERO)
+        self.slept_at(answered, tipping, Time::ZERO)
     }
 
-    /// A screen sleep ended at chassis timestamp `now`: opens a waiting tooltip or sweeps expired dormant GPU layers.
-    pub fn slept_at(&mut self, answered: Answered<Slept>, tipping: Tipping, now: aethereal_actor::Time) -> Orders {
+    /// A screen sleep ended at chassis timestamp `now`: opens a waiting tooltip, expires a hover-submenu intent hold,
+    /// or sweeps expired dormant GPU layers.
+    pub fn slept_at(&mut self, answered: Answered<Slept>, tipping: Tipping, now: Time) -> Orders {
         let (path, hover) = match tipping {
             Tipping::Tooltip { path, hover } => (path, hover),
             Tipping::DormantLayers { epoch } => return self.sweep_dormant(&answered, epoch, now),
+            Tipping::HoverIntent { epoch } => {
+                let mut orders = Orders::default();
+                let Answered::Yes(Slept) = answered else {
+                    return orders;
+                };
+                let Some(effective_now) = self.unkept.hover_intent.expire_timer(epoch, now) else {
+                    return orders;
+                };
+                self.hover(&mut orders, effective_now);
+                return orders;
+            }
         };
         let mut orders = Orders::default();
         let Slept = match answered {
@@ -702,6 +779,7 @@ impl Screen {
             }
         }
         for path in dismissed {
+            self.unkept.hover_intent.forget(&path);
             self.input(&path, heard, |widget, state, input| widget.dismissed(state, input));
         }
     }
@@ -733,7 +811,7 @@ impl Screen {
     /// popup around it whose content holds it and that closes on a choice shuts. A click that raised nothing, on a
     /// popup's own anchor to open a popup within, or on a panel's empty space, shuts none.
     pub(super) fn chosen(&mut self, path: &KeyPath) {
-        let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
+        let Worked { last: Last::Built(tree), hover_intent, .. } = &mut *self.unkept else {
             return;
         };
         for around in path.ancestors() {
@@ -752,6 +830,7 @@ impl Screen {
             }
             let was_open = popper.shut(&mut self.table, &around);
             if was_open {
+                hover_intent.forget(&around);
                 self.fresh = Fresh::Stale;
             }
         }
@@ -773,6 +852,7 @@ impl Screen {
         };
         let popup = flat[at].path.clone();
         let was_open = popper.shut(&mut self.table, &popup);
+        self.unkept.hover_intent.forget(&popup);
         self.fresh = Fresh::Stale;
         let within = match self.table.focus() {
             Focus::On(path) => contains(&popup, path),

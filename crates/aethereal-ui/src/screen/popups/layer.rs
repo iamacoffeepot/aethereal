@@ -6,14 +6,17 @@ use super::super::around::Around;
 use super::super::layers::DrawKey;
 use super::super::{ListedOut, Slot};
 use super::exit::{POPUP_ENTER_MOTION, SCRIM_OPACITY_SLOT, enter_offset_pixels};
+use super::intent::PopupCorridorGeometry;
 use super::{Popper, Stands, Surface, conceal};
 use crate::draw::layered;
 use crate::layout::Boxed;
 use crate::style::MotionPolicy;
-use crate::tree::Flat;
+use crate::table::Table;
+use crate::tree::{Flat, KeyPath};
 use crate::widget::{Axis, Laid, Opens, Piece, Quad, Sample, Side, anchor};
 use aethereal_actor::Time;
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::draw_list::Pointer;
 
 /// Reserved [`DrawKey::layer`] index for a modal popup's full-viewport scrim quad.
 const SCRIM_LAYER: u32 = u32::MAX;
@@ -199,7 +202,7 @@ fn in_view(laid: &Laid) -> Option<Rect2> {
 )]
 pub fn lift(
     (out, surfaces, around, animator): (&mut ListedOut, &mut [Surface], &mut Around, &mut Animator),
-    (flat, boxes, ends): (&[Flat<'_>], &[Boxed], &[usize]),
+    (table, flat, boxes, ends): (&Table, &[Flat<'_>], &[Boxed], &[usize]),
     (at, popper, laid, anchor_at, screen, already_open, now): (
         usize,
         Popper<'_>,
@@ -257,22 +260,110 @@ pub fn lift(
         out.layers.dismiss_outside(screen);
     }
     let first = anchor(node.path);
+    let mut content_bounds: Option<Rect2> = None;
     for child in node.children.iter().filter(|child| *flat[**child].path != first) {
-        let laid = boxes[*child].rect;
-        let placed = place(placed_against, laid.size(), popper.side(), screen);
-        around.lift(*child, laid.min - placed, screen);
+        let child_laid = boxes[*child].rect;
+        let placed = place(placed_against, child_laid.size(), popper.side(), screen);
+        around.lift(*child, child_laid.min - placed, screen);
+        if matches!(popper.layer.opens, Opens::Hovered { .. }) {
+            let bounds =
+                hittable_content_bounds(table, flat, surfaces, boxes, *child, ends[*child], placed, laid.scale);
+            content_bounds = Some(content_bounds.map_or(bounds, |existing| union_rect(existing, bounds)));
+        }
         if !already_open && policy != MotionPolicy::Instant {
             let child_path = flat[*child].path;
             animator.seed_scalar(child_path.clone(), AnimChannel::Opacity, 0.0);
             if policy == MotionPolicy::Full {
-                let offset = enter_offset_pixels(placed_against, placed, laid.size(), popper.side());
+                let offset = enter_offset_pixels(placed_against, placed, child_laid.size(), popper.side());
                 animator.seed_scalar(child_path.clone(), AnimChannel::TranslateX, offset.x);
                 animator.seed_scalar(child_path.clone(), AnimChannel::TranslateY, offset.y);
             }
         }
     }
+    if matches!(popper.layer.opens, Opens::Hovered { .. }) {
+        record_hover_corridor(out, at, node.path, placed_against, content_bounds, popper.side(), laid.scale, screen);
+    }
 
     true
+}
+
+/// Records corridor geometry for an open hover popup and emits a pass-through `Slot::HoverBridge` when a positive gap
+/// separates its anchor from its hittable content.
+#[allow(clippy::too_many_arguments, reason = "corridor recording consumes the lifted anchor and content geometry")]
+fn record_hover_corridor(
+    out: &mut ListedOut,
+    at: usize,
+    popup_path: &KeyPath,
+    placed_against: Rect2,
+    content_bounds: Option<Rect2>,
+    side: Side,
+    scale: f32,
+    screen: Rect2,
+) {
+    let Some(content_rect) = content_bounds else {
+        return;
+    };
+    let Some(geometry) = PopupCorridorGeometry::resolve(placed_against, content_rect, side, scale) else {
+        return;
+    };
+    if let Some(bridge_rect) = geometry.hit_bridge_rect(screen) {
+        out.layers.list(Stands::Top { popup: at }, [Slot::HoverBridge { path: popup_path.clone(), rect: bridge_rect }]);
+    }
+    out.hover_corridors.push((popup_path.clone(), geometry));
+}
+
+/// Computes the screen-space bounding rectangle of hittable or filled descendants inside a lifted hover popup content
+/// subtree, falling back to the content root's placed box when the subtree has no explicit fill or pointer hit.
+#[allow(clippy::too_many_arguments, reason = "lifted content bounds reads flattened layout slices directly")]
+fn hittable_content_bounds(
+    table: &Table,
+    flat: &[Flat<'_>],
+    surfaces: &[Surface],
+    boxes: &[Boxed],
+    root: usize,
+    end: usize,
+    placed: Vec2,
+    scale: f32,
+) -> Rect2 {
+    let root_box = boxes[root].rect;
+    let shift = placed - root_box.min;
+    let root_translate = flat[root].node.style().translate * scale;
+    let mut bounds: Option<Rect2> = None;
+
+    for index in root..end {
+        if surfaces[index].stands == Stands::Hidden {
+            continue;
+        }
+        let node = &flat[index];
+        let style = node.node.style();
+        let state = table.bytes_at(index, node.path).unwrap_or_default();
+        let fills = style.background.alpha > 0.0 || style.has_border() || style.has_hover_style();
+        let hits = node.node.widget().pointer(state) != Pointer::Ignores;
+        if !fills && !hits {
+            continue;
+        }
+        let own_translate = if index == root {
+            Vec2::ZERO
+        } else {
+            style.translate * scale
+        };
+        let total_shift = shift + root_translate + own_translate;
+        let rect = Rect2 { min: boxes[index].rect.min + total_shift, max: boxes[index].rect.max + total_shift };
+        if rect.is_empty() {
+            continue;
+        }
+        bounds = Some(bounds.map_or(rect, |existing| union_rect(existing, rect)));
+    }
+
+    bounds.unwrap_or_else(|| Rect2::from_origin_size(placed + root_translate, root_box.size()))
+}
+
+/// Axis-aligned bounding union of two rectangles.
+fn union_rect(lhs: Rect2, rhs: Rect2) -> Rect2 {
+    Rect2 {
+        min: Vec2::new(lhs.min.x.min(rhs.min.x), lhs.min.y.min(rhs.min.y)),
+        max: Vec2::new(lhs.max.x.max(rhs.max.x), lhs.max.y.max(rhs.max.y)),
+    }
 }
 
 /// The first place in `flat` past the anchor of the popup `node` at `at`, `ends` the first place past each node's

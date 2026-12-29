@@ -1096,3 +1096,466 @@ fn opening_popup_with_typing_input_auto_focuses_search_field() {
     assert!(screen.popup_open(&popup_path));
     assert_eq!(screen.table().focus(), &Focus::On(search_path), "opening a popup with a TextInput auto-focuses it");
 }
+
+#[test]
+fn hover_intent_geometry_handles_seam_bridge_safe_triangle_and_exit_grace_on_all_four_sides() {
+    // Catches inverted axis signs, broken side flips, or overly loose triangles on Left/Right/Above/Below popups.
+    use super::intent::{CorridorSide, PopupCorridorGeometry};
+
+    let right = PopupCorridorGeometry::resolve(
+        Rect2::from_origin_size(Vec2::new(20.0, 40.0), Vec2::new(100.0, 24.0)),
+        Rect2::from_origin_size(Vec2::new(128.0, 40.0), Vec2::new(100.0, 96.0)),
+        Side::Right,
+        1.0,
+    )
+    .expect("right corridor resolves");
+    assert_eq!(right.side, CorridorSide::Right);
+    assert!(right.contains_seam_bridge(Vec2::new(124.0, 52.0)), "midpoint of 8px right gap is inside seam bridge");
+    assert!(right.contains_seam_bridge(Vec2::new(124.0, 66.0)), "4px perpendicular tolerance keeps seam bridge steady");
+    assert!(!right.contains_seam_bridge(Vec2::new(124.0, 75.0)), "far past perpendicular tolerance leaves seam bridge");
+    assert!(
+        right.point_in_aim_triangle(Vec2::new(80.0, 52.0), Vec2::new(105.0, 80.0)),
+        "diagonal down-right motion toward right flyout is inside safe triangle"
+    );
+    assert!(
+        !right.point_in_aim_triangle(Vec2::new(80.0, 52.0), Vec2::new(80.0, 80.0)),
+        "straight vertical motion is outside right safe triangle"
+    );
+    assert!(right.contains_exit_grace(Vec2::new(233.0, 80.0)), "5px outside content edge stays in exit grace");
+    assert!(!right.contains_exit_grace(Vec2::new(250.0, 80.0)), "22px outside content edge exits immediately");
+
+    // Preferred Right flipped to Left near viewport edge resolves to CorridorSide::Left automatically.
+    let flipped_left = PopupCorridorGeometry::resolve(
+        Rect2::from_origin_size(Vec2::new(200.0, 40.0), Vec2::new(100.0, 24.0)),
+        Rect2::from_origin_size(Vec2::new(92.0, 40.0), Vec2::new(100.0, 96.0)),
+        Side::Right,
+        1.0,
+    )
+    .expect("flipped left corridor resolves");
+    assert_eq!(flipped_left.side, CorridorSide::Left);
+    assert!(flipped_left.contains_seam_bridge(Vec2::new(196.0, 52.0)), "left gap midpoint is inside seam bridge");
+    assert!(
+        flipped_left.point_in_aim_triangle(Vec2::new(250.0, 52.0), Vec2::new(220.0, 80.0)),
+        "diagonal down-left motion toward flipped left flyout is inside safe triangle"
+    );
+    assert!(
+        !flipped_left.point_in_aim_triangle(Vec2::new(250.0, 52.0), Vec2::new(250.0, 80.0)),
+        "straight vertical motion is outside left safe triangle"
+    );
+
+    let below = PopupCorridorGeometry::resolve(
+        Rect2::from_origin_size(Vec2::new(40.0, 20.0), Vec2::new(80.0, 24.0)),
+        Rect2::from_origin_size(Vec2::new(40.0, 52.0), Vec2::new(160.0, 80.0)),
+        Side::Below,
+        1.0,
+    )
+    .expect("below corridor resolves");
+    assert_eq!(below.side, CorridorSide::Below);
+    assert!(below.contains_seam_bridge(Vec2::new(80.0, 48.0)), "below gap midpoint is inside seam bridge");
+    assert!(
+        below.point_in_aim_triangle(Vec2::new(80.0, 32.0), Vec2::new(130.0, 45.0)),
+        "diagonal down-right motion toward below popover is inside safe triangle"
+    );
+    assert!(
+        !below.point_in_aim_triangle(Vec2::new(80.0, 32.0), Vec2::new(130.0, 32.0)),
+        "straight horizontal motion is outside below safe triangle"
+    );
+
+    let above = PopupCorridorGeometry::resolve(
+        Rect2::from_origin_size(Vec2::new(40.0, 120.0), Vec2::new(80.0, 24.0)),
+        Rect2::from_origin_size(Vec2::new(40.0, 32.0), Vec2::new(160.0, 80.0)),
+        Side::Above,
+        1.0,
+    )
+    .expect("above corridor resolves");
+    assert_eq!(above.side, CorridorSide::Above);
+    assert!(above.contains_seam_bridge(Vec2::new(80.0, 116.0)), "above gap midpoint is inside seam bridge");
+    assert!(
+        above.point_in_aim_triangle(Vec2::new(80.0, 132.0), Vec2::new(130.0, 119.0)),
+        "diagonal up-right motion toward above popover is inside safe triangle"
+    );
+    assert!(
+        !above.point_in_aim_triangle(Vec2::new(80.0, 132.0), Vec2::new(130.0, 132.0)),
+        "straight horizontal motion is outside above safe triangle"
+    );
+}
+
+/// Drives a realistic screen-space pointer hover transition using sandbox hit dispatch and lays out at `now`.
+fn hover_screen_at(screen: &mut Screen, tree: Tree, at: Vec2, now: aethereal_actor::Time) -> Vec<Order> {
+    use super::super::input::tests::mine;
+    use crate::screen::inspect::{SandboxAction, SandboxInput};
+
+    let _ = screen.sandbox_input(SandboxInput { action: SandboxAction::HoverAt { at } }, &[], mine(), now);
+    let prepared = screen.prepare_at(tree, &[], now);
+
+    super::super::tests::answered(screen, &prepared.orders, false)
+}
+
+#[test]
+fn hover_submenu_seam_bridge_keeps_flyout_open_across_gap() {
+    // Catches a hover submenu snapping shut when the pointer crosses an 8px gap between its anchor and left flyout.
+    use crate::style::{Edges, Space};
+    use crate::widgets::{Row, Trigger};
+    use aethereal_actor::Time;
+
+    let mut screen = Screen::new_for_test(400, 220);
+    screen.set_motion_policy(MotionPolicy::Instant);
+    let tree = || {
+        let flyout_btn = Node::new(Segment::Place(0), Button::new(Ev::Click(42)), sized(90.0, 28.0), vec![]);
+        let flyout_panel = Node::new(
+            Segment::Place(0),
+            Column,
+            Style {
+                background: Colour::opaque(0.15, 0.16, 0.2),
+                width: Length::Pixels(100.0),
+                height: Length::Pixels(80.0),
+                ..Style::default()
+            },
+            vec![flyout_btn],
+        );
+        // Transparent 8px right padding separates the visible left flyout panel from its anchor button.
+        let padded_wrapper = Node::new(
+            Segment::Place(1),
+            Row,
+            Style {
+                padding: Edges {
+                    left: Space::Pixels(0.0),
+                    right: Space::Pixels(8.0),
+                    top: Space::Pixels(0.0),
+                    bottom: Space::Pixels(0.0),
+                },
+                ..Style::default()
+            },
+            vec![flyout_panel],
+        );
+        let anchor_btn = Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(100.0, 28.0), vec![]);
+        let submenu =
+            popup(1, Popup::new().trigger(Trigger::Hover).side(Side::Left).closing(), anchor_btn, vec![padded_wrapper]);
+        let spacer = Node::new(Segment::Place(0), Stack, sized(180.0, 28.0), vec![]);
+        Tree::new(Node::new(Segment::Place(0), Row, sized(400.0, 220.0), vec![spacer, submenu]))
+    };
+
+    let submenu_path = path(&[1]);
+    let anchor_path = path(&[1, 0]);
+    let flyout_btn_path = path(&[1, 1, 0, 0]);
+
+    laid(&mut screen, tree(), &[]);
+    let anchor_rect = placed(&screen, &anchor_path).rect;
+    let anchor_center = (anchor_rect.min + anchor_rect.max) * 0.5;
+
+    hover_screen_at(&mut screen, tree(), anchor_center, Time::ZERO);
+    assert!(screen.popup_open(&submenu_path), "hovering anchor opens left flyout");
+    assert!(
+        screen.bridge_entry(&submenu_path).is_some(),
+        "open hover popup with an 8px gap must emit a pass-through HoverBridge hit entry"
+    );
+
+    let flyout_rect = placed(&screen, &flyout_btn_path).rect;
+    let gap_mid_x = (flyout_rect.max.x + anchor_rect.min.x) * 0.5;
+    assert!(anchor_rect.min.x - flyout_rect.max.x >= 7.0, "expected ~8px gap between flyout and anchor");
+
+    // Cross into the middle of the 8px gap (neither anchor nor flyout content).
+    hover_screen_at(&mut screen, tree(), Vec2::new(gap_mid_x, anchor_center.y), Time::ZERO);
+    assert!(screen.popup_open(&submenu_path), "seam bridge must keep hover flyout open across the 8px gap");
+
+    // Continue into the flyout button and verify it stays open and clickable.
+    let flyout_center = (flyout_rect.min + flyout_rect.max) * 0.5;
+    hover_screen_at(&mut screen, tree(), flyout_center, Time::ZERO);
+    assert!(screen.popup_open(&submenu_path), "entering flyout content from seam bridge keeps flyout open");
+
+    let events = click(&mut screen, &flyout_btn_path);
+    assert_eq!(events, vec![Raised::Event(Ev::Click(42))], "flyout choice clicks cleanly after crossing seam bridge");
+}
+
+/// Builds a 3-row stacked vertical menu on the right half of a 400x260 screen, each row owning a `Side::Left` hover
+/// flyout (matching Bloomery's Model -> Effort submenu layout).
+fn stacked_left_submenu_tree() -> Tree {
+    use crate::widgets::{Row, Trigger};
+
+    let make_row = |index: u32| {
+        let effort_high =
+            Node::new(Segment::Place(0), Button::new(Ev::Click(index * 10 + 1)), sized(110.0, 28.0), vec![]);
+        let effort_med =
+            Node::new(Segment::Place(1), Button::new(Ev::Click(index * 10 + 2)), sized(110.0, 28.0), vec![]);
+        let effort_low =
+            Node::new(Segment::Place(2), Button::new(Ev::Click(index * 10 + 3)), sized(110.0, 28.0), vec![]);
+        let flyout = Node::new(
+            Segment::Place(1),
+            Column,
+            Style {
+                background: Colour::opaque(0.14, 0.15, 0.18),
+                width: Length::Pixels(120.0),
+                height: Length::Pixels(96.0),
+                ..Style::default()
+            },
+            vec![effort_high, effort_med, effort_low],
+        );
+        let row_btn = Node::new(Segment::Place(0), Button::new(Ev::Click(index)), sized(120.0, 28.0), vec![]);
+        popup(index, Popup::new().trigger(Trigger::Hover).side(Side::Left).closing(), row_btn, vec![flyout])
+    };
+    let left_canvas = Node::new(Segment::Place(0), Stack, filled(200.0, 260.0), vec![]);
+    let rows_col = Node::new(
+        Segment::Place(1),
+        Column,
+        Style {
+            background: Colour::opaque(0.1, 0.1, 0.12),
+            width: Length::Pixels(120.0),
+            height: Length::Pixels(260.0),
+            ..Style::default()
+        },
+        vec![make_row(0), make_row(1), make_row(2)],
+    );
+    let right_canvas = Node::new(Segment::Place(2), Stack, filled(80.0, 260.0), vec![]);
+
+    Tree::new(Node::new(Segment::Place(0), Row, sized(400.0, 260.0), vec![left_canvas, rows_col, right_canvas]))
+}
+
+#[test]
+fn hover_submenu_diagonal_safe_triangle_holds_open_across_sibling_rows_and_vertical_browsing_switches_immediately() {
+    // Catches diagonal mouse movement from Row 1 toward its Left flyout prematurely closing Row 1 or letting Row 2
+    // steal hover, and catches vertical browsing lagging behind when moving straight down.
+    use aethereal_actor::Time;
+
+    let mut screen = Screen::new_for_test(400, 260);
+    screen.set_motion_policy(MotionPolicy::Instant);
+    let row0 = path(&[1, 0]);
+    let row1 = path(&[1, 1]);
+    let row2 = path(&[1, 2]);
+    let row0_flyout_low = path(&[1, 0, 1, 2]);
+
+    laid(&mut screen, stacked_left_submenu_tree(), &[]);
+
+    // 1. Hover Row 0 near its center-right (x=280, y=14) -> Row 0 flyout opens on Left (x=80..200, y=0..96).
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), Time::ZERO);
+    assert!(screen.popup_open(&row0), "hovering Row 0 opens Row 0 flyout");
+    assert!(!screen.popup_open(&row1));
+    assert!(!screen.popup_open(&row2));
+
+    // 2. Move diagonally down-left through Row 1 (x=245, y=40) and Row 2 (x=215, y=64) toward Row 0's bottom option.
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(245.0, 40.0), Time::from_nanos(20_000_000));
+    assert!(screen.popup_open(&row0), "diagonal traversal across Row 1 must hold Row 0 flyout open");
+    assert!(!screen.popup_open(&row1), "Row 1 must not steal hover while pointer is in Row 0's safe triangle");
+
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(215.0, 64.0), Time::from_nanos(40_000_000));
+    assert!(screen.popup_open(&row0), "continued diagonal traversal across Row 2 must keep Row 0 flyout open");
+    assert!(!screen.popup_open(&row2), "Row 2 must not steal hover while pointer is in Row 0's safe triangle");
+
+    // 3. Enter Row 0's bottom flyout option -> stays open and clickable.
+    let low_rect = placed(&screen, &row0_flyout_low).rect;
+    let low_center = (low_rect.min + low_rect.max) * 0.5;
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), low_center, Time::from_nanos(60_000_000));
+    assert!(screen.popup_open(&row0), "arriving inside Row 0 flyout keeps it open");
+
+    // 4. Return to Row 0, then move STRAIGHT VERTICALLY DOWN into Row 1 (same x=280) -> switches immediately!
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), Time::from_nanos(80_000_000));
+    assert!(screen.popup_open(&row0));
+    assert!(!screen.popup_open(&row1));
+
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 42.0), Time::from_nanos(85_000_000));
+    assert!(!screen.popup_open(&row0), "straight vertical move down must close Row 0 immediately");
+    assert!(screen.popup_open(&row1), "straight vertical move down must open Row 1 immediately without delay");
+}
+
+#[test]
+fn hover_submenu_aim_corridor_expires_on_stall_breaks_on_retreat_and_closes_immediately_far_away() {
+    // Catches an aim-corridor hold that gets stuck forever when the pointer stalls mid-triangle, fails to break when
+    // retreating away from the flyout, or delays dismissal when jumping far outside.
+    use super::intent::AIM_HOLD_MILLIS;
+    use aethereal_actor::Time;
+
+    let mut screen = Screen::new_for_test(400, 260);
+    screen.set_motion_policy(MotionPolicy::Instant);
+    let row0 = path(&[1, 0]);
+    let row1 = path(&[1, 1]);
+
+    laid(&mut screen, stacked_left_submenu_tree(), &[]);
+
+    // Enter Row 0 then move diagonally into Row 1 and stall there.
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), Time::ZERO);
+    let armed = hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(245.0, 40.0), Time::ZERO);
+    assert!(screen.popup_open(&row0), "Row 0 stays open on diagonal entry into Row 1");
+    assert!(!screen.popup_open(&row1));
+    let intent_sleep_count =
+        sleeps(&armed).into_iter().filter(|tipping| matches!(tipping, Tipping::HoverIntent { .. })).count();
+    assert_eq!(intent_sleep_count, 1, "entering aim triangle must schedule one HoverIntent expiry sleep");
+
+    // Advancing below AIM_HOLD_MILLIS keeps Row 0 open.
+    let _ = screen.advance_time_millis(AIM_HOLD_MILLIS / 2);
+    assert!(screen.popup_open(&row0), "halfway through aim-hold window Row 0 still stays open");
+    assert!(!screen.popup_open(&row1));
+
+    // Stalling past AIM_HOLD_MILLIS closes Row 0 and switches cleanly to Row 1.
+    let _ = screen.advance_time_millis(AIM_HOLD_MILLIS);
+    assert!(!screen.popup_open(&row0), "stalling past AIM_HOLD_MILLIS must close Row 0");
+    assert!(screen.popup_open(&row1), "stalling past AIM_HOLD_MILLIS must open the hovered sibling Row 1");
+
+    // Also verify waking the HoverIntent sleep directly expires a fresh diagonal hold cleanly.
+    let t_base = Time::from_nanos(2_000_000_000);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), t_base);
+    let armed_again = hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(245.0, 40.0), t_base);
+    assert!(screen.popup_open(&row0));
+    for tipping in sleeps(&armed_again) {
+        wake(&mut screen, tipping);
+    }
+    assert!(!screen.popup_open(&row0), "firing Tipping::HoverIntent sleep must expire stalled aim corridor");
+    assert!(screen.popup_open(&row1), "firing Tipping::HoverIntent sleep must immediately open hovered Row 1");
+
+    // Retreating away from the flyout (> 4px rightward) breaks the aim corridor immediately without waiting.
+    let t_retreat = Time::from_nanos(3_000_000_000);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), t_retreat);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(240.0, 40.0), t_retreat);
+    assert!(screen.popup_open(&row0));
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(255.0, 40.0), t_retreat);
+    assert!(!screen.popup_open(&row0), "retreating away from flyout breaks aim corridor immediately");
+    assert!(screen.popup_open(&row1), "breaking aim corridor opens hovered sibling immediately");
+
+    // Jumping far outside closes immediately at t = 0 without needing ticks.
+    let t_far = Time::from_nanos(4_000_000_000);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), t_far);
+    assert!(screen.popup_open(&row0));
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(370.0, 220.0), t_far);
+    assert!(!screen.popup_open(&row0), "jumping far outside closes hover submenu immediately");
+}
+
+#[test]
+fn hover_submenu_safe_triangle_works_for_all_four_sides() {
+    // Catches side-specific coordinate bugs across Left, Right, Above, and Below hover popups.
+    use crate::widgets::{Row, Trigger};
+    use aethereal_actor::Time;
+
+    let build_horizontal_tabs = |side: Side| {
+        let make_tab = |index: u32| {
+            let panel = Node::new(
+                Segment::Place(1),
+                Column,
+                Style {
+                    background: Colour::opaque(0.14, 0.15, 0.18),
+                    width: Length::Pixels(180.0),
+                    height: Length::Pixels(70.0),
+                    ..Style::default()
+                },
+                vec![Node::new(Segment::Place(0), Button::new(Ev::Click(index + 10)), sized(160.0, 24.0), vec![])],
+            );
+            let tab_btn = Node::new(Segment::Place(0), Button::new(Ev::Click(index)), sized(80.0, 28.0), vec![]);
+            popup(index, Popup::new().trigger(Trigger::Hover).side(side).closing(), tab_btn, vec![panel])
+        };
+        let top_pad = Node::new(Segment::Place(0), Stack, filled(400.0, 100.0), vec![]);
+        let tabs = Node::new(Segment::Place(1), Row, sized(400.0, 28.0), vec![make_tab(0), make_tab(1)]);
+        let bottom_pad = Node::new(Segment::Place(2), Stack, filled(400.0, 100.0), vec![]);
+
+        Tree::new(Node::new(Segment::Place(0), Column, sized(400.0, 228.0), vec![top_pad, tabs, bottom_pad]))
+    };
+
+    // Side::Below: diagonal down-right across Tab 1 holds Tab 0 open; straight right switches immediately.
+    let mut below_screen = Screen::new_for_test(400, 228);
+    below_screen.set_motion_policy(MotionPolicy::Instant);
+    laid(&mut below_screen, build_horizontal_tabs(Side::Below), &[]);
+    let (tab0, tab1) = (path(&[1, 0]), path(&[1, 1]));
+    hover_screen_at(&mut below_screen, build_horizontal_tabs(Side::Below), Vec2::new(40.0, 106.0), Time::ZERO);
+    assert!(below_screen.popup_open(&tab0));
+    hover_screen_at(&mut below_screen, build_horizontal_tabs(Side::Below), Vec2::new(95.0, 122.0), Time::ZERO);
+    assert!(below_screen.popup_open(&tab0), "Side::Below diagonal down-right across Tab 1 keeps Tab 0 open");
+    assert!(!below_screen.popup_open(&tab1), "Side::Below suppresses sibling Tab 1 inside safe triangle");
+    hover_screen_at(&mut below_screen, build_horizontal_tabs(Side::Below), Vec2::new(40.0, 106.0), Time::ZERO);
+    hover_screen_at(&mut below_screen, build_horizontal_tabs(Side::Below), Vec2::new(95.0, 106.0), Time::ZERO);
+    assert!(!below_screen.popup_open(&tab0), "Side::Below straight horizontal move closes Tab 0 immediately");
+    assert!(below_screen.popup_open(&tab1), "Side::Below straight horizontal move opens Tab 1 immediately");
+
+    // Side::Above: diagonal up-right across Tab 1 holds Tab 0 open; straight right switches immediately.
+    let mut above_screen = Screen::new_for_test(400, 228);
+    above_screen.set_motion_policy(MotionPolicy::Instant);
+    laid(&mut above_screen, build_horizontal_tabs(Side::Above), &[]);
+    hover_screen_at(&mut above_screen, build_horizontal_tabs(Side::Above), Vec2::new(40.0, 122.0), Time::ZERO);
+    assert!(above_screen.popup_open(&tab0));
+    hover_screen_at(&mut above_screen, build_horizontal_tabs(Side::Above), Vec2::new(95.0, 106.0), Time::ZERO);
+    assert!(above_screen.popup_open(&tab0), "Side::Above diagonal up-right across Tab 1 keeps Tab 0 open");
+    assert!(!above_screen.popup_open(&tab1), "Side::Above suppresses sibling Tab 1 inside safe triangle");
+    hover_screen_at(&mut above_screen, build_horizontal_tabs(Side::Above), Vec2::new(40.0, 122.0), Time::ZERO);
+    hover_screen_at(&mut above_screen, build_horizontal_tabs(Side::Above), Vec2::new(95.0, 122.0), Time::ZERO);
+    assert!(!above_screen.popup_open(&tab0), "Side::Above straight horizontal move closes Tab 0 immediately");
+    assert!(above_screen.popup_open(&tab1), "Side::Above straight horizontal move opens Tab 1 immediately");
+
+    // Side::Right: stacked rows on left side; diagonal down-right across Row 1 holds Row 0 open.
+    let build_right_rows = || {
+        let make_row = |index: u32| {
+            let flyout = Node::new(
+                Segment::Place(1),
+                Column,
+                Style {
+                    background: Colour::opaque(0.14, 0.15, 0.18),
+                    width: Length::Pixels(120.0),
+                    height: Length::Pixels(96.0),
+                    ..Style::default()
+                },
+                vec![Node::new(Segment::Place(0), Button::new(Ev::Click(index + 20)), sized(100.0, 24.0), vec![])],
+            );
+            let btn = Node::new(Segment::Place(0), Button::new(Ev::Click(index)), sized(120.0, 28.0), vec![]);
+            popup(index, Popup::new().trigger(Trigger::Hover).side(Side::Right).closing(), btn, vec![flyout])
+        };
+        let rows_col = Node::new(Segment::Place(0), Column, sized(120.0, 220.0), vec![make_row(0), make_row(1)]);
+        let canvas = Node::new(Segment::Place(1), Stack, filled(280.0, 220.0), vec![]);
+        Tree::new(Node::new(Segment::Place(0), Row, sized(400.0, 220.0), vec![rows_col, canvas]))
+    };
+    let mut right_screen = Screen::new_for_test(400, 220);
+    right_screen.set_motion_policy(MotionPolicy::Instant);
+    laid(&mut right_screen, build_right_rows(), &[]);
+    let (row0, row1) = (path(&[0, 0]), path(&[0, 1]));
+    hover_screen_at(&mut right_screen, build_right_rows(), Vec2::new(40.0, 14.0), Time::ZERO);
+    assert!(right_screen.popup_open(&row0));
+    hover_screen_at(&mut right_screen, build_right_rows(), Vec2::new(85.0, 42.0), Time::ZERO);
+    assert!(right_screen.popup_open(&row0), "Side::Right diagonal down-right across Row 1 keeps Row 0 open");
+    assert!(!right_screen.popup_open(&row1), "Side::Right suppresses sibling Row 1 inside safe triangle");
+    hover_screen_at(&mut right_screen, build_right_rows(), Vec2::new(40.0, 14.0), Time::ZERO);
+    hover_screen_at(&mut right_screen, build_right_rows(), Vec2::new(40.0, 42.0), Time::ZERO);
+    assert!(!right_screen.popup_open(&row0), "Side::Right straight vertical move closes Row 0 immediately");
+    assert!(right_screen.popup_open(&row1), "Side::Right straight vertical move opens Row 1 immediately");
+}
+
+#[test]
+fn hover_submenu_content_exit_grace_absorbs_slight_overshoot_and_dismisses_on_expiry_or_far_jump() {
+    // Catches tiny trackpad wobbles past the outer edge of open flyout content immediately closing the submenu, while
+    // verifying expiry after EXIT_GRACE_MILLIS and immediate dismissal when jumping far outside.
+    use super::intent::EXIT_GRACE_MILLIS;
+    use aethereal_actor::Time;
+
+    let mut screen = Screen::new_for_test(400, 260);
+    screen.set_motion_policy(MotionPolicy::Instant);
+    let row0 = path(&[1, 0]);
+    let row0_flyout = path(&[1, 0, 1]);
+
+    laid(&mut screen, stacked_left_submenu_tree(), &[]);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), Time::ZERO);
+    assert!(screen.popup_open(&row0));
+
+    let flyout_rect = placed(&screen, &row0_flyout).rect;
+    let inside_flyout = (flyout_rect.min + flyout_rect.max) * 0.5;
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), inside_flyout, Time::ZERO);
+    assert!(screen.popup_open(&row0));
+
+    // Wobble 4px past the left edge of the flyout onto the canvas -> held open by exit grace.
+    let slight_overshoot = Vec2::new(flyout_rect.min.x - 4.0, inside_flyout.y);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), slight_overshoot, Time::ZERO);
+    assert!(screen.popup_open(&row0), "4px overshoot past content edge stays open during exit grace");
+
+    // Returning inside before EXIT_GRACE_MILLIS recovers seamlessly.
+    let _ = screen.advance_time_millis(EXIT_GRACE_MILLIS / 2);
+    assert!(screen.popup_open(&row0), "still open before EXIT_GRACE_MILLIS elapses");
+    let t_recover = Time::from_nanos((EXIT_GRACE_MILLIS / 2) * 1_000_000);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), inside_flyout, t_recover);
+    assert!(screen.popup_open(&row0));
+
+    // Overshoot again and stall past EXIT_GRACE_MILLIS -> closes cleanly.
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), slight_overshoot, t_recover);
+    assert!(screen.popup_open(&row0));
+    let _ = screen.advance_time_millis(EXIT_GRACE_MILLIS + 10);
+    assert!(!screen.popup_open(&row0), "stalling in exit grace past EXIT_GRACE_MILLIS must close flyout");
+
+    // Jumping > 8px past content edge closes immediately without grace delay.
+    let t_jump = Time::from_nanos(1_000_000_000);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), Vec2::new(280.0, 14.0), t_jump);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), inside_flyout, t_jump);
+    assert!(screen.popup_open(&row0));
+    let far_outside = Vec2::new(flyout_rect.min.x - 30.0, inside_flyout.y);
+    hover_screen_at(&mut screen, stacked_left_submenu_tree(), far_outside, t_jump);
+    assert!(!screen.popup_open(&row0), "jumping 30px outside content must dismiss immediately");
+}

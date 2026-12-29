@@ -37,7 +37,7 @@ pub(super) use presses::Presses;
 use super::clipboard::{self, Clipping};
 use super::drags::{Away, Ended};
 use super::keys::{self, MenuMove, Role};
-use super::popups::{self, Pressing};
+use super::popups::{self, Hover, Pressing};
 use super::selection::Copies;
 use super::{Fresh, Last, Listed, Orders, Screen, Steering, Worked, flat_of};
 use crate::child::Tells;
@@ -188,32 +188,9 @@ impl Screen {
             self.steer(Steering::Pointer);
         }
         let event = in_screen(event, moved);
-        let path = match listed {
-            Listed::Hit(path) => path,
-            Listed::Backdrop(popup) => {
-                match event {
-                    PointerEvent::PointerDown { .. } => self.pressed_in(&Pressing::Behind(popup), &mut heard),
-                    PointerEvent::Wheel { .. } => heard.wheel_consumed = true,
-                    PointerEvent::PointerEntered
-                    | PointerEvent::PointerLeft
-                    | PointerEvent::PointerMoved { .. }
-                    | PointerEvent::PointerUp { .. } => {}
-                }
-                return heard;
-            }
-            Listed::Dismiss => {
-                if let PointerEvent::PointerDown { .. } = event {
-                    self.pressed_in(&Pressing::Outside, &mut heard);
-                }
-                return heard;
-            }
-            Listed::Child(slot) => {
-                if let PointerEvent::PointerDown { button, .. } = event {
-                    self.pressed_into(&slot, button, &mut heard);
-                }
-                return heard;
-            }
-            Listed::Keys(_) | Listed::Draw(_) | Listed::Call(_) | Listed::Shift | Listed::Unshift => return heard,
+        let Listed::Hit(path) = listed else {
+            self.pointed_non_hit(entry, listed, moved, event, now, &mut heard);
+            return heard;
         };
         let follows = matches!(event, PointerEvent::PointerMoved { .. } | PointerEvent::PointerUp { .. });
         let gone = self.widget(&path).is_none();
@@ -222,6 +199,7 @@ impl Screen {
             self.lost(&path);
             return heard;
         }
+        self.note_pointer_event(event, now);
         let Some(ended) = self.pointer_phase(entry, &path, moved, event, &mut heard) else {
             return heard;
         };
@@ -276,6 +254,90 @@ impl Screen {
         }
 
         heard
+    }
+
+    /// Handles pointer events aimed at non-widget hit entries (`HoverBridge`, `Backdrop`, `Dismiss`, `Child`).
+    fn pointed_non_hit(
+        &mut self,
+        entry: u32,
+        listed: Listed,
+        moved: Vec2,
+        event: PointerEvent,
+        now: Time,
+        heard: &mut Heard,
+    ) {
+        match listed {
+            Listed::HoverBridge(popup) => self.pointed_hover_bridge(entry, &popup, moved, event, now, heard),
+            Listed::Backdrop(popup) => match event {
+                PointerEvent::PointerDown { .. } => self.pressed_in(&Pressing::Behind(popup), heard),
+                PointerEvent::Wheel { .. } => heard.wheel_consumed = true,
+                PointerEvent::PointerEntered
+                | PointerEvent::PointerLeft
+                | PointerEvent::PointerMoved { .. }
+                | PointerEvent::PointerUp { .. } => {}
+            },
+            Listed::Dismiss => {
+                if let PointerEvent::PointerDown { .. } = event {
+                    self.pressed_in(&Pressing::Outside, heard);
+                }
+            }
+            Listed::Child(slot) => {
+                if let PointerEvent::PointerDown { button, .. } = event {
+                    self.pressed_into(&slot, button, heard);
+                }
+            }
+            Listed::Hit(_) | Listed::Keys(_) | Listed::Draw(_) | Listed::Call(_) | Listed::Shift | Listed::Unshift => {}
+        }
+    }
+
+    /// Records screen-space pointer coordinates for hover-intent corridor tracking.
+    fn note_pointer_event(&mut self, event: PointerEvent, now: Time) {
+        match event {
+            PointerEvent::PointerMoved { x, y } => {
+                self.unkept.hover_intent.note_pointer(Vec2::new(x, y), now);
+                if self.unkept.hover_intent.has_active_tracking() {
+                    self.hover = Hover::Moved;
+                }
+            }
+            PointerEvent::PointerDown { x, y, .. } | PointerEvent::PointerUp { x, y, .. } => {
+                self.unkept.hover_intent.note_pointer(Vec2::new(x, y), now);
+            }
+            PointerEvent::PointerEntered | PointerEvent::PointerLeft | PointerEvent::Wheel { .. } => {}
+        }
+    }
+
+    /// Routes pointer enter, move, and leave transitions on a pass-through `Listed::HoverBridge` hit entry.
+    fn pointed_hover_bridge(
+        &mut self,
+        entry: u32,
+        popup: &KeyPath,
+        moved: Vec2,
+        event: PointerEvent,
+        now: Time,
+        heard: &mut Heard,
+    ) {
+        match event {
+            PointerEvent::PointerEntered => {
+                if let Some(stale) = self.enter_hover(entry, &Listed::HoverBridge(popup.clone()), moved) {
+                    self.reach(&stale, false);
+                    self.input(&stale, heard, |widget, state, input| widget.pointed(state, Pointing::Left, input));
+                }
+                if self.unkept.hover_intent.enter_bridge(popup) {
+                    self.hover = Hover::Moved;
+                }
+            }
+            PointerEvent::PointerLeft => {
+                let still_on_bridge = self.leave_bridge_hover(entry, popup);
+                if !still_on_bridge && self.unkept.hover_intent.leave_bridge(popup) {
+                    self.hover = Hover::Moved;
+                }
+            }
+            PointerEvent::PointerMoved { x, y } => {
+                self.unkept.hover_intent.note_pointer(Vec2::new(x, y), now);
+                self.hover = Hover::Moved;
+            }
+            PointerEvent::PointerDown { .. } | PointerEvent::PointerUp { .. } | PointerEvent::Wheel { .. } => {}
+        }
     }
 
     /// Delivers a wheel turn to `path` or its ancestors via `Widget::wheel`, falling back to enclosing scrolls.
