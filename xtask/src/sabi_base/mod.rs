@@ -39,7 +39,7 @@ const STALE_WORK_FILES: [&str; 3] = ["build-graph.json", "base-graph.json", "pip
 
 /// Generated directories cleared from a build work directory before each run so stale staged sources or outputs are
 /// never reused across workspace edits.
-const STALE_WORK_DIRS: [&str; 4] = ["out", "macros", "sources", "target"];
+const STALE_WORK_DIRS: [&str; 6] = ["out", "macros", "sources", "stage", "build-scripts", "target"];
 
 /// File suffix appended to the packed bundle path for the workspace crate source-digest sidecar.
 const SOURCES_SIDECAR_SUFFIX: &str = ".sources.toml";
@@ -146,7 +146,7 @@ pub fn run(request: &Request) -> Result<(), Failure> {
             library.metadata.digest()
         );
     }
-    let source_digests = workspace_source_digests(root(), &described.crates)?;
+    let source_digests = workspace_source_digests(root(), &described.crates, &described.proc_macros)?;
     if !source_digests.is_empty() {
         let sidecar = sources_sidecar_path(&request.out);
         let mut crates_table = toml::Table::new();
@@ -309,7 +309,7 @@ pub fn clean_work_dir(work: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Sidecar path beside `bundle_out` holding per-crate workspace source digests (`<bundle>.sources.json`).
+/// Sidecar path beside `bundle_out` holding per-crate workspace source digests (`<bundle>.sources.toml`).
 pub fn sources_sidecar_path(bundle_out: &Path) -> PathBuf {
     let mut name = OsString::from(bundle_out.as_os_str());
     name.push(SOURCES_SIDECAR_SUFFIX);
@@ -318,32 +318,133 @@ pub fn sources_sidecar_path(bundle_out: &Path) -> PathBuf {
 }
 
 /// Computes deterministic BLAKE3 source digests (via `aethereal-bloomery-tree`'s `snapshot_directory` with
-/// `default_workspace_filter`) for every crate in `crates` whose `source_dir` lies beneath `workspace_root`.
+/// `default_workspace_filter`) for every workspace library crate in `crates` and procedural macro in `proc_macros`.
+///
+/// Sabi's `cargo xtask graph` stages crate sources under `<work>/stage/<id>` outside `workspace_root`, so crates whose
+/// `source_dir` lies outside `workspace_root` (and `proc_macros`, which carry no `source_dir`) are resolved back to
+/// their workspace crate directory by normalized crate name.
 pub fn workspace_source_digests(
     workspace_root: &Path,
     crates: &[graph::GraphCrate],
+    proc_macros: &[graph::GraphMacro],
 ) -> Result<BTreeMap<String, String>, Failure> {
     let canonical_root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let discovered = discover_workspace_crates(&canonical_root);
     let mut digests = BTreeMap::new();
+
     for krate in crates {
-        let Some(source_dir) = &krate.source_dir else {
-            continue;
-        };
-        let canonical_dir = fs::canonicalize(source_dir).unwrap_or_else(|_| source_dir.clone());
-        let Ok(relative) = canonical_dir.strip_prefix(&canonical_root) else {
-            continue;
-        };
-        let key = relative.to_string_lossy().replace('\\', "/");
-        if digests.contains_key(&key) {
-            continue;
+        let resolved =
+            resolve_workspace_crate_dir(&canonical_root, krate.source_dir.as_deref(), &krate.crate_name, &discovered);
+        if let Some(crate_dir) = resolved {
+            insert_crate_digest(&canonical_root, &crate_dir, &mut digests)?;
         }
-        let archive = snapshot_directory(&canonical_dir, default_workspace_filter)
-            .map_err(|error| Failure::new(format_args!("failed to snapshot {}: {error}", canonical_dir.display())))?;
-        let mut store = MemoryStore::new();
-        let tree_ref = import_archive(&archive, &mut store)
-            .map_err(|error| Failure::new(format_args!("failed to hash {}: {error}", canonical_dir.display())))?;
-        digests.insert(key, tree_ref.digest().to_string());
+    }
+    for proc_macro in proc_macros {
+        let resolved = resolve_workspace_crate_dir(&canonical_root, None, &proc_macro.crate_name, &discovered);
+        if let Some(crate_dir) = resolved {
+            insert_crate_digest(&canonical_root, &crate_dir, &mut digests)?;
+        }
     }
 
     Ok(digests)
+}
+
+/// Resolves a graph crate or proc-macro to its canonical directory beneath `canonical_root`: first checking a direct
+/// workspace `source_dir`, then falling back to `discovered` workspace crates by normalized crate name.
+fn resolve_workspace_crate_dir(
+    canonical_root: &Path,
+    source_dir: Option<&Path>,
+    crate_name: &str,
+    discovered: &BTreeMap<String, PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = source_dir {
+        let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if canonical_dir.strip_prefix(canonical_root).is_ok() {
+            return Some(canonical_dir);
+        }
+    }
+
+    let normalized = crate_name.replace('-', "_");
+    discovered.get(&normalized).cloned()
+}
+
+/// Walks `<canonical_root>/crates` (including nested excluded guest crates, skipping `target` and `.git`) and maps
+/// normalized Rust crate names (`-` replaced by `_`) to their canonical workspace crate directories.
+fn discover_workspace_crates(canonical_root: &Path) -> BTreeMap<String, PathBuf> {
+    let mut crates = BTreeMap::new();
+    let crates_root = canonical_root.join("crates");
+    if !crates_root.is_dir() {
+        return crates;
+    }
+
+    let mut stack = vec![crates_root];
+    while let Some(dir) = stack.pop() {
+        let manifest = dir.join("Cargo.toml");
+        if manifest.is_file() {
+            register_manifest_crates(&dir, &manifest, &mut crates);
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let is_dir = meta.is_dir();
+            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+                continue;
+            };
+            if is_dir && name != "target" && name != ".git" {
+                stack.push(path);
+            }
+        }
+    }
+
+    crates
+}
+
+/// Parses `manifest` for `[package].name` and `[lib].name` and registers their normalized crate names in `crates`.
+fn register_manifest_crates(dir: &Path, manifest: &Path, crates: &mut BTreeMap<String, PathBuf>) {
+    let Ok(text) = fs::read_to_string(manifest) else {
+        return;
+    };
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return;
+    };
+    let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if let Some(pkg) = table.get("package").and_then(toml::Value::as_table) {
+        if let Some(name) = pkg.get("name").and_then(toml::Value::as_str) {
+            crates.entry(name.replace('-', "_")).or_insert_with(|| canonical_dir.clone());
+        }
+    }
+    if let Some(lib) = table.get("lib").and_then(toml::Value::as_table) {
+        if let Some(name) = lib.get("name").and_then(toml::Value::as_str) {
+            crates.entry(name.replace('-', "_")).or_insert(canonical_dir);
+        }
+    }
+}
+
+/// Snapshots `crate_dir` beneath `canonical_root` and records its BLAKE3 tree digest under its workspace-relative key.
+fn insert_crate_digest(
+    canonical_root: &Path,
+    crate_dir: &Path,
+    digests: &mut BTreeMap<String, String>,
+) -> Result<(), Failure> {
+    let Ok(relative) = crate_dir.strip_prefix(canonical_root) else {
+        return Ok(());
+    };
+    let key = relative.to_string_lossy().replace('\\', "/");
+    if digests.contains_key(&key) {
+        return Ok(());
+    }
+
+    let archive = snapshot_directory(crate_dir, default_workspace_filter)
+        .map_err(|error| Failure::new(format_args!("failed to snapshot {}: {error}", crate_dir.display())))?;
+    let mut store = MemoryStore::new();
+    let tree_ref = import_archive(&archive, &mut store)
+        .map_err(|error| Failure::new(format_args!("failed to hash {}: {error}", crate_dir.display())))?;
+    digests.insert(key, tree_ref.digest().to_string());
+
+    Ok(())
 }

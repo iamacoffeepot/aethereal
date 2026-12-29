@@ -37,7 +37,8 @@ use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentAnswer, AgentCreated, AgentGenerationOpened, AgentPrompted, AgentQuery, AgentRole, AgentScope, AgentView,
     BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, ElementSource, GenesisQuery,
-    GenesisView, HeadRef, PinTarget, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
+    GenesisView, HeadRef, PinTarget, ScreenOf, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch,
+    format_desk_prompt_with_snippets,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::string::String;
@@ -354,9 +355,7 @@ async fn resolve_desk_pin_snippets(
     let mut resolved = Vec::new();
     for entry in &requested.pin_sources {
         let screen_hint = requested.pins.iter().find(|pin| pin.id == entry.pin_id).and_then(|pin| match &pin.target {
-            PinTarget::Element(element) => {
-                element.screen.name.as_deref().or_else(|| element.screen.kind.as_str().rsplit('.').next())
-            }
+            PinTarget::Element(element) => screen_hint_of(&element.screen),
             PinTarget::Spot | PinTarget::Backdrop => None,
         });
         if let Some(code) = snippet::resolve_source_snippet(env, tree, &entry.source, screen_hint).await {
@@ -365,6 +364,16 @@ async fn resolve_desk_pin_snippets(
     }
 
     resolved
+}
+
+/// Extracts the guest crate hint from a pinned element's [`ScreenOf`], preferring its typed actor kind (which omits
+/// instance keys such as `:3`) and falling back to the short screen name without any `:key` suffix.
+fn screen_hint_of(screen: &ScreenOf) -> Option<&str> {
+    if let Some(leaf) = screen.kind.as_str().rsplit('.').next().filter(|clean| !clean.is_empty()) {
+        return Some(leaf);
+    }
+
+    screen.name.as_deref().and_then(|name| name.split(':').next()).filter(|clean| !clean.is_empty())
 }
 
 /// Appends inline source snippets for any X-ray [`ElementSource`] attached to an [`AgentPrompted`] event or embedded

@@ -255,23 +255,28 @@ fn default_work_dir_respects_cargo_target_dir_and_falls_back_to_workspace_target
 
 #[test]
 fn clean_work_dir_removes_stale_staging_outputs_without_touching_unrelated_files() {
-    // Catches `pack-sabi-base` leaving stale staged graphs, logs, or unit outputs across workspace edits.
+    // Catches `pack-sabi-base` leaving stale staged graphs, logs, `stage/`, `build-scripts/`, or unit outputs across
+    // workspace edits.
     let dir = Dir::new("clean-work");
     let keep = dir.0.join("keep.txt");
     let stale_graph = dir.0.join("base-graph.json");
     let stale_out = dir.0.join("out").join("unit.o");
     let stale_sources = dir.0.join("sources").join("lib.rs");
-    fs::create_dir_all(stale_out.parent().unwrap_or(&dir.0)).unwrap_or_else(|e| panic!("{e}"));
-    fs::create_dir_all(stale_sources.parent().unwrap_or(&dir.0)).unwrap_or_else(|e| panic!("{e}"));
+    let stale_stage = dir.0.join("stage").join("aethereal_ui_0_1_0").join("src").join("lib.rs");
+    let stale_build_scripts = dir.0.join("build-scripts").join("dep").join("out.rs");
+    for path in [&stale_out, &stale_sources, &stale_stage, &stale_build_scripts] {
+        fs::create_dir_all(path.parent().unwrap_or(&dir.0)).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(path, b"old").unwrap_or_else(|e| panic!("{e}"));
+    }
     fs::write(&keep, b"keep").unwrap_or_else(|e| panic!("{e}"));
     fs::write(&stale_graph, b"{}").unwrap_or_else(|e| panic!("{e}"));
-    fs::write(&stale_out, b"old").unwrap_or_else(|e| panic!("{e}"));
-    fs::write(&stale_sources, b"old").unwrap_or_else(|e| panic!("{e}"));
 
     super::clean_work_dir(&dir.0).unwrap_or_else(|failure| panic!("{}", failure.message()));
     assert!(!stale_graph.exists(), "stale graph removed");
     assert!(!dir.0.join("out").exists(), "stale out dir removed");
     assert!(!dir.0.join("sources").exists(), "stale sources dir removed");
+    assert!(!dir.0.join("stage").exists(), "stale stage dir removed");
+    assert!(!dir.0.join("build-scripts").exists(), "stale build-scripts dir removed");
     assert!(keep.exists(), "unrelated file preserved");
 }
 
@@ -305,18 +310,92 @@ fn workspace_source_digests_tracks_workspace_edits_and_ignores_target_and_extern
         },
     ];
 
-    let first = super::workspace_source_digests(&workspace.0, &crates)
+    let first = super::workspace_source_digests(&workspace.0, &crates, &[])
         .unwrap_or_else(|failure| panic!("{}", failure.message()));
     assert_eq!(first.len(), 1, "only workspace crates are fingerprinted");
     assert!(first.contains_key("crates/sample"));
 
     fs::write(target_dir.join("ignored.o"), b"changed build artifact").unwrap_or_else(|e| panic!("{e}"));
-    let after_target = super::workspace_source_digests(&workspace.0, &crates)
+    let after_target = super::workspace_source_digests(&workspace.0, &crates, &[])
         .unwrap_or_else(|failure| panic!("{}", failure.message()));
     assert_eq!(first, after_target, "target/ changes do not alter source digest");
 
     fs::write(src_dir.join("lib.rs"), b"pub fn v() -> u32 { 2 }").unwrap_or_else(|e| panic!("{e}"));
-    let after_edit = super::workspace_source_digests(&workspace.0, &crates)
+    let after_edit = super::workspace_source_digests(&workspace.0, &crates, &[])
         .unwrap_or_else(|failure| panic!("{}", failure.message()));
     assert_ne!(first["crates/sample"], after_edit["crates/sample"], "source edits change digest");
+}
+
+#[test]
+fn workspace_source_digests_resolves_staged_crates_and_proc_macros_back_to_workspace_dirs() {
+    // Catches Sabi staging crate sources into `<work>/stage/<id>` outside the workspace root causing
+    // `workspace_source_digests` to skip every crate and never write `<bundle>.sources.toml`.
+    let workspace = Dir::new("ws-staged");
+    let work_stage = Dir::new("work-stage");
+
+    let ui_dir = workspace.0.join("crates").join("aethereal-ui");
+    let ui_src = ui_dir.join("src");
+    let views_dir = workspace.0.join("crates").join("chassis").join("guests").join("views");
+    let views_src = views_dir.join("src");
+    let macro_dir = workspace.0.join("crates").join("aethereal-ui-macros");
+    let macro_src = macro_dir.join("src");
+    for dir in [&ui_src, &views_src, &macro_src] {
+        fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+    }
+    fs::write(ui_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-ui\"\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(ui_src.join("lib.rs"), b"pub fn widget() -> u32 { 1 }\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(views_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-bloomery-views\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(views_src.join("lib.rs"), b"pub struct View;\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(macro_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-ui-macros\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(macro_src.join("lib.rs"), b"pub fn expand() {}\n").unwrap_or_else(|e| panic!("{e}"));
+
+    let staged_ui = work_stage.0.join("stage").join("aethereal_ui_0_1_0");
+    let staged_views = work_stage.0.join("stage").join("aethereal_bloomery_views_0_1_0");
+    let staged_ext = work_stage.0.join("stage").join("arrayvec_0_7_8");
+    for dir in [&staged_ui, &staged_views, &staged_ext] {
+        fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let crates = vec![
+        GraphCrate {
+            id: String::from("aethereal_ui_0_1_0"),
+            crate_name: String::from("aethereal_ui"),
+            source_dir: Some(staged_ui),
+            deps: Vec::new(),
+        },
+        GraphCrate {
+            id: String::from("aethereal_bloomery_views_0_1_0"),
+            crate_name: String::from("aethereal_bloomery_views"),
+            source_dir: Some(staged_views),
+            deps: Vec::new(),
+        },
+        GraphCrate {
+            id: String::from("arrayvec_0_7_8"),
+            crate_name: String::from("arrayvec"),
+            source_dir: Some(staged_ext),
+            deps: Vec::new(),
+        },
+    ];
+    let proc_macros = vec![GraphMacro {
+        crate_name: String::from("aethereal_ui_macros"),
+        metadata_path: work_stage.0.join("macros").join("aethereal_ui_macros.rmeta"),
+        program: Digest::of(b"macro"),
+    }];
+
+    let first = super::workspace_source_digests(&workspace.0, &crates, &proc_macros)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_eq!(first.len(), 3, "workspace crates and proc-macros resolved; external crate ignored");
+    assert!(first.contains_key("crates/aethereal-ui"));
+    assert!(first.contains_key("crates/chassis/guests/views"));
+    assert!(first.contains_key("crates/aethereal-ui-macros"));
+
+    fs::write(ui_src.join("lib.rs"), b"pub fn widget() -> u32 { 2 }\n").unwrap_or_else(|e| panic!("{e}"));
+    let after_edit = super::workspace_source_digests(&workspace.0, &crates, &proc_macros)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_ne!(
+        first["crates/aethereal-ui"], after_edit["crates/aethereal-ui"],
+        "edits to real workspace crate change digest even when staged copy is untouched"
+    );
 }
