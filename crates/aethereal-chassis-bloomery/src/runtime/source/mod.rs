@@ -44,6 +44,9 @@ mod cache;
 mod deploy;
 mod diff;
 mod links;
+mod search;
+
+use search::{ApplyTreeEditsDone, ApplyTreeEditsJob, ApplyingEdits, SearchTreeDone, SearchTreeJob, Searching};
 
 pub use deploy::linked as linked_build;
 
@@ -55,8 +58,8 @@ use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Head, Journal, ReadArtifact, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_programs::{
-    BranchMerged, BuildPublished, CommitWorkspace, CreateBranch, DeployTarget, ListBranches, MergeBranch, MergeHow,
-    PublishBuild, WorkspaceCommitted,
+    ApplyTreeEdits, BranchMerged, BuildPublished, CommitWorkspace, CreateBranch, DeployTarget, ListBranches,
+    MergeBranch, MergeHow, NativeSearchTree, PublishBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
 use aethereal_bloomery_stage::DiffBranch;
@@ -180,6 +183,8 @@ enum Work {
     },
     /// `diff_branch` (strictly read-only).
     Diffing { branch: Symbol, base: Symbol, stage: Box<DiffStage> },
+    /// Native `Vault` search running on `Runner::Io`.
+    Searching,
     /// Appending `batch`, to answer `output` once committed.
     Appending { batch: Bytes, output: Vec<u8> },
 }
@@ -296,6 +301,33 @@ impl SourceTools {
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let input = turn.read(&call.input);
+        if call.tool.as_str() == NativeSearchTree::NAME {
+            let parsed = match read::<NativeSearchTree>(input) {
+                Ok(parsed) => parsed,
+                Err(why) => return Ok(Reply::Now(Called::Refused(why))),
+            };
+            let call_id = self.next;
+            self.next += 1;
+            turn.run(&SearchTreeJob { input: parsed.input }, &Searching { call: call_id })?;
+            let (held, later) = turn.hold();
+            self.calls.insert(call_id, Pending { held, work: Work::Searching });
+
+            return Ok(Reply::Later(later));
+        }
+        if call.tool.as_str() == ApplyTreeEdits::NAME {
+            let parsed = match read::<ApplyTreeEdits>(input) {
+                Ok(parsed) => parsed,
+                Err(why) => return Ok(Reply::Now(Called::Refused(why))),
+            };
+            let call_id = self.next;
+            self.next += 1;
+            turn.run(&ApplyTreeEditsJob { input: parsed }, &ApplyingEdits { call: call_id })?;
+            let (held, later) = turn.hold();
+            self.calls.insert(call_id, Pending { held, work: Work::Searching });
+
+            return Ok(Reply::Later(later));
+        }
+
         let work = match call.tool.as_str() {
             ListBranches::NAME => read::<ListBranches>(input).map(|ListBranches| Work::Listing),
             CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from }| {
@@ -430,7 +462,7 @@ impl SourceTools {
                     Err(why) => return refuse(held, &why, turn),
                 }
             }
-            other @ Work::Appending { .. } => {
+            other @ (Work::Appending { .. } | Work::Searching) => {
                 self.calls.insert(call, Pending { held, work: other });
                 return Ok(());
             }
@@ -524,6 +556,50 @@ impl SourceTools {
                 self.send(call, held, batch, output, turn)
             }
             refused => refuse(held, &text!("the journal did not append: {refused:?}"), turn),
+        }
+    }
+
+    /// Native `Vault` search job completed.
+    #[answer]
+    fn searched(
+        &mut self,
+        (answered, Searching { call }): (Answered<SearchTreeDone>, Searching),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(Pending { held, .. }) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(SearchTreeDone::Found(output)) => match encoded(&output) {
+                Ok(bytes) => answer(held, bytes, turn),
+                Err(why) => refuse(held, &why, turn),
+            },
+            Answered::Yes(SearchTreeDone::Failed(why)) => refuse(held, &why, turn),
+            Answered::No(why) => refuse(held, &text!("native search_tree job did not finish: {why:?}"), turn),
+        }
+    }
+
+    /// Native `Vault` tree-edit job completed: appends newly written blobs/trees to `Journal` before answering.
+    #[answer]
+    fn edits_applied(
+        &mut self,
+        (answered, ApplyingEdits { call }): (Answered<ApplyTreeEditsDone>, ApplyingEdits),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(Pending { held, .. }) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(ApplyTreeEditsDone::Applied { output, batch: Some(batch) }) => match encoded(&output) {
+                Ok(bytes) => self.send(call, held, batch, bytes, turn),
+                Err(why) => refuse(held, &why, turn),
+            },
+            Answered::Yes(ApplyTreeEditsDone::Applied { output, batch: None }) => match encoded(&output) {
+                Ok(bytes) => answer(held, bytes, turn),
+                Err(why) => refuse(held, &why, turn),
+            },
+            Answered::Yes(ApplyTreeEditsDone::Failed(why)) => refuse(held, &why, turn),
+            Answered::No(why) => refuse(held, &text!("apply_tree_edits job did not finish: {why:?}"), turn),
         }
     }
 }
@@ -704,6 +780,8 @@ impl Tool for SourceTools {
             ToolSheet::json_spec::<SyncLink>(),
             ToolSheet::json_spec::<UnlinkBranch>(),
             ToolSheet::json_spec::<DiffBranch>(),
+            ToolSheet::json_spec::<NativeSearchTree>(),
+            ToolSheet::json_spec::<ApplyTreeEdits>(),
         ]
     }
 
@@ -830,7 +908,9 @@ fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<
         Work::ListingLinks { stage, .. } => links::step_list_links(stage, call, turn),
         Work::SyncingLinks { stage, .. } => links::step_sync_links(stage, call, turn),
         Work::Diffing { stage, .. } => diff::step_diff(stage, call, turn),
-        Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } => Ok(Next::Wait),
+        Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } | Work::Searching => {
+            Ok(Next::Wait)
+        }
     }
 }
 

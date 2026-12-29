@@ -371,6 +371,7 @@ impl Desk {
             strokes: Vec::new(),
             pins: Vec::new(),
             media: Vec::new(),
+            pin_sources: Vec::new(),
         });
         self.next_queued_message_id = 2;
     }

@@ -56,7 +56,7 @@ aethereal-bloomery-sandbox = { path = "guests/sandbox" }
 aethereal-bloomery-scratchpad = { path = "guests/scratchpad" }
 aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
 aethereal-bloomery-swarm = { path = "../aethereal-bloomery-swarm", features = ["manifest"] }
-aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "git-http", "programs"] }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "git-http", "programs", "vault"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }

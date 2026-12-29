@@ -692,3 +692,95 @@ fn screen_teardown_after_large_tree_shrinks_oversized_backing_buffers() {
     assert!(screen.listing.capacity() <= 256, "listing cap remained {}", screen.listing.capacity());
     assert!(screen.unkept.placed.capacity() <= 256, "placed cap remained {}", screen.unkept.placed.capacity());
 }
+
+#[test]
+fn describe_entry_and_inspect_propagate_source_span_with_ancestor_fallback() {
+    // Catches `SourceSpan` dropped during `describe_entry` or `Screen::inspect`, or unstyled inner `Text` inside a
+    // styled `Button` losing its enclosing source location.
+    use crate::SourceSpan;
+    use crate::widgets::Button;
+    use aethereal_render::inspect::EntryDescribed;
+
+    const BTN_SOURCE: SourceSpan = SourceSpan { file: "crates/demo/src/lib.rs", line: 42, style: Some("primary_btn") };
+
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let mut btn_style = filled(Colour::opaque(0.2, 0.3, 0.4));
+    btn_style.width = Length::Pixels(120.0);
+    btn_style.height = Length::Pixels(36.0);
+    let label = Node::new(Segment::Place(0), Text::new(Str::from_static("Save")), Style::default(), Vec::new());
+    let btn = Node::new(Segment::Place(0), Button::new(1_u32), btn_style, vec![label])
+        .with_source(&BTN_SOURCE)
+        .with_name("save_btn");
+    let tree = stack(vec![btn]);
+    let built = screen.prepare(tree, &[]);
+    answered(&mut screen, &built.orders, false);
+
+    let btn_path = KeyPath::of(&[Segment::Place(0), Segment::Place(0)]);
+    let hit_entry = screen.hit_entry(&btn_path).expect("button hit entry");
+    let EntryDescribed::Element(described) = screen.describe_entry(hit_entry) else {
+        panic!("expected Element description");
+    };
+    let source = described.source.expect("described button carries SourceLocation");
+    assert_eq!(source.file.as_str(), "crates/demo/src/lib.rs");
+    assert_eq!(source.line, 42);
+    assert_eq!(source.style.as_deref(), Some("primary_btn"));
+
+    let inspected = screen.inspect(&InspectScreen::default());
+    let text_node = inspected.nodes.iter().find(|n| n.path.as_str() == "0/0/0").expect("inner text node");
+    let inherited = text_node.source.as_ref().expect("inner text inherits button SourceLocation");
+    assert_eq!(inherited.file.as_str(), "crates/demo/src/lib.rs");
+    assert_eq!(inherited.line, 42);
+    assert_eq!(inherited.style.as_deref(), Some("primary_btn"));
+}
+
+#[test]
+fn view_macro_attaches_source_span_with_file_line_and_style_symbol() {
+    use crate::part::Part;
+    use crate::prelude::Button;
+
+    fn test_btn_style() -> Style {
+        let mut s = filled(Colour::opaque(0.2, 0.3, 0.4));
+        s.width = Length::Pixels(100.0);
+        s.height = Length::Pixels(32.0);
+        s
+    }
+
+    struct MacroSpanPart {
+        clicks: u32,
+    }
+    impl MacroSpanPart {
+        fn clicked(&mut self) {
+            self.clicks += 1;
+        }
+    }
+
+    crate::part! {
+        MacroSpanPart,
+        Column {
+            Button {
+                style: test_btn_style,
+                click => self.clicked(),
+                Text { "Apply" }
+            }
+        }
+    }
+
+    let screen = screen();
+    let root = <MacroSpanPart as Part>::build(
+        &MacroSpanPart { clicks: 0 },
+        MacroSpanPartProps {},
+        Segment::Place(0),
+        &[],
+        &screen,
+        |event| event,
+    );
+    assert_eq!(root.children().len(), 1);
+    let button = &root.children()[0];
+    let source = button.source().expect("named+styled part!/view! button carries SourceSpan");
+    assert!(source.file.ends_with("crates/aethereal-ui/src/screen/tests.rs"), "file={}", source.file);
+    assert!(source.line > 700, "line={}", source.line);
+    assert_eq!(source.style, Some("test_btn_style"));
+    assert_eq!(button.children().len(), 1);
+    assert!(button.children()[0].source().is_none(), "plain unstyled Text leaf carries no redundant SourceSpan");
+}

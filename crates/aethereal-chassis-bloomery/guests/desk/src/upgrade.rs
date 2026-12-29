@@ -506,6 +506,7 @@ impl Desk {
             strokes: Vec::new(),
             pins: Vec::new(),
             media: Vec::new(),
+            pin_sources: Vec::new(),
         };
         if self.is_active_chat_running() {
             self.queued_messages.push(queued);

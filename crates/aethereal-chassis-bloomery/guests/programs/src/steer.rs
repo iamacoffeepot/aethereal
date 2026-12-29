@@ -88,16 +88,7 @@ pub struct SteeredEditFileProgram;
 
 impl Program for SteeredEditFileProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.tree.steered_edit_file");
-    const DOC: &'static str = "Edits a file of the tree, by its path from the tree's root: `Write` writes it whole \
-                               (making missing directories); `Replace` replaces unique `old` text (or all occurrences \
-                               with `replace_all`); `ReplaceLines` replaces 1-indexed inclusive `start_line..=end_line` \
-                               (pass `end_line = start_line - 1` to insert before `start_line`, or empty `content` to \
-                               delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call \
-                               (non-overlapping `ReplaceLines` use original line numbers); `Move` renames a file or \
-                               symlink to `to` without reading its contents; `Delete` removes it and prunes empty \
-                               directories. When Workspace Preferences sets Sabi Steering Cadence to `Per-Edit`, \
-                               editing a `.rs` file also returns an inline `steering_card` if Sabi Attention flags \
-                               open findings.";
+    const DOC: &'static str = "Edit a workspace file (`Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`,                                `Delete`). Prefer `edit_and_preview` to edit, build, and queue in one call.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = EditFileInput;

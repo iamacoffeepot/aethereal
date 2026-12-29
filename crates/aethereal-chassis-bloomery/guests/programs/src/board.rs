@@ -9,7 +9,9 @@
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_tools::{Done, ToolSpec};
-use aethereal_ui::{ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
+use aethereal_ui::{
+    InspectBoardScreen, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenInspected, ScreenList, UnpinScreen,
+};
 
 /// Lists the screens pinned on the board, in draw order from bottom to top, by asking the board through the engine's
 /// `list_screens` tool. Read only: it pins, moves, and unpins nothing.
@@ -18,11 +20,7 @@ pub struct BoardScreens;
 
 impl Program for BoardScreens {
     const NAME: ProgramName = ProgramName::new("bloomery.board.list_screens");
-    const DOC: &'static str = "Lists the screens live on the Bloomery board, in draw order from bottom (`back`) to top \
-                               (`top`): each screen's `name`, actor `kind`, draw `layer`, and the `actor` path it \
-                               stands at beneath the board; with the board's own actor path and the window \
-                               `viewport` (logical `size`, frame pixels, and UI `scale`) every screen spans. Read \
-                               only.";
+    const DOC: &'static str = "List live screens on the board (name, kind, layer, actor path, viewport). Read only.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = ListScreens;
@@ -81,6 +79,24 @@ impl Program for ReorderScreenProgram {
     type Result = Done;
 
     async fn run(&self, input: &ReorderScreen, env: &mut Env<Self::Mode>) -> Result<Done, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Inspects a live pinned screen's laid-out widget tree (including source spans) and deterministic UX/layout audit
+/// findings through `CorkBoard`'s `inspect_screen` tool.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InspectScreenProgram;
+
+impl Program for InspectScreenProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.board.inspect_screen");
+    const DOC: &'static str = "Inspect a live pinned screen's laid-out widget tree (bounds, text, source spans) and                                layout/contrast audit findings.";
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = InspectBoardScreen;
+    type Result = ScreenInspected;
+
+    async fn run(&self, input: &InspectBoardScreen, env: &mut Env<Self::Mode>) -> Result<ScreenInspected, FaultError> {
         Ok(env.call_typed(input).await?)
     }
 }

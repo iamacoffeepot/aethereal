@@ -263,6 +263,18 @@ pub enum EntryDescribed {
     Unknown,
 }
 
+/// Compile-time source location (`file`, 1-indexed `line`, and optional `style` symbol) of an inspected UI element.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.source_location")]
+pub struct SourceLocation {
+    /// Source file path recorded by `file!()`.
+    pub file: Str,
+    /// 1-indexed source line number recorded by `line!()`.
+    pub line: u32,
+    /// Optional style function symbol applied to this element in `view!`.
+    pub style: Option<Str>,
+}
+
 /// Structured description of one UI element inside a drawing actor's draw list.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "aether.render.described_element")]
@@ -285,6 +297,8 @@ pub struct DescribedElement {
     pub interactive: bool,
     /// Typed inspector properties attached by the owning screen or widget.
     pub properties: Vec<InspectProperty>,
+    /// Optional compile-time source span recorded by `view!` for direct X-ray code resolution.
+    pub source: Option<SourceLocation>,
 }
 
 /// Structured description of one 2D or 3D scene object inside a scene actor's draw list.

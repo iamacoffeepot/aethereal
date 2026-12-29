@@ -12,7 +12,7 @@
 //!         else { (widget, every item) }
 //! ```
 
-use super::{KeyPath, Node, Segment};
+use super::{KeyPath, Node, Segment, SourceSpan};
 use crate::input::{CarryTag, Erased, Raised};
 use crate::screen::Screen;
 use crate::style::Style;
@@ -195,4 +195,62 @@ pub const fn whole<T: Element>(element: T) -> T {
     }
 
     element
+}
+
+/// Builds an unstyled `element` and attaches compile-time `source` without introducing an extra caller stack slot.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn node_sourced<T: Element>(
+    element: T,
+    segment: Segment,
+    children: Vec<Node>,
+    source: &'static SourceSpan,
+) -> Node {
+    element.node(segment, children).with_source(source)
+}
+
+/// Builds a styled `element` and attaches compile-time `source` without introducing an extra caller stack slot.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn styled_sourced<T: Element>(
+    element: T,
+    segment: Segment,
+    style: Style,
+    children: Vec<Node>,
+    source: &'static SourceSpan,
+) -> Node {
+    element.styled(segment, style, children).with_source(source)
+}
+
+/// Builds an unstyled `element` in `screen` with compile-time `source`, avoiding extra caller stack locals.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn node_in_screen_sourced<T: Element>(
+    element: T,
+    segment: Segment,
+    children: Vec<Node>,
+    screen: &Screen,
+    path: impl FnOnce() -> KeyPath,
+    source: &'static SourceSpan,
+) -> Node {
+    node_in_screen(element, segment, children, screen, path).with_source(source)
+}
+
+/// Builds a styled `element` in `screen` with compile-time `source`, avoiding extra caller stack locals.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn styled_in_screen_sourced<T: Element>(
+    element: T,
+    segment: Segment,
+    style: Style,
+    children: Vec<Node>,
+    screen: &Screen,
+    path: impl FnOnce() -> KeyPath,
+    source: &'static SourceSpan,
+) -> Node {
+    styled_in_screen(element, segment, style, children, screen, path).with_source(source)
 }

@@ -23,6 +23,7 @@ use crate::input::First;
 use aethereal_actor::{ProtocolRef, Time, protocol};
 use aethereal_data::{Plain, Str};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::inspect::SourceLocation;
 use aethereal_window::Hearer;
 
 /// Asks a [`Screen`] for its laid-out widget tree and automatic UX/layout audit findings.
@@ -76,6 +77,7 @@ pub struct InspectedNode {
     pub visibility: NodeVisibility,
     pub interactive: bool,
     pub is_scroll: bool,
+    pub source: Option<SourceLocation>,
 }
 
 /// Category of deterministic UX/layout defect detected on a laid-out [`Screen`].

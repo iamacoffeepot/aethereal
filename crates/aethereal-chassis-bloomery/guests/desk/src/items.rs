@@ -8,7 +8,7 @@ use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{AgentId, StageId, StageState, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Tree;
-use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
+use aethereal_bloomery_views::{PickPin, PinSource, PinTarget, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::{Colour, Run};
@@ -423,6 +423,7 @@ pub struct QueuedMessage {
     pub attachments: Str,
     pub strokes: Vec<Stroke>,
     pub pins: Vec<PickPin>,
+    pub pin_sources: Vec<PinSource>,
     pub media: Vec<MediaRef>,
 }
 

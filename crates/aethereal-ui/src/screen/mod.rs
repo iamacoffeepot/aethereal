@@ -111,7 +111,7 @@ use aethereal_render::draw_list::{Area, Callee, Clip, Entry, Pointer};
 use aethereal_render::font::Metrics;
 use aethereal_render::frame::Shaped;
 use aethereal_render::frame::{Frame, ShapeOf};
-use aethereal_render::inspect::{DescribedElement, ElementKind, EntryDescribed, InspectProperty};
+use aethereal_render::inspect::{DescribedElement, ElementKind, EntryDescribed, InspectProperty, SourceLocation};
 use aethereal_render::pass::{Pass, PassName};
 use aethereal_render::text::{Colour, Face};
 #[cfg(test)]
@@ -842,6 +842,7 @@ impl Screen {
         properties.push(InspectProperty::bool("interactive", interactive));
 
         let radius = laid.map_or(0.0, |placed| node.style().radius * placed.scale);
+        let source = resolve_node_source(tree, path, node);
         EntryDescribed::Element(DescribedElement {
             kind,
             path: path.format_str(),
@@ -852,6 +853,7 @@ impl Screen {
             radius,
             interactive,
             properties,
+            source,
         })
     }
 
@@ -2426,4 +2428,12 @@ fn shadow_draw_of(style: &Style, laid: &Laid, elevated: Elevated, has_box: bool)
         radius,
         blur: (resolved.blur * laid.scale).max(0.0),
     })
+}
+
+/// Resolves a node's compile-time [`SourceLocation`], falling back to the nearest ancestor carrying a [`SourceSpan`](crate::SourceSpan).
+pub fn resolve_node_source(tree: &Tree, path: &KeyPath, node: &Node) -> Option<SourceLocation> {
+    let span =
+        node.source().or_else(|| path.ancestors().find_map(|ancestor| tree.find(&ancestor).and_then(Node::source)))?;
+
+    Some(SourceLocation { file: Str::from_static(span.file), line: span.line, style: span.style.map(Str::from_static) })
 }

@@ -24,6 +24,8 @@ mod search;
 mod tests;
 
 pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput, diff_trees_in};
+#[cfg(feature = "vault")]
+pub use edit::edit_files_in_vault;
 pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit, TextEdit, edit_file_in, find_enclosing_crate_dir};
 pub use history::{
     CommitLog, CommitLogInput, CommitLogOutput, CommitSummary, ReadFileAt, ReadFileAtInput, ShowCommit,
@@ -32,6 +34,8 @@ pub use history::{
 pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
 pub use patch::{UnifiedPatch, unified_diff};
 pub use read::{ReadFile, ReadFileInput, ReadFileOutput, read_file_in_tree};
+#[cfg(feature = "vault")]
+pub use search::search_tree_in_vault;
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
 
 use crate::{LinkTarget, Node, SymlinkTarget, TreePath};

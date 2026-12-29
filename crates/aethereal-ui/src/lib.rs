@@ -147,6 +147,7 @@ pub mod widgets;
 /// Retained text (ADR-0062), which a text's string, its runs, and markdown hold, and `view!` makes its texts as: named
 /// here so a screen's crate and the markup's macros reach it through the library.
 pub use aethereal_data::{Rope, Str, text};
+pub use aethereal_render::inspect::SourceLocation;
 pub use aethereal_ui_macros::{events, part, style, subview, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
@@ -201,11 +202,11 @@ pub use style::{
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
 pub use tree::{
-    Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, node_in_screen, section_axis,
-    styled_in_screen, whole, windows,
+    Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, SourceSpan, Tree, TreeRefused, node_in_screen,
+    section_axis, styled_in_screen, whole, windows,
 };
 #[doc(hidden)]
-pub use tree::{Look, same};
+pub use tree::{Look, node_in_screen_sourced, node_sourced, same, styled_in_screen_sourced, styled_sourced};
 pub use view::{
     Controls, EventData, Handed, Method, Subview, SubviewNode, Took, View, ended, handed, output, plain, take_in,
     unmatched,

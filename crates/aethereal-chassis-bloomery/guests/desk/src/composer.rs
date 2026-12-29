@@ -17,7 +17,7 @@ use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
 use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole};
 use aethereal_bloomery_stage::{ProjectId, StageBusCommand, StageId};
-use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge};
+use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge, format_markup_prompt};
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
@@ -128,7 +128,7 @@ impl Desk {
             let project_num = stage_id.project().map_or(1, ProjectId::number);
             let pin_label = stage_id.pin_label().unwrap_or_else(|| Str::from_static("project-1"));
             text!(
-                "[Active project: Blank stage \"{stage_title}\" (project_id: `{project_num}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`: implement `aethereal_bloomery_stage::Stage` — at minimum `fn title(&self) -> Str` plus optional `summary`, `actions`, `paused`, `active`, `tick`, and `on_active`/`on_paused`/`on_step`/`on_action`/`on_theme`/`on_unpin` hooks — invoke `aethereal_bloomery_stage::stage!(MyGame);`, declare `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]` which wires `StageBus: StageGuest`, `StageControl`, and `Unpin` conforming to `StageActor` automatically, and call `stage::begin(&game, turn)?` in `begin` and `stage::publish(self, turn)?` when state changes — never hardcode `STAGE_ID` or `ProjectId`, as the host assigns and persists it durably), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{pin_label}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `path::<StageBus>(()).protocol::<StageGuest>()` with `OfferStageTools {{ tools, worker }}` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
+                "[Active project: Blank stage \"{stage_title}\" (project_id: `{project_num}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`: implement `aethereal_bloomery_stage::Stage` — at minimum `fn title(&self) -> Str` plus optional `summary`, `actions`, `paused`, `active`, `tick`, and `on_active`/`on_paused`/`on_step`/`on_action`/`on_theme`/`on_unpin` hooks — invoke `aethereal_bloomery_stage::stage!(MyGame);`, declare `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]` which wires `StageBus: StageGuest`, `StageControl`, and `Unpin` conforming to `StageActor` automatically, and call `stage::begin(&game, turn)?` in `begin` and `stage::publish(self, turn)?` when state changes — never hardcode `STAGE_ID` or `ProjectId`, as the host assigns and persists it durably), build and queue in one call via `edit_and_preview` (or `submit_patch`) with `pin: {{ name: \"{pin_label}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `path::<StageBus>(()).protocol::<StageGuest>()` with `OfferStageTools {{ tools, worker }}` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
                 prompt.as_str()
             )
         } else {
@@ -749,15 +749,30 @@ impl Desk {
             return Ok(());
         }
         if let Some(agent_id) = self.active_agent.agent_id() {
+            let sources = next
+                .pin_sources
+                .iter()
+                .map(|entry| aethereal_ui::SourceLocation {
+                    file: entry.source.file.clone(),
+                    line: entry.source.line,
+                    style: entry.source.style.clone(),
+                })
+                .collect();
+            let base_content = self.outbound_request_text(&next.text);
+            let content = format_markup_prompt(
+                &base_content,
+                self.ui.logical_size(),
+                &next.strokes,
+                &next.pins,
+                &next.pin_sources,
+                &[],
+            );
             self.chat_open = true;
             self.sent_attachments = next.attachments;
             self.tool = ToolMode::None;
             turn.subscribe::<Tick>();
             self.presubscribe_agent_prompt_session(agent_id, turn)?;
-            let action = aethereal_bloomery_stage::StageAgentAction::Prompt {
-                agent_id,
-                content: self.outbound_request_text(&next.text),
-            };
+            let action = aethereal_bloomery_stage::StageAgentAction::Prompt { agent_id, content, sources };
             self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
             return Ok(());
         }
@@ -776,6 +791,7 @@ impl Desk {
             strokes: next.strokes,
             pins: next.pins,
             media: next.media,
+            pin_sources: next.pin_sources,
         };
         self.chat_open = true;
         self.sent_attachments = next.attachments;
