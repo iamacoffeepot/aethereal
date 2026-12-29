@@ -10,8 +10,8 @@ use super::{BuildCache, BuildCacheSettings, CacheKey};
 use aethereal_actor::{Answer, Answered, Fault, Receives, Turn, WallTime, path};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
-use aethereal_data::Bound;
-use aethereal_files::{EntriesListed, Files, ListEntries, Namespace};
+use aethereal_data::{Bound, FilePath};
+use aethereal_files::{EntriesListed, FileRemoved, Files, ListEntries, Namespace, RemoveFile};
 use aethereal_http::stack::{Binding, LayerForm, Listened, Serving, StackSettings};
 use aethereal_http::{Method, Route, Router, Routes, Unroutable};
 use aethereal_mcp::MarkOwner;
@@ -398,7 +398,14 @@ fn an_upload_past_the_most_bytes_of_an_entry_is_refused_and_nothing_it_wrote_lan
     let refused = exchange(&mut harness, &mut chunked);
 
     assert_eq!(refused.iter().map(|reply| reply.status).collect::<Vec<_>>(), vec![413]);
-    harness.wait_until(|_| Ok(dirs.names_in("0/0/0").is_empty().then_some(())))?;
+
+    // The upload may be refused while its staged write still opens, its sibling not on the disk yet, so an empty
+    // directory does not say it is done. `Files` runs one change of a file at a time, a staged write counting as one
+    // until it ends: a removal of the entry is answered once the staged write has, and finds nothing landed.
+    let files = harness.root::<Files>();
+    let entry = FilePath::new("0/0/0/000002");
+    let removal = harness.ask(files, &RemoveFile { namespace: Namespace::Cache, path: entry })?;
+    assert_eq!(harness.answer(removal)?, Answered::Yes(FileRemoved::Missing), "the refused upload lands no entry");
     assert_eq!(dirs.names_in("0/0/0"), Vec::<String>::new(), "nothing of the refused upload is left");
     assert_eq!(ask(&mut harness, port, "GET", "/sccache/0/0/0/000002", b""), bare(404));
 
