@@ -123,9 +123,29 @@ impl Headless {
         Self::with_worker_stack(engine, workers, WorkerStack::Default)
     }
 
+    /// Minimum OS worker stack required to run `engine`'s configured [`Guests`](aethereal_actor::Guests) safely.
+    #[must_use]
+    pub fn guest_worker_stack(engine: &Engine) -> WorkerStack {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let min_bytes = engine.guest_min_wasm_stack_bytes();
+            if min_bytes == 0 {
+                WorkerStack::Default
+            } else {
+                wasm::worker_stack(u64::try_from(min_bytes).unwrap_or(u64::MAX))
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = engine;
+            WorkerStack::Default
+        }
+    }
+
     /// `engine` run on at most `workers` workers configured with `worker_stack`.
     #[must_use]
     pub fn with_worker_stack(mut engine: Engine, workers: NonZeroUsize, worker_stack: WorkerStack) -> Self {
+        let worker_stack = worker_stack.max_with(Self::guest_worker_stack(&engine));
         engine.set_process(resident);
         let clock = Monotonic::new();
         let mut pool = Pool::new(workers, &clock, worker_stack);

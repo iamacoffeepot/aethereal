@@ -135,53 +135,94 @@ impl ToolSpec for ReadAgentTranscript {
     type Output = AgentTranscript;
 }
 
-/// Program wrapper forwarding `spawn_agent` to host `QueueBridge`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SpawnAgentProgram;
-
-impl Program for SpawnAgentProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.agent.spawn");
-    const DOC: &'static str = SpawnAgent::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = SpawnAgent;
-    type Result = AgentSpawned;
-
-    async fn run(&self, input: &SpawnAgent, env: &mut Env<Self::Mode>) -> Result<AgentSpawned, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+/// Which multi-agent orchestration operation `manage_agents` performs.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.action")]
+pub enum AgentAction {
+    /// Spawn a non-blocking isolated background agent on its own Merkle feature branch.
+    Spawn {
+        /// Short 4-10 word title shown in the sidebar and agent switcher.
+        title: Str,
+        /// Self-contained task instructions for the agent.
+        prompt: Str,
+        /// Optional project scope (`AgentScope::General` or `AgentScope::Project(ProjectId)`).
+        scope: Option<AgentScope>,
+        /// Optional ACP provider profile name (e.g. `agy`, `claude`, `codex`).
+        profile: Option<Str>,
+        /// Optional explicit model identifier for the chosen provider profile.
+        model: Option<Str>,
+        /// Optional reasoning effort (`low`, `medium`, `high`, or `default`).
+        thought_level: Option<Str>,
+    },
+    /// List active, recent, and optionally archived Bloomery agents with phase, branch, and recent steps.
+    List {
+        /// Include explicitly archived agents when `true`.
+        include_archived: Option<bool>,
+    },
+    /// Read the durable append-only transcript of an agent by numeric `agent_id`.
+    ReadTranscript {
+        /// Numeric identifier of the agent to inspect.
+        agent_id: u64,
+        /// Maximum number of most recent timeline items to return (defaults to 40).
+        max_items: Option<u32>,
+    },
 }
 
-/// Program wrapper forwarding `list_agents` to host `QueueBridge`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListAgentsProgram;
-
-impl Program for ListAgentsProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.agent.list");
-    const DOC: &'static str = ListAgents::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ListAgents;
-    type Result = AgentSnapshotList;
-
-    async fn run(&self, input: &ListAgents, env: &mut Env<Self::Mode>) -> Result<AgentSnapshotList, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+/// Input of `manage_agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.manage_input")]
+pub struct ManageAgentsInput {
+    /// Agent orchestration operation (`Spawn`, `List`, or `ReadTranscript`).
+    pub action: AgentAction,
 }
 
-/// Program wrapper forwarding `read_agent_transcript` to host `QueueBridge`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ReadAgentTranscriptProgram;
+/// Output of `manage_agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent.manage_output")]
+pub enum AgentOutput {
+    /// Result of `AgentAction::Spawn`.
+    Spawned(AgentSpawned),
+    /// Result of `AgentAction::List`.
+    Listed(AgentSnapshotList),
+    /// Result of `AgentAction::ReadTranscript`.
+    Transcript(AgentTranscript),
+}
 
-impl Program for ReadAgentTranscriptProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.agent.transcript");
-    const DOC: &'static str = ReadAgentTranscript::DOC;
+/// Consolidated multi-agent orchestration program (`manage_agents`) offered to `Main` sessions.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ManageAgentsProgram;
+
+impl Program for ManageAgentsProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.agent.manage_agents");
+    const DOC: &'static str = "Manage isolated background Bloomery agents via `action`:                                `Spawn { title, prompt, scope, profile, model, thought_level }` (non-blocking, returns                                immediately on its own Merkle branch), `List { include_archived }`, or                                `ReadTranscript { agent_id, max_items }`.";
 
     type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ReadAgentTranscript;
-    type Result = AgentTranscript;
+    type Input = ManageAgentsInput;
+    type Result = AgentOutput;
 
-    async fn run(&self, input: &ReadAgentTranscript, env: &mut Env<Self::Mode>) -> Result<AgentTranscript, FaultError> {
-        Ok(env.call_typed(input).await?)
+    async fn run(&self, input: &ManageAgentsInput, env: &mut Env<Self::Mode>) -> Result<AgentOutput, FaultError> {
+        let output = match &input.action {
+            AgentAction::Spawn { title, prompt, scope, profile, model, thought_level } => {
+                let req = SpawnAgent {
+                    title: title.clone(),
+                    prompt: prompt.clone(),
+                    scope: *scope,
+                    profile: profile.clone(),
+                    model: model.clone(),
+                    thought_level: thought_level.clone(),
+                };
+                AgentOutput::Spawned(env.call_typed(&req).await?)
+            }
+            AgentAction::List { include_archived } => {
+                let req = ListAgents { include_archived: *include_archived };
+                AgentOutput::Listed(env.call_typed(&req).await?)
+            }
+            AgentAction::ReadTranscript { agent_id, max_items } => {
+                let req = ReadAgentTranscript { agent_id: *agent_id, max_items: *max_items };
+                AgentOutput::Transcript(env.call_typed(&req).await?)
+            }
+        };
+
+        Ok(output)
     }
 }

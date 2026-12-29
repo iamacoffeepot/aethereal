@@ -207,6 +207,7 @@ impl Builds for Headless {
             serving.serve(Service::<dyn AudioAssetStore>::of(Arc::new(MemoryAudioAssetStore::default())));
         }
         let clockwork = mem::take(&mut serving.clockwork);
+        serving.serve_worker_stack(Self::guest_worker_stack(&engine));
         let worker_stack = serving.worker_stack();
         serving.runners_with_blocking(workers, blocking_workers).run_for(&mut engine);
 

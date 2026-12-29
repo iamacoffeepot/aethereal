@@ -3265,3 +3265,60 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
 
     Ok(())
 }
+
+#[test]
+fn draft_first_send_forwards_xray_pins_before_clearing_markup() -> Result<(), Unheard> {
+    // Catches `ActiveAgent::Draft` calling `clear_submitted_markup()` before forwarding viewport pins and X-Ray
+    // sources into `initialize_draft_on_first_send`, which silently dropped Turn-1 X-Ray context on new projects.
+    use crate::tests::program_with_queue_bridge;
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{EntriesRead, Entry, Journal, ReadEntries, Seq};
+    use aethereal_bloomery_stage::{ProjectId, StageBus, StageBusCommand, StageId};
+    use aethereal_bloomery_views::AgentCreated;
+    use aethereal_data::{Budget, Kind as _, from_bytes};
+
+    let mut harness = program_with_queue_bridge()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let journal = harness.root::<Journal>();
+    harness.tell(bus, &StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
+    run(&mut harness, 3);
+
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(ProjectId::new(1))))?;
+    run(&mut harness, 3);
+    assert!(harness.state(desk)?.active_agent.is_draft(), "project-1 starts in Draft mode");
+
+    click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
+    run(&mut harness, 1);
+    let canvas_path = DeskNode::MarkupCanvas.path();
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    click_at(&mut harness, entry, 310.0, 290.0)?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1, "one viewport pin placed on Draft");
+
+    type_text(&mut harness, "Brighten this button")?;
+    enter(&mut harness)?;
+    run(&mut harness, 5);
+
+    let after = harness.state(desk)?;
+    assert!(after.picked_pins().is_empty(), "submitted markup is cleared after forwarding");
+
+    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
+    run(&mut harness, 2);
+    let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
+        panic!("Journal answers ReadEntries");
+    };
+    let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+    let entries = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?;
+    let created = entries
+        .iter()
+        .filter(|entry| entry.kind_key == AgentCreated::KEY)
+        .find_map(|entry| from_bytes::<AgentCreated>(&entry.payload, &mut Budget::new(1 << 16)).ok())
+        .expect("Draft first send must persist AgentCreated event");
+    let prompt = created.initial_prompt.expect("Draft AgentCreated must carry initial_prompt");
+    assert!(
+        prompt.as_str().contains("[Viewport markup]") && prompt.as_str().contains("Brighten this button"),
+        "Draft first send must forward `[Viewport markup]` pins into `AgentCreated.initial_prompt`, got: {prompt:?}"
+    );
+    Ok(())
+}

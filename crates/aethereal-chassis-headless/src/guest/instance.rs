@@ -737,10 +737,12 @@ fn broke_by(error: &wasmtime::Error, last_trap: &mut Option<String>) -> Broke {
     Broke::Trapped
 }
 
-/// Formats a concise Wasmtime trap message (root cause + top backtrace frames) bounded for actor logs.
+/// Formats a concise Wasmtime trap message with the root trap cause first, followed by the backtrace, bounded for
+/// actor logs so log truncation never drops the underlying trap reason (such as `call stack exhausted`).
 fn format_trap(error: &wasmtime::Error) -> String {
     const MAX_TRAP_BYTES: usize = 1024;
-    let raw = format!("guest wasm trap: {error:?}");
+    let cause = error.root_cause().to_string();
+    let raw = format!("guest wasm trap: {cause}\n{error:?}");
     if raw.len() <= MAX_TRAP_BYTES {
         return raw;
     }
@@ -749,4 +751,45 @@ fn format_trap(error: &wasmtime::Error) -> String {
         end -= 1;
     }
     format!("{}...", &raw[..end])
+}
+
+#[cfg(test)]
+mod trap_tests {
+    use super::format_trap;
+    use wasmtime::{Config, Engine, Module, Store};
+
+    #[test]
+    fn format_trap_puts_root_cause_before_truncated_backtrace() {
+        // Catches `format_trap` formatting `{error:?}` before the root cause, which caused 1024-byte log truncation
+        // to cut off `wasm trap: call stack exhausted` at the bottom of deep backtraces.
+        let mut config = Config::new();
+        config.max_wasm_stack(64 << 10);
+        let engine = Engine::new(&config).unwrap_or_else(|error| panic!("engine: {error:#}"));
+        // Minimal WebAssembly binary: `(module (func (export "recurse") call 0))`.
+        let wasm: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type section: () -> ()
+            0x03, 0x02, 0x01, 0x00, // function section: func 0 -> type 0
+            0x07, 0x0b, 0x01, 0x07, b'r', b'e', b'c', b'u', b'r', b's', b'e', 0x00, 0x00, // export "recurse"
+            0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b, // code section: call 0; end
+        ];
+        let module = Module::new(&engine, wasm).unwrap_or_else(|error| panic!("module: {error:#}"));
+        let mut store = Store::new(&engine, ());
+        let instance =
+            wasmtime::Instance::new(&mut store, &module, &[]).unwrap_or_else(|error| panic!("instance: {error:#}"));
+        let func =
+            instance.get_typed_func::<(), ()>(&mut store, "recurse").unwrap_or_else(|error| panic!("func: {error:#}"));
+        let error = func.call(&mut store, ()).expect_err("unbounded recursion must exhaust stack");
+        let formatted = format_trap(&error);
+        assert!(formatted.len() <= 1024, "trap message must stay within 1024-byte actor log bound");
+        assert!(
+            formatted.starts_with("guest wasm trap: "),
+            "trap message must keep `guest wasm trap: ` prefix, got: {formatted}"
+        );
+        let first_line = formatted.lines().next().unwrap_or("");
+        assert!(
+            first_line.contains("call stack exhausted"),
+            "trap root cause must appear on the first line before backtrace truncation, got: {first_line}"
+        );
+    }
 }

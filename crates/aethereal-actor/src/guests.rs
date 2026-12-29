@@ -77,6 +77,12 @@ pub trait Guests: Send + Sync {
     /// # Errors
     ///
     /// Why it is not fit.
+    /// Minimum WebAssembly call stack limit (in bytes) that step worker threads running this runtime's guests need,
+    /// or `0` when the default OS stack suffices (ADR-0015).
+    fn min_wasm_stack_bytes(&self) -> usize {
+        0
+    }
+
     fn compile(&self, _bytes: &[u8]) -> Result<CompiledCode, Unfit> {
         Ok(CompiledCode::deferred())
     }

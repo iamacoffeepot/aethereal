@@ -277,7 +277,7 @@ impl AcpSession {
         let image = outcome
             .attachments
             .iter()
-            .find(|media| media.media_type == MediaType::ImagePng)
+            .rfind(|media| media.media_type == MediaType::ImagePng)
             .map(|media| media.data.digest());
         let settled = ToolCallSettled {
             session: self.opened.session.clone(),

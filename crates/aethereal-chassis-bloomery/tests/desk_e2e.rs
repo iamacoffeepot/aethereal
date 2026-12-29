@@ -288,8 +288,22 @@ fn handle_edit_prompt(
     let (status, list_body) = post_mcp(mcp, 1, "tools/list", None, "");
     assert_eq!(status, 200, "tools/list status: {list_body}");
     // Catches a tool offered to the agent that the session's system prompt, sent ahead of the first prompt, never
-    // tells it of, as `list_screens` once was.
-    for tool in ["list_tree", "read_file", "edit_file", "diff_trees", "list_screens"] {
+    // tells it of, as `manage_board` once was.
+    for tool in [
+        "list_tree",
+        "search_tree",
+        "read_file",
+        "edit_file",
+        "diff_trees",
+        "submit_patch",
+        "inspect_screen",
+        "test_screen",
+        "read_diagnostics",
+        "read_history",
+        "manage_board",
+        "manage_agents",
+        "manage_git_links",
+    ] {
         assert!(list_body.contains(tool), "tools/list missing {tool}: {list_body}");
         assert!(prompt_text.contains(&format!("`{tool}`")), "the system prompt never names {tool}: {prompt_text}");
     }

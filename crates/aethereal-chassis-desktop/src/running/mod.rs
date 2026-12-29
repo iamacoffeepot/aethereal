@@ -418,8 +418,9 @@ impl App {
     /// to the dedicated engine thread, and asks for the first frame.
     fn open(&self, event_loop: &ActiveEventLoop, settled: Settled<Desktop>) -> Result<Running, Failed> {
         let (mut engine, screen) = pollster::block_on(settled.bootstrap(Screen::new(event_loop)))?;
-        let ServedScreen { drawing, windowing, runners, clockwork, audio } =
+        let ServedScreen { drawing, windowing, mut runners, clockwork, audio } =
             screen.into_served().map_err(Failed::Unserved)?;
+        runners.serve_worker_stack(aethereal_chassis_headless::Headless::guest_worker_stack(&engine));
         let worker_stack = runners.worker_stack();
         runners.runners_with_blocking(self.workers, self.blocking_workers).run_for(&mut engine);
         engine.set_wake(Waker::from(Arc::new(Proxy(Arc::clone(&self.proxy)))));

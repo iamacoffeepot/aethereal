@@ -1,20 +1,23 @@
-//! Bloomery tool [`BuildSandboxTool`] serving `open_build_ui_sandbox`: resolves a completed Sabi build's compiled
-//! `.wasm` artifact from `BuildView` and `Journal`, then opens it locked inside [`UiSandbox`] via
-//! [`OpenUiSandboxBlob`] without moving any live `Library` head or touching the live desktop window.
+//! Bloomery tool [`BuildSandboxTool`] serving `open_build_ui_sandbox` and `control_stage_actor`:
+//! - `open_build_ui_sandbox` resolves a completed Sabi build's compiled `.wasm` artifact from `BuildView` and `Journal`,
+//!   then opens it locked inside [`UiSandbox`] via [`OpenUiSandboxBlob`] without moving any live `Library` head.
+//! - `control_stage_actor` dispatches `StageControl` commands (`StepFrames`, `TriggerAction`) through [`StageBus`]
+//!   directly to a sandboxed or live `StageActor` by `ActorPath` for declarative `test_screen` runs.
 
 use crate::runtime::source::linked_build;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Seq};
 use aethereal_bloomery_program::unpack;
-pub use aethereal_bloomery_programs::OpenBuildUiSandbox;
+pub use aethereal_bloomery_programs::{ControlStageActorTool, OpenBuildUiSandbox, SandboxStageCommand};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
+use aethereal_bloomery_stage::{ControlStageActor, ControlStageActorReply, StageBus, StageControl};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
 use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_tools::{Call, Called, Done, Tool, ToolSheet, ToolSpec, Tooling};
 use aethereal_ui::{OpenUiSandboxBlob, UiSandbox, UiSandboxReply};
 use std::collections::BTreeMap;
 
-/// Maximum input bytes decoded for `open_build_ui_sandbox`.
+/// Maximum input bytes decoded for sandbox bridge tool calls.
 const INPUT_BYTES: usize = 4096;
 
 /// Configuration for [`BuildSandboxTool`].
@@ -43,6 +46,13 @@ pub struct BuildSandboxOpening {
     call: u64,
 }
 
+/// Context kept while waiting for [`StageBus`] to deliver a [`ControlStageActor`] command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_sandbox_controlling_stage")]
+pub struct ControllingStage {
+    call: u64,
+}
+
 /// Pending `open_build_ui_sandbox` request state.
 #[derive(Bound)]
 struct PendingBuildSandbox {
@@ -50,23 +60,46 @@ struct PendingBuildSandbox {
     request: OpenBuildUiSandbox,
 }
 
-/// Toolbox worker serving `open_build_ui_sandbox`.
+/// Toolbox worker serving `open_build_ui_sandbox` and `control_stage_actor`.
 #[derive(Bound)]
 #[kind(name = "bloomery.build_sandbox_tool")]
 pub struct BuildSandboxTool {
     pending: BTreeMap<u64, PendingBuildSandbox>,
+    stage_controls: BTreeMap<u64, Held<Called>>,
     next: u64,
 }
 
-#[actor(parent = Anywhere, depends(Journal, Reactors, UiSandbox))]
+#[actor(parent = Anywhere, depends(Journal, Reactors, UiSandbox, StageBus))]
 impl BuildSandboxTool {
     fn begin(_: BuildSandboxToolConfig) -> Result<Self, Fault> {
-        Ok(Self { pending: BTreeMap::new(), next: 0 })
+        Ok(Self { pending: BTreeMap::new(), stage_controls: BTreeMap::new(), next: 0 })
     }
 
-    /// Queries `BuildView` to resolve `request.build` to its compiled `.wasm` artifact digest.
+    /// Dispatches `open_build_ui_sandbox` and `control_stage_actor`.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        if call.tool.as_str() == <ControlStageActorTool as ToolSpec>::NAME {
+            let input = turn.read(&call.input);
+            let request = match from_bytes::<ControlStageActorTool>(input, &mut Budget::new(INPUT_BYTES)) {
+                Ok(request) => request,
+                Err(fault) => {
+                    return Ok(Reply::Now(Called::Refused(text!("invalid `control_stage_actor` input: {fault}"))));
+                }
+            };
+            let command = match request.command {
+                SandboxStageCommand::StepFrames(count) => StageControl::StepFrames(count),
+                SandboxStageCommand::TriggerAction(action) => StageControl::TriggerAction(action),
+            };
+            let id = self.next;
+            self.next += 1;
+            let (held, later) = turn.hold();
+            let ask = ControlStageActor { actor: request.actor, command };
+            turn.to(path::<StageBus>(())).ask(&ask, &ControllingStage { call: id })?;
+            self.stage_controls.insert(id, held);
+
+            return Ok(Reply::Later(later));
+        }
+
         if call.tool.as_str() != <OpenBuildUiSandbox as ToolSpec>::NAME {
             return Ok(Reply::Now(Called::Refused(text!("unknown build sandbox tool `{}`", call.tool))));
         }
@@ -219,11 +252,32 @@ impl BuildSandboxTool {
 
         Ok(())
     }
+
+    /// Answers a `control_stage_actor` tool call once [`StageBus`] replies.
+    #[answer]
+    fn stage_controlled(
+        &mut self,
+        (answered, ControllingStage { call }): (Answered<ControlStageActorReply>, ControllingStage),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.stage_controls.remove(&call) else {
+            return Ok(());
+        };
+
+        let called = match answered {
+            Answered::Yes(ControlStageActorReply::Delivered) => Called::output(turn, to_bytes(&Done {})?),
+            Answered::Yes(ControlStageActorReply::NotSubscribed(why)) => Called::Refused(why),
+            Answered::No(why) => Called::Refused(text!("StageBus did not answer ControlStageActor: {why:?}")),
+        };
+        turn.answer(held, &called)?;
+
+        Ok(())
+    }
 }
 
 impl Tool for BuildSandboxTool {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<OpenBuildUiSandbox>()]
+        vec![ToolSheet::of_spec::<OpenBuildUiSandbox>(), ToolSheet::json_spec::<ControlStageActorTool>()]
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {

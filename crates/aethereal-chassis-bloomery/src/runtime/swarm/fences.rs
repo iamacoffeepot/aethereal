@@ -14,9 +14,9 @@ use aethereal_bloomery_program::Program as _;
 use aethereal_bloomery_programs::{
     BuildStatusProgram, CaptureUiSandboxProgram, CommitWorkspace, CommitWorkspaceProgram, InspectUiSandboxProgram,
     OpenBuildUiSandboxProgram, ReadArtifactImageProgram, RequestBuild, RequestBuildProgram, SearchTreeProgram,
-    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, SwarmPostBoardProgram,
-    SwarmProposeSuggestionProgram, SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmRequestArtifactProgram,
-    SwarmSubmitArtifactProgram, SwarmSubmitVerdictProgram, WaitForBuildProgram,
+    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram,
+    SwarmPostBoardProgram, SwarmProposeSuggestionProgram, SwarmPublishReportProgram, SwarmReadBoardProgram,
+    SwarmRequestArtifactProgram, SwarmSubmitArtifactProgram, SwarmSubmitVerdictProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_swarm::{
     CritiqueCard, InfoFence, Node, NodeId, NodeKind, QuorumRule, SlotConfig, SwarmGraph, SwarmSlotKey, offered_tools,
@@ -498,7 +498,9 @@ fn offer_workspace_capability(
             }
             offered
                 .bind_input(field!(SubmitPatch::tree), slot_ref)
-                .map_err(|error| text!("failed to bind submit_patch input: {error:?}"))?;
+                .map_err(|error| text!("failed to bind submit_patch input: {error:?}"))?
+                .bind_output(field!(SubmitPatchOutput::new_tree), slot_ref)
+                .map_err(|error| text!("failed to bind submit_patch output: {error:?}"))?;
             Ok(())
         }
         other => Err(text!("unhandled workspace swarm capability `{other}`")),

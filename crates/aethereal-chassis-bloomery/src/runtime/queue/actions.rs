@@ -11,7 +11,9 @@ use aethereal_bloomery_programs::{
     RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{BindStageActor, BoardStage, MergeStatus, StageBus, StageQueueAction};
+use aethereal_bloomery_stage::{
+    BindStageActor, BoardStage, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault,
+};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
@@ -920,12 +922,25 @@ fn after_pin_for_merge(
         return finish_action(bridge, turn);
     };
 
-    if let Some(pinned) = decode_tool_output::<PinnedScreen>(answered, turn) {
-        if pinned.layer == PinLayer::Board {
-            let _ = turn
-                .to(path::<StageBus>(()))
-                .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(stage_pin.stage) });
-        }
+    let reason = tool_refusal_reason(&answered);
+    let Some(pinned) = decode_tool_output::<PinnedScreen>(answered, turn) else {
+        let pin_label = stage_pin.stage.pin_label();
+        let detail = aethereal_data::text!(
+            "Failed to pin merged stage `{}` ({}): {reason}",
+            pin_label.as_str(),
+            stage_pin.kind.as_str(),
+        );
+        let _ = turn.to(path::<StageBus>(())).send(&StageRuntimeFault {
+            seq: 0,
+            source: aethereal_data::text!("merge {}", pin_label.as_str()),
+            detail: detail.clone(),
+        });
+        return fail_merge_patch(bridge, ctx.patch_id, detail, turn);
+    };
+    if pinned.layer == PinLayer::Board {
+        let _ = turn
+            .to(path::<StageBus>(()))
+            .send(&BindStageActor { actor: pinned.actor, stage: BoardStage::Project(stage_pin.stage) });
     }
 
     record_stage_pinned(bridge, stage_pin, turn)?;

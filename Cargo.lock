@@ -259,9 +259,11 @@ dependencies = [
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
+ "aethereal-math",
  "aethereal-render",
  "aethereal-tools",
  "aethereal-ui",
+ "aethereal-window",
 ]
 
 [[package]]

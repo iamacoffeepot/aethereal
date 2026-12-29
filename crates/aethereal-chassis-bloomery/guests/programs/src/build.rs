@@ -4,7 +4,7 @@
 //! `publish_build`, which deploys a commit: the modules its completed builds linked are published as one group, live,
 //! and only then does `engine/deployed` move to it (ADR-0054). Each is the engine's own tool, which Bloomery's runtime
 //! serves over the journal and the reactors, and is offered to the desk's agent as a program that calls it through the
-//! engine's tools effect, as [`BoardScreens`](crate::BoardScreens) is.
+//! engine's tools effect, as [`ManageBoardProgram`](crate::ManageBoardProgram) is.
 //!
 //! [`BuildRequested`]: aethereal_bloomery_build::BuildRequested
 
@@ -105,24 +105,6 @@ impl Program for RequestBuildProgram {
     type Result = BuildQueued;
 
     async fn run(&self, input: &RequestBuild, env: &mut Env<Self::Mode>) -> Result<BuildQueued, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
-}
-
-/// `plan_crate_graph`, offered to an agent as a program, its tree bound to the workspace: it calls the engine's tool,
-/// which reads the crate's manifests from the journal.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PlanCrateGraphProgram;
-
-impl Program for PlanCrateGraphProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.plan_crate_graph");
-    const DOC: &'static str = PlanCrateGraph::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = PlanCrateGraph;
-    type Result = BuildGraph;
-
-    async fn run(&self, input: &PlanCrateGraph, env: &mut Env<Self::Mode>) -> Result<BuildGraph, FaultError> {
         Ok(env.call_typed(input).await?)
     }
 }
@@ -245,21 +227,4 @@ impl ToolSpec for PublishBuild {
                                actor kind, or one that drops kinds live actors outside the group rely on, each named.";
     type Input = Self;
     type Output = BuildPublished;
-}
-
-/// `publish_build`, offered to an agent as a program: it calls the engine's tool, which publishes through the library.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PublishBuildProgram;
-
-impl Program for PublishBuildProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.publish_build");
-    const DOC: &'static str = PublishBuild::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = PublishBuild;
-    type Result = BuildPublished;
-
-    async fn run(&self, input: &PublishBuild, env: &mut Env<Self::Mode>) -> Result<BuildPublished, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
 }

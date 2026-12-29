@@ -61,6 +61,13 @@ enum Known {
     CaptureUiSandbox,
     CloseUiSandbox,
     ListUiSandboxes,
+    InspectScreen,
+    TestScreen,
+    ReadDiagnostics,
+    ReadHistory,
+    ManageBoard,
+    ManageAgents,
+    ManageGitLinks,
     SpawnWorker,
     ListWorkers,
 }
@@ -95,6 +102,13 @@ impl Known {
             "capture_ui_sandbox" => Some(Self::CaptureUiSandbox),
             "close_ui_sandbox" => Some(Self::CloseUiSandbox),
             "list_ui_sandboxes" => Some(Self::ListUiSandboxes),
+            "inspect_screen" => Some(Self::InspectScreen),
+            "test_screen" => Some(Self::TestScreen),
+            "read_diagnostics" => Some(Self::ReadDiagnostics),
+            "read_history" => Some(Self::ReadHistory),
+            "manage_board" => Some(Self::ManageBoard),
+            "manage_agents" => Some(Self::ManageAgents),
+            "manage_git_links" => Some(Self::ManageGitLinks),
             "spawn_worker" => Some(Self::SpawnWorker),
             "list_workers" => Some(Self::ListWorkers),
             _ => None,
@@ -109,6 +123,8 @@ impl Known {
             Self::ReadFile
             | Self::ReadFileAt
             | Self::CommitLog
+            | Self::ReadHistory
+            | Self::ReadDiagnostics
             | Self::ReadRecent
             | Self::ActorLogs
             | Self::EngineStats
@@ -117,7 +133,9 @@ impl Known {
             Self::EditFile => ("Editing", "Edited"),
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
-            Self::ShowCommit | Self::InspectUiSandbox => ("Inspecting", "Inspected"),
+            Self::ShowCommit | Self::InspectUiSandbox | Self::InspectScreen => ("Inspecting", "Inspected"),
+            Self::TestScreen => ("Testing", "Tested"),
+            Self::ManageBoard | Self::ManageAgents | Self::ManageGitLinks => ("Managing", "Managed"),
             Self::WaitForBuild => ("Waiting for", "Waited for"),
             Self::CaptureFrame | Self::CaptureUiSandbox => ("Capturing", "Captured"),
             Self::DeployCrate => ("Deploying", "Deployed"),
@@ -167,6 +185,13 @@ impl Known {
             | Self::CloseUiSandbox => text!("{verb} UI sandbox"),
             Self::OpenBuildUiSandbox => text!("{verb} build UI sandbox"),
             Self::ListUiSandboxes => text!("{verb} UI sandboxes"),
+            Self::InspectScreen => target.map_or_else(|| text!("{verb} screen"), |t| text!("{verb} screen {t}")),
+            Self::TestScreen => target.map_or_else(|| text!("{verb} screen"), |t| text!("{verb} screen {t}")),
+            Self::ReadDiagnostics => text!("{verb} diagnostics"),
+            Self::ReadHistory => target.map_or_else(|| text!("{verb} history"), |t| text!("{verb} history of {t}")),
+            Self::ManageBoard => text!("{verb} board"),
+            Self::ManageAgents => text!("{verb} agents"),
+            Self::ManageGitLinks => text!("{verb} branches and links"),
             Self::SpawnWorker => {
                 target.map_or_else(|| text!("{verb} background worker"), |t| text!("{verb} worker · {t}"))
             }

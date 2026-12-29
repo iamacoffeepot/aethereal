@@ -127,7 +127,9 @@ pub fn apply_sandbox_input(
         SandboxAction::ClickPath { path } => apply_click_path(screen, &path, me, now),
         SandboxAction::HoverPath { path } => apply_hover_path(screen, &path, me, now),
         SandboxAction::ClickLabel { text } => apply_click_label(screen, &text, me, now),
+        SandboxAction::HoverLabel { text } => apply_hover_label(screen, &text, me, now),
         SandboxAction::HoverAt { at } => apply_hover_at(screen, at, me, now),
+        SandboxAction::Drag { from, to, steps } => apply_drag(screen, from, to, steps, me, now),
         SandboxAction::WheelAt { at, delta } => apply_wheel_at(screen, at, delta, me, now),
         SandboxAction::Key { code, key } => apply_key(screen, code, key, first),
         SandboxAction::TypeText { text } => apply_text(screen, text, first),
@@ -235,18 +237,13 @@ fn apply_hover_path(
     apply_hover_at(screen, target_center(target), me, now)
 }
 
-fn apply_click_label(
-    screen: &mut Screen,
-    label: &Str,
-    me: ProtocolRef<Hearer>,
-    now: Time,
-) -> (SandboxInputApplied, Vec<Heard>) {
+fn find_visible_hit_by_label(screen: &Screen, label: &Str) -> Option<Vec2> {
     let needle = label.as_str().trim();
     if needle.is_empty() {
-        return (unapplied_result(screen), Vec::new());
+        return None;
     }
     let Last::Built(tree) = &screen.unkept.last else {
-        return (unapplied_result(screen), Vec::new());
+        return None;
     };
 
     let targets = collect_hit_targets(screen);
@@ -277,11 +274,92 @@ fn apply_click_label(
         }
     }
 
-    let Some(center) = direct.or(fallback) else {
+    direct.or(fallback)
+}
+
+fn apply_click_label(
+    screen: &mut Screen,
+    label: &Str,
+    me: ProtocolRef<Hearer>,
+    now: Time,
+) -> (SandboxInputApplied, Vec<Heard>) {
+    let Some(center) = find_visible_hit_by_label(screen, label) else {
         return (unapplied_result(screen), Vec::new());
     };
 
     apply_click_at(screen, center, me, now)
+}
+
+fn apply_hover_label(
+    screen: &mut Screen,
+    label: &Str,
+    me: ProtocolRef<Hearer>,
+    now: Time,
+) -> (SandboxInputApplied, Vec<Heard>) {
+    let Some(center) = find_visible_hit_by_label(screen, label) else {
+        return (unapplied_result(screen), Vec::new());
+    };
+
+    apply_hover_at(screen, center, me, now)
+}
+
+fn apply_drag(
+    screen: &mut Screen,
+    from: Vec2,
+    to: Vec2,
+    steps: Option<u32>,
+    me: ProtocolRef<Hearer>,
+    now: Time,
+) -> (SandboxInputApplied, Vec<Heard>) {
+    let targets = collect_hit_targets(screen);
+    let me_id = me.id();
+    let Some(target) = top_hit_at(&targets, from) else {
+        let mut heard = Vec::new();
+        leave_previous_hits(screen, None, me, now, &mut heard);
+        return (unapplied_result(screen), heard);
+    };
+
+    let move_count = steps.unwrap_or(4).clamp(1, 32);
+    let entry = target.entry;
+    let hit_path = target.path_str.clone();
+    let moved = target.moved;
+    let start_local = from - moved;
+    let end_local = to - moved;
+
+    let mut heard = Vec::with_capacity(usize::try_from(move_count).unwrap_or(4) + 5);
+    leave_previous_hits(screen, Some(entry), me, now, &mut heard);
+    heard.push(screen.pointed_entry(entry, PointerEvent::PointerEntered, me_id, now));
+    let down = PointerEvent::PointerDown { x: start_local.x, y: start_local.y, button: MouseButton::Main };
+    heard.push(screen.pointed_entry(entry, down, me_id, now));
+
+    let denom = f32::from(u16::try_from(move_count).unwrap_or(1));
+    for step_index in 1..=move_count {
+        let frac = f32::from(u16::try_from(step_index).unwrap_or(1)) / denom;
+        let point = from + (to - from) * frac;
+        let local = point - moved;
+        let moved_event = PointerEvent::PointerMoved { x: local.x, y: local.y };
+        heard.push(screen.pointed_entry(entry, moved_event, me_id, now));
+    }
+
+    let over = match top_hit_at(&targets, to) {
+        Some(end_target) if !end_target.is_backdrop => {
+            let over_local = to - end_target.moved;
+            Over::Entry { actor: me, entry: end_target.entry, x: over_local.x, y: over_local.y }
+        }
+        _ => Over::Nothing,
+    };
+    let up = PointerEvent::PointerUp { x: end_local.x, y: end_local.y, button: MouseButton::Main, over };
+    heard.push(screen.pointed_entry(entry, up, me_id, now));
+
+    let applied = SandboxInputApplied {
+        hit_path: Some(hit_path),
+        hit_point: Some(to),
+        focused_path: focused_path_of(screen),
+        applied: true,
+        raised_events: count_raised_events(&heard),
+    };
+
+    (applied, heard)
 }
 
 fn apply_hover_at(

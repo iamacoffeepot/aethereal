@@ -29,7 +29,7 @@ use calls_out::{Lending, calls_out};
 use instance::Instance;
 use replay::count;
 
-use crate::wasm::{DiskCache, compile, guest_engine};
+use crate::wasm::{DiskCache, GUEST_MAX_WASM_STACK_BYTES, compile, guest_engine};
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
@@ -261,6 +261,10 @@ impl Code {
 }
 
 impl Guests for Runtime {
+    fn min_wasm_stack_bytes(&self) -> usize {
+        GUEST_MAX_WASM_STACK_BYTES
+    }
+
     fn compile(&self, bytes: &[u8]) -> Result<CompiledCode, Unfit> {
         self.compile_bytes(bytes).map(CompiledCode::new)
     }

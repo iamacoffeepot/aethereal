@@ -129,42 +129,7 @@ impl ToolSpec for MergeBranch {
     type Output = BranchMerged;
 }
 
-/// `list_branches`, offered to an agent as a program: it calls the engine's tool, which asks `BranchView`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListBranchesProgram;
-
-impl Program for ListBranchesProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.list_branches");
-    const DOC: &'static str = ListBranches::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ListBranches;
-    type Result = BranchSnapshot;
-
-    async fn run(&self, input: &ListBranches, env: &mut Env<Self::Mode>) -> Result<BranchSnapshot, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
-}
-
-/// `create_branch`, offered to an agent as a program: it calls the engine's tool, which moves the new head.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CreateBranchProgram;
-
-impl Program for CreateBranchProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.create_branch");
-    const DOC: &'static str = CreateBranch::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = CreateBranch;
-    type Result = BranchHead;
-
-    async fn run(&self, input: &CreateBranch, env: &mut Env<Self::Mode>) -> Result<BranchHead, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
-}
-
-/// `commit_workspace`, offered to an agent as a program, its tree bound to the workspace: it calls the engine's tool,
-/// which commits it and moves the branch.
+/// `commit_workspace`, offered to swarm fenced workers as a program, its tree bound to the workspace.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CommitWorkspaceProgram;
 
@@ -177,23 +142,6 @@ impl Program for CommitWorkspaceProgram {
     type Result = WorkspaceCommitted;
 
     async fn run(&self, input: &CommitWorkspace, env: &mut Env<Self::Mode>) -> Result<WorkspaceCommitted, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
-}
-
-/// `merge_branch`, offered to an agent as a program: it calls the engine's tool, which merges and moves the head.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MergeBranchProgram;
-
-impl Program for MergeBranchProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.merge_branch");
-    const DOC: &'static str = MergeBranch::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = MergeBranch;
-    type Result = BranchMerged;
-
-    async fn run(&self, input: &MergeBranch, env: &mut Env<Self::Mode>) -> Result<BranchMerged, FaultError> {
         Ok(env.call_typed(input).await?)
     }
 }

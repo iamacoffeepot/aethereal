@@ -1,11 +1,13 @@
 //! Bloomery's genesis reactors bundle: `SessionReactor` and [`DeskReactor`] (ADR-0065, ADR-0069, ADR-0070).
 //!
 //! [`DeskReactor`] bridges Bloomery's `Desk` UI and the peer ACP session driver:
-//! - On [`DeskRequested`] or [`AgentPrompted`], it opens the session on its isolated feature branch when needed,
-//!   resolves any X-ray element `source` spans into inline ~15-line code snippets from the workspace Merkle tree, and
-//!   emits [`UserPrompted`].
-//! - Isolated project/coding agents receive a lean core MCP toolset (minimizing cold schema-loading latency), while
-//!   `Main` retains Studio orchestration, board, branch, sandbox, and telemetry tools.
+//! - On [`DeskRequested`], [`AgentCreated`] (with `initial_prompt`), or [`AgentPrompted`], it opens the session on its
+//!   isolated feature branch when needed, resolves any X-ray element `source` spans into inline ~15-line code snippets
+//!   (and style definitions) from the workspace Merkle tree, and emits [`UserPrompted`].
+//! - Every session (`Agent` and `Main`) receives the consolidated **10-tool verb-first core** (`list_tree`,
+//!   `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, `inspect_screen`, `test_screen`,
+//!   `read_diagnostics`, `read_history`), while `Main` adds **3 orchestrator tools** (`manage_board`, `manage_agents`,
+//!   `manage_git_links`) for **13 tools total**.
 //! - On [`TurnCompleted`], [`SessionCancelled`], and [`SessionFaulted`], any uncommitted workspace edits are
 //!   checkpointed onto the session's feature branch — never mutating `engine/main` or `engine/deployed`.
 
@@ -23,15 +25,9 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CaptureUiSandboxProgram,
-    CloseUiSandboxProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
-    DriveUiSandboxProgram, EditAndPreview, EditAndPreviewOutput, EditAndPreviewProgram, EngineStatsProgram,
-    InspectScreenProgram, InspectUiSandboxProgram, LinkBranchProgram, ListAgentsProgram, ListBranchesProgram,
-    ListLinksProgram, ListUiSandboxesProgram, OpenBuildUiSandboxProgram, OpenUiSandboxProgram, PinScreenProgram,
-    PlanCrateGraph, PlanCrateGraphProgram, ReadAgentTranscriptProgram, ReadFileAtProgram, ReadRecentProgram,
-    RecentStallsProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram,
-    SearchTreeProgram, ShowCommitProgram, SpawnAgentProgram, SteeredEditFileOutput, SteeredEditFileProgram,
-    SubmitPatch, SubmitPatchProgram, SyncLinkProgram, UnlinkBranchProgram, UnpinScreenProgram, WaitForBuildProgram,
+    InspectScreenProgram, ManageAgentsProgram, ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram,
+    ReadDiagnosticsProgram, ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram,
+    SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TestScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
@@ -52,23 +48,28 @@ use core::fmt::Write as _;
 /// Default ACP agent profile name used by [`DeskReactor`] (`agy acp`).
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
-/// Compact shared system prompt steering every Bloomery ACP session (~3.3 KB).
+/// Compact shared system prompt steering every Bloomery ACP session (~3.6 KB).
 const CORE_SYSTEM_PROMPT: &str = concat!(
     "You are a coding agent inside Bloomery (Aethereal omni-application). Never call shell tools or `run_command` — ",
     "use Bloomery MCP tools exclusively. Never mutate `engine/main` or `engine/deployed`; all code changes enter ",
     "**Ready to Review** on your feature branch.\n\n",
-    "Core tools: `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `edit_and_preview`, ",
-    "`submit_patch`, `inspect_screen`, `capture_frame`.\n\n",
-    "Fast editing path:\n",
-    "- If `[Viewport markup]` already includes a `source:` code snippet, skip `search_tree`/`read_file` and edit ",
-    "directly on Turn 1.\n",
+    "Core tools (10): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, ",
+    "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`.\n\n",
+    "Fast editing & verification path:\n",
+    "- If `[Viewport markup]` or `[X-ray source context]` already includes a code/style snippet, skip ",
+    "`search_tree`/`read_file` and edit directly on Turn 1.\n",
     "- Known screen crates under `crates/aethereal-chassis-bloomery/guests/`: `pong/src/lib.rs`, `sandbox/src/lib.rs`, ",
     "`scratchpad/src/lib.rs` (when active lens is Scratchpad, edit ONLY `guests/scratchpad`), `backdrop/src/lib.rs`, ",
     "`stage/src/lib.rs`, `desk/src/` + `desk-ui/src/`.\n",
-    "- Prefer ONE `edit_and_preview` call (applies batched `edits`, auto-infers `crate_dir` when omitted, commits to ",
-    "your branch, compiles via Sabi, diffs against `engine/main`, and queues into **Ready to Review**). Use ",
-    "`submit_patch` if files are already edited. Fix any `BuildFailed` compiler `diagnostics` and re-submit. Reply ",
-    "concisely in 2-4 sentences.\n",
+    "- Prefer ONE `submit_patch` call: accepts optional inline `edits`, auto-infers `crate_dir` when omitted, commits ",
+    "to your branch, compiles via Sabi, and by `mode` either checks compile diagnostics (`CheckOnly`), audits an ",
+    "offscreen layout/contrast frame (`Preview`), or diffs against `engine/main` and queues into **Ready to Review** ",
+    "(`Submit`, default). Edits stay in your workspace on `BuildFailed` for immediate retry.\n",
+    "- Use `inspect_screen` (read-only live or built `.wasm` tree/audit + optional multimodal PNG screenshot), ",
+    "`test_screen` (single-call declarative multi-step offscreen sandbox: `Inspect`, `Capture`, `Click`, `Hover`, ",
+    "`Drag`, `Scroll`, `Type`, `Key`, `StageAction`, `StepFrames`; auto-closes unless `keep_open: true`), ",
+    "`read_diagnostics` (`ActorLogs`, `RecentEvents`, `EngineStats`, `RenderStats`, `RecentStalls`), and ",
+    "`read_history` (`Log`, `ShowCommit`, `ReadFileAt`). Reply concisely in 2-4 sentences.\n",
     "- When the user asks questions, leaves review notes, or asks not to edit yet, reply without editing files.\n\n",
     "`aethereal-ui` & `Stage` contract:\n",
     "- Text: `Str` has no `From<&str>`; use `Str::from_static(\"...\")`, `Str::copy_str(&s)`, `Str::from_owned(s)`, or ",
@@ -85,25 +86,22 @@ const CORE_SYSTEM_PROMPT: &str = concat!(
     "`aethereal_bloomery_stage::stage!(MyStage);`, declare `#[actor(parent = Anywhere, key = u64, ",
     "with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]`, and call `stage::begin(&s, turn)?` / ",
     "`stage::publish(self, turn)?`. NEVER hardcode `STAGE_ID` or `ProjectId`.\n",
-    "- New screen skeleton (`crates/aethereal-chassis-bloomery/guests/<name>/`): `Cargo.toml` sets `edition = \"2024\"`, ",
+    "- New screen (`crates/aethereal-chassis-bloomery/guests/<name>/`): `Cargo.toml` (`edition = \"2024\"`, ",
     "`crate-type = [\"cdylib\"]`, deps `aethereal-actor` (`features = [\"guest\"]`), `aethereal-data`, ",
-    "`aethereal-render` (`default-features = false`), `aethereal-ui` (all prebuilt in base layer). `src/lib.rs` uses ",
-    "`#![forbid(unsafe_code)]`, `#[cfg(aethereal_guest)] aethereal_actor::guest!(MyScreen);`, ",
-    "`#[derive(Bound, Portability)] #[kind(name = \"bloomery.<name>\")]`, `style!`, `view!`, `impl Controls`, ",
-    "`#[aethereal_ui::events]`, `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]` with ",
-    "`begin(PinConfig)` + `#[tell] fn unpin`, and `impl Upgrades`. Markup/input: `show: <bool>`, `Grid` ",
-    "`Track::Fraction`/`Placed::Span`, animation `turn.subscribe::<Tick>()` + `#[on] fn tick`, keyboard ",
-    "`Controls::HOTKEYS`.",
+    "`aethereal-render` (`default-features = false`), `aethereal-ui`). `src/lib.rs`: `#![forbid(unsafe_code)]`, ",
+    "`#[cfg(aethereal_guest)] aethereal_actor::guest!(MyScreen);`, `#[derive(Bound, Portability)] ",
+    "#[kind(name = \"bloomery.<name>\")]`, `style!`, `view!`, `impl Controls`, `#[aethereal_ui::events]`, ",
+    "`#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]` (`begin(PinConfig)` + `#[tell] fn unpin`), ",
+    "`impl Upgrades`. Markup: `show: <bool>`, `Grid` `Track::Fraction`/`Placed::Span`, `turn.subscribe::<Tick>()` + ",
+    "`#[on] fn tick`, `Controls::HOTKEYS`.",
 );
 
-/// Concise orchestrator addendum appended only to `Main` sessions (~0.7 KB).
+/// Concise orchestrator addendum appended only to `Main` sessions (~0.45 KB).
 const MAIN_ORCHESTRATOR_ADDENDUM: &str = concat!(
-    "\n\nMain orchestrator tools: edit directly with `edit_and_preview`/`submit_patch`, OR delegate concurrent ",
-    "isolated work with `spawn_agent` (`title`, self-contained `prompt`, `scope`: `General` or `Project(<id>)`) and ",
-    "inspect via `list_agents`/`read_agent_transcript`. Studio board/history/sandbox/telemetry tools (`list_screens`, ",
-    "`pin_screen`, `unpin_screen`, `reorder_screen`, `inspect_screen`, `capture_frame`, `open_build_ui_sandbox`, ",
-    "`inspect_ui_sandbox`, `capture_ui_sandbox`, `list_branches`, `commit_log`, `show_commit`, `read_file_at`, ",
-    "`read_recent`, `actor_logs`, `engine_stats`, `render_stats`, `recent_stalls`) are available when needed.",
+    "\n\nMain orchestrator tools (+3): `manage_board` (`List` | `Pin` | `Unpin` | `Reorder`), ",
+    "`manage_agents` (`Spawn` | `List` | `ReadTranscript` — delegate concurrent isolated work on its own branch with ",
+    "`scope`: `General` or `Project(<id>)`), and `manage_git_links` (`ListBranches` | `CreateBranch` | ",
+    "`CommitWorkspace` | `ListLinks` | `Link` | `Sync` | `Unlink`).",
 );
 
 /// Routes [`DeskRequested`] and unified multi-agent events into Bloomery's ACP sessions and checkpoints edited
@@ -252,7 +250,7 @@ fn agent_prompt_prefix(
 
     let scope_label = scope.label();
     let base = text!(
-        "You are an isolated Bloomery agent (`{title}`, scope `{scope_label}`) on branch `{branch}`. Prefer a single          `edit_and_preview` call to apply edits, compile via Sabi, and queue into Ready to Review, then reply concisely."
+        "You are an isolated Bloomery agent (`{title}`, scope `{scope_label}`) on branch `{branch}`. Prefer a single          `submit_patch` call with inline `edits` to apply edits, compile via Sabi, and queue into Ready to Review,          then reply concisely."
     );
     match reason {
         Some(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
@@ -356,7 +354,9 @@ async fn resolve_desk_pin_snippets(
     let mut resolved = Vec::new();
     for entry in &requested.pin_sources {
         let screen_hint = requested.pins.iter().find(|pin| pin.id == entry.pin_id).and_then(|pin| match &pin.target {
-            PinTarget::Element(element) => element.screen.name.as_deref(),
+            PinTarget::Element(element) => {
+                element.screen.name.as_deref().or_else(|| element.screen.kind.as_str().rsplit('.').next())
+            }
             PinTarget::Spot | PinTarget::Backdrop => None,
         });
         if let Some(code) = snippet::resolve_source_snippet(env, tree, &entry.source, screen_hint).await {
@@ -367,24 +367,43 @@ async fn resolve_desk_pin_snippets(
     resolved
 }
 
-/// Appends inline source snippets for any X-ray [`ElementSource`] attached to an [`AgentPrompted`] event.
+/// Appends inline source snippets for any X-ray [`ElementSource`] attached to an [`AgentPrompted`] event or embedded
+/// inside a formatted `[Viewport markup]` prompt (such as a newly created Draft agent's `initial_prompt`).
 async fn enrich_agent_prompt(
     content: Str,
     sources: &[ElementSource],
     workspace_tree: Option<Ref<Tree>>,
     env: &mut ReactorEnv<Reads, Emits>,
 ) -> Str {
-    if sources.is_empty() {
-        return content;
-    }
     let Some(tree) = workspace_tree else {
         return content;
     };
 
+    let markup_entries = snippet::extract_markup_screen_hints(content.as_str());
+    let pairs: Vec<(ElementSource, Option<String>)> = if sources.is_empty() {
+        markup_entries
+    } else {
+        sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let hint = markup_entries
+                    .iter()
+                    .find(|(candidate, _)| candidate.file == source.file && candidate.line == source.line)
+                    .and_then(|(_, hint)| hint.clone())
+                    .or_else(|| markup_entries.get(index).and_then(|(_, hint)| hint.clone()));
+                (source.clone(), hint)
+            })
+            .collect()
+    };
+    if pairs.is_empty() {
+        return content;
+    }
+
     let mut out = String::from(content.as_str());
     let mut appended = false;
-    for source in sources {
-        if let Some(code) = snippet::resolve_source_snippet(env, tree, source, None).await {
+    for (source, hint) in &pairs {
+        if let Some(code) = snippet::resolve_source_snippet(env, tree, source, hint.as_deref()).await {
             if !appended {
                 out.push_str("\n\n[X-ray source context]");
                 appended = true;
@@ -456,11 +475,12 @@ impl DeskReactor {
             env,
         )
         .await?;
-        if matches!(opened, SessionOpenState::Ended) {
+        let SessionOpenState::Open { workspace_tree } = opened else {
             return Ok(());
-        }
+        };
         if let Some(prompt) = created.initial_prompt {
-            env.emit(&UserPrompted { session: created.session, content: prompt, attachments: alloc::vec::Vec::new() })?;
+            let content = enrich_agent_prompt(prompt, &[], workspace_tree, env).await;
+            env.emit(&UserPrompted { session: created.session, content, attachments: alloc::vec::Vec::new() })?;
         }
         Ok(())
     }
@@ -582,9 +602,10 @@ fn tool(name: &'static str) -> Result<ToolName, FaultError> {
 
 /// Which toolset an ACP session receives when opened by [`DeskReactor`].
 ///
-/// - [`SessionTools::Agent`]: Lean 9-tool core for isolated coding/project agents (eliminates the +7-11 s lazy schema
-///   loading tax caused by exposing 35+ specialized Studio tools to every project session).
-/// - [`SessionTools::Main`]: Full Studio & multi-agent orchestrator workbench.
+/// - [`SessionTools::Agent`]: Consolidated 10-tool verb-first core (full editing, building, screen observation,
+///   interactive sandbox testing, diagnostics, and Merkle history).
+/// - [`SessionTools::Main`]: Same 10-tool core plus 3 Studio orchestrator tools (`manage_board`, `manage_agents`,
+///   `manage_git_links`) = 13 tools total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionTools {
     Main,
@@ -614,7 +635,7 @@ fn build_acp_session(
         .slot(baseline_slot, tree)
         .map_err(|error| FaultError::new(text!("failed to declare baseline slot: {error:?}")))?;
 
-    // Lean 9-tool core shared by all sessions (Agent & Main).
+    // Shared 10-tool verb-first core (offered to both `Agent` and `Main` sessions).
     builder
         .offer::<ListTree>(tool("list_tree")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_tree: {error:?}")))?
@@ -645,25 +666,25 @@ fn build_acp_session(
         .bind_input(field!(DiffTreesInput::target), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees head: {error:?}")))?;
     builder
-        .offer::<EditAndPreviewProgram>(tool("edit_and_preview")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer edit_and_preview: {error:?}")))?
-        .description(text!("{} Branch: `{branch}`.", EditAndPreviewProgram::DOC))
-        .bind_input(field!(EditAndPreview::tree), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind edit_and_preview input: {error:?}")))?
-        .bind_output(field!(EditAndPreviewOutput::new_tree), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind edit_and_preview output: {error:?}")))?;
-    builder
         .offer::<SubmitPatchProgram>(tool("submit_patch")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer submit_patch: {error:?}")))?
         .description(text!("{} Branch: `{branch}`.", SubmitPatchProgram::DOC))
         .bind_input(field!(SubmitPatch::tree), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?;
+        .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?
+        .bind_output(field!(SubmitPatchOutput::new_tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind submit_patch output: {error:?}")))?;
     builder
         .offer::<InspectScreenProgram>(tool("inspect_screen")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer inspect_screen: {error:?}")))?;
     builder
-        .offer::<CaptureFrameProgram>(tool("capture_frame")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer capture_frame: {error:?}")))?;
+        .offer::<TestScreenProgram>(tool("test_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer test_screen: {error:?}")))?;
+    builder
+        .offer::<ReadDiagnosticsProgram>(tool("read_diagnostics")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer read_diagnostics: {error:?}")))?;
+    builder
+        .offer::<ReadHistoryProgram>(tool("read_history")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer read_history: {error:?}")))?;
 
     if mode == SessionTools::Main {
         offer_studio_main_tools(&mut builder, programs, &workspace, branch)?;
@@ -672,8 +693,8 @@ fn build_acp_session(
     Ok(builder.build())
 }
 
-/// Offers Studio board, branch/history, offscreen sandbox, build-step, telemetry, and multi-agent orchestration tools
-/// exclusively to `Main` sessions.
+/// Offers the 3 Studio orchestrator tools exclusively to `Main` sessions (`manage_board`, `manage_agents`,
+/// `manage_git_links`).
 fn offer_studio_main_tools(
     builder: &mut SessionBuilder<AcpDriver>,
     programs: Ref<Blob>,
@@ -681,114 +702,17 @@ fn offer_studio_main_tools(
     branch: Symbol,
 ) -> Result<(), FaultError> {
     builder
-        .offer::<BoardScreens>(tool("list_screens")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer list_screens: {error:?}")))?;
+        .offer::<ManageBoardProgram>(tool("manage_board")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer manage_board: {error:?}")))?;
     builder
-        .offer::<PinScreenProgram>(tool("pin_screen")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer pin_screen: {error:?}")))?;
+        .offer::<ManageAgentsProgram>(tool("manage_agents")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer manage_agents: {error:?}")))?;
     builder
-        .offer::<UnpinScreenProgram>(tool("unpin_screen")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer unpin_screen: {error:?}")))?;
-    builder
-        .offer::<ReorderScreenProgram>(tool("reorder_screen")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer reorder_screen: {error:?}")))?;
-    builder
-        .offer::<ListBranchesProgram>(tool("list_branches")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer list_branches: {error:?}")))?;
-    builder
-        .offer::<CreateBranchProgram>(tool("create_branch")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer create_branch: {error:?}")))?;
-    builder
-        .offer::<CommitWorkspaceProgram>(tool("commit_workspace")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer commit_workspace: {error:?}")))?
-        .description(text!("{} Branch: `{branch}`.", CommitWorkspaceProgram::DOC))
-        .bind_input(field!(CommitWorkspace::tree), workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind commit_workspace input: {error:?}")))?;
-    builder
-        .offer::<ListLinksProgram>(tool("list_links")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer list_links: {error:?}")))?;
-    builder
-        .offer::<LinkBranchProgram>(tool("link_branch")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer link_branch: {error:?}")))?
-        .description(text!("{} Branch: `{branch}`.", LinkBranchProgram::DOC));
-    builder
-        .offer::<SyncLinkProgram>(tool("sync_link")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer sync_link: {error:?}")))?
-        .description(text!("{} Branch: `{branch}`.", SyncLinkProgram::DOC));
-    builder
-        .offer::<UnlinkBranchProgram>(tool("unlink_branch")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer unlink_branch: {error:?}")))?
-        .description(text!("{} Branch: `{branch}`.", UnlinkBranchProgram::DOC));
-    builder
-        .offer::<CommitLogProgram>(tool("commit_log")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer commit_log: {error:?}")))?;
-    builder
-        .offer::<ShowCommitProgram>(tool("show_commit")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer show_commit: {error:?}")))?;
-    builder
-        .offer::<ReadFileAtProgram>(tool("read_file_at")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer read_file_at: {error:?}")))?;
-    builder
-        .offer::<PlanCrateGraphProgram>(tool("plan_crate_graph")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer plan_crate_graph: {error:?}")))?
-        .bind_input(field!(PlanCrateGraph::tree), workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind plan_crate_graph input: {error:?}")))?;
-    builder
-        .offer::<RequestBuildProgram>(tool("request_build")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer request_build: {error:?}")))?
-        .bind_input(field!(RequestBuild::tree), workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind request_build input: {error:?}")))?;
-    builder
-        .offer::<WaitForBuildProgram>(tool("wait_for_build")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer wait_for_build: {error:?}")))?;
-    builder
-        .offer::<BuildStatusProgram>(tool("build_status")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer build_status: {error:?}")))?;
-    builder
-        .offer::<ReadRecentProgram>(tool("read_recent")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer read_recent: {error:?}")))?;
-    builder
-        .offer::<ActorLogsProgram>(tool("actor_logs")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer actor_logs: {error:?}")))?;
-    builder
-        .offer::<EngineStatsProgram>(tool("engine_stats")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer engine_stats: {error:?}")))?;
-    builder
-        .offer::<RenderStatsProgram>(tool("render_stats")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer render_stats: {error:?}")))?;
-    builder
-        .offer::<RecentStallsProgram>(tool("recent_stalls")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer recent_stalls: {error:?}")))?;
-    builder
-        .offer::<OpenUiSandboxProgram>(tool("open_ui_sandbox")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer open_ui_sandbox: {error:?}")))?;
-    builder
-        .offer::<OpenBuildUiSandboxProgram>(tool("open_build_ui_sandbox")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer open_build_ui_sandbox: {error:?}")))?;
-    builder
-        .offer::<InspectUiSandboxProgram>(tool("inspect_ui_sandbox")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer inspect_ui_sandbox: {error:?}")))?;
-    builder
-        .offer::<DriveUiSandboxProgram>(tool("sandbox_input")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer sandbox_input: {error:?}")))?;
-    builder
-        .offer::<CaptureUiSandboxProgram>(tool("capture_ui_sandbox")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer capture_ui_sandbox: {error:?}")))?;
-    builder
-        .offer::<CloseUiSandboxProgram>(tool("close_ui_sandbox")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer close_ui_sandbox: {error:?}")))?;
-    builder
-        .offer::<ListUiSandboxesProgram>(tool("list_ui_sandboxes")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer list_ui_sandboxes: {error:?}")))?;
-    builder
-        .offer::<SpawnAgentProgram>(tool("spawn_agent")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer spawn_agent: {error:?}")))?;
-    builder
-        .offer::<ListAgentsProgram>(tool("list_agents")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer list_agents: {error:?}")))?;
-    builder
-        .offer::<ReadAgentTranscriptProgram>(tool("read_agent_transcript")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer read_agent_transcript: {error:?}")))?;
+        .offer::<ManageGitLinksProgram>(tool("manage_git_links")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer manage_git_links: {error:?}")))?
+        .description(text!("{} Branch: `{branch}`.", ManageGitLinksProgram::DOC))
+        .bind_input(field!(ManageGitLinksInput::tree), workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind manage_git_links input: {error:?}")))?;
 
     Ok(())
 }

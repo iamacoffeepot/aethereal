@@ -350,8 +350,8 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 pub mod booting {
     use super::engine;
     use crate::runtime::{
-        ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, SabiSeed, Stage,
-        TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
+        ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, SabiSeed, SourceTools,
+        Stage, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
     };
     use crate::tests::{Bench, run};
     use crate::{Desk, VoidBackdrop};
@@ -544,7 +544,7 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<CorkBoard<Board>>()
-            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(CorkBoard<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -698,14 +698,14 @@ pub mod booting {
 
     #[test]
     fn the_agent_s_list_screens_reads_the_live_board_through_the_engine_s_tools() -> Result<(), Unheard> {
-        // Catches `BoardScreens` left out of the bundle, refused the tools effect it declares, or answering with
+        // Catches `ManageBoardProgram` left out of the bundle, refused the tools effect it declares, or answering with
         // anything but what the board itself lists: its own path, the window it spans, and each screen's actor path
         // beneath it.
         use aethereal_bloomery_journal::Cause;
         use aethereal_bloomery_program::{Fault, Requested, Transition};
-        use aethereal_bloomery_programs::BoardScreens;
+        use aethereal_bloomery_programs::{BoardAction, BoardOutput, ManageBoardInput, ManageBoardProgram};
         use aethereal_data::{ActorPath, PathSegment};
-        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
+        use aethereal_ui::PinLayer;
 
         let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
@@ -713,8 +713,8 @@ pub mod booting {
         let mut batch = Batch::new();
         let wasm = super::super::release::bundled_programs_wasm().expect("the programs bundle is built in");
         let bundle = batch.stage(&Blob(wasm.to_vec()))?;
-        let input = batch.stage(&ListScreens)?;
-        batch.event(&Requested::for_program::<BoardScreens>(bundle, input), Cause::Seed)?;
+        let input = batch.stage(&ManageBoardInput { action: BoardAction::List })?;
+        batch.event(&Requested::for_program::<ManageBoardProgram>(bundle, input), Cause::Seed)?;
         append(&mut harness, &batch)?;
 
         let ran = harness.wait_until(|harness| {
@@ -729,14 +729,16 @@ pub mod booting {
                 .iter()
                 .filter(|entry| entry.kind_key == Transition::KEY)
                 .filter_map(|entry| decode::<Transition>(&entry.payload).ok())
-                .find_map(|transition| transition.result_for::<BoardScreens>());
+                .find_map(|transition| transition.result_for::<ManageBoardProgram>());
 
             Ok(made)
         });
         let Ok(made) = ran else {
             panic!("the program made no result: {ran:?}");
         };
-        let listed: ScreenList = read_artifact(&mut harness, made)?;
+        let BoardOutput::Listed(listed) = read_artifact(&mut harness, made)? else {
+            panic!("ManageBoardProgram::List must return BoardOutput::Listed");
+        };
 
         let board = harness.root::<CorkBoard<Board>>();
         let board_path = ActorPath::from_root(&PathSegment::new(CorkBoard::<Board>::NAME, &()));
@@ -756,50 +758,52 @@ pub mod booting {
 
     #[test]
     fn the_agent_s_inspect_tools_forward_logs_stats_and_capture_frame() -> Result<(), Unheard> {
-        // Catches `ReadRecentProgram`, `EngineStatsProgram`, and `CaptureFrameProgram` left out of the programs
-        // bundle, mis-wired against `ToolsEffects`, or dropping the PNG blob from `CaptureFrameProgram`'s
-        // `MediaResult`.
+        // Catches `ReadDiagnosticsProgram` and `InspectScreenProgram` left out of the programs bundle, mis-wired
+        // against `ToolsEffects`, or dropping the PNG blob from `InspectScreenProgram`'s multimodal `MediaResult`.
         use aethereal_bloomery_journal::Cause;
         use aethereal_bloomery_llm::{MediaResult, MediaType};
         use aethereal_bloomery_program::{Fault, Requested, Transition};
         use aethereal_bloomery_programs::{
-            CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
+            DiagnosticsOutput, DiagnosticsQuery, InspectScreenInput, InspectScreenProgram, InspectTarget,
+            ReadDiagnosticsInput, ReadDiagnosticsProgram,
         };
-        use aethereal_data::{Budget, Schema as _, SchemaNodes, from_bytes, from_json, text};
+        use aethereal_data::text;
         use aethereal_render::Capture;
-        use aethereal_tools::{
-            Call, Called, EngineFigures, Offer, Offered, ReadEngineStats, ReadRecent, ReadRecentStalls, RecentLog,
-            RecentStallsReport, ToolSheet, Tooling,
-        };
+        use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tooling};
 
         let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
 
-        // Offer a stand-in `capture_frame` worker on `Tools` so we verify `CaptureFrameProgram`'s PNG staging and
+        // Offer a stand-in `capture_frame` worker on `Tools` so we verify `InspectScreenProgram`'s PNG staging and
         // `MediaResult` output without needing a hardware GPU adapter.
-        let tools_root = harness.root::<Tools>();
+        let tools = harness.root::<Tools>();
         let worker = harness.protocol::<Tooling>();
-        let offered = harness.ask(tools_root, &Offer { tools: vec![ToolSheet::of_spec::<Capture>()], worker })?;
-        assert_eq!(harness.answer(offered)?, Answered::Yes(Offered::Yes));
-
-        let capture_bytes =
-            from_json(&SchemaNodes::of(&Capture::SHAPE), r#"{"window":"0","longest":256}"#, &mut Budget::new(1024))
-                .unwrap_or_else(|error| panic!("capture input encodes from JSON: {error}"));
-        let capture_input: Capture = from_bytes(&capture_bytes, &mut Budget::new(1024))
-            .unwrap_or_else(|error| panic!("capture input decodes from bytes: {error}"));
+        let offer = harness.ask(tools, &Offer { tools: vec![ToolSheet::of_spec::<Capture>()], worker })?;
+        assert_eq!(harness.answer(offer)?, Answered::Yes(Offered::Yes));
 
         let mut batch = Batch::new();
         let wasm = super::super::release::bundled_programs_wasm().expect("the programs bundle is built in");
         let bundle = batch.stage(&Blob(wasm.to_vec()))?;
-        let recent_in = batch.stage(&ReadRecent { since: None, level: None, contains: None, most: Some(5) })?;
-        let stats_in = batch.stage(&ReadEngineStats { most: Some(4) })?;
-        let stalls_in =
-            batch.stage(&ReadRecentStalls { order: None, detail: None, most: Some(4), min_millis: None })?;
-        let capture_in = batch.stage(&capture_input)?;
-        batch.event(&Requested::for_program::<ReadRecentProgram>(bundle, recent_in), Cause::Seed)?;
-        batch.event(&Requested::for_program::<EngineStatsProgram>(bundle, stats_in), Cause::Seed)?;
-        batch.event(&Requested::for_program::<RecentStallsProgram>(bundle, stalls_in), Cause::Seed)?;
-        batch.event(&Requested::for_program::<CaptureFrameProgram>(bundle, capture_in), Cause::Seed)?;
+        let recent_in = batch.stage(&ReadDiagnosticsInput {
+            query: DiagnosticsQuery::RecentEvents { since: None, level: None, contains: None, most: Some(5) },
+        })?;
+        let stats_in = batch.stage(&ReadDiagnosticsInput { query: DiagnosticsQuery::EngineStats { most: Some(4) } })?;
+        let stalls_in = batch.stage(&ReadDiagnosticsInput {
+            query: DiagnosticsQuery::RecentStalls { order: None, detail: None, most: Some(4), min_millis: None },
+        })?;
+        let capture_in = batch.stage(&InspectScreenInput {
+            target: InspectTarget::Live { screen: None, window: None },
+            include_tree: Some(false),
+            include_screenshot: Some(true),
+            crop: None,
+            longest: None,
+            focus_path: None,
+            include_non_interactive: None,
+        })?;
+        batch.event(&Requested::for_program::<ReadDiagnosticsProgram>(bundle, recent_in), Cause::Seed)?;
+        batch.event(&Requested::for_program::<ReadDiagnosticsProgram>(bundle, stats_in), Cause::Seed)?;
+        batch.event(&Requested::for_program::<ReadDiagnosticsProgram>(bundle, stalls_in), Cause::Seed)?;
+        batch.event(&Requested::for_program::<InspectScreenProgram>(bundle, capture_in), Cause::Seed)?;
         append(&mut harness, &batch)?;
 
         let png_bytes = b"\x89PNG-test-frame".to_vec();
@@ -821,28 +825,140 @@ pub mod booting {
                 .filter(|entry| entry.kind_key == Transition::KEY)
                 .filter_map(|entry| decode::<Transition>(&entry.payload).ok())
                 .collect();
-            let recent = transitions.iter().find_map(Transition::result_for::<ReadRecentProgram>);
-            let stats = transitions.iter().find_map(Transition::result_for::<EngineStatsProgram>);
-            let stalls = transitions.iter().find_map(Transition::result_for::<RecentStallsProgram>);
-            let capture = transitions.iter().find_map(Transition::result_for::<CaptureFrameProgram>);
+            let diag_refs: Vec<_> =
+                transitions.iter().filter_map(Transition::result_for::<ReadDiagnosticsProgram>).collect();
+            let capture = transitions.iter().find_map(Transition::result_for::<InspectScreenProgram>);
 
-            Ok(recent.zip(stats).zip(stalls).zip(capture).map(|(((r, s), st), c)| (r, s, st, c)))
+            if diag_refs.len() == 3 {
+                Ok(capture.map(|cap| (diag_refs, cap)))
+            } else {
+                Ok(None)
+            }
         });
-        let Ok((recent_ref, stats_ref, stalls_ref, capture_ref)) = ran else {
+        let Ok((diag_refs, capture_ref)) = ran else {
             panic!("inspect programs did not settle: {ran:?}");
         };
-        let recent: RecentLog = read_artifact(&mut harness, recent_ref)?;
-        assert!(recent.next > 0 || recent.entries.is_empty());
-        let stats: EngineFigures = read_artifact(&mut harness, stats_ref)?;
-        assert!(stats.blobs.most > 0);
-        let stalls: RecentStallsReport = read_artifact(&mut harness, stalls_ref)?;
-        assert!(stalls.recorded_turns > 0);
+        let mut saw_recent = false;
+        let mut saw_stats = false;
+        let mut saw_stalls = false;
+        for diag_ref in diag_refs {
+            let output: DiagnosticsOutput = read_artifact(&mut harness, diag_ref)?;
+            match output {
+                DiagnosticsOutput::RecentEvents(recent) => {
+                    assert!(recent.next > 0 || recent.entries.is_empty());
+                    saw_recent = true;
+                }
+                DiagnosticsOutput::EngineStats(stats) => {
+                    assert!(stats.blobs.most > 0);
+                    saw_stats = true;
+                }
+                DiagnosticsOutput::RecentStalls(stalls) => {
+                    assert!(stalls.recorded_turns > 0);
+                    saw_stalls = true;
+                }
+                other => panic!("unexpected diagnostics output: {other:?}"),
+            }
+        }
+        assert!(saw_recent && saw_stats && saw_stalls, "all 3 diagnostics queries settled");
+
         let media: MediaResult = read_artifact(&mut harness, capture_ref)?;
-        assert_eq!(media.text, text!("640x480"));
+        assert!(media.text.as_str().contains("640x480"), "report JSON carries capture dimensions: {}", media.text);
         assert_eq!(media.attachments.len(), 1);
         assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);
         let stored_png: Blob = read_artifact(&mut harness, media.attachments[0].data)?;
         assert_eq!(stored_png.0, png_bytes);
+
+        Ok(())
+    }
+
+    #[test]
+    fn apply_tree_edits_stages_new_tree_durably_in_real_journal_without_malformed_append() -> Result<(), Unheard> {
+        // Regression test for the live-benchmark `Yes(Malformed)` bug where `ApplyTreeEditsJob` tried to append an
+        // eventless `Batch` to `Journal`. Verifies `apply_tree_edits` succeeds against a real `Journal` + `SourceTools`
+        // and that `Journal::ReadArtifact` reads both `new_tree` and the modified file blob immediately afterwards.
+        use aethereal_bloomery_journal::{ArtifactRead, ReadArtifact};
+        use aethereal_bloomery_programs::{ApplyTreeEdits, FilePatch, TreeEditsApplied};
+        use aethereal_bloomery_tree::programs::FileEdit;
+        use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
+        use aethereal_data::{Budget, from_bytes, text, to_bytes};
+        use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec};
+
+        let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        // Seed a real base tree into the journal so `SourceTools` reads it through `Vault`.
+        let mut seed_batch = Batch::new();
+        let initial_blob = seed_batch.stage(&Blob(
+            b"initial
+"
+            .to_vec(),
+        ))?;
+        let initial_tree = seed_batch
+            .stage(&Tree::new(BTreeMap::from([(Name::parse("seed.txt").expect("name"), Node::File(initial_blob))])))?;
+        let main_commit_ref = seed_batch.stage(&Commit {
+            tree: initial_tree,
+            parents: Vec::new(),
+            message: text!("seed"),
+            author: None,
+        })?;
+        seed_batch.event(
+            &aethereal_bloomery_journal::HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit_ref.erase() },
+            aethereal_bloomery_journal::Cause::Seed,
+        )?;
+        append(&mut harness, &seed_batch)?;
+        let main_commit: Commit = read_artifact(&mut harness, main_commit_ref)?;
+
+        let tools = harness.root::<Tools>();
+        let list_ask = harness.ask(tools, &ListTools)?;
+        let Answered::Yes(sheets) = harness.answer(list_ask)? else {
+            panic!("ListTools answered");
+        };
+
+        let request = ApplyTreeEdits {
+            tree: main_commit.tree,
+            edits: vec![FilePatch {
+                path: TreePath::from_text(text!("apply_edits_regression.txt")).expect("path"),
+                edit: FileEdit::Write { content: text!("hello from real vault staging\n") },
+            }],
+        };
+        let payload = harness.put(to_bytes(&request)?)?;
+        let call_ask = harness.ask(
+            tools,
+            &CallTool {
+                revision: sheets.revision,
+                tool: Str::from_static(<ApplyTreeEdits as ToolSpec>::NAME),
+                input: payload,
+                caller: Caller::Owner,
+            },
+        )?;
+        let reply = harness.answer(call_ask)?;
+        let Answered::Yes(Called::Output(out_bytes)) = reply else {
+            panic!("apply_tree_edits must succeed against a real Journal without Yes(Malformed), got: {reply:?}");
+        };
+        let raw_out = harness.read(&out_bytes).expect("read output bytes").to_vec();
+        let applied: TreeEditsApplied = from_bytes(&raw_out, &mut Budget::new(1 << 20))?;
+        assert_eq!(applied.edits_applied, 1);
+        assert_ne!(applied.new_tree, main_commit.tree);
+
+        // Verify `Journal::ReadArtifact` reads both `new_tree` and the newly written file blob directly from Vault.
+        let journal = harness.root::<Journal>();
+        let read_tree = harness.ask(journal, &ReadArtifact { digest: applied.new_tree.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload: tree_bytes, .. }) = harness.answer(read_tree)? else {
+            panic!("Journal must read staged new_tree immediately");
+        };
+        let tree_raw = harness.read(&tree_bytes).expect("tree bytes").to_vec();
+        let tree_val: Tree = decode(&tree_raw).expect("decode new_tree");
+        let name = Name::parse("apply_edits_regression.txt").expect("name");
+        let Some(Node::File(blob_ref)) = tree_val.get(&name) else {
+            panic!("new_tree contains apply_edits_regression.txt");
+        };
+        let read_blob = harness.ask(journal, &ReadArtifact { digest: blob_ref.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload: blob_bytes, .. }) = harness.answer(read_blob)? else {
+            panic!("Journal must read staged file blob immediately");
+        };
+        let blob_raw = harness.read(&blob_bytes).expect("blob bytes").to_vec();
+        let blob_val: Blob = decode(&blob_raw).expect("decode blob");
+        assert_eq!(blob_val.0.as_slice(), b"hello from real vault staging\n");
 
         Ok(())
     }
@@ -1074,9 +1190,8 @@ pub mod booting {
         use aethereal_bloomery_program::{
             BundleDescribed, BundleManifest, DescribeBundle, Program as _, Requested, Transition,
         };
-        use aethereal_bloomery_programs::{BoardScreens, SubmitPatchProgram};
+        use aethereal_bloomery_programs::{BoardAction, ManageBoardInput, ManageBoardProgram, SubmitPatchProgram};
         use aethereal_data::{FixedStr, Kind};
-        use aethereal_ui::ListScreens;
 
         let vault = Arc::new(Memory::default());
         let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY).expect("valid tree key");
@@ -1119,7 +1234,7 @@ pub mod booting {
             "existing open session tool offer upgraded to refreshed bundle"
         );
 
-        // Verify Driver describes SubmitPatchProgram and runs BoardScreens directly from the refreshed journal bundle.
+        // Verify Driver describes SubmitPatchProgram and runs ManageBoardProgram directly from the refreshed journal bundle.
         let driver = harness.root::<Driver>();
         let asked = harness.ask(driver, &DescribeBundle { bundle: refreshed_prog_ref })?;
         let Answered::Yes(BundleDescribed::Found { manifest }) = harness.answer(asked)? else {
@@ -1135,8 +1250,8 @@ pub mod booting {
         let journal = harness.root::<Journal>();
         let current_head = entries_after.last().map_or(Seq::ZERO, |entry| entry.seq);
         let mut run_batch = Batch::new();
-        let input = run_batch.stage(&ListScreens)?;
-        run_batch.event(&Requested::for_program::<BoardScreens>(refreshed_prog_ref, input), Cause::Seed)?;
+        let input = run_batch.stage(&ManageBoardInput { action: BoardAction::List })?;
+        run_batch.event(&Requested::for_program::<ManageBoardProgram>(refreshed_prog_ref, input), Cause::Seed)?;
         let run_bytes = harness.put(to_bytes(&run_batch)?)?;
         let asked = harness.ask(journal, &Append { expect_head: current_head, batch: run_bytes })?;
         assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
@@ -1148,7 +1263,7 @@ pub mod booting {
                 .iter()
                 .filter(|entry| entry.kind_key == Transition::KEY)
                 .filter_map(|entry| decode::<Transition>(&entry.payload).ok())
-                .find_map(|transition| Transition::result_for::<BoardScreens>(&transition));
+                .find_map(|transition| Transition::result_for::<ManageBoardProgram>(&transition));
             Ok(result)
         });
         assert!(ran.is_ok(), "refreshed bundled program executed via Driver: {ran:?}");

@@ -32,7 +32,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{BindStageActor, BoardStage, StageBus};
+use aethereal_bloomery_stage::{BindStageActor, BoardStage, StageBus, StageRuntimeFault};
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
 use aethereal_data::{
@@ -438,13 +438,18 @@ impl<D: DefaultPins> Boot<D> {
         })
     }
 
-    /// The board's word: once it is ready, records its default screens and asks the engine's tools for their list.
+    /// The board's word: once it is ready, records its default screens and asks the engine's tools for their list;
+    /// once running, forwards faulted pinned board screens to [`StageBus`] as visible [`StageRuntimeFault`] notices.
     #[tell]
     fn board_event(
         &mut self,
         event: BoardEvent,
         turn: &mut Turn<'_, Self, ActorRef<CorkBoard<D>>>,
     ) -> Result<(), Fault> {
+        if let Some(fault) = board_screen_fault_notice(&event) {
+            let _ = turn.to(path::<StageBus>(())).send(&fault);
+            return Ok(());
+        }
         if self.stage != Stage::WaitingBoard {
             return Ok(());
         }
@@ -1053,5 +1058,57 @@ impl<D: DefaultPins> Boot<D> {
         self.stage = Stage::Prewarming;
 
         Ok(())
+    }
+}
+
+/// Converts a faulted [`BoardEvent::ScreenEnded`] on [`PinLayer::Board`] into a visible [`StageRuntimeFault`] notice.
+fn board_screen_fault_notice(event: &BoardEvent) -> Option<StageRuntimeFault> {
+    let BoardEvent::ScreenEnded { name, kind, layer: PinLayer::Board, faulted: true } = event else {
+        return None;
+    };
+    let detail = text!(
+        "Pinned stage `{}` ({}) crashed and exited (`ScreenEnded {{ faulted: true }}`). Inspect `read_diagnostics` for the guest wasm trap or actor log.",
+        name.key().as_str(),
+        kind.as_str(),
+    );
+    Some(StageRuntimeFault { seq: 0, source: text!("stage {}", name.key().as_str()), detail })
+}
+
+#[cfg(test)]
+mod board_event_tests {
+    use super::board_screen_fault_notice;
+    use aethereal_data::KindName;
+    use aethereal_ui::{BoardEvent, PinLayer, PinName};
+
+    #[test]
+    fn faulted_board_screen_ended_emits_stage_runtime_fault() {
+        // Catches `Boot::board_event` ignoring `BoardEvent::ScreenEnded { faulted: true }`, which allowed trapped
+        // project stages to disappear silently into Void with no error banner.
+        let event = BoardEvent::ScreenEnded {
+            name: PinName::new("stage-1"),
+            kind: KindName::new("bloomery.llm_deck"),
+            layer: PinLayer::Board,
+            faulted: true,
+        };
+        let fault = board_screen_fault_notice(&event).expect("faulted board stage must produce StageRuntimeFault");
+        assert_eq!(fault.source.as_str(), "stage stage-1");
+        assert!(fault.detail.as_str().contains("stage-1"));
+        assert!(fault.detail.as_str().contains("bloomery.llm_deck"));
+
+        let clean_exit = BoardEvent::ScreenEnded {
+            name: PinName::new("stage-1"),
+            kind: KindName::new("bloomery.llm_deck"),
+            layer: PinLayer::Board,
+            faulted: false,
+        };
+        assert!(board_screen_fault_notice(&clean_exit).is_none(), "clean exit must not emit runtime fault");
+
+        let top_layer = BoardEvent::ScreenEnded {
+            name: PinName::new("desk"),
+            kind: KindName::new("bloomery.desk"),
+            layer: PinLayer::Top,
+            faulted: true,
+        };
+        assert!(board_screen_fault_notice(&top_layer).is_none(), "non-Board layers are handled separately");
     }
 }

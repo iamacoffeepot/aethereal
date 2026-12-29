@@ -649,9 +649,9 @@ fn settled_phrase(phases: &[PhaseSegment], calls: &[ToolCall]) -> Str {
 /// Classifies a bare (MCP-prefix-stripped) tool name into a [`PhaseKind`].
 fn classify_phase(bare: &str) -> PhaseKind {
     match bare {
-        "read_file" | "read_file_at" | "list_tree" | "list_resources" | "read_recent" | "actor_logs"
-        | "engine_stats" | "render_stats" | "recent_stalls" | "commit_log" | "show_commit" | "diff_trees"
-        | "view_file" => PhaseKind::Read,
+        "read_file" | "read_file_at" | "list_tree" | "list_resources" | "read_diagnostics" | "read_history"
+        | "read_recent" | "actor_logs" | "engine_stats" | "render_stats" | "recent_stalls" | "commit_log"
+        | "show_commit" | "diff_trees" | "view_file" => PhaseKind::Read,
         "search_tree" | "grep" | "grep_search" | "find_by_name" | "search_files" | "search" => PhaseKind::Search,
         "edit_file"
         | "write_file"
@@ -662,7 +662,8 @@ fn classify_phase(bare: &str) -> PhaseKind {
         | "delete_file" => PhaseKind::Edit,
         "request_build" | "wait_for_build" | "publish_build" | "plan_crate_graph" | "deploy_crate" | "build_crate"
         | "cargo_build" | "cargo_test" => PhaseKind::Build,
-        "open_ui_sandbox"
+        "test_screen"
+        | "open_ui_sandbox"
         | "open_build_ui_sandbox"
         | "inspect_ui_sandbox"
         | "sandbox_input"
@@ -671,10 +672,10 @@ fn classify_phase(bare: &str) -> PhaseKind {
         | "list_ui_sandboxes" => PhaseKind::Sandbox,
         "submit_patch" => PhaseKind::Patch,
         "commit_workspace" => PhaseKind::Commit,
-        "git_pull" | "pull_git" | "git_push" | "push_git" | "git_fetch" | "git_status" | "add_git_remote"
-        | "remove_git_remote" | "list_branches" | "create_branch" => PhaseKind::Git,
-        "capture_frame" | "capture_stage" => PhaseKind::Capture,
-        "spawn_worker" | "list_workers" => PhaseKind::Worker,
+        "manage_git_links" | "git_pull" | "pull_git" | "git_push" | "push_git" | "git_fetch" | "git_status"
+        | "add_git_remote" | "remove_git_remote" | "list_branches" | "create_branch" => PhaseKind::Git,
+        "inspect_screen" | "capture_frame" | "capture_stage" => PhaseKind::Capture,
+        "manage_agents" | "spawn_worker" | "list_workers" => PhaseKind::Worker,
         _ => classify_domain_fallback(bare),
     }
 }

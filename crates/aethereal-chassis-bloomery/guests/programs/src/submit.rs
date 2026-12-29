@@ -1,10 +1,13 @@
-//! Gated patch submission program (`submit_patch`): commits the workspace onto the session feature branch, plans and
-//! compiles `crate_dir` via Sabi, diffs the committed tree against `engine/main`, and hands the built patch to the host
-//! `QueueBridge` via `enqueue_patch` so it enters Ready to Review without mutating `engine/main` or `engine/deployed`.
+//! Unified patch build, offscreen preview audit, and Review Queue submission program (`submit_patch`): applies optional
+//! inline file edits, auto-infers `crate_dir` when omitted, commits onto the session feature branch, compiles via Sabi,
+//! and according to [`SubmitMode`] either returns build diagnostics (`CheckOnly`), runs an offscreen layout/contrast
+//! audit (`Preview`), or diffs against `engine/main` and enqueues into Ready to Review (`Submit`) without mutating
+//! `engine/main` or `engine/deployed`.
 
 use crate::branch::{CommitWorkspace, ListBranches, WorkspaceCommitted};
 use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
 use crate::deploy::{DeployPin, cap_diagnostics};
+use crate::sandbox::OpenBuildUiSandbox;
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq, StageId};
@@ -13,8 +16,9 @@ use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, FileEdit, diff_trees_in, find_enclosing_crate_dir};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_tools::ToolSpec;
+use aethereal_ui::{CloseUiSandbox, InspectUiSandbox, ScreenInspected};
 use alloc::vec::Vec;
 
 /// Maximum unified diff lines carried per queued patch into the Review UI.
@@ -112,86 +116,12 @@ pub enum PatchEnqueued {
 
 impl ToolSpec for EnqueuePatch {
     const NAME: &'static str = "enqueue_patch";
-    const DOC: &'static str = "Queues a compiled branch patch and its unified diff against `engine/main` into Bloomery's Ready to Review queue without publishing live or mutating `engine/main`.";
+    const DOC: &'static str = "Queues a compiled branch patch and its unified diff against `engine/main` into                                Bloomery's Ready to Review queue without publishing live or mutating `engine/main`.";
     type Input = Self;
     type Output = PatchEnqueued;
 }
 
-/// Input of `submit_patch`: commit the workspace onto `branch`, compile `crate_dir` via Sabi, diff against
-/// `engine/main`, and enqueue the verified patch for user review.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.build_tools.submit_patch")]
-pub struct SubmitPatch {
-    /// The workspace tree to commit and build (bound automatically to the session's workspace slot).
-    pub tree: Ref<Tree>,
-    /// Feature branch to commit onto (`branch/<name>`, never `engine/main`).
-    pub branch: Str,
-    /// Crate directory in the tree holding its `Cargo.toml` (for example
-    /// `crates/aethereal-chassis-bloomery/guests/my_screen`).
-    pub crate_dir: Str,
-    /// Short title describing this patch in the Queue drawer and Full-Stage Review header.
-    pub title: Str,
-    /// Optional summary shown in the Full-Stage Review executive summary card.
-    pub summary: Option<Str>,
-    /// Optional target stage identifier; resolved from the session's agent scope or build target when omitted.
-    pub stage: Option<StageId>,
-    /// Optional board pin to apply when the user previews or merges a new screen crate.
-    pub pin: Option<DeployPin>,
-    /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
-    pub timeout_millis: Option<u32>,
-    /// Optional pre-built completed Sabi build sequence number to queue directly (skips re-planning and re-compiling).
-    pub build: Option<Seq>,
-    /// Optional explicit semantic-fingerprint discharges when keeping flagged `sabi-attention` findings intentionally.
-    pub attention_discharges: Option<Vec<AttentionDischargeInput>>,
-}
-
-/// Outcome of `submit_patch`: queued for review, failed during Sabi compilation with full diagnostics, or timed out.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.build_tools.patch_submitted")]
-pub enum PatchSubmitted {
-    /// The crate committed, compiled cleanly, diffed against `engine/main`, and entered Ready to Review.
-    Queued {
-        patch_id: u64,
-        stage: StageId,
-        commit: Ref<Commit>,
-        tree: Ref<Tree>,
-        changed: bool,
-        build: Seq,
-        cached_steps: u32,
-        ran_steps: u32,
-        diagnostics: Str,
-        files_touched: Str,
-        clean: bool,
-    },
-    /// Sabi compilation failed; nothing was queued. Fix the crate and call `submit_patch` again.
-    BuildFailed {
-        commit: Ref<Commit>,
-        tree: Ref<Tree>,
-        changed: bool,
-        build: Seq,
-        failed_crate: Str,
-        detail: Str,
-        diagnostics: Str,
-    },
-    /// One or more `sabi-attention` `Defect` frames remain open; fix them or re-submit with explicit discharges.
-    NeedsAttention {
-        commit: Ref<Commit>,
-        tree: Ref<Tree>,
-        changed: bool,
-        build: Seq,
-        open_defects: u32,
-        open_hotspots: u32,
-        findings_card: Str,
-    },
-    /// The build did not finish within `timeout_millis`; call `wait_for_build` with `build` to continue waiting.
-    TimedOut { commit: Ref<Commit>, tree: Ref<Tree>, changed: bool, build: Seq },
-}
-
-/// `submit_patch`, the gated compound program offered to Desk coding sessions in place of unrestricted live deploy.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SubmitPatchProgram;
-
-/// One file edit inside [`EditAndPreview`] or [`ApplyTreeEdits`].
+/// One file edit inside [`SubmitPatch`] or [`ApplyTreeEdits`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.file_patch")]
 pub struct FilePatch {
@@ -232,66 +162,153 @@ impl ToolSpec for ApplyTreeEdits {
     type Output = TreeEditsApplied;
 }
 
-/// Input of `edit_and_preview`: apply one or more workspace file edits, auto-infer `crate_dir` when omitted, commit
-/// onto `branch`, compile via Sabi, diff against `engine/main`, and queue the verified patch into Ready to Review in
-/// one tool call.
+/// Execution mode for `submit_patch`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.submit_mode")]
+pub enum SubmitMode {
+    /// Compile via Sabi and return diagnostics and build sequence number without enqueuing to Review Queue.
+    CheckOnly,
+    /// Compile via Sabi and run an offscreen layout/contrast audit without enqueuing to Review Queue.
+    Preview,
+    /// Compile via Sabi, diff against `engine/main`, and enqueue into Ready to Review (default).
+    #[default]
+    Submit,
+}
+
+/// Input of `submit_patch`: apply optional inline `edits`, auto-infer `crate_dir` when omitted, commit onto `branch`,
+/// compile via Sabi, and check, preview-audit, or enqueue into Ready to Review.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.build_tools.edit_and_preview")]
-pub struct EditAndPreview {
-    /// Workspace tree to edit and build (bound automatically to the session's workspace slot).
+#[kind(name = "bloomery.build_tools.submit_patch")]
+pub struct SubmitPatch {
+    /// Workspace tree to edit, commit, and build (bound automatically to the session's workspace slot).
     pub tree: Ref<Tree>,
     /// Feature branch to commit onto (`branch/<name>`, never `engine/main`).
     pub branch: Str,
-    /// Ordered file edits to apply before building (may be empty if the workspace was already edited).
-    pub edits: Vec<FilePatch>,
-    /// Optional crate directory holding `Cargo.toml`; auto-inferred from the first edited path when omitted.
+    /// Optional ordered file edits to apply before committing and building.
+    pub edits: Option<Vec<FilePatch>>,
+    /// Optional crate directory holding `Cargo.toml`; auto-inferred from edited files or branch diff when omitted.
     pub crate_dir: Option<Str>,
+    /// Execution mode (`CheckOnly`, `Preview`, or `Submit`; defaults to `Submit`).
+    pub mode: Option<SubmitMode>,
     /// Optional short patch title for Ready to Review; defaults to `Update <crate>`.
     pub title: Option<Str>,
     /// Optional executive summary for Full-Stage Review.
     pub summary: Option<Str>,
-    /// Optional target stage identifier.
+    /// Optional target stage identifier; resolved from the session's agent scope or build target when omitted.
     pub stage: Option<StageId>,
-    /// Optional board pin for a new screen crate.
+    /// Optional board pin to apply when the user previews or merges a new screen crate.
     pub pin: Option<DeployPin>,
+    /// Optional actor kind name for `Preview` offscreen audit (inferred from `pin.kind` or `bloomery.<crate>` when omitted).
+    pub preview_kind: Option<KindName>,
+    /// Optional offscreen viewport width in pixels for `Preview` (defaults to 1280).
+    pub preview_width: Option<u32>,
+    /// Optional offscreen viewport height in pixels for `Preview` (defaults to 720).
+    pub preview_height: Option<u32>,
     /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
     pub timeout_millis: Option<u32>,
+    /// Optional pre-built completed Sabi build sequence number to reuse (skips re-planning and re-compiling).
+    pub build: Option<Seq>,
     /// Optional explicit semantic-fingerprint discharges when keeping flagged `sabi-attention` findings intentionally.
     pub attention_discharges: Option<Vec<AttentionDischargeInput>>,
 }
 
-/// Result of `edit_and_preview`: always returns the updated `new_tree` (so the workspace slot advances even on build
-/// failure) alongside the [`PatchSubmitted`] build/queue outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.build_tools.edit_and_preview_output")]
-pub struct EditAndPreviewOutput {
-    /// Workspace tree after applying `edits` (bound back to the session's workspace slot).
+/// Outcome of `submit_patch`.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.build_tools.patch_submitted")]
+pub enum PatchSubmitted {
+    /// `CheckOnly`: crate committed and compiled cleanly; nothing was enqueued.
+    Checked {
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        cached_steps: u32,
+        ran_steps: u32,
+        diagnostics: Str,
+    },
+    /// `Preview`: crate compiled cleanly and ran an offscreen layout/contrast audit; nothing was enqueued.
+    Previewed {
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        cached_steps: u32,
+        ran_steps: u32,
+        diagnostics: Str,
+        preview_kind: KindName,
+        audit: ScreenInspected,
+    },
+    /// `Submit`: crate committed, compiled cleanly, diffed against `engine/main`, and entered Ready to Review.
+    Queued {
+        patch_id: u64,
+        stage: StageId,
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        cached_steps: u32,
+        ran_steps: u32,
+        diagnostics: Str,
+        files_touched: Str,
+        clean: bool,
+    },
+    /// Sabi compilation failed; nothing was queued. Inline edits remain in the workspace for retry.
+    BuildFailed {
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        failed_crate: Str,
+        detail: Str,
+        diagnostics: Str,
+    },
+    /// One or more `sabi-attention` `Defect` frames remain open; fix them or re-submit with explicit discharges.
+    NeedsAttention {
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        open_defects: u32,
+        open_hotspots: u32,
+        findings_card: Str,
+    },
+    /// The build did not finish within `timeout_millis`; re-call `submit_patch` with `build` to continue waiting.
+    TimedOut { commit: Ref<Commit>, tree: Ref<Tree>, changed: bool, build: Seq },
+}
+
+/// Result of `submit_patch`: always returns `new_tree` (bound back to the workspace slot so `BuildFailed` retries
+/// preserve inline edits) alongside `edits_applied`, resolved `crate_dir`, and the [`PatchSubmitted`] outcome.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.build_tools.submit_patch_output")]
+pub struct SubmitPatchOutput {
+    /// Workspace tree after applying any inline `edits` (bound back to the session's workspace slot).
     pub new_tree: Ref<Tree>,
-    /// Number of files modified by `edits` in this call.
+    /// Number of files modified by inline `edits` in this call.
     pub edits_applied: u32,
     /// Resolved crate directory built by Sabi.
     pub crate_dir: Str,
-    /// Commit, build, diff, and Ready-to-Review queue outcome.
+    /// Compilation, preview audit, or Ready-to-Review queue outcome.
     pub outcome: PatchSubmitted,
 }
 
-/// Single-call compound edit + build + queue-for-review program (`edit_and_preview`).
+/// Unified build, offscreen preview audit, and Review Queue submission program (`submit_patch`).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EditAndPreviewProgram;
+pub struct SubmitPatchProgram;
 
-impl Program for EditAndPreviewProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.edit_and_preview");
-    const DOC: &'static str = "Apply file `edits`, infer `crate_dir` if omitted, commit to `branch`, compile via                                Sabi, diff against `engine/main`, and queue into Ready to Review in one call. Never                                mutates `engine/main`. Returns full compiler `diagnostics` on `BuildFailed` while                                keeping your edits in the workspace.";
+impl Program for SubmitPatchProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
+    const DOC: &'static str = "Apply optional inline `edits`, infer `crate_dir` when omitted, commit to `branch`,                                compile via Sabi, and according to `mode` either check compile diagnostics                                (`CheckOnly`), run an offscreen layout/contrast audit (`Preview`), or diff against                                `engine/main` and enqueue into Ready to Review (`Submit`, default). Never mutates                                `engine/main`; preserves edits in the workspace on `BuildFailed` for retry.";
 
     type Mode = Sampled<(CallToolRequest,)>;
-    type Input = EditAndPreview;
-    type Result = EditAndPreviewOutput;
+    type Input = SubmitPatch;
+    type Result = SubmitPatchOutput;
 
-    async fn run(&self, input: &EditAndPreview, env: &mut Env<Self::Mode>) -> Result<EditAndPreviewOutput, FaultError> {
-        let (current_tree, edits_applied, inferred_crate_dir) = if input.edits.is_empty() {
+    async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<SubmitPatchOutput, FaultError> {
+        let pending_edits = input.edits.as_deref().unwrap_or(&[]);
+        let (current_tree, edits_applied, inferred_crate_dir) = if pending_edits.is_empty() {
             (input.tree, 0, None)
         } else {
-            let apply_req = ApplyTreeEdits { tree: input.tree, edits: input.edits.clone() };
+            let apply_req = ApplyTreeEdits { tree: input.tree, edits: pending_edits.to_vec() };
             let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
             (applied.new_tree, applied.edits_applied, applied.inferred_crate_dir)
         };
@@ -305,39 +322,9 @@ impl Program for EditAndPreviewProgram {
             Some(dir) => dir,
             None => infer_crate_dir_from_diff(env, current_tree).await?,
         };
-        let title = input
-            .title
-            .as_ref()
-            .and_then(clean_non_empty)
-            .unwrap_or_else(|| text!("Update {}", crate_dir_leaf(&crate_dir)));
-        let request = SubmitPatch {
-            tree: current_tree,
-            branch: input.branch.clone(),
-            crate_dir: crate_dir.clone(),
-            title,
-            summary: input.summary.clone(),
-            stage: input.stage,
-            pin: input.pin.clone(),
-            timeout_millis: input.timeout_millis,
-            build: None,
-            attention_discharges: input.attention_discharges.clone(),
-        };
-        let outcome = run_submit_patch(&request, env).await?;
 
-        Ok(EditAndPreviewOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
-    }
-}
-
-impl Program for SubmitPatchProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
-    const DOC: &'static str = "Commit workspace to `branch`, compile `crate_dir` via Sabi, diff against                                `engine/main`, and queue into Ready to Review. Never mutates `engine/main`. Returns                                `BuildFailed` with compiler `diagnostics` on error.";
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = SubmitPatch;
-    type Result = PatchSubmitted;
-
-    async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<PatchSubmitted, FaultError> {
-        run_submit_patch(input, env).await
+        let outcome = run_submit_patch(input, current_tree, &crate_dir, env).await?;
+        Ok(SubmitPatchOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
     }
 }
 
@@ -363,21 +350,25 @@ async fn infer_crate_dir_from_diff(
 
 async fn run_submit_patch(
     input: &SubmitPatch,
+    tree: Ref<Tree>,
+    crate_dir: &Str,
     env: &mut Env<Sampled<(CallToolRequest,)>>,
 ) -> Result<PatchSubmitted, FaultError> {
-    let title = clean_non_empty(&input.title).unwrap_or_else(|| text!("Update {}", crate_dir_leaf(&input.crate_dir)));
+    let mode = input.mode.unwrap_or_default();
+    let title =
+        input.title.as_ref().and_then(clean_non_empty).unwrap_or_else(|| text!("Update {}", crate_dir_leaf(crate_dir)));
     let summary = input
         .summary
         .as_ref()
         .and_then(clean_non_empty)
-        .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", input.crate_dir, input.branch));
+        .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", crate_dir, input.branch));
 
-    let commit_req = CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message: title.clone() };
+    let commit_req = CommitWorkspace { branch: input.branch.clone(), tree, message: title.clone() };
     let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
     let build = match input.build {
         Some(existing) => existing,
         None => {
-            let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() };
+            let plan_req = PlanCrateGraph { tree: committed.tree, crate_dir: crate_dir.clone() };
             let graph = env.call_typed(&plan_req).await?;
             let build_req = RequestBuild { tree: committed.tree, graph };
             env.call_typed(&build_req).await?.build
@@ -419,6 +410,53 @@ async fn run_submit_patch(
         }
     };
 
+    if mode == SubmitMode::CheckOnly {
+        return Ok(PatchSubmitted::Checked {
+            commit: committed.commit,
+            tree: committed.tree,
+            changed: committed.changed,
+            build,
+            cached_steps,
+            ran_steps,
+            diagnostics,
+        });
+    }
+
+    if mode == SubmitMode::Preview {
+        let preview_kind = input
+            .preview_kind
+            .clone()
+            .or_else(|| input.pin.as_ref().and_then(|pin| pin.kind.clone()))
+            .unwrap_or_else(|| infer_kind_name(crate_dir));
+        let open_req = OpenBuildUiSandbox {
+            build: build.value(),
+            kind: preview_kind.clone(),
+            width: input.preview_width,
+            height: input.preview_height,
+            scale: None,
+            name: None,
+        };
+        let info = env.call_typed(&open_req).await?;
+        let inspect_req =
+            InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) };
+        let inspected = env.call_typed(&inspect_req).await;
+        let close_req = CloseUiSandbox { sandbox_id: info.sandbox_id };
+        let _ = env.call_typed(&close_req).await;
+        let audit = inspected?;
+
+        return Ok(PatchSubmitted::Previewed {
+            commit: committed.commit,
+            tree: committed.tree,
+            changed: committed.changed,
+            build,
+            cached_steps,
+            ran_steps,
+            diagnostics,
+            preview_kind,
+            audit,
+        });
+    }
+
     let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
     let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
     let diff = diff_trees_in(env, main_tree, committed.tree, None, Some(true), Some(3), None).await?;
@@ -434,7 +472,7 @@ async fn run_submit_patch(
         title,
         summary,
         branch: input.branch.clone(),
-        crate_dir: input.crate_dir.clone(),
+        crate_dir: crate_dir.clone(),
         commit: committed.commit,
         tree: committed.tree,
         build,
@@ -559,4 +597,17 @@ fn format_unified_diff(files: &[&DiffFile]) -> Vec<Str> {
         ));
     }
     lines
+}
+
+fn infer_kind_name(crate_dir: &Str) -> KindName {
+    let leaf: alloc::string::String = crate_dir_leaf(crate_dir)
+        .chars()
+        .map(|ch| match ch {
+            'a'..='z' | '0'..='9' | '_' => ch,
+            'A'..='Z' => ch.to_ascii_lowercase(),
+            _ => '_',
+        })
+        .collect();
+    let candidate = text!("bloomery.{leaf}");
+    KindName::parse(candidate.as_str()).unwrap_or_else(|| KindName::new("bloomery.stage"))
 }
