@@ -122,15 +122,33 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
     }
-    /// Flat subtle close (`×`) button on Review or Ephemeral Demo Lens tabs.
+    /// Flat subtle close (`×`) button on Review or Ephemeral Demo Lens tabs (`22x22px` hit target).
     pub lens_tab_close_btn {
-        width: Length::Pixels(18.0),
-        height: Length::Pixels(18.0),
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(22.0),
         radius: 4.0,
         background: Colour::CLEAR,
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
+    }
+    /// Soft non-interactive borderless badge tag for static stage headers (such as `Scratchpad`).
+    pub stage_static_badge(theme: WorkbenchTheme) {
+        height: Length::Pixels(20.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        radius: 5.0,
+        background: chrome(theme).chip_bg,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside [`stage_static_badge`].
+    pub stage_static_badge_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
     }
     /// Segmented `Diff | Live Preview` toggle container inside the Lens Strip and Review header.
     pub lens_mode_cluster(theme: WorkbenchTheme) {
@@ -340,8 +358,8 @@ aethereal_ui::style! {
         radius: 6.0,
         padding: pad(10.0, 10.0, 0.0, 0.0),
         background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: palette.card_border },
-        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -471,8 +489,8 @@ aethereal_ui::style! {
         radius: 5.0,
         padding: pad(8.0, 8.0, 0.0, 0.0),
         background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: palette.card_border },
-        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -519,8 +537,8 @@ aethereal_ui::style! {
         radius: 6.0,
         padding: pad(10.0, 10.0, 0.0, 0.0),
         background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: palette.card_border },
-        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

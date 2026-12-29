@@ -6,6 +6,7 @@
 
 use super::ToolStatus;
 use aethereal_data::{Budget, Json, JsonView, Str, read_json, text};
+use std::path::Path;
 
 #[cfg(test)]
 mod tests;
@@ -160,9 +161,12 @@ impl Known {
         match self {
             Self::ListTree => target.map_or_else(|| text!("{verb} workspace files"), |t| text!("{verb} files in {t}")),
             Self::SearchTree => target.map_or_else(|| text!("{verb} workspace"), |t| text!("{verb} {t}")),
-            Self::ReadFile | Self::ReadFileAt | Self::EditFile | Self::WriteFile => {
-                target.map_or_else(|| text!("{verb} a file"), |t| text!("{verb} {t}"))
-            }
+            Self::ReadFile | Self::ReadFileAt | Self::EditFile | Self::WriteFile => target.map_or_else(
+                || text!("{verb} a file"),
+                |t| {
+                    internal_harness_summary(t).map_or_else(|| text!("{verb} {t}"), |summary| text!("{verb} {summary}"))
+                },
+            ),
             Self::DiffTrees => target.map_or_else(|| text!("{verb} workspace trees"), |t| text!("{verb} {t}")),
             Self::CommitLog => {
                 target.map_or_else(|| text!("{verb} commit history"), |t| text!("{verb} history of {t}"))
@@ -213,9 +217,47 @@ pub fn describe(name: &Str, title: &Str, target: &Str, status: ToolStatus) -> St
     let repeats = title.as_str() == name.as_str() || title.as_str() == bare;
     let informative = !title.is_empty() && !repeats;
     if informative || name.is_empty() {
-        return title.clone();
+        return sanitize_title(title);
     }
     readable(bare)
+}
+
+/// Classifies noisy internal agent-harness paths (MCP tool schemas, system-generated step outputs, host agent state)
+/// into a concise, safe human phrase so raw host temp paths never pollute the user activity log.
+fn internal_harness_summary(target: &str) -> Option<&'static str> {
+    let normalized = target.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let has_ext = |ext: &str| Path::new(&lower).extension().is_some_and(|found| found.eq_ignore_ascii_case(ext));
+    let is_step_output = lower.contains("/.system_generated/steps/")
+        || (lower.contains("/steps/") && (lower.ends_with("/output.txt") || has_ext("log")));
+    if is_step_output || lower.ends_with("/transcript.jsonl") || lower.ends_with("/transcript_full.jsonl") {
+        return Some("tool output");
+    }
+    let is_harness_root = lower
+        .split('/')
+        .any(|segment| segment.strip_prefix('.').is_some_and(|name| matches!(name, "gemini" | "claude" | "codex")));
+    if (is_harness_root || lower.contains("/antigravity/mcp/")) && lower.contains("/mcp/") && has_ext("json") {
+        return Some("tool schema");
+    }
+    if is_harness_root {
+        return Some("agent metadata");
+    }
+    None
+}
+
+/// Strips raw internal harness paths embedded inside an unrecognised tool's free-form title.
+fn sanitize_title(title: &Str) -> Str {
+    if let Some(split_at) = title.rfind(' ') {
+        let prefix = &title[..=split_at];
+        let tail = &title[split_at + 1..];
+        if let Some(summary) = internal_harness_summary(tail) {
+            return text!("{prefix}{summary}");
+        }
+    }
+    if let Some(summary) = internal_harness_summary(title.as_str()) {
+        return text!("Read {summary}");
+    }
+    title.clone()
 }
 
 /// `name` with its MCP server's prefix cut: `mcp__<server>__<tool>` and `mcp_<server>_<tool>` are both `<tool>`, and

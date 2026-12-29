@@ -101,3 +101,39 @@ fn fit_label_shortens_long_paths_from_the_start_preserving_verb_and_filename() {
     let short = text!("Read crates/desk/view.rs");
     assert_eq!(fit_label(&short, 29), short);
 }
+
+#[test]
+fn internal_agent_harness_paths_summarize_cleanly_without_leaking_host_paths() {
+    // Catches internal MCP tool schema reads and step output logs polluting the live user step stream.
+    assert_eq!(
+        describe(
+            &text!("read_file"),
+            &text!(""),
+            &text!("/var/agent/.gemini/antigravity/mcp/bloomery/read_file.json"),
+            ToolStatus::Done,
+        ),
+        text!("Read tool schema"),
+    );
+    assert_eq!(
+        describe(
+            &text!("read_file"),
+            &text!(""),
+            &text!("/var/agent/.gemini/antigravity/brain/abc/.system_generated/steps/9/output.txt"),
+            ToolStatus::Running,
+        ),
+        text!("Reading tool output"),
+    );
+    assert_eq!(
+        describe(&text!("read_file"), &text!(""), &text!("/tmp/run/steps/14/output.txt"), ToolStatus::Done,),
+        text!("Read tool output"),
+    );
+    assert_eq!(
+        describe(
+            &text!("custom_probe"),
+            &text!("Reading /var/agent/.gemini/antigravity/mcp/aethereal/read_file.json"),
+            &text!(""),
+            ToolStatus::Running,
+        ),
+        text!("Reading tool schema"),
+    );
+}

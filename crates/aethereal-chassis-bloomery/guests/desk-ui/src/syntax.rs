@@ -51,32 +51,35 @@ impl Language {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Palette {
-    plain: Colour,
-    keyword: Colour,
-    ty: Colour,
-    string: Colour,
-    number: Colour,
-    comment: Colour,
-    attr: Colour,
-    punct: Colour,
+/// Calibrated per-theme syntax highlighting colours meeting WCAG AA contrast against `chrome(theme).code_bg`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntaxPalette {
+    pub plain: Colour,
+    pub keyword: Colour,
+    pub ty: Colour,
+    pub string: Colour,
+    pub number: Colour,
+    pub comment: Colour,
+    pub attr: Colour,
+    pub punct: Colour,
 }
 
-fn palette(theme: WorkbenchTheme) -> Palette {
+/// Resolves the active syntax highlighting colour tokens for `theme`.
+#[must_use]
+pub fn syntax_palette(theme: WorkbenchTheme) -> SyntaxPalette {
     let ch = styles::chrome(theme);
     match theme {
-        WorkbenchTheme::Washi => Palette {
+        WorkbenchTheme::Washi => SyntaxPalette {
             plain: ch.ink_primary,
-            keyword: Colour::opaque(0.58, 0.16, 0.44),
-            ty: Colour::opaque(0.08, 0.42, 0.56),
-            string: Colour::opaque(0.16, 0.48, 0.22),
-            number: Colour::opaque(0.68, 0.34, 0.06),
-            comment: ch.ink_muted,
-            attr: Colour::opaque(0.52, 0.32, 0.08),
-            punct: ch.ink_secondary,
+            keyword: styles::rgb(122, 46, 120),
+            ty: styles::rgb(31, 79, 130),
+            string: styles::rgb(36, 102, 59),
+            number: styles::rgb(146, 66, 16),
+            comment: styles::rgb(95, 87, 79),
+            attr: styles::rgb(126, 66, 16),
+            punct: styles::rgb(82, 74, 67),
         },
-        WorkbenchTheme::Kuro => Palette {
+        WorkbenchTheme::Kuro => SyntaxPalette {
             plain: ch.ink_primary,
             keyword: styles::rgb(229, 152, 128),
             ty: styles::rgb(164, 206, 212),
@@ -86,7 +89,7 @@ fn palette(theme: WorkbenchTheme) -> Palette {
             attr: styles::rgb(218, 184, 124),
             punct: ch.ink_secondary,
         },
-        WorkbenchTheme::Sumi => Palette {
+        WorkbenchTheme::Sumi => SyntaxPalette {
             plain: ch.ink_primary,
             keyword: styles::rgb(186, 158, 246),
             ty: styles::rgb(138, 198, 240),
@@ -96,7 +99,7 @@ fn palette(theme: WorkbenchTheme) -> Palette {
             attr: styles::rgb(228, 200, 134),
             punct: ch.ink_secondary,
         },
-        WorkbenchTheme::Obsidian => Palette {
+        WorkbenchTheme::Obsidian => SyntaxPalette {
             plain: ch.ink_primary,
             keyword: styles::rgb(182, 160, 248),
             ty: styles::rgb(122, 196, 252),
@@ -116,7 +119,7 @@ fn run(text: &str, colour: Colour, weight: Weight, slant: Slant) -> Run {
 /// Tokenizes a single line of source code into styled [`Run`] spans for `Rich<()>`.
 #[must_use]
 pub fn highlight_line(line: &str, lang: Language, theme: WorkbenchTheme) -> Vec<Run> {
-    let pal = palette(theme);
+    let pal = syntax_palette(theme);
     if line.is_empty() {
         return vec![run(" ", pal.plain, Weight::Regular, Slant::Upright)];
     }
@@ -130,7 +133,7 @@ pub fn highlight_line(line: &str, lang: Language, theme: WorkbenchTheme) -> Vec<
     }
 }
 
-fn highlight_markdown_line(line: &str, pal: Palette) -> Vec<Run> {
+fn highlight_markdown_line(line: &str, pal: SyntaxPalette) -> Vec<Run> {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') {
         return vec![run(line, pal.keyword, Weight::Bold, Slant::Upright)];
@@ -152,7 +155,7 @@ fn highlight_markdown_line(line: &str, pal: Palette) -> Vec<Run> {
     vec![run(line, pal.plain, Weight::Regular, Slant::Upright)]
 }
 
-fn highlight_toml_line(line: &str, pal: Palette) -> Vec<Run> {
+fn highlight_toml_line(line: &str, pal: SyntaxPalette) -> Vec<Run> {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') {
         return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
@@ -171,7 +174,7 @@ fn highlight_toml_line(line: &str, pal: Palette) -> Vec<Run> {
     highlight_value_tokens(line, '#', pal)
 }
 
-fn highlight_shell_line(line: &str, pal: Palette) -> Vec<Run> {
+fn highlight_shell_line(line: &str, pal: SyntaxPalette) -> Vec<Run> {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') {
         return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
@@ -179,7 +182,7 @@ fn highlight_shell_line(line: &str, pal: Palette) -> Vec<Run> {
     highlight_value_tokens(line, '#', pal)
 }
 
-fn highlight_json_line(line: &str, pal: Palette) -> Vec<Run> {
+fn highlight_json_line(line: &str, pal: SyntaxPalette) -> Vec<Run> {
     let bytes = line.as_bytes();
     let mut runs = Vec::new();
     let mut i = 0;
@@ -231,7 +234,7 @@ fn highlight_json_line(line: &str, pal: Palette) -> Vec<Run> {
     coalesce(runs)
 }
 
-fn highlight_value_tokens(line: &str, comment_char: char, pal: Palette) -> Vec<Run> {
+fn highlight_value_tokens(line: &str, comment_char: char, pal: SyntaxPalette) -> Vec<Run> {
     let bytes = line.as_bytes();
     let mut runs = Vec::new();
     let mut i = 0;
@@ -286,7 +289,7 @@ fn highlight_value_tokens(line: &str, comment_char: char, pal: Palette) -> Vec<R
     coalesce(runs)
 }
 
-fn highlight_code_line(line: &str, lang: Language, pal: Palette) -> Vec<Run> {
+fn highlight_code_line(line: &str, lang: Language, pal: SyntaxPalette) -> Vec<Run> {
     let trimmed = line.trim_start();
     if trimmed.starts_with("//") {
         return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
@@ -473,4 +476,50 @@ fn coalesce(runs: Vec<Run>) -> Vec<Run> {
         merged.push(r);
     }
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Language, highlight_line, syntax_palette};
+    use crate::styles::{WorkbenchTheme, chrome};
+    use aethereal_ui::contrast_ratio;
+
+    const ALL_THEMES: [WorkbenchTheme; 4] =
+        [WorkbenchTheme::Sumi, WorkbenchTheme::Obsidian, WorkbenchTheme::Kuro, WorkbenchTheme::Washi];
+
+    #[test]
+    fn all_syntax_palettes_meet_wcag_aa_contrast_on_code_bg() {
+        // Catches linear-vs-sRGB colour bugs (such as dark-mode pastels rendered on Washi cream).
+        for theme in ALL_THEMES {
+            let bg = chrome(theme).code_bg;
+            let pal = syntax_palette(theme);
+            for (name, fg) in [
+                ("plain", pal.plain),
+                ("keyword", pal.keyword),
+                ("ty", pal.ty),
+                ("string", pal.string),
+                ("number", pal.number),
+                ("comment", pal.comment),
+                ("attr", pal.attr),
+                ("punct", pal.punct),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= 4.5, "{theme:?}: syntax token `{name}` contrast {ratio:.2} < 4.5 on code_bg");
+            }
+        }
+    }
+
+    #[test]
+    fn washi_toml_runs_render_in_deep_wcag_aa_ink() {
+        // Catches Cargo.toml sections, keys, strings, and comments losing legibility in Washi Light.
+        let bg = chrome(WorkbenchTheme::Washi).code_bg;
+        for line in ["[package]", r#"name = "aethereal-desk""#, "edition = 2024 # rust", "workspace = true"] {
+            let runs = highlight_line(line, Language::Toml, WorkbenchTheme::Washi);
+            assert!(!runs.is_empty());
+            for run in runs {
+                let ratio = contrast_ratio(run.colour, bg);
+                assert!(ratio >= 4.5, "Washi TOML run `{}` contrast {ratio:.2} < 4.5 on code_bg", run.text.as_str());
+            }
+        }
+    }
 }

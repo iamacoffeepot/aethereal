@@ -371,10 +371,12 @@ impl<E: Event> Widget for InspectOverlay<E> {
             self.stage_id
         );
         #[allow(clippy::cast_precision_loss)]
-        let hud_w = (hud.len() as f32).mul_add(6.6, 16.0) * scale;
-        let hud_h = 22.0 * scale;
+        let hud_w = (hud.len() as f32).mul_add(6.6, 18.0) * scale;
+        let hud_h = 24.0 * scale;
         let hx = laid.content.min.x + (self.left_inset + 12.0) * scale;
         let hy = laid.content.min.y + (self.top_inset + 38.0) * scale;
+        let hud_rect = Rect2 { min: Vec2::new(hx, hy), max: Vec2::new(hx + hud_w, hy + hud_h) };
+        let shadow_colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.42 };
 
         let callout = match *state {
             CanvasState::Hovering { at } => {
@@ -395,12 +397,24 @@ impl<E: Event> Widget for InspectOverlay<E> {
             sample: Sample::Solid,
         });
         draws.quad(Quad {
-            rect: Rect2 { min: Vec2::new(hx, hy), max: Vec2::new(hx + hud_w, hy + hud_h) },
+            rect: Rect2 {
+                min: Vec2::new(hud_rect.min.x - 1.0 * scale, hud_rect.min.y + 2.0 * scale),
+                max: Vec2::new(hud_rect.max.x + 1.0 * scale, hud_rect.max.y + 4.0 * scale),
+            },
             clip,
-            colour: Colour { alpha: 0.94, ..badge_bg },
+            colour: shadow_colour,
+            border_width: 0.0,
+            border_colour: Colour::CLEAR,
+            radius: 6.0 * scale,
+            sample: Sample::Solid,
+        });
+        draws.quad(Quad {
+            rect: hud_rect,
+            clip,
+            colour: badge_bg,
             border_width: 1.0 * scale,
-            border_colour: Colour { alpha: 0.78, ..mint },
-            radius: 4.0 * scale,
+            border_colour: Colour { alpha: 0.85, ..mint },
+            radius: 5.0 * scale,
             sample: Sample::Solid,
         });
         if let Some(callout) = &callout {
@@ -416,7 +430,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
             draws.quad(Quad {
                 rect: callout.card_rect,
                 clip,
-                colour: Colour { alpha: 0.96, ..badge_bg },
+                colour: badge_bg,
                 border_width: 1.0 * scale,
                 border_colour: callout.badge_colour,
                 radius: 7.0 * scale,
@@ -434,7 +448,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
         }
 
         draws.text(TextDraw {
-            at: Vec2::new(hx + 8.0 * scale, hy + 4.0 * scale),
+            at: Vec2::new(hx + 9.0 * scale, hy + 5.0 * scale),
             clip,
             font: Font::Mono,
             size: 11.0 * scale,

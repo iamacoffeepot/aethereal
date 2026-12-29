@@ -143,8 +143,12 @@ pub struct ChromePalette {
     pub ink_primary: Colour,
     pub ink_secondary: Colour,
     pub ink_muted: Colour,
+    pub text_placeholder: Colour,
+    pub disabled_ink: Colour,
     pub btn_bg: Colour,
     pub btn_border: Colour,
+    pub btn_hover_border: Colour,
+    pub disabled_border: Colour,
     pub accent_bg: Colour,
     pub accent_border: Colour,
     pub accent_ink: Colour,
@@ -295,21 +299,25 @@ fn sumi_chrome() -> ChromePalette {
         ink_primary: rgb(236, 238, 242),
         ink_secondary: rgb(166, 173, 186),
         ink_muted: rgb(126, 134, 152),
+        text_placeholder: rgb(134, 142, 160),
+        disabled_ink: Colour { alpha: 0.45, ..rgb(126, 134, 152) },
         btn_bg: rgb(26, 29, 36),
         btn_border: rgb(45, 49, 61),
+        btn_hover_border: rgb(126, 134, 152),
+        disabled_border: rgb(33, 36, 44),
         accent_bg: rgb(32, 39, 58),
         accent_border: rgb(120, 146, 232),
         accent_ink: rgb(240, 244, 255),
-        md_active_bg: rgb(104, 132, 222),
-        md_active_border: rgb(142, 166, 244),
-        md_active_ink: rgb(252, 253, 255),
-        tool_active_bg: rgb(104, 132, 222),
-        tool_active_border: rgb(142, 166, 244),
-        tool_active_ink: rgb(252, 253, 255),
+        md_active_bg: rgb(63, 87, 201),
+        md_active_border: rgb(104, 128, 228),
+        md_active_ink: rgb(255, 255, 255),
+        tool_active_bg: rgb(63, 87, 201),
+        tool_active_border: rgb(104, 128, 228),
+        tool_active_ink: rgb(255, 255, 255),
         paint_drawer_bg: rgb(19, 21, 26),
-        send_ready_bg: rgb(104, 132, 222),
-        send_ready_border: rgb(142, 166, 244),
-        send_ready_ink: rgb(252, 253, 255),
+        send_ready_bg: rgb(63, 87, 201),
+        send_ready_border: rgb(104, 128, 228),
+        send_ready_ink: rgb(255, 255, 255),
         send_idle_bg: rgb(28, 31, 40),
         send_idle_border: rgb(48, 53, 66),
         send_idle_ink: rgb(138, 146, 164),
@@ -341,7 +349,7 @@ fn sumi_chrome() -> ChromePalette {
         scroll_thumb: rgb(68, 74, 92),
         drawer_bg: rgb(19, 21, 26),
         popup_bg: rgb(29, 32, 41),
-        popup_border: rgb(54, 60, 76),
+        popup_border: rgb(64, 72, 92),
         drawer_card_bg: rgb(24, 27, 34),
         drawer_card_border: rgb(38, 42, 52),
         xray_bg: rgb(17, 18, 22),
@@ -393,21 +401,25 @@ fn obsidian_chrome() -> ChromePalette {
         ink_primary: rgb(240, 242, 245),
         ink_secondary: rgb(164, 171, 184),
         ink_muted: rgb(124, 132, 146),
+        text_placeholder: rgb(132, 140, 154),
+        disabled_ink: Colour { alpha: 0.45, ..rgb(124, 132, 146) },
         btn_bg: rgb(23, 25, 30),
         btn_border: rgb(42, 45, 54),
+        btn_hover_border: rgb(124, 132, 146),
+        disabled_border: rgb(28, 30, 36),
         accent_bg: rgb(22, 42, 66),
         accent_border: rgb(96, 168, 255),
         accent_ink: rgb(244, 248, 255),
-        md_active_bg: rgb(58, 132, 220),
-        md_active_border: rgb(100, 172, 252),
-        md_active_ink: rgb(252, 254, 255),
-        tool_active_bg: rgb(58, 132, 220),
-        tool_active_border: rgb(100, 172, 252),
-        tool_active_ink: rgb(252, 254, 255),
+        md_active_bg: rgb(30, 102, 188),
+        md_active_border: rgb(72, 142, 224),
+        md_active_ink: rgb(255, 255, 255),
+        tool_active_bg: rgb(30, 102, 188),
+        tool_active_border: rgb(72, 142, 224),
+        tool_active_ink: rgb(255, 255, 255),
         paint_drawer_bg: rgb(16, 17, 21),
-        send_ready_bg: rgb(58, 132, 220),
-        send_ready_border: rgb(100, 172, 252),
-        send_ready_ink: rgb(252, 254, 255),
+        send_ready_bg: rgb(30, 102, 188),
+        send_ready_border: rgb(72, 142, 224),
+        send_ready_ink: rgb(255, 255, 255),
         send_idle_bg: rgb(25, 27, 33),
         send_idle_border: rgb(44, 47, 57),
         send_idle_ink: rgb(134, 142, 156),
@@ -439,7 +451,7 @@ fn obsidian_chrome() -> ChromePalette {
         scroll_thumb: rgb(62, 67, 80),
         drawer_bg: rgb(16, 17, 21),
         popup_bg: rgb(26, 28, 35),
-        popup_border: rgb(48, 52, 64),
+        popup_border: rgb(58, 63, 78),
         drawer_card_bg: rgb(21, 23, 28),
         drawer_card_border: rgb(34, 37, 45),
         xray_bg: rgb(13, 14, 17),
@@ -491,25 +503,29 @@ fn kuro_chrome() -> ChromePalette {
         ink_primary: rgb(239, 233, 224),
         ink_secondary: rgb(182, 170, 156),
         ink_muted: rgb(138, 128, 116),
+        text_placeholder: rgb(146, 136, 124),
+        disabled_ink: Colour { alpha: 0.45, ..rgb(138, 128, 116) },
         btn_bg: rgb(33, 29, 25),
         btn_border: rgb(56, 49, 43),
+        btn_hover_border: rgb(138, 128, 116),
+        disabled_border: rgb(40, 35, 31),
         accent_bg: rgb(58, 37, 29),
         accent_border: rgb(223, 140, 98),
         accent_ink: rgb(250, 244, 236),
-        md_active_bg: rgb(188, 98, 68),
-        md_active_border: rgb(224, 134, 100),
-        md_active_ink: rgb(255, 248, 242),
-        tool_active_bg: rgb(188, 98, 68),
-        tool_active_border: rgb(224, 134, 100),
-        tool_active_ink: rgb(255, 248, 242),
+        md_active_bg: rgb(164, 78, 48),
+        md_active_border: rgb(204, 114, 80),
+        md_active_ink: rgb(255, 252, 248),
+        tool_active_bg: rgb(164, 78, 48),
+        tool_active_border: rgb(204, 114, 80),
+        tool_active_ink: rgb(255, 252, 248),
         paint_drawer_bg: rgb(24, 22, 19),
-        send_ready_bg: rgb(188, 98, 68),
-        send_ready_border: rgb(224, 134, 100),
-        send_ready_ink: rgb(255, 248, 242),
+        send_ready_bg: rgb(164, 78, 48),
+        send_ready_border: rgb(204, 114, 80),
+        send_ready_ink: rgb(255, 252, 248),
         send_idle_bg: rgb(37, 32, 28),
         send_idle_border: rgb(59, 51, 45),
         send_idle_ink: rgb(150, 138, 126),
-        stop_bg: rgb(188, 66, 76),
+        stop_bg: rgb(180, 56, 68),
         stop_border: rgb(218, 101, 110),
         stop_ink: rgb(255, 247, 246),
         user_bubble_bg: rgb(32, 28, 24),
@@ -537,7 +553,7 @@ fn kuro_chrome() -> ChromePalette {
         scroll_thumb: rgb(78, 69, 61),
         drawer_bg: rgb(24, 22, 19),
         popup_bg: rgb(36, 31, 27),
-        popup_border: rgb(68, 59, 52),
+        popup_border: rgb(78, 68, 60),
         drawer_card_bg: rgb(30, 26, 23),
         drawer_card_border: rgb(47, 41, 36),
         xray_bg: rgb(21, 19, 17),
@@ -570,32 +586,36 @@ fn kuro_chrome() -> ChromePalette {
 }
 
 /// Authentic warm luminous Washi Light palette faithful to original Bloomery paper, porcelain cards,
-/// `#fbf7f2` input well, `#948b83` warm-iron hairlines, `#141013` deep sumi ink, and Hanko plum accents.
+/// `#fbf7f2` input well, quiet `#c4bbb0` warm hairlines, deep sumi ink, and Hanko plum accents.
 fn washi_chrome() -> ChromePalette {
-    let input_edge = rgb(148, 139, 131);
+    let control_border = rgb(196, 187, 176);
     let plum = STAMP_PLUM;
     let forged_iron = rgb(58, 52, 48);
     ChromePalette {
         sidebar_bg: rgb(247, 243, 237),
-        sidebar_rim: rgb(206, 196, 184),
+        sidebar_rim: rgb(218, 210, 200),
         header_bg: rgb(242, 236, 228),
-        header_rim: rgb(206, 196, 184),
-        deck_rim: rgb(204, 194, 182),
+        header_rim: rgb(218, 210, 200),
+        deck_rim: rgb(216, 208, 198),
         composer_bg: rgb(244, 239, 231),
-        composer_rim: rgb(206, 196, 184),
+        composer_rim: rgb(218, 210, 200),
         card_halo: Colour { alpha: 0.20, ..rgb(94, 84, 76) },
         card_bg: rgb(252, 248, 243),
-        card_border: rgb(192, 182, 170),
+        card_border: rgb(206, 198, 188),
         input_bg: rgb(251, 247, 242),
-        input_border: input_edge,
+        input_border: control_border,
         ink_primary: rgb(14, 12, 16),
         ink_secondary: rgb(46, 40, 36),
         ink_muted: rgb(78, 70, 64),
+        text_placeholder: rgb(112, 104, 95),
+        disabled_ink: rgb(134, 126, 117),
         btn_bg: rgb(252, 248, 243),
-        btn_border: input_edge,
-        accent_bg: rgb(228, 218, 226),
-        accent_border: plum,
-        accent_ink: rgb(88, 30, 64),
+        btn_border: control_border,
+        btn_hover_border: rgb(156, 146, 135),
+        disabled_border: rgb(216, 209, 199),
+        accent_bg: rgb(233, 224, 232),
+        accent_border: rgb(110, 86, 108),
+        accent_ink: rgb(78, 28, 58),
         md_active_bg: forged_iron,
         md_active_border: forged_iron,
         md_active_ink: rgb(252, 248, 243),
@@ -619,33 +639,33 @@ fn washi_chrome() -> ChromePalette {
         tool_group_bg: rgb(243, 237, 229),
         tool_group_border: rgb(208, 198, 186),
         code_bg: rgb(242, 237, 230),
-        code_border: input_edge,
-        inline_code_ink: rgb(37, 113, 88),
+        code_border: control_border,
+        inline_code_ink: rgb(30, 102, 65),
         chip_bg: rgb(238, 232, 223),
-        chip_border: rgb(196, 186, 174),
+        chip_border: rgb(208, 199, 188),
         thinking_bg: rgb(244, 236, 234),
-        thinking_border: rgb(201, 163, 168),
+        thinking_border: rgb(206, 174, 178),
         thinking_ink: rgb(110, 63, 90),
         tip_bg: rgb(255, 253, 250),
-        tip_border: rgb(156, 146, 136),
+        tip_border: rgb(166, 156, 146),
         stamp_frame: HANKO_VERMILION,
         stamp_blossom: SAKURA_ROSE,
         stamp_heart: plum,
         pill_bg: rgb(252, 248, 243),
-        pill_border: input_edge,
+        pill_border: control_border,
         swatch_ring: rgb(20, 16, 19),
-        scroll_thumb: rgb(136, 126, 116),
+        scroll_thumb: rgb(146, 136, 126),
         drawer_bg: rgb(242, 236, 228),
         popup_bg: rgb(255, 253, 250),
         popup_border: rgb(166, 155, 144),
         drawer_card_bg: rgb(252, 248, 243),
-        drawer_card_border: rgb(206, 196, 184),
+        drawer_card_border: rgb(212, 204, 194),
         xray_bg: rgb(237, 231, 222),
-        xray_border: rgb(202, 192, 180),
+        xray_border: rgb(212, 204, 194),
         dot_active: plum,
-        dot_working: rgb(154, 98, 18),
-        dot_ready: rgb(52, 138, 102),
-        dot_danger: rgb(186, 58, 72),
+        dot_working: rgb(122, 83, 20),
+        dot_ready: rgb(30, 102, 65),
+        dot_danger: rgb(143, 36, 56),
         banner_bg: rgb(250, 239, 214),
         banner_border: rgb(192, 142, 56),
         banner_ink: rgb(102, 66, 16),
@@ -658,9 +678,9 @@ fn washi_chrome() -> ChromePalette {
         grip_hover: plum,
         lens_strip_bg: rgb(237, 231, 222),
         diff_add_bg: rgb(228, 243, 234),
-        diff_add_ink: rgb(28, 104, 68),
+        diff_add_ink: rgb(26, 94, 58),
         diff_del_bg: rgb(248, 232, 234),
-        diff_del_ink: rgb(156, 46, 62),
+        diff_del_ink: rgb(143, 36, 56),
         diff_hunk_bg: rgb(234, 230, 242),
         diff_hunk_ink: rgb(88, 62, 122),
         blank_hint_bg: Colour { alpha: 0.88, ..rgb(247, 243, 237) },
@@ -860,11 +880,20 @@ mod tests {
                 );
             }
 
-            // Semantic button, banner, and diff ink pairs.
+            // Placeholder text contrast on input and base surfaces.
+            let placeholder_input = contrast_ratio(p.text_placeholder, p.input_bg);
+            assert!(
+                placeholder_input >= 4.5,
+                "{theme:?}: text_placeholder on input_bg contrast {placeholder_input:.2} < 4.5",
+            );
+
+            // Semantic primary accent buttons, banners, and diff ink pairs must all meet WCAG AA (>= 4.5:1).
             for (label, fg, bg, min_ratio) in [
-                ("send_ready", p.send_ready_ink, p.send_ready_bg, 3.0),
-                ("stop", p.stop_ink, p.stop_bg, 3.0),
-                ("accent", p.accent_ink, p.accent_bg, 3.0),
+                ("send_ready", p.send_ready_ink, p.send_ready_bg, 4.5),
+                ("md_active", p.md_active_ink, p.md_active_bg, 4.5),
+                ("tool_active", p.tool_active_ink, p.tool_active_bg, 4.5),
+                ("stop", p.stop_ink, p.stop_bg, 4.5),
+                ("accent", p.accent_ink, p.accent_bg, 4.5),
                 ("banner", p.banner_ink, p.banner_bg, 4.5),
                 ("alert", p.alert_ink, p.alert_bg, 4.5),
                 ("alert_btn", p.alert_ink, p.alert_btn_bg, 4.5),
@@ -875,6 +904,73 @@ mod tests {
                 assert!(ratio >= min_ratio, "{theme:?}: {label} contrast {ratio:.2} < {min_ratio}");
             }
         }
+    }
+
+    #[test]
+    fn washi_placeholders_badges_archived_footer_and_disabled_buttons_meet_contrast_rules() {
+        use crate::styles::{
+            SabiTone, export_live_badge, export_live_badge_text, projects_archived_label, swarm_action_btn,
+            swarm_action_btn_text, swarm_pill, swarm_pill_text,
+        };
+        use aethereal_ui::composite_over;
+
+        let washi = chrome(WorkbenchTheme::Washi);
+
+        // Placeholders on Washi Light must exceed 4.8:1 on input wells and 4.5:1 on paper chrome.
+        assert!(
+            contrast_ratio(washi.text_placeholder, washi.input_bg) >= 4.8,
+            "Washi text_placeholder on input_bg contrast {:.2} < 4.8",
+            contrast_ratio(washi.text_placeholder, washi.input_bg),
+        );
+
+        // Semantic badges (Worker/Clean, ExpertGate/Warn, OwnerGate/Danger) must meet WCAG AA (>= 4.5:1)
+        // against their composited pastel pill surfaces on both Dark and Light themes.
+        for theme in ALL_THEMES {
+            let base = chrome(theme).sidebar_bg;
+            for tone in [SabiTone::Muted, SabiTone::Clean, SabiTone::Warn, SabiTone::Danger] {
+                let surface = composite_over(swarm_pill(theme, tone).background, base);
+                let ink = swarm_pill_text(theme, tone).colour;
+                let ratio = contrast_ratio(ink, surface);
+                assert!(ratio >= 4.5, "{theme:?} swarm_pill({tone:?}) contrast {ratio:.2} < 4.5");
+            }
+        }
+
+        // Export `Live` badge on Washi Light must meet WCAG AA.
+        let live_surface = export_live_badge(WorkbenchTheme::Washi).background;
+        let live_ink = export_live_badge_text(WorkbenchTheme::Washi).colour;
+        assert!(
+            contrast_ratio(live_ink, live_surface) >= 4.5,
+            "Washi export Live badge contrast {:.2} < 4.5",
+            contrast_ratio(live_ink, live_surface),
+        );
+
+        // Muted `+ Archived (0)` footer label on Washi Light stays legible (>= 4.5:1) while quieter than enabled.
+        let archived_disabled = projects_archived_label(WorkbenchTheme::Washi, false).colour;
+        let archived_enabled = projects_archived_label(WorkbenchTheme::Washi, true).colour;
+        let disabled_ratio = contrast_ratio(archived_disabled, washi.sidebar_bg);
+        let enabled_ratio = contrast_ratio(archived_enabled, washi.sidebar_bg);
+        assert!(disabled_ratio >= 4.5, "Washi disabled Archived label contrast {disabled_ratio:.2} < 4.5");
+        assert!(disabled_ratio < enabled_ratio, "Washi disabled Archived label must be quieter than enabled");
+
+        // Disabled Washi action buttons must be clearly quieter than enabled buttons in both border and ink.
+        let en_text = swarm_action_btn_text(WorkbenchTheme::Washi, true).colour;
+        let dis_text = swarm_action_btn_text(WorkbenchTheme::Washi, false).colour;
+        assert!(
+            contrast_ratio(dis_text, washi.header_bg) >= 3.0,
+            "Washi disabled button ink on header_bg contrast {:.2} < 3.0 UI floor",
+            contrast_ratio(dis_text, washi.header_bg),
+        );
+        assert!(
+            contrast_ratio(dis_text, washi.drawer_card_bg) < contrast_ratio(en_text, washi.drawer_card_bg) * 0.5,
+            "Washi disabled button ink should be markedly quieter than enabled ink",
+        );
+        let en_border = swarm_action_btn(WorkbenchTheme::Washi, true).border.colour;
+        let dis_border = swarm_action_btn(WorkbenchTheme::Washi, false).border.colour;
+        assert!(
+            perceptual_distance(dis_border, washi.drawer_card_bg)
+                < perceptual_distance(en_border, washi.drawer_card_bg),
+            "Washi disabled button border should be softer than enabled border",
+        );
     }
 
     #[test]

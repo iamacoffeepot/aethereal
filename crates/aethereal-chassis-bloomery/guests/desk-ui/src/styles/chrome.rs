@@ -351,7 +351,7 @@ aethereal_ui::style! {
             } else if is_light_theme(theme) {
                 Colour::CLEAR
             } else {
-                palette.ink_muted
+                palette.btn_hover_border
             },
         },
         align_items: Alignment::Center,
@@ -372,34 +372,51 @@ aethereal_ui::style! {
         padding: pad(9.0, 9.0, 9.0, 9.0),
         gap: gap(0.0, 6.0),
     }
-    /// Two-column segmented option row inside `prefs_popover_panel`.
+    /// Recessed segmented control track inside `prefs_popover_panel` (also frames single-toggle rows with a quiet 1px hairline).
     pub prefs_option_row {
         width: Length::Share(1.0),
-        gap: gap(5.0, 0.0),
+        padding: pad(2.0, 2.0, 2.0, 2.0),
+        gap: gap(2.0, 0.0),
+        radius: 6.0,
+        background: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.14 },
+        border: Border { width: 1.0, colour: Colour { red: 0.12, green: 0.12, blue: 0.13, alpha: 0.28 } },
         align_items: Alignment::Center,
     }
-    /// Segmented choice button inside `prefs_popover_panel`.
+    /// Segmented choice button inside `prefs_option_row`.
     pub prefs_option_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(26.0),
+        let palette = chrome(theme);
+        height: Length::Pixels(24.0),
         grow: 1.0,
         shrink: 1.0,
         basis: Length::Pixels(0.0),
-        radius: 6.0,
+        radius: 4.5,
         padding: pad(6.0, 6.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
+        background: if active { palette.accent_bg } else { Colour::CLEAR },
+        hover_background: if active {
+            palette.accent_bg
+        } else {
+            Colour { alpha: 0.06, ..palette.ink_primary }
+        },
+        press_background: if active {
+            palette.accent_bg
+        } else {
+            Colour { alpha: 0.11, ..palette.ink_primary }
+        },
         border: Border {
             width: if active { 1.0 } else { 0.0 },
-            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
+            colour: if active { palette.accent_border } else { Colour::CLEAR },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
     }
-    /// Label inside `prefs_option_btn`.
+    /// Label inside `prefs_option_btn` and menu rows, ellipsizing cleanly before crowding trailing chevrons.
     pub prefs_option_text(theme: WorkbenchTheme, active: bool) {
         font: Font::Sans,
         font_size: 12.0,
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
-        text_flow: Flow::Unbroken,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Section caption inside dropdown and preferences popovers.
     pub dropdown_caption(theme: WorkbenchTheme) {
@@ -477,7 +494,7 @@ aethereal_ui::style! {
         padding: pad(8.0, 8.0, 0.0, 0.0),
         background: palette.btn_bg,
         border: Border { width: 1.0, colour: palette.btn_border },
-        hover_border: Border { width: 1.0, colour: palette.ink_muted },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
@@ -512,7 +529,7 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// One active project row (`[▾] [● Name] [Archive]`); calm borderless fill on dark, soft accent on Washi Light.
+    /// One active project row (`[▾] [● Name] [Archive]`); borderless soft tinted fill across all themes.
     pub project_row_shell(theme: WorkbenchTheme, active: bool) {
         width: Length::Share(1.0),
         height: Length::Pixels(28.0),
@@ -526,10 +543,7 @@ aethereal_ui::style! {
         } else {
             chrome(theme).btn_bg
         },
-        border: Border {
-            width: if active && is_light_theme(theme) { 1.0 } else { 0.0 },
-            colour: if active && is_light_theme(theme) { chrome(theme).accent_border } else { Colour::CLEAR },
-        },
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         shrink: 0.0,
     }
@@ -625,7 +639,7 @@ aethereal_ui::style! {
         gap: gap(0.0, 2.0),
         align_items: Alignment::Stretch,
     }
-    /// Clickable nested workspace row beneath an expanded project.
+    /// Clickable nested workspace row beneath an expanded project (borderless tinted selection).
     pub project_subtab_btn(theme: WorkbenchTheme, active: bool) {
         width: Length::Share(1.0),
         height: Length::Pixels(23.0),
@@ -635,14 +649,11 @@ aethereal_ui::style! {
         background: if !active {
             Colour::CLEAR
         } else if is_light_theme(theme) {
-            chrome(theme).btn_bg
+            Colour { alpha: 0.62, ..chrome(theme).accent_bg }
         } else {
             Colour { alpha: 0.55, ..chrome(theme).btn_bg }
         },
-        border: Border {
-            width: if active && is_light_theme(theme) { 1.0 } else { 0.0 },
-            colour: if active && is_light_theme(theme) { chrome(theme).btn_border } else { Colour::CLEAR },
-        },
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
@@ -676,31 +687,35 @@ aethereal_ui::style! {
         justify_content: Distribute::Start,
         shrink: 0.0,
     }
-    /// Label inside `projects_archived_toggle` (`Archived (N)`), dimmed when disabled at zero count.
+    /// Label inside `projects_archived_toggle` (`Archived (N)`), quieter when empty while staying WCAG-AA legible on Washi.
     pub projects_archived_label(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         font: Font::Mono,
         font_size: 11.0,
         colour: if enabled {
-            chrome(theme).ink_muted
+            palette.ink_muted
+        } else if is_light_theme(theme) {
+            palette.text_placeholder
         } else {
-            Colour { alpha: 0.45, ..chrome(theme).ink_muted }
+            Colour { alpha: 0.65, ..palette.ink_muted }
         },
         text_flow: Flow::Unbroken,
     }
-    /// Bounded list of archived projects with one-click restore controls.
+    /// Bounded list of archived projects with bottom breathing room and one-click restore controls.
     pub projects_archived_list {
         width: Length::Share(1.0),
-        max_height: Length::Pixels(120.0),
-        gap: gap(0.0, 3.0),
+        max_height: Length::Pixels(128.0),
+        padding: pad(0.0, 0.0, 2.0, 8.0),
+        gap: gap(0.0, 4.0),
         align_items: Alignment::Stretch,
     }
-    /// Single archived project row with muted title and `Restore` pill.
+    /// Single archived project row with muted title, spaced `Restore` pill, and remove button.
     pub archived_project_row(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        height: Length::Pixels(25.0),
+        height: Length::Pixels(28.0),
         radius: 5.0,
         padding: pad(6.0, 4.0, 0.0, 0.0),
-        gap: gap(4.0, 0.0),
+        gap: gap(8.0, 0.0),
         background: if is_light_theme(theme) {
             chrome(theme).btn_bg
         } else {
@@ -720,17 +735,18 @@ aethereal_ui::style! {
     }
     /// Compact `Restore` button inside `archived_project_row`.
     pub archived_restore_btn(theme: WorkbenchTheme) {
-        height: Length::Pixels(19.0),
+        let palette = chrome(theme);
+        height: Length::Pixels(22.0),
         radius: 4.0,
-        padding: pad(5.0, 5.0, 0.0, 0.0),
-        background: if is_light_theme(theme) { chrome(theme).sidebar_bg } else { chrome(theme).btn_bg },
+        padding: pad(7.0, 7.0, 0.0, 0.0),
+        background: if is_light_theme(theme) { palette.sidebar_bg } else { palette.btn_bg },
         border: Border {
             width: 1.0,
-            colour: chrome(theme).btn_border,
+            colour: palette.btn_border,
         },
         hover_border: Border {
             width: 1.0,
-            colour: chrome(theme).ink_muted,
+            colour: palette.btn_hover_border,
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -877,12 +893,12 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Upward selector popover anchored above the composer Effort chip (`Low / Med / High`).
+    /// Upward selector popover anchored above the composer model/effort chip.
     pub effort_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
-        width: Length::Pixels(210.0),
+        width: Length::Pixels(256.0),
         height: Length::Auto,
-        padding: pad(8.0, 8.0, 8.0, 8.0),
-        gap: gap(0.0, 4.0),
+        padding: pad(6.0, 6.0, 6.0, 6.0),
+        gap: gap(0.0, 2.0),
     }
     /// Labeled topbar panel toggle (`Projects` on left, `Panel` on right), sharing a quiet 1px hairline on dark themes.
     pub topbar_panel_toggle_btn(theme: WorkbenchTheme, active: bool) {
@@ -908,7 +924,7 @@ aethereal_ui::style! {
         },
         hover_border: Border {
             width: if is_light_theme(theme) { 0.0 } else { 1.0 },
-            colour: if is_light_theme(theme) { Colour::CLEAR } else { palette.ink_muted },
+            colour: if is_light_theme(theme) { Colour::CLEAR } else { palette.btn_hover_border },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -934,20 +950,28 @@ aethereal_ui::style! {
         padding: pad(6.0, 6.0, 6.0, 6.0),
         gap: gap(0.0, 3.0),
     }
-    /// Full-width vertical choice button inside `effort_popover_panel` (no `basis: 0` collapse in Column).
+    /// Borderless menu choice row inside `effort_popover_panel` and effort submenus (subtle hover/selected fill only).
     pub effort_option_btn(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
         width: Length::Share(1.0),
         height: Length::Pixels(28.0),
         shrink: 0.0,
-        radius: 6.0,
-        padding: pad(8.0, 8.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { chrome(theme).sidebar_bg },
-        border: Border {
-            width: 1.0,
-            colour: if active { chrome(theme).accent_border } else { chrome(theme).btn_border },
+        radius: 5.0,
+        padding: pad(8.0, 10.0, 0.0, 0.0),
+        background: if active { palette.accent_bg } else { Colour::CLEAR },
+        hover_background: if active {
+            palette.accent_bg
+        } else {
+            Colour { alpha: 0.07, ..palette.ink_primary }
         },
+        press_background: if active {
+            palette.accent_bg
+        } else {
+            Colour { alpha: 0.12, ..palette.ink_primary }
+        },
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
-        justify_content: Distribute::Start,
+        justify_content: Distribute::SpaceBetween,
     }
     /// Drag-grip handle inside the floating Void-mode Studio Drawer header.
     pub void_drawer_grip {

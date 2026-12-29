@@ -76,24 +76,25 @@ aethereal_ui::style! {
         wrap: true,
         shrink: 0.0,
     }
-    /// Inline Git action button with a quiet neutral hairline outline so its button role reads clearly next to labels.
+    /// Inline Git action button with a quiet neutral hairline outline; softly recessed when disabled.
     pub git_action_btn(theme: WorkbenchTheme, enabled: bool) {
         let palette = chrome(theme);
         height: Length::Pixels(24.0),
         padding: pad(8.0, 8.0, 0.0, 0.0),
         radius: 5.0,
         background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: if enabled { palette.card_border } else { palette.deck_rim } },
-        hover_border: Border { width: 1.0, colour: if enabled { palette.ink_muted } else { palette.deck_rim } },
+        border: Border { width: 1.0, colour: if enabled { palette.btn_border } else { palette.disabled_border } },
+        hover_border: Border { width: 1.0, colour: if enabled { palette.btn_hover_border } else { palette.disabled_border } },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
     }
-    /// Label inside [`git_action_btn`], muted when disabled so persistent controls stay in place cleanly.
+    /// Label inside [`git_action_btn`], clearly quieter when disabled so persistent controls stay in place cleanly.
     pub git_action_btn_text(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         font: Font::Sans,
         font_size: 11.5,
-        colour: if enabled { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        colour: if enabled { palette.ink_primary } else { palette.disabled_ink },
         text_flow: Flow::Unbroken,
     }
     /// Inline collapsible configuration form for URL, branch, secret name, author identity, and link policy.

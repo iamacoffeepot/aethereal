@@ -104,7 +104,7 @@ aethereal_ui::style! {
         padding: pad(6.0, 6.0, 0.0, 0.0),
         radius: 4.0,
         background: chrome(theme).diff_add_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -339,11 +339,16 @@ aethereal_ui::style! {
 
     /// Quiet secondary `Browse...` button beside a path input.
     pub bloom_browse_btn(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         height: Length::Pixels(30.0),
         padding: pad(10.0, 10.0, 0.0, 0.0),
         radius: 5.0,
-        background: if enabled { chrome(theme).input_bg } else { chrome(theme).chip_bg },
-        border: Border { width: 1.0, colour: chrome(theme).input_border },
+        background: if enabled { palette.input_bg } else { Colour::CLEAR },
+        border: Border { width: 1.0, colour: if enabled { palette.btn_border } else { palette.disabled_border } },
+        hover_border: Border {
+            width: 1.0,
+            colour: if enabled { palette.btn_hover_border } else { palette.disabled_border },
+        },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -351,9 +356,10 @@ aethereal_ui::style! {
 
     /// Label inside [`bloom_browse_btn`].
     pub bloom_browse_btn_text(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         font: Font::Sans,
         font_size: 11.5,
-        colour: if enabled { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        colour: if enabled { palette.ink_primary } else { palette.disabled_ink },
         text_flow: Flow::Unbroken,
     }
 
@@ -369,34 +375,42 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_primary,
     }
 
-    /// Mode picker row inside the export modal.
+    /// Recessed segmented control track for bundle mode selection inside the Export card and modal.
     pub bloom_mode_picker_row {
         width: Length::Share(1.0),
-        gap: gap(6.0, 6.0),
+        padding: pad(2.0, 2.0, 2.0, 2.0),
+        gap: gap(2.0, 2.0),
+        radius: 6.0,
+        background: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.14 },
+        border: Border { width: 1.0, colour: Colour { red: 0.12, green: 0.12, blue: 0.13, alpha: 0.28 } },
         align_items: Alignment::Center,
         shrink: 0.0,
     }
 
-    /// Selectable mode chip inside the export modal (`Play-Only` / `Hybrid` / `Source-Only`).
+    /// Selectable mode segment inside [`bloom_mode_picker_row`] (`Play-Only` / `Hybrid` / `Source`).
     pub bloom_mode_chip(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(26.0),
-        padding: pad(10.0, 10.0, 0.0, 0.0),
-        radius: 5.0,
-        background: if active { chrome(theme).drawer_card_bg } else { Colour::CLEAR },
+        let palette = chrome(theme);
+        height: Length::Pixels(24.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        radius: 4.5,
+        background: if active { palette.accent_bg } else { Colour::CLEAR },
         border: Border {
             width: if active { 1.0 } else { 0.0 },
-            colour: if active { chrome(theme).drawer_card_border } else { Colour::CLEAR },
+            colour: if active { palette.accent_border } else { Colour::CLEAR },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
-        shrink: 0.0,
     }
 
     /// Label inside [`bloom_mode_chip`].
     pub bloom_mode_chip_text(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
         font: Font::Mono,
         font_size: 11.0,
-        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        colour: if active { palette.accent_ink } else { palette.ink_secondary },
         text_flow: Flow::Unbroken,
     }
 

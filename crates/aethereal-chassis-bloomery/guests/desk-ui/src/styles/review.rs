@@ -259,13 +259,18 @@ aethereal_ui::style! {
     }
     /// Quiet 1px neutral hairline outline button for on-demand full-diff loading and retry actions.
     pub review_load_diff_btn(theme: WorkbenchTheme, disabled: bool) {
+        let palette = chrome(theme);
         height: Length::Pixels(24.0),
         radius: 6.0,
         padding: pad(10.0, 10.0, 0.0, 0.0),
-        background: if disabled { Colour::CLEAR } else { chrome(theme).btn_bg },
+        background: if disabled { Colour::CLEAR } else { palette.btn_bg },
         border: Border {
             width: 1.0,
-            colour: if disabled { chrome(theme).deck_rim } else { chrome(theme).btn_border },
+            colour: if disabled { palette.disabled_border } else { palette.btn_border },
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: if disabled { palette.disabled_border } else { palette.btn_hover_border },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -273,9 +278,10 @@ aethereal_ui::style! {
     }
     /// Label inside `review_load_diff_btn`.
     pub review_load_diff_btn_text(theme: WorkbenchTheme, disabled: bool) {
+        let palette = chrome(theme);
         font: Font::Sans,
         font_size: 11.5,
-        colour: if disabled { chrome(theme).ink_muted } else { chrome(theme).ink_primary },
+        colour: if disabled { palette.disabled_ink } else { palette.ink_primary },
         text_flow: Flow::Unbroken,
     }
 }

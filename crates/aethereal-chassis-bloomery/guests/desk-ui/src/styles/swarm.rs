@@ -6,13 +6,32 @@ use super::theme::{WorkbenchTheme, chrome, desk_popover_surface};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
 
-fn swarm_tone_colour(theme: WorkbenchTheme, tone: SabiTone) -> Colour {
+fn swarm_tone_fill_colour(theme: WorkbenchTheme, tone: SabiTone) -> Colour {
     let palette = chrome(theme);
     match tone {
-        SabiTone::Muted => palette.ink_secondary,
-        SabiTone::Clean => palette.dot_ready,
-        SabiTone::Warn => palette.dot_working,
-        SabiTone::Danger => palette.dot_danger,
+        SabiTone::Muted => palette.chip_bg,
+        SabiTone::Clean => Colour { alpha: 0.14, ..palette.dot_ready },
+        SabiTone::Warn => Colour { alpha: 0.14, ..palette.dot_working },
+        SabiTone::Danger => Colour { alpha: 0.14, ..palette.dot_danger },
+    }
+}
+
+fn swarm_tone_ink_colour(theme: WorkbenchTheme, tone: SabiTone) -> Colour {
+    let palette = chrome(theme);
+    if theme.is_dark() {
+        match tone {
+            SabiTone::Muted => palette.ink_secondary,
+            SabiTone::Clean => palette.diff_add_ink,
+            SabiTone::Warn => palette.banner_ink,
+            SabiTone::Danger => palette.diff_del_ink,
+        }
+    } else {
+        match tone {
+            SabiTone::Muted => palette.ink_secondary,
+            SabiTone::Clean => palette.dot_ready,
+            SabiTone::Warn => palette.dot_working,
+            SabiTone::Danger => palette.dot_danger,
+        }
     }
 }
 
@@ -61,26 +80,26 @@ aethereal_ui::style! {
         text_flow: Flow::Ellipsis,
     }
 
-    /// Inline action button with a quiet neutral hairline outline so its button role reads clearly next to labels.
+    /// Inline action button with a quiet neutral hairline outline; softly recessed when disabled.
     pub swarm_action_btn(theme: WorkbenchTheme, enabled: bool) {
         let palette = chrome(theme);
         height: px(24),
         padding: xy(8, 0),
         radius: 5.0,
         background: Colour::CLEAR,
-        border: border(1, if enabled { palette.card_border } else { palette.deck_rim }),
-        hover_border: border(1, if enabled { palette.ink_muted } else { palette.deck_rim }),
+        border: border(1, if enabled { palette.btn_border } else { palette.disabled_border }),
+        hover_border: border(1, if enabled { palette.btn_hover_border } else { palette.disabled_border }),
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
     }
 
-    /// Label inside [`swarm_action_btn`], muted cleanly when disabled.
+    /// Label inside [`swarm_action_btn`], clearly quieter when disabled.
     pub swarm_action_btn_text(theme: WorkbenchTheme, enabled: bool) {
         let palette = chrome(theme);
         font: Font::Sans,
         font_size: 11.5,
-        colour: if enabled { palette.ink_primary } else { palette.ink_muted },
+        colour: if enabled { palette.ink_primary } else { palette.disabled_ink },
         text_flow: Flow::Unbroken,
     }
 
@@ -290,24 +309,20 @@ aethereal_ui::style! {
 
     /// Compact kind or status pill rendered on nodes, stages, and verdict badges.
     pub swarm_pill(theme: WorkbenchTheme, tone: SabiTone) {
-        let accent = swarm_tone_colour(theme, tone);
-        let palette = chrome(theme);
         height: px(18),
         padding: xy(6, 0),
         radius: 4.0,
-        background: if tone == SabiTone::Muted { palette.chip_bg } else { Colour { alpha: 0.16, ..accent } },
+        background: swarm_tone_fill_colour(theme, tone),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
 
-    /// Monospace label inside [`swarm_pill`].
+    /// Monospace label inside [`swarm_pill`], calibrated for WCAG AA contrast across light and dark themes.
     pub swarm_pill_text(theme: WorkbenchTheme, tone: SabiTone) {
-        let accent = swarm_tone_colour(theme, tone);
-        let palette = chrome(theme);
         font: Font::Mono,
         font_size: 10.0,
-        colour: if tone == SabiTone::Muted { palette.ink_secondary } else { accent },
+        colour: swarm_tone_ink_colour(theme, tone),
         text_flow: Flow::Unbroken,
     }
 
@@ -616,26 +631,26 @@ aethereal_ui::style! {
         border: border(
             1,
             if !enabled {
-                palette.deck_rim
+                palette.disabled_border
             } else if active {
-                palette.ink_muted
+                palette.accent_border
             } else {
-                palette.card_border
+                palette.btn_border
             },
         ),
-        hover_border: border(1, if enabled { palette.ink_muted } else { palette.deck_rim }),
+        hover_border: border(1, if enabled { palette.btn_hover_border } else { palette.disabled_border }),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
 
-    /// Label inside [`file_diff_toggle_btn`], muted cleanly when disabled on `engine/main`.
+    /// Label inside [`file_diff_toggle_btn`], clearly quieter when disabled on `engine/main`.
     pub file_diff_toggle_text(theme: WorkbenchTheme, active: bool, enabled: bool) {
         let palette = chrome(theme);
         font: Font::Mono,
         font_size: 10.5,
         colour: if !enabled {
-            palette.ink_muted
+            palette.disabled_ink
         } else if active {
             palette.ink_primary
         } else {
