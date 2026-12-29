@@ -57,7 +57,7 @@ use state::{Act, Scene};
 
 /// What [`Stage`] begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.stage_config")]
+#[kind(name = "ichor.render.stage_config")]
 pub struct StageConfig {
     /// Where its picture is drawn.
     pub target: StageTarget,
@@ -70,7 +70,7 @@ pub struct StageConfig {
 /// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, and its lights. Each entity, and the
 /// ground, is drawn by a [`Performer`] it calls.
 #[derive(Bound)]
-#[kind(name = "aether.ichor.render.stage")]
+#[kind(name = "ichor.render.stage")]
 pub struct Stage {
     target: StageTarget,
     pub scene: Scene,
@@ -79,7 +79,7 @@ pub struct Stage {
 
 /// What the stage asked the renderer for as it was set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.fixture")]
+#[kind(name = "ichor.render.fixture")]
 pub enum Fixture {
     Scene,
     Lights,
@@ -108,14 +108,14 @@ pub enum Fixture {
 
 /// Which performance the stage asked for, by the number it gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.awaiting")]
+#[kind(name = "ichor.render.awaiting")]
 pub struct Awaiting {
     number: u64,
 }
 
 /// What a program begins its [`Stage`] by.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.stage_settings")]
+#[kind(name = "ichor.render.stage_settings")]
 #[settings]
 pub struct StageSettings {
     /// Where the stage's picture is drawn.
@@ -124,7 +124,7 @@ pub struct StageSettings {
 
 /// Where a program's [`Stage`] opens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.opens")]
+#[kind(name = "ichor.render.opens")]
 pub enum Opens {
     /// On the first window the program opened.
     #[default]

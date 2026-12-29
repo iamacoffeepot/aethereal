@@ -28,7 +28,7 @@ use core::mem;
 
 /// Why a stage does not begin: it was given a camera that sees nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.no_look")]
+#[kind(name = "ichor.render.no_look")]
 pub struct NoLook;
 
 /// The ground's own key among the performers. An entity's is the count of those before it, from 1.

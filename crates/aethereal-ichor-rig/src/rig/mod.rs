@@ -33,7 +33,7 @@ const MOST_SPEED: f32 = 100.0;
 /// It is plain, so a replay, a rollback, and a move onto new code each carry it as bytes. Bytes that no `Rig` wrote are
 /// not checked, and a method may panic on them.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.rig.state")]
+#[kind(name = "ichor.rig.state")]
 pub struct Rig {
     figure: Figure,
     before: Moment,

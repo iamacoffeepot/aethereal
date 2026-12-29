@@ -192,7 +192,7 @@ pub struct BakedForm {
 
 /// What [`Bake`](crate::Bake) and [`BakeGround`](crate::BakeGround) are answered with.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.baked")]
+#[kind(name = "ichor.mesh.baked")]
 pub enum Baked {
     /// It is made.
     Made(BakedForm),

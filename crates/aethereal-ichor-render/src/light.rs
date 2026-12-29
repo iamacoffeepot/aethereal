@@ -11,7 +11,7 @@ pub const MOST_SOLES: usize = 32;
 /// Every light one entity carries, told to [`Stage`](crate::Stage) by its [`Performer`](crate::Performer) in place of
 /// all it told before.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.entity_lights")]
+#[kind(name = "ichor.render.entity_lights")]
 pub struct EntityLights {
     /// Whose they are.
     pub entity: EntityId,

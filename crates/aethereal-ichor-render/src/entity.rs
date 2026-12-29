@@ -67,7 +67,7 @@ impl From<MaterialsRefused> for CharacterRefused {
 
 /// Asks [`Stage`](crate::Stage) for a new entity, standing at `at`. Answered with [`Entered`] once it is drawn.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.enter")]
+#[kind(name = "ichor.render.enter")]
 pub struct Enter {
     /// The number it is to have, which is not 0.
     pub entity: EntityId,
@@ -79,7 +79,7 @@ pub struct Enter {
 
 /// What [`Enter`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.entered")]
+#[kind(name = "ichor.render.entered")]
 pub enum Entered {
     /// It is drawn.
     Entered(EntityId),
@@ -92,7 +92,7 @@ pub enum Entered {
 /// Asks [`Stage`](crate::Stage) to draw an entity from another form, where it stands and as it moves. Answered with
 /// [`Replaced`] once it is drawn so.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.replace")]
+#[kind(name = "ichor.render.replace")]
 pub struct Replace {
     /// Which.
     pub entity: EntityId,
@@ -102,7 +102,7 @@ pub struct Replace {
 
 /// What [`Replace`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.replaced")]
+#[kind(name = "ichor.render.replaced")]
 pub enum Replaced {
     /// It is drawn from the new form.
     Replaced(EntityId),
@@ -114,7 +114,7 @@ pub enum Replaced {
 
 /// Asks [`Stage`](crate::Stage) to take an entity away. Answered with [`Left`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.leave")]
+#[kind(name = "ichor.render.leave")]
 pub struct Leave {
     /// Which.
     pub entity: EntityId,
@@ -122,7 +122,7 @@ pub struct Leave {
 
 /// What [`Leave`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.left")]
+#[kind(name = "ichor.render.left")]
 pub enum Left {
     /// It is gone, and its number is free.
     Left(EntityId),
@@ -133,7 +133,7 @@ pub enum Left {
 /// Told to [`Stage`](crate::Stage) by an entity's inhabitant, and passed on to its
 /// [`Performer`](crate::Performer). One with a number that is not finite is logged and dropped.
 #[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.direct")]
+#[kind(name = "ichor.render.direct")]
 pub struct Direct {
     /// Whom.
     pub entity: EntityId,

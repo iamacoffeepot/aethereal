@@ -5,7 +5,7 @@ use core::f32::consts::PI;
 
 /// Told to [`Stage`](crate::Stage): where the scene is seen from. The eye looks along its own `-Z`, with `+Y` up.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.look")]
+#[kind(name = "ichor.render.look")]
 pub struct Look {
     /// Where the eye is, and how it is turned.
     pub eye: RigidPose,

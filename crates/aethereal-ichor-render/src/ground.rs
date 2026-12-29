@@ -7,7 +7,7 @@ use aethereal_ichor_sdf::MaterialId;
 /// Asks [`Stage`](crate::Stage) for the ground, in place of the last. Answered with [`Grounded`] as it is swapped in,
 /// drawn and stood on.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.render.set_ground")]
+#[kind(name = "ichor.render.set_ground")]
 pub struct SetGround {
     /// A `Terrain`, as plain data.
     pub terrain: Bytes,
@@ -17,7 +17,7 @@ pub struct SetGround {
 
 /// What [`SetGround`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
-#[kind(name = "aether.ichor.render.grounded")]
+#[kind(name = "ichor.render.grounded")]
 pub enum Grounded {
     /// It is drawn, and every foot stands on it.
     Set,

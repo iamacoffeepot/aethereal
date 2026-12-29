@@ -12,7 +12,7 @@ const MOST_BYTES: u64 = 1 << 28;
 
 /// All of a sculpt but its rows. Its shape is the file's alone: it names no type that changes for another's sake.
 #[derive(Debug, Plain)]
-#[kind(name = "aether.ichor.mesh.sculpt_contents")]
+#[kind(name = "ichor.mesh.sculpt_contents")]
 pub struct Contents {
     pub bones: Vec<Str>,
     pub expressions: Vec<Str>,

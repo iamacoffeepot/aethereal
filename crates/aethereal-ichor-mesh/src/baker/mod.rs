@@ -19,7 +19,7 @@ use {
 
 /// When a bake's next slab is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "aether.ichor.mesh.pace")]
+#[kind(name = "ichor.mesh.pace")]
 pub enum Pace {
     /// As the last is answered: for a host whose crew runs blocking turns apart from its frames.
     #[default]
@@ -30,7 +30,7 @@ pub enum Pace {
 
 /// What [`Baker`] is set up with, by a program that knows its host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.mesh.baker_config")]
+#[kind(name = "ichor.mesh.baker_config")]
 #[settings]
 pub struct BakerConfig {
     /// When a bake's next slab is asked for.
@@ -52,7 +52,7 @@ impl Default for BakerConfig {
 ///
 /// An asker's newer one takes the place of its last, which is answered `Interrupted` if it was not made yet.
 #[derive(Debug, Clone, PartialEq, Bound)]
-#[kind(name = "aether.ichor.mesh.bake")]
+#[kind(name = "ichor.mesh.bake")]
 pub struct Bake {
     /// A `Form`, as plain data.
     pub form: Bytes,
@@ -66,7 +66,7 @@ pub struct Bake {
 ///
 /// An asker's newer one takes the place of its last, as with [`Bake`], and neither takes the place of the other.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
-#[kind(name = "aether.ichor.mesh.bake_ground")]
+#[kind(name = "ichor.mesh.bake_ground")]
 pub struct BakeGround {
     /// A `Terrain`, as plain data.
     pub terrain: Bytes,
@@ -74,7 +74,7 @@ pub struct BakeGround {
 
 /// Bakes forms and grounds for whoever asks, each on a blocking child of its own, a slab a turn (ADR-0072).
 #[derive(Bound)]
-#[kind(name = "aether.ichor.mesh.baker")]
+#[kind(name = "ichor.mesh.baker")]
 pub struct Baker {
     config: BakerConfig,
     /// The oldest first.
@@ -113,7 +113,7 @@ enum Slab {
 
 /// What the baker keeps for a slab it asked for: which bake it is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.mesh.slabbing")]
+#[kind(name = "ichor.mesh.slabbing")]
 pub struct Slabbing {
     number: u64,
 }

@@ -9,7 +9,7 @@ use aethereal_window::WindowId;
 
 /// Where a stage draws its picture. It is the same for as long as the stage stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.stage_target")]
+#[kind(name = "ichor.render.stage_target")]
 pub enum StageTarget {
     /// The window's main frame, whose size it follows.
     Window(WindowId),
@@ -22,12 +22,12 @@ pub enum StageTarget {
 /// Asks [`Stage`](crate::Stage) for the texture its picture is drawn into. Answered with [`Output`] once the stage's
 /// frames are made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.output_texture")]
+#[kind(name = "ichor.render.output_texture")]
 pub struct OutputTexture;
 
 /// What [`OutputTexture`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.output")]
+#[kind(name = "ichor.render.output")]
 pub enum Output {
     /// The texture, drawn anew at every `Render`. Its id stands for as long as the stage does.
     Texture(TextureId),

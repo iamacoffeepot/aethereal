@@ -337,7 +337,7 @@ impl Stage {
 
 /// Why a stage does not begin: there is no room for the bytes of its shaders.
 #[derive(Debug, Plain)]
-#[kind(name = "aether.ichor.render.no_room")]
+#[kind(name = "ichor.render.no_room")]
 struct NoRoom;
 
 /// Puts `bytes` for the renderer: a stage with no room for its own shaders does not begin.

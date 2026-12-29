@@ -7,12 +7,12 @@ use aethereal_render::uniforms::UniformsId;
 /// Asks [`Stage`](crate::Stage) what a program of the world's own binds to be lit as the stage is. Answered with
 /// [`Shared`] once the stage's frames are made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.share")]
+#[kind(name = "ichor.render.share")]
 pub struct Share;
 
 /// What [`Share`] is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ichor.render.shared")]
+#[kind(name = "ichor.render.shared")]
 pub enum Shared {
     /// What to bind.
     Shared(SceneBindings),
