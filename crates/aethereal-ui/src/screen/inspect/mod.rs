@@ -140,8 +140,13 @@ pub enum SandboxAction {
     /// Finds the first visible interactive widget whose `name` or extracted label text matches `text` (trimmed),
     /// aims at its center, and clicks through normal top-most hit resolution.
     ClickLabel { text: Str },
+    /// Finds the first visible interactive widget whose `name` or extracted label text matches `text` (trimmed),
+    /// aims at its center, and hovers through normal top-most hit resolution.
+    HoverLabel { text: Str },
     /// Moves the pointer to `at` (in screen pixels) without pressing a button.
     HoverAt { at: Vec2 },
+    /// Presses the primary pointer at `from`, drags through `steps` interpolated moves (default 4) to `to`, and releases.
+    Drag { from: Vec2, to: Vec2, steps: Option<u32> },
     /// Sends a mouse wheel delta at `at` (in screen pixels), bubbling through stacked hit targets such as scrolls.
     WheelAt { at: Vec2, delta: Vec2 },
     /// Presses and releases one keyboard key (`code` and `key` as W3C UI Events names).

@@ -321,7 +321,8 @@ impl SourceTools {
             };
             let call_id = self.next;
             self.next += 1;
-            turn.run(&ApplyTreeEditsJob { input: parsed }, &ApplyingEdits { call: call_id })?;
+            let recorded_at_millis = turn.wall_time().millis();
+            turn.run(&ApplyTreeEditsJob { input: parsed, recorded_at_millis }, &ApplyingEdits { call: call_id })?;
             let (held, later) = turn.hold();
             self.calls.insert(call_id, Pending { held, work: Work::Searching });
 
@@ -579,7 +580,7 @@ impl SourceTools {
         }
     }
 
-    /// Native `Vault` tree-edit job completed: appends newly written blobs/trees to `Journal` before answering.
+    /// Native `Vault` tree-edit job completed: answers once all newly staged blobs and Merkle tree nodes are durable.
     #[answer]
     fn edits_applied(
         &mut self,
@@ -590,11 +591,7 @@ impl SourceTools {
             return Ok(());
         };
         match answered {
-            Answered::Yes(ApplyTreeEditsDone::Applied { output, batch: Some(batch) }) => match encoded(&output) {
-                Ok(bytes) => self.send(call, held, batch, bytes, turn),
-                Err(why) => refuse(held, &why, turn),
-            },
-            Answered::Yes(ApplyTreeEditsDone::Applied { output, batch: None }) => match encoded(&output) {
+            Answered::Yes(ApplyTreeEditsDone::Applied(output)) => match encoded(&output) {
                 Ok(bytes) => answer(held, bytes, turn),
                 Err(why) => refuse(held, &why, turn),
             },

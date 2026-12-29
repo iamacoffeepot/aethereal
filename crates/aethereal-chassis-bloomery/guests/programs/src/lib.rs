@@ -1,11 +1,8 @@
-//! Bloomery's genesis tools bundle: the tree tools `list_tree`, `read_file`, `edit_file`, `diff_trees`, and
-//! `search_tree`
-//! (ADR-0064, ADR-0068); the board's `list_screens`, `pin_screen`, `unpin_screen`, and `reorder_screen`
-//! ([`BoardScreens`], [`PinScreenProgram`], [`UnpinScreenProgram`], [`ReorderScreenProgram`]), called through the
-//! engine's tools effect; the build's `plan_crate_graph`, `request_build`, `build_status`, and `publish_build`
-//! ([`PlanCrateGraphProgram`], [`RequestBuildProgram`], [`BuildStatusProgram`], [`PublishBuildProgram`]); and the
-//! branches' `list_branches`, `create_branch`, `commit_workspace`, and `merge_branch` ([`ListBranchesProgram`],
-//! [`CreateBranchProgram`], [`CommitWorkspaceProgram`], [`MergeBranchProgram`]), called the same way (ADR-0071).
+//! Bloomery's genesis tools bundle (ADR-0064, ADR-0068, ADR-0069, ADR-0071):
+//! - Shared core verb-first tools (10): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`,
+//!   `submit_patch`, `inspect_screen`, `test_screen`, `read_diagnostics`, and `read_history`.
+//! - `Main` orchestrator tools (+3): `manage_board`, `manage_agents`, and `manage_git_links`.
+//! - Plus swarm-fenced internal programs and shared host tool specs.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -33,31 +30,29 @@ pub use aethereal_bloomery_views::{
     SyncedLink, UnlinkBranch,
 };
 pub use agent::{
-    AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
-    ListAgentsProgram, ReadAgentTranscript, ReadAgentTranscriptProgram, SpawnAgent, SpawnAgentProgram,
+    AgentAction, AgentOutput, AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript,
+    AgentTranscriptEntry, ListAgents, ManageAgentsInput, ManageAgentsProgram, ReadAgentTranscript, SpawnAgent,
 };
-pub use board::{BoardScreens, InspectScreenProgram, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
+pub use board::{BoardAction, BoardOutput, ManageBoardInput, ManageBoardProgram};
 pub use branch::{
-    BranchMerged, CommitWorkspace, CommitWorkspaceProgram, CreateBranch, CreateBranchProgram, ListBranches,
-    ListBranchesProgram, MergeBranch, MergeBranchProgram, MergeHow, WorkspaceCommitted,
+    BranchMerged, CommitWorkspace, CommitWorkspaceProgram, CreateBranch, ListBranches, MergeBranch, MergeHow,
+    WorkspaceCommitted,
 };
 pub use build::{
-    BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PlanCrateGraphProgram,
-    PublishBuild, PublishBuildProgram, RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
+    BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PublishBuild,
+    RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
 };
 pub use deploy::{CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin};
-pub use history::{
-    CommitLogProgram, HistoryCommitLogInput, HistoryReadFileAtInput, HistoryShowCommitInput, ReadFileAtProgram,
-    ShowCommitProgram,
-};
+pub use history::{HistoryOutput, HistoryQuery, ReadHistoryInput, ReadHistoryProgram};
 pub use inspect::{
-    ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
-    RenderStatsProgram,
+    DiagnosticsOutput, DiagnosticsQuery, InspectScreenInput, InspectScreenProgram, InspectScreenReport, InspectTarget,
+    ReadDiagnosticsInput, ReadDiagnosticsProgram,
 };
-pub use links::{LinkBranchProgram, ListLinksProgram, SyncLinkProgram, UnlinkBranchProgram};
+pub use links::{GitLinkAction, GitLinkOutput, ManageGitLinksInput, ManageGitLinksProgram};
 pub use sandbox::{
-    CaptureUiSandboxProgram, CloseUiSandboxProgram, DriveUiSandboxProgram, InspectUiSandboxProgram,
-    ListUiSandboxesProgram, OpenBuildUiSandbox, OpenBuildUiSandboxProgram, OpenUiSandboxProgram,
+    CaptureUiSandboxProgram, ControlStageActorTool, InspectUiSandboxProgram, OpenBuildUiSandbox,
+    OpenBuildUiSandboxProgram, PointerTarget, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome,
+    ScreenTestTarget, TestScreenInput, TestScreenProgram, TestScreenReport,
 };
 pub use search::{NativeSearchTree, SearchTreeProgram};
 pub use steer::{
@@ -65,8 +60,8 @@ pub use steer::{
     SteeringCadenceChecked,
 };
 pub use submit::{
-    ApplyTreeEdits, AttentionDischargeInput, EditAndPreview, EditAndPreviewOutput, EditAndPreviewProgram, EnqueuePatch,
-    FilePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram, TreeEditsApplied,
+    ApplyTreeEdits, AttentionDischargeInput, EnqueuePatch, FilePatch, PatchEnqueued, PatchSubmitted, SubmitMode,
+    SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TreeEditsApplied,
 };
 pub use swarm::{
     ReadArtifactImage, ReadArtifactImageOutput, ReadArtifactImageProgram, SwarmBoardAck, SwarmBoardSlice,
@@ -84,46 +79,22 @@ aethereal_bloomery_program::bundle!(
     SteeredEditFileProgram,
     aethereal_bloomery_tree::programs::DiffTrees,
     SearchTreeProgram,
-    BoardScreens,
+    SubmitPatchProgram,
     InspectScreenProgram,
-    PinScreenProgram,
-    UnpinScreenProgram,
-    ReorderScreenProgram,
-    PlanCrateGraphProgram,
+    TestScreenProgram,
+    ReadDiagnosticsProgram,
+    ReadHistoryProgram,
+    ManageBoardProgram,
+    ManageAgentsProgram,
+    ManageGitLinksProgram,
     RequestBuildProgram,
     WaitForBuildProgram,
     BuildStatusProgram,
-    PublishBuildProgram,
     DeployCrateProgram,
-    SubmitPatchProgram,
-    EditAndPreviewProgram,
-    ListBranchesProgram,
-    CreateBranchProgram,
     CommitWorkspaceProgram,
-    MergeBranchProgram,
-    ListLinksProgram,
-    LinkBranchProgram,
-    SyncLinkProgram,
-    UnlinkBranchProgram,
-    CommitLogProgram,
-    ShowCommitProgram,
-    ReadFileAtProgram,
-    ReadRecentProgram,
-    ActorLogsProgram,
-    CaptureFrameProgram,
-    EngineStatsProgram,
-    RenderStatsProgram,
-    RecentStallsProgram,
-    OpenUiSandboxProgram,
     OpenBuildUiSandboxProgram,
     InspectUiSandboxProgram,
-    DriveUiSandboxProgram,
     CaptureUiSandboxProgram,
-    CloseUiSandboxProgram,
-    ListUiSandboxesProgram,
-    SpawnAgentProgram,
-    ListAgentsProgram,
-    ReadAgentTranscriptProgram,
     SwarmReadBoardProgram,
     SwarmPostBoardProgram,
     SwarmSubmitArtifactProgram,

@@ -8,13 +8,16 @@ use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, HeadMoved, Journaled
 use aethereal_bloomery_llm::{SessionOpened, SlotName, ToolOffer, TurnCompleted, TurnStopReason};
 use aethereal_bloomery_program::{EffectResult, Program, ResumeInput, Run, Step, decode};
 use aethereal_bloomery_programs::{
-    ActorLogsProgram, ApplyTreeEdits, BuildPublished, BuildQueued, CaptureFrameProgram, CommitLogProgram,
-    CommitWorkspace, CommitWorkspaceProgram, CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin, DeployTarget,
-    EditAndPreview, EditAndPreviewOutput, EditAndPreviewProgram, EngineStatsProgram, EnqueuePatch, FilePatch,
-    PatchEnqueued, PatchSubmitted, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram, PublishBuild,
-    ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild,
-    SearchTreeProgram, ShowCommitProgram, SubmitPatch, SubmitPatchProgram, TreeEditsApplied, UnpinScreenProgram,
-    WaitForBuild, WaitForBuildProgram, WorkspaceCommitted,
+    AgentAction, AgentOutput, AgentSnapshotList, AgentSpawned, AgentTranscript, ApplyTreeEdits, BoardAction,
+    BoardOutput, BuildPublished, BuildQueued, CommitWorkspace, ControlStageActorTool, CrateDeployed, DeployCrate,
+    DeployCrateProgram, DeployPin, DeployTarget, DiagnosticsOutput, DiagnosticsQuery, EnqueuePatch, FilePatch,
+    GitLinkAction, GitLinkOutput, HistoryOutput, HistoryQuery, InspectScreenInput, InspectScreenProgram,
+    InspectScreenReport, InspectTarget, ManageAgentsInput, ManageAgentsProgram, ManageBoardInput, ManageBoardProgram,
+    ManageGitLinksInput, ManageGitLinksProgram, OpenBuildUiSandbox, PatchEnqueued, PatchSubmitted, PlanCrateGraph,
+    PointerTarget, PublishBuild, ReadDiagnosticsInput, ReadDiagnosticsProgram, ReadHistoryInput, ReadHistoryProgram,
+    RequestBuild, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome, ScreenTestTarget, SearchTreeProgram,
+    SubmitMode, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TestScreenInput, TestScreenProgram,
+    TestScreenReport, TreeEditsApplied, WaitForBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -27,9 +30,11 @@ use aethereal_data::{
     ActorPath, Budget, Decode, Encode, FixedStr, Kind, KindId, KindName, Plain, Str, from_bytes, text, to_bytes,
 };
 use aethereal_math::Vec2;
-use aethereal_render::{Capture, ReadRenderStats};
-use aethereal_tools::{ReadEngineStats, ReadLog, ReadRecent, ReadRecentStalls, ToolSpec};
-use aethereal_ui::{PinLayer, PinName, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen, Viewport};
+use aethereal_tools::{ActorLog, Done, EngineFigures, LogEntry, LogLevel, Meter, ProcessMemory, RecentLog};
+use aethereal_ui::{
+    PinLayer, PinName, PinScreen, PinnedScreen, SandboxAction, SandboxInfo, SandboxInputApplied, ScreenInspected,
+    ScreenList, Viewport,
+};
 use std::collections::BTreeMap;
 
 /// The entry at `seq` of `event`, as the journal records it.
@@ -90,24 +95,11 @@ fn offer<'a>(opened: &'a SessionOpened, name: &str) -> &'a ToolOffer {
     opened.tools.iter().find(|offer| offer.tool_name.as_str() == name).unwrap_or_else(|| panic!("{name} is offered"))
 }
 
-/// Whether the program `P` takes the engine's tool `T`'s input and answers its output, which it forwards them as.
-fn forwards<P: Program, T: ToolSpec>() -> bool
-where
-    T::Input: Kind,
-    T::Output: Kind,
-{
-    let takes = KindId::of::<P::Input>() == KindId::of::<T::Input>();
-    let answers = KindId::of::<P::Result>() == KindId::of::<T::Output>();
-
-    takes && answers
-}
-
 #[test]
-fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools() {
-    // Catches the gaps the live desk hit: the board's `pin_screen`, `unpin_screen`, and `reorder_screen` left out of
-    // the session, so a screen it built could be neither placed nor taken away; `commit_workspace` and
-    // `plan_crate_graph` offered unbound, reading a tree the model makes up rather than its workspace; a placement
-    // program whose input or output strays from the board's own tool; and the session's branch left unnamed.
+#[allow(clippy::too_many_lines, reason = "end-to-end toolset verification test")]
+fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
+    // Catches regressions in offered tool count, missing verb-first naming, reintroduction of fragmented legacy
+    // micro-tools, or missing workspace input/output slot bindings on `submit_patch` and `manage_git_links`.
     let desk = session();
     let id = desk.id().unwrap_or_else(|error| panic!("a session id: {error:?}"));
     let requested = DeskRequested {
@@ -152,57 +144,99 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
     };
     assert_eq!(opened.session, id);
 
+    let expected_main = [
+        "list_tree",
+        "search_tree",
+        "read_file",
+        "edit_file",
+        "diff_trees",
+        "submit_patch",
+        "inspect_screen",
+        "test_screen",
+        "read_diagnostics",
+        "read_history",
+        "manage_board",
+        "manage_agents",
+        "manage_git_links",
+    ];
+    let offered_names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
+    assert_eq!(offered_names, expected_main, "Main session must expose the exact 13 verb-first tools");
+
     let workspace = SlotName::parse(WORKSPACE_SLOT).unwrap_or_else(|error| panic!("a slot: {error:?}"));
     for (name, program) in [
-        ("pin_screen", PinScreenProgram::NAME),
-        ("unpin_screen", UnpinScreenProgram::NAME),
-        ("reorder_screen", ReorderScreenProgram::NAME),
-        ("commit_log", CommitLogProgram::NAME),
-        ("show_commit", ShowCommitProgram::NAME),
-        ("read_file_at", ReadFileAtProgram::NAME),
-        ("wait_for_build", WaitForBuildProgram::NAME),
-        ("read_recent", ReadRecentProgram::NAME),
-        ("actor_logs", ActorLogsProgram::NAME),
-        ("capture_frame", CaptureFrameProgram::NAME),
-        ("engine_stats", EngineStatsProgram::NAME),
-        ("render_stats", RenderStatsProgram::NAME),
-        ("recent_stalls", RecentStallsProgram::NAME),
+        ("inspect_screen", InspectScreenProgram::NAME),
+        ("test_screen", TestScreenProgram::NAME),
+        ("read_diagnostics", ReadDiagnosticsProgram::NAME),
+        ("read_history", ReadHistoryProgram::NAME),
+        ("manage_board", ManageBoardProgram::NAME),
+        ("manage_agents", ManageAgentsProgram::NAME),
     ] {
-        let placing = offer(opened, name);
-        assert_eq!((placing.program.bundle, placing.program.name), (programs, program));
-        assert!(placing.input_bindings.is_empty() && placing.output_binding.is_none(), "{name} reads no slot");
+        let offered = offer(opened, name);
+        assert_eq!((offered.program.bundle, offered.program.name), (programs, program));
+        assert!(offered.input_bindings.is_empty() && offered.output_binding.is_none(), "{name} reads no slot");
     }
-    assert!(forwards::<PinScreenProgram, PinScreen>());
-    assert!(forwards::<UnpinScreenProgram, UnpinScreen>());
-    assert!(forwards::<ReorderScreenProgram, ReorderScreen>());
-    assert!(forwards::<ReadRecentProgram, ReadRecent>());
-    assert!(forwards::<ActorLogsProgram, ReadLog>());
-    assert!(forwards::<EngineStatsProgram, ReadEngineStats>());
-    assert!(forwards::<RenderStatsProgram, ReadRenderStats>());
-    assert!(forwards::<RecentStallsProgram, ReadRecentStalls>());
-    assert_eq!(CaptureFrameProgram::DOC, Capture::DOC);
 
     for (name, program) in [
-        ("commit_workspace", CommitWorkspaceProgram::NAME),
-        ("plan_crate_graph", PlanCrateGraphProgram::NAME),
-        ("submit_patch", SubmitPatchProgram::NAME),
         ("search_tree", SearchTreeProgram::NAME),
-        ("edit_and_preview", EditAndPreviewProgram::NAME),
+        ("submit_patch", SubmitPatchProgram::NAME),
+        ("manage_git_links", ManageGitLinksProgram::NAME),
     ] {
         let bound = offer(opened, name);
         assert_eq!(bound.program.name, program);
         let tree_slot = bound.input_bindings.iter().find(|(field, _)| field.as_str() == "tree").map(|(_, slot)| slot);
         assert_eq!(tree_slot, Some(&workspace), "{name} reads the workspace");
     }
+    assert!(offer(opened, "submit_patch").output_binding.is_some(), "submit_patch writes new_tree back to workspace");
+
     let branch = desk_branch(&id).unwrap_or_else(|error| panic!("a branch: {error}"));
-    let committing = offer(opened, "commit_workspace").description.clone().unwrap_or_default();
-    assert!(committing.contains(branch.symbol().as_str()), "the agent is told its branch: {committing}");
     let submitting = offer(opened, "submit_patch").description.clone().unwrap_or_default();
     assert!(submitting.contains(branch.symbol().as_str()), "submit_patch names the session branch: {submitting}");
-    for gated in ["deploy_crate", "publish_build", "merge_branch"] {
+    let git_links = offer(opened, "manage_git_links").description.clone().unwrap_or_default();
+    assert!(git_links.contains(branch.symbol().as_str()), "manage_git_links names the session branch: {git_links}");
+
+    for forbidden in [
+        "deploy_crate",
+        "publish_build",
+        "merge_branch",
+        "edit_and_preview",
+        "plan_crate_graph",
+        "request_build",
+        "wait_for_build",
+        "build_status",
+        "capture_frame",
+        "open_ui_sandbox",
+        "open_build_ui_sandbox",
+        "inspect_ui_sandbox",
+        "sandbox_input",
+        "capture_ui_sandbox",
+        "close_ui_sandbox",
+        "list_ui_sandboxes",
+        "read_recent",
+        "actor_logs",
+        "engine_stats",
+        "render_stats",
+        "recent_stalls",
+        "commit_log",
+        "show_commit",
+        "read_file_at",
+        "list_screens",
+        "pin_screen",
+        "unpin_screen",
+        "reorder_screen",
+        "spawn_agent",
+        "list_agents",
+        "read_agent_transcript",
+        "list_branches",
+        "create_branch",
+        "commit_workspace",
+        "list_links",
+        "link_branch",
+        "sync_link",
+        "unlink_branch",
+    ] {
         assert!(
-            opened.tools.iter().all(|item| item.tool_name.as_str() != gated),
-            "Desk session must not offer unrestricted `{gated}`"
+            opened.tools.iter().all(|item| item.tool_name.as_str() != forbidden),
+            "Desk session must not offer legacy/gated tool `{forbidden}`"
         );
     }
 }
@@ -639,29 +673,35 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
     }
 }
 
-/// Drives [`SubmitPatchProgram`] through a fake tool + artifact handler, returning its [`PatchSubmitted`] result.
-fn run_submit_patch(
-    input: &SubmitPatch,
+/// Drives any [`Program`] with `CallToolRequest` effects in-process, returning its decoded result and the list of
+/// host tools invoked alongside all staged artifacts in its output batch.
+fn drive_program<P>(
+    input: &P::Input,
     artifacts: &BTreeMap<aethereal_data::Digest, Vec<u8>>,
     mut handler: impl FnMut(&str, &[u8]) -> ToolOutcome,
-) -> PatchSubmitted {
+) -> (P::Result, Vec<String>, BTreeMap<aethereal_data::Digest, Vec<u8>>)
+where
+    P: Program<Mode = aethereal_bloomery_program::Sampled<(CallToolRequest,)>> + Default + 'static,
+    P::Input: Kind + Plain + Encode<Journaled> + 'static,
+    P::Result: Kind + Plain + Decode<Journaled> + 'static,
+{
     let input_ref = staged(input).erase();
-    let input_bytes = to_bytes(input).unwrap_or_else(|error| panic!("submit_patch input encodes: {error}"));
+    let input_bytes = to_bytes(input).unwrap_or_else(|error| panic!("program input encodes: {error}"));
     let mut run = Run::new();
-    let mut step = run.start::<SubmitPatchProgram>(input_ref, &input_bytes);
+    let mut step = run.start::<P>(input_ref, &input_bytes);
+    let mut seen_tools = Vec::new();
     loop {
         match step {
             Step::Done { result, batch } => {
-                let bytes = batch
-                    .artifacts()
-                    .iter()
-                    .find(|artifact| artifact.reference().digest() == result.digest())
-                    .map_or_else(
-                        || panic!("result artifact staged in batch"),
-                        aethereal_bloomery_journal::StagedArtifact::payload,
-                    );
-                return decode::<PatchSubmitted>(bytes)
-                    .unwrap_or_else(|error| panic!("PatchSubmitted decodes: {error}"));
+                let mut staged_map = BTreeMap::new();
+                for artifact in batch.artifacts() {
+                    staged_map.insert(artifact.reference().digest(), artifact.payload().to_vec());
+                }
+                let bytes =
+                    staged_map.get(&result.digest()).unwrap_or_else(|| panic!("result artifact staged in batch"));
+                let decoded =
+                    decode::<P::Result>(bytes).unwrap_or_else(|error| panic!("program result decodes: {error}"));
+                return (decoded, seen_tools, staged_map);
             }
             Step::Read(refs) => {
                 let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
@@ -670,6 +710,7 @@ fn run_submit_patch(
             Step::Effect(effect) => {
                 let req: CallToolRequest = from_bytes(&effect.payload, &mut Budget::new(1 << 20))
                     .unwrap_or_else(|error| panic!("CallToolRequest decodes: {error}"));
+                seen_tools.push(String::from(req.tool.as_str()));
                 let outcome = handler(req.tool.as_str(), &req.input);
                 let payload = to_bytes(&outcome).unwrap_or_else(|error| panic!("ToolOutcome encodes: {error}"));
                 step = run.resume(ResumeInput::EffectReply(EffectResult {
@@ -678,8 +719,79 @@ fn run_submit_patch(
                     payload,
                 }));
             }
-            other @ Step::Fault(_) => panic!("unexpected submit_patch step: {other:?}"),
+            other @ Step::Fault(_) => panic!("unexpected program step: {other:?}"),
         }
+    }
+}
+
+/// Drives [`SubmitPatchProgram`] through a fake tool + artifact handler, returning its [`SubmitPatchOutput`] result.
+fn run_submit_patch(
+    input: &SubmitPatch,
+    artifacts: &BTreeMap<aethereal_data::Digest, Vec<u8>>,
+    handler: impl FnMut(&str, &[u8]) -> ToolOutcome,
+) -> SubmitPatchOutput {
+    drive_program::<SubmitPatchProgram>(input, artifacts, handler).0
+}
+
+fn demo_crate_trees(before: &[u8], after: &[u8]) -> (Ref<Tree>, Ref<Tree>, BTreeMap<aethereal_data::Digest, Vec<u8>>) {
+    use aethereal_bloomery_tree::{Name, Node, Tree};
+
+    fn stage_into<K: Kind + Plain + Encode<Journaled>>(
+        value: &K,
+        artifacts: &mut BTreeMap<aethereal_data::Digest, Vec<u8>>,
+    ) -> Ref<K> {
+        let reference = staged(value);
+        artifacts.insert(reference.digest(), read(value));
+        reference
+    }
+
+    fn build_tree(lib_bytes: &[u8], artifacts: &mut BTreeMap<aethereal_data::Digest, Vec<u8>>) -> Ref<Tree> {
+        let cargo_blob = stage_into(&Blob(b"[package]\nname = \"demo\"\n".to_vec()), artifacts);
+        let lib_blob = stage_into(&Blob(lib_bytes.to_vec()), artifacts);
+        let src_tree = stage_into(
+            &Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("name"), Node::File(lib_blob))])),
+            artifacts,
+        );
+        let demo_tree = stage_into(
+            &Tree::new(BTreeMap::from([
+                (Name::parse("Cargo.toml").expect("name"), Node::File(cargo_blob)),
+                (Name::parse("src").expect("name"), Node::Directory(src_tree)),
+            ])),
+            artifacts,
+        );
+        let crates_tree = stage_into(
+            &Tree::new(BTreeMap::from([(Name::parse("demo").expect("name"), Node::Directory(demo_tree))])),
+            artifacts,
+        );
+        stage_into(
+            &Tree::new(BTreeMap::from([(Name::parse("crates").expect("name"), Node::Directory(crates_tree))])),
+            artifacts,
+        )
+    }
+
+    let mut artifacts = BTreeMap::new();
+    let before_ref = build_tree(before, &mut artifacts);
+    let after_ref = build_tree(after, &mut artifacts);
+    (before_ref, after_ref, artifacts)
+}
+
+fn empty_submit_patch(tree: Ref<Tree>, branch: &str) -> SubmitPatch {
+    SubmitPatch {
+        tree,
+        branch: Str::copy_str(branch),
+        edits: None,
+        crate_dir: None,
+        mode: None,
+        title: None,
+        summary: None,
+        stage: None,
+        pin: None,
+        preview_kind: None,
+        preview_width: None,
+        preview_height: None,
+        timeout_millis: Some(5000),
+        build: None,
+        attention_discharges: None,
     }
 }
 
@@ -711,16 +823,10 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
     let graph = BuildGraph { target: text!("calc"), crates: Vec::new() };
 
     let input = SubmitPatch {
-        tree: next_tree,
-        branch: text!("branch/desk-1"),
-        crate_dir: text!("crates/aethereal-chassis-bloomery/guests/calc"),
-        title: text!("Double paddle speed"),
+        crate_dir: Some(text!("crates/aethereal-chassis-bloomery/guests/calc")),
+        title: Some(text!("Double paddle speed")),
         summary: Some(text!("Updates speed() from 1.0 to 2.0.")),
-        stage: None,
-        pin: None,
-        timeout_millis: Some(5000),
-        build: None,
-        attention_discharges: None,
+        ..empty_submit_patch(next_tree, "branch/desk-1")
     };
 
     let mut seen_tools = Vec::new();
@@ -777,7 +883,8 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
     assert!(enqueued.diff_lines.iter().any(|l| l.as_str() == "diff --git a/lib.rs b/lib.rs"));
     assert!(enqueued.diff_lines.iter().any(|l| l.as_str().contains("-fn speed() -> f32 { 1.0 }")));
     assert!(enqueued.diff_lines.iter().any(|l| l.as_str().contains("+fn speed() -> f32 { 2.0 }")));
-    assert!(matches!(outcome, PatchSubmitted::Queued { patch_id: 7, clean: true, .. }));
+    assert_eq!(outcome.new_tree, next_tree);
+    assert!(matches!(outcome.outcome, PatchSubmitted::Queued { patch_id: 7, clean: true, .. }));
 }
 
 #[test]
@@ -787,16 +894,9 @@ fn submit_patch_returns_build_failed_without_enqueueing() {
     let build_seq = Seq::new(9);
     let graph = BuildGraph { target: text!("calc"), crates: Vec::new() };
     let input = SubmitPatch {
-        tree: next_tree,
-        branch: text!("branch/desk-1"),
-        crate_dir: text!("crates/aethereal-chassis-bloomery/guests/calc"),
-        title: text!("Broken edit"),
-        summary: None,
-        stage: None,
-        pin: None,
-        timeout_millis: Some(5000),
-        build: None,
-        attention_discharges: None,
+        crate_dir: Some(text!("crates/aethereal-chassis-bloomery/guests/calc")),
+        title: Some(text!("Broken edit")),
+        ..empty_submit_patch(next_tree, "branch/desk-1")
     };
     let outcome = run_submit_patch(&input, &BTreeMap::new(), |tool, _| match tool {
         "commit_workspace" => tool_ok(&WorkspaceCommitted {
@@ -819,7 +919,8 @@ fn submit_patch_returns_build_failed_without_enqueueing() {
         "enqueue_patch" => panic!("failed build must never enqueue a patch"),
         other => panic!("unexpected tool: {other}"),
     });
-    assert!(matches!(outcome, PatchSubmitted::BuildFailed { build, .. } if build == build_seq));
+    assert_eq!(outcome.new_tree, next_tree);
+    assert!(matches!(outcome.outcome, PatchSubmitted::BuildFailed { build, .. } if build == build_seq));
 }
 
 /// Compile-check guard verifying every `aethereal_ui` / `aethereal_actor` API shown in `DESK_SYSTEM_PROMPT`.
@@ -972,6 +1073,7 @@ mod recipe_compile_check {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end toolset verification test")]
 fn agent_created_opens_unified_workbench_for_agent_and_main() {
     use aethereal_bloomery_llm::AgentProfileName;
     use aethereal_bloomery_views::{
@@ -1022,6 +1124,8 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         emitted::<SessionOpened>(step).remove(0)
     };
 
+    let verb_prefixes = ["list_", "search_", "read_", "edit_", "diff_", "submit_", "inspect_", "test_", "manage_"];
+
     let opened = open_session(1, &agent_created);
     let names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
     let expected_core = [
@@ -1030,19 +1134,26 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "read_file",
         "edit_file",
         "diff_trees",
-        "edit_and_preview",
         "submit_patch",
         "inspect_screen",
-        "capture_frame",
+        "test_screen",
+        "read_diagnostics",
+        "read_history",
     ];
-    assert_eq!(names, expected_core, "isolated project agents must receive only the lean 9-tool core");
+    assert_eq!(names.len(), 10, "isolated agent sessions must receive exactly 10 tools");
+    assert_eq!(names, expected_core, "isolated project agents must receive the 10-tool verb-first core");
+    for name in &names {
+        assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
+    }
     assert!(opened.system.len() <= 4_500, "isolated agent prompt too large: {} bytes", opened.system.len());
     assert!(
         opened.system.contains("StageActor")
-            && opened.system.contains("edit_and_preview")
             && opened.system.contains("submit_patch")
+            && opened.system.contains("test_screen")
+            && opened.system.contains("read_diagnostics")
+            && opened.system.contains("read_history")
     );
-    assert!(offer(&opened, "edit_and_preview").output_binding.is_some());
+    assert!(offer(&opened, "submit_patch").output_binding.is_some());
 
     let main_created = AgentCreated {
         agent_id: AgentId::MAIN,
@@ -1058,18 +1169,27 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
     };
     let main_opened = open_session(2, &main_created);
     let main_names: Vec<&str> = main_opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
-    for tool in [
+    let expected_main = [
+        "list_tree",
+        "search_tree",
+        "read_file",
         "edit_file",
-        "edit_and_preview",
-        "inspect_screen",
+        "diff_trees",
         "submit_patch",
-        "spawn_agent",
-        "list_agents",
-        "read_agent_transcript",
-    ] {
-        assert!(main_names.contains(&tool), "Main missing {tool}");
+        "inspect_screen",
+        "test_screen",
+        "read_diagnostics",
+        "read_history",
+        "manage_board",
+        "manage_agents",
+        "manage_git_links",
+    ];
+    assert_eq!(main_names.len(), 13, "Main sessions must receive exactly 13 tools");
+    assert_eq!(main_names, expected_main, "Main session must expose the exact 10+3 verb-first toolset");
+    for name in &main_names {
+        assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }
-    assert!(main_opened.system.len() <= 5_500, "Main prompt too large: {} bytes", main_opened.system.len());
+    assert!(main_opened.system.len() <= 5_000, "Main prompt too large: {} bytes", main_opened.system.len());
 }
 
 #[test]
@@ -1201,16 +1321,11 @@ fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_trunc
     let graph = BuildGraph { target: text!("piano"), crates: Vec::new() };
 
     let input = SubmitPatch {
-        tree: next_tree,
-        branch: text!("branch/piano"),
-        crate_dir: text!("crates/piano"),
-        title: text!("Add Piano Inspector"),
+        crate_dir: Some(text!("crates/piano")),
+        title: Some(text!("Add Piano Inspector")),
         summary: Some(text!("7-file piano inspector crate.")),
         stage: Some(aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1))),
-        pin: None,
-        timeout_millis: Some(5000),
-        build: None,
-        attention_discharges: None,
+        ..empty_submit_patch(next_tree, "branch/piano")
     };
 
     let mut captured_enqueue: Option<EnqueuePatch> = None;
@@ -1246,7 +1361,7 @@ fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_trunc
         other => panic!("unexpected tool in submit_patch: {other}"),
     });
 
-    assert!(matches!(outcome, PatchSubmitted::Queued { patch_id: 9, stage, .. } if Some(stage) == input.stage));
+    assert!(matches!(outcome.outcome, PatchSubmitted::Queued { patch_id: 9, stage, .. } if Some(stage) == input.stage));
     let enqueued = captured_enqueue.expect("enqueue_patch was called");
     assert_eq!(enqueued.stage, input.stage);
     let expected_added: u32 = line_counts.iter().map(|(_, count)| *count).sum();
@@ -1427,99 +1542,9 @@ fn desk_requested_with_xray_pin_source_inlines_view_and_imported_style_snippets_
     assert!(text_out.contains("style.radius = 6.0;"));
 }
 
-fn drive_edit_and_preview(
-    input: &EditAndPreview,
-    artifacts: &BTreeMap<aethereal_data::Digest, Vec<u8>>,
-    mut handler: impl FnMut(&str, &[u8]) -> ToolOutcome,
-) -> (EditAndPreviewOutput, Vec<String>) {
-    let input_ref = staged(input).erase();
-    let input_bytes = to_bytes(input).expect("edit_and_preview input encodes");
-    let mut run = Run::new();
-    let mut step = run.start::<EditAndPreviewProgram>(input_ref, &input_bytes);
-    let mut seen_tools = Vec::new();
-
-    let output = loop {
-        match step {
-            Step::Read(refs) => {
-                let payloads = refs.iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
-                step = run.resume(ResumeInput::Artifacts(payloads));
-            }
-            Step::Effect(effect) => {
-                let req: CallToolRequest =
-                    from_bytes(&effect.payload, &mut Budget::new(1 << 20)).expect("decode CallToolRequest");
-                let tool = req.tool.as_str();
-                seen_tools.push(String::from(tool));
-                let reply = handler(tool, &req.input);
-                let payload = to_bytes(&reply).expect("encode tool outcome");
-                step = run.resume(ResumeInput::EffectReply(EffectResult {
-                    kind_key: ToolOutcome::KEY,
-                    kind_id: KindId::of::<ToolOutcome>(),
-                    payload,
-                }));
-            }
-            Step::Done { result, batch } => {
-                let bytes = batch
-                    .artifacts()
-                    .iter()
-                    .find(|artifact| artifact.reference().digest() == result.digest())
-                    .map_or_else(
-                        || panic!("result artifact staged in batch"),
-                        aethereal_bloomery_journal::StagedArtifact::payload,
-                    );
-                break decode::<EditAndPreviewOutput>(bytes).expect("decode EditAndPreviewOutput");
-            }
-            Step::Fault(detail) => panic!("edit_and_preview faulted: {detail}"),
-        }
-    };
-
-    (output, seen_tools)
-}
-
-fn demo_crate_trees(
-    lib_source: &[u8],
-    edited_source: &[u8],
-) -> (Ref<Tree>, Ref<Tree>, BTreeMap<aethereal_data::Digest, Vec<u8>>) {
-    use aethereal_bloomery_tree::{Name, Node};
-
-    let mut artifacts = BTreeMap::new();
-    let cargo = Blob(b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\n".to_vec());
-    let cargo_ref = staged(&cargo);
-    artifacts.insert(cargo_ref.digest(), read(&cargo));
-
-    let make_root = |src: &[u8], map: &mut BTreeMap<aethereal_data::Digest, Vec<u8>>| {
-        let lib = Blob(src.to_vec());
-        let lib_ref = staged(&lib);
-        let src_tree = Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("name"), Node::File(lib_ref))]));
-        let src_ref = staged(&src_tree);
-        let demo_tree = Tree::new(BTreeMap::from([
-            (Name::parse("Cargo.toml").expect("name"), Node::File(cargo_ref)),
-            (Name::parse("src").expect("name"), Node::Directory(src_ref)),
-        ]));
-        let demo_ref = staged(&demo_tree);
-        let crates_tree = Tree::new(BTreeMap::from([(Name::parse("demo").expect("name"), Node::Directory(demo_ref))]));
-        let crates_ref = staged(&crates_tree);
-        let root_tree =
-            Tree::new(BTreeMap::from([(Name::parse("crates").expect("name"), Node::Directory(crates_ref))]));
-        let root_ref = staged(&root_tree);
-        for (digest, bytes) in [
-            (lib_ref.digest(), read(&lib)),
-            (src_ref.digest(), read(&src_tree)),
-            (demo_ref.digest(), read(&demo_tree)),
-            (crates_ref.digest(), read(&crates_tree)),
-            (root_ref.digest(), read(&root_tree)),
-        ] {
-            map.insert(digest, bytes);
-        }
-        root_ref
-    };
-
-    let base = make_root(lib_source, &mut artifacts);
-    let edited = make_root(edited_source, &mut artifacts);
-    (base, edited, artifacts)
-}
-
 #[test]
-fn edit_and_preview_applies_edits_infers_crate_dir_and_queues_in_one_call() {
+#[allow(clippy::too_many_lines, reason = "end-to-end toolset verification test")]
+fn submit_patch_applies_inline_edits_infers_crate_dir_and_supports_check_preview_submit_modes() {
     use aethereal_bloomery_tree::TreePath;
     use aethereal_bloomery_tree::programs::FileEdit;
 
@@ -1531,85 +1556,186 @@ fn edit_and_preview_applies_edits_infers_crate_dir_and_queues_in_one_call() {
     let build_seq = Seq::new(88);
     let wasm = staged(&Blob(b"wasm".to_vec()));
     let graph = BuildGraph { target: text!("demo"), crates: Vec::new() };
+    let edits = vec![FilePatch {
+        path: TreePath::from_text(text!("crates/demo/src/lib.rs")).expect("path"),
+        edit: FileEdit::Replace { old: text!("\"#262b36\""), new: text!("\"#3b82f6\""), replace_all: false },
+    }];
 
-    let input = EditAndPreview {
-        tree: root_ref,
-        edits: vec![FilePatch {
-            path: TreePath::from_text(text!("crates/demo/src/lib.rs")).expect("path"),
-            edit: FileEdit::Replace { old: text!("\"#262b36\""), new: text!("\"#3b82f6\""), replace_all: false },
-        }],
-        branch: text!("branch/desk-agent-1"),
-        crate_dir: None,
-        title: None,
-        summary: None,
-        stage: None,
-        pin: None,
-        timeout_millis: Some(5000),
-        attention_discharges: None,
+    // 1. CheckOnly mode: applies inline edits, compiles, returns Checked without enqueuing.
+    let check_input = SubmitPatch {
+        edits: Some(edits.clone()),
+        mode: Some(SubmitMode::CheckOnly),
+        ..empty_submit_patch(root_ref, "branch/desk-agent-1")
     };
+    let (check_out, check_tools, _) =
+        drive_program::<SubmitPatchProgram>(&check_input, &artifacts, |tool, req| match tool {
+            "apply_tree_edits" => {
+                let apply: ApplyTreeEdits = decode_input(req);
+                assert_eq!(apply.tree, root_ref);
+                tool_ok(&TreeEditsApplied {
+                    new_tree: edited_root_ref,
+                    edits_applied: 1,
+                    inferred_crate_dir: Some(text!("crates/demo")),
+                })
+            }
+            "commit_workspace" => {
+                let cw: CommitWorkspace = decode_input(req);
+                let commit =
+                    staged(&Commit { tree: cw.tree, parents: vec![main_commit], message: cw.message, author: None });
+                tool_ok(&WorkspaceCommitted {
+                    head: Symbol::new("branch/desk-agent-1"),
+                    commit,
+                    tree: cw.tree,
+                    changed: true,
+                })
+            }
+            "plan_crate_graph" => tool_ok(&graph),
+            "request_build" => tool_ok(&BuildQueued { build: build_seq }),
+            "wait_for_build" => tool_ok(&snapshot_for(
+                build_seq,
+                edited_root_ref,
+                BuildStatus::Completed { wasm, diagnostics: Str::empty(), cached_steps: 1, ran_steps: 1 },
+            )),
+            other => panic!("unexpected tool in CheckOnly mode: {other}"),
+        });
+    assert_eq!(check_out.new_tree, edited_root_ref);
+    assert_eq!(check_out.edits_applied, 1);
+    assert_eq!(check_out.crate_dir.as_str(), "crates/demo");
+    assert!(matches!(check_out.outcome, PatchSubmitted::Checked { build, .. } if build == build_seq));
+    assert_eq!(
+        check_tools,
+        vec!["apply_tree_edits", "commit_workspace", "plan_crate_graph", "request_build", "wait_for_build"]
+    );
 
-    let mut planned_dir: Option<Str> = None;
-    let mut committed_tree: Option<Ref<Tree>> = None;
-    let (output, seen_tools) = drive_edit_and_preview(&input, &artifacts, |tool, req_input| match tool {
-        "apply_tree_edits" => {
-            let apply: ApplyTreeEdits = decode_input(req_input);
-            assert_eq!(apply.tree, root_ref);
-            assert_eq!(apply.edits.len(), 1);
-            tool_ok(&TreeEditsApplied {
+    // 2. Preview mode: compiles, opens build sandbox, inspects, and auto-closes sandbox without enqueuing.
+    let preview_input = SubmitPatch {
+        edits: Some(edits.clone()),
+        mode: Some(SubmitMode::Preview),
+        preview_width: Some(1440),
+        preview_height: Some(900),
+        ..empty_submit_patch(root_ref, "branch/desk-agent-1")
+    };
+    let sample_inspected = ScreenInspected {
+        viewport_width: 1440.0,
+        viewport_height: 900.0,
+        ui_scale: 1.0,
+        focused_path: None,
+        node_count: 5,
+        nodes: Vec::new(),
+        findings: Vec::new(),
+    };
+    let (preview_out, preview_tools, _) =
+        drive_program::<SubmitPatchProgram>(&preview_input, &artifacts, |tool, req| match tool {
+            "apply_tree_edits" => tool_ok(&TreeEditsApplied {
                 new_tree: edited_root_ref,
                 edits_applied: 1,
                 inferred_crate_dir: Some(text!("crates/demo")),
-            })
-        }
-        "commit_workspace" => {
-            let cw: CommitWorkspace = decode_input(req_input);
-            assert_eq!(cw.branch.as_str(), "branch/desk-agent-1");
-            committed_tree = Some(cw.tree);
-            let commit =
-                staged(&Commit { tree: cw.tree, parents: vec![main_commit], message: cw.message, author: None });
-            tool_ok(&WorkspaceCommitted {
-                head: Symbol::new("branch/desk-agent-1"),
-                commit,
-                tree: cw.tree,
-                changed: true,
-            })
-        }
-        "plan_crate_graph" => {
-            let plan: PlanCrateGraph = decode_input(req_input);
-            planned_dir = Some(plan.crate_dir);
-            tool_ok(&graph)
-        }
-        "request_build" => tool_ok(&BuildQueued { build: build_seq }),
-        "wait_for_build" => tool_ok(&snapshot_for(
-            build_seq,
-            committed_tree.expect("committed tree"),
-            BuildStatus::Completed { wasm, diagnostics: Str::empty(), cached_steps: 1, ran_steps: 1 },
-        )),
-        "list_branches" => tool_ok(&BranchSnapshot {
-            heads: vec![BranchHead { head: Symbol::new("engine/main"), commit: main_commit, tree: root_ref }],
-        }),
-        "enqueue_patch" => {
-            let req: EnqueuePatch = decode_input(req_input);
-            assert_eq!(req.crate_dir.as_str(), "crates/demo");
-            tool_ok(&PatchEnqueued::Queued {
-                patch_id: 19,
-                stage: aethereal_bloomery_journal::StageId::Void,
-                files_touched: req.files_touched,
-                clean: true,
-                open_hotspots: 0,
-                discharged_count: 0,
-            })
-        }
-        other => panic!("unexpected tool in edit_and_preview: {other}"),
-    });
-
-    assert_eq!(output.edits_applied, 1);
-    assert_eq!(output.crate_dir.as_str(), "crates/demo");
-    assert_eq!(planned_dir.as_deref(), Some("crates/demo"));
-    assert_eq!(Some(output.new_tree), committed_tree);
-    assert!(matches!(output.outcome, PatchSubmitted::Queued { patch_id: 19, .. }));
+            }),
+            "commit_workspace" => {
+                let cw: CommitWorkspace = decode_input(req);
+                let commit =
+                    staged(&Commit { tree: cw.tree, parents: vec![main_commit], message: cw.message, author: None });
+                tool_ok(&WorkspaceCommitted {
+                    head: Symbol::new("branch/desk-agent-1"),
+                    commit,
+                    tree: cw.tree,
+                    changed: true,
+                })
+            }
+            "plan_crate_graph" => tool_ok(&graph),
+            "request_build" => tool_ok(&BuildQueued { build: build_seq }),
+            "wait_for_build" => tool_ok(&snapshot_for(
+                build_seq,
+                edited_root_ref,
+                BuildStatus::Completed { wasm, diagnostics: Str::empty(), cached_steps: 1, ran_steps: 1 },
+            )),
+            "open_build_ui_sandbox" => {
+                let open: OpenBuildUiSandbox = decode_input(req);
+                assert_eq!(open.build, build_seq.value());
+                assert_eq!(open.kind.as_str(), "bloomery.demo");
+                assert_eq!((open.width, open.height), (Some(1440), Some(900)));
+                tool_ok(&SandboxInfo {
+                    sandbox_id: 77,
+                    name: PinName::new("sandbox-77"),
+                    kind: open.kind,
+                    width: 1440,
+                    height: 900,
+                    scale: 1.0,
+                    locked_blob: true,
+                    actor: ActorPath::new("aether.ui.sandbox/bloomery.demo:0"),
+                })
+            }
+            "inspect_ui_sandbox" => tool_ok(&sample_inspected),
+            "close_ui_sandbox" => tool_ok(&Done {}),
+            other => panic!("unexpected tool in Preview mode: {other}"),
+        });
+    assert!(matches!(
+        preview_out.outcome,
+        PatchSubmitted::Previewed { ref preview_kind, ref audit, .. }
+            if preview_kind.as_str() == "bloomery.demo" && audit.node_count == 5
+    ));
     assert_eq!(
-        seen_tools,
+        preview_tools,
+        vec![
+            "apply_tree_edits",
+            "commit_workspace",
+            "plan_crate_graph",
+            "request_build",
+            "wait_for_build",
+            "open_build_ui_sandbox",
+            "inspect_ui_sandbox",
+            "close_ui_sandbox",
+        ]
+    );
+
+    // 3. Submit mode (default): applies inline edits, compiles, diffs against engine/main, and enqueues.
+    let submit_input = SubmitPatch { edits: Some(edits), ..empty_submit_patch(root_ref, "branch/desk-agent-1") };
+    let (submit_out, submit_tools, _) =
+        drive_program::<SubmitPatchProgram>(&submit_input, &artifacts, |tool, req| match tool {
+            "apply_tree_edits" => tool_ok(&TreeEditsApplied {
+                new_tree: edited_root_ref,
+                edits_applied: 1,
+                inferred_crate_dir: Some(text!("crates/demo")),
+            }),
+            "commit_workspace" => {
+                let cw: CommitWorkspace = decode_input(req);
+                let commit =
+                    staged(&Commit { tree: cw.tree, parents: vec![main_commit], message: cw.message, author: None });
+                tool_ok(&WorkspaceCommitted {
+                    head: Symbol::new("branch/desk-agent-1"),
+                    commit,
+                    tree: cw.tree,
+                    changed: true,
+                })
+            }
+            "plan_crate_graph" => tool_ok(&graph),
+            "request_build" => tool_ok(&BuildQueued { build: build_seq }),
+            "wait_for_build" => tool_ok(&snapshot_for(
+                build_seq,
+                edited_root_ref,
+                BuildStatus::Completed { wasm, diagnostics: Str::empty(), cached_steps: 1, ran_steps: 1 },
+            )),
+            "list_branches" => tool_ok(&BranchSnapshot {
+                heads: vec![BranchHead { head: Symbol::new("engine/main"), commit: main_commit, tree: root_ref }],
+            }),
+            "enqueue_patch" => {
+                let req: EnqueuePatch = decode_input(req);
+                assert_eq!(req.crate_dir.as_str(), "crates/demo");
+                tool_ok(&PatchEnqueued::Queued {
+                    patch_id: 19,
+                    stage: aethereal_bloomery_journal::StageId::Void,
+                    files_touched: req.files_touched,
+                    clean: true,
+                    open_hotspots: 0,
+                    discharged_count: 0,
+                })
+            }
+            other => panic!("unexpected tool in Submit mode: {other}"),
+        });
+    assert_eq!(submit_out.new_tree, edited_root_ref);
+    assert!(matches!(submit_out.outcome, PatchSubmitted::Queued { patch_id: 19, .. }));
+    assert_eq!(
+        submit_tools,
         vec![
             "apply_tree_edits",
             "commit_workspace",
@@ -1623,7 +1749,7 @@ fn edit_and_preview_applies_edits_infers_crate_dir_and_queues_in_one_call() {
 }
 
 #[test]
-fn edit_and_preview_returns_build_failed_with_updated_new_tree_for_retry() {
+fn submit_patch_preserves_inline_edits_new_tree_on_build_failed_for_retry() {
     use aethereal_bloomery_tree::TreePath;
     use aethereal_bloomery_tree::programs::FileEdit;
 
@@ -1634,31 +1760,22 @@ fn edit_and_preview_returns_build_failed_with_updated_new_tree_for_retry() {
     let build_seq = Seq::new(99);
     let graph = BuildGraph { target: text!("demo"), crates: Vec::new() };
 
-    let input = EditAndPreview {
-        tree: root_ref,
-        edits: vec![FilePatch {
+    let input = SubmitPatch {
+        edits: Some(vec![FilePatch {
             path: TreePath::from_text(text!("crates/demo/src/lib.rs")).expect("path"),
             edit: FileEdit::Replace { old: text!("\"#262b36\""), new: text!("broken_ident"), replace_all: false },
-        }],
-        branch: text!("branch/desk-agent-retry"),
+        }]),
         crate_dir: Some(text!("crates/demo")),
-        title: None,
-        summary: None,
-        stage: None,
-        pin: None,
-        timeout_millis: Some(10_000),
-        attention_discharges: None,
+        ..empty_submit_patch(root_ref, "branch/desk-agent-retry")
     };
 
-    let mut committed_tree: Option<Ref<Tree>> = None;
-    let (output, seen_tools) = drive_edit_and_preview(&input, &artifacts, |tool, req_input| match tool {
+    let (output, seen_tools, _) = drive_program::<SubmitPatchProgram>(&input, &artifacts, |tool, req| match tool {
         "apply_tree_edits" => {
-            let _: ApplyTreeEdits = decode_input(req_input);
+            let _: ApplyTreeEdits = decode_input(req);
             tool_ok(&TreeEditsApplied { new_tree: broken_tree_ref, edits_applied: 1, inferred_crate_dir: None })
         }
         "commit_workspace" => {
-            let cw: CommitWorkspace = decode_input(req_input);
-            committed_tree = Some(cw.tree);
+            let cw: CommitWorkspace = decode_input(req);
             let commit = staged(&Commit { tree: cw.tree, parents: Vec::new(), message: cw.message, author: None });
             tool_ok(&WorkspaceCommitted {
                 head: Symbol::new("branch/desk-agent-retry"),
@@ -1667,21 +1784,18 @@ fn edit_and_preview_returns_build_failed_with_updated_new_tree_for_retry() {
                 changed: true,
             })
         }
-        "plan_crate_graph" => {
-            let _: PlanCrateGraph = decode_input(req_input);
-            tool_ok(&graph)
-        }
+        "plan_crate_graph" => tool_ok(&graph),
         "request_build" => tool_ok(&BuildQueued { build: build_seq }),
         "wait_for_build" => tool_ok(&snapshot_for(
             build_seq,
-            committed_tree.expect("committed tree"),
+            broken_tree_ref,
             BuildStatus::Failed {
                 failed_crate: Str::from_static("demo"),
                 detail: Str::from_static("analyse failed"),
                 diagnostics: Str::from_static("error[E0425]: cannot find value `broken_ident`"),
             },
         )),
-        other => panic!("unexpected tool call on BuildFailed path: {other}"),
+        other => panic!("unexpected tool on BuildFailed: {other}"),
     });
 
     assert_eq!(output.new_tree, broken_tree_ref);
@@ -1690,5 +1804,574 @@ fn edit_and_preview_returns_build_failed_with_updated_new_tree_for_retry() {
     assert_eq!(
         seen_tools,
         vec!["apply_tree_edits", "commit_workspace", "plan_crate_graph", "request_build", "wait_for_build"]
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end toolset verification test")]
+fn test_screen_runs_declarative_steps_captures_png_collects_logs_and_auto_closes() {
+    use aethereal_bloomery_llm::{MediaResult, MediaType};
+    use aethereal_data::{Schema as _, SchemaNodes, from_json};
+
+    let png_bytes = b"\x89PNG-sandbox-capture".to_vec();
+    let actor = ActorPath::new("aether.ui.sandbox/aether.ui.sandbox_host:1/bloomery.pong:0");
+    let sample_inspected = ScreenInspected {
+        viewport_width: 1280.0,
+        viewport_height: 720.0,
+        ui_scale: 1.0,
+        focused_path: None,
+        node_count: 12,
+        nodes: Vec::new(),
+        findings: Vec::new(),
+    };
+    let sample_applied = SandboxInputApplied {
+        hit_path: Some(text!("0/1")),
+        hit_point: Some(Vec2::new(64.0, 32.0)),
+        focused_path: None,
+        applied: true,
+        raised_events: 1,
+    };
+
+    let input = TestScreenInput {
+        target: ScreenTestTarget::Build {
+            build: Seq::new(55),
+            kind: KindName::new("bloomery.pong"),
+            width: Some(1280),
+            height: Some(720),
+            scale: None,
+            name: None,
+        },
+        steps: vec![
+            ScreenTestStep::Inspect { focus_path: None, include_non_interactive: Some(true) },
+            ScreenTestStep::Click { target: PointerTarget::Label { text: text!("Play") } },
+            ScreenTestStep::Hover { target: PointerTarget::Path { path: text!("0/2") } },
+            ScreenTestStep::Drag { from_x: 10.0, from_y: 20.0, to_x: 100.0, to_y: 20.0, steps: Some(3) },
+            ScreenTestStep::Scroll { x: 50.0, y: 50.0, delta_x: 0.0, delta_y: -120.0 },
+            ScreenTestStep::Type { text: text!("hi") },
+            ScreenTestStep::Key { code: text!("Space"), key: text!(" ") },
+            ScreenTestStep::StageAction { action_id: text!("serve") },
+            ScreenTestStep::StepFrames { count: 10 },
+            ScreenTestStep::Capture { crop: None, longest: Some(1024) },
+        ],
+        keep_open: None,
+    };
+
+    let mut stage_cmds = Vec::new();
+    let (media, seen_tools, staged_map): (MediaResult, _, _) =
+        drive_program::<TestScreenProgram>(&input, &BTreeMap::new(), |tool, req| match tool {
+            "open_build_ui_sandbox" => tool_ok(&SandboxInfo {
+                sandbox_id: 42,
+                name: PinName::new("sandbox-42"),
+                kind: KindName::new("bloomery.pong"),
+                width: 1280,
+                height: 720,
+                scale: 1.0,
+                locked_blob: true,
+                actor: actor.clone(),
+            }),
+            "inspect_ui_sandbox" => tool_ok(&sample_inspected),
+            "sandbox_input" => {
+                let drive: aethereal_ui::DriveUiSandbox = decode_input(req);
+                assert_eq!(drive.sandbox_id, 42);
+                assert!(matches!(
+                    drive.action,
+                    SandboxAction::ClickLabel { .. }
+                        | SandboxAction::HoverPath { .. }
+                        | SandboxAction::Drag { .. }
+                        | SandboxAction::WheelAt { .. }
+                        | SandboxAction::TypeText { .. }
+                        | SandboxAction::Key { .. }
+                ));
+                tool_ok(&sample_applied)
+            }
+            "control_stage_actor" => {
+                let ctrl: ControlStageActorTool = decode_input(req);
+                assert_eq!(ctrl.actor, actor);
+                stage_cmds.push(ctrl.command);
+                tool_ok(&Done {})
+            }
+            "capture_ui_sandbox" => ToolOutcome::Image { png: png_bytes.clone(), text: text!("1280x720") },
+            "actor_logs" => tool_ok(&ActorLog {
+                entries: vec![LogEntry {
+                    n: 1,
+                    entry: aethereal_tools::LoggedEntry::Line { level: LogLevel::Warn, text: text!("paddle clamped") },
+                }],
+                next: 2,
+                skipped: 0,
+            }),
+            "close_ui_sandbox" => tool_ok(&Done {}),
+            other => panic!("unexpected tool in test_screen: {other}"),
+        });
+
+    assert_eq!(
+        stage_cmds,
+        vec![SandboxStageCommand::TriggerAction(text!("serve")), SandboxStageCommand::StepFrames(10)]
+    );
+    assert_eq!(seen_tools.last().map(String::as_str), Some("close_ui_sandbox"), "sandbox must auto-close on return");
+    assert_eq!(media.attachments.len(), 1);
+    assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);
+    let stored_png: Blob =
+        decode(staged_map.get(&media.attachments[0].data.digest()).expect("png staged")).expect("decode staged png");
+    assert_eq!(stored_png.0, png_bytes);
+
+    let report_schema = SchemaNodes::of(&TestScreenReport::SHAPE);
+    let report_bytes =
+        from_json(&report_schema, media.text.as_str(), &mut Budget::new(1 << 20)).expect("parse report JSON");
+    let report: TestScreenReport = decode(&report_bytes).expect("decode TestScreenReport");
+    assert_eq!(report.sandbox_id, 42);
+    assert!(report.closed);
+    assert_eq!(report.steps.len(), 10);
+    assert_eq!(report.actor_logs, vec![text!("[Warn] paddle clamped")]);
+    assert!(matches!(report.steps[0], ScreenTestStepOutcome::Inspected(_)));
+    assert!(matches!(report.steps[9], ScreenTestStepOutcome::Captured { attachment_index: 0, .. }));
+}
+
+#[test]
+fn inspect_screen_build_target_preserves_multimodal_png_and_auto_closes() {
+    use aethereal_bloomery_llm::{MediaResult, MediaType};
+    use aethereal_data::{Schema as _, SchemaNodes, from_json};
+
+    let png_bytes = b"\x89PNG-inspect-build".to_vec();
+    let sample_inspected = ScreenInspected {
+        viewport_width: 1280.0,
+        viewport_height: 720.0,
+        ui_scale: 1.0,
+        focused_path: None,
+        node_count: 3,
+        nodes: Vec::new(),
+        findings: Vec::new(),
+    };
+    let input = InspectScreenInput {
+        target: InspectTarget::Build {
+            build: Seq::new(12),
+            kind: KindName::new("bloomery.pong"),
+            width: Some(1280),
+            height: Some(720),
+            scale: None,
+            name: None,
+        },
+        include_tree: Some(true),
+        include_screenshot: Some(true),
+        crop: None,
+        longest: Some(1024),
+        focus_path: None,
+        include_non_interactive: Some(false),
+    };
+    let (media, seen_tools, staged_map): (MediaResult, _, _) =
+        drive_program::<InspectScreenProgram>(&input, &BTreeMap::new(), |tool, _| match tool {
+            "open_build_ui_sandbox" => tool_ok(&SandboxInfo {
+                sandbox_id: 9,
+                name: PinName::new("sandbox-9"),
+                kind: KindName::new("bloomery.pong"),
+                width: 1280,
+                height: 720,
+                scale: 1.0,
+                locked_blob: true,
+                actor: ActorPath::new("aether.ui.sandbox/bloomery.pong:0"),
+            }),
+            "inspect_ui_sandbox" => tool_ok(&sample_inspected),
+            "capture_ui_sandbox" => ToolOutcome::Image { png: png_bytes.clone(), text: text!("1024x576") },
+            "close_ui_sandbox" => tool_ok(&Done {}),
+            other => panic!("unexpected tool in inspect_screen: {other}"),
+        });
+
+    assert_eq!(
+        seen_tools,
+        vec!["open_build_ui_sandbox", "inspect_ui_sandbox", "capture_ui_sandbox", "close_ui_sandbox"]
+    );
+    assert_eq!(media.attachments.len(), 1);
+    assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);
+    let stored_png: Blob =
+        decode(staged_map.get(&media.attachments[0].data.digest()).expect("png staged")).expect("decode png");
+    assert_eq!(stored_png.0, png_bytes);
+
+    let report_schema = SchemaNodes::of(&InspectScreenReport::SHAPE);
+    let report_bytes =
+        from_json(&report_schema, media.text.as_str(), &mut Budget::new(1 << 20)).expect("parse report JSON");
+    let report: InspectScreenReport = decode(&report_bytes).expect("decode InspectScreenReport");
+    assert_eq!(report.tree.as_ref().map(|t| t.node_count), Some(3));
+    assert_eq!(report.screenshot.as_deref(), Some("1024x576"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end toolset verification test")]
+fn consolidated_enum_programs_dispatch_diagnostics_history_board_agents_and_git_links() {
+    let ws = tree("fn main() {}");
+    let commit_val = Commit { tree: ws, parents: Vec::new(), message: text!("genesis"), author: None };
+    let commit = staged(&commit_val);
+
+    // 1. read_diagnostics
+    let diag_in = ReadDiagnosticsInput { query: DiagnosticsQuery::EngineStats { most: Some(4) } };
+    let (diag_out, diag_tools, _) = drive_program::<ReadDiagnosticsProgram>(&diag_in, &BTreeMap::new(), |tool, _| {
+        assert_eq!(tool, "engine_stats");
+        tool_ok(&EngineFigures {
+            process: ProcessMemory::Resident { bytes: 1024 },
+            blobs: Meter { bytes: 10, most: 100 },
+            backlog: Meter { bytes: 0, most: 100 },
+            guest_bytes: 512,
+            largest_guests: Vec::new(),
+            longest_backlogs: Vec::new(),
+        })
+    });
+    assert_eq!(diag_tools, vec!["engine_stats"]);
+    assert!(matches!(diag_out, DiagnosticsOutput::EngineStats(fig) if fig.guest_bytes == 512));
+
+    let recent_in = ReadDiagnosticsInput {
+        query: DiagnosticsQuery::RecentEvents { since: None, level: None, contains: None, most: Some(5) },
+    };
+    let (recent_out, _, _) = drive_program::<ReadDiagnosticsProgram>(&recent_in, &BTreeMap::new(), |tool, _| {
+        assert_eq!(tool, "read_recent");
+        tool_ok(&RecentLog { entries: Vec::new(), next: 1, left: 0, cut: 0 })
+    });
+    assert!(matches!(recent_out, DiagnosticsOutput::RecentEvents(r) if r.next == 1));
+
+    // 2. read_history
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(commit.digest(), read(&commit_val));
+    let hist_in = ReadHistoryInput { query: HistoryQuery::Log { revision: None, limit: Some(5), path: None } };
+    let (hist_out, hist_tools, _) = drive_program::<ReadHistoryProgram>(&hist_in, &artifacts, |tool, _| {
+        assert_eq!(tool, "list_branches");
+        tool_ok(&BranchSnapshot { heads: vec![BranchHead { head: Symbol::new("engine/main"), commit, tree: ws }] })
+    });
+    assert_eq!(hist_tools, vec!["list_branches"]);
+    assert!(matches!(hist_out, HistoryOutput::Log(log) if log.commits.len() == 1));
+
+    // 3. manage_board
+    let board_in = ManageBoardInput {
+        action: BoardAction::Pin {
+            name: PinName::new("pong"),
+            kind: KindName::new("bloomery.pong"),
+            layer: Some(PinLayer::Board),
+            at: None,
+        },
+    };
+    let (board_out, board_tools, _) = drive_program::<ManageBoardProgram>(&board_in, &BTreeMap::new(), |tool, req| {
+        assert_eq!(tool, "pin_screen");
+        let pin: PinScreen = decode_input(req);
+        tool_ok(&PinnedScreen {
+            name: pin.name,
+            kind: pin.kind,
+            layer: PinLayer::Board,
+            actor: ActorPath::new("aether.ui.board/bloomery.pong:1"),
+        })
+    });
+    assert_eq!(board_tools, vec!["pin_screen"]);
+    assert!(matches!(board_out, BoardOutput::Pinned(p) if p.name.key().as_str() == "pong"));
+
+    // 4. manage_agents
+    let agent_in = ManageAgentsInput {
+        action: AgentAction::Spawn {
+            title: text!("Build clock"),
+            prompt: text!("Build a clock stage"),
+            scope: None,
+            profile: None,
+            model: None,
+            thought_level: None,
+        },
+    };
+    let (agent_out, agent_tools, _) = drive_program::<ManageAgentsProgram>(&agent_in, &BTreeMap::new(), |tool, _| {
+        assert_eq!(tool, "spawn_agent");
+        tool_ok(&AgentSpawned {
+            agent_id: 3,
+            session: text!("agent-3-g1"),
+            generation: 1,
+            branch: text!("branch/desk-agent-3"),
+            scope: aethereal_bloomery_views::AgentScope::General,
+            title: text!("Build clock"),
+            profile: text!("agy"),
+        })
+    });
+    assert_eq!(agent_tools, vec!["spawn_agent"]);
+    assert!(matches!(agent_out, AgentOutput::Spawned(s) if s.agent_id == 3));
+
+    let list_agents_in = ManageAgentsInput { action: AgentAction::List { include_archived: Some(false) } };
+    let (list_agents_out, _, _) = drive_program::<ManageAgentsProgram>(&list_agents_in, &BTreeMap::new(), |tool, _| {
+        assert_eq!(tool, "list_agents");
+        tool_ok(&AgentSnapshotList { agents: Vec::new() })
+    });
+    assert!(matches!(list_agents_out, AgentOutput::Listed(_)));
+
+    let tx_in = ManageAgentsInput { action: AgentAction::ReadTranscript { agent_id: 3, max_items: Some(10) } };
+    let (tx_out, _, _) = drive_program::<ManageAgentsProgram>(&tx_in, &BTreeMap::new(), |tool, _| {
+        assert_eq!(tool, "read_agent_transcript");
+        tool_ok(&AgentTranscript { agent_id: 3, ..Default::default() })
+    });
+    assert!(matches!(tx_out, AgentOutput::Transcript(t) if t.agent_id == 3));
+
+    // 5. manage_git_links
+    let links_in = ManageGitLinksInput {
+        tree: ws,
+        action: GitLinkAction::CommitWorkspace { branch: text!("branch/desk-1"), message: text!("checkpoint") },
+    };
+    let (links_out, links_tools, _) =
+        drive_program::<ManageGitLinksProgram>(&links_in, &BTreeMap::new(), |tool, req| {
+            assert_eq!(tool, "commit_workspace");
+            let cw: CommitWorkspace = decode_input(req);
+            assert_eq!(cw.tree, ws);
+            tool_ok(&WorkspaceCommitted { head: Symbol::new("branch/desk-1"), commit, tree: ws, changed: true })
+        });
+    assert_eq!(links_tools, vec!["commit_workspace"]);
+    assert!(matches!(links_out, GitLinkOutput::Committed(c) if c.changed));
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end toolset verification test")]
+fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_style_xray_snippets() {
+    use aethereal_bloomery_llm::{AgentProfileName, UserPrompted};
+    use aethereal_bloomery_tree::{Name, Node};
+    use aethereal_bloomery_views::{
+        AgentAnswer, AgentConfig, AgentCreated, AgentDetail, AgentId, AgentModelChoice, AgentPhase, AgentPrompted,
+        AgentRole, AgentRosterState, AgentScope, AgentSummary, AgentThoughtLevel, ElementSource,
+    };
+
+    // Build a workspace tree matching real Desk re-exports (`guests/desk/src/lib.rs` re-exporting
+    // `aethereal_bloomery_desk_ui::styles`, `guests/desk-ui/src/styles/mod.rs` -> `chrome.rs`) AND a Sabi-compiled
+    // guest stage (`guests/pong/src/lib.rs`) whose `file!()` is crate-relative `"src/lib.rs"`.
+    let mut artifacts = BTreeMap::new();
+    let chrome_src = Blob(
+        concat!(
+            "pub fn projects_new_btn() -> Style {\n",
+            "    let mut style = Style::default();\n",
+            "    style.radius = 6.0;\n",
+            "    style\n",
+            "}\n",
+        )
+        .as_bytes()
+        .to_vec(),
+    );
+    let styles_mod_src = Blob(b"mod chrome;\npub use chrome::*;\n".to_vec());
+    let desk_lib_src = Blob(b"pub use aethereal_bloomery_desk_ui::{code, styles};\n".to_vec());
+    let sidebar_src = Blob(
+        concat!(
+            "use crate::styles::{\n",
+            "    projects_new_btn,\n",
+            "};\n",
+            "pub fn render_sidebar() {\n",
+            "    let _ = projects_new_btn();\n",
+            "}\n",
+        )
+        .as_bytes()
+        .to_vec(),
+    );
+    let pong_src = Blob(concat!("pub fn paddle_speed() -> f32 {\n", "    420.0\n", "}\n",).as_bytes().to_vec());
+
+    let chrome_ref = staged(&chrome_src);
+    let styles_mod_ref = staged(&styles_mod_src);
+    let desk_lib_ref = staged(&desk_lib_src);
+    let sidebar_ref = staged(&sidebar_src);
+    let pong_ref = staged(&pong_src);
+
+    let styles_dir = Tree::new(BTreeMap::from([
+        (Name::parse("chrome.rs").expect("n"), Node::File(chrome_ref)),
+        (Name::parse("mod.rs").expect("n"), Node::File(styles_mod_ref)),
+    ]));
+    let styles_dir_ref = staged(&styles_dir);
+    let desk_ui_src = Tree::new(BTreeMap::from([(Name::parse("styles").expect("n"), Node::Directory(styles_dir_ref))]));
+    let desk_ui_src_ref = staged(&desk_ui_src);
+    let desk_ui_dir = Tree::new(BTreeMap::from([(Name::parse("src").expect("n"), Node::Directory(desk_ui_src_ref))]));
+    let desk_ui_ref = staged(&desk_ui_dir);
+
+    let view_dir = Tree::new(BTreeMap::from([(Name::parse("sidebar.rs").expect("n"), Node::File(sidebar_ref))]));
+    let view_ref = staged(&view_dir);
+    let desk_src = Tree::new(BTreeMap::from([
+        (Name::parse("lib.rs").expect("n"), Node::File(desk_lib_ref)),
+        (Name::parse("view").expect("n"), Node::Directory(view_ref)),
+    ]));
+    let desk_src_ref = staged(&desk_src);
+    let desk_dir = Tree::new(BTreeMap::from([(Name::parse("src").expect("n"), Node::Directory(desk_src_ref))]));
+    let desk_ref = staged(&desk_dir);
+
+    let pong_src_dir = Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("n"), Node::File(pong_ref))]));
+    let pong_src_ref = staged(&pong_src_dir);
+    let pong_dir = Tree::new(BTreeMap::from([(Name::parse("src").expect("n"), Node::Directory(pong_src_ref))]));
+    let pong_ref_dir = staged(&pong_dir);
+
+    let guests_dir = Tree::new(BTreeMap::from([
+        (Name::parse("desk").expect("n"), Node::Directory(desk_ref)),
+        (Name::parse("desk-ui").expect("n"), Node::Directory(desk_ui_ref)),
+        (Name::parse("pong").expect("n"), Node::Directory(pong_ref_dir)),
+    ]));
+    let guests_ref = staged(&guests_dir);
+    let chassis_dir = Tree::new(BTreeMap::from([(Name::parse("guests").expect("n"), Node::Directory(guests_ref))]));
+    let chassis_ref = staged(&chassis_dir);
+    let crates_dir = Tree::new(BTreeMap::from([(
+        Name::parse("aethereal-chassis-bloomery").expect("n"),
+        Node::Directory(chassis_ref),
+    )]));
+    let crates_ref = staged(&crates_dir);
+    let root_tree = Tree::new(BTreeMap::from([(Name::parse("crates").expect("n"), Node::Directory(crates_ref))]));
+    let root_ref = staged(&root_tree);
+
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main_commit = Commit { tree: root_ref, parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main_commit);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").expect("version"),
+        source: main_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let release_ref = staged(&release);
+    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_ref), desk: None };
+
+    for (digest, bytes) in [
+        (chrome_ref.digest(), read(&chrome_src)),
+        (styles_mod_ref.digest(), read(&styles_mod_src)),
+        (desk_lib_ref.digest(), read(&desk_lib_src)),
+        (sidebar_ref.digest(), read(&sidebar_src)),
+        (pong_ref.digest(), read(&pong_src)),
+        (styles_dir_ref.digest(), read(&styles_dir)),
+        (desk_ui_src_ref.digest(), read(&desk_ui_src)),
+        (desk_ui_ref.digest(), read(&desk_ui_dir)),
+        (view_ref.digest(), read(&view_dir)),
+        (desk_src_ref.digest(), read(&desk_src)),
+        (desk_ref.digest(), read(&desk_dir)),
+        (pong_src_ref.digest(), read(&pong_src_dir)),
+        (pong_ref_dir.digest(), read(&pong_dir)),
+        (guests_ref.digest(), read(&guests_dir)),
+        (chassis_ref.digest(), read(&chassis_dir)),
+        (crates_ref.digest(), read(&crates_dir)),
+        (root_ref.digest(), read(&root_tree)),
+        (release_ref.digest(), read(&release)),
+        (main_ref.digest(), read(&main_commit)),
+    ] {
+        artifacts.insert(digest, bytes);
+    }
+
+    let config = AgentConfig {
+        profile: AgentProfileName::parse("agy").expect("profile"),
+        model: AgentModelChoice::ProviderDefault,
+        thought_level: AgentThoughtLevel::ProviderDefault,
+    };
+
+    // Case 1: Draft `AgentCreated.initial_prompt` carrying `[Viewport markup]` with multi-line `use crate::styles`
+    // resolves through `guests/desk/src/lib.rs` -> `guests/desk-ui/src/styles/mod.rs` -> `chrome.rs` on Turn 1!
+    let draft_prompt = concat!(
+        "Make the + New Project button blue\n\n",
+        "[Viewport markup] (logical pixels of a 1280x800 viewport)\n",
+        "- Element :desk/projects_new_btn:\n",
+        "  actor: bloomery.desk\n",
+        "  screen: desk (bloomery.desk)\n",
+        "  key: projects_new_btn\n",
+        "  role: button\n",
+        "  detail: + New Project\n",
+        "  source: crates/aethereal-chassis-bloomery/guests/desk/src/view/sidebar.rs:5 (style: projects_new_btn)",
+    );
+    let created = AgentCreated {
+        agent_id: AgentId::new(2),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(2).session(1)).expect("sid"),
+        generation: 1,
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(2)),
+        role: AgentRole::Agent,
+        scope: AgentScope::General,
+        title: Str::from_static("Button color"),
+        config: config.clone(),
+        initial_prompt: Some(Str::from_static(draft_prompt)),
+    };
+    let mut run = ReactorRun::new();
+    let mut step = run.start::<DeskReactor>(entry(1, &created));
+    let mut q = 0u32;
+    let done = loop {
+        match step {
+            ReactorStep::Query(_) => {
+                q += 1;
+                let reply = match q {
+                    1 => ViewQueryReply::Fault(text!("no such session")),
+                    2 => answer(&genesis),
+                    3 => answer(&BranchSnapshot { heads: Vec::new() }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step = run.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let payloads = refs.iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step = run.resume(ReactorResume::Artifacts(payloads));
+            }
+            done @ ReactorStep::Done { .. } => break done,
+            other => panic!("unexpected step: {other:?}"),
+        }
+    };
+    let prompts = emitted::<UserPrompted>(done);
+    assert_eq!(prompts.len(), 1);
+    let out = prompts[0].content.as_str();
+    assert!(out.contains("let _ = projects_new_btn();"), "draft turn 1 must inline view snippet: {out}");
+    assert!(
+        out.contains("style.radius = 6.0;"),
+        "draft turn 1 must resolve crate::styles re-export into chrome.rs: {out}"
+    );
+
+    // Case 2: `AgentPrompted` with Sabi crate-relative `file: "src/lib.rs"` + `screen: stage-1 (bloomery.pong)` hint
+    // resolves `crates/aethereal-chassis-bloomery/guests/pong/src/lib.rs`!
+    let summary = AgentSummary {
+        agent_id: AgentId::new(3),
+        role: AgentRole::Agent,
+        scope: AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+        title: Str::from_static("Pong speed"),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(3).session(1)).expect("sid"),
+        generation: 1,
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(3)),
+        base_commit: Some(main_ref),
+        phase: AgentPhase::Idle,
+        pinned: false,
+        sticky: false,
+        roster_state: AgentRosterState::Active,
+        effective_bucket: AgentRosterState::Active,
+        config,
+        behind_main: false,
+        open_patch_count: 0,
+        last_activity_seq: Seq::new(1),
+        created_at_seq: Seq::new(1),
+        updated_at_seq: Seq::new(1),
+        detail: Str::empty(),
+    };
+    let prompted = AgentPrompted {
+        agent_id: AgentId::new(3),
+        content: Str::from_static(concat!(
+            "Double paddle speed\n\n",
+            "[Viewport markup] (logical pixels of a 1280x720 viewport)\n",
+            "- Element :stage-1/paddle:\n",
+            "  actor: aether.ui.board/bloomery.pong:1\n",
+            "  screen: stage-1 (bloomery.pong)\n",
+            "  source: src/lib.rs:2",
+        )),
+        media: Vec::new(),
+        sources: vec![ElementSource { file: Str::from_static("src/lib.rs"), line: 2, style: None }],
+    };
+    let mut run2 = ReactorRun::new();
+    let mut step2 = run2.start::<DeskReactor>(entry(2, &prompted));
+    let mut q2 = 0u32;
+    let done2 = loop {
+        match step2 {
+            ReactorStep::Query(_) => {
+                q2 += 1;
+                let reply = match q2 {
+                    1 => answer(&AgentAnswer::Detail(Some(AgentDetail {
+                        summary: summary.clone(),
+                        timeline: Vec::new(),
+                        generations: Vec::new(),
+                        patches: Vec::new(),
+                    }))),
+                    2 => ViewQueryReply::Fault(text!("no such session")),
+                    3 => answer(&genesis),
+                    4 => answer(&BranchSnapshot { heads: Vec::new() }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step2 = run2.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let payloads = refs.iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step2 = run2.resume(ReactorResume::Artifacts(payloads));
+            }
+            done @ ReactorStep::Done { .. } => break done,
+            other => panic!("unexpected step: {other:?}"),
+        }
+    };
+    let prompts2 = emitted::<UserPrompted>(done2);
+    assert_eq!(prompts2.len(), 1);
+    let out2 = prompts2[0].content.as_str();
+    assert!(
+        out2.contains("420.0"),
+        "AgentPrompted must resolve crate-relative src/lib.rs via screen kind hint: {out2}"
     );
 }

@@ -296,7 +296,8 @@ impl Desk {
     pub fn initialize_draft_on_first_send(
         &mut self,
         draft_id: u64,
-        prompt: &Str,
+        title_prompt: &Str,
+        outbound_prompt: &Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() else {
@@ -310,7 +311,7 @@ impl Desk {
         self.last_used_agent_config.profile = profile.clone();
         self.last_used_agent_config.model = draft.model.clone();
         self.last_used_agent_config.effort = draft.effort;
-        let title = super::timeline::auto_title_from_prompt(prompt.as_str());
+        let title = super::timeline::auto_title_from_prompt(title_prompt.as_str());
         let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
         self.pending_draft_bind =
             PendingDraftBind::Awaiting { draft_id, project: draft.project, title: title.clone(), known_max_agent_id };
@@ -319,7 +320,6 @@ impl Desk {
             EffortLevel::Med => StageThoughtLevel::Medium,
             EffortLevel::High => StageThoughtLevel::High,
         };
-        let outbound_prompt = self.outbound_request_text(prompt);
         let action = StageAgentAction::Create {
             title,
             scope: match draft.project {
@@ -329,7 +329,7 @@ impl Desk {
             profile,
             model: draft.model.to_wire(),
             thought_level,
-            initial_prompt: Some(outbound_prompt),
+            initial_prompt: Some(outbound_prompt.clone()),
         };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
         self.reconcile_pending_draft_bind(turn)?;

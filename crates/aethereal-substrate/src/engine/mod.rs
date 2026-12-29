@@ -515,6 +515,13 @@ impl Engine {
         }
     }
 
+    /// Minimum WebAssembly call stack limit (in bytes) requested by this engine's [`Guests`] runtime, or `0` when
+    /// none is required (ADR-0015).
+    #[must_use]
+    pub fn guest_min_wasm_stack_bytes(&self) -> usize {
+        self.guests.min_wasm_stack_bytes()
+    }
+
     /// The engine, running the guests' code `guests` holds (ADR-0015): set as the engine is made, before any actor.
     fn with_guests(mut self, guests: Arc<dyn Guests>) -> Self {
         self.guests = guests;

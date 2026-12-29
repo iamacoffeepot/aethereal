@@ -1,9 +1,11 @@
-//! Native `Vault`-backed Merkle tree search job for [`SourceTools`](super::SourceTools).
+//! Native `Vault`-backed Merkle tree search and batched tree-edit jobs for [`SourceTools`](super::SourceTools).
 
-use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
-use aethereal_bloomery_journal::Vault;
-use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput, search_tree_in_vault};
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_bloomery_journal::{KindSchema, Vault};
+use aethereal_bloomery_programs::{ApplyTreeEdits, TreeEditsApplied};
+use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput, edit_files_in_vault, search_tree_in_vault};
+use aethereal_data::{KindId, Plain, Str, text};
+use std::collections::BTreeMap;
 
 /// I/O job running [`search_tree_in_vault`] directly against the host [`Vault`] without WASM round-trips.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -47,15 +49,14 @@ impl Job for SearchTreeJob {
     }
 }
 
-use aethereal_bloomery_programs::{ApplyTreeEdits, TreeEditsApplied};
-use aethereal_bloomery_tree::programs::edit_files_in_vault;
-use aethereal_data::to_bytes;
-
-/// I/O job applying batched file edits over the host [`Vault`] and staging the resulting tree batch for `Journal`.
+/// I/O job applying batched file edits over the host [`Vault`] and durably staging every new blob and Merkle tree node
+/// directly into the vault without emitting a synthetic empty-events `Journal` batch.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.source_tools.apply_tree_edits_job")]
 pub struct ApplyTreeEditsJob {
     pub input: ApplyTreeEdits,
+    /// Host wall-clock timestamp in milliseconds recorded alongside staged vault artifacts.
+    pub recorded_at_millis: u64,
 }
 
 /// Context kept by [`SourceTools`](super::SourceTools) for an in-flight [`ApplyTreeEditsJob`].
@@ -66,12 +67,12 @@ pub struct ApplyingEdits {
 }
 
 /// Outcome of [`ApplyTreeEditsJob`].
-#[derive(Debug, Clone, Bound)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.source_tools.apply_tree_edits_done")]
 pub enum ApplyTreeEditsDone {
-    /// Edits applied cleanly; `batch` holds encoded journal artifacts to append when non-empty.
-    Applied { output: TreeEditsApplied, batch: Option<Bytes> },
-    /// Editing failed with a user-visible detail.
+    /// Edits applied and all newly created blobs and Merkle tree nodes staged durably in the vault.
+    Applied(TreeEditsApplied),
+    /// Editing or vault staging failed with a user-visible detail.
     Failed(Str),
 }
 
@@ -86,21 +87,33 @@ impl Job for ApplyTreeEditsJob {
 
         let pairs: Vec<_> = self.input.edits.iter().map(|patch| (patch.path.clone(), patch.edit.clone())).collect();
         let edits_applied = u32::try_from(pairs.len()).unwrap_or(u32::MAX);
-        let outcome = match edit_files_in_vault(vault, self.input.tree, &pairs).await {
-            Ok((new_tree, batch, inferred_crate_dir)) => {
-                let output = TreeEditsApplied { new_tree, edits_applied, inferred_crate_dir };
-                if batch.artifacts().is_empty() {
-                    ApplyTreeEditsDone::Applied { output, batch: None }
-                } else {
-                    match to_bytes(&batch) {
-                        Ok(bytes) => ApplyTreeEditsDone::Applied { output, batch: Some(job.put(bytes)) },
-                        Err(error) => ApplyTreeEditsDone::Failed(text!("failed to encode edit batch: {error}")),
-                    }
-                }
-            }
-            Err(error) => ApplyTreeEditsDone::Failed(text!("{error}")),
+        let (new_tree, batch, inferred_crate_dir) = match edit_files_in_vault(vault, self.input.tree, &pairs).await {
+            Ok(edited) => edited,
+            Err(error) => return Ok(ApplyTreeEditsDone::Failed(text!("{error}"))),
         };
 
-        Ok(outcome)
+        let (artifacts, _, schemas) = batch.into_parts();
+        let schema_by_id: BTreeMap<KindId, KindSchema> =
+            schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
+        for artifact in artifacts {
+            let reference = artifact.reference();
+            let Some(schema) = schema_by_id.get(&reference.kind_id()) else {
+                return Ok(ApplyTreeEditsDone::Failed(text!(
+                    "missing schema for staged tree artifact `{:?}`",
+                    reference.kind_key()
+                )));
+            };
+            let staged = vault.stage(schema.clone(), artifact.payload().to_vec(), self.recorded_at_millis).await;
+            let Ok(kept) = staged else {
+                return Ok(ApplyTreeEditsDone::Failed(Str::from_static("vault failed to stage edited tree artifact")));
+            };
+            if kept.digest != reference.digest() {
+                return Ok(ApplyTreeEditsDone::Failed(Str::from_static(
+                    "vault staged digest mismatch for edited tree artifact",
+                )));
+            }
+        }
+
+        Ok(ApplyTreeEditsDone::Applied(TreeEditsApplied { new_tree, edits_applied, inferred_crate_dir }))
     }
 }

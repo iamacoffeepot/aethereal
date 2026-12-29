@@ -21,6 +21,9 @@ use core::mem;
 pub struct WindowId(u64);
 
 impl WindowId {
+    /// The primary window (`0`), opened first at startup.
+    pub const PRIMARY: Self = Self(0);
+
     /// The window given the `nth` number, from `0`.
     pub(crate) const fn nth(nth: u64) -> Self {
         Self(nth)

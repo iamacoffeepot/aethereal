@@ -921,3 +921,41 @@ fn click_label_prefers_visible_modal_button_over_covered_base_button() {
     assert_eq!(clicked.hit_path.as_deref(), Some("0/1/1"));
     assert_eq!(raised_events(steps), vec![Ev::Click(20)]);
 }
+
+#[test]
+fn hover_label_and_drag_dispatch_against_visible_hit_targets() {
+    let mut screen = screen_with_fonts();
+    let build = || {
+        let button = Node::new(
+            Segment::Place(0),
+            Button::new(Ev::Click(7)),
+            sized(120.0, 32.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Launch")), sized(80.0, 18.0), vec![])],
+        );
+        column(vec![button])
+    };
+    let _ = laid(&mut screen, build(), &[]);
+    let _ = laid(&mut screen, build(), &[]);
+
+    let (hovered, _) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::HoverLabel { text: Str::from_static("Launch") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(hovered.applied);
+    assert_eq!(hovered.hit_path.as_deref(), Some("0/0"));
+
+    let (dragged, steps) = screen.sandbox_input(
+        SandboxInput {
+            action: SandboxAction::Drag { from: Vec2::new(20.0, 16.0), to: Vec2::new(90.0, 16.0), steps: Some(3) },
+        },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(dragged.applied);
+    assert_eq!(dragged.hit_path.as_deref(), Some("0/0"));
+    assert_eq!(dragged.hit_point, Some(Vec2::new(90.0, 16.0)));
+    assert_eq!(raised_events(steps), vec![Ev::Click(7)]);
+}

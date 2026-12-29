@@ -1,77 +1,151 @@
-//! Bloomery's cross-branch Merkle link programs (ADR-0068): `list_links`, `link_branch`, `sync_link`, and
-//! `unlink_branch`, each forwarding to [`SourceTools`] through the engine's tools effect.
+//! Consolidated branch & cross-branch Merkle link management program (`manage_git_links`) offered to `Main` sessions
+//! (ADR-0068, ADR-0071).
 
+use crate::branch::{CommitWorkspace, CreateBranch, ListBranches, WorkspaceCommitted};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_journal::Ref;
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_bloomery_views::{
-    BranchLinks, LinkBranch, LinkRemoved, LinkUpdated, ListLinks, SyncLink, SyncLinksOutcome, UnlinkBranch,
+    BranchHead, BranchLinks, BranchSnapshot, LinkBranch, LinkRemoved, LinkUpdated, ListLinks, SyncLink,
+    SyncLinksOutcome, UnlinkBranch,
 };
-use aethereal_tools::ToolSpec;
+use aethereal_data::{Plain, Str};
 
-/// `list_links`, offered to an agent as a program.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListLinksProgram;
-
-impl Program for ListLinksProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.list_links");
-    const DOC: &'static str = ListLinks::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = ListLinks;
-    type Result = BranchLinks;
-
-    async fn run(&self, input: &ListLinks, env: &mut Env<Self::Mode>) -> Result<BranchLinks, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+/// Which branch or cross-branch Merkle link operation `manage_git_links` performs.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.branch.git_link_action")]
+pub enum GitLinkAction {
+    /// List all Bloomery source heads (`engine/main`, `engine/deployed`, `engine/upstream`, `branch/*`).
+    ListBranches,
+    /// Create a new `branch/<name>` head at `from`'s commit.
+    CreateBranch {
+        /// Branch name beneath `branch/` (ASCII without spaces).
+        name: Str,
+        /// Source head whose commit it starts at (usually `engine/main`).
+        from: Str,
+    },
+    /// Commit the session's current workspace tree onto `branch` (`branch/<name>`, never `engine/main`).
+    CommitWorkspace {
+        /// Feature branch to commit onto.
+        branch: Str,
+        /// Commit message describing the change.
+        message: Str,
+    },
+    /// List every cross-branch Merkle link mounted on `branch` alongside its live freshness status.
+    ListLinks {
+        /// Branch head to inspect.
+        branch: Str,
+    },
+    /// Mount `(head, source_path)` as a read-only cross-branch Merkle link at `local_path` on `branch`.
+    Link {
+        /// Target branch to update.
+        branch: Str,
+        /// Local mount path inside `branch`'s tree.
+        local_path: TreePath,
+        /// Upstream head symbol to mount from.
+        head: Str,
+        /// Optional subpath inside `head`'s root tree (`None` mounts the entire root).
+        source_path: Option<TreePath>,
+        /// Whether `Sync { follow_only: true }` auto-advances this link.
+        follow: bool,
+    },
+    /// Advance one (`local_path`) or all (`local_path: None`) stale cross-branch links on `branch`.
+    Sync {
+        /// Target branch to update.
+        branch: Str,
+        /// Specific link path to sync, or `None` to sync all stale links.
+        local_path: Option<TreePath>,
+        /// When `local_path` is `None` and `true`, only advance links with `follow: true`.
+        follow_only: bool,
+    },
+    /// Remove the cross-branch Merkle link at `local_path` on `branch` without touching upstream.
+    Unlink {
+        /// Target branch to update.
+        branch: Str,
+        /// Local mount path to remove.
+        local_path: TreePath,
+    },
 }
 
-/// `link_branch`, offered to an agent as a program.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LinkBranchProgram;
-
-impl Program for LinkBranchProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.link_branch");
-    const DOC: &'static str = LinkBranch::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = LinkBranch;
-    type Result = LinkUpdated;
-
-    async fn run(&self, input: &LinkBranch, env: &mut Env<Self::Mode>) -> Result<LinkUpdated, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+/// Input of `manage_git_links`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.branch.manage_git_links_input")]
+pub struct ManageGitLinksInput {
+    /// Session workspace tree (bound automatically to the session's `workspace` slot for `CommitWorkspace`).
+    pub tree: Ref<Tree>,
+    /// Branch or cross-branch link operation to perform.
+    pub action: GitLinkAction,
 }
 
-/// `sync_link`, offered to an agent as a program.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SyncLinkProgram;
-
-impl Program for SyncLinkProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.sync_link");
-    const DOC: &'static str = SyncLink::DOC;
-
-    type Mode = Sampled<(CallToolRequest,)>;
-    type Input = SyncLink;
-    type Result = SyncLinksOutcome;
-
-    async fn run(&self, input: &SyncLink, env: &mut Env<Self::Mode>) -> Result<SyncLinksOutcome, FaultError> {
-        Ok(env.call_typed(input).await?)
-    }
+/// Output of `manage_git_links`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.branch.manage_git_links_output")]
+pub enum GitLinkOutput {
+    /// Result of `GitLinkAction::ListBranches`.
+    Branches(BranchSnapshot),
+    /// Result of `GitLinkAction::CreateBranch`.
+    BranchCreated(BranchHead),
+    /// Result of `GitLinkAction::CommitWorkspace`.
+    Committed(WorkspaceCommitted),
+    /// Result of `GitLinkAction::ListLinks`.
+    Links(BranchLinks),
+    /// Result of `GitLinkAction::Link`.
+    Linked(LinkUpdated),
+    /// Result of `GitLinkAction::Sync`.
+    Synced(SyncLinksOutcome),
+    /// Result of `GitLinkAction::Unlink`.
+    Unlinked(LinkRemoved),
 }
 
-/// `unlink_branch`, offered to an agent as a program.
+/// Consolidated branch and cross-branch Merkle link program (`manage_git_links`) offered to `Main` sessions.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct UnlinkBranchProgram;
+pub struct ManageGitLinksProgram;
 
-impl Program for UnlinkBranchProgram {
-    const NAME: ProgramName = ProgramName::new("bloomery.branch.unlink_branch");
-    const DOC: &'static str = UnlinkBranch::DOC;
+impl Program for ManageGitLinksProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.branch.manage_git_links");
+    const DOC: &'static str = "Manage Merkle branches and cross-branch links via `action`: `ListBranches`,                                `CreateBranch { name, from }`, `CommitWorkspace { branch, message }`,                                `ListLinks { branch }`, `Link { branch, local_path, head, source_path, follow }`,                                `Sync { branch, local_path, follow_only }`, or `Unlink { branch, local_path }`.";
 
     type Mode = Sampled<(CallToolRequest,)>;
-    type Input = UnlinkBranch;
-    type Result = LinkRemoved;
+    type Input = ManageGitLinksInput;
+    type Result = GitLinkOutput;
 
-    async fn run(&self, input: &UnlinkBranch, env: &mut Env<Self::Mode>) -> Result<LinkRemoved, FaultError> {
-        Ok(env.call_typed(input).await?)
+    async fn run(&self, input: &ManageGitLinksInput, env: &mut Env<Self::Mode>) -> Result<GitLinkOutput, FaultError> {
+        let output = match &input.action {
+            GitLinkAction::ListBranches => GitLinkOutput::Branches(env.call_typed(&ListBranches).await?),
+            GitLinkAction::CreateBranch { name, from } => {
+                let req = CreateBranch { name: name.clone(), from: from.clone() };
+                GitLinkOutput::BranchCreated(env.call_typed(&req).await?)
+            }
+            GitLinkAction::CommitWorkspace { branch, message } => {
+                let req = CommitWorkspace { branch: branch.clone(), tree: input.tree, message: message.clone() };
+                GitLinkOutput::Committed(env.call_typed(&req).await?)
+            }
+            GitLinkAction::ListLinks { branch } => {
+                let req = ListLinks { branch: branch.clone() };
+                GitLinkOutput::Links(env.call_typed(&req).await?)
+            }
+            GitLinkAction::Link { branch, local_path, head, source_path, follow } => {
+                let req = LinkBranch {
+                    branch: branch.clone(),
+                    local_path: local_path.clone(),
+                    head: head.clone(),
+                    source_path: source_path.clone(),
+                    follow: *follow,
+                };
+                GitLinkOutput::Linked(env.call_typed(&req).await?)
+            }
+            GitLinkAction::Sync { branch, local_path, follow_only } => {
+                let req =
+                    SyncLink { branch: branch.clone(), local_path: local_path.clone(), follow_only: *follow_only };
+                GitLinkOutput::Synced(env.call_typed(&req).await?)
+            }
+            GitLinkAction::Unlink { branch, local_path } => {
+                let req = UnlinkBranch { branch: branch.clone(), local_path: local_path.clone() };
+                GitLinkOutput::Unlinked(env.call_typed(&req).await?)
+            }
+        };
+
+        Ok(output)
     }
 }

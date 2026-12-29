@@ -741,11 +741,20 @@ impl Desk {
         self.state.begin_waiting(next.text.clone());
         let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
         if let super::desk_state::ActiveAgent::Draft(draft_id) = self.active_agent {
+            let base_content = self.outbound_request_text(&next.text);
+            let outbound_prompt = format_markup_prompt(
+                &base_content,
+                self.ui.logical_size(),
+                &next.strokes,
+                &next.pins,
+                &next.pin_sources,
+                &[],
+            );
             self.chat_open = true;
             self.sent_attachments = next.attachments;
             self.tool = ToolMode::None;
             turn.subscribe::<Tick>();
-            self.initialize_draft_on_first_send(draft_id, &next.text, turn)?;
+            self.initialize_draft_on_first_send(draft_id, &next.text, &outbound_prompt, turn)?;
             return Ok(());
         }
         if let Some(agent_id) = self.active_agent.agent_id() {

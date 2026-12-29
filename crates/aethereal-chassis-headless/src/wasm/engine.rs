@@ -32,6 +32,11 @@ const MOST_MEMORY_BYTES: usize = 1 << 32;
 /// Wasmtime's default WebAssembly stack size (512 KiB): fits comfortably inside Rust's 2 MiB default OS thread stack.
 const DEFAULT_WASM_STACK_BYTES: usize = 512 << 10;
 
+/// WebAssembly call stack ceiling for actor guests compiled with `OptLevel::None + RegallocAlgorithm::SinglePass`:
+/// unoptimized single-pass allocation emits larger stack frames for deep `view!`/Taffy layout trees (such as `Desk`
+/// and complex project stages) than Wasmtime's 512 KiB default.
+pub const GUEST_MAX_WASM_STACK_BYTES: usize = 8 << 20;
+
 /// Wasmtime's default `async_stack_size` validation ceiling (2 MiB).
 const DEFAULT_ASYNC_STACK_BYTES: usize = 2 << 20;
 
@@ -262,6 +267,8 @@ pub fn guest_engine(profiler: ProfilingStrategy) -> wasmtime::Result<Engine> {
     let mut config = Config::new();
     config
         .epoch_interruption(true)
+        .max_wasm_stack(GUEST_MAX_WASM_STACK_BYTES)
+        .async_stack_size(GUEST_MAX_WASM_STACK_BYTES.max(DEFAULT_ASYNC_STACK_BYTES))
         .wasm_exceptions(false)
         .wasm_gc(false)
         .wasm_function_references(false)
@@ -873,5 +880,36 @@ mod tests {
             }
             assert_eq!(live.len(), usize::try_from(slots).unwrap_or(4));
         }
+    }
+
+    #[test]
+    fn guest_engine_supports_stack_frames_above_512_kib_under_single_pass_regalloc() {
+        // Catches `guest_engine` leaving Wasmtime's 512 KiB default `max_wasm_stack`, which caused large `SinglePass`
+        // guest screens (such as `bloomery.desk` inside `UiSandbox`) to trap with stack exhaustion.
+        let wasm = recursive_module();
+        let stack_bytes = match worker_stack(GUEST_MAX_WASM_STACK_BYTES as u64) {
+            WorkerStack::Sized(bytes) => bytes,
+            WorkerStack::Default => panic!("guest wasm stack must exceed default 512 KiB"),
+        };
+        #[allow(clippy::disallowed_methods, reason = "test spawns an explicitly sized thread to verify stack headroom")]
+        let handle = thread::Builder::new().stack_size(stack_bytes).spawn(move || {
+            let eng = guest_engine(ProfilingStrategy::None).unwrap_or_else(|error| panic!("guest_engine: {error:#}"));
+            let module = Module::new(&eng, &wasm).unwrap_or_else(|error| panic!("compile recursive module: {error:#}"));
+            let mut store = Store::new(&eng, ());
+            ride_epochs(&mut store);
+            let instance =
+                Instance::new(&mut store, &module, &[]).unwrap_or_else(|error| panic!("instantiate: {error:#}"));
+            let recurse = instance
+                .get_typed_func::<i32, i32>(&mut store, "recurse")
+                .unwrap_or_else(|error| panic!("recurse export: {error:#}"));
+            assert!(
+                recurse.call(&mut store, 30_000).is_ok(),
+                "30,000 recursive frames (exceeding 512 KiB) must succeed under guest_engine"
+            );
+        });
+        let Ok(handle) = handle else {
+            panic!("sized test thread spawns");
+        };
+        assert!(handle.join().is_ok());
     }
 }

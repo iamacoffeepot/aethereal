@@ -362,11 +362,25 @@ enum MergeReply {
 }
 
 /// Typed fake host tool worker recording `merge_branch` and `publish_build` calls sent by [`QueueBridge`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_test.set_pin_refusal")]
+struct SetPinRefusal {
+    reason: Option<Str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_test.pin_reply")]
+enum PinReply {
+    Accept,
+    Refuse(Str),
+}
+
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_test.review_host")]
 struct ReviewToolHost {
     calls: Vec<RecordedCall>,
     merge_reply: MergeReply,
+    pin_reply: PinReply,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -379,12 +393,17 @@ impl ReviewToolHost {
         let worker = turn.me().protocol();
         turn.to(path::<Tools>(())).ask(
             &Offer {
-                tools: vec![ToolSheet::json_spec::<MergeBranch>(), ToolSheet::json_spec::<PublishBuild>()],
+                tools: vec![
+                    ToolSheet::json_spec::<MergeBranch>(),
+                    ToolSheet::json_spec::<PublishBuild>(),
+                    ToolSheet::json_spec::<aethereal_ui::ListScreens>(),
+                    ToolSheet::json_spec::<aethereal_ui::PinScreen>(),
+                ],
                 worker,
             },
             &OfferingTools,
         )?;
-        Ok(Self { calls: Vec::new(), merge_reply: MergeReply::Unset })
+        Ok(Self { calls: Vec::new(), merge_reply: MergeReply::Unset, pin_reply: PinReply::Accept })
     }
 
     #[answer]
@@ -393,6 +412,12 @@ impl ReviewToolHost {
         (_answered, _): (Answered<Offered>, OfferingTools),
         _: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[tell]
+    fn set_pin_refusal(&mut self, cfg: SetPinRefusal, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.pin_reply = cfg.reason.map_or(PinReply::Accept, PinReply::Refuse);
         Ok(())
     }
 
@@ -452,6 +477,27 @@ impl ReviewToolHost {
                 };
                 let encoded = to_bytes(&out)?;
                 Ok(Reply::Now(Called::output(turn, encoded)))
+            }
+            name if name == <aethereal_ui::ListScreens as ToolSpec>::NAME => {
+                let out = aethereal_ui::ScreenList {
+                    board: aethereal_data::ActorPath::new("aether.ui.board"),
+                    viewport: aethereal_ui::Viewport::window(1280, 720, 1.0),
+                    screens: Vec::new(),
+                };
+                Ok(Reply::Now(Called::output(turn, to_bytes(&out)?)))
+            }
+            name if name == <aethereal_ui::PinScreen as ToolSpec>::NAME => {
+                let req = from_bytes::<aethereal_ui::PinScreen>(bytes, &mut Budget::new(1 << 16))?;
+                if let PinReply::Refuse(reason) = &self.pin_reply {
+                    return Ok(Reply::Now(Called::Refused(reason.clone())));
+                }
+                let out = aethereal_ui::PinnedScreen {
+                    name: req.name,
+                    kind: req.kind,
+                    layer: req.layer.unwrap_or(aethereal_ui::PinLayer::Board),
+                    actor: aethereal_data::ActorPath::new("aether.ui.board/bloomery.stage:1"),
+                };
+                Ok(Reply::Now(Called::output(turn, to_bytes(&out)?)))
             }
             other => Ok(Reply::Now(Called::Refused(text!("unknown fake tool `{other}`")))),
         }
@@ -2133,6 +2179,112 @@ fn queue_bridge_ignores_swarm_slot_user_prompted_sessions() -> Result<(), Unhear
     assert!(
         workers.is_empty(),
         "swarm-* ACP slot prompts must not create standalone workspace QueueBridge workers: {workers:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Result<(), Unheard> {
+    // Catches `after_pin_for_merge` ignoring a refused `PinScreen` call, falsely persisting `StagePinned`, and
+    // clearing the Review Queue even though the merged stage trapped on startup.
+    use aethereal_bloomery_programs::DeployPin;
+    use aethereal_data::KindName;
+    use aethereal_ui::{PinLayer, PinName};
+
+    let (mut harness, _dir) = harness_with_review_tools("merge_pin_refusal")?;
+    let observer = harness.root::<Observer>();
+    let bus = harness.root::<StageBus>();
+    let host = harness.root::<ReviewToolHost>();
+    let tools = harness.root::<Tools>();
+
+    let mut seed = Batch::new();
+    let (_, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("stage"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    harness.tell(host, &SetMergeOutcome { refuse: false, commit: patch_commit, tree: tree_ref })?;
+    harness.tell(
+        host,
+        &SetPinRefusal { reason: Some(Str::from_static("guest wasm trap: wasm trap: call stack exhausted")) },
+    )?;
+    harness.settle();
+
+    let req = EnqueuePatch {
+        stage: Some(StageId::Project(ProjectId::new(1))),
+        title: Str::from_static("LLM Deck Stage"),
+        summary: Str::from_static("Add stage"),
+        branch: Str::from_static("branch/desk-agent-1"),
+        crate_dir: Str::from_static("crates/demo"),
+        commit: patch_commit,
+        tree: tree_ref,
+        build: Seq::new(17),
+        pin: Some(DeployPin {
+            name: PinName::new("stage-1"),
+            kind: Some(KindName::new("bloomery.llm_deck")),
+            layer: Some(PinLayer::Board),
+            at: None,
+        }),
+        files_touched: Str::from_static("1 file"),
+        files_changed: 1,
+        added_lines: 10,
+        removed_lines: 0,
+        diff_lines: vec![Str::from_static("+pub struct LlmDeck;")],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+        panic!("Tools answers ListTools");
+    };
+    let enq = harness.ask(
+        tools,
+        &CallTool {
+            revision,
+            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
+            input: input_blob,
+            caller: Caller::Owner,
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(out_blob)) = harness.answer(enq)? else {
+        panic!("enqueue_patch answers Output");
+    };
+    let out_bytes = harness.read(&out_blob).expect("read enqueue output");
+    let decoded = from_bytes::<PatchEnqueued>(out_bytes, &mut Budget::new(1 << 16)).expect("decode PatchEnqueued");
+    let patch_id = match decoded {
+        PatchEnqueued::Queued { patch_id, .. } => patch_id,
+        other @ PatchEnqueued::NeedsAttention { .. } => panic!("expected PatchEnqueued::Queued, got {other:?}"),
+    };
+
+    harness.tell(bus, &StageBusCommand::CompletePatch(patch_id))?;
+    harness.settle();
+
+    let obs = harness.state(observer)?;
+    assert_eq!(obs.latest.patches.len(), 1, "refused PinScreen must keep patch in Review Queue");
+    assert_eq!(obs.latest.patches[0].id, patch_id);
+    assert!(
+        obs.latest.patches[0].merge_error.as_str().contains("call stack exhausted"),
+        "merge_error must surface PinScreen refusal reason, got: {:?}",
+        obs.latest.patches[0].merge_error
+    );
+    assert!(
+        obs.faults.iter().any(|fault| fault.detail.as_str().contains("project-1")
+            && fault.detail.as_str().contains("call stack exhausted")),
+        "refused PinScreen must emit visible StageRuntimeFault, got: {:?}",
+        obs.faults
     );
     Ok(())
 }

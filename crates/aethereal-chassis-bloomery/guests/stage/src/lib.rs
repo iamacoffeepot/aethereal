@@ -59,7 +59,7 @@ pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 use aethereal_actor::{
     Beginning, Conforms, Ended, Fault, Held, ProtocolRef, Reply, Speaks, Subscribers, Turn, actor, protocol,
 };
-use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str};
+use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
@@ -346,6 +346,26 @@ pub enum StageControl {
     TriggerAction(Str),
     /// Switches themed void/stage surfaces between Sumi Dark (`true`) and Washi Light (`false`).
     SetThemeDark(bool),
+}
+
+/// Sends one [`StageControl`] command directly to a subscribed stage actor (live or sandboxed) by `ActorPath`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.control_actor")]
+pub struct ControlStageActor {
+    /// Exact actor path of the target stage actor (e.g. from `SandboxInfo::actor` or `PinnedScreen::actor`).
+    pub actor: ActorPath,
+    /// Stage control command to deliver (`StepFrames`, `TriggerAction`, `SetPaused`, `SetActive`, `SetThemeDark`).
+    pub command: StageControl,
+}
+
+/// Reply to [`ControlStageActor`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.control_actor_reply")]
+pub enum ControlStageActorReply {
+    /// Command was delivered to the subscribed stage actor.
+    Delivered,
+    /// No subscribed stage actor matched `actor`.
+    NotSubscribed(Str),
 }
 
 /// Control messages forwarded from [`StageBus`] exclusively to subscribed void backdrop actors.
@@ -1196,6 +1216,29 @@ impl StageBus {
     #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
     fn read_snapshot(&mut self, _: ReadStageSnapshot) -> Result<StageHubSnapshot, Fault> {
         Ok(self.snapshot())
+    }
+
+    #[request]
+    fn control_actor(
+        &mut self,
+        request: ControlStageActor,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<ControlStageActorReply, Fault> {
+        let target = self
+            .bound_stages
+            .iter()
+            .find(|item| item.path == request.actor)
+            .map(|item| item.actor)
+            .or_else(|| self.unbound_stages.iter().find(|item| item.path == request.actor).map(|item| item.actor));
+        let Some(who) = target else {
+            return Ok(ControlStageActorReply::NotSubscribed(text!(
+                "stage actor `{}` is not subscribed to StageBus",
+                request.actor
+            )));
+        };
+
+        turn.to(who).send(&request.command)?;
+        Ok(ControlStageActorReply::Delivered)
     }
 
     #[request]

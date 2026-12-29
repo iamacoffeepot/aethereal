@@ -91,14 +91,7 @@ impl Desk {
             self.draft_doc = Document::default();
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
             if let ActiveAgent::Draft(draft_id) = self.active_agent {
-                self.chat_open = true;
-                self.sent_attachments = attachments;
-                self.tool = ToolMode::None;
-                self.pen_preview.clear();
-                self.clear_submitted_markup();
-                self.initialize_draft_on_first_send(draft_id, &sent_text, turn)?;
-                turn.subscribe::<Tick>();
-                return Ok(());
+                return self.submit_to_draft(draft_id, &sent_text, attachments, turn);
             }
             if let ActiveAgent::Agent(agent_id) = self.active_agent {
                 let pins = self.picked_pins();
@@ -151,6 +144,29 @@ impl Desk {
             self.submit_or_capture(user_id, requested, self.window.id(), turn)?;
         }
 
+        Ok(())
+    }
+
+    /// Forwards viewport markup and promotes a pending draft tab into a live agent on first send.
+    fn submit_to_draft(
+        &mut self,
+        draft_id: u64,
+        sent_text: &Str,
+        attachments: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let pins = self.picked_pins();
+        let pin_sources = self.picked_pin_sources();
+        let strokes = self.strokes.clone();
+        let base_content = self.outbound_request_text(sent_text);
+        let content = format_markup_prompt(&base_content, self.ui.logical_size(), &strokes, &pins, &pin_sources, &[]);
+        self.chat_open = true;
+        self.sent_attachments = attachments;
+        self.tool = ToolMode::None;
+        self.pen_preview.clear();
+        self.clear_submitted_markup();
+        self.initialize_draft_on_first_send(draft_id, sent_text, &content, turn)?;
+        turn.subscribe::<Tick>();
         Ok(())
     }
 }

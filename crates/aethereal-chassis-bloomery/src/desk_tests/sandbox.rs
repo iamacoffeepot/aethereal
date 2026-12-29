@@ -348,8 +348,8 @@ fn desk_optimize_slash_command_expands_xray_pin_into_sandbox_workflow() -> Resul
     let desk_ref = desk_of(&mut harness)?;
     let desk_state = harness.state(desk_ref)?;
     let bare = desk_state.expand_optimize_command("/optimize tighten badge spacing").expect("expands /optimize");
-    assert!(bare.contains("open_ui_sandbox"));
-    assert!(bare.contains("open_build_ui_sandbox"));
+    assert!(bare.contains("test_screen"));
+    assert!(bare.contains("submit_patch"));
     assert!(bare.contains("fixture-scale"));
     assert!(bare.contains("O(viewport)"));
     assert!(bare.contains("tighten badge spacing"));
@@ -657,6 +657,43 @@ fn sandboxed_desk_fixture_bloom_renders_trust_review_modal_on_gpu() -> Result<()
         snap5.nodes.iter().any(|n| n.name.as_deref() == Some("bloom_export_output_browse_btn")),
         "Export tab renders Output File Browse... button"
     );
+
+    Ok(())
+}
+
+#[test]
+fn desk_instantiates_and_renders_offscreen_frame_under_guest_engine_without_stack_overflow() -> Result<(), Unheard> {
+    // Regression test for `Desk` trapping with stack exhaustion inside `UiSandbox` under `OptLevel::None + SinglePass`
+    // before `guest_engine` raised `max_wasm_stack` above Wasmtime's 512 KiB default.
+    let mut harness = boot_sandbox_bench(false)?;
+    let sandbox = harness.root::<UiSandbox>();
+
+    let open = harness.ask(
+        sandbox,
+        &OpenUiSandbox {
+            kind: aethereal_data::KindName::new("bloomery.desk"),
+            width: Some(1440),
+            height: Some(900),
+            scale: Some(1.0),
+            name: Some(PinName::new("fixture-review")),
+        },
+    )?;
+    let Answered::Yes(UiSandboxReply::Opened(info)) = harness.answer(open)? else {
+        panic!("opening bloomery.desk fixture-review in UiSandbox succeeded");
+    };
+    run(&mut harness, 6);
+
+    let inspect = harness.ask(
+        sandbox,
+        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+    )?;
+    let Answered::Yes(UiSandboxInspectReply::Inspected(snapshot)) = harness.answer(inspect)? else {
+        panic!("Desk prepared and rendered offscreen frame without trapping");
+    };
+    assert!(snapshot.node_count > 10, "Desk laid out real UI tree: {}", snapshot.node_count);
+
+    let close = harness.ask(sandbox, &CloseUiSandbox { sandbox_id: info.sandbox_id })?;
+    assert_eq!(harness.answer(close)?, Answered::Yes(UiSandboxReply::Closed));
 
     Ok(())
 }
