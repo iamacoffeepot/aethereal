@@ -1,0 +1,313 @@
+//! What an entity is drawn from, made piece by piece beside what it is drawn from now (ICDR-0001).
+
+use super::fineness::RECORD_BYTES;
+use super::state::{Cut, Fitting, Sewn, Stitch, Wardrobe};
+use super::{Lens, Performer, Piece, Role, Sewing, Vantage};
+use crate::stage::{Fixture, Studio, picked};
+use crate::{Casts, Census, EntityId, Material, Surfaces, Veils, layout};
+use aethereal_actor::{Bytes, Fault, Level, Refused, Turn, path};
+use aethereal_ichor_mesh::{BakedForm, Layer, Morphs, RestVertex};
+use aethereal_ichor_rig::Posed;
+use aethereal_math::Aabb;
+use aethereal_render::frame::Frame;
+use aethereal_render::mesh::CreateMesh;
+use aethereal_render::placement::{Bind, Drawn, Join, Place, PlacementId, Resource};
+use aethereal_render::storage::{CreateStorage, CreateZeroedStorage, StorageId, WriteStorage};
+use aethereal_render::uniforms::{CreateUniforms, UniformsId};
+use aethereal_render::{Release, Renderer};
+use core::iter;
+
+/// The pieces every wardrobe has, whatever its parts: its entity, its palette, and its rows.
+const SHARED_PIECES: usize = 3;
+
+impl Cut {
+    /// The pieces it has before it is placed: its mesh, its deltas, what of them shows, and the records of its levels.
+    const fn pieces(&self) -> usize {
+        if self.has_levels() {
+            4
+        } else {
+            3
+        }
+    }
+}
+
+impl Sewn {
+    pub const fn release(self) -> Release {
+        match self {
+            Self::Mesh(id) => Release::Mesh(id),
+            Self::Storage(id) => Release::Storage(id),
+            Self::Uniforms(id) => Release::Uniforms(id),
+            Self::Placement(id) => Release::Placement(id),
+        }
+    }
+}
+
+impl Wardrobe {
+    fn found(&self, piece: Piece) -> Option<Sewn> {
+        self.pieces.iter().find(|(held, _)| *held == piece).map(|(_, sewn)| *sewn)
+    }
+
+    fn storage(&self, piece: Piece) -> Option<StorageId> {
+        let Sewn::Storage(id) = self.found(piece)? else {
+            return None;
+        };
+        Some(id)
+    }
+
+    fn uniforms(&self, piece: Piece) -> Option<UniformsId> {
+        let Sewn::Uniforms(id) = self.found(piece)? else {
+            return None;
+        };
+        Some(id)
+    }
+
+    /// Each part with its place.
+    fn cuts(&self) -> impl Iterator<Item = (u32, &Cut)> {
+        (0..).zip(&self.cuts)
+    }
+
+    pub fn placements(&self) -> Vec<PlacementId> {
+        let placed = |(_, sewn): &(Piece, Sewn)| match sewn {
+            Sewn::Placement(id) => Some(*id),
+            Sewn::Mesh(_) | Sewn::Storage(_) | Sewn::Uniforms(_) => None,
+        };
+        self.pieces.iter().filter_map(placed).collect()
+    }
+
+    /// Lets go of all of it, what is drawn before what it is drawn from.
+    pub fn release(&self, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+        for (_, sewn) in self.pieces.iter().rev() {
+            turn.to(path::<Renderer>(())).send(&sewn.release())?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes `posed` over what the entity is drawn by. With no room for the bytes it is drawn as it last was.
+    pub fn write(&self, posed: &Posed, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+        if let Some(storage) = self.storage(Piece::Palette) {
+            let bytes = match turn.put(layout::palette(&posed.palette)) {
+                Ok(bytes) => bytes,
+                Err(why) => {
+                    turn.log(Level::Warn, format_args!("a pose is not drawn: {why}"));
+                    return Ok(());
+                }
+            };
+            turn.to(path::<Renderer>(())).send(&WriteStorage { storage, first: 0, bytes })?;
+        }
+        for (place, cut) in self.cuts() {
+            if cut.spans.is_empty() {
+                continue;
+            }
+            if let Some(storage) = self.storage(Piece::Shown(place)) {
+                let bytes = match turn.put(layout::shown(&cut.spans, &posed.expressions)) {
+                    Ok(bytes) => bytes,
+                    Err(why) => {
+                        turn.log(Level::Warn, format_args!("the expressions of a pose are not drawn: {why}"));
+                        continue;
+                    }
+                };
+                turn.to(path::<Renderer>(())).send(&WriteStorage { storage, first: 0, bytes })?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The box about all of it in the pose: what is worn may reach past the form, and casts a shadow too.
+    pub fn bounds(&self, posed: &Posed) -> Aabb {
+        self.cuts.iter().filter(|cut| cut.has_levels()).map(|cut| cut.moved(posed)).fold(posed.bounds, Aabb::union)
+    }
+
+    /// Changes each part with several levels to the one that is fine enough from `vantage`. With no room for the bytes
+    /// it stays at the one it has.
+    pub fn refine(&mut self, posed: &Posed, vantage: &Vantage, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+        let picked: Vec<u32> = self.cuts.iter().map(|cut| cut.picked(posed, vantage)).collect();
+        for (place, drawn) in (0_u32..).zip(picked) {
+            let cut = &self.cuts[place as usize];
+            let Some(storage) = self.storage(Piece::Records(place)).filter(|_| drawn != cut.drawn) else {
+                continue;
+            };
+            match turn.put(cut.records(drawn)) {
+                Ok(bytes) => {
+                    turn.to(path::<Renderer>(())).send(&WriteStorage { storage, first: 0, bytes })?;
+                    self.cuts[place as usize].drawn = drawn;
+                }
+                Err(why) => turn.log(Level::Warn, format_args!("a part stays at its level: {why}")),
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The placements of the part at `place`: solids and sheets cast, are counted, and are shaded, and a veil is added
+    /// over them. What casts of a part with several levels is placed apart, as a placement is drawn at one.
+    fn place(&self, place: u32, cut: &Cut, studio: &Studio) -> Option<Vec<(Piece, Place)>> {
+        let Sewn::Mesh(mesh) = self.found(Piece::Mesh(place))? else {
+            return None;
+        };
+        let bind = |group, binding, to| Bind { group, binding, to };
+        let all = [
+            bind(2, 0, Resource::Uniforms(studio.scene)),
+            bind(2, 1, Resource::Storage(studio.lights)),
+            bind(2, 2, Resource::Texture(studio.casts)),
+            bind(2, 3, Resource::Uniforms(studio.air)),
+            bind(1, 0, Resource::Uniforms(self.uniforms(Piece::Entity)?)),
+            bind(1, 1, Resource::Storage(self.storage(Piece::Palette)?)),
+            bind(1, 2, Resource::Storage(self.storage(Piece::Rows)?)),
+            bind(1, 3, Resource::Storage(self.storage(Piece::Deltas(place))?)),
+            bind(1, 4, Resource::Storage(self.storage(Piece::Shown(place))?)),
+        ];
+        let main = studio.screen.frame();
+        // What casts is drawn from both sides: a mesh's far side is what its shadow is cut from at a grazing light.
+        let (census, surfaces) = match cut.layer {
+            Layer::Solid => (studio.census_program, studio.surfaces_program),
+            Layer::Sheet | Layer::Veil => (studio.census_sheets_program, studio.surfaces_sheets_program),
+        };
+        let casts = Join::to::<Casts>(
+            Frame::Texture(studio.casts_frame),
+            studio.casts_program,
+            picked(Fixture::CastsProgram, &all),
+        );
+        let seen = [
+            Join::to::<Census>(main, census, picked(Fixture::CensusProgram, &all)),
+            Join::to::<Surfaces>(main, surfaces, picked(Fixture::SurfacesProgram, &all)),
+        ];
+        let veils = Join::to::<Veils>(main, studio.veils_program, picked(Fixture::VeilsProgram, &all));
+
+        let whole = |joins| vec![(Piece::Placement(place), Place { mesh, instances: Drawn::Count(1), joins })];
+        let Some(storage) = self.storage(Piece::Records(place)) else {
+            return Some(match cut.layer {
+                Layer::Solid | Layer::Sheet => whole(iter::once(casts).chain(seen).collect()),
+                Layer::Veil => whole(vec![veils]),
+            });
+        };
+        let level = |piece, at, joins| (piece, Place { mesh, instances: Drawn::Indirect { storage, at }, joins });
+
+        Some(match cut.layer {
+            Layer::Solid | Layer::Sheet => vec![
+                level(Piece::Placement(place), 0, seen.into()),
+                level(Piece::Casting(place), RECORD_BYTES, vec![casts]),
+            ],
+            Layer::Veil => vec![level(Piece::Placement(place), 0, vec![veils])],
+        })
+    }
+}
+
+impl Stitch {
+    /// With so many placements still to be made.
+    fn placing(left: usize) -> Self {
+        match u32::try_from(left) {
+            Ok(0) => Self::Ready,
+            left => Self::Placing { left: left.unwrap_or(u32::MAX) },
+        }
+    }
+}
+
+impl Fitting {
+    /// Asks the renderer for everything `baked` is drawn from but its placements, or answers why there is no room for
+    /// what it would be asked with.
+    pub fn sew(
+        &mut self,
+        baked: BakedForm,
+        role: Role,
+        turn: &mut Turn<'_, Performer>,
+    ) -> Result<Result<(), Refused>, Fault> {
+        let number = self.number;
+        let sewing = |what| Sewing { number, what };
+        let shared = match self.shared(role, &self.lenses(&baked, turn), turn) {
+            Ok(shared) => shared,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let [entity, palette, rows, still] = shared;
+        turn.to(path::<Renderer>(()))
+            .ask(&CreateUniforms { bytes: entity }, &sewing(Piece::Entity))?
+            .ask(&CreateStorage { bytes: palette }, &sewing(Piece::Palette))?
+            .ask(&CreateStorage { bytes: rows }, &sewing(Piece::Rows))?;
+
+        for (place, part) in (0..).zip(baked.parts) {
+            let (spans, deltas) = match part.morphs {
+                Morphs::Still => (Vec::new(), still.clone()),
+                Morphs::Moves { spans, deltas } => (spans, deltas),
+            };
+            let shown = CreateZeroedStorage { bytes: layout::shown_bytes(spans.len()) };
+            let mesh = CreateMesh { layout: layout::vertices(), vertices: part.vertices, indices: part.indices };
+            turn.to(path::<Renderer>(()))
+                .ask(&mesh, &sewing(Piece::Mesh(place)))?
+                .ask(&CreateStorage { bytes: deltas }, &sewing(Piece::Deltas(place)))?
+                .ask(&shown, &sewing(Piece::Shown(place)))?;
+            let cut =
+                Cut { layer: part.layer, spans, levels: part.levels, drawn: 0, bone: part.bone, bounds: part.bounds };
+            if cut.has_levels() {
+                let bytes = match turn.put(cut.records(0)) {
+                    Ok(bytes) => bytes,
+                    Err(refused) => return Ok(Err(refused)),
+                };
+                turn.to(path::<Renderer>(())).ask(&CreateStorage { bytes }, &sewing(Piece::Records(place)))?;
+            }
+            self.wardrobe.cuts.push(cut);
+        }
+
+        self.stitch = Stitch::Sewing;
+
+        Ok(Ok(()))
+    }
+
+    /// The lenses in the glass of `baked`, which is all in veils.
+    fn lenses(&self, baked: &BakedForm, turn: &Turn<'_, Performer>) -> Vec<Lens> {
+        let veils = baked.parts.iter().filter(|part| part.layer == Layer::Veil);
+        let lenses = veils.flat_map(|part| {
+            let vertices = turn.read(&part.vertices).as_chunks().0.iter().map(RestVertex::read);
+            let indices = turn.read(&part.indices).as_chunks().0.iter().map(|index| u32::from_le_bytes(*index));
+            // Every level is of the same lenses, and the finest comes first.
+            let finest = part.levels.first().map_or(0, |level| level.indices as usize);
+            let triangles = indices.take(finest).collect::<Vec<u32>>();
+            let vertices = vertices.collect::<Vec<RestVertex>>();
+            Lens::found(&vertices, triangles.as_chunks().0, &self.materials)
+        });
+        lenses.collect()
+    }
+
+    /// The bytes of what no part has alone: the entity, its palette, its rows, the one delta of a part that nothing
+    /// moves, as a binding is of something.
+    fn shared(&self, role: Role, lenses: &[Lens], turn: &mut Turn<'_, Performer>) -> Result<[Bytes; 4], Refused> {
+        let entity = match role {
+            Role::Entity { entity, .. } => entity,
+            Role::Ground => EntityId(0),
+        };
+        let bones = self.part.bones();
+        Ok([
+            turn.put(layout::entity(entity.0, u32::try_from(bones).unwrap_or(u32::MAX), &self.likeness, lenses))?,
+            turn.put(vec![0; bones * 32])?,
+            turn.put(Material::rows(&self.materials))?,
+            turn.put(vec![0; 16])?,
+        ])
+    }
+
+    /// Keeps a piece made, and goes on to what waited for it.
+    pub fn keep(
+        &mut self,
+        piece: Piece,
+        sewn: Sewn,
+        studio: &Studio,
+        turn: &mut Turn<'_, Performer>,
+    ) -> Result<(), Fault> {
+        self.wardrobe.pieces.push((piece, sewn));
+        let sewn = SHARED_PIECES + self.wardrobe.cuts.iter().map(Cut::pieces).sum::<usize>();
+        let held = self.wardrobe.pieces.len();
+        match self.stitch {
+            Stitch::Sewing if held == sewn => {
+                let placing = self.wardrobe.cuts().filter_map(|(place, cut)| self.wardrobe.place(place, cut, studio));
+                let placing: Vec<_> = placing.flatten().collect();
+                for (what, place) in &placing {
+                    turn.to(path::<Renderer>(())).ask(place, &Sewing { number: self.number, what: *what })?;
+                }
+                self.stitch = Stitch::placing(placing.len());
+            }
+            Stitch::Placing { left } => self.stitch = Stitch::placing(left as usize - 1),
+            Stitch::Baking | Stitch::Sewing | Stitch::Ready => {}
+        }
+
+        Ok(())
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "aethereal-bloomery-sabi-base"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What Bloomery's guests are built against, named in one manifest: the crates `cargo xtask pack-sabi-base` packs (ADR-0071)"
+
+# Each a crate a guest links, so each without its host side: no GPU, no network, and no substrate.
+[dependencies]
+# The guest SDK is what Bloomery's own desk is built from. The desk itself is left out of the bundle.
+aethereal-bloomery-desk = { path = "../aethereal-chassis-bloomery/guests/desk" }
+# What a guest describes, moves, and enters a character with (ICDR-0001).
+aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-render = { path = "../aethereal-ichor-render", default-features = false }
+aethereal-ichor-rig = { path = "../aethereal-ichor-rig" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+
+[lints]
+workspace = true

@@ -24,6 +24,9 @@ use toml::{Table, Value};
 /// The feature no guest's graph turns on, of any crate.
 const HOST: &str = "host";
 
+/// The seed of the libraries a guest is built over, which links into guests whatever it reaches (ADR-0071).
+const SABI_BASE: &str = "crates/aethereal-bloomery-sabi-base";
+
 /// The crate no guest's graph reaches.
 const SUBSTRATE: &str = "aethereal-substrate";
 
@@ -32,7 +35,8 @@ fn no_guest_turns_on_host_or_reaches_the_substrate() {
     // Catches a guest, or a crate it depends on, that turns on a capability crate's `host` feature, or depends on the
     // substrate: the guest would link what only its host runs, and fail to build for wasm32 or carry it dead.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let guests = guests(&workspace);
+    let mut guests = guests(&workspace);
+    guests.push(workspace.join(SABI_BASE));
     let mut found = Vec::new();
     for guest in &guests {
         let graph = Graph::of(guest, &workspace);
@@ -58,6 +62,24 @@ fn a_guest_s_graph_holds_the_features_its_edges_turn_on() {
 
     assert!(reactor.is_some_and(|features| features.contains("guest")), "the views guest turns on `guest`");
     assert!(reactor.is_some_and(|features| !features.contains("default")), "and not the reactor's defaults");
+}
+
+#[test]
+fn the_sabi_base_holds_the_desk_s_libraries_and_ichor_s() {
+    // Catches a crate dropped from the seed's manifest: the bundle still packs and reads back, and a guest that names
+    // the crate is refused only when Bloomery next builds one.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let graph = Graph::of(&workspace.join(SABI_BASE), &workspace);
+    let named = [
+        "aethereal-bloomery-desk",
+        "aethereal-ichor-mesh",
+        "aethereal-ichor-render",
+        "aethereal-ichor-rig",
+        "aethereal-ichor-sdf",
+    ];
+    let missing: Vec<&str> = named.into_iter().filter(|name| !graph.reaches(name)).collect();
+
+    assert!(missing.is_empty(), "the seed does not reach {missing:?}");
 }
 
 /// The directory of each guest: each path the root manifest's `exclude` or `members` lists under a `guests` directory.

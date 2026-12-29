@@ -2,8 +2,9 @@
 //! crates, and its procedural macros) as a `WRB1` bundle Bloomery's seed lays over Sabi's sysroot
 //! (`--sabi.libraries-bundle`, ADR-0071).
 //!
-//! The crates are those reachable from `aethereal-bloomery-desk`'s library for `wasm32-unknown-unknown`, the crate
-//! itself left out. From a Sabi checkout it runs Sabi's `cargo xtask graph` for the graph of them, patches it to build
+//! The crates are those reachable from `aethereal-bloomery-sabi-base`'s library for `wasm32-unknown-unknown`: what
+//! Bloomery's desk is built from, and the Ichor crates a guest names (ICDR-0001). The seed itself and the desk are left
+//! out. From a Sabi checkout it runs Sabi's `cargo xtask graph` for the graph of them, patches it to build
 //! the libraries alone, builds it with `sabi-pipe graph`, and packs what that left in the store. From a graph already
 //! built it packs alone, reading the graph, the pipe's log, and the store, so packing runs nothing.
 
@@ -25,8 +26,13 @@ use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The manifest whose library's graph is packed, from the workspace's root.
-const MANIFEST: &str = "crates/aethereal-chassis-bloomery/guests/desk/Cargo.toml";
+/// The manifest whose library's graph is packed, from the workspace's root: a crate of no code, which names what a guest
+/// may link.
+const MANIFEST: &str = "crates/aethereal-bloomery-sabi-base/Cargo.toml";
+
+/// The crate, by the name rustc gives it, that the seed names for what it is built from and not for itself: Bloomery
+/// builds it anew over the libraries packed.
+const LEFT_OUT: &str = "aethereal_bloomery_desk";
 
 /// The target the libraries are compiled for: the one Bloomery's builds link for.
 const TARGET: &str = "wasm32-unknown-unknown";
@@ -202,7 +208,7 @@ fn build(
     let text = fs::read_to_string(&built_graph)
         .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", built_graph.display())))?;
     let value = serde_json::from_str(&text).map_err(|error| Failure::new(format_args!("refused graph: {error}")))?;
-    let graph::Patched { graph, dropped, stripped } = graph::patch(value)?;
+    let graph::Patched { graph, dropped, stripped } = graph::patch(value, LEFT_OUT)?;
     let base_graph = work.join("base-graph.json");
     let pretty = serde_json::to_string_pretty(&graph).map_err(|error| Failure::new(format_args!("graph: {error}")))?;
     write_file(&base_graph, pretty.as_bytes())?;

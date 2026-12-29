@@ -1,0 +1,57 @@
+[package]
+name = "aethereal-ichor-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Characters, landmarks, and the ground drawn as watercolour and pencil: the stage, its performers, and their shaders (ICDR-0001, ICDR-0004)"
+
+[features]
+default = ["host"]
+# What runs the stage (ADR-0059: `run(with = "host")`): without it the crate is its mail and its actors as markers, so
+# a guest that enters a character or directs one links no renderer.
+host = [
+    "dep:aethereal-render",
+    "dep:aethereal-substrate",
+    "dep:wesl",
+    "dep:wesl-core",
+    "aethereal-ichor-mesh/host",
+    "aethereal-render/host",
+    "aethereal-window/host",
+]
+# The desk pictures are drawn at with no window, for the tests of whoever has something to draw.
+harness = ["host", "aethereal-substrate/harness", "dep:pollster", "dep:wgpu"]
+
+[build-dependencies]
+aethereal-render = { path = "../aethereal-render", optional = true }
+# The programs' shaders are linked, and packaged for dressing that is lit as the stage is, as they are built (ADR-0030).
+wesl = { version = "=0.6.0", features = ["package"], optional = true }
+wesl-core = { version = "=0.1.0", optional = true }
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-rig = { path = "../aethereal-ichor-rig" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+aethereal-math = { path = "../aethereal-math" }
+aethereal-render = { path = "../aethereal-render", default-features = false }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-window = { path = "../aethereal-window", default-features = false }
+# The types the shader package's generated code is written in.
+wesl-core = { version = "=0.1.0", optional = true }
+
+# The tests draw on whatever Vulkan adapter the machine has, and skip where there is none.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+png = { version = "=0.18.1" }
+pollster = { workspace = true }
+wgpu = { version = "30.0.1", default-features = false, features = ["noop", "vulkan"] }
+
+# What the harness opens an adapter with.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = { workspace = true, optional = true }
+wgpu = { version = "30.0.1", default-features = false, features = ["noop", "vulkan"], optional = true }
+
+[lints]
+workspace = true

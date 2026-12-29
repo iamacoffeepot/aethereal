@@ -1,0 +1,19 @@
+//! The stage as it is drawn, on a GPU where the machine has one.
+
+mod air;
+mod company;
+mod compute;
+mod expressions;
+mod figure;
+mod frames;
+mod ink;
+mod kit;
+mod lights;
+mod media;
+mod offscreen;
+mod papers;
+mod pictures;
+mod sitters;
+mod skin;
+mod soles;
+mod worn;

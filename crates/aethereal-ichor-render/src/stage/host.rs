@@ -1,0 +1,644 @@
+use super::making::compose;
+use super::state::{Act, Asker, Company, Laying, Made, Order, Owed, Scene, Standing, Studio};
+use super::target::Screen;
+use super::{Awaiting, Fixture, Opens, Output, Stage, StageConfig, StageSettings, StageTarget};
+use crate::performer::{
+    Costume, Exit, Floor, Footprint, GroundLaid, Perform, Performed, PerformerConfig, Role, Vantage,
+};
+use crate::{
+    CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
+    Replace, Replaced, SceneBindings, SetGround, SetMood, SetWind, Shared, StorybookMood, shaders,
+};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, Reply, Spawn, Tick, Turn, child, path,
+};
+use aethereal_data::Plain;
+use aethereal_ichor_rig::{Gaze, Intent};
+use aethereal_render::Renderer;
+use aethereal_render::draw_list::{Area, DrawList, Entry};
+use aethereal_render::effect::Effected;
+use aethereal_render::frame::{Framed, Shaped};
+use aethereal_render::program::Programmed;
+use aethereal_render::storage::{Stored, WriteStorage};
+use aethereal_render::uniforms::{Uniformed, WriteUniforms};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_window::{Event, InitialWindows, Subscribe, Window};
+use core::fmt::Debug;
+use core::mem;
+
+/// Why a stage does not begin: it was given a camera that sees nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.no_look")]
+pub struct NoLook;
+
+/// The ground's own key among the performers. An entity's is the count of those before it, from 1.
+const GROUND: u64 = 0;
+
+impl Asker {
+    /// Answers with what came of it.
+    fn answer(self, performed: Performed, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        match (self, performed) {
+            (Self::Enter(entity, held), Performed::Drawn) => turn.answer(held, &Entered::Entered(entity))?,
+            (Self::Enter(_, held), Performed::Refused(why)) => turn.answer(held, &Entered::Refused(why))?,
+            (Self::Replace(entity, held), Performed::Drawn) => turn.answer(held, &Replaced::Replaced(entity))?,
+            (Self::Replace(_, held), Performed::Refused(why)) => turn.answer(held, &Replaced::Refused(why))?,
+            (Self::Ground(held), Performed::Drawn) => turn.answer(held, &Grounded::Set)?,
+            (Self::Ground(held), Performed::Refused(why)) => turn.answer(held, &Grounded::Refused(why.into()))?,
+        }
+        Ok(())
+    }
+}
+
+/// Begins the stage where its settings say, the first window opened if they say nothing, on cream paper, before a figure at the origin. What it is told after
+/// changes both.
+impl<H: Host> Bootstrap<H> for Stage {
+    const SECTION: &'static str = "ichor_render";
+    type Settings = StageSettings;
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: StageSettings,
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, H, Self>,
+    ) -> Result<(), Unbuilt> {
+        let target = match settings.opens {
+            Opens::FirstWindow => StageTarget::Window(windows.first().id()),
+            Opens::Offscreen { size, format } => StageTarget::Texture { size, format },
+        };
+        let config = StageConfig { target, mood: StorybookMood::default(), look: Look::default() };
+        cx.begin(&(), config)?;
+
+        Ok(())
+    }
+}
+
+impl Company {
+    fn standing(&self, entity: EntityId) -> Option<&Standing> {
+        self.entities.iter().find(|standing| standing.entity == entity)
+    }
+
+    /// Asks `performer` for `costume`, and owes `to` what comes of it.
+    fn ask(
+        &mut self,
+        (key, performer): (u64, ActorRef<Performer>),
+        costume: Costume,
+        to: Asker,
+        turn: &mut Turn<'_, Stage>,
+    ) -> Result<(), Fault> {
+        let number = self.next_number;
+        self.next_number += 1;
+        turn.to(performer).ask(&Perform { costume }, &Awaiting { number })?;
+        self.owed.push(Owed { number, key, to });
+
+        Ok(())
+    }
+
+    /// Lists the ground, then every entity, each drawn where it is called.
+    fn list(&self, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        let ground = matches!(self.ground, Laying::Laid(_)).then_some(GROUND);
+        let keys = ground.into_iter().chain(self.entities.iter().map(|standing| standing.key));
+        let entries = keys.map(|key| Entry::call(child::<Performer>(key), Area::WINDOW)).collect();
+        turn.to(path::<Renderer>(())).send(&DrawList { entries })?;
+
+        Ok(())
+    }
+
+    fn enter(
+        &mut self,
+        enter: Enter,
+        held: Held<Entered>,
+        vantage: Vantage,
+        turn: &mut Turn<'_, Stage>,
+    ) -> Result<(), Fault> {
+        let Enter { entity, at, character } = enter;
+        if entity == EntityId(0) || self.standing(entity).is_some() {
+            turn.answer(held, &Entered::Taken(entity))?;
+            return Ok(());
+        }
+        let key = self.next_key;
+        self.next_key += 1;
+        let role = Role::Entity { entity, at };
+        let config = PerformerConfig { role, studio: self.studio, floor: self.floor.clone(), vantage };
+        let Ok(performer) = turn.spawn::<Performer>(&key, config) else {
+            turn.answer(held, &Entered::Refused(CharacterRefused::Renderer))?;
+            return Ok(());
+        };
+        self.entities.push(Standing { entity, key, performer, is_drawn: false });
+        self.list(turn)?;
+        self.ask((key, performer), Costume::Character(Box::new(character)), Asker::Enter(entity, held), turn)
+    }
+
+    fn replace(&mut self, replace: Replace, held: Held<Replaced>, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        let Replace { entity, character } = replace;
+        let Some(&Standing { key, performer, .. }) = self.standing(entity) else {
+            turn.answer(held, &Replaced::Absent(entity))?;
+            return Ok(());
+        };
+        self.ask((key, performer), Costume::Character(Box::new(character)), Asker::Replace(entity, held), turn)
+    }
+
+    fn set_ground(
+        &mut self,
+        set: SetGround,
+        held: Held<Grounded>,
+        vantage: Vantage,
+        turn: &mut Turn<'_, Stage>,
+    ) -> Result<(), Fault> {
+        let performer = match self.ground {
+            Laying::Laid(performer) => performer,
+            Laying::Bare => {
+                let config = PerformerConfig { role: Role::Ground, studio: self.studio, floor: Floor::Level, vantage };
+                let Ok(performer) = turn.spawn::<Performer>(&GROUND, config) else {
+                    turn.answer(held, &Grounded::Refused(CharacterRefused::Renderer.into()))?;
+                    return Ok(());
+                };
+                self.ground = Laying::Laid(performer);
+                self.list(turn)?;
+                performer
+            }
+        };
+        let costume = Costume::Ground { terrain: set.terrain, materials: set.materials };
+        self.ask((GROUND, performer), costume, Asker::Ground(held), turn)
+    }
+
+    /// Takes the performer `key` out of the list and ends it, and tells whoever still waits on it that it was
+    /// superseded.
+    fn remove(&mut self, key: u64, scene: &mut Scene, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        for standing in self.entities.extract_if(.., |standing| standing.key == key) {
+            scene.forget(standing.entity);
+            turn.to(standing.performer).send(&Exit)?;
+        }
+        self.list(turn)?;
+        for owed in self.owed.extract_if(.., |owed| owed.key == key) {
+            owed.to.answer(Performed::Refused(CharacterRefused::Superseded), turn)?;
+        }
+
+        Ok(())
+    }
+
+    fn leave(
+        &mut self,
+        entity: EntityId,
+        held: Held<Left>,
+        scene: &mut Scene,
+        turn: &mut Turn<'_, Stage>,
+    ) -> Result<(), Fault> {
+        let Some(&Standing { key, .. }) = self.standing(entity) else {
+            turn.answer(held, &Left::Absent(entity))?;
+            return Ok(());
+        };
+        self.remove(key, scene, turn)?;
+
+        turn.answer(held, &Left::Left(entity))?;
+
+        Ok(())
+    }
+
+    fn direct(&self, direct: &Direct, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        match self.standing(direct.entity) {
+            Some(standing) => {
+                turn.to(standing.performer).send(&direct.intent)?;
+            }
+            None => turn.log(Level::Warn, format_args!("an intent for no entity: {:?}", direct.entity)),
+        }
+
+        Ok(())
+    }
+
+    fn performed(
+        &mut self,
+        number: u64,
+        performed: Performed,
+        scene: &mut Scene,
+        turn: &mut Turn<'_, Stage>,
+    ) -> Result<(), Fault> {
+        let Some(place) = self.owed.iter().position(|owed| owed.number == number) else {
+            return Ok(());
+        };
+        let Owed { key, to, .. } = self.owed.remove(place);
+        let standing = self.entities.iter_mut().find(|standing| standing.key == key);
+        let was_drawn = match standing {
+            Some(standing) => {
+                standing.is_drawn |= performed == Performed::Drawn;
+                standing.is_drawn
+            }
+            None => true,
+        };
+
+        // One superseded has a newer in its place. Any other never drawn is gone before its asker hears, so that the
+        // number may be entered again at once.
+        let is_superseded = performed == Performed::Refused(CharacterRefused::Superseded);
+        if !was_drawn && !is_superseded {
+            self.remove(key, scene, turn)?;
+        }
+
+        to.answer(performed, turn)
+    }
+
+    /// Whether the performance `number` is still waited on: one whose performer was removed is not.
+    fn owes(&self, number: u64) -> bool {
+        self.owed.iter().any(|owed| owed.number == number)
+    }
+
+    const fn bindings(&self) -> SceneBindings {
+        let Studio { screen, scene, lights, casts, air, .. } = self.studio;
+        SceneBindings { frame: screen.frame(), scene, lights, casts, air }
+    }
+}
+
+/// Whether everything `intent` says is a finite number.
+fn is_finite(intent: &Intent) -> bool {
+    let at = match intent.gaze {
+        Gaze::Ahead => [0.0; 3],
+        Gaze::At(at) => at.to_array(),
+    };
+    let parts = [intent.velocity.to_array(), intent.facing.to_array(), at];
+    parts.as_flattened().iter().all(|part| part.is_finite())
+        && intent.expressions.iter().all(|wanted| wanted.weight.is_finite())
+}
+
+impl Stage {
+    pub fn handle_begin(config: &StageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        if !config.look.is_sound() {
+            return Err(Fault::new(&NoLook)?);
+        }
+        turn.subscribe::<Tick>();
+        turn.subscribe::<Prepare>();
+        let mut scene = Scene::new(config.mood, config.look);
+        match config.target {
+            StageTarget::Window(window) => {
+                turn.to(path::<Window>(window)).send(&Subscribe)?;
+            }
+            StageTarget::Texture { size, .. } => scene.resize(size.width, size.height),
+        }
+        let rigging = Self::ask_fixtures(config.target, turn)?;
+
+        Ok(Self { target: config.target, scene, act: Act::Making { rigging, orders: Vec::new() } })
+    }
+
+    pub fn handle_event(&mut self, event: &Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let last = self.scene.vantage();
+        if let Event::Resized(surface) = event {
+            self.scene.resize(surface.width, surface.height);
+        }
+
+        self.tell_vantage(last, turn)
+    }
+
+    /// Tells every entity where it is seen from, when that is no longer `last`.
+    fn tell_vantage(&self, last: Vantage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let vantage = self.scene.vantage();
+        let Act::Standing(company) = &self.act else {
+            return Ok(());
+        };
+        if vantage != last {
+            for standing in &company.entities {
+                turn.to(standing.performer).send(&vantage)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn handle_tick(&mut self, tick: &Tick) {
+        self.scene.pass(tick.delta_nanos);
+    }
+
+    /// Writes what the frame is seen and lit by. Everything `Tick` set off has run, so the lights and the soles are
+    /// those of the poses that are drawn.
+    pub fn handle_prepare(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Act::Standing(company) = &self.act else {
+            return Ok(());
+        };
+        let Studio { scene, lights, air, encodes, .. } = company.studio;
+        let (block, lit) = (turn.put(self.scene.block(encodes)), turn.put(self.scene.lights_block()));
+        let blown = turn.put(self.scene.air_block());
+        let (Ok(block), Ok(lit), Ok(blown)) = (block, lit, blown) else {
+            turn.log(Level::Warn, "no room for a frame's light: it is lit as the last was");
+            return Ok(());
+        };
+        turn.to(path::<Renderer>(()))
+            .send(&WriteUniforms { uniforms: scene, first: 0, bytes: block })?
+            .send(&WriteStorage { storage: lights, first: 0, bytes: lit })?
+            .send(&WriteUniforms { uniforms: air, first: 0, bytes: blown })?;
+
+        Ok(())
+    }
+
+    pub fn handle_enter(&mut self, enter: Enter, turn: &mut Turn<'_, Self>) -> Result<Reply<Entered>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Enter(enter, held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    pub fn handle_replace(&mut self, replace: Replace, turn: &mut Turn<'_, Self>) -> Result<Reply<Replaced>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Replace(replace, held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    pub fn handle_leave(&mut self, leave: Leave, turn: &mut Turn<'_, Self>) -> Result<Reply<Left>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Leave(leave, held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    pub fn handle_set_ground(
+        &mut self,
+        ground: SetGround,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Grounded>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Ground(ground, held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    pub fn handle_share(&mut self, turn: &mut Turn<'_, Self>) -> Result<Reply<Shared>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Share(held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    pub fn handle_output_texture(&mut self, turn: &mut Turn<'_, Self>) -> Result<Reply<Output>, Fault> {
+        let (held, later) = turn.hold();
+        self.order(Order::Output(held), turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    pub fn handle_direct(&mut self, direct: Direct, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !is_finite(&direct.intent) {
+            turn.log(Level::Warn, format_args!("an intent with a number that is not finite: {:?}", direct.entity));
+            return Ok(());
+        }
+
+        self.order(Order::Direct(direct), turn)
+    }
+
+    /// Does what `order` asks, or keeps it until the frames are made.
+    fn order(&mut self, order: Order, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let company = match &mut self.act {
+            Act::Making { orders, .. } => {
+                orders.push(order);
+                return Ok(());
+            }
+            Act::Standing(company) => company,
+            Act::Dark => return refuse(order, turn),
+        };
+        match order {
+            Order::Enter(enter, held) => company.enter(enter, held, self.scene.vantage(), turn),
+            Order::Replace(replace, held) => company.replace(replace, held, turn),
+            Order::Leave(Leave { entity }, held) => company.leave(entity, held, &mut self.scene, turn),
+            Order::Ground(ground, held) => company.set_ground(ground, held, self.scene.vantage(), turn),
+            Order::Share(held) => Ok(turn.answer(held, &Shared::Shared(company.bindings()))?),
+            Order::Output(held) => Ok(turn.answer(held, &company.studio.screen.output())?),
+            Order::Direct(direct) => company.direct(&direct, turn),
+        }
+    }
+
+    pub fn handle_set_mood(&mut self, set: SetMood) {
+        self.scene.turn_to(set);
+    }
+
+    pub fn handle_set_wind(&mut self, set: SetWind, turn: &mut Turn<'_, Self>) {
+        if set.wind.is_sound() {
+            self.scene.wind = set.wind;
+        } else {
+            turn.log(Level::Warn, format_args!("a wind with a number out of its range: {:?}", set.wind));
+        }
+    }
+
+    pub fn handle_mount(&mut self, mount: Mount, turn: &mut Turn<'_, Self>) {
+        if mount.is_sound() {
+            self.scene.mount = mount;
+        } else {
+            turn.log(Level::Warn, "a mount with no size: the picture lies as it did");
+        }
+    }
+
+    pub fn handle_look(&mut self, look: Look, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let last = self.scene.vantage();
+        if look.is_sound() {
+            self.scene.see(look);
+        } else {
+            turn.log(Level::Warn, format_args!("a look that sees nothing: {look:?}"));
+        }
+
+        self.tell_vantage(last, turn)
+    }
+
+    /// Whether `entity` stands: what a performer told as it was removed comes after it is forgotten.
+    fn has(&self, entity: EntityId) -> bool {
+        matches!(&self.act, Act::Standing(company) if company.standing(entity).is_some())
+    }
+
+    pub fn handle_lights(&mut self, lights: EntityLights) {
+        if self.has(lights.entity) {
+            self.scene.light(lights);
+        }
+    }
+
+    pub fn handle_footprint(&mut self, footprint: Footprint) {
+        if self.has(footprint.entity) {
+            self.scene.stand(footprint);
+        }
+    }
+
+    /// The ground was swapped in, in the `Tick` this turn is on the chain of. Every performer replants on that chain
+    /// too, so no `Render` draws the new ground under feet posed on the old.
+    pub fn handle_ground_laid(&mut self, laid: GroundLaid, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(());
+        };
+        company.floor = Floor::Terrain(laid.terrain);
+        for standing in &company.entities {
+            turn.to(standing.performer).send(&company.floor)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn handle_performed(
+        &mut self,
+        (answered, Awaiting { number }): (Answered<Performed>, Awaiting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let is_owed = matches!(&self.act, Act::Standing(company) if company.owes(number));
+        if !is_owed {
+            return Ok(());
+        }
+
+        let performed = match answered {
+            Answered::Yes(performed) => performed,
+            Answered::No(why) => {
+                turn.log(Level::Error, format_args!("a performer did not answer: {why:?}"));
+                Performed::Refused(CharacterRefused::Renderer)
+            }
+        };
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(());
+        };
+
+        company.performed(number, performed, &mut self.scene, turn)
+    }
+
+    pub fn handle_shaped(
+        &mut self,
+        (answered, fixture): (Answered<Shaped>, Fixture),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let colour = match &answered {
+            Answered::Yes(Shaped::Shape(shape)) => shape.colour(),
+            Answered::Yes(_) | Answered::No(_) => None,
+        };
+        let Some(colour) = colour else {
+            return self.darken(fixture, &answered, turn);
+        };
+        let Ok(wgsl) = turn.put(Vec::from(shaders::COMPOSE)) else {
+            return self.darken(Fixture::ComposeEffect, &"no room for its shader", turn);
+        };
+        turn.to(path::<Renderer>(())).ask(&compose(wgsl, colour), &Fixture::ComposeEffect)?;
+
+        self.made(fixture, Made::Format(colour), turn)
+    }
+
+    pub fn handle_uniformed(
+        &mut self,
+        (answered, fixture): (Answered<Uniformed>, Fixture),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Uniformed::Made(id)) => self.made(fixture, Made::Uniforms(id), turn),
+            refused => self.darken(fixture, &refused, turn),
+        }
+    }
+
+    pub fn handle_stored(
+        &mut self,
+        (answered, fixture): (Answered<Stored>, Fixture),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Stored::Made(id)) => self.made(fixture, Made::Storage(id), turn),
+            refused => self.darken(fixture, &refused, turn),
+        }
+    }
+
+    pub fn handle_effected(
+        &mut self,
+        (answered, fixture): (Answered<Effected>, Fixture),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Effected::Made(effect)) => self.made(fixture, Made::Effect(effect), turn),
+            refused => self.darken(fixture, &refused, turn),
+        }
+    }
+
+    pub fn handle_programmed(
+        &mut self,
+        (answered, fixture): (Answered<Programmed>, Fixture),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Programmed::Made(id)) => self.made(fixture, Made::Program(id), turn),
+            refused => self.darken(fixture, &refused, turn),
+        }
+    }
+
+    pub fn handle_framed(
+        &mut self,
+        (answered, fixture): (Answered<Framed>, Fixture),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match (fixture, self.target, answered) {
+            (Fixture::CastsFrame, _, Answered::Yes(Framed::Texture { frame, texture })) => {
+                self.made(fixture, Made::Casts { frame, texture }, turn)
+            }
+            (_, _, Answered::Yes(Framed::Texture { frame, texture })) => {
+                self.stand(Screen::Texture { frame, texture }, turn)
+            }
+            (_, StageTarget::Window(window), Answered::Yes(Framed::Made(_))) => {
+                self.stand(Screen::Window(window), turn)
+            }
+            (_, _, refused) => self.darken(fixture, &refused, turn),
+        }
+    }
+
+    /// Keeps a fixture made, and asks for the main frame once it was the last that needs.
+    fn made(&mut self, fixture: Fixture, made: Made, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Act::Making { rigging, .. } = &mut self.act else {
+            return Ok(());
+        };
+        rigging.add(fixture, made);
+        if !rigging.is_ready_for_main() {
+            return Ok(());
+        }
+
+        match rigging.main_frame(self.target) {
+            Some(Ok(frame)) => {
+                turn.to(path::<Renderer>(())).ask(&frame, &Fixture::MainFrame)?;
+                Ok(())
+            }
+            unbuilt => self.darken(Fixture::MainFrame, &unbuilt, turn),
+        }
+    }
+
+    /// The last of the frames is made: does all that was asked while they were not.
+    fn stand(&mut self, screen: Screen, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Act::Making { rigging, orders } = mem::replace(&mut self.act, Act::Dark) else {
+            return Ok(());
+        };
+        let Some(studio) = rigging.studio(screen) else {
+            self.act = Act::Making { rigging, orders };
+            return self.darken(Fixture::MainFrame, &"a fixture is missing", turn);
+        };
+        self.act = Act::Standing(Company {
+            studio,
+            floor: Floor::Level,
+            ground: Laying::Bare,
+            entities: Vec::new(),
+            owed: Vec::new(),
+            next_key: GROUND + 1,
+            next_number: 0,
+        });
+        for order in orders {
+            self.order(order, turn)?;
+        }
+
+        Ok(())
+    }
+
+    fn darken(&mut self, fixture: Fixture, why: &impl Debug, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.log(Level::Error, format_args!("the stage stays dark: {fixture:?} was not made: {why:?}"));
+        let Act::Making { orders, .. } = mem::replace(&mut self.act, Act::Dark) else {
+            return Ok(());
+        };
+        for order in orders {
+            refuse(order, turn)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Answers what was asked of a stage that has no frames.
+fn refuse(order: Order, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+    match order {
+        Order::Enter(_, held) => turn.answer(held, &Entered::Refused(CharacterRefused::Renderer))?,
+        Order::Replace(Replace { entity, .. }, held) => turn.answer(held, &Replaced::Absent(entity))?,
+        Order::Leave(Leave { entity }, held) => turn.answer(held, &Left::Absent(entity))?,
+        Order::Ground(_, held) => turn.answer(held, &Grounded::Refused(CharacterRefused::Renderer.into()))?,
+        Order::Share(held) => turn.answer(held, &Shared::Renderer)?,
+        Order::Output(held) => turn.answer(held, &Output::Renderer)?,
+        Order::Direct(_) => {}
+    }
+
+    Ok(())
+}

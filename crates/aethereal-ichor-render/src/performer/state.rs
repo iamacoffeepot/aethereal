@@ -1,0 +1,107 @@
+//! What a performer keeps from one turn to the next, which has one layout in every build (ADR-0006).
+
+use super::{Performed, Piece};
+use crate::{Likeness, Material};
+use aethereal_actor::{Bytes, Held};
+use aethereal_data::{Bound, Plain};
+use aethereal_ichor_mesh::{BakedLevel, Layer, Span};
+use aethereal_ichor_rig::{Rig, RigSpec};
+use aethereal_ichor_sdf::{BoneId, Form, Heights};
+use aethereal_math::Aabb;
+use aethereal_render::mesh::MeshId;
+use aethereal_render::placement::PlacementId;
+use aethereal_render::storage::StorageId;
+use aethereal_render::uniforms::UniformsId;
+
+/// What is drawn now.
+#[derive(Bound)]
+pub enum Act {
+    Offstage,
+    On { part: Part, wardrobe: Wardrobe },
+}
+
+/// What is being made to be drawn in its place.
+#[derive(Bound)]
+pub enum Next {
+    Nothing,
+    Fitting(Box<Fitting>),
+}
+
+/// The ground as feet ask it.
+#[derive(Debug, Clone, PartialEq, Plain)]
+pub enum Underfoot {
+    /// The level plane at height 0.
+    Level,
+    Terrain(Heights),
+}
+
+/// What a performer plays, read from its documents.
+#[derive(Debug, Clone, PartialEq, Plain)]
+pub enum Part {
+    Character(Box<Acting>),
+    Ground,
+}
+
+#[derive(Debug, Clone, PartialEq, Plain)]
+pub struct Acting {
+    pub form: Form,
+    pub spec: RigSpec,
+    pub rig: Rig,
+}
+
+/// One piece the renderer made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Sewn {
+    Mesh(MeshId),
+    Storage(StorageId),
+    Uniforms(UniformsId),
+    Placement(PlacementId),
+}
+
+/// A part of the baked form: how it is drawn, which of its vertices each expression moves, and its levels.
+#[derive(Debug, Clone, PartialEq, Plain)]
+pub struct Cut {
+    pub layer: Layer,
+    pub spans: Vec<Span>,
+    /// The finest first.
+    pub levels: Vec<BakedLevel>,
+    /// The level it is drawn at.
+    pub drawn: u32,
+    /// The bone it is taken to move with, and the box it is in at rest, by which its distance is told.
+    pub bone: BoneId,
+    pub bounds: Aabb,
+}
+
+/// All that an entity is drawn from.
+#[derive(Debug, Clone, Default, PartialEq, Plain)]
+pub struct Wardrobe {
+    pub cuts: Vec<Cut>,
+    pub pieces: Vec<(Piece, Sewn)>,
+}
+
+/// How far a fitting has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Stitch {
+    Baking,
+    Sewing,
+    /// So many placements are asked for and not made.
+    Placing {
+        left: u32,
+    },
+    /// It waits for a `Tick` to be swapped in at.
+    Ready,
+}
+
+/// A wardrobe being made, for the part to be played in it, and whom to tell.
+#[derive(Bound)]
+pub struct Fitting {
+    pub number: u64,
+    pub held: Held<Performed>,
+    pub part: Part,
+    pub materials: Vec<Material>,
+    pub likeness: Likeness,
+    /// The ground's bytes, when it is the ground.
+    pub terrain: Vec<Bytes>,
+    pub stitch: Stitch,
+    pub wardrobe: Wardrobe,
+}

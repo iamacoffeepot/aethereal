@@ -522,7 +522,9 @@ use aethereal_ichor_mesh::{BakeRefused, Detail};
 use aethereal_ichor_rig::{Intent, RigRefused};
 use aethereal_ichor_sdf::{MaterialId, RigidPose};
 use aethereal_math::Vec3;
-use aethereal_render::{pass::Pass, storage::StorageId, texture::TextureId, uniforms::UniformsId};
+use aethereal_render::frame::{Frame, Size};
+use aethereal_render::texture::{TextureFormat, TextureId};
+use aethereal_render::{pass::Pass, storage::StorageId, uniforms::UniformsId};
 use aethereal_window::WindowId;
 
 /// What a surface is made of, as its author writes it.
@@ -646,7 +648,7 @@ pub struct Share;
 pub enum Shared { Shared(SceneBindings), Renderer }   // `Renderer`: the renderer refused the stage its frames
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct SceneBindings {
-    pub window: WindowId,         // whose main frame it joins
+    pub frame: Frame,             // the frame it joins
     pub scene: UniformsId,        // the camera, the mood, the key light and its shadow's projection
     pub lights: StorageId,        // the `LocalLight`s chosen for this frame
     pub casts: TextureId,         // the key light's shadow
@@ -655,7 +657,19 @@ pub struct SceneBindings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "aether.ichor.render.stage_config")]
-pub struct StageConfig { pub window: WindowId, pub mood: StorybookMood, pub look: Look }
+pub struct StageConfig { pub target: StageTarget, pub mood: StorybookMood, pub look: Look }
+/// Where a stage draws its picture, the same for as long as it stands (ICDR-0004).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.stage_target")]
+pub enum StageTarget { Window(WindowId), Texture { size: Size, format: TextureFormat } }
+
+/// Asks `Stage` for the texture its picture is drawn into. Answered with `Output` once its frames are made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.output_texture")]
+pub struct OutputTexture;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.output")]
+pub enum Output { Texture(TextureId), Window(WindowId), Renderer }   // `Renderer`: it refused the stage its frames
 
 /// The passes of the stage's two frames, named by type.
 #[derive(Debug, Clone, Copy, Plain)]
@@ -716,7 +730,7 @@ impl Pass for Halo {}
 impl Pass for Compose {}
 ```
 
-**What is drawn, in order.** `Casts` is a frame of its own, 2048 by 2048, that ends on a texture. The rest are the window's main frame.
+**What is drawn, in order.** `Casts` is a frame of its own, 2048 by 2048, that ends on a texture. The rest are the main frame, which ends on the stage's window or, for a stage in a texture, on that (ICDR-0004).
 
 | Pass | Into | Depth | Reads | Draws |
 |---|---|---|---|---|
@@ -732,7 +746,7 @@ impl Pass for Compose {}
 | `GlowAcross`, `GlowDown` | floats, `Scale::Eighth` | none | the pass before | the effect of `SoftenAcross`: blurred one way, and the other |
 | `GlowAcrossWide` | floats, `Scale::Eighth` | none | `GlowDown` | the same effect, four times as wide: one way |
 | `Halo` | floats, `Scale::Quarter` | none | `Glow`, `GlowDown`, `GlowAcrossWide` | an effect: the wide blur's other way, and the three summed |
-| `Compose` | the window | none | `Inked`, `Veils`, `SoftenDown`, `Halo` | an effect: veils laid over what is inked, the softened glare added, and the halo screened over it |
+| `Compose` | the end | none | `Inked`, `Veils`, `SoftenDown`, `Halo` | an effect: veils laid over what is inked, the softened glare added, and the halo screened over it |
 
 - **Shading is forward, by a row of the entity's own materials.** One pass has one target, so there is no G-buffer to fit a material into. Each entity's rows are a storage buffer of their own, made by the actor that draws it, at the size its form states, and bound by its placements. The fragment reads the row its material id names and branches on the medium. No table is shared, so there is no place in one to hand out, no capacity to run out of, and no second actor to wait for when a form is replaced. `Surfaces` and `Veils` bind it, beside the palette, the deltas, and the lights: four storage buffers, where WebGPU promises eight to a stage. `Medium` is a type in the mail, so a number that is no medium does not decode. The row the shader reads is `render`'s own, written from the checked `Material`. A new creature is new rows, and a new medium is a new branch, so the limit that the old region codes ran into is gone.
 - **Every number of a `Material` has a range**, and one outside it, or not finite, is refused as `Material`, for a character and for the ground alike:
@@ -785,7 +799,7 @@ impl Pass for Compose {}
   - A `SetGround` refused leaves the ground as it was, and a newer one takes the place of one that bakes or waits, which is answered `Superseded`.
 - **What casts a shadow is the stage's to draw.** `Casts` ends on a texture, so it is drawn from its maker's list alone. The world therefore enters in two ways:
   - **Landmarks and ground**, which cast: trees, arches, steps, and lanterns are entities, each a `Form` with a still `RigSpec`, and the ground is `SetGround`. They are drawn in every pass, and shaded, inked, and lit by the same path that draws characters.
-  - **Dressing**, which is lit and shadowed and casts nothing: grass, water, and sky are roots of the world's own. One asks `Stage` with `Share`, held until the frames are made, and makes placements that join `Census`, `Surfaces`, or `Veils` of `Frame::Main(window)` by type, with programs that import the package `aethereal_ichor_render` and bind what `SceneBindings` names. Those ids stand for as long as the stage does. No `FrameId` is handed out: a join to `Casts` from another root would be accepted and never drawn.
+  - **Dressing**, which is lit and shadowed and casts nothing: grass, water, and sky are roots of the world's own. One asks `Stage` with `Share`, held until the frames are made, and makes placements that join `Census`, `Surfaces`, or `Veils` of `SceneBindings::frame` by type, with programs that import the package `aethereal_ichor_render` and bind what `SceneBindings` names. Those ids stand for as long as the stage does. A texture's frame is drawn from its maker's list alone, so only a stage on a window has dressing that is drawn. The frame of `Casts` is not handed out: a join to it from another root would be accepted and never drawn.
   - Dressing writes 0 in `Census`, which is lineless and does not glow, keeping grass and distant vistas uninked. It owns the edges it is in front of, so it takes no ink from what it covers, and it still hides a veil behind it.
 - **What `Share` hands out is bound in group 2**, as group 0 is what a program reads of its frame's targets. `Surfaces` reads `Census` and its depth there, to drop what is hidden and to paint by what lies beside, so a program that joins `Surfaces` declares the same two `reads`.
 - **A dressing root is a sibling of `Stage` in the program's root list, and depends on it:** `.root::<Stage>().root::<Meadow>()`, `.draws::<(Stage, Meadow, Overlay)>()`. Either order of the two draws the same picture: `Census` and `Surfaces` test depth, and `Veils` is a sum.

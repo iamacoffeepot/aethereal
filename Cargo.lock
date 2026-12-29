@@ -310,6 +310,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-sabi-base"
+version = "0.1.0"
+dependencies = [
+ "aethereal-bloomery-desk",
+ "aethereal-ichor-mesh",
+ "aethereal-ichor-render",
+ "aethereal-ichor-rig",
+ "aethereal-ichor-sdf",
+]
+
+[[package]]
 name = "aethereal-bloomery-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -739,6 +750,26 @@ dependencies = [
  "aethereal-substrate",
  "libm",
  "miniz_oxide 0.9.1",
+]
+
+[[package]]
+name = "aethereal-ichor-render"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-ichor-mesh",
+ "aethereal-ichor-rig",
+ "aethereal-ichor-sdf",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-window",
+ "png",
+ "pollster",
+ "wesl",
+ "wesl-core",
+ "wgpu",
 ]
 
 [[package]]

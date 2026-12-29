@@ -1,0 +1,273 @@
+//! The root that owns a picture (ICDR-0001, ICDR-0004).
+
+#[cfg(feature = "host")]
+mod block;
+#[cfg(feature = "host")]
+mod host;
+#[cfg(feature = "host")]
+mod making;
+#[cfg(feature = "host")]
+mod scene;
+mod state;
+mod target;
+
+#[cfg(feature = "host")]
+pub use block::Block;
+#[cfg(feature = "host")]
+pub use making::picked;
+#[cfg(all(test, feature = "host"))]
+pub use making::{Effects, casts_frame, main_frame};
+#[cfg(all(test, feature = "host"))]
+pub use scene::air_block;
+
+pub use state::Studio;
+pub use target::{Output, OutputTexture, StageTarget};
+
+#[cfg(feature = "host")]
+use crate::Performer;
+#[cfg(feature = "host")]
+use crate::performer::Performed;
+use crate::performer::{Footprint, GroundLaid};
+use crate::{
+    Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Replace, Replaced, SetGround, SetMood,
+    SetWind, Share, Shared, StorybookMood,
+};
+#[cfg(feature = "host")]
+use aethereal_actor::{Answered, Beginning, Fault, Prepare, Tick, Turn};
+use aethereal_actor::{Reply, actor};
+use aethereal_data::{Bound, Plain};
+#[cfg(feature = "host")]
+use aethereal_render::Renderer;
+#[cfg(feature = "host")]
+use aethereal_render::effect::Effected;
+use aethereal_render::frame::Size;
+#[cfg(feature = "host")]
+use aethereal_render::frame::{Framed, Shaped};
+#[cfg(feature = "host")]
+use aethereal_render::program::Programmed;
+#[cfg(feature = "host")]
+use aethereal_render::storage::Stored;
+use aethereal_render::texture::TextureFormat;
+#[cfg(feature = "host")]
+use aethereal_render::uniforms::Uniformed;
+use aethereal_window::Event;
+#[cfg(feature = "host")]
+use aethereal_window::Window;
+use state::{Act, Scene};
+
+/// What [`Stage`] begins with.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.ichor.render.stage_config")]
+pub struct StageConfig {
+    /// Where its picture is drawn.
+    pub target: StageTarget,
+    /// The mood it opens in.
+    pub mood: StorybookMood,
+    /// Where it is first seen from. A stage given a bad one does not begin.
+    pub look: Look,
+}
+
+/// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, and its lights. Each entity, and the
+/// ground, is drawn by a [`Performer`] it calls.
+#[derive(Bound)]
+#[kind(name = "aether.ichor.render.stage")]
+pub struct Stage {
+    target: StageTarget,
+    pub scene: Scene,
+    act: Act,
+}
+
+/// What the stage asked the renderer for as it was set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.fixture")]
+pub enum Fixture {
+    Scene,
+    Lights,
+    Air,
+    Across,
+    Down,
+    AcrossWide,
+    DownWide,
+    CastsFrame,
+    MainFrame,
+    /// The colour format of what the main frame ends on.
+    EndFormat,
+    InkedEffect,
+    GlareEffect,
+    SoftenEffect,
+    GlowEffect,
+    HaloEffect,
+    ComposeEffect,
+    CastsProgram,
+    CensusProgram,
+    CensusSheetsProgram,
+    SurfacesProgram,
+    SurfacesSheetsProgram,
+    VeilsProgram,
+}
+
+/// Which performance the stage asked for, by the number it gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.awaiting")]
+pub struct Awaiting {
+    number: u64,
+}
+
+/// What a program begins its [`Stage`] by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.stage_settings")]
+#[settings]
+pub struct StageSettings {
+    /// Where the stage's picture is drawn.
+    pub opens: Opens,
+}
+
+/// Where a program's [`Stage`] opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.opens")]
+pub enum Opens {
+    /// On the first window the program opened.
+    #[default]
+    FirstWindow,
+    /// Into a texture of its own, as [`StageTarget::Texture`].
+    Offscreen { size: Size, format: TextureFormat },
+}
+
+#[actor(depends(Renderer, Window), spawns(Performer), run(with = "host"))]
+impl Stage {
+    fn begin(config: StageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Self::handle_begin(&config, turn)
+    }
+
+    #[tell]
+    fn event(&mut self, event: Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_event(&event, turn)
+    }
+
+    #[on]
+    fn tick(&mut self, tick: Tick) -> Result<(), Fault> {
+        self.handle_tick(&tick);
+
+        Ok(())
+    }
+
+    #[on]
+    fn prepare(&mut self, _: Prepare, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_prepare(turn)
+    }
+
+    #[request]
+    fn enter(&mut self, enter: Enter, turn: &mut Turn<'_, Self>) -> Result<Reply<Entered>, Fault> {
+        self.handle_enter(enter, turn)
+    }
+
+    #[request]
+    fn replace(&mut self, replace: Replace, turn: &mut Turn<'_, Self>) -> Result<Reply<Replaced>, Fault> {
+        self.handle_replace(replace, turn)
+    }
+
+    #[request]
+    fn leave(&mut self, leave: Leave, turn: &mut Turn<'_, Self>) -> Result<Reply<Left>, Fault> {
+        self.handle_leave(leave, turn)
+    }
+
+    #[request]
+    fn set_ground(&mut self, ground: SetGround, turn: &mut Turn<'_, Self>) -> Result<Reply<Grounded>, Fault> {
+        self.handle_set_ground(ground, turn)
+    }
+
+    #[request]
+    fn share(&mut self, _: Share, turn: &mut Turn<'_, Self>) -> Result<Reply<Shared>, Fault> {
+        self.handle_share(turn)
+    }
+
+    #[request]
+    fn output_texture(&mut self, _: OutputTexture, turn: &mut Turn<'_, Self>) -> Result<Reply<Output>, Fault> {
+        self.handle_output_texture(turn)
+    }
+
+    #[tell]
+    fn direct(&mut self, direct: Direct, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_direct(direct, turn)
+    }
+
+    #[tell]
+    fn set_mood(&mut self, set: SetMood) -> Result<(), Fault> {
+        self.handle_set_mood(set);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn set_wind(&mut self, set: SetWind, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_wind(set, turn);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn mount(&mut self, mount: Mount, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_mount(mount, turn);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn look(&mut self, look: Look, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_look(look, turn)
+    }
+
+    #[tell]
+    fn lights(&mut self, lights: EntityLights) -> Result<(), Fault> {
+        self.handle_lights(lights);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn footprint(&mut self, footprint: Footprint) -> Result<(), Fault> {
+        self.handle_footprint(footprint);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn ground_laid(&mut self, laid: GroundLaid, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_ground_laid(laid, turn)
+    }
+
+    #[answer]
+    fn performed(&mut self, mail: (Answered<Performed>, Awaiting), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_performed(mail, turn)
+    }
+
+    #[answer]
+    fn shaped(&mut self, mail: (Answered<Shaped>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_shaped(mail, turn)
+    }
+
+    #[answer]
+    fn uniformed(&mut self, mail: (Answered<Uniformed>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_uniformed(mail, turn)
+    }
+
+    #[answer]
+    fn stored(&mut self, mail: (Answered<Stored>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_stored(mail, turn)
+    }
+
+    #[answer]
+    fn effected(&mut self, mail: (Answered<Effected>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_effected(mail, turn)
+    }
+
+    #[answer]
+    fn programmed(&mut self, mail: (Answered<Programmed>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_programmed(mail, turn)
+    }
+
+    #[answer]
+    fn framed(&mut self, mail: (Answered<Framed>, Fixture), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_framed(mail, turn)
+    }
+}

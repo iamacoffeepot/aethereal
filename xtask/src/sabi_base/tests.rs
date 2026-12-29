@@ -1,5 +1,6 @@
 //! Patching a graph, and packing a synthetic store as `sabi-pipe graph` leaves one.
 
+use super::LEFT_OUT;
 use super::graph::{Described, GraphCrate, GraphMacro, describe, patch};
 use super::pack::{Bundle, Store, gzip, libraries, packed_sets};
 use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Module, Object, Ref, SourceTree, frame};
@@ -27,8 +28,9 @@ fn crate_types(krate: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn a_patched_graph_drops_its_root_and_builds_a_dependency_declared_a_cdylib_too_as_a_library() {
-    // Catches the root module kept, which would link the chassis itself rather than pack its libraries; a dependency
+fn a_patched_graph_drops_its_seed_and_the_desk_and_builds_a_dependency_declared_a_cdylib_too_as_a_library() {
+    // Catches the seed or the desk kept, whose build over the bundle would then meet itself packed; a crate only the seed
+    // names dropped with them; a desk that a packed library needs dropped from under it; a dependency
     // declared `cdylib` and `rlib` left a cdylib, which Sabi links as a module where a library must be packed; an rlib's
     // flags touched; and a dependency that is only a cdylib packed as nothing.
     let graph = json!({
@@ -36,25 +38,35 @@ fn a_patched_graph_drops_its_root_and_builds_a_dependency_declared_a_cdylib_too_
         "crates": [
             graph_crate("data", "aethereal_data", &["lib"], &[]),
             graph_crate("views", "aethereal_bloomery_views", &["cdylib", "rlib"], &["data"]),
-            graph_crate("chassis", "aethereal_chassis_bloomery", &["cdylib"], &["views", "data"]),
+            graph_crate("sdf", "aethereal_ichor_sdf", &["lib"], &["data"]),
+            graph_crate("desk", "aethereal_bloomery_desk", &["cdylib", "rlib"], &["views", "data"]),
+            graph_crate("seed", "aethereal_bloomery_sabi_base", &["lib"], &["desk", "sdf"]),
         ],
     });
 
-    let patched = patch(graph).unwrap_or_else(|failure| panic!("it patches: {}", failure.message()));
-    assert_eq!(patched.dropped, ["chassis"]);
+    let patched = patch(graph, LEFT_OUT).unwrap_or_else(|failure| panic!("it patches: {}", failure.message()));
+    assert_eq!(patched.dropped, ["seed", "desk"]);
     assert_eq!(patched.stripped, ["views"]);
     let crates = patched.graph["crates"].as_array().cloned().unwrap_or_default();
     let ids: Vec<&str> = crates.iter().filter_map(|krate| krate["id"].as_str()).collect();
-    assert_eq!(ids, ["data", "views"]);
+    assert_eq!(ids, ["data", "views", "sdf"]);
     assert_eq!(crate_types(&crates[0]), ["lib"]);
     assert_eq!(crate_types(&crates[1]), ["rlib"]);
     assert_eq!(crates[1]["flags"].as_array().map(Vec::len), Some(6), "only the cdylib pair is dropped");
 
     let only = json!({ "crates": [
         graph_crate("plugin", "plugin", &["cdylib"], &[]),
-        graph_crate("app", "app", &["cdylib"], &["plugin"]),
+        graph_crate("desk", "aethereal_bloomery_desk", &["rlib"], &["plugin"]),
+        graph_crate("seed", "seed", &["lib"], &["desk"]),
     ] });
-    assert!(patch(only).is_err(), "a dependency that is only a cdylib");
+    assert!(patch(only, LEFT_OUT).is_err(), "a dependency that is only a cdylib");
+
+    let needed = json!({ "crates": [
+        graph_crate("desk", "aethereal_bloomery_desk", &["rlib"], &[]),
+        graph_crate("views", "views", &["rlib"], &["desk"]),
+        graph_crate("seed", "seed", &["lib"], &["desk", "views"]),
+    ] });
+    assert!(patch(needed, LEFT_OUT).is_err(), "a packed library that depends on the desk");
 }
 
 /// A directory for one test, named for it, removed when dropped.
