@@ -145,17 +145,14 @@ impl Desk {
         id
     }
 
-    /// Holds `held`, types its token at the end of the draft, and puts the person back on the line to go on writing.
+    /// Holds `held`, appends its token cleanly at the end of the draft without splitting existing tokens, and focuses.
     fn hold(&mut self, held: HeldPin) {
-        let mut next = String::from(self.state.draft());
-        if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
-            next.push(' ');
-        }
-        next.push_str(&held.pin.label);
-        next.push(' ');
+        let next = append_pin_token_to_draft(self.state.draft(), held.pin.label.as_str());
         self.pins.push(held);
         self.state.type_line(next);
+        self.sync_draft_doc();
         self.tool = super::ToolMode::None;
+        self.xray_leave();
         self.markdown_raw = true;
         self.focus_line();
     }
@@ -187,6 +184,18 @@ fn build_hovered_pin(id: u32, at: Vec2, scale: f32, hovered: &HoveredInspect, an
     let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
 
     HeldPin { pin, anchor, source }
+}
+
+/// Appends `token` cleanly at the end of `draft` with single-space separation so existing `:token:` spans stay intact.
+#[must_use]
+pub fn append_pin_token_to_draft(draft: &str, token: &str) -> String {
+    let mut next = String::from(draft);
+    if !next.is_empty() && !next.ends_with(' ') && !next.ends_with('\n') {
+        next.push(' ');
+    }
+    next.push_str(token);
+    next.push(' ');
+    next
 }
 
 /// Shortens a repo-relative file path to its last three path segments for compact `:review/<path>:L<num>:` pins.
@@ -252,5 +261,28 @@ mod tests {
         assert_eq!(remote_element.screen.actor, remote_actor);
         assert_eq!(remote_pin.source.as_ref().map(|src| src.file.as_str()), Some(text!("{}/lib.rs", "src").as_str()));
         assert_eq!(remote_pin.source.as_ref().map(|src| src.line), Some(49));
+    }
+
+    #[test]
+    fn append_and_strip_pin_tokens_preserve_boundaries_and_leave_zero_orphans() {
+        use crate::items::{strip_one_token_from_draft, strip_token_from_draft};
+
+        let first = append_pin_token_to_draft("Fix", ":desk:2#256:");
+        assert_eq!(first, "Fix :desk:2#256: ");
+        let second = append_pin_token_to_draft(&first, ":desk:2#512:");
+        assert_eq!(second, "Fix :desk:2#256: :desk:2#512: ");
+
+        // Removing the first chip strips its exact token and collapses extra spaces cleanly.
+        let after_remove = strip_token_from_draft(&second, ":desk:2#256:");
+        assert_eq!(after_remove, "Fix :desk:2#512:");
+        assert!(!after_remove.contains(":desk:2#256:"));
+
+        // Duplicate label removal removes only one occurrence when another chip shares the label.
+        let dup = "Check :desk:2#256: and :desk:2#256: now";
+        assert_eq!(strip_one_token_from_draft(dup, ":desk:2#256:"), "Check and :desk:2#256: now");
+
+        // Clearing all pins strips every token without leaving trailing whitespace.
+        let cleared = strip_token_from_draft(&after_remove, ":desk:2#512:");
+        assert_eq!(cleared, "Fix");
     }
 }

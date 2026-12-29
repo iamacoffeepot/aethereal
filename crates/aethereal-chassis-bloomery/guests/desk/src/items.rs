@@ -248,6 +248,8 @@ pub struct AgentTabItem {
     pub is_archived: bool,
     pub show_more_btn: bool,
     pub can_manage_live: bool,
+    pub can_rename: bool,
+    pub close_menu_label: Str,
     pub title: Str,
     pub branch_label: Str,
     pub dot_colour: Colour,
@@ -498,6 +500,9 @@ pub struct ChatItem {
     pub tools_outcome_tone: PillTone,
     pub tools_pills: Vec<ActivityPill>,
     pub calls: Vec<ToolCallItem>,
+    pub queued_patch_id: u64,
+    pub has_queued_patch: bool,
+    pub queued_patch_previewing: bool,
 }
 
 /// Formats a compact human-readable relative age (`just now`, `14s ago`, `3m ago`, `2h ago`, `1d ago`).
@@ -577,26 +582,43 @@ pub fn clamp_chip_label(raw: &str, max_chars: usize) -> Str {
     Str::from_owned(clipped)
 }
 
-/// Removes `token` from `draft` cleanly while collapsing redundant spaces around the removed token.
-pub fn strip_token_from_draft(draft: &str, token: &str) -> String {
-    if token.is_empty() || !draft.contains(token) {
-        return String::from(draft);
-    }
-    let replaced = draft.replace(token, "");
-    let mut out = String::with_capacity(replaced.len());
+/// Collapses duplicate inline spaces after token removal while preserving explicit line breaks.
+fn collapse_spaces_after_strip(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
     let mut prev_space = false;
-    for ch in replaced.chars() {
+    for ch in raw.chars() {
         if ch == ' ' {
-            if !prev_space && !out.is_empty() {
+            if !prev_space && !out.is_empty() && !out.ends_with('\n') {
                 out.push(' ');
             }
             prev_space = true;
         } else {
+            if ch == '\n' && out.ends_with(' ') {
+                out.pop();
+            }
             out.push(ch);
             prev_space = false;
         }
     }
     out.trim_end_matches(' ').to_string()
+}
+
+/// Removes every occurrence of `token` from `draft` cleanly while collapsing redundant spaces around it.
+pub fn strip_token_from_draft(draft: &str, token: &str) -> String {
+    if token.is_empty() || !draft.contains(token) {
+        return String::from(draft);
+    }
+    let replaced = draft.replace(token, "");
+    collapse_spaces_after_strip(&replaced)
+}
+
+/// Removes one occurrence of `token` from `draft` cleanly (used when duplicate pin labels still remain).
+pub fn strip_one_token_from_draft(draft: &str, token: &str) -> String {
+    if token.is_empty() || !draft.contains(token) {
+        return String::from(draft);
+    }
+    let replaced = draft.replacen(token, "", 1);
+    collapse_spaces_after_strip(&replaced)
 }
 
 /// Human-readable ink name matching [`canvas::INKS`].

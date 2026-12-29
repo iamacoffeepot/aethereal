@@ -1,8 +1,10 @@
 //! Agent thread/capability caching, stage synchronization, open tab strip, and history popover actions for [`Desk`].
 
-use crate::Desk;
-use crate::desk_state::{ActiveAgent, DraftAgentTab, InlineAgentRename, OpenAgentTab, SessionCapabilities};
+use crate::desk_state::{
+    ActiveAgent, ComposerDraftKey, DraftAgentTab, InlineAgentRename, OpenAgentTab, SessionCapabilities,
+};
 use crate::items::{AgentTabItem, DRAFT_TAB_TAG, DrawerTab, HistoryPopoverItem};
+use crate::{ChatPaneNode, Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thread::Thread;
@@ -130,7 +132,7 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.remember_project_agent(prev_stage, self.active_agent);
-        if next_stage.is_void() {
+        let result = if next_stage.is_void() {
             let remembered = self
                 .project_active_agent
                 .iter()
@@ -138,35 +140,38 @@ impl Desk {
                 .map(|(_, agent)| *agent)
                 .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
                 .unwrap_or(ActiveAgent::Main);
-            return self.switch_active_agent(remembered, turn);
-        }
-        if let Some(remembered) = self
+            self.switch_active_agent(remembered, turn)
+        } else if let Some(remembered) = self
             .project_active_agent
             .iter()
             .find(|(p, _)| *p == next_stage)
             .map(|(_, agent)| *agent)
             .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
         {
-            return self.switch_active_agent(remembered, turn);
-        }
-        if !self.is_stage_archived(next_stage) && !self.is_stage_deleted(next_stage) {
-            if let Some(existing_id) = self
-                .stage_hub
-                .agents
-                .iter()
-                .find(|a| {
-                    a.roster == StageAgentRoster::Active
-                        && next_stage.project().is_some_and(|p| a.scope == StageAgentScope::Project(p))
-                })
-                .map(|a| a.id)
-            {
-                return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
-            }
-        }
-        if let Some(existing_draft) = self.draft_agent_tabs.iter().find(|d| d.project == next_stage).map(|d| d.id) {
-            return self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn);
-        }
-        self.create_new_agent(turn)
+            self.switch_active_agent(remembered, turn)
+        } else if let Some(existing_id) = (!self.is_stage_archived(next_stage) && !self.is_stage_deleted(next_stage))
+            .then(|| {
+                self.stage_hub
+                    .agents
+                    .iter()
+                    .find(|a| {
+                        a.roster == StageAgentRoster::Active
+                            && next_stage.project().is_some_and(|p| a.scope == StageAgentScope::Project(p))
+                    })
+                    .map(|a| a.id)
+            })
+            .flatten()
+        {
+            self.switch_active_agent(ActiveAgent::Agent(existing_id), turn)
+        } else if let Some(existing_draft) =
+            self.draft_agent_tabs.iter().find(|d| d.project == next_stage).map(|d| d.id)
+        {
+            self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn)
+        } else {
+            self.create_new_agent(turn)
+        };
+        self.switch_composer_draft(ComposerDraftKey { project: next_stage, agent: self.active_agent });
+        result
     }
 
     /// Ensures the active chat tab is scoped to `project` (never Void's `Main` chat), reusing an active project agent
@@ -269,6 +274,8 @@ impl Desk {
                 is_archived: false,
                 show_more_btn: false,
                 can_manage_live: false,
+                can_rename: false,
+                close_menu_label: Str::from_static("Close tab"),
                 title: Str::from_static("Main"),
                 branch_label: Str::from_static("main"),
                 dot_colour: self.main_agent_dot_colour(),
@@ -297,6 +304,8 @@ impl Desk {
                 is_archived: agent.roster == StageAgentRoster::Archived,
                 show_more_btn: self.active_agent.agent_id() == Some(agent.id),
                 can_manage_live: true,
+                can_rename: true,
+                close_menu_label: Str::from_static("Hibernate & close tab"),
                 title: agent.title.clone(),
                 branch_label,
                 dot_colour: self.agent_phase_colour(agent.phase),
@@ -305,11 +314,11 @@ impl Desk {
         let project_drafts: Vec<&DraftAgentTab> =
             self.draft_agent_tabs.iter().filter(|draft| draft.project == project).collect();
         let is_sole_project_draft = tabs.is_empty() && project_drafts.len() == 1;
-        for draft in project_drafts {
-            let title = if is_sole_project_draft {
-                self.active_stage_title()
+        for (idx, draft) in project_drafts.into_iter().enumerate() {
+            let title = if draft.title.is_empty() {
+                aethereal_data::text!("Chat {}", idx + 1)
             } else {
-                Str::from_static("New chat")
+                draft.title.clone()
             };
             tabs.push(AgentTabItem {
                 key: DRAFT_TAB_TAG | draft.id,
@@ -321,8 +330,10 @@ impl Desk {
                 is_archived: false,
                 show_more_btn: self.active_agent.draft_id() == Some(draft.id),
                 can_manage_live: false,
+                can_rename: true,
+                close_menu_label: Str::from_static("Close draft tab"),
                 title,
-                branch_label: Str::from_static("draft · isolated branch"),
+                branch_label: Str::from_static("draft · unsent tab"),
                 dot_colour: styles::chrome(self.theme).ink_muted,
             });
         }
@@ -430,9 +441,21 @@ impl Desk {
         self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
     }
 
-    /// Triggers inline rename for any live agent tab from its `⋯` or right-click context menu.
+    /// Triggers inline rename for any live agent or draft tab from its `⋯` or right-click context menu.
     pub fn start_rename_agent_by_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
+        if key == 0 {
+            return Ok(());
+        }
+        if (key & DRAFT_TAB_TAG) != 0 {
+            let draft_id = key & !DRAFT_TAB_TAG;
+            self.select_agent_tab_by_key(key, turn)?;
+            let title = self
+                .draft_agent_tabs
+                .iter()
+                .find(|draft| draft.id == draft_id)
+                .map_or_else(Str::empty, |draft| draft.title.clone());
+            self.agent_rename = InlineAgentRename::EditingDraft { draft_id, draft: title };
+            self.ui.focus(&DeskNode::chat(ChatPaneNode::AgentRenameInput).path());
             return Ok(());
         }
         let agent_id = AgentId::new(u32::try_from(key).unwrap_or(0));
@@ -444,6 +467,7 @@ impl Desk {
             .find(|agent| agent.id == agent_id)
             .map_or_else(Str::empty, |agent| agent.title.clone());
         self.agent_rename = InlineAgentRename::Editing { agent_id, draft: title };
+        self.ui.focus(&DeskNode::chat(ChatPaneNode::AgentRenameInput).path());
         Ok(())
     }
 

@@ -25,10 +25,14 @@ impl Desk {
         self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id)
     }
 
-    /// Whether the provider picker is locked for the current chat (unlocked only while in `Draft`).
+    /// Whether the provider picker is locked for the current chat (editable before first send, locked once live).
     #[must_use]
-    pub const fn is_active_provider_locked(&self) -> bool {
-        !self.active_agent.is_draft()
+    pub fn is_active_provider_locked(&self) -> bool {
+        match self.active_agent {
+            ActiveAgent::Draft(_) => false,
+            ActiveAgent::Main => !self.thread.is_empty() || self.state.waits(),
+            ActiveAgent::Agent(_) => true,
+        }
     }
 
     /// Currently active background agent summary from `stage_hub.agents`, if not on Main.
@@ -48,8 +52,8 @@ impl Desk {
     /// Label shown on the active agent tab/switcher trigger.
     #[must_use]
     pub fn active_agent_title(&self) -> Str {
-        if self.active_agent.is_draft() {
-            return Str::from_static("New chat");
+        if let Some(draft) = self.active_draft_tab() {
+            return draft.title.clone();
         }
         self.active_agent_summary().map_or_else(|| Str::from_static("Main"), |agent| agent.title.clone())
     }
@@ -76,8 +80,8 @@ impl Desk {
     /// Empty-state card heading tailored to the active project agent or Draft tab.
     #[must_use]
     pub fn empty_state_title_label(&self) -> Str {
-        if self.active_agent.is_draft() {
-            return text!("New chat in {}", self.active_stage_title());
+        if let Some(draft) = self.active_draft_tab() {
+            return text!("{} · {}", draft.title, self.active_stage_title());
         }
         self.active_agent_summary().map_or_else(|| self.active_stage_title(), |agent| agent.title.clone())
     }

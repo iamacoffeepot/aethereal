@@ -2,8 +2,8 @@
 
 use crate::ChatPaneNode;
 use crate::desk_state::{
-    ActiveAgent, AgentConnectionNotice, DraftAgentTab, FollowedAgentSession, InlineAgentRename, OpenAgentStage,
-    OpenAgentTab, PendingAgentConfig, PendingDraftBind, SessionModelChoice,
+    ActiveAgent, AgentConnectionNotice, ComposerDraftKey, DraftAgentTab, FollowedAgentSession, InlineAgentRename,
+    OpenAgentStage, OpenAgentTab, PendingAgentConfig, PendingDraftBind, SessionModelChoice,
 };
 use crate::items::{EffortLevel, StageLens};
 use crate::live::DeskQuery;
@@ -24,7 +24,9 @@ impl Desk {
     /// durable transcript + live stream.
     pub fn switch_active_agent(&mut self, target: ActiveAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.agent_rename.cancel();
+        let project = self.active_stage_id();
         if self.active_agent == target {
+            self.switch_composer_draft(ComposerDraftKey { project, agent: target });
             return Ok(());
         }
 
@@ -32,8 +34,8 @@ impl Desk {
         self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         self.active_agent = target;
-        let project = self.active_stage_id();
         self.remember_project_agent(project, target);
+        self.switch_composer_draft(ComposerDraftKey { project, agent: target });
         self.agent_notice = AgentConnectionNotice::Healthy;
         self.selected_profile = Str::empty();
         self.selected_model = SessionModelChoice::ProviderDefault;
@@ -253,6 +255,7 @@ impl Desk {
         let draft_id = self.next_draft_agent_id;
         self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);
         let project = self.active_stage_id();
+        let title = self.next_sequential_draft_title(project);
         let profile = if self.last_used_agent_config.profile.is_empty() {
             let effective = self.effective_profile_name();
             if effective.is_empty() {
@@ -268,6 +271,8 @@ impl Desk {
         self.draft_agent_tabs.push(DraftAgentTab {
             id: draft_id,
             project,
+            title,
+            custom_title: false,
             profile: profile.clone(),
             model: model.clone(),
             effort,
@@ -276,6 +281,7 @@ impl Desk {
         self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
         self.active_agent = ActiveAgent::Draft(draft_id);
         self.remember_project_agent(project_key, ActiveAgent::Draft(draft_id));
+        self.switch_composer_draft(ComposerDraftKey { project: project_key, agent: ActiveAgent::Draft(draft_id) });
         self.selected_profile = profile.clone();
         self.selected_model = model;
         self.effort = effort;
@@ -311,7 +317,11 @@ impl Desk {
         self.last_used_agent_config.profile = profile.clone();
         self.last_used_agent_config.model = draft.model.clone();
         self.last_used_agent_config.effort = draft.effort;
-        let title = super::timeline::auto_title_from_prompt(title_prompt.as_str());
+        let title = if draft.custom_title && !draft.title.is_empty() {
+            draft.title.clone()
+        } else {
+            super::timeline::auto_title_from_prompt(title_prompt.as_str())
+        };
         let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
         self.pending_draft_bind =
             PendingDraftBind::Awaiting { draft_id, project: draft.project, title: title.clone(), known_max_agent_id };
@@ -387,6 +397,10 @@ impl Desk {
                 *cached_key = ActiveAgent::Agent(agent_id);
             }
         }
+        self.rebind_composer_draft(
+            ComposerDraftKey { project, agent: ActiveAgent::Draft(draft_id) },
+            ComposerDraftKey { project, agent: ActiveAgent::Agent(agent_id) },
+        );
         if self.active_agent == ActiveAgent::Draft(draft_id) {
             self.active_agent = ActiveAgent::Agent(agent_id);
             if let Ok(session_id) = agent_wire_session_id(session_str) {
@@ -403,6 +417,7 @@ impl Desk {
         match tab {
             OpenAgentTab::Draft(draft_id) => {
                 self.draft_agent_tabs.retain(|draft| draft.id != draft_id);
+                self.discard_composer_draft(ActiveAgent::Draft(draft_id));
                 if self.active_agent == ActiveAgent::Draft(draft_id) {
                     self.switch_to_stage_fallback_agent(turn)?;
                 }
@@ -457,19 +472,55 @@ impl Desk {
         self.ui.focus(&crate::DeskNode::chat(ChatPaneNode::AgentRenameInput).path());
     }
 
-    /// Commits the inline agent rename draft to `StageBus`.
-    pub fn commit_rename_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let InlineAgentRename::Editing { agent_id, draft } = &self.agent_rename else {
-            return Ok(());
-        };
-        let trimmed = draft.as_str().trim();
-        let action = (!trimmed.is_empty())
-            .then(|| StageAgentAction::Rename { agent_id: *agent_id, title: Str::copy_str(trimmed) });
-        self.agent_rename.cancel();
-        if let Some(rename) = action {
-            self.send_stage_command(&StageBusCommand::Agent(rename), turn)?;
+    /// Computes the next unused sequential `Chat <N>` label for `project` without renaming existing tabs.
+    #[must_use]
+    pub fn next_sequential_draft_title(&self, project: StageId) -> Str {
+        for number in 1_u32.. {
+            let candidate = aethereal_data::text!("Chat {number}");
+            let used_by_draft =
+                self.draft_agent_tabs.iter().any(|draft| draft.project == project && draft.title == candidate);
+            let used_by_agent = self.stage_hub.agents.iter().any(|agent| {
+                let same_project = match &agent.scope {
+                    StageAgentScope::Project(p) => project == StageId::Project(*p),
+                    StageAgentScope::General => project.is_void(),
+                };
+                same_project && agent.roster == StageAgentRoster::Active && agent.title == candidate
+            });
+            if !used_by_draft && !used_by_agent {
+                return candidate;
+            }
         }
-        Ok(())
+        Str::from_static("Chat")
+    }
+
+    /// Commits the inline agent or draft tab rename.
+    pub fn commit_rename_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match self.agent_rename.clone() {
+            InlineAgentRename::Idle => Ok(()),
+            InlineAgentRename::EditingDraft { draft_id, draft } => {
+                let trimmed = draft.as_str().trim();
+                self.agent_rename.cancel();
+                if !trimmed.is_empty() {
+                    if let Some(tab) = self.draft_agent_tabs.iter_mut().find(|item| item.id == draft_id) {
+                        tab.title = Str::copy_str(trimmed);
+                        tab.custom_title = true;
+                    }
+                }
+                self.settle_focus();
+                Ok(())
+            }
+            InlineAgentRename::Editing { agent_id, draft } => {
+                let trimmed = draft.as_str().trim();
+                let action =
+                    (!trimmed.is_empty()).then(|| StageAgentAction::Rename { agent_id, title: Str::copy_str(trimmed) });
+                self.agent_rename.cancel();
+                if let Some(rename) = action {
+                    self.send_stage_command(&StageBusCommand::Agent(rename), turn)?;
+                }
+                self.settle_focus();
+                Ok(())
+            }
+        }
     }
 
     /// Toggles the active non-Main agent between `General` and the active project stage.

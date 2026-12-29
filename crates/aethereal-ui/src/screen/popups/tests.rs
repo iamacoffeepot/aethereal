@@ -1056,3 +1056,43 @@ fn modal_popup_with_scrim_draws_viewport_scrim_and_clears_it_on_dismiss() {
     assert!(!screen.popup_open(&popup_path));
     assert!(!has_scrim(&screen), "modal scrim must clear once dismissed");
 }
+
+#[test]
+fn opening_popup_with_typing_input_auto_focuses_search_field() {
+    use crate::prelude::TextInput;
+
+    let mut screen = screen();
+    screen.set_motion_policy(MotionPolicy::Instant);
+    let build = || {
+        let search = Node::new(
+            Segment::Place(0),
+            TextInput::new("", Ev::Changed),
+            Style { width: Length::Pixels(120.0), height: Length::Pixels(24.0), ..Style::default() },
+            vec![],
+        );
+        let panel = Node::new(
+            Segment::Place(1),
+            Column,
+            Style { width: Length::Pixels(140.0), height: Length::Pixels(48.0), ..Style::default() },
+            vec![search],
+        );
+        let popup = Node::new(
+            Segment::Place(0),
+            Popup::new(),
+            Style { width: Length::Pixels(40.0), height: Length::Pixels(24.0), ..Style::default() },
+            vec![block(0, 40.0, 24.0), panel],
+        );
+        column(vec![popup])
+    };
+    let popup_path = path(&[0]);
+    let search_path = path(&[0, 1, 0]);
+
+    laid(&mut screen, build(), &[]);
+    assert!(!screen.popup_open(&popup_path));
+    assert_ne!(screen.table().focus(), &Focus::On(search_path.clone()));
+
+    click(&mut screen, &popup_path);
+    laid(&mut screen, build(), &[]);
+    assert!(screen.popup_open(&popup_path));
+    assert_eq!(screen.table().focus(), &Focus::On(search_path), "opening a popup with a TextInput auto-focuses it");
+}

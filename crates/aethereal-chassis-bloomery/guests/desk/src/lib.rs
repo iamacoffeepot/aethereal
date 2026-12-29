@@ -38,9 +38,10 @@ pub use bloom::{
 };
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
-    ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, DraftAgentTab, HistoryFilter, LastUsedAgentConfig,
-    OpenAgentStage, OpenAgentTab, OpenSwarmTarget, PendingAgentConfig, ProjectOpenFiles, ProjectRenameState,
-    ProjectSwarmTabs, SessionCapabilities, SessionModelChoice,
+    ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
+    HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenSwarmTarget, PendingAgentConfig,
+    PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, ProjectSwarmTabs, SessionCapabilities,
+    SessionModelChoice,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
@@ -130,6 +131,8 @@ struct DrawerViewCache {
     chat_threads: Vec<(ActiveAgent, Thread)>,
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
+    composer_draft_key: ComposerDraftKey,
+    composer_drafts: Vec<(ComposerDraftKey, ComposerDraft)>,
     project_rename: ProjectRenameState,
     project_clicks: ProjectClickTracker,
     archive_undo: ArchiveUndoToast,
@@ -177,6 +180,8 @@ pub struct Desk {
     pub rail_side: RailSide,
     #[upgrade(default = true)]
     pub projects_sidebar_open: bool,
+    #[upgrade(reset = PlayModeSavedRails::Inactive)]
+    pub play_mode_saved_rails: PlayModeSavedRails,
     #[upgrade(default = vec![StageId::Void])]
     expanded_projects: Vec<StageId>,
     pub archived_stages: Vec<ProjectId>,
@@ -586,6 +591,11 @@ impl Controls for Desk {
                 } else if self.bloom_modal_open() {
                     self.dismiss_bloom_modal();
                     self.settle_focus();
+                } else if self.tool.captures() {
+                    self.cancel_active_tool();
+                } else if self.is_renaming_agent() {
+                    self.agent_rename.cancel();
+                    self.settle_focus();
                 } else {
                     self.ui.shut_popups();
                 }
@@ -613,19 +623,16 @@ impl Desk {
         self.refresh_review_view_cache();
     }
 
-    /// Toggles Desk focus/play mode or dismisses open popovers/markup tools on `F1` / `Alt+Backquote`.
+    /// Toggles true full-bleed `F1` Play Mode (collapsing and restoring both sidebars) or dismisses popovers/tools.
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
         if self.any_popover_open() {
             self.close_popovers();
             self.settle_focus();
         } else if self.tool.captures() {
-            self.tool = ToolMode::None;
-            self.focus_line();
-        } else if self.state.visibility() == Visibility::Open {
-            self.enter_play_mode(turn)?;
+            self.cancel_active_tool();
         } else {
-            self.enter_direct_mode(turn)?;
+            self.toggle_true_play_mode(turn)?;
         }
         Ok(())
     }
@@ -657,6 +664,7 @@ impl Desk {
             theme,
             rail_side: RailSide::default(),
             projects_sidebar_open: true,
+            play_mode_saved_rails: PlayModeSavedRails::Inactive,
             expanded_projects: vec![StageId::Void],
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),

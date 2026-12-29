@@ -27,14 +27,62 @@ use crate::Desk;
 use crate::Visibility;
 use crate::canvas::{InspectOverlay, MarkupCanvas, WindowResizeEdge};
 use crate::pins::TargetHighlight;
+use crate::styles::{WorkbenchTheme, chrome};
 use crate::styles::{
     blank_stage_canvas, bloom_modal_scrim, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock,
     spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert, win_perimeter_cap_row,
     win_perimeter_mid_row, workspace_body, workspace_frame,
 };
+use aethereal_bloomery_desk_ui::canvas::INKS;
 use aethereal_lattice::controls::Lightbox;
+use aethereal_render::text::Font;
 use aethereal_ui::prelude::*;
 use aethereal_window::ResizeDirection;
+
+aethereal_ui::style! {
+    /// Left-edge reopen pull-tab dock, shifted up when the collapsed Left-docked Right Panel also sits on the left.
+    projects_edge_dock(stacked: bool): edge_handle_dock(true) {
+        padding: Edges {
+            left: Space::Pixels(6.0),
+            right: Space::Pixels(6.0),
+            top: Space::Pixels(0.0),
+            bottom: Space::Pixels(if stacked { 136.0 } else { 0.0 }),
+        },
+    }
+    /// Floating clickable `Exit X-Ray (Esc)` pill anchored above `InspectOverlay`.
+    xray_cancel_btn(theme: WorkbenchTheme, top_pixels: f32, right_pixels: f32) {
+        height: Length::Pixels(24.0),
+        padding: Edges {
+            left: Space::Pixels(10.0),
+            right: Space::Pixels(10.0),
+            top: Space::Pixels(0.0),
+            bottom: Space::Pixels(0.0),
+        },
+        margin: Edges {
+            left: Length::Pixels(0.0),
+            right: Length::Pixels(right_pixels),
+            top: Length::Pixels(top_pixels),
+            bottom: Length::Pixels(0.0),
+        },
+        radius: 5.0,
+        align_self: SelfAlign::Own(Alignment::Start),
+        justify_self: SelfAlign::Own(Alignment::End),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        background: chrome(theme).header_bg,
+        hover_background: chrome(theme).btn_bg,
+        press_background: chrome(theme).card_bg,
+        border: Border { width: 1.0, colour: INKS[2] },
+        shrink: 0.0,
+    }
+    /// Monospace label inside `xray_cancel_btn`.
+    xray_cancel_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+}
 
 aethereal_ui::view! { Desk, ui,
     Stack { style: whole,
@@ -81,6 +129,27 @@ aethereal_ui::view! { Desk, ui,
             subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_open() }
                 }
                 Column {
+            show: self.show_projects_edge_handle(),
+            style: projects_edge_dock(self.projects_edge_handle_stacked()),
+            Tooltip { side: Side::Above, delay: self.tip_delay(),
+                Button {
+                    name: projects_edge_btn,
+                    style: edge_handle_btn(self.theme),
+                    click => self.toggle_projects_sidebar(),
+                    Column { style: edge_handle_content,
+                        Svg { ..,
+                            style: compact_glyph_slot(self.chevron_colour()),
+                            source: self.projects_edge_handle_chevron(),
+                            fit: PictureFit::Contain,
+                        }
+                    }
+                }
+                Column { style: tip_box(self.theme),
+                    Text { style: tip_text(self.theme), "Show Projects sidebar" }
+                }
+            }
+        }
+                Column {
             show: self.state.visibility() == Visibility::Minimized,
             style: edge_handle_dock(self.is_left_rail()),
             Tooltip { side: Side::Above, delay: self.tip_delay(),
@@ -97,7 +166,7 @@ aethereal_ui::view! { Desk, ui,
                     }
                 }
                 Column { style: tip_box(self.theme),
-                    Text { style: tip_text(self.theme), "Open Bloomery Studio Dock (F1)" }
+                    Text { style: tip_text(self.theme), "Show Right panel (F1 restores all)" }
                 }
             }
         }
@@ -127,6 +196,13 @@ aethereal_ui::view! { Desk, ui,
             drag_pos: self.dock_drag_pos(),
             drag_target: self.dock_drag_target(),
             action => self.on_inspect(),
+        }
+        Button {
+            name: xray_cancel_btn,
+            show: self.is_inspect(),
+            style: xray_cancel_btn(self.theme, self.xray_cancel_top_pixels(), self.xray_cancel_right_pixels()),
+            click => self.cancel_xray(),
+            Text { style: xray_cancel_text(self.theme), "Exit X-Ray (Esc)" }
         }
         Column {
             show: self.show_window_resize_edges(),

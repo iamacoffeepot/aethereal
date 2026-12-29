@@ -3,7 +3,8 @@
 use crate::Desk;
 use crate::desk_state::ActiveAgent;
 use crate::items::{
-    CHIP_PAYLOAD_MASK, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, STROKE_CHIP_TAG, strip_token_from_draft,
+    CHIP_PAYLOAD_MASK, DrawerTab, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, STROKE_CHIP_TAG,
+    strip_one_token_from_draft, strip_token_from_draft,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
@@ -35,7 +36,12 @@ impl Desk {
             if let Ok(pin_id) = u32::try_from(payload) {
                 if let Some(pos) = self.pins.iter().position(|held| held.pin.id == pin_id) {
                     let removed = self.pins.remove(pos);
-                    let cleaned = strip_token_from_draft(self.state.draft(), removed.pin.label.as_str());
+                    let still_has_label = self.pins.iter().any(|held| held.pin.label == removed.pin.label);
+                    let cleaned = if still_has_label {
+                        strip_one_token_from_draft(self.state.draft(), removed.pin.label.as_str())
+                    } else {
+                        strip_token_from_draft(self.state.draft(), removed.pin.label.as_str())
+                    };
                     self.state.type_line(cleaned);
                     self.sync_draft_doc();
                 }
@@ -50,6 +56,43 @@ impl Desk {
             self.recordings.retain(|seq| (seq.id & CHIP_PAYLOAD_MASK) != payload);
         }
         self.settle_focus();
+    }
+
+    /// Clears all markup strokes, recordings, and pins while stripping every pin `:token:` cleanly from the draft.
+    pub fn clear_markup_impl(&mut self) {
+        let mut cleaned = String::from(self.state.draft());
+        for held in self.pins.drain(..) {
+            cleaned = strip_token_from_draft(&cleaned, held.pin.label.as_str());
+        }
+        self.strokes.clear();
+        self.undone_strokes.clear();
+        self.pen_preview.clear();
+        self.recordings.clear();
+        self.state.type_line(cleaned);
+        self.sync_draft_doc();
+        self.settle_focus();
+    }
+
+    /// Stops the active agent turn from the always-visible Stop button without discarding drafted composer text.
+    pub fn stop_active_turn_clicked_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_active_chat_running() {
+            self.stop_active_turn(turn)?;
+        }
+        self.focus_line();
+        Ok(())
+    }
+
+    /// Opens a queued patch directly into Live Preview from an inline Chat card CTA.
+    pub fn preview_chat_patch_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.open_patch_review_impl(turn, id)?;
+        self.set_review_mode_live_impl(turn)
+    }
+
+    /// Opens a queued patch in full-stage Review and highlights the Queue drawer from an inline Chat card CTA.
+    pub fn review_chat_patch_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.drawer_tab = DrawerTab::Queue;
+        self.queue_open = true;
+        self.open_patch_review_impl(turn, id)
     }
 
     pub fn submitted_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

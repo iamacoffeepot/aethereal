@@ -30,6 +30,9 @@ use crate::styles::{
     void_hero_blossom,
 };
 use aethereal_lattice::icons::Icon;
+use aethereal_lattice::styles::gap;
+use aethereal_render::text::Colour;
+use aethereal_ui::Axis;
 use aethereal_ui::markdown::{Markdown, MarkdownBlock};
 use aethereal_ui::prelude::*;
 
@@ -160,6 +163,37 @@ aethereal_ui::subview! { ChatThread for Desk, ui,
                             }
                         }
                     }
+                    Row {
+                        show: msg.has_queued_patch,
+                        style: stage_upgrade_action_row {
+                            padding: Edges {
+                                left: Space::Pixels(8.0),
+                                right: Space::Pixels(8.0),
+                                top: Space::Pixels(4.0),
+                                bottom: Space::Pixels(6.0),
+                            },
+                            gap: gap(6.0, 0.0),
+                        },
+                        Button {
+                            style: agent_notice_action_btn(self.theme) {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.preview_chat_patch(msg.queued_patch_id),
+                            Text {
+                                style: agent_notice_action_text(self.theme, false),
+                                "{self.queued_patch_preview_label(msg.queued_patch_previewing)}"
+                            }
+                        }
+                        Button {
+                            style: agent_notice_action_btn(self.theme) {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.review_chat_patch(msg.queued_patch_id),
+                            Text { style: agent_notice_action_text(self.theme, false), "Review in Queue" }
+                        }
+                    }
                 }
             }
             Column { show: msg.is_note, style: aside_slot(self.card_width()),
@@ -203,107 +237,148 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             name: agent_bar_wrap,
             show: self.show_agent_bar(),
             Row { name: agent_bar, style: agent_bar(self.theme),
-                Row {
-                    name: agent_tabs_strip,
-                    style: agent_tabs_row(),
-                    items: self.open_agent_tab_items() as tab key tab.key,
-                    Popup { ..,
-                        trigger: Trigger::Secondary,
-                        side: Side::Below,
-                        inside: Inside::Closes,
-                        Row { style: agent_tab_shell(self.theme, tab.active) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
+                Scroll { ..,
+                    axis: Axis::Row,
+                    scrollbar: Scrollbar::Hidden,
+                    keeps: Keeps::End,
+                    style: agent_tabs_row() {
+                        height: Length::Pixels(26.0),
+                        align_items: Alignment::Center,
+                    },
+                    Row {
+                        name: agent_tabs_strip,
+                        style: agent_tabs_row() {
+                            grow: 0.0,
+                            shrink: 0.0,
+                            height: Length::Pixels(24.0),
+                        },
+                        items: self.open_agent_tab_items() as tab key tab.key,
+                        Popup { ..,
+                            trigger: Trigger::Secondary,
+                            side: Side::Below,
+                            inside: Inside::Closes,
+                            style: agent_tab_shell(self.theme, tab.active) {
+                                shrink: 0.0,
+                                padding: Edges {
+                                    left: Space::Pixels(0.0),
+                                    right: Space::Pixels(0.0),
+                                    top: Space::Pixels(0.0),
+                                    bottom: Space::Pixels(0.0),
+                                },
+                                background: Colour::CLEAR,
+                                min_width: Length::Pixels(88.0),
+                                max_width: Length::Pixels(156.0),
                             },
-                            Button {
-                                style: agent_tab_select_btn(),
-                                click => self.select_agent_tab(tab.key),
-                                Row { style: agent_tab_select_btn(),
-                                    Column { style: status_dot(tab.dot_colour) }
-                                    Text { style: agent_tab_title(self.theme, tab.active), text: tab.title }
-                                }
-                            }
-                            Popup { ..,
-                                show: tab.show_more_btn,
-                                side: Side::Below,
-                                inside: Inside::Closes,
-                                style: agent_tab_inline_btn() {
+                            Row { style: agent_tab_shell(self.theme, tab.active) {
+                                    shrink: 0.0,
+                                    min_width: Length::Pixels(88.0),
+                                    max_width: Length::Pixels(156.0),
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
-                                Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.mark_more_horizontal(), fit: PictureFit::Contain }
-                                Column {
-                                    style: agent_dropdown_panel(self.theme),
-                                    Row { style: agent_context_branch_header(self.theme),
-                                        Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.mark_git_branch(), fit: PictureFit::Contain }
-                                        Text { style: agent_context_branch_text(self.theme), text: tab.branch_label }
-                                    }
-                                    Column { style: horizontal_rim(self.header_rim()) }
-                                    Button {
-                                        show: tab.can_manage_live,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                        click => self.rename_agent_tab(tab.key),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Rename chat" }
-                                    }
-                                    Button {
-                                        show: tab.can_manage_live,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                        click => self.compact_agent_tab(tab.key),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Compact context" }
-                                    }
-                                    Button {
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                        click => self.close_agent_tab_clicked(tab.key),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Hibernate & close tab" }
-                                    }
-                                    Button {
-                                        show: tab.can_manage_live,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                        click => self.toggle_archive_agent_tab(tab.key),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Archive chat" }
+                                Button {
+                                    style: agent_tab_select_btn() {
+                                        grow: 1.0,
+                                        shrink: 1.0,
+                                        min_width: Length::Pixels(0.0),
+                                    },
+                                    click => self.select_agent_tab(tab.key),
+                                    Row { style: agent_tab_select_btn() {
+                                            grow: 1.0,
+                                            shrink: 1.0,
+                                            min_width: Length::Pixels(0.0),
+                                        },
+                                        Column { style: status_dot(tab.dot_colour) }
+                                        Text { style: agent_tab_title(self.theme, tab.active), text: tab.title }
                                     }
                                 }
+                                Popup { ..,
+                                    show: tab.show_more_btn,
+                                    side: Side::Below,
+                                    inside: Inside::Closes,
+                                    style: agent_tab_inline_btn() {
+                                        width: Length::Pixels(20.0),
+                                        height: Length::Pixels(20.0),
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.mark_more_horizontal(), fit: PictureFit::Contain }
+                                    Column {
+                                        style: agent_dropdown_panel(self.theme),
+                                        Row { style: agent_context_branch_header(self.theme),
+                                            Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.mark_git_branch(), fit: PictureFit::Contain }
+                                            Text { style: agent_context_branch_text(self.theme), text: tab.branch_label }
+                                        }
+                                        Column { style: horizontal_rim(self.header_rim()) }
+                                        Button {
+                                            show: tab.can_rename,
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.rename_agent_tab(tab.key),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Rename chat" }
+                                        }
+                                        Button {
+                                            show: tab.can_manage_live,
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.compact_agent_tab(tab.key),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Compact context" }
+                                        }
+                                        Button {
+                                            show: tab.can_close,
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.close_agent_tab_clicked(tab.key),
+                                            Text { style: agent_dropdown_label(self.theme, false), text: tab.close_menu_label }
+                                        }
+                                        Button {
+                                            show: tab.can_manage_live,
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.toggle_archive_agent_tab(tab.key),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Archive chat" }
+                                        }
+                                    }
+                                }
+                                Button {
+                                    show: tab.can_close,
+                                    style: agent_tab_inline_btn() {
+                                        width: Length::Pixels(20.0),
+                                        height: Length::Pixels(20.0),
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    click => self.close_agent_tab_clicked(tab.key),
+                                    Text { style: remove_x_text(self.theme), "×" }
+                                }
                             }
-                            Button {
-                                show: tab.can_close,
-                                style: agent_tab_inline_btn() {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
-                                click => self.close_agent_tab_clicked(tab.key),
-                                Text { style: remove_x_text(self.theme), "×" }
-                            }
-                        }
-                        Column {
-                            style: agent_dropdown_panel(self.theme),
-                            Row { style: agent_context_branch_header(self.theme),
-                                Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.mark_git_branch(), fit: PictureFit::Contain }
-                                Text { style: agent_context_branch_text(self.theme), text: tab.branch_label }
-                            }
-                            Column { style: horizontal_rim(self.header_rim()) }
-                            Button {
-                                show: tab.can_manage_live,
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.rename_agent_tab(tab.key),
-                                Text { style: agent_dropdown_label(self.theme, false), "Rename chat" }
-                            }
-                            Button {
-                                show: tab.can_manage_live,
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.compact_agent_tab(tab.key),
-                                Text { style: agent_dropdown_label(self.theme, false), "Compact context" }
-                            }
-                            Button {
-                                show: tab.can_close,
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.close_agent_tab_clicked(tab.key),
-                                Text { style: agent_dropdown_label(self.theme, false), "Hibernate & close tab" }
-                            }
-                            Button {
-                                show: tab.can_manage_live,
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.toggle_archive_agent_tab(tab.key),
-                                Text { style: agent_dropdown_label(self.theme, false), "Archive chat" }
+                            Column {
+                                style: agent_dropdown_panel(self.theme),
+                                Row { style: agent_context_branch_header(self.theme),
+                                    Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.mark_git_branch(), fit: PictureFit::Contain }
+                                    Text { style: agent_context_branch_text(self.theme), text: tab.branch_label }
+                                }
+                                Column { style: horizontal_rim(self.header_rim()) }
+                                Button {
+                                    show: tab.can_rename,
+                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.rename_agent_tab(tab.key),
+                                    Text { style: agent_dropdown_label(self.theme, false), "Rename chat" }
+                                }
+                                Button {
+                                    show: tab.can_manage_live,
+                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.compact_agent_tab(tab.key),
+                                    Text { style: agent_dropdown_label(self.theme, false), "Compact context" }
+                                }
+                                Button {
+                                    show: tab.can_close,
+                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.close_agent_tab_clicked(tab.key),
+                                    Text { style: agent_dropdown_label(self.theme, false), text: tab.close_menu_label }
+                                }
+                                Button {
+                                    show: tab.can_manage_live,
+                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.toggle_archive_agent_tab(tab.key),
+                                    Text { style: agent_dropdown_label(self.theme, false), "Archive chat" }
+                                }
                             }
                         }
                     }

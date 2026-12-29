@@ -7,8 +7,8 @@
 
 use super::canvas::HoveredInspect;
 use super::items::clamp_chip_label;
-use super::pins::Anchor;
-use super::{Desk, DeskNode};
+use super::pins::{Anchor, shown};
+use super::{ComposerNode, Desk, DeskNode};
 use aethereal_actor::{Answered, Fault, ProtocolRef, Turn, path};
 use aethereal_data::{ActorPath, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
@@ -310,9 +310,30 @@ impl Desk {
         self.xray.leave();
     }
 
+    /// Cancels X-Ray, Paint, or Pin mode cleanly without attaching any element and restores composer focus.
+    pub fn cancel_active_tool(&mut self) {
+        self.pen_preview.clear();
+        self.tool = super::ToolMode::None;
+        self.xray_leave();
+        self.settle_focus();
+    }
+
+    /// Returns `true` when logical cursor coordinate `at` lands on the `<>` X-Ray toggle or `Cancel` HUD pill.
+    #[must_use]
+    pub fn is_point_on_inspect_toggle(&self, at: Vec2) -> bool {
+        let toggle_paths = [DeskNode::composer(ComposerNode::InspectBtn).path(), DeskNode::XrayCancelBtn.path()];
+        toggle_paths
+            .iter()
+            .any(|node_path| self.ui.laid(node_path).and_then(shown).is_some_and(|rect| point_in_rect(at, rect)))
+    }
+
     /// Schedules a rate-limited GPU `InspectPixel` probe at logical coordinate `at`.
     pub fn xray_hover(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.is_inspect() || self.window.id().is_none() {
+            return Ok(());
+        }
+        if self.is_point_on_inspect_toggle(at) {
+            self.xray_leave();
             return Ok(());
         }
         if let Some(ctx) = self.xray.request_hover(at) {
@@ -321,8 +342,12 @@ impl Desk {
         Ok(())
     }
 
-    /// Pins the GPU-picked actor/element under logical coordinate `at`.
+    /// Pins the GPU-picked actor/element under logical coordinate `at`, or exits X-Ray cleanly when clicking `<>`.
     pub fn xray_pick(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_point_on_inspect_toggle(at) {
+            self.cancel_active_tool();
+            return Ok(());
+        }
         if self.window.id().is_none() {
             return Ok(());
         }
@@ -428,14 +453,22 @@ impl Desk {
         if hit.actor != *own_path {
             return false;
         }
-        let ignored_paths =
-            [DeskNode::InspectOverlay.path(), DeskNode::TargetHighlight.path(), DeskNode::MarkupCanvas.path()];
+        let ignored_paths = [
+            DeskNode::InspectOverlay.path(),
+            DeskNode::TargetHighlight.path(),
+            DeskNode::MarkupCanvas.path(),
+            DeskNode::XrayCancelBtn.path(),
+            DeskNode::composer(ComposerNode::InspectBtn).path(),
+        ];
         if ignored_paths.iter().any(|p| self.ui.hit_entry(p) == Some(hit.entry)) {
             return true;
         }
         match self.ui.describe_entry(hit.entry) {
             EntryDescribed::Element(el) => {
-                matches!(el.name.as_deref(), Some("inspect_overlay" | "target_highlight" | "markup_canvas"))
+                matches!(
+                    el.name.as_deref(),
+                    Some("inspect_overlay" | "target_highlight" | "markup_canvas" | "xray_cancel_btn" | "inspect_btn")
+                )
             }
             EntryDescribed::Unknown => true,
             EntryDescribed::Scene(_) | EntryDescribed::Child { .. } => false,
@@ -567,6 +600,12 @@ fn build_element_hover(hit: &InspectHit, el: &DescribedElement, layer_count: u32
         layer_count,
         source: el.source.clone(),
     }
+}
+
+/// Returns `true` when `point` lies within `rect` (inclusive of borders).
+#[must_use]
+pub fn point_in_rect(point: Vec2, rect: Rect2) -> bool {
+    point.x >= rect.min.x && point.x <= rect.max.x && point.y >= rect.min.y && point.y <= rect.max.y
 }
 
 /// Shifts a rect in actor-local surface pixels by the actor's GPU-picked draw-list `origin`.
@@ -930,5 +969,15 @@ mod tests {
             .expect("click pick commits once described");
         assert_eq!(picked.0, Vec2::new(400.0, 160.0));
         assert_eq!(picked.1.title.as_str(), "btn_b");
+    }
+
+    #[test]
+    fn point_in_rect_checks_inclusive_bounds_and_rejects_outside() {
+        let rect = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(40.0, 50.0) };
+        assert!(point_in_rect(Vec2::new(10.0, 20.0), rect));
+        assert!(point_in_rect(Vec2::new(25.0, 35.0), rect));
+        assert!(point_in_rect(Vec2::new(40.0, 50.0), rect));
+        assert!(!point_in_rect(Vec2::new(9.5, 35.0), rect));
+        assert!(!point_in_rect(Vec2::new(25.0, 50.5), rect));
     }
 }

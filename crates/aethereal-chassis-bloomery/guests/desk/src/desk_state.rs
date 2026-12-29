@@ -1,7 +1,8 @@
 //! Explicit non-nullable state machines owned by [`crate::Desk`], replacing paired `Option`/`bool` fields.
 
 use crate::canvas::{DockAnchor, Stroke};
-use crate::items::EffortLevel;
+use crate::items::{EffortLevel, RecordedSequence};
+use crate::pins::HeldPin;
 use aethereal_bloomery_journal::Ref;
 use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect, SwarmRunId};
 use aethereal_bloomery_tree::Tree;
@@ -410,9 +411,55 @@ pub enum OpenAgentTab {
 pub struct DraftAgentTab {
     pub id: u64,
     pub project: StageId,
+    pub title: Str,
+    pub custom_title: bool,
     pub profile: Str,
     pub model: SessionModelChoice,
     pub effort: EffortLevel,
+}
+
+/// Typed key scoping unsent composer drafts strictly to one `(project, chat_tab)` pair.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.composer_draft_key")]
+pub struct ComposerDraftKey {
+    pub project: StageId,
+    pub agent: ActiveAgent,
+}
+
+/// Unsent composer prompt, markup attachments, and Markdown preview toggle preserved per `(project, chat_tab)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ComposerDraft {
+    pub text: Str,
+    pub strokes: Vec<Stroke>,
+    pub undone_strokes: Vec<Stroke>,
+    pub pins: Vec<HeldPin>,
+    pub recordings: Vec<RecordedSequence>,
+    pub md_preview: bool,
+}
+
+impl ComposerDraft {
+    /// Whether this stashed draft carries no unsent text, markup, or preview toggle state.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+            && self.strokes.is_empty()
+            && self.undone_strokes.is_empty()
+            && self.pins.is_empty()
+            && self.recordings.is_empty()
+            && !self.md_preview
+    }
+}
+
+/// Saved workspace rail visibility captured when entering full-bleed `F1` Play Mode and restored on exit.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.play_mode_saved_rails")]
+pub enum PlayModeSavedRails {
+    #[default]
+    Inactive,
+    Saved {
+        projects_open: bool,
+        right_panel_open: bool,
+    },
 }
 
 /// Sticky last-used `(provider, model, effort)` remembered across new draft tabs and direct model clicks.
@@ -527,24 +574,28 @@ pub enum InlineAgentRename {
         agent_id: AgentId,
         draft: Str,
     },
+    EditingDraft {
+        draft_id: u64,
+        draft: Str,
+    },
 }
 
 impl InlineAgentRename {
     #[must_use]
     pub const fn is_editing(&self) -> bool {
-        matches!(self, Self::Editing { .. })
+        matches!(self, Self::Editing { .. } | Self::EditingDraft { .. })
     }
 
     #[must_use]
     pub fn draft(&self) -> &str {
         match self {
             Self::Idle => "",
-            Self::Editing { draft, .. } => draft.as_str(),
+            Self::Editing { draft, .. } | Self::EditingDraft { draft, .. } => draft.as_str(),
         }
     }
 
     pub fn set_draft(&mut self, next: Str) {
-        if let Self::Editing { draft, .. } = self {
+        if let Self::Editing { draft, .. } | Self::EditingDraft { draft, .. } = self {
             *draft = next;
         }
     }
