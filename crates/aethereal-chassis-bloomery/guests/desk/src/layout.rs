@@ -1,6 +1,6 @@
 //! Window chrome, viewport/rail/drawer geometry, popover positioning, themes, and drag-resize handlers for [`Desk`].
 
-use crate::desk_state::{DockDrag, VoidDrawerDrag, VoidDrawerPos};
+use crate::desk_state::{DockDrag, PlayModeSavedRails, VoidDrawerDrag, VoidDrawerPos};
 use crate::items::RailSide;
 use crate::{Desk, TIP_DELAY_MILLIS};
 use aethereal_actor::{Fault, Turn, path};
@@ -18,33 +18,190 @@ use aethereal_ui::prelude::*;
 use aethereal_window::{
     CloseWindow, ControlsPlacement, DragResize, DragWindow, MinimizeWindow, Mode, ResizeDirection, SetMode, Windows,
 };
+use core::mem;
 use core::time::Duration;
+
+/// Viewport width below which left/right rails clamp responsively so the center stage retains `>= 50%` width.
+pub const COMPACT_VIEWPORT_BREAKPOINT_PIXELS: f32 = 1160.0;
+/// Viewport width below which the right panel tightens further so both rails stay within 50% at `1024px`.
+const TIGHT_VIEWPORT_BREAKPOINT_PIXELS: f32 = 1080.0;
+const COMPACT_PROJECTS_MAX_PIXELS: f32 = 200.0;
+const COMPACT_RIGHT_MIN_PIXELS: f32 = 280.0;
+const COMPACT_RIGHT_TIGHT_MAX_PIXELS: f32 = 300.0;
+const COMPACT_RIGHT_MID_MAX_PIXELS: f32 = 340.0;
+
+/// Computes responsive `(projects_sidebar_width, right_panel_width)` in logical pixels so viewports below `1160px`
+/// always preserve at least `50%` width for the Center Stage (`>= 512px` at `1024px`).
+#[must_use]
+pub fn responsive_rail_widths(
+    viewport_width: f32,
+    projects_open: bool,
+    right_open: bool,
+    desired_projects: f32,
+    desired_right: f32,
+) -> (f32, f32) {
+    if viewport_width >= COMPACT_VIEWPORT_BREAKPOINT_PIXELS {
+        let left = if projects_open {
+            let left_max = styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS.min(
+                (viewport_width - styles::SIDEBAR_WIDTH_PIXELS - 200.0).max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS),
+            );
+            desired_projects.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, left_max)
+        } else {
+            0.0
+        };
+        let right = if right_open {
+            let right_max = (viewport_width - left - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
+            desired_right.clamp(styles::SIDEBAR_WIDTH_PIXELS, right_max)
+        } else {
+            0.0
+        };
+        return (left, right);
+    }
+
+    let rail_budget = (viewport_width * 0.50).floor().max(0.0);
+    match (projects_open, right_open) {
+        (false, false) => (0.0, 0.0),
+        (true, false) => {
+            let max_left = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS.min(rail_budget);
+            let min_left = styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS.min(max_left);
+            (desired_projects.clamp(min_left, max_left), 0.0)
+        }
+        (false, true) => {
+            let max_right = styles::SIDEBAR_WIDTH_PIXELS.min(rail_budget);
+            let min_right = COMPACT_RIGHT_MIN_PIXELS.min(max_right);
+            (0.0, desired_right.clamp(min_right, max_right))
+        }
+        (true, true) => {
+            let min_combined = styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS + COMPACT_RIGHT_MIN_PIXELS;
+            if rail_budget < min_combined {
+                let max_right = styles::SIDEBAR_WIDTH_PIXELS.min(rail_budget);
+                let min_right = COMPACT_RIGHT_MIN_PIXELS.min(max_right);
+                return (0.0, desired_right.clamp(min_right, max_right));
+            }
+            let left_cap = COMPACT_PROJECTS_MAX_PIXELS
+                .min((rail_budget - COMPACT_RIGHT_MIN_PIXELS).max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS));
+            let left = desired_projects.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, left_cap);
+            let right_ceiling = if viewport_width < TIGHT_VIEWPORT_BREAKPOINT_PIXELS {
+                COMPACT_RIGHT_TIGHT_MAX_PIXELS
+            } else {
+                COMPACT_RIGHT_MID_MAX_PIXELS
+            };
+            let right_cap = right_ceiling.min((rail_budget - left).max(COMPACT_RIGHT_MIN_PIXELS));
+            let right = desired_right.clamp(COMPACT_RIGHT_MIN_PIXELS, right_cap);
+            (left, right)
+        }
+    }
+}
 
 impl Desk {
     /// Active logical pixel width of the collapsible, resizable left Projects Sidebar (`0px` collapsed).
     #[must_use]
     pub fn projects_sidebar_width_pixels(&self) -> f32 {
-        if !self.projects_sidebar_open() {
-            return 0.0;
-        }
-        let max_width_pixels = self.projects_sidebar_max_width_pixels();
-        self.projects_sidebar_width.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels)
+        responsive_rail_widths(
+            self.viewport_width_pixels(),
+            self.projects_sidebar_open(),
+            self.right_panel_open(),
+            self.projects_sidebar_width,
+            self.sidebar_width,
+        )
+        .0
     }
 
     /// Maximum logical pixel width currently available to the left Projects Sidebar without overflowing the viewport.
     #[must_use]
     pub fn projects_sidebar_max_width_pixels(&self) -> f32 {
-        let viewport_limit_pixels = (self.viewport_width_pixels() - styles::SIDEBAR_WIDTH_PIXELS - 200.0)
-            .max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS);
+        let viewport_width = self.viewport_width_pixels();
+        if viewport_width < COMPACT_VIEWPORT_BREAKPOINT_PIXELS {
+            let rail_budget = (viewport_width * 0.50).floor().max(0.0);
+            if self.right_panel_open() {
+                return COMPACT_PROJECTS_MAX_PIXELS
+                    .min((rail_budget - COMPACT_RIGHT_MIN_PIXELS).max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS));
+            }
+            return styles::PROJECTS_SIDEBAR_WIDTH_PIXELS
+                .min(rail_budget)
+                .max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS);
+        }
+        let viewport_limit_pixels =
+            (viewport_width - styles::SIDEBAR_WIDTH_PIXELS - 200.0).max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS);
         styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS.min(viewport_limit_pixels)
     }
 
     /// Active horizontal width of the single unified Right Panel (`Chat | Queue | Files`).
     #[must_use]
     pub fn sidebar_width_pixels(&self) -> f32 {
-        let left_sidebar_w = self.projects_sidebar_width_pixels();
-        let max_rail = (self.viewport_width_pixels() - left_sidebar_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
-        self.sidebar_width.clamp(styles::SIDEBAR_WIDTH_PIXELS, max_rail)
+        responsive_rail_widths(
+            self.viewport_width_pixels(),
+            self.projects_sidebar_open(),
+            true,
+            self.projects_sidebar_width,
+            self.sidebar_width,
+        )
+        .1
+    }
+
+    /// Whether the left-edge `>` reopen pull-tab is shown (whenever the left Projects sidebar is collapsed).
+    #[must_use]
+    pub fn show_projects_edge_handle(&self) -> bool {
+        !self.projects_sidebar_open()
+    }
+
+    /// Whether the left Projects pull-tab shares the left edge with the collapsed Left-docked Right Panel.
+    #[must_use]
+    pub fn projects_edge_handle_stacked(&self) -> bool {
+        self.is_left_rail() && !self.right_panel_open()
+    }
+
+    /// Right-pointing chevron inside the left-edge Projects reopen pull-tab.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn projects_edge_handle_chevron(&self) -> SvgSource {
+        Icon::ChevronRight.source()
+    }
+
+    /// Top inset in logical pixels for the floating `Exit X-Ray (Esc)` pill.
+    #[must_use]
+    pub fn xray_cancel_top_pixels(&self) -> f32 {
+        self.titlebar_height_pixels() + 38.0
+    }
+
+    /// Right inset in logical pixels for the floating `Exit X-Ray (Esc)` pill.
+    #[must_use]
+    pub fn xray_cancel_right_pixels(&self) -> f32 {
+        match self.rail_side {
+            RailSide::Right => self.dock_width_pixels() + 14.0,
+            RailSide::Left => 14.0,
+        }
+    }
+
+    /// Toggles true full-bleed `F1` Play Mode: collapses both sidebars while saving their prior visibility, and
+    /// restores both cleanly on exit.
+    pub fn toggle_true_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.projects_sidebar_open() || self.right_panel_open() {
+            self.play_mode_saved_rails = PlayModeSavedRails::Saved {
+                projects_open: self.projects_sidebar_open,
+                right_panel_open: self.right_panel_open(),
+            };
+            self.projects_sidebar_open = false;
+            return self.enter_play_mode(turn);
+        }
+        let (restore_projects, restore_right) = match mem::take(&mut self.play_mode_saved_rails) {
+            PlayModeSavedRails::Saved { projects_open, right_panel_open } if projects_open || right_panel_open => {
+                (projects_open, right_panel_open)
+            }
+            PlayModeSavedRails::Inactive | PlayModeSavedRails::Saved { .. } => (true, true),
+        };
+        self.projects_sidebar_open = restore_projects;
+        if restore_projects {
+            let active_id = self.active_stage_id();
+            self.ensure_project_expanded(active_id);
+        }
+        if restore_right {
+            self.enter_direct_mode(turn)
+        } else {
+            self.sync_stage_rect(turn)?;
+            self.settle_focus();
+            Ok(())
+        }
     }
 
     #[must_use]
@@ -807,9 +964,9 @@ impl Desk {
     #[must_use]
     pub fn right_panel_tooltip(&self) -> &'static str {
         if self.right_panel_open() {
-            "Hide Project panel (F1)"
+            "Hide Right panel"
         } else {
-            "Show Project panel (F1)"
+            "Show Right panel"
         }
     }
 
@@ -988,8 +1145,14 @@ impl Desk {
             RailSide::Right => vw - x,
             RailSide::Left => x - left_sidebar_w,
         };
-        let max_rail = (vw - left_sidebar_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
-        let clamped_w = raw_width.clamp(styles::SIDEBAR_WIDTH_PIXELS, max_rail).round();
+        let (min_rail, max_rail) = if vw < COMPACT_VIEWPORT_BREAKPOINT_PIXELS {
+            let rail_budget = (vw * 0.50).floor().max(COMPACT_RIGHT_MIN_PIXELS);
+            let max_r = (rail_budget - left_sidebar_w).max(COMPACT_RIGHT_MIN_PIXELS);
+            (COMPACT_RIGHT_MIN_PIXELS.min(max_r), max_r)
+        } else {
+            (styles::SIDEBAR_WIDTH_PIXELS, (vw - left_sidebar_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS))
+        };
+        let clamped_w = raw_width.clamp(min_rail, max_rail).round();
         if (self.sidebar_width - clamped_w).abs() < 0.5 {
             return Ok(());
         }
@@ -1098,5 +1261,39 @@ fn file_entry_category(name: &str) -> FileEntryCategory {
         | "html" | "css" => FileEntryCategory::Code,
         "md" | "markdown" | "txt" => FileEntryCategory::Document,
         _ => FileEntryCategory::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::responsive_rail_widths;
+    use crate::styles::{PROJECTS_SIDEBAR_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS};
+
+    #[test]
+    fn responsive_rail_widths_preserves_half_viewport_stage_below_1160() {
+        // 1024x700 viewport: both rails clamp cleanly so Center Stage retains >= 50% (>= 512px).
+        let (left_1024, right_1024) =
+            responsive_rail_widths(1024.0, true, true, PROJECTS_SIDEBAR_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS);
+        let stage_1024 = 1024.0 - left_1024 - right_1024;
+        assert!((left_1024 - 200.0).abs() < 0.01, "left rail clamps to 200px at 1024px, got {left_1024}");
+        assert!((right_1024 - 300.0).abs() < 0.01, "right rail clamps to 300px at 1024px, got {right_1024}");
+        assert!(stage_1024 >= 512.0, "center stage must stay >= 50% at 1024px, got {stage_1024}");
+
+        // Narrow 800px viewport still reserves >= 50% (400px) for Center Stage.
+        let (left_800, right_800) =
+            responsive_rail_widths(800.0, true, true, PROJECTS_SIDEBAR_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS);
+        assert!(800.0 - left_800 - right_800 >= 400.0 - 0.01);
+
+        // Wide 1280px+ viewports preserve exact user rail widths unchanged.
+        let (left_1280, right_1280) =
+            responsive_rail_widths(1280.0, true, true, PROJECTS_SIDEBAR_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS);
+        assert!((left_1280 - PROJECTS_SIDEBAR_WIDTH_PIXELS).abs() < 0.01);
+        assert!((right_1280 - SIDEBAR_WIDTH_PIXELS).abs() < 0.01);
+
+        // Single open rail never shrinks the collapsed rail or leaks phantom width.
+        let (left_only, right_closed) =
+            responsive_rail_widths(1024.0, true, false, PROJECTS_SIDEBAR_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS);
+        assert!((left_only - PROJECTS_SIDEBAR_WIDTH_PIXELS).abs() < 0.01);
+        assert!((right_closed - 0.0).abs() < 0.01);
     }
 }

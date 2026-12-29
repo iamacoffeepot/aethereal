@@ -3,6 +3,7 @@
 
 mod chat;
 mod git;
+mod interactions;
 mod invariants;
 mod marks;
 mod pins;
@@ -1540,7 +1541,11 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
 
     // Queue two follow-up messages while turn 1 is running.
     type_text(&mut harness, "second queued turn")?;
-    assert!(!harness.state(desk)?.show_stop_button());
+    let drafting = harness.state(desk)?;
+    assert!(drafting.show_stop_button(), "typing while waiting keeps Stop visible beside Send");
+    let stop_btn = drafting.ui.laid(&DeskNode::composer(ComposerNode::StopBtn).path()).expect("StopBtn laid out");
+    let send_btn = drafting.ui.laid(&DeskNode::composer(ComposerNode::SubmitBtn).path()).expect("SubmitBtn laid out");
+    assert!(stop_btn.rect.max.x <= send_btn.rect.min.x + 0.5);
     enter(&mut harness)?;
     type_text(&mut harness, "third queued turn")?;
     enter(&mut harness)?;

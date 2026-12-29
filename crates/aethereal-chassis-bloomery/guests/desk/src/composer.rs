@@ -4,6 +4,7 @@ use crate::code::{
     code_display_lines, code_line_count, format_code_stats, has_oversized_code, is_oversized_code, language_pill_label,
     pack_code_block_key,
 };
+use crate::desk_state::{ActiveAgent, ComposerDraft, ComposerDraftKey};
 use crate::items::{
     AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatSegmentItem, EffortLevel, PIN_CHIP_TAG, QueuedMessage,
     QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago,
@@ -24,6 +25,7 @@ use aethereal_render::text::Colour;
 use aethereal_ui::markdown::{Blocks, Body, Document, Prose};
 use aethereal_ui::prelude::*;
 use core::fmt::Write as _;
+use core::mem;
 
 impl Desk {
     #[must_use]
@@ -95,18 +97,92 @@ impl Desk {
 
     #[must_use]
     pub fn prompt_placeholder(&self) -> Str {
-        if self.active_agent.is_draft() {
-            return text!("Ask new agent on {}...", self.active_stage_title());
+        if let Some(draft) = self.active_draft_tab() {
+            let title = sanitize_placeholder_title(draft.title.as_str());
+            return text!("Message {title} on {}…", self.active_stage_title());
         }
         if let Some(agent) = self.active_agent_summary() {
-            let clean = agent.title.as_str().trim_end_matches(['…', '.']);
+            let clean = sanitize_placeholder_title(agent.title.as_str());
             return text!("Message {clean}…");
         }
         if self.is_scratchpad_lens_active() {
-            Str::from_static("Message agent (on Scratchpad)...")
+            Str::from_static("Message agent (on Scratchpad)…")
         } else {
-            text!("Message agent (on {})...", self.active_stage_title())
+            text!("Message agent (on {})…", self.active_stage_title())
         }
+    }
+
+    /// Saves the current tab's unsent composer state under its active typed key and restores `next_key`'s draft.
+    pub fn switch_composer_draft(&mut self, next_key: ComposerDraftKey) {
+        let prev_key = self.drawer_cache.composer_draft_key;
+        if prev_key == next_key {
+            return;
+        }
+        self.stash_composer_draft_for(prev_key);
+        self.drawer_cache.composer_draft_key = next_key;
+        self.restore_composer_draft_for(next_key);
+    }
+
+    /// Captures unsent prompt text, markup attachments, and `MD` preview toggle for `key`.
+    pub fn stash_composer_draft_for(&mut self, key: ComposerDraftKey) {
+        let draft = ComposerDraft {
+            text: Str::copy_str(self.state.draft()),
+            strokes: mem::take(&mut self.strokes),
+            undone_strokes: mem::take(&mut self.undone_strokes),
+            pins: mem::take(&mut self.pins),
+            recordings: mem::take(&mut self.recordings),
+            md_preview: !self.markdown_raw,
+        };
+        if draft.is_empty() {
+            self.drawer_cache.composer_drafts.retain(|(existing, _)| *existing != key);
+        } else if let Some((_, slot)) =
+            self.drawer_cache.composer_drafts.iter_mut().find(|(existing, _)| *existing == key)
+        {
+            *slot = draft;
+        } else {
+            self.drawer_cache.composer_drafts.push((key, draft));
+        }
+    }
+
+    /// Loads any stashed unsent composer state for `key`, or resets the composer to a clean empty draft.
+    pub fn restore_composer_draft_for(&mut self, key: ComposerDraftKey) {
+        let restored =
+            if let Some(pos) = self.drawer_cache.composer_drafts.iter().position(|(existing, _)| *existing == key) {
+                self.drawer_cache.composer_drafts.swap_remove(pos).1
+            } else {
+                ComposerDraft::default()
+            };
+        self.state.type_line(String::from(restored.text.as_str()));
+        self.strokes = restored.strokes;
+        self.undone_strokes = restored.undone_strokes;
+        self.pins = restored.pins;
+        self.recordings = restored.recordings;
+        self.pen_preview.clear();
+        self.tool = ToolMode::None;
+        self.xray_leave();
+        self.markdown_raw = !restored.md_preview;
+        self.draft_doc = if self.markdown_raw {
+            Document::default()
+        } else {
+            Document::new(self.state.draft())
+        };
+    }
+
+    /// Rebinds a stashed or active draft key when a `Draft` tab promotes to a live `Agent`.
+    pub fn rebind_composer_draft(&mut self, from: ComposerDraftKey, to: ComposerDraftKey) {
+        if self.drawer_cache.composer_draft_key == from {
+            self.drawer_cache.composer_draft_key = to;
+        }
+        for (existing, _) in &mut self.drawer_cache.composer_drafts {
+            if *existing == from {
+                *existing = to;
+            }
+        }
+    }
+
+    /// Drops any stashed unsent composer draft belonging to a closed draft tab.
+    pub fn discard_composer_draft(&mut self, agent: ActiveAgent) {
+        self.drawer_cache.composer_drafts.retain(|(key, _)| key.agent != agent);
     }
 
     /// Formats outbound request prose for the agent without cluttering the user's visible chat bubble.
@@ -158,23 +234,46 @@ impl Desk {
 
     #[must_use]
     pub fn show_stop_button(&self) -> bool {
-        self.is_active_chat_running() && !self.ready_to_send()
+        self.is_active_chat_running()
     }
 
     #[must_use]
-    pub fn show_send_icon(&self) -> bool {
-        !self.show_stop_button()
+    pub const fn show_send_icon(&self) -> bool {
+        true
     }
 
     #[must_use]
     pub fn submit_tooltip(&self) -> &'static str {
-        if self.show_stop_button() {
+        if self.is_active_chat_running() && !self.ready_to_send() {
             "Stop active agent turn (Enter)"
         } else if self.is_waiting() {
             "Queue message for next turn (Enter)"
         } else {
             "Send with attached markup (Enter)"
         }
+    }
+
+    /// Button label for the inline Chat `Preview` CTA on a queued patch card.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub const fn queued_patch_preview_label(&self, previewing: bool) -> &'static str {
+        if previewing {
+            "Previewing"
+        } else {
+            "Preview"
+        }
+    }
+
+    /// Ready patch associated with the active chat tab (preferring the active agent's branch, else active stage).
+    #[must_use]
+    pub fn active_chat_ready_patch(&self) -> Option<(u64, bool)> {
+        if let Some(patch_id) = self.active_agent_open_patch_id() {
+            if let Some(patch) = self.stage_hub.patches.iter().find(|patch| patch.id == patch_id) {
+                return Some((patch.id, patch.previewing));
+            }
+        }
+        let stage = self.active_stage_id();
+        self.stage_hub.patches.iter().rev().find(|patch| patch.stage == stage).map(|patch| (patch.id, patch.previewing))
     }
 
     #[must_use]
@@ -381,7 +480,16 @@ impl Desk {
             return Vec::new();
         }
         let reply = self.thread.reply().map(|msg| msg.id);
-        self.thread.messages().iter().map(|msg| self.chat_item(msg, reply)).collect()
+        let ready_patch = self.active_chat_ready_patch();
+        let mut items: Vec<ChatItem> = self.thread.messages().iter().map(|msg| self.chat_item(msg, reply)).collect();
+        if let Some((patch_id, previewing)) = ready_patch {
+            if let Some(item) = items.iter_mut().rev().find(|item| is_queued_patch_tools_item(item)) {
+                item.queued_patch_id = patch_id;
+                item.has_queued_patch = true;
+                item.queued_patch_previewing = previewing;
+            }
+        }
+        items
     }
 
     /// Whether the oversized code block `(message_id, block_index)` is currently expanded in chat.
@@ -520,6 +628,9 @@ impl Desk {
             tools_outcome_tone,
             tools_pills,
             calls,
+            queued_patch_id: 0,
+            has_queued_patch: false,
+            queued_patch_previewing: false,
         }
     }
 
@@ -740,7 +851,7 @@ impl Desk {
         self.wall_now_secs = now_secs;
         self.state.begin_waiting(next.text.clone());
         let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
-        if let super::desk_state::ActiveAgent::Draft(draft_id) = self.active_agent {
+        if let ActiveAgent::Draft(draft_id) = self.active_agent {
             let base_content = self.outbound_request_text(&next.text);
             let outbound_prompt = format_markup_prompt(
                 &base_content,
@@ -807,4 +918,26 @@ impl Desk {
         turn.subscribe::<Tick>();
         self.enqueue_request(requested, turn)
     }
+}
+
+fn is_queued_patch_tools_item(item: &ChatItem) -> bool {
+    item.is_tools
+        && (item.tools_title.as_str().contains("queued patch")
+            || item.tools_title.as_str().contains("Queued patch")
+            || item.tools_pills.iter().any(|pill| pill.label.as_str() == "Queued patch"))
+}
+
+/// Keeps composer placeholders concise so long auto-titles never read like truncated sentences.
+fn sanitize_placeholder_title(raw: &str) -> Str {
+    let trimmed = raw.trim().trim_end_matches(['…', '.', '!', '?']);
+    let single_line: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.is_empty() {
+        return Str::from_static("chat");
+    }
+    if single_line.chars().count() <= 20 {
+        return Str::from_owned(single_line);
+    }
+    let prefix: String = single_line.chars().take(19).collect();
+    let clipped = prefix.rfind(' ').filter(|&idx| idx >= 8).map_or(prefix.as_str(), |idx| &prefix[..idx]).trim_end();
+    text!("{clipped}…")
 }

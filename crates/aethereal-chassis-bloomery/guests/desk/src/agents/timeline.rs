@@ -152,19 +152,28 @@ pub fn restore_thread_from_timeline(
     }
 }
 
-/// Derives a concise initial tab title from a Draft agent's first prompt.
+/// Derives a concise, sanitized initial tab title from a Draft agent's first prompt.
 pub fn auto_title_from_prompt(prompt: &str) -> Str {
-    let trimmed = prompt.trim();
-    if trimmed.is_empty() {
-        return Str::from_static("New chat");
+    let first_line = prompt.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
+    let cleaned_words: Vec<&str> = first_line
+        .split_whitespace()
+        .filter(|word| !(word.starts_with(':') && word.ends_with(':') && word.len() > 2))
+        .map(|word| word.trim_matches(|ch: char| matches!(ch, '#' | '*' | '`' | '>')))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let normalized = cleaned_words.join(" ");
+    if normalized.is_empty() {
+        return Str::from_static("Chat");
     }
-    let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
-    let max_chars = 28_usize;
-    let mut chars = first_line.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        text!("{}…", taken.trim_end())
-    } else {
-        Str::from_owned(taken)
+    let max_chars = 24_usize;
+    if normalized.chars().count() <= max_chars {
+        return Str::from_owned(normalized);
     }
+    let prefix: String = normalized.chars().take(max_chars.saturating_sub(1)).collect();
+    let clipped = prefix
+        .rfind(' ')
+        .filter(|&idx| idx >= 10)
+        .map_or(prefix.as_str(), |idx| &prefix[..idx])
+        .trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '.' | ':' | ';'));
+    text!("{clipped}…")
 }

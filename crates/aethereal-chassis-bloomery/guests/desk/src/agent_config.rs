@@ -17,8 +17,9 @@ use aethereal_bloomery_stage::{
     StageHibernationPolicy, StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
+use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
-use aethereal_ui::prelude::SvgSource;
+use aethereal_ui::prelude::{Border, Side, SvgSource};
 use core::mem;
 
 impl Desk {
@@ -295,9 +296,9 @@ impl Desk {
         items
     }
 
-    /// Selects a provider profile by its picker index. Locked once an agent session has initialized (editable in Draft).
+    /// Selects a provider profile by its picker index. Locked once an agent session has initialized.
     pub fn select_profile_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let ActiveAgent::Agent(_) = self.active_agent {
+        if self.is_active_provider_locked() {
             return Ok(());
         }
         let Some(idx) = usize::try_from(index).ok() else {
@@ -373,14 +374,103 @@ impl Desk {
         }
     }
 
-    /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`<live model>`, `"Loading…"`, or `"Default"`).
+    /// Tooltip text explaining whether the provider chip is editable or locked for the live session.
+    #[must_use]
+    pub fn composer_provider_tooltip(&self) -> &'static str {
+        if self.is_active_provider_locked() {
+            "Provider locked for active session — open a new tab (+) to switch"
+        } else {
+            "Select provider (editable before first send)"
+        }
+    }
+
+    /// Maximum bounded scroll height for the model list inside the composer popover so it never clips offscreen.
+    #[must_use]
+    pub fn model_picker_max_height_pixels(&self) -> f32 {
+        model_picker_max_height_for_viewport(self.viewport_height_pixels())
+    }
+
+    /// Bounded scroll height for the model list: tightly fits small lists and scrolls cleanly past `max_height`.
+    #[must_use]
+    pub fn model_picker_height_pixels(&self) -> f32 {
+        let count = self.model_submenu_items().len().max(1);
+        #[allow(clippy::cast_precision_loss, reason = "small UI row count")]
+        let natural = (count as f32).mul_add(30.0, 4.0);
+        natural.min(self.model_picker_max_height_pixels())
+    }
+
+    /// Which side the `EFFORT` hover flyout opens on (`Left` when docked on the right rail, `Right` on the left rail).
+    #[must_use]
+    pub fn model_effort_flyout_side(&self) -> Side {
+        if self.is_left_rail() {
+            Side::Right
+        } else {
+            Side::Left
+        }
+    }
+
+    /// Directional chevron inside model picker rows matching [`Self::model_effort_flyout_side`].
+    #[must_use]
+    pub fn model_effort_chevron(&self) -> SvgSource {
+        if self.is_left_rail() {
+            Icon::ChevronRight.source()
+        } else {
+            Icon::ChevronLeft.source()
+        }
+    }
+
+    /// Background fill for borderless model, effort, and provider list rows inside composer popovers.
+    #[must_use]
+    pub fn model_option_bg(&self, active: bool) -> Colour {
+        if active {
+            styles::chrome(self.theme).accent_bg
+        } else {
+            Colour::CLEAR
+        }
+    }
+
+    /// Border for composer dropdown list rows (borderless at rest so rows never stack box-in-box borders).
+    #[must_use]
+    pub fn model_option_border(&self, active: bool) -> Border {
+        if active {
+            Border { width: 1.0, colour: styles::chrome(self.theme).accent_border }
+        } else {
+            Border { width: 0.0, colour: Colour::CLEAR }
+        }
+    }
+
+    /// Scroll thumb colour for bounded composer popovers.
+    #[must_use]
+    pub fn scroll_thumb_colour(&self) -> Colour {
+        styles::chrome(self.theme).scroll_thumb
+    }
+
+    /// Deduplicated model families for the active provider, collapsing `-low`/`-medium`/`-high`/`-xhigh` variants.
+    #[must_use]
+    pub fn model_families(&self) -> Vec<ModelFamily> {
+        deduplicate_model_families(&self.effective_available_models())
+    }
+
+    /// Effective reasoning effort for the active model (deriving from explicit wire suffix when present).
+    #[must_use]
+    pub fn effective_effort(&self) -> EffortLevel {
+        if let Some(model_name) = self.effective_model_choice().as_str() {
+            if let (_, Some(embedded)) = split_model_effort_suffix(model_name) {
+                return embedded;
+            }
+        }
+        self.effort
+    }
+
+    /// Primary-ink base model label shown in the composer `<Model Effort>` trigger (effort suffixes stripped cleanly).
     #[must_use]
     pub fn composer_model_label(&self) -> Str {
         if let Some(model_name) = self.effective_model_choice().as_str() {
-            return compact_model_label(model_name);
+            let (base, _) = split_model_effort_suffix(model_name);
+            return compact_model_label(base);
         }
-        if let Some(first) = self.effective_available_models().first() {
-            return compact_model_label(first.as_str());
+        if let Some(first) = self.model_families().first() {
+            return compact_model_label(first.base_id.as_str());
         }
         if self.is_loading_models() {
             return Str::from_static("Loading…");
@@ -388,31 +478,20 @@ impl Desk {
         Str::from_static("Default")
     }
 
-    /// Muted-gray effort label shown beside the model name (`High` / `Med` / `Low`).
+    /// Muted-gray effort label shown beside the base model name (`High` / `Med` / `Low`).
     #[must_use]
     pub fn composer_effort_label(&self) -> &'static str {
-        let label = self.effort.chip_label();
-        let model = self.composer_model_label();
-        let lower = model.to_ascii_lowercase();
-        let suffix = match self.effort {
-            EffortLevel::High => "-high",
-            EffortLevel::Med => "-med",
-            EffortLevel::Low => "-low",
-        };
-        if lower.ends_with(suffix) || (self.effort == EffortLevel::Med && lower.ends_with("-medium")) {
-            ""
-        } else {
-            label
-        }
+        self.effective_effort().chip_label()
     }
 
-    /// Model rows for the `<Model Effort>` popup, each carrying precomputed right-popout hover submenu effort keys.
+    /// Deduplicated model family rows for the `<Model Effort>` popup with precomputed effort hover submenu keys.
     #[must_use]
     pub fn model_submenu_items(&self) -> Vec<ModelSubmenuItem> {
         let current_model = self.effective_model_choice();
-        let current_effort = self.effort;
-        let models = self.effective_available_models();
-        if models.is_empty() {
+        let current_base = current_model.as_str().map(|raw| split_model_effort_suffix(raw).0);
+        let current_effort = self.effective_effort();
+        let families = self.model_families();
+        if families.is_empty() {
             if self.is_loading_models() {
                 return Vec::new();
             }
@@ -428,16 +507,16 @@ impl Desk {
                 low_key: 0,
             }];
         }
-        models
+        families
             .iter()
             .enumerate()
-            .map(|(idx, model)| {
+            .map(|(idx, family)| {
                 let id = u64::try_from(idx + 1).unwrap_or(1);
-                let active =
-                    current_model.as_str() == Some(model.as_str()) || (current_model.as_str().is_none() && idx == 0);
+                let active = current_base.is_some_and(|base| base.eq_ignore_ascii_case(family.base_id.as_str()))
+                    || (current_base.is_none() && idx == 0);
                 ModelSubmenuItem {
                     id,
-                    label: compact_model_label(model.as_str()),
+                    label: compact_model_label(family.base_id.as_str()),
                     active,
                     effort_high_active: active && current_effort == EffortLevel::High,
                     effort_med_active: active && current_effort == EffortLevel::Med,
@@ -450,11 +529,11 @@ impl Desk {
             .collect()
     }
 
-    /// Selects a model with sticky last-used effort when the user clicks a model row directly.
+    /// Selects a deduplicated model family with sticky last-used effort when the user clicks a model row directly.
     pub fn select_model_with_sticky_effort(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sticky_effort = self.last_used_agent_config.effort;
         self.effort = sticky_effort;
-        let next_model = self.model_choice_for_picker_index(index);
+        let next_model = self.model_choice_for_family_index(index, sticky_effort);
         self.last_used_agent_config.model = next_model.clone();
         let profile = self.effective_profile_name();
         self.apply_or_queue_config(profile, next_model, sticky_effort, turn)?;
@@ -462,15 +541,16 @@ impl Desk {
         Ok(())
     }
 
-    /// Selects both `(model, effort)` in one click from the model row's right-popout Effort hover submenu.
+    /// Selects both `(model family, effort)` in one click from the Effort hover submenu, mapping back to the matching
+    /// ACP variant when suffixed variants exist.
     pub fn select_model_and_effort_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let model_index = key >> 2;
+        let family_index = key >> 2;
         let effort = match key & 0b11 {
             0 => EffortLevel::Low,
             1 => EffortLevel::Med,
             _ => EffortLevel::High,
         };
-        let next_model = self.model_choice_for_picker_index(model_index);
+        let next_model = self.model_choice_for_family_index(family_index, effort);
         self.effort = effort;
         self.last_used_agent_config.effort = effort;
         self.last_used_agent_config.model = next_model.clone();
@@ -480,24 +560,33 @@ impl Desk {
         Ok(())
     }
 
-    fn model_choice_for_picker_index(&self, index: u64) -> SessionModelChoice {
+    fn model_choice_for_family_index(&self, index: u64, effort: EffortLevel) -> SessionModelChoice {
         if index == 0 {
             return SessionModelChoice::ProviderDefault;
         }
         let Some(idx) = usize::try_from(index.saturating_sub(1)).ok() else {
             return SessionModelChoice::ProviderDefault;
         };
-        self.effective_available_models()
-            .get(idx)
-            .cloned()
-            .map_or(SessionModelChoice::ProviderDefault, SessionModelChoice::Explicit)
+        self.model_families().get(idx).map_or(SessionModelChoice::ProviderDefault, |family| {
+            SessionModelChoice::Explicit(family.resolve_variant(effort))
+        })
     }
 
-    /// Selects reasoning effort (`Low` / `Med` / `High`), queuing for next turn if a turn is currently running.
+    /// Selects reasoning effort (`Low` / `Med` / `High`), updating any suffixed model variant cleanly.
     pub fn select_effort_level(&mut self, effort: EffortLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.effort = effort;
         let profile = self.effective_profile_name();
-        let model = self.effective_model_choice();
+        let current = self.effective_model_choice();
+        let model = match current.as_str() {
+            Some(raw) => {
+                let (base, _) = split_model_effort_suffix(raw);
+                self.model_families()
+                    .into_iter()
+                    .find(|family| family.base_id.as_str().eq_ignore_ascii_case(base))
+                    .map_or(current, |family| SessionModelChoice::Explicit(family.resolve_variant(effort)))
+            }
+            None => current,
+        };
         self.apply_or_queue_config(profile, model, effort, turn)?;
         self.settle_focus();
         Ok(())
@@ -860,14 +949,118 @@ const fn effort_to_stage_thought(effort: EffortLevel) -> StageThoughtLevel {
     }
 }
 
+/// Deduplicated base model family aggregating optional ACP `-low`/`-medium`/`-high`/`-xhigh` effort variants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFamily {
+    pub base_id: Str,
+    pub default_variant: Str,
+    pub low_variant: Option<Str>,
+    pub med_variant: Option<Str>,
+    pub high_variant: Option<Str>,
+}
+
+impl ModelFamily {
+    /// Resolves the concrete ACP wire model identifier for `effort`.
+    #[must_use]
+    pub fn resolve_variant(&self, effort: EffortLevel) -> Str {
+        match effort {
+            EffortLevel::Low => self.low_variant.clone().unwrap_or_else(|| self.default_variant.clone()),
+            EffortLevel::Med => self.med_variant.clone().unwrap_or_else(|| self.default_variant.clone()),
+            EffortLevel::High => self.high_variant.clone().unwrap_or_else(|| self.default_variant.clone()),
+        }
+    }
+}
+
+/// Splits an optional trailing effort suffix (`-low`, `-medium`, `-med`, `-high`, `-xhigh`, `-minimal`, `-max`)
+/// from an ACP model identifier.
+#[must_use]
+pub fn split_model_effort_suffix(raw: &str) -> (&str, Option<EffortLevel>) {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let suffixes: [(&str, EffortLevel); 7] = [
+        ("-xhigh", EffortLevel::High),
+        ("-medium", EffortLevel::Med),
+        ("-minimal", EffortLevel::Low),
+        ("-high", EffortLevel::High),
+        ("-med", EffortLevel::Med),
+        ("-low", EffortLevel::Low),
+        ("-max", EffortLevel::High),
+    ];
+    for (suffix, effort) in suffixes {
+        if lower.ends_with(suffix) && trimmed.len() > suffix.len() {
+            return (&trimmed[..trimmed.len() - suffix.len()], Some(effort));
+        }
+    }
+    (trimmed, None)
+}
+
+/// Groups raw ACP model strings into ordered, deduplicated base [`ModelFamily`] rows.
+#[must_use]
+pub fn deduplicate_model_families(models: &[Str]) -> Vec<ModelFamily> {
+    let mut families: Vec<ModelFamily> = Vec::new();
+    for raw in models {
+        let trimmed = raw.as_str().trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (base, effort_suffix) = split_model_effort_suffix(trimmed);
+        let lower_raw = trimmed.to_ascii_lowercase();
+        let idx =
+            families.iter().position(|fam| fam.base_id.as_str().eq_ignore_ascii_case(base)).unwrap_or_else(|| {
+                families.push(ModelFamily {
+                    base_id: Str::copy_str(base),
+                    default_variant: Str::copy_str(trimmed),
+                    low_variant: None,
+                    med_variant: None,
+                    high_variant: None,
+                });
+                families.len() - 1
+            });
+        let family = &mut families[idx];
+        match effort_suffix {
+            None => {
+                family.default_variant = Str::copy_str(trimmed);
+            }
+            Some(EffortLevel::Low) => {
+                if family.low_variant.is_none() || lower_raw.ends_with("-low") {
+                    family.low_variant = Some(Str::copy_str(trimmed));
+                }
+            }
+            Some(EffortLevel::Med) => {
+                if family.med_variant.is_none() || lower_raw.ends_with("-medium") {
+                    family.med_variant = Some(Str::copy_str(trimmed));
+                }
+            }
+            Some(EffortLevel::High) => {
+                if family.high_variant.is_none() || lower_raw.ends_with("-high") {
+                    family.high_variant = Some(Str::copy_str(trimmed));
+                }
+            }
+        }
+    }
+    families
+}
+
+/// Clamps the composer model list scroll height to fit comfortably inside any viewport without overlapping the titlebar.
+#[must_use]
+pub fn model_picker_max_height_for_viewport(viewport_height: f32) -> f32 {
+    (viewport_height - 140.0).clamp(160.0, 380.0)
+}
+
 fn format_config_summary(profile: &str, model: Option<&str>, effort: EffortLevel) -> Str {
     let display_profile = if profile.trim().is_empty() {
         Str::empty()
     } else {
         provider_display_name(profile)
     };
-    let model_label = model.map(compact_model_label);
-    Str::join_non_empty([display_profile.as_str(), model_label.as_deref().unwrap_or(""), effort.chip_label()], " · ")
+    let (model_label, resolved_effort) = model.map_or((None, effort), |raw| {
+        let (base, embedded) = split_model_effort_suffix(raw);
+        (Some(compact_model_label(base)), embedded.unwrap_or(effort))
+    });
+    Str::join_non_empty(
+        [display_profile.as_str(), model_label.as_deref().unwrap_or(""), resolved_effort.chip_label()],
+        " · ",
+    )
 }
 
 fn compact_model_label(raw: &str) -> Str {
@@ -915,5 +1108,63 @@ pub fn provider_vendor_subtitle(profile: &str) -> Str {
         "claude" => Str::from_static("Anthropic"),
         "codex" => Str::from_static("OpenAI"),
         _ => Str::empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        deduplicate_model_families, format_config_summary, model_picker_max_height_for_viewport,
+        split_model_effort_suffix,
+    };
+    use crate::items::EffortLevel;
+    use aethereal_data::Str;
+
+    #[test]
+    fn deduplicate_model_families_collapses_effort_suffixes_and_resolves_variants() {
+        let raw = vec![
+            Str::from_static("claude-sonnet-5-5-low"),
+            Str::from_static("claude-sonnet-5-5-medium"),
+            Str::from_static("claude-sonnet-5-5-high"),
+            Str::from_static("claude-sonnet-5-5-xhigh"),
+            Str::from_static("claude-opus-5-5-low"),
+            Str::from_static("claude-opus-5-5-medium"),
+            Str::from_static("claude-opus-5-5-high"),
+            Str::from_static("gemini-4-neon"),
+            Str::from_static("gemini-4-neon-high"),
+        ];
+
+        let families = deduplicate_model_families(&raw);
+        let names: Vec<&str> = families.iter().map(|family| family.base_id.as_str()).collect();
+        assert_eq!(names, vec!["claude-sonnet-5-5", "claude-opus-5-5", "gemini-4-neon"]);
+
+        let sonnet = &families[0];
+        assert_eq!(sonnet.resolve_variant(EffortLevel::Low), "claude-sonnet-5-5-low");
+        assert_eq!(sonnet.resolve_variant(EffortLevel::Med), "claude-sonnet-5-5-medium");
+        assert_eq!(sonnet.resolve_variant(EffortLevel::High), "claude-sonnet-5-5-high");
+
+        let gemini = &families[2];
+        assert_eq!(gemini.resolve_variant(EffortLevel::Med), "gemini-4-neon");
+        assert_eq!(gemini.resolve_variant(EffortLevel::High), "gemini-4-neon-high");
+
+        assert_eq!(split_model_effort_suffix("claude-sonnet-5-5-high"), ("claude-sonnet-5-5", Some(EffortLevel::High)));
+        assert_eq!(
+            split_model_effort_suffix("claude-sonnet-5-5-xhigh"),
+            ("claude-sonnet-5-5", Some(EffortLevel::High))
+        );
+        assert_eq!(split_model_effort_suffix("gemini-4-neon"), ("gemini-4-neon", None));
+
+        // Summary derives embedded effort instead of displaying contradictory "...-high · Med".
+        let summary = format_config_summary("agy", Some("claude-sonnet-5-5-high"), EffortLevel::Med);
+        assert_eq!(summary.as_str(), "Antigravity · claude-sonnet-5-5 · High");
+    }
+
+    #[test]
+    fn model_picker_max_height_clamps_comfortably_across_viewports() {
+        assert!((model_picker_max_height_for_viewport(900.0) - 380.0).abs() < 0.01);
+        assert!((model_picker_max_height_for_viewport(720.0) - 380.0).abs() < 0.01);
+        assert!((model_picker_max_height_for_viewport(700.0) - 380.0).abs() < 0.01);
+        assert!((model_picker_max_height_for_viewport(500.0) - 360.0).abs() < 0.01);
+        assert!((model_picker_max_height_for_viewport(240.0) - 160.0).abs() < 0.01);
     }
 }

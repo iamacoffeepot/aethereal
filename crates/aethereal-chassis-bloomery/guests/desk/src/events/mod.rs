@@ -7,7 +7,7 @@ mod review;
 
 use crate::CopiedCodeBlock;
 use crate::code::unpack_code_block_key;
-use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage};
+use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails};
 use crate::items::{DrawerTab, EffortLevel, QueueFilter, RailSide, StageLens};
 use crate::{BloomModalNode, Desk, DeskNode, ReviewStageNode};
 use aethereal_actor::{Fault, Turn};
@@ -63,6 +63,7 @@ impl Desk {
 
     pub fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
+        self.play_mode_saved_rails = PlayModeSavedRails::Inactive;
         self.projects_sidebar_open = !self.projects_sidebar_open;
         if self.projects_sidebar_open {
             let active_id = self.active_stage_id();
@@ -74,6 +75,7 @@ impl Desk {
     }
 
     pub fn toggle_right_panel(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.play_mode_saved_rails = PlayModeSavedRails::Inactive;
         self.toggle_play_direct(turn)
     }
 
@@ -716,6 +718,22 @@ impl Desk {
         self.submitted_impl(turn)
     }
 
+    pub fn stop_active_turn_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stop_active_turn_clicked_impl(turn)
+    }
+
+    pub fn cancel_xray(&mut self) {
+        self.cancel_active_tool();
+    }
+
+    pub fn preview_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.preview_chat_patch_impl(turn, id)
+    }
+
+    pub fn review_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.review_chat_patch_impl(turn, id)
+    }
+
     pub fn settle_focus(&mut self) {
         if self.tool.captures() || !self.markdown_raw || self.any_popover_open() {
             let _ = self.ui.clear_focus();
@@ -780,6 +798,7 @@ impl Desk {
             self.tool = ToolMode::None;
             self.xray_leave();
         } else {
+            self.close_popovers();
             self.tool = ToolMode::Inspect;
         }
         self.settle_focus();
@@ -825,12 +844,7 @@ impl Desk {
     }
 
     pub fn clear_markup(&mut self) {
-        self.strokes.clear();
-        self.undone_strokes.clear();
-        self.pen_preview.clear();
-        self.pins.clear();
-        self.recordings.clear();
-        self.settle_focus();
+        self.clear_markup_impl();
     }
 
     pub fn toggle_tools(&mut self, id: u64) {

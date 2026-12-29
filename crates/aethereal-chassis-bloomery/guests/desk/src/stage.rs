@@ -663,8 +663,9 @@ impl Desk {
         }
         if target_changed {
             self.drawer_cache.project_rename = ProjectRenameState::Idle;
-            self.clear_submitted_markup();
+            self.pen_preview.clear();
             self.tool = super::ToolMode::None;
+            self.xray_leave();
             self.active_lens = StageLens::Game;
             self.sync_files_for_stage_switch(prev_stage, target, turn)?;
             if let Some(patch_id) = self.open_review.patch_id() {

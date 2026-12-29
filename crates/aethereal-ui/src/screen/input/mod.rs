@@ -46,6 +46,7 @@ use crate::input::{Erased, First, Hears, Input, Key, Pointing, Raised, Selecting
 use crate::table::{Focus, Selection};
 use crate::tree::{KeyPath, Node, Shape, Tree};
 use crate::widget::Built;
+use crate::widget::contains;
 use aethereal_actor::{Answered, Level, ProtocolRef, Time};
 use aethereal_data::{ActorId, Plain};
 use aethereal_math::Vec2;
@@ -260,8 +261,13 @@ impl Screen {
         if matches!(pointing, Pointing::Down { .. }) {
             self.unkept.animator.note_activity(&path);
         }
+        let was_open = self.popup_open(&path);
         let before = heard.raised.len();
         self.input(&path, &mut heard, |widget, state, input| widget.pointed(state, pointing, input));
+        let opened_popup = !was_open && self.popup_open(&path);
+        if opened_popup {
+            self.focus_popup_typing_input(&path, &mut heard);
+        }
         let clicked = matches!(pointing, Pointing::Up { button: Button::Main, over: true, .. });
         let chose = heard.raised.len() > before;
         let chosen = clicked && chose;
@@ -486,6 +492,29 @@ impl Screen {
         }
     }
 
+    /// Moves focus to the first focusable typing input inside the content of a newly opened popup.
+    fn focus_popup_typing_input(&mut self, popup: &KeyPath, heard: &mut Heard) {
+        let target = {
+            let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
+                return;
+            };
+            let mut fresh = Shape::default();
+            let Some(flat) = flat_of(tree, shape, &mut fresh) else {
+                return;
+            };
+            flat.iter()
+                .find(|node| {
+                    contains(popup, node.path)
+                        && node.node.widget().focusable()
+                        && node.node.widget().hears() == Hears::Typing
+                })
+                .map(|node| node.path.clone())
+        };
+        if let Some(target) = target {
+            self.refocus(Focus::On(target), heard);
+        }
+    }
+
     /// Gives focus to the widget at `path` in the tree it last built, when it stands there and can hold it.
     fn focus_now(&mut self, path: &KeyPath) {
         let focusable = self.widget(path).is_some_and(Built::focusable);
@@ -554,6 +583,10 @@ impl Screen {
         }
         let focus = self.table.focus().clone();
         let before = heard.raised.len();
+        let was_open = match &focus {
+            Focus::On(path) => self.popup_open(path),
+            Focus::Nowhere => false,
+        };
         let (focused, around) = match &focus {
             Focus::On(path) => {
                 let used = self.input(path, heard, |widget, state, input| widget.key(state, &key, input));
@@ -561,6 +594,11 @@ impl Screen {
             }
             Focus::Nowhere => (None, Vec::new()),
         };
+        if let Focus::On(path) = &focus {
+            if !was_open && self.popup_open(path) {
+                self.focus_popup_typing_input(path, heard);
+            }
+        }
         if focused == Some(Used::Used) {
             if let Focus::On(path) = &focus {
                 self.unkept.animator.note_activity(path);

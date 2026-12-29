@@ -17,6 +17,7 @@ use crate::styles::{
 };
 use aethereal_lattice::controls::{Spinner, SpinnerSize};
 use aethereal_lattice::icons::Icon;
+use aethereal_lattice::styles::gap;
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
 
@@ -37,9 +38,12 @@ aethereal_ui::subview! { Composer for Desk, ui,
                         Svg { .., show: chip.show_icon, style: chip_glyph_slot(self.theme), source: self.icon(chip.icon), fit: PictureFit::Contain }
                         Text { style: markup_chip_label(self.theme), text: chip.label }
                         Button {
-                            style: markup_chip_remove_btn(self.theme),
+                            style: markup_chip_remove_btn(self.theme) {
+                                width: Length::Pixels(18.0),
+                                height: Length::Pixels(18.0),
+                            },
                             click => self.remove_attachment_chip(chip.id),
-                            Text { style: remove_x_text(self.theme), "x" }
+                            Text { style: remove_x_text(self.theme), "×" }
                         }
                     }
                     Column { style: tool_tip(self.theme),
@@ -271,22 +275,21 @@ aethereal_ui::subview! { Composer for Desk, ui,
                         }
                     }
                     Row { style: composer_bar,
-                        Row { style: composer_config_cluster,
-                            Tooltip { side: Side::Above, delay: self.tip_delay(),
+                        Row { style: composer_config_cluster { shrink: 1.0, min_width: Length::Pixels(0.0) },
+                            Tooltip { show: !self.is_active_provider_locked(), side: Side::Above, delay: self.tip_delay(),
                                 Popup { ..,
                                     name: provider_btn,
                                     side: Side::Above,
                                     inside: Inside::Closes,
-                                    style: provider_chip_btn(self.theme, self.is_active_provider_locked()),
+                                    style: provider_chip_btn(self.theme, false),
                                     Row { style: stage_picker_row,
                                         Svg { ..,
                                             style: tiny_glyph_slot(self.composer_provider_icon_colour()),
                                             source: self.composer_provider_icon(),
                                             fit: PictureFit::Contain,
                                         }
-                                        Text { style: provider_chip_text(self.theme, self.is_active_provider_locked()), "{self.composer_provider_label()}" }
+                                        Text { style: provider_chip_text(self.theme, false), "{self.composer_provider_label()}" }
                                         Svg { ..,
-                                            show: !self.is_active_provider_locked(),
                                             style: tool_chevron(self.chevron_colour()),
                                             source: self.icon(Icon::ChevronDown),
                                             fit: PictureFit::Contain,
@@ -301,7 +304,12 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                             style: dropdown_list,
                                             items: self.profile_picker_items() as item key item.id,
                                             Button {
-                                                style: effort_option_btn(self.theme, item.active),
+                                                style: effort_option_btn(self.theme, item.active) {
+                                                    background: self.model_option_bg(item.active),
+                                                    border: self.model_option_border(item.active),
+                                                    hover_background: self.sidebar_hover_bg(),
+                                                    press_background: self.sidebar_press_bg(),
+                                                },
                                                 click => self.select_profile_option(item.id),
                                                 Row { style: provider_option_row,
                                                     Svg { ..,
@@ -322,7 +330,24 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     }
                                 }
                                 Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Provider (editable before first send)" }
+                                    Text { style: tip_text(self.theme), "{self.composer_provider_tooltip()}" }
+                                }
+                            }
+                            Tooltip { show: self.is_active_provider_locked(), side: Side::Above, delay: self.tip_delay(),
+                                Row {
+                                    name: provider_locked_chip,
+                                    style: provider_chip_btn(self.theme, true),
+                                    Row { style: stage_picker_row,
+                                        Svg { ..,
+                                            style: tiny_glyph_slot(self.composer_provider_icon_colour()),
+                                            source: self.composer_provider_icon(),
+                                            fit: PictureFit::Contain,
+                                        }
+                                        Text { style: provider_chip_text(self.theme, true), "{self.composer_provider_label()}" }
+                                    }
+                                }
+                                Column { style: tip_box(self.theme),
+                                    Text { style: tip_text(self.theme), "{self.composer_provider_tooltip()}" }
                                 }
                             }
                             Tooltip { side: Side::Above, delay: self.tip_delay(),
@@ -330,14 +355,25 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     name: effort_btn,
                                     side: Side::Above,
                                     inside: Inside::Closes,
-                                    style: model_effort_btn(self.theme),
-                                    Row { style: stage_picker_row,
+                                    style: model_effort_btn(self.theme) {
+                                        shrink: 1.0,
+                                        min_width: Length::Pixels(0.0),
+                                    },
+                                    Row { style: stage_picker_row { shrink: 1.0, min_width: Length::Pixels(0.0) },
                                         Spinner { ..,
                                             show: self.is_loading_models(),
                                             size: SpinnerSize::Xs,
                                             colour: self.muted_chevron_colour(),
                                         }
-                                        Text { style: model_primary_text(self.theme), "{self.composer_model_label()}" }
+                                        Text {
+                                            style: model_primary_text(self.theme) {
+                                                shrink: 1.0,
+                                                min_width: Length::Pixels(0.0),
+                                                max_width: Length::Pixels(126.0),
+                                                text_flow: Flow::Ellipsis,
+                                            },
+                                            "{self.composer_model_label()}"
+                                        }
                                         Text {
                                             show: !self.is_loading_models(),
                                             style: effort_muted_text(self.theme),
@@ -351,8 +387,26 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     }
                                     Column {
                                         name: effort_popover,
-                                        style: effort_popover_panel(self.theme),
-                                        Text { style: dropdown_caption(self.theme), "MODEL · HOVER FOR EFFORT" }
+                                        style: effort_popover_panel(self.theme) {
+                                            width: Length::Pixels(224.0),
+                                            padding: Edges {
+                                                left: Space::Pixels(0.0),
+                                                right: Space::Pixels(0.0),
+                                                top: Space::Pixels(8.0),
+                                                bottom: Space::Pixels(8.0),
+                                            },
+                                        },
+                                        Text {
+                                            style: dropdown_caption(self.theme) {
+                                                padding: Edges {
+                                                    left: Space::Pixels(10.0),
+                                                    right: Space::Pixels(10.0),
+                                                    top: Space::Pixels(0.0),
+                                                    bottom: Space::Pixels(2.0),
+                                                },
+                                            },
+                                            "MODEL · HOVER FOR EFFORT"
+                                        }
                                         Row {
                                             name: model_loading_row,
                                             show: self.show_model_loading_row(),
@@ -363,49 +417,103 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                             }
                                             Text { style: model_loading_text(self.theme), "Loading models…" }
                                         }
-                                        Column {
+                                        Scroll { ..,
                                             name: model_picker_list,
                                             show: self.show_model_picker_list(),
-                                            style: dropdown_list,
+                                            scrollbar: Scrollbar::Overlay,
+                                            style: dropdown_list {
+                                                height: Length::Pixels(self.model_picker_height_pixels()),
+                                                max_height: Length::Pixels(self.model_picker_max_height_pixels()),
+                                                gap: gap(0.0, 2.0),
+                                                colour: self.scroll_thumb_colour(),
+                                            },
                                             items: self.model_submenu_items() as item key item.id,
-                                            Popup { ..,
-                                                trigger: Trigger::Hover,
-                                                side: Side::Right,
-                                                inside: Inside::Closes,
-                                                style: full_width_popup,
-                                                Button {
-                                                    style: effort_option_btn(self.theme, item.active),
-                                                    click => self.select_model_direct(item.id),
-                                                    Row { style: project_row_inner,
-                                                        Text { style: prefs_option_text(self.theme, item.active), text: item.label }
-                                                        Column { style: spacer }
-                                                        Svg { ..,
-                                                            style: tiny_glyph_slot(self.chevron_colour()),
-                                                            source: self.icon(Icon::ChevronRight),
-                                                            fit: PictureFit::Contain,
+                                                Popup { ..,
+                                                    trigger: Trigger::Hover,
+                                                    side: self.model_effort_flyout_side(),
+                                                    inside: Inside::Closes,
+                                                    style: full_width_popup,
+                                                    Button {
+                                                        style: effort_option_btn(self.theme, item.active) {
+                                                            radius: 4.0,
+                                                            padding: Edges {
+                                                                left: Space::Pixels(10.0),
+                                                                right: Space::Pixels(10.0),
+                                                                top: Space::Pixels(0.0),
+                                                                bottom: Space::Pixels(0.0),
+                                                            },
+                                                            background: self.model_option_bg(item.active),
+                                                            border: self.model_option_border(item.active),
+                                                            hover_background: self.sidebar_hover_bg(),
+                                                            press_background: self.sidebar_press_bg(),
+                                                        },
+                                                        click => self.select_model_direct(item.id),
+                                                        Row { style: project_row_inner,
+                                                            Svg { ..,
+                                                                show: !self.is_left_rail(),
+                                                                style: tiny_glyph_slot(self.chevron_colour()),
+                                                                source: self.model_effort_chevron(),
+                                                                fit: PictureFit::Contain,
+                                                            }
+                                                            Text {
+                                                                style: prefs_option_text(self.theme, item.active) {
+                                                                    shrink: 1.0,
+                                                                    min_width: Length::Pixels(0.0),
+                                                                    text_flow: Flow::Ellipsis,
+                                                                },
+                                                                text: item.label
+                                                            }
+                                                            Column { style: spacer }
+                                                            Svg { ..,
+                                                                show: self.is_left_rail(),
+                                                                style: tiny_glyph_slot(self.chevron_colour()),
+                                                                source: self.model_effort_chevron(),
+                                                                fit: PictureFit::Contain,
+                                                            }
+                                                        }
+                                                    }
+                                                    Column {
+                                                        style: effort_submenu_panel(self.theme) {
+                                                            padding: Edges {
+                                                                left: Space::Pixels(6.0),
+                                                                right: Space::Pixels(6.0),
+                                                                top: Space::Pixels(6.0),
+                                                                bottom: Space::Pixels(10.0),
+                                                            },
+                                                        },
+                                                        Text { style: dropdown_caption(self.theme), "EFFORT" }
+                                                        Button {
+                                                            style: effort_option_btn(self.theme, item.effort_high_active) {
+                                                                background: self.model_option_bg(item.effort_high_active),
+                                                                border: self.model_option_border(item.effort_high_active),
+                                                                hover_background: self.sidebar_hover_bg(),
+                                                                press_background: self.sidebar_press_bg(),
+                                                            },
+                                                            click => self.select_model_effort(item.high_key),
+                                                            Text { style: prefs_option_text(self.theme, item.effort_high_active), "High · Deep reasoning" }
+                                                        }
+                                                        Button {
+                                                            style: effort_option_btn(self.theme, item.effort_med_active) {
+                                                                background: self.model_option_bg(item.effort_med_active),
+                                                                border: self.model_option_border(item.effort_med_active),
+                                                                hover_background: self.sidebar_hover_bg(),
+                                                                press_background: self.sidebar_press_bg(),
+                                                            },
+                                                            click => self.select_model_effort(item.med_key),
+                                                            Text { style: prefs_option_text(self.theme, item.effort_med_active), "Med · Balanced" }
+                                                        }
+                                                        Button {
+                                                            style: effort_option_btn(self.theme, item.effort_low_active) {
+                                                                background: self.model_option_bg(item.effort_low_active),
+                                                                border: self.model_option_border(item.effort_low_active),
+                                                                hover_background: self.sidebar_hover_bg(),
+                                                                press_background: self.sidebar_press_bg(),
+                                                            },
+                                                            click => self.select_model_effort(item.low_key),
+                                                            Text { style: prefs_option_text(self.theme, item.effort_low_active), "Low · Fast replies" }
                                                         }
                                                     }
                                                 }
-                                                Column {
-                                                    style: effort_submenu_panel(self.theme),
-                                                    Text { style: dropdown_caption(self.theme), "EFFORT" }
-                                                    Button {
-                                                        style: effort_option_btn(self.theme, item.effort_high_active),
-                                                        click => self.select_model_effort(item.high_key),
-                                                        Text { style: prefs_option_text(self.theme, item.effort_high_active), "High · Deep reasoning" }
-                                                    }
-                                                    Button {
-                                                        style: effort_option_btn(self.theme, item.effort_med_active),
-                                                        click => self.select_model_effort(item.med_key),
-                                                        Text { style: prefs_option_text(self.theme, item.effort_med_active), "Med · Balanced" }
-                                                    }
-                                                    Button {
-                                                        style: effort_option_btn(self.theme, item.effort_low_active),
-                                                        click => self.select_model_effort(item.low_key),
-                                                        Text { style: prefs_option_text(self.theme, item.effort_low_active), "Low · Fast replies" }
-                                                    }
-                                                }
-                                            }
                                         }
                                     }
                                 }
@@ -415,21 +523,30 @@ aethereal_ui::subview! { Composer for Desk, ui,
                             }
                         }
                         Column { style: spacer }
+                        Tooltip { show: self.show_stop_button(), side: Side::Above, delay: self.tip_delay(),
+                            Button {
+                                name: stop_btn,
+                                style: submit_style(self.theme, false, true),
+                                click => self.stop_active_turn_clicked(),
+                                Column {
+                                    name: stop_icon,
+                                    style: stop_square_icon(self.theme),
+                                }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "Stop active agent turn" }
+                            }
+                        }
                         Tooltip { side: Side::Above, delay: self.tip_delay(),
                             Button {
                                 name: submit_btn,
-                                style: submit_style(self.theme, self.ready_to_send(), self.show_stop_button()),
+                                style: submit_style(self.theme, self.ready_to_send(), false),
                                 click => self.submitted(),
                                 Svg { ..,
                                     show: self.show_send_icon(),
                                     style: glyph_slot(self.submit_colour()),
                                     source: self.icon(Icon::Send),
                                     fit: PictureFit::Contain,
-                                }
-                                Column {
-                                    name: stop_icon,
-                                    show: self.show_stop_button(),
-                                    style: stop_square_icon(self.theme),
                                 }
                             }
                             Column { style: tip_box(self.theme),
