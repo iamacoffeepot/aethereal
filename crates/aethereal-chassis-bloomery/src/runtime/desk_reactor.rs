@@ -2375,3 +2375,198 @@ fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_s
         "AgentPrompted must resolve crate-relative src/lib.rs via screen kind hint: {out2}"
     );
 }
+
+fn remote_stage_xray_fixture() -> (GenesisSnapshot, BTreeMap<aethereal_data::Digest, Vec<u8>>) {
+    use aethereal_bloomery_tree::{Name, Node};
+
+    let mut artifacts = BTreeMap::new();
+    let desk_lines = (1..=55).map(|n| format!("// desk_lib_sentinel line {n}")).collect::<Vec<_>>().join("\n");
+    let desk_lib_src = Blob(desk_lines.into_bytes());
+    let mut bench_lines: Vec<String> = (1..=47).map(|n| format!("// bench_button line {n}")).collect();
+    bench_lines.push(String::from("pub fn render_bench_button() {"));
+    bench_lines.push(String::from("    let label = \"bench_button_cta_line_49\";"));
+    bench_lines.push(String::from("    let _ = label;"));
+    bench_lines.push(String::from("}"));
+    let bench_lib_src = Blob(bench_lines.join("\n").into_bytes());
+
+    let desk_lib_ref = staged(&desk_lib_src);
+    let bench_lib_ref = staged(&bench_lib_src);
+    let desk_src = Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("n"), Node::File(desk_lib_ref))]));
+    let desk_src_ref = staged(&desk_src);
+    let desk_dir = Tree::new(BTreeMap::from([(Name::parse("src").expect("n"), Node::Directory(desk_src_ref))]));
+    let desk_ref = staged(&desk_dir);
+
+    let bench_src = Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("n"), Node::File(bench_lib_ref))]));
+    let bench_src_ref = staged(&bench_src);
+    let bench_dir = Tree::new(BTreeMap::from([(Name::parse("src").expect("n"), Node::Directory(bench_src_ref))]));
+    let bench_ref = staged(&bench_dir);
+
+    let guests_dir = Tree::new(BTreeMap::from([
+        (Name::parse("desk").expect("n"), Node::Directory(desk_ref)),
+        (Name::parse("bench_button").expect("n"), Node::Directory(bench_ref)),
+    ]));
+    let guests_ref = staged(&guests_dir);
+    let chassis_dir = Tree::new(BTreeMap::from([(Name::parse("guests").expect("n"), Node::Directory(guests_ref))]));
+    let chassis_ref = staged(&chassis_dir);
+    let crates_dir = Tree::new(BTreeMap::from([(
+        Name::parse("aethereal-chassis-bloomery").expect("n"),
+        Node::Directory(chassis_ref),
+    )]));
+    let crates_ref = staged(&crates_dir);
+    let root_tree = Tree::new(BTreeMap::from([(Name::parse("crates").expect("n"), Node::Directory(crates_ref))]));
+    let root_ref = staged(&root_tree);
+
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main = Commit { tree: root_ref, parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").expect("version"),
+        source: main_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let release_ref = staged(&release);
+    for (digest, bytes) in [
+        (desk_lib_ref.digest(), read(&desk_lib_src)),
+        (bench_lib_ref.digest(), read(&bench_lib_src)),
+        (desk_src_ref.digest(), read(&desk_src)),
+        (desk_ref.digest(), read(&desk_dir)),
+        (bench_src_ref.digest(), read(&bench_src)),
+        (bench_ref.digest(), read(&bench_dir)),
+        (guests_ref.digest(), read(&guests_dir)),
+        (chassis_ref.digest(), read(&chassis_dir)),
+        (crates_ref.digest(), read(&crates_dir)),
+        (root_ref.digest(), read(&root_tree)),
+        (main_ref.digest(), read(&main)),
+        (release_ref.digest(), read(&release)),
+    ] {
+        artifacts.insert(digest, bytes);
+    }
+
+    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_ref), desk: None };
+
+    (genesis, artifacts)
+}
+
+fn drive_fresh_desk_session(
+    event_entry: Entry,
+    genesis: &GenesisSnapshot,
+    artifacts: &BTreeMap<aethereal_data::Digest, Vec<u8>>,
+) -> ReactorStep {
+    let mut run = ReactorRun::new();
+    let mut step = run.start::<DeskReactor>(event_entry);
+    let mut query_index = 0u32;
+    loop {
+        match step {
+            ReactorStep::Query(_) => {
+                query_index += 1;
+                let reply = match query_index {
+                    1 => ViewQueryReply::Fault(text!("no such session")),
+                    2 => answer(genesis),
+                    3 => answer(&BranchSnapshot { heads: Vec::new() }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step = run.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let payloads = refs.iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step = run.resume(ReactorResume::Artifacts(payloads));
+            }
+            done @ ReactorStep::Done { .. } => return done,
+            other => panic!("unexpected step: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn remote_user_stage_markup_enrichment_resolves_remote_guest_crate_rather_than_desk() {
+    // Catches `enrich_agent_prompt` / `extract_markup_screen_hints` resolving a crate-relative `src/lib.rs:49` X-Ray
+    // span on an instanced remote User Stage (`bloomery.bench_button:3`) against `desk` instead of `bench_button`.
+    use aethereal_bloomery_llm::{AgentProfileName, UserPrompted};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel,
+    };
+
+    let (genesis, artifacts) = remote_stage_xray_fixture();
+    let draft_prompt = concat!(
+        "Restyle this button\n\n",
+        "[Viewport markup] (logical pixels of a 1280x800 viewport)\n",
+        "- Element :bench_cta:\n",
+        "  actor: aether.ui.cork_board/bloomery.bench_button:3\n",
+        "  screen: bench_button:3 (bloomery.bench_button)\n",
+        "  key: bench_cta\n",
+        "  role: button · aether.render.interface\n",
+        "  detail: Run benchmark\n",
+        "  source: src/lib.rs:49",
+    );
+    let created = AgentCreated {
+        agent_id: AgentId::new(11),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(11).session(1)).expect("sid"),
+        generation: 1,
+        branch: aethereal_bloomery_journal::HeadRef::DeskAgent(AgentId::new(11)),
+        role: AgentRole::Agent,
+        scope: AgentScope::General,
+        title: Str::from_static("Bench button"),
+        config: AgentConfig {
+            profile: AgentProfileName::parse("agy").expect("p"),
+            model: AgentModelChoice::default(),
+            thought_level: AgentThoughtLevel::Medium,
+        },
+        initial_prompt: Some(Str::from_static(draft_prompt)),
+    };
+
+    let done = drive_fresh_desk_session(entry(1, &created), &genesis, &artifacts);
+    let prompts = emitted::<UserPrompted>(done);
+    assert_eq!(prompts.len(), 1);
+    let out = prompts[0].content.as_str();
+    assert!(out.contains("bench_button/src/lib.rs"), "must resolve to bench_button crate: {out}");
+    assert!(out.contains("bench_button_cta_line_49"), "must inline line 49 from bench_button: {out}");
+    assert!(!out.contains("desk_lib_sentinel"), "must not fall back to desk crate: {out}");
+}
+
+#[test]
+fn desk_requested_remote_user_stage_pin_resolves_remote_guest_crate_rather_than_desk() {
+    // Catches `resolve_desk_pin_snippets` preferring the `:3`-suffixed `ScreenOf.name` over `ScreenOf.kind`, which
+    // prevented crate-relative `src/lib.rs:49` X-Ray spans on instanced remote User Stages from resolving.
+    use aethereal_bloomery_llm::UserPrompted;
+    use aethereal_bloomery_views::{ElementSource, InspectedElement, PickPin, PinSource, PinTarget, ScreenOf};
+    use aethereal_math::Rect2;
+
+    let (genesis, artifacts) = remote_stage_xray_fixture();
+    let requested = DeskRequested {
+        session: session(),
+        text: text!("Restyle :bench_cta:"),
+        viewport: Vec2::new(1280.0, 800.0),
+        strokes: Vec::new(),
+        pins: vec![PickPin {
+            id: 1,
+            label: text!(":bench_cta:"),
+            at: Vec2::new(100.0, 120.0),
+            target: PinTarget::Element(InspectedElement {
+                screen: ScreenOf {
+                    name: Some(text!("bench_button:3")),
+                    kind: KindName::new("bloomery.bench_button"),
+                    actor: ActorPath::new("aether.ui.cork_board/bloomery.bench_button:3"),
+                },
+                key: text!("bench_cta"),
+                role: text!("button · aether.render.interface"),
+                detail: text!("Run benchmark"),
+                bounds: Rect2::from_origin_size(Vec2::new(80.0, 100.0), Vec2::new(120.0, 36.0)),
+            }),
+        }],
+        media: Vec::new(),
+        pin_sources: vec![PinSource {
+            pin_id: 1,
+            source: ElementSource { file: text!("src/lib.rs"), line: 49, style: None },
+        }],
+    };
+
+    let done = drive_fresh_desk_session(entry(2, &requested), &genesis, &artifacts);
+    let prompts = emitted::<UserPrompted>(done);
+    assert_eq!(prompts.len(), 1);
+    let out = prompts[0].content.as_str();
+    assert!(out.contains("bench_button/src/lib.rs"), "DeskRequested must resolve to bench_button crate: {out}");
+    assert!(out.contains("bench_button_cta_line_49"), "DeskRequested must inline line 49 from bench_button: {out}");
+    assert!(!out.contains("desk_lib_sentinel"), "DeskRequested must not fall back to desk crate: {out}");
+}

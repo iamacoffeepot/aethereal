@@ -8,7 +8,7 @@ use super::Desk;
 use super::canvas::HoveredInspect;
 use super::xray::short_actor_segment;
 use aethereal_bloomery_views::{ElementSource, InspectedElement, PickPin, PinSource, PinTarget, ScreenOf};
-use aethereal_data::{Kind, Plain, Str, text};
+use aethereal_data::{Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_ui::{KeyPath, Laid};
 
@@ -104,28 +104,8 @@ impl Desk {
     pub fn pin_hovered_inspect(&mut self, at: Vec2, hovered: &HoveredInspect, anchor: Anchor) {
         let scale = self.ui.scale().max(f32::EPSILON);
         let id = self.take_pin_id();
-        let label = text!(":{}:", hovered.chip);
-        let bounds =
-            hovered.rect.map_or(Rect2 { min: at, max: at }, |r| Rect2 { min: r.min / scale, max: r.max / scale });
-        let screen = ScreenOf {
-            name: Some(Str::copy_str(short_actor_segment(&hovered.actor))),
-            kind: <Self as Kind>::NAME,
-            actor: hovered.actor.clone(),
-        };
-        let source = hovered.source.as_ref().map(|loc| ElementSource {
-            file: loc.file.clone(),
-            line: loc.line,
-            style: loc.style.clone(),
-        });
-        let element = InspectedElement {
-            screen,
-            key: hovered.chip.clone(),
-            role: text!("{} · {}", hovered.kind.badge(), hovered.pass_label),
-            detail: hovered.format_summary(),
-            bounds,
-        };
-        let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
-        self.hold(HeldPin { pin, anchor, source });
+        let held = build_hovered_pin(id, at, scale, hovered, anchor);
+        self.hold(held);
     }
 
     /// Pins one diff line from the open Full-Stage Review (`:review/<file>:L<num>:`) directly into the composer.
@@ -181,6 +161,34 @@ impl Desk {
     }
 }
 
+/// Builds a [`HeldPin`] from a GPU-picked [`HoveredInspect`] target, preserving the picked actor's own
+/// [`KindName`](aethereal_data::KindName) on [`ScreenOf::kind`] for both local `Desk` widgets and remote `Screen`
+/// guests.
+fn build_hovered_pin(id: u32, at: Vec2, scale: f32, hovered: &HoveredInspect, anchor: Anchor) -> HeldPin {
+    let label = text!(":{}:", hovered.chip);
+    let bounds = hovered.rect.map_or(Rect2 { min: at, max: at }, |r| Rect2 { min: r.min / scale, max: r.max / scale });
+    let screen = ScreenOf {
+        name: Some(Str::copy_str(short_actor_segment(&hovered.actor))),
+        kind: hovered.actor.last().kind().clone(),
+        actor: hovered.actor.clone(),
+    };
+    let source = hovered.source.as_ref().map(|loc| ElementSource {
+        file: loc.file.clone(),
+        line: loc.line,
+        style: loc.style.clone(),
+    });
+    let element = InspectedElement {
+        screen,
+        key: hovered.chip.clone(),
+        role: text!("{} · {}", hovered.kind.badge(), hovered.pass_label),
+        detail: hovered.format_summary(),
+        bounds,
+    };
+    let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
+
+    HeldPin { pin, anchor, source }
+}
+
 /// Shortens a repo-relative file path to its last three path segments for compact `:review/<path>:L<num>:` pins.
 fn short_review_path(path: &str) -> &str {
     let mut slashes = path.rmatch_indices('/');
@@ -189,5 +197,60 @@ fn short_review_path(path: &str) -> &str {
     match slashes.next() {
         Some((index, _)) => &path[index + 1..],
         None => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_data::{ActorPath, KindName};
+    use aethereal_render::inspect::{ElementKind, SourceLocation};
+
+    fn hovered_target(actor: ActorPath, chip: &'static str, source: Option<SourceLocation>) -> HoveredInspect {
+        HoveredInspect {
+            kind: ElementKind::Control,
+            title: Str::from_static(chip),
+            chip: Str::from_static(chip),
+            actor,
+            entry: 7,
+            pass_label: Str::from_static("aether.render.interface"),
+            element_path: Some(Str::from_static("0/1")),
+            world_position: None,
+            properties: Vec::new(),
+            rect: Some(Rect2 { min: Vec2::new(20.0, 40.0), max: Vec2::new(140.0, 80.0) }),
+            radius: 4.0,
+            layer_count: 1,
+            source,
+        }
+    }
+
+    #[test]
+    fn build_hovered_pin_preserves_screen_kind_for_local_desk_and_remote_user_stage() {
+        // Catches `Desk::pin_hovered_inspect` hardcoding `bloomery.desk` on `ScreenOf.kind` for remote User Stage
+        // actors, which broke crate-relative `file!()` snippet resolution on Turn 1.
+        let local_actor = ActorPath::new("aether.ui.cork_board/bloomery.desk");
+        let local_hovered = hovered_target(local_actor.clone(), "send_btn", None);
+        let local_pin = build_hovered_pin(1, Vec2::new(10.0, 20.0), 2.0, &local_hovered, Anchor::Loose);
+        let PinTarget::Element(local_element) = &local_pin.pin.target else {
+            panic!("expected element target for local desk pin");
+        };
+        assert_eq!(local_element.screen.kind, KindName::new("bloomery.desk"));
+        assert_eq!(local_element.screen.name.as_deref(), Some("desk"));
+        assert_eq!(local_element.screen.actor, local_actor);
+
+        let remote_actor = ActorPath::new("aether.ui.cork_board/bloomery.bench_button:3");
+        let remote_source =
+            SourceLocation { file: text!("{}/lib.rs", "src"), line: 49, style: Some(Str::from_static("bench_cta")) };
+        let remote_hovered = hovered_target(remote_actor.clone(), "bench_cta", Some(remote_source));
+        let remote_pin = build_hovered_pin(2, Vec2::new(30.0, 40.0), 1.0, &remote_hovered, Anchor::Loose);
+        let PinTarget::Element(remote_element) = &remote_pin.pin.target else {
+            panic!("expected element target for remote stage pin");
+        };
+        assert_eq!(remote_element.screen.kind, KindName::new("bloomery.bench_button"));
+        assert_ne!(remote_element.screen.kind, KindName::new("bloomery.desk"));
+        assert_eq!(remote_element.screen.name.as_deref(), Some("bench_button:3"));
+        assert_eq!(remote_element.screen.actor, remote_actor);
+        assert_eq!(remote_pin.source.as_ref().map(|src| src.file.as_str()), Some(text!("{}/lib.rs", "src").as_str()));
+        assert_eq!(remote_pin.source.as_ref().map(|src| src.line), Some(49));
     }
 }
