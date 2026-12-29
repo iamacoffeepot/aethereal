@@ -92,6 +92,7 @@ fn compiled(plan: &mut Plan, name: &str, units: &[&str], linked: Vec<u32>) -> An
         link: LinkDirectives::default(),
         crate_types: Vec::new(),
         linked_libraries: linked,
+        symbols: None,
     };
 
     AnalyseResult { diagnostics, outcome, standard_output: empty, standard_error: empty, outputs: Vec::new() }
@@ -136,8 +137,9 @@ fn input<K: Kind>(plan: &Plan, step: &Step) -> K {
 #[test]
 fn a_two_crate_build_compiles_its_library_first_emits_units_side_by_side_and_links_with_the_library_s_objects() {
     // Catches a dependent analysed before its library compiled, units emitted one after another, a library named
-    // without its extern name, a link handed out before the library's objects exist or without them, and diagnostics
-    // of a crate lost on the way to the build's end.
+    // without its extern name, a link handed out before the library's objects exist, without them, or without the object
+    // that names what it takes from them (a start-up hook in a library is then dropped with no word), and diagnostics of
+    // a crate lost on the way to the build's end.
     let kept = BTreeMap::from([(Digest::of(&core_set()), core_set())]);
     let mut plan = plan();
 
@@ -168,7 +170,11 @@ fn a_two_crate_build_compiles_its_library_first_emits_units_side_by_side_and_lin
     assert_eq!(lib_a.and_then(|library| library.extern_name.as_deref()), Some("lib_a"));
     assert_eq!(lib_a.map(|library| &library.code), Some(&LibraryCode::Objects { objects: Vec::new() }));
 
-    let analysis = compiled(&mut plan, "app", &["app.0"], vec![0, 1]);
+    let mut analysis = compiled(&mut plan, "app", &["app.0"], vec![0, 1]);
+    let names_symbols = put(&mut plan, &Object(b"names what the link takes".to_vec()));
+    if let AnalyseOutcome::Compiled { symbols, .. } = &mut analysis.outcome {
+        *symbols = Some(names_symbols);
+    }
     answer(&mut plan, &second.ready[2], &analysis);
     let third = advance(&mut plan, &kept);
     assert_eq!(named(&third.ready), [(BuildStage::Emit, "app", "unit-0")]);
@@ -189,7 +195,10 @@ fn a_two_crate_build_compiles_its_library_first_emits_units_side_by_side_and_lin
     let link = input::<LinkInput>(&plan, &fifth.ready[0]);
     assert_eq!(
         link.objects,
-        [sabi_contracts::reference::<Object>(&frame(&Object(b"app object".to_vec())).unwrap_or_default())]
+        [
+            names_symbols,
+            sabi_contracts::reference::<Object>(&frame(&Object(b"app object".to_vec())).unwrap_or_default())
+        ]
     );
     let libraries = plan.store().kind(link.libraries).unwrap_or_else(|_| panic!("the libraries are held"));
     let linked: Vec<(&str, usize)> =

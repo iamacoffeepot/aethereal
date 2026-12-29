@@ -443,14 +443,16 @@ impl Plan {
         let Some(analysis) = self.ready(position, analysis, advanced)? else {
             return Ok(false);
         };
-        let AnalyseOutcome::Compiled { link: directives, linked_libraries, .. } = analysis.outcome else {
+        let AnalyseOutcome::Compiled { link: directives, linked_libraries, symbols, .. } = analysis.outcome else {
             return Err(self.failure(position, None, text!("a crate that did not compile is linked")));
         };
         let libraries = LinkLibraries::of(&set, &linked_libraries).map_err(|unlinkable| {
             self.failure(position, None, text!("`{}` cannot be linked: it links {unlinkable}", self.name(position)))
         })?;
         let libraries = self.put(position, &libraries)?;
-        let objects = objects.iter().map(|object| Ref::new(to_sabi(*object))).collect();
+        // The object that names what the link takes from the libraries though nothing calls it, a `#[used]` start-up
+        // hook among them, comes before the crate's own, as rustc links it.
+        let objects = symbols.into_iter().chain(objects.iter().map(|object| Ref::new(to_sabi(*object)))).collect();
         let options = Ref::new(to_sabi(self.crates[position].options));
         let input = link_input(LinkOutput::Component, objects, libraries, directives, options);
         let input = self.put(position, &input)?;

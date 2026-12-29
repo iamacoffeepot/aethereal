@@ -1108,6 +1108,7 @@ fn append_analyse_step_with_sabi_outputs(
             units: Vec::new(),
             link: LinkDirectives::default(),
             linked_libraries: Vec::new(),
+            symbols: None,
         },
         standard_output: empty_ref,
         standard_error: empty_ref,

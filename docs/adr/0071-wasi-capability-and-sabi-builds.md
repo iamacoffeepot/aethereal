@@ -19,7 +19,7 @@ A WASI module is neither a program nor a guest. It imports preview 1, which a pr
 
 ## Decision
 
-**A new capability crate, `aethereal-wasi`, holds one root, `Wasi` (`aether.wasi`), which runs `wasi_snapshot_preview1` modules over content-addressed blobs. Each `RunWasi` runs on a `WasiWorker`, a blocking child of the root (ADR-0072), on a `WasiExecutor` the chassis hands the root as a resource, `WasiHost`. The crate names no WebAssembly runtime. The native chassis hands it `WasmWasiExecutor`, in `aethereal-chassis-headless`'s `wasi` module, over Wasmtime `=48.0.12` and `sabi-wasi` (commit `9b1f907c94bafd35d9752eee53303ded80732ec7`, its `wasmtime` feature on). A module and everything it reads are immutable blobs named by digest, never code the library publishes.**
+**A new capability crate, `aethereal-wasi`, holds one root, `Wasi` (`aether.wasi`), which runs `wasi_snapshot_preview1` modules over content-addressed blobs. Each `RunWasi` runs on a `WasiWorker`, a blocking child of the root (ADR-0072), on a `WasiExecutor` the chassis hands the root as a resource, `WasiHost`. The crate names no WebAssembly runtime. The native chassis hands it `WasmWasiExecutor`, in `aethereal-chassis-headless`'s `wasi` module, over Wasmtime `=48.0.12` and `sabi-wasi` (commit `90e43b5859f16e0985d35e43499c0ead96145cf0`, its `wasmtime` feature on). A module and everything it reads are immutable blobs named by digest, never code the library publishes.**
 
 ### 1. A capability of its own, not the driver's
 
@@ -99,7 +99,7 @@ Every engine the native host makes checks its epoch (`epoch_interruption`), and 
 - **A run is cancelled when its worker is interrupted or ends.** Its asker's deadline, the root's end, and the engine's own stop each reach the run, which unwinds at its next epoch check and frees its thread and its slot. A run blocked in its macro host is cancelled only once the proc-macro program it waits on ends, as that program runs on the macro host's unchecked engine, until `sabi-wasi` arms the stores it makes and the two engines become one.
 - **Every store must be armed.** A store made on one of the host's engines without `arm_epoch` or `ride_epochs` traps at its first instruction; code that makes stores it does not own, as Sabi's macro host does, runs on an engine that does not check its epoch.
 - **A run's proc-macro invocation spawns a thread.** `WasmtimeMacroHost` runs each invocation on a thread of its own, made as the device is opened and joined as it is closed, while the run's thread waits on its output: this is the native executor's own work, beside the crew's thread the run holds, never a scheduler thread. Each invocation has the run's whole fuel and memory bound, not a share of the run's, and builds its preview 1 linker once per run.
-- **`sabi-wasi` is a git dependency**, admitted by `deny.toml`'s `allow-git` and pinned by its commit (`9b1f907c94bafd35d9752eee53303ded80732ec7`), with default features off so it stays without dependencies wherever the `wasmtime` feature is not asked for.
+- **`sabi-wasi` is a git dependency**, admitted by `deny.toml`'s `allow-git` and pinned by its commit (`90e43b5859f16e0985d35e43499c0ead96145cf0`), with default features off so it stays without dependencies wherever the `wasmtime` feature is not asked for.
 
 ## Alternatives considered
 

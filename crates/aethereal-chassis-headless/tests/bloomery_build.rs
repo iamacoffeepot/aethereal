@@ -244,6 +244,7 @@ fn analysed(root: &str, crate_type: &str, units: &[&str], linked: Vec<u32>, warn
             },
             crate_types: vec![crate_type.to_owned()],
             linked_libraries: linked,
+            symbols: None,
         },
         standard_output: empty,
         standard_error: empty,

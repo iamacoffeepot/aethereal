@@ -4212,7 +4212,7 @@ source = "git+https://github.com/iamacoffeepot/sabi-attention?rev=09b1f0485f6d31
 [[package]]
 name = "sabi-contracts"
 version = "0.1.0"
-source = "git+https://github.com/iamacoffeepot/sabi?rev=9b1f907c94bafd35d9752eee53303ded80732ec7#9b1f907c94bafd35d9752eee53303ded80732ec7"
+source = "git+https://github.com/iamacoffeepot/sabi?rev=90e43b5859f16e0985d35e43499c0ead96145cf0#90e43b5859f16e0985d35e43499c0ead96145cf0"
 dependencies = [
  "sabi-digest",
 ]
@@ -4220,12 +4220,12 @@ dependencies = [
 [[package]]
 name = "sabi-digest"
 version = "0.1.0"
-source = "git+https://github.com/iamacoffeepot/sabi?rev=9b1f907c94bafd35d9752eee53303ded80732ec7#9b1f907c94bafd35d9752eee53303ded80732ec7"
+source = "git+https://github.com/iamacoffeepot/sabi?rev=90e43b5859f16e0985d35e43499c0ead96145cf0#90e43b5859f16e0985d35e43499c0ead96145cf0"
 
 [[package]]
 name = "sabi-wasi"
 version = "0.1.0"
-source = "git+https://github.com/iamacoffeepot/sabi?rev=9b1f907c94bafd35d9752eee53303ded80732ec7#9b1f907c94bafd35d9752eee53303ded80732ec7"
+source = "git+https://github.com/iamacoffeepot/sabi?rev=90e43b5859f16e0985d35e43499c0ead96145cf0#90e43b5859f16e0985d35e43499c0ead96145cf0"
 dependencies = [
  "wasmtime",
 ]
