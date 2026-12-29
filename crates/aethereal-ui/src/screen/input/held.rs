@@ -85,6 +85,19 @@ impl Screen {
         self.is_entry_hovered(path)
     }
 
+    /// Removes `entry` from hovered tracking for a hover-bridge entry and answers whether `popup` is still hovered
+    /// under another bridge entry.
+    pub fn leave_bridge_hover(&mut self, entry: u32, popup: &KeyPath) -> bool {
+        let before = self.unkept.hovered.len();
+        self.unkept.hovered.retain(|(hovered_entry, _, _)| *hovered_entry != entry);
+        if self.unkept.hovered.len() == before {
+            self.unkept.hovered.retain(|(_, listed, _)| !matches!(listed, Listed::HoverBridge(hit) if hit == popup));
+            return false;
+        }
+
+        self.unkept.hovered.iter().any(|(_, listed, _)| matches!(listed, Listed::HoverBridge(hit) if hit == popup))
+    }
+
     /// Whether `path` is currently tracked as hovered under any draw-list entry.
     fn is_entry_hovered(&self, path: &KeyPath) -> bool {
         self.unkept.hovered.iter().any(|(_, listed, _)| matches!(listed, Listed::Hit(hit) if hit == path))

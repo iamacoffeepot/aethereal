@@ -246,6 +246,7 @@ fn filter_visual_slots(slots: &[Slot]) -> Vec<Slot> {
             }
             Slot::Unshift
             | Slot::Hit { .. }
+            | Slot::HoverBridge { .. }
             | Slot::Backdrop { .. }
             | Slot::Dismiss { .. }
             | Slot::Call { .. }

@@ -128,8 +128,8 @@ use layers::{DormantSweep, Layer};
 use listings::{Listed as Listing, Listings, Reading, Visual};
 use pictures::Pictures;
 use popups::{
-    Hover, Layers, POPUP_ENTER_MOTION, Pending, Popper, PopupExits, Stands, Touch, lift, past_anchor, popper,
-    spans_into,
+    Hover, HoverIntent, Layers, POPUP_ENTER_MOTION, Pending, Popper, PopupCorridorGeometry, PopupExits, Stands, Touch,
+    lift, past_anchor, popper, spans_into,
 };
 use program::Program;
 use scratch::LayoutScratch;
@@ -305,6 +305,8 @@ enum Slot {
     Draw(DrawKey),
     /// A hit over the box of the widget at `path`, `rect` in the screen's pixels, reached as `pointer` says.
     Hit { path: KeyPath, rect: Rect2, pointer: Pointer },
+    /// Invisible pass-through seam-bridge hit spanning the gap between an open hover popup's anchor and content.
+    HoverBridge { path: KeyPath, rect: Rect2 },
     /// A hit over `rect`, the whole screen, behind the modal popup at `path`, blocking the pointer from the rest.
     Backdrop { path: KeyPath, rect: Rect2 },
     /// Full-viewport pass-through press hit placed beneath all screen widgets while any non-modal popup is open,
@@ -329,6 +331,7 @@ impl Slot {
         match self {
             Self::Draw(key) => Some(key),
             Self::Hit { .. }
+            | Self::HoverBridge { .. }
             | Self::Backdrop { .. }
             | Self::Dismiss { .. }
             | Self::Call { .. }
@@ -348,6 +351,8 @@ enum Listed {
     Draw(DrawKey),
     /// A hit over the widget at this path.
     Hit(KeyPath),
+    /// A pass-through seam-bridge hit for the open hover popup at this path.
+    HoverBridge(KeyPath),
     /// The hit behind the modal popup at this path.
     Backdrop(KeyPath),
     /// Full-viewport pass-through press hit that shuts open non-modal popups when clicking outside the screen.
@@ -455,6 +460,8 @@ struct Worked {
     animator: Animator,
     /// Ephemeral visual-only popup and tooltip exit fade snapshots (zero hit/focus blocking on close).
     popup_exits: PopupExits,
+    /// Ephemeral hover-intent corridor, seam bridge, and exit-grace tracker for `Opens::Hovered` popups.
+    hover_intent: HoverIntent,
     /// Cumulative number of targeted `O(dirty)` animation-only repaint fast-path hits.
     targeted_repaints: u64,
     /// Reusable per-frame layout and listing scratch buffers with post-spike shrink hysteresis.
@@ -805,7 +812,9 @@ impl Screen {
                 let rect = self.laid(path).map_or(Rect2 { min: Vec2::ZERO, max: Vec2::ZERO }, |laid| laid.rect);
                 return EntryDescribed::Child { path: path.format_str(), rect };
             }
-            Listed::Keys(_) | Listed::Shift | Listed::Unshift | Listed::Dismiss => return EntryDescribed::Unknown,
+            Listed::Keys(_) | Listed::Shift | Listed::Unshift | Listed::Dismiss | Listed::HoverBridge(_) => {
+                return EntryDescribed::Unknown;
+            }
         };
         let Last::Built(tree) = &self.unkept.last else {
             return EntryDescribed::Unknown;
@@ -873,6 +882,13 @@ impl Screen {
     #[must_use]
     pub fn hit_entry(&self, path: &KeyPath) -> Option<u32> {
         let listed = Listed::Hit(path.clone());
+        self.listing.iter().position(|entry| *entry == listed).and_then(|at| u32::try_from(at).ok())
+    }
+
+    /// The number of the entry in the draw list last sent that is the hover bridge for the popup at `path`, if any.
+    #[must_use]
+    pub fn bridge_entry(&self, path: &KeyPath) -> Option<u32> {
+        let listed = Listed::HoverBridge(path.clone());
         self.listing.iter().position(|entry| *entry == listed).and_then(|at| u32::try_from(at).ok())
     }
 
@@ -974,8 +990,9 @@ impl Screen {
     /// standalone [`Screen`] verification checks observe open/closed popups and hit entries without an actor loop.
     fn settle_for_verify(&mut self) {
         let mut orders = Orders::default();
-        if self.hover == Hover::Moved {
-            self.hover(&mut orders);
+        let now = self.unkept.animator.last_time();
+        if self.hover == Hover::Moved || self.unkept.hover_intent.has_expired(now) {
+            self.hover(&mut orders, now);
         }
         self.settle_animations();
         let saved_policy = self.motion_policy();
@@ -1031,10 +1048,11 @@ impl Screen {
         // is already away, as the pointer leaving its last hit moved the hover and the look then put each away.
         let moved = self.hover == Hover::Moved;
         let changed = !same;
-        let pointed = !self.reached.is_empty();
-        let looks = moved || (changed && pointed);
+        let pointed = !self.reached.is_empty() || !self.unkept.hover_intent.reached_bridges_empty();
+        let expired = self.unkept.hover_intent.has_expired(now);
+        let looks = moved || expired || (changed && pointed);
         if looks {
-            self.hover(&mut orders);
+            self.hover(&mut orders, now);
         }
         self.follow_drag();
         let stale = self.fresh == Fresh::Stale;
@@ -1066,6 +1084,10 @@ impl Screen {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
         let animated = self.unkept.animator.advance(now) | self.unkept.popup_exits.advance(now);
+        let hover_due = self.hover == Hover::Moved || self.unkept.hover_intent.has_expired(now);
+        if hover_due {
+            self.hover(&mut orders, now);
+        }
         let stale = self.fresh == Fresh::Stale;
         if !stale && !animated {
             return Prepared { outcome: Outcome::Unchanged, orders };
@@ -1178,6 +1200,8 @@ impl Screen {
         if waited {
             return Outcome::Waiting;
         }
+        let worked = &mut *self.unkept;
+        worked.hover_intent.update_corridors(&worked.scratch.out.hover_corridors);
         shown.unshow(&mut self.pictures, &mut self.marks);
         self.commit_layout_draws(policy, now, orders);
 
@@ -1289,6 +1313,10 @@ impl Screen {
                     entries.push(Entry::Hit { frame, pass, rect: *rect, pointer: pointer.clone() });
                     listing.push(Listed::Hit(path.clone()));
                 }
+                Slot::HoverBridge { path, rect } => {
+                    entries.push(Entry::Hit { frame, pass, rect: *rect, pointer: Pointer::Passes(Cursor::Default) });
+                    listing.push(Listed::HoverBridge(path.clone()));
+                }
                 Slot::Backdrop { path, rect } => {
                     entries.push(Entry::Hit { frame, pass, rect: *rect, pointer: Pointer::Blocks(Cursor::Default) });
                     listing.push(Listed::Backdrop(path.clone()));
@@ -1325,13 +1353,16 @@ impl Screen {
         self.moved = moved;
         let reached = self.reached.len();
         self.reached.retain(|path| self.listing.contains(&Listed::Hit(path.clone())));
+        let bridge_dropped =
+            self.unkept.hover_intent.retain_bridges(|path| self.listing.contains(&Listed::HoverBridge(path.clone())));
         self.unkept.hovered.retain(|(_, listed, _)| match listed {
             Listed::Hit(path) => self.reached.contains(path),
+            Listed::HoverBridge(path) => self.listing.contains(&Listed::HoverBridge(path.clone())),
             other => self.listing.contains(other),
         });
         // A hit gone from the list is one the pointer has left, as surely as if it had told the screen so: the next
         // `Prepare` looks at the tooltips, since a tree that changed no more no longer would.
-        if self.reached.len() < reached {
+        if self.reached.len() < reached || bridge_dropped {
             self.hover = Hover::Moved;
         }
     }
@@ -1366,7 +1397,7 @@ fn lift_if_open(
     let already_open = popup_exits.was_open(node.path);
     let lifted = lift(
         (out, surfaces, around, animator),
-        (flat, boxes, ends),
+        (table, flat, boxes, ends),
         (at, popper, laid, anchor_at, screen, already_open, now),
     );
     if !lifted {
@@ -1729,6 +1760,7 @@ impl Shifted {
             }
             Slot::Draw(_)
             | Slot::Hit { .. }
+            | Slot::HoverBridge { .. }
             | Slot::Backdrop { .. }
             | Slot::Dismiss { .. }
             | Slot::Call { .. }
@@ -2218,6 +2250,7 @@ struct ListedOut {
     layers: Layers,
     pending: Vec<Pending>,
     told: Vec<Told>,
+    hover_corridors: Vec<(KeyPath, PopupCorridorGeometry)>,
 }
 
 impl ListedOut {
@@ -2229,6 +2262,7 @@ impl ListedOut {
         self.layers.clear();
         self.pending.clear();
         self.told.clear();
+        self.hover_corridors.clear();
     }
 
     /// Shrinks retained output buffers toward `min_capacity`.
@@ -2244,6 +2278,8 @@ impl ListedOut {
         self.pending.shrink_to(16);
         self.told.clear();
         self.told.shrink_to(16);
+        self.hover_corridors.clear();
+        self.hover_corridors.shrink_to(8);
     }
 }
 

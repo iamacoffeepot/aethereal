@@ -23,6 +23,7 @@ pub struct HitTarget {
     pub screen_rect: Rect2,
     pub moved: Vec2,
     pub is_backdrop: bool,
+    pub is_hover_bridge: bool,
     pub blocks_pointer: bool,
     pub cursor: Cursor,
 }
@@ -52,66 +53,86 @@ pub fn collect_hit_targets(screen: &Screen) -> Vec<HitTarget> {
                     clip = prev_clip;
                 }
             }
-            (Entry::Hit { rect, pointer, .. }, Listed::Hit(path)) => {
-                if *pointer == Pointer::Ignores {
-                    continue;
+            (Entry::Hit { rect, pointer, .. }, _) => {
+                let screen_rect = offset_rect(*rect, origin).intersection(clip);
+                if let Some(target) = hit_target_of(index, listed, pointer, screen_rect, *moved) {
+                    targets.push(target);
                 }
-                let screen_rect = offset_rect(*rect, origin).intersection(clip);
-                let Ok(entry_id) = u32::try_from(index) else {
-                    continue;
-                };
-                let cursor = match pointer {
-                    Pointer::Blocks(cursor) | Pointer::Passes(cursor) => cursor.clone(),
-                    Pointer::Presses | Pointer::Ignores => Cursor::Default,
-                };
-                targets.push(HitTarget {
-                    entry: entry_id,
-                    path: path.clone(),
-                    path_str: path.format_str(),
-                    screen_rect,
-                    moved: *moved,
-                    is_backdrop: false,
-                    blocks_pointer: matches!(pointer, Pointer::Blocks(_)),
-                    cursor,
-                });
-            }
-            (Entry::Hit { rect, .. }, Listed::Backdrop(path)) => {
-                let screen_rect = offset_rect(*rect, origin).intersection(clip);
-                let Ok(entry_id) = u32::try_from(index) else {
-                    continue;
-                };
-                targets.push(HitTarget {
-                    entry: entry_id,
-                    path: path.clone(),
-                    path_str: path.format_str(),
-                    screen_rect,
-                    moved: *moved,
-                    is_backdrop: true,
-                    blocks_pointer: true,
-                    cursor: Cursor::Default,
-                });
-            }
-            (Entry::Hit { rect, .. }, Listed::Dismiss) => {
-                let screen_rect = offset_rect(*rect, origin).intersection(clip);
-                let Ok(entry_id) = u32::try_from(index) else {
-                    continue;
-                };
-                targets.push(HitTarget {
-                    entry: entry_id,
-                    path: KeyPath::of(&[]),
-                    path_str: Str::from_static("dismiss"),
-                    screen_rect,
-                    moved: *moved,
-                    is_backdrop: true,
-                    blocks_pointer: false,
-                    cursor: Cursor::Default,
-                });
             }
             _ => {}
         }
     }
 
     targets
+}
+
+/// Converts a hit draw-list entry into a resolved [`HitTarget`], skipping non-hit or ignored entries.
+fn hit_target_of(
+    index: usize,
+    listed: &Listed,
+    pointer: &Pointer,
+    screen_rect: Rect2,
+    moved: Vec2,
+) -> Option<HitTarget> {
+    let entry = u32::try_from(index).ok()?;
+    match listed {
+        Listed::Hit(path) => {
+            if *pointer == Pointer::Ignores {
+                return None;
+            }
+            let cursor = match pointer {
+                Pointer::Blocks(cursor) | Pointer::Passes(cursor) => cursor.clone(),
+                Pointer::Presses | Pointer::Ignores => Cursor::Default,
+            };
+            Some(HitTarget {
+                entry,
+                path: path.clone(),
+                path_str: path.format_str(),
+                screen_rect,
+                moved,
+                is_backdrop: false,
+                is_hover_bridge: false,
+                blocks_pointer: matches!(pointer, Pointer::Blocks(_)),
+                cursor,
+            })
+        }
+        Listed::HoverBridge(path) => Some(HitTarget {
+            entry,
+            path: path.clone(),
+            path_str: path.format_str(),
+            screen_rect,
+            moved,
+            is_backdrop: false,
+            is_hover_bridge: true,
+            blocks_pointer: false,
+            cursor: Cursor::Default,
+        }),
+        Listed::Backdrop(path) => Some(HitTarget {
+            entry,
+            path: path.clone(),
+            path_str: path.format_str(),
+            screen_rect,
+            moved,
+            is_backdrop: true,
+            is_hover_bridge: false,
+            blocks_pointer: true,
+            cursor: Cursor::Default,
+        }),
+        Listed::Dismiss => Some(HitTarget {
+            entry,
+            path: KeyPath::of(&[]),
+            path_str: Str::from_static("dismiss"),
+            screen_rect,
+            moved,
+            is_backdrop: true,
+            is_hover_bridge: false,
+            blocks_pointer: false,
+            cursor: Cursor::Default,
+        }),
+        Listed::Keys(_) | Listed::Draw(_) | Listed::Call(_) | Listed::Child(_) | Listed::Shift | Listed::Unshift => {
+            None
+        }
+    }
 }
 
 /// Applies one synthetic [`SandboxInput`] against `screen`, returning the inspection summary and raised input turns.
@@ -146,6 +167,16 @@ fn leave_previous_hits(
     let previous = screen.reached.clone();
     for path in previous {
         let Some(old_entry) = screen.hit_entry(&path) else {
+            continue;
+        };
+        if keep_entry == Some(old_entry) {
+            continue;
+        }
+        steps.push(screen.pointed_entry(old_entry, PointerEvent::PointerLeft, me.id(), now));
+    }
+    let previous_bridges = screen.unkept.hover_intent.reached_bridges().to_vec();
+    for path in previous_bridges {
+        let Some(old_entry) = screen.bridge_entry(&path) else {
             continue;
         };
         if keep_entry == Some(old_entry) {
@@ -199,7 +230,7 @@ fn apply_click_at(
 
 fn find_visible_hit_by_path<'a>(targets: &'a [HitTarget], path: &Str) -> Option<&'a HitTarget> {
     targets.iter().rev().find(|target| {
-        let matches_path = !target.is_backdrop && target.path_str == *path;
+        let matches_path = !target.is_backdrop && !target.is_hover_bridge && target.path_str == *path;
         let visible = !is_empty_rect(target.screen_rect);
         matches_path && visible
     })
@@ -251,7 +282,7 @@ fn find_visible_hit_by_label(screen: &Screen, label: &Str) -> Option<Vec2> {
     let mut direct: Option<Vec2> = None;
 
     for target in &targets {
-        if target.is_backdrop || is_empty_rect(target.screen_rect) {
+        if target.is_backdrop || target.is_hover_bridge || is_empty_rect(target.screen_rect) {
             continue;
         }
         let Some(node) = tree.find(&target.path) else {
@@ -370,7 +401,7 @@ fn apply_hover_at(
 ) -> (SandboxInputApplied, Vec<Heard>) {
     let targets = collect_hit_targets(screen);
     let me_id = me.id();
-    let Some(target) = top_hit_at(&targets, at) else {
+    let Some(target) = top_hover_hit_at(&targets, at) else {
         let mut steps = Vec::new();
         leave_previous_hits(screen, None, me, now, &mut steps);
         return (unapplied_result(screen), steps);
@@ -476,15 +507,20 @@ fn apply_text(screen: &mut Screen, text: Str, first: &[First]) -> (SandboxInputA
     (applied, vec![step])
 }
 
-/// Returns the top-most hit target whose screen-space rectangle contains `at`.
+/// Returns the top-most non-bridge hit target whose screen-space rectangle contains `at`.
 pub fn top_hit_at(targets: &[HitTarget], at: Vec2) -> Option<&HitTarget> {
+    targets.iter().rev().find(|target| !target.is_hover_bridge && rect_contains(target.screen_rect, at))
+}
+
+/// Returns the top-most hit target (including pass-through hover bridges) whose screen-space rectangle contains `at`.
+fn top_hover_hit_at(targets: &[HitTarget], at: Vec2) -> Option<&HitTarget> {
     targets.iter().rev().find(|target| rect_contains(target.screen_rect, at))
 }
 
 fn stacked_hits_at(targets: &[HitTarget], at: Vec2) -> Vec<&HitTarget> {
     let mut stacked = Vec::new();
     for target in targets.iter().rev() {
-        if !rect_contains(target.screen_rect, at) {
+        if target.is_hover_bridge || !rect_contains(target.screen_rect, at) {
             continue;
         }
         if target.is_backdrop {
