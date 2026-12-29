@@ -260,6 +260,7 @@ fn analyse() -> Vec<u8> {
             },
             crate_types: vec![String::from("cdylib")],
             linked_libraries: Vec::new(),
+            symbols: None,
         },
         standard_output: empty,
         standard_error: empty,
