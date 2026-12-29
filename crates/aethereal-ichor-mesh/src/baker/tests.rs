@@ -1,0 +1,413 @@
+//! The baker on the pumped harness: each slab runs when the test pumps it, or inline as in a browser (ADR-0072).
+
+use super::worker::BakeSlab;
+use super::{Bake, BakeGround, Baker, BakerConfig, Baking, Pace};
+use crate::{
+    BakeRefused, Baked, Detail, FormBake, Layer, Level, MeshPart, NO_FLOW, Piece, Progress, Sculpt, SculptRefused,
+    SculptVertex, pack_direction,
+};
+use aethereal_actor::{ActorRef, Answered, Fault, Refused, Render, Tick, Turn, Unanswered, actor, path};
+use aethereal_data::{Bound, Plain, Str, text, to_bytes};
+use aethereal_ichor_sdf::{
+    Bone, BoneId, Form, MaterialId, NodeId, Paint, Parent, RigidPose, SdfNode, Shape, Skeleton, Solid, Terrain,
+};
+use aethereal_math::{Quat, Vec3};
+use aethereal_substrate::Engine;
+use aethereal_substrate::harness::{Asked, Bench, Harness, Steps, Unheard};
+use core::iter;
+use core::time::Duration;
+use std::num::NonZeroUsize;
+
+const DETAIL: Detail = Detail { cell_meters: 0.02, halvings: 1 };
+
+const PAINT: Paint = Paint { material: MaterialId(0), pigment: [0; 4], ink: 1.0 };
+
+/// A ball of `radius` metres.
+fn ball(radius: f32) -> Form {
+    let rest = RigidPose { rotation: Quat::IDENTITY, translation: Vec3::ZERO };
+    let shape =
+        Shape::RoundCone { from: Vec3::ZERO, to: Vec3::ZERO, from_radius_meters: radius, to_radius_meters: radius };
+    Form {
+        skeleton: Skeleton { bones: vec![Bone { name: text!("root"), parent: Parent::Root, rest }] },
+        materials: 1,
+        nodes: vec![SdfNode::Shape { shape, paint: PAINT, bone: BoneId(0) }],
+        solids: vec![Solid::new(NodeId(0))],
+        ribbons: Vec::new(),
+        expressions: Vec::new(),
+        glows: Vec::new(),
+    }
+}
+
+/// The solid layer of `form`, made with no actor.
+fn made(form: Form) -> Result<MeshPart, BakeRefused> {
+    let mut bake = FormBake::new(form, DETAIL)?;
+    while bake.advance(1 << 16)? == Progress::More {}
+    Ok(bake.finish().remove(0))
+}
+
+/// A harness over an engine whose cycle holds `Tick`, with room for `blob_bytes` of blobs.
+fn cycling(blob_bytes: usize) -> Result<Harness<Bench>, Unheard> {
+    let engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, blob_bytes, 0);
+    Harness::bare(engine.with_cycle::<(Tick, Render)>().ready())
+}
+
+/// A baker of slabs of `slab_cells`.
+fn baking(pace: Pace, slab_cells: u32) -> Result<(Harness<Bench>, ActorRef<Baker>), Unheard> {
+    let mut harness = cycling(1 << 24)?;
+    harness.add_root::<Baker>(&(), BakerConfig { pace, slab_cells })?;
+    harness.settle();
+    let baker = harness.root::<Baker>();
+    Ok((harness, baker))
+}
+
+fn ask(harness: &mut Harness<Bench>, baker: ActorRef<Baker>, form: &Form) -> Result<Asked<Baked>, Unheard> {
+    let form = harness.put(to_bytes(form)?)?;
+    harness.ask(baker, &Bake { form, sculpts: Vec::new(), detail: DETAIL })
+}
+
+/// Why a bake was refused, or `None` when it was made.
+fn refusal(answered: &Answered<Baked>) -> Option<BakeRefused> {
+    match answered {
+        Answered::Yes(Baked::Made(_)) => None,
+        Answered::Yes(Baked::Refused(refused)) => Some(*refused),
+        Answered::No(why) => panic!("the baker answers every bake: {why:?}"),
+    }
+}
+
+#[test]
+fn a_bake_is_answered_with_the_bytes_the_extraction_makes() -> Result<(), Unheard> {
+    // Catches blobs that change places, a layer let go, and a key that two details share.
+    let (mut harness, baker) = baking(Pace::Eager, 4096)?;
+    let asked = ask(&mut harness, baker, &ball(0.1))?;
+    harness.settle_blocking();
+    let Answered::Yes(Baked::Made(form)) = harness.answer(asked)? else {
+        panic!("a ball bakes");
+    };
+    let coarser = harness.put(to_bytes(&ball(0.1))?)?;
+    let asked =
+        harness.ask(baker, &Bake { form: coarser, sculpts: Vec::new(), detail: Detail { halvings: 0, ..DETAIL } })?;
+    harness.settle_blocking();
+    let Answered::Yes(Baked::Made(other)) = harness.answer(asked)? else {
+        panic!("a ball bakes");
+    };
+    let Ok(expected) = made(ball(0.1)) else {
+        panic!("a ball bakes");
+    };
+
+    assert_eq!(form.parts.len(), 1);
+    assert_eq!(harness.read(&form.parts[0].vertices), Some(expected.vertex_bytes().as_slice()));
+    assert_eq!(harness.read(&form.parts[0].indices), Some(expected.index_bytes().as_slice()));
+    assert_eq!(form.bounds, expected.bounds());
+    assert_ne!(form.key, other.key);
+    Ok(())
+}
+
+#[test]
+fn cycles_run_to_their_end_while_a_slab_is_away() -> Result<(), Unheard> {
+    // Catches a bake that runs within a step: every frame would wait for it.
+    let (mut harness, baker) = baking(Pace::Eager, 4096)?;
+    let asked = ask(&mut harness, baker, &ball(0.1))?;
+    harness.settle();
+    for _ in 0..10 {
+        harness.advance(Duration::from_millis(8));
+        harness.settle();
+        let away = Steps::engine(harness.host()).blocking_in_flight().len();
+        assert_eq!(away, 1, "the slab is still away");
+        assert!(harness.host().engine().has_cycled(), "the cycle came to its end without it");
+    }
+    harness.settle_blocking();
+
+    assert_eq!(refusal(&harness.answer(asked)?), None);
+    Ok(())
+}
+
+#[test]
+fn a_baker_that_paces_itself_makes_one_slab_a_tick() -> Result<(), Unheard> {
+    // Catches slabs asked for as each is answered, all of which a browser would run within one frame, and two bakes
+    // that take a slab each.
+    let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+    let form = ask(&mut harness, baker, &ball(0.1))?;
+    let terrain = Terrain {
+        corner: Vec3::ZERO,
+        cell_meters: 1.0,
+        columns: 2,
+        heights_meters: vec![0.0; 4],
+        materials: 1,
+        paints: vec![PAINT],
+    };
+    let terrain = harness.put(to_bytes(&terrain)?)?;
+    let ground = harness.ask(baker, &BakeGround { terrain })?;
+    harness.settle_blocking();
+    assert!(!harness.pump_one_blocking(), "nothing is made before the first tick");
+    for _ in 0..3 {
+        harness.advance(Duration::from_millis(8));
+        harness.settle();
+    }
+    let away: Vec<usize> =
+        harness.host().engine().blocking_in_flight().iter().map(|flight| flight.inbox_depth).collect();
+    assert_eq!(away, [0], "a slab that outlasts its tick is not asked for again");
+    assert!(harness.pump_one_blocking());
+    harness.settle();
+
+    let mut ticks = 0;
+    while !harness.state(baker)?.baking.is_empty() {
+        harness.advance(Duration::from_millis(8));
+        harness.settle();
+        let mut slabs = 0;
+        while harness.pump_one_blocking() {
+            slabs += 1;
+            harness.settle();
+        }
+        assert_eq!(slabs, 1, "tick {ticks}");
+        ticks += 1;
+    }
+
+    assert!(ticks > 10, "the ball takes more than {ticks} slabs");
+    assert_eq!(refusal(&harness.answer(form)?), None);
+    assert_eq!(refusal(&harness.answer(ground)?), None);
+    Ok(())
+}
+
+#[test]
+fn a_newer_bake_takes_the_place_of_its_asker_s_last() -> Result<(), Unheard> {
+    // Catches a slider dragged across fifty places that costs fifty bakes, an old bake that never hears, and a worker
+    // left behind, whether its slab was away or waited for a tick.
+    for pace in [Pace::Eager, Pace::EachTick] {
+        let (mut harness, baker) = baking(pace, 512)?;
+        let old = ask(&mut harness, baker, &ball(0.1))?;
+        harness.settle();
+        let left = harness.state(baker)?.baking[0].worker;
+        let new = ask(&mut harness, baker, &ball(0.05))?;
+        harness.settle();
+        assert_eq!(refusal(&harness.answer(old)?), Some(BakeRefused::Interrupted), "{pace:?}");
+
+        while !harness.state(baker)?.baking.is_empty() {
+            harness.advance(Duration::from_millis(8));
+            harness.settle_blocking();
+        }
+        assert_eq!(refusal(&harness.answer(new)?), None, "{pace:?}");
+        assert!(harness.state(left).is_err(), "{pace:?}: the old worker has closed");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_slab_that_is_told_to_stop_says_so_within_it() -> Result<(), Unheard> {
+    // Catches a worker that never looks whether it is still wanted: a slab is as long as its host likes, and the crew
+    // would finish each one that no one waits for. The test asks for the slab, so that it hears what came of it.
+    let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+    let old = ask(&mut harness, baker, &ball(0.1))?;
+    harness.settle();
+    let Baking { worker, document, .. } = &harness.state(baker)?.baking[0];
+    let (worker, document) = (*worker, document.clone());
+    let slab = harness.ask(worker, &BakeSlab { document })?;
+    harness.settle();
+    let new = ask(&mut harness, baker, &ball(0.05))?;
+    harness.settle();
+    assert!(harness.pump_one_blocking());
+    harness.settle();
+
+    // Under ADR-0072 §5, `turn.interrupt(worker)` is a poison pill that ends the worker and answers pending slabs
+    // `Unanswered::Ended` without committing late state.
+    assert!(matches!(harness.answer(slab)?, Answered::No(Unanswered::Ended)));
+    assert_eq!(refusal(&harness.answer(old)?), Some(BakeRefused::Interrupted));
+    while !harness.state(baker)?.baking.is_empty() {
+        harness.advance(Duration::from_millis(8));
+        harness.settle_blocking();
+    }
+    assert_eq!(refusal(&harness.answer(new)?), None);
+    Ok(())
+}
+
+/// An asker that ends when it is told to, whose bake no one then waits for.
+#[derive(Plain)]
+#[kind(name = "aether.test.ichor.passer_by")]
+struct PasserBy;
+
+/// Tells a passer-by to ask for a bake.
+#[derive(Bound)]
+#[kind(name = "aether.test.ichor.ask_for")]
+struct AskFor {
+    bake: Bake,
+}
+
+/// Tells a passer-by to end.
+#[derive(Plain)]
+#[kind(name = "aether.test.ichor.leave")]
+struct Leave;
+
+/// What a passer-by keeps for its bake.
+#[derive(Plain)]
+#[kind(name = "aether.test.ichor.waiting")]
+struct Waiting;
+
+#[actor(depends(Baker))]
+impl PasserBy {
+    fn begin(passer_by: Self) -> Result<Self, Fault> {
+        Ok(passer_by)
+    }
+
+    #[tell]
+    fn ask(&mut self, asked: AskFor, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Baker>(())).ask(&asked.bake, &Waiting)?;
+        Ok(())
+    }
+
+    #[tell]
+    fn leave(&mut self, _: Leave, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+        Ok(())
+    }
+
+    #[answer]
+    fn baked(&mut self, _: (Answered<Baked>, Waiting)) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_bake_ends_with_its_asker() -> Result<(), Unheard> {
+    // Catches a bake that goes on for no one, a second of the crew's time for each character that left.
+    let (mut harness, baker) = baking(Pace::EachTick, 512)?;
+    harness.add_root::<PasserBy>(&(), PasserBy)?;
+    harness.settle();
+    let passer_by = harness.root::<PasserBy>();
+    let form = harness.put(to_bytes(&ball(0.1))?)?;
+    harness.tell(passer_by, &AskFor { bake: Bake { form, sculpts: Vec::new(), detail: DETAIL } })?;
+    harness.settle();
+    let worker = harness.state(baker)?.baking[0].worker;
+
+    harness.tell(passer_by, &Leave)?;
+    harness.settle_blocking();
+
+    assert!(harness.state(baker)?.baking.is_empty());
+    assert!(harness.state(worker).is_err(), "its worker has closed");
+    Ok(())
+}
+
+#[test]
+fn a_document_that_does_not_read_or_check_is_refused() -> Result<(), Unheard> {
+    // Catches a baker brought down by what an editor sends, and bytes that ask for more room than they fill.
+    let (mut harness, baker) = baking(Pace::Eager, 4096)?;
+    let torn = harness.put(vec![0xff; 64])?;
+    let torn = harness.ask(baker, &Bake { form: torn, sculpts: Vec::new(), detail: DETAIL })?;
+    harness.settle_blocking();
+    let unsound = ask(&mut harness, baker, &ball(f32::NAN))?;
+    harness.settle_blocking();
+
+    assert_eq!(refusal(&harness.answer(torn)?), Some(BakeRefused::Unreadable));
+    assert!(matches!(refusal(&harness.answer(unsound)?), Some(BakeRefused::Form(_))));
+    Ok(())
+}
+
+/// A sculpt of one triangle beside [`ball`], moved by `bone`.
+fn worn(bone: Str) -> Result<Vec<u8>, SculptRefused> {
+    let corner = |position| SculptVertex {
+        position,
+        normal: pack_direction(Vec3::Z),
+        mass_normal: pack_direction(Vec3::Z),
+        flow: NO_FLOW,
+        bones: [0; 4],
+        weights: [u16::MAX, 0, 0, 0],
+        paint: [255, 128, 128, 255],
+        line: [0, 0, 128, 128],
+        wash: [128, 0, 0, 0],
+    };
+    let vertices = [Vec3::X, Vec3::new(1.5, 0.0, 0.0), Vec3::new(1.0, 0.5, 0.0)].map(corner).to_vec();
+    let level = Level { error_meters: 0.0, vertices: 3, indices: vec![0, 1, 2] };
+    let piece = Piece {
+        name: text!("pin"),
+        layer: Layer::Sheet,
+        material: MaterialId(0),
+        fineness: 12,
+        vertices,
+        levels: vec![level],
+        runs: Vec::new(),
+        moves: Vec::new(),
+    };
+    Sculpt { bones: vec![bone], expressions: Vec::new(), pieces: vec![piece] }.to_file()
+}
+
+/// Asks for [`ball`] with each of `worn` on it.
+fn ask_worn(harness: &mut Harness<Bench>, baker: ActorRef<Baker>, worn: &[&[u8]]) -> Result<Asked<Baked>, Unheard> {
+    let form = harness.put(to_bytes(&ball(0.1))?)?;
+    let sculpts = worn.iter().map(|file| harness.put(file.to_vec())).collect::<Result<_, _>>()?;
+    harness.ask(baker, &Bake { form, sculpts, detail: DETAIL })
+}
+
+#[test]
+fn what_a_form_wears_comes_after_it_and_changes_its_key() -> Result<(), Unheard> {
+    // Catches a second sculpt that is never read, a box that holds the form alone, and two dresses that share a key and
+    // so a mesh. A baker that paces itself reads the files in slabs of their own.
+    let Ok(file) = worn(text!("root")) else {
+        panic!("a triangle is a sculpt");
+    };
+    for pace in [Pace::Eager, Pace::EachTick] {
+        let (mut harness, baker) = baking(pace, 512)?;
+        let mut keys = Vec::new();
+        for worn in [&[][..], &[&file[..]], &[&file, &file]] {
+            let asked = ask_worn(&mut harness, baker, worn)?;
+            harness.settle();
+            while !harness.state(baker)?.baking.is_empty() {
+                harness.advance(Duration::from_millis(8));
+                harness.settle_blocking();
+            }
+            let Answered::Yes(Baked::Made(form)) = harness.answer(asked)? else {
+                panic!("{pace:?}: a dressed ball bakes");
+            };
+
+            let layers: Vec<Layer> = form.parts.iter().map(|part| part.layer).collect();
+            let expected = iter::once(Layer::Solid).chain(worn.iter().map(|_| Layer::Sheet)).collect::<Vec<_>>();
+            assert_eq!(layers, expected, "{pace:?}");
+            assert_eq!(form.bounds.contains_point(Vec3::new(1.5, 0.0, 0.0)), !worn.is_empty(), "{pace:?}");
+            keys.push(form.key);
+        }
+        assert!(keys[0] != keys[1] && keys[1] != keys[2], "{pace:?}: {keys:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sculpt_that_does_not_fit_says_which_and_why() -> Result<(), Unheard> {
+    // Catches a refusal that comes only after the whole form is baked, or that names no file of the several worn.
+    let (Ok(fits), Ok(stranger)) = (worn(text!("root")), worn(text!("tail"))) else {
+        panic!("a triangle is a sculpt");
+    };
+    let mut torn = fits.clone();
+    torn.pop();
+    let refused = [(stranger, SculptRefused::Bone { bone: 0 }), (torn, SculptRefused::Unreadable)];
+    for (file, why) in refused {
+        let (mut harness, baker) = baking(Pace::Eager, 1)?;
+        let asked = ask_worn(&mut harness, baker, &[&fits, &file])?;
+        harness.settle();
+        assert!(harness.pump_one_blocking());
+        harness.settle();
+
+        assert_eq!(refusal(&harness.answer(asked)?), Some(BakeRefused::Sculpt { sculpt: 1, why }));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mesh_with_no_room_among_the_blobs_is_refused() -> Result<(), Unheard> {
+    // Catches a turn that fails for want of room, which would end the worker and say nothing of why.
+    let mut harness = cycling(1 << 14)?;
+    harness.add_root::<Baker>(&(), BakerConfig::default())?;
+    harness.settle();
+    let baker = harness.root::<Baker>();
+    let asked = ask(&mut harness, baker, &ball(0.1))?;
+    harness.settle_blocking();
+
+    assert!(matches!(refusal(&harness.answer(asked)?), Some(BakeRefused::TooLarge { bytes }) if bytes > 1 << 14));
+    Ok(())
+}
+
+#[test]
+fn a_baker_of_empty_slabs_does_not_begin() -> Result<(), Unheard> {
+    // Catches a bake that never ends, as each of its slabs does nothing.
+    let mut harness = cycling(1 << 20)?;
+    let begun = harness.add_root::<Baker>(&(), BakerConfig { pace: Pace::Eager, slab_cells: 0 });
+
+    assert!(matches!(begun, Err(Unheard::Refused(Refused::Began(_)))), "{begun:?}");
+    Ok(())
+}

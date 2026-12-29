@@ -1,0 +1,16 @@
+[package]
+name = "aethereal-ichor-rig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A character moved in fixed steps: dual quaternion skinning, planted feet, a lagging gaze, and hair and props on springs (ICDR-0001, ICDR-0003)"
+
+[dependencies]
+aethereal-data = { path = "../aethereal-data" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+aethereal-math = { path = "../aethereal-math" }
+libm = { workspace = true }
+
+[lints]
+workspace = true
