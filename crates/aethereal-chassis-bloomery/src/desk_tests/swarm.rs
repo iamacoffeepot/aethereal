@@ -7,8 +7,7 @@ use super::{key, report_demo_stages};
 use crate::tests::{Bench, desk_of, program, run};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    Desk, DeskNode, DrawerTab, FilesPaneNode, LensStripNode, RightPanelNode, StageLens, SwarmPaneNode, SwarmStageNode,
-    TitlebarNode,
+    Desk, DeskNode, DrawerTab, FilesPaneNode, RightPanelNode, StageLens, SwarmPaneNode, SwarmStageNode, TitlebarNode,
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Ref};
 use aethereal_bloomery_stage::{
@@ -44,6 +43,23 @@ fn send_sandbox(
 
 fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
     let _ = send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })?;
+    Ok(())
+}
+
+fn open_first_swarm_tab(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
+    click_desk_node(harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    harness.settle();
+    run(harness, 2);
+    let report = inspect(harness, desk)?;
+    let list_prefix = DeskNode::swarm(SwarmPaneNode::SwarmTabList).path().format_str();
+    let tab_path = report
+        .nodes
+        .iter()
+        .find(|node| node.interactive && !node.is_scroll && node.path.starts_with(list_prefix.as_str()))
+        .expect("expected at least one Swarm run tab in SwarmTabList")
+        .path
+        .clone();
+    let _ = send_sandbox(harness, desk, SandboxAction::ClickPath { path: tab_path })?;
     Ok(())
 }
 
@@ -525,8 +541,7 @@ fn desk_swarm_topology_board_lightbox_inspectors_and_files_branch_jump_audit_cle
     if !harness.state(desk)?.projects_sidebar_open {
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     }
-    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensSwarmTab))?;
-    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    open_first_swarm_tab(&mut harness, desk)?;
     harness.settle();
     run(&mut harness, 3);
 
@@ -803,8 +818,7 @@ fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visu
     harness.settle();
     run(&mut harness, 2);
 
-    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensSwarmTab))?;
-    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    open_first_swarm_tab(&mut harness, desk)?;
     harness.settle();
     run(&mut harness, 4);
 
@@ -983,8 +997,7 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     if !harness.state(desk)?.projects_sidebar_open {
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     }
-    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensSwarmTab))?;
-    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    open_first_swarm_tab(&mut harness, desk)?;
     harness.settle();
     run(&mut harness, 3);
 

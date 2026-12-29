@@ -158,10 +158,8 @@ impl Controls for Scratchpad {}
 aethereal_ui::view! { Scratchpad, ui,
     Column { name: scratchpad_root, style: board_root(self.theme()),
         Row { name: scratchpad_bar, style: top_bar(self.theme()),
-            Column { style: badge(self.theme()),
-                Text { style: badge_text(self.theme()), "Scratchpad" }
-            }
-            Text { style: path_text(self.theme()), "guests/scratchpad/src/lib.rs" }
+            Text { style: badge_text(self.theme()), "UI Scratchpad" }
+            Text { style: specimen_subtitle(self.theme()), "Isolated prototyping canvas · instant live reload" }
             Column { style: spacer }
             Text { style: specimen_subtitle(self.theme()), "Paint, Pin & X-Ray work live here" }
         }
@@ -170,14 +168,14 @@ aethereal_ui::view! { Scratchpad, ui,
             Column { style: canvas_inner,
                 Column { name: empty_specimen, style: specimen_card(self.theme(), 440.0),
                     Column { style: specimen_header(self.theme()),
-                        Text { style: specimen_title(self.theme()), "Isolated UI Corkboard" }
-                        Text { style: specimen_subtitle(self.theme()), "Zero blast radius on Desk · fast Sabi hot-reload" }
+                        Text { style: specimen_title(self.theme()), "UI Scratchpad" }
+                        Text { style: specimen_subtitle(self.theme()), "UI Scratchpad · Isolated prototyping canvas · instant live reload" }
                     }
                     Column { style: hairline(self.theme()) }
                     Column { style: specimen_body,
                         Text {
                             style: specimen_subtitle(self.theme()),
-                            "Ask Main to prototype layouts, controls, or side-by-side variants here using Bloomery's real widgets and theme tokens."
+                            "Ask Chat to prototype layouts, controls, or side-by-side variants safely here."
                         }
                     }
                 }

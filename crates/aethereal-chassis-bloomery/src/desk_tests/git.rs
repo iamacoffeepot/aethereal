@@ -102,22 +102,36 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     let active_branch = Str::copy_str(harness.state(desk)?.file_branch());
 
-    // 1. Unconfigured state: Pull / Push / Remove stay mounted in fixed positions (disabled rather than hidden).
+    // 1. Unconfigured state: compact single row `Git remote: None [Configure]` hides noisy Pull/Push/Remove controls.
     let unconfigured = inspect(&mut harness, desk)?;
-    for node in [
+    let configure_path = DeskNode::files(FilesPaneNode::GitConfigureBtn).path().format_str();
+    assert!(
+        unconfigured.nodes.iter().any(|item| item.path == configure_path),
+        "compact unconfigured Git row must mount Configure button",
+    );
+    assert!(
+        unconfigured.nodes.iter().any(|item| item.text.contains("Git remote: None")),
+        "compact unconfigured Git row must display `Git remote: None`",
+    );
+    for hidden_node in [
         DeskNode::files(FilesPaneNode::GitPullBtn),
         DeskNode::files(FilesPaneNode::GitPushBtn),
         DeskNode::files(FilesPaneNode::GitRemoveBtn),
-        DeskNode::files(FilesPaneNode::GitConfigureBtn),
     ] {
-        let path = node.path().format_str();
+        let path = hidden_node.path().format_str();
         assert!(
-            unconfigured.nodes.iter().any(|item| item.path == path),
-            "persistent Git control `{path}` must stay mounted when unconfigured",
+            !unconfigured.nodes.iter().any(|item| item.path == path),
+            "unconfigured compact Git row should hide `{path}` until configured",
         );
     }
     assert!(!harness.state(desk)?.git_can_sync(), "Pull/Push must be disabled when unconfigured");
     audit_all_four_themes(&mut harness, desk, "unconfigured")?;
+
+    // Typing into the file search box hides the Git remote section so search results get maximum vertical room.
+    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchInput), "cargo")?;
+    assert!(!harness.state(desk)?.show_git_remote_section(), "Git remote section must hide while searching");
+    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchClearBtn))?;
+    assert!(harness.state(desk)?.show_git_remote_section(), "Clearing search must restore Git remote section");
 
     // 2. Configuring state: open inline form, test embedded-credential validation error, then save clean config.
     click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
@@ -161,6 +175,16 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
     run(&mut harness, 3);
     assert!(harness.state(desk)?.git_is_configured(), "Desk must reflect configured remote from StageBus");
     assert!(harness.state(desk)?.git_can_sync(), "Pull/Push must enable when configured and idle");
+    let configured = inspect(&mut harness, desk)?;
+    for node in [
+        DeskNode::files(FilesPaneNode::GitPullBtn),
+        DeskNode::files(FilesPaneNode::GitPushBtn),
+        DeskNode::files(FilesPaneNode::GitRemoveBtn),
+        DeskNode::files(FilesPaneNode::GitConfigureBtn),
+    ] {
+        let path = node.path().format_str();
+        assert!(configured.nodes.iter().any(|item| item.path == path), "configured Git remote must mount `{path}`");
+    }
     assert_eq!(harness.state(desk)?.git_policy_badge_label(), "Materialize");
     assert!(harness.state(desk)?.git_status_label().as_str().contains("19be2e8"));
     audit_all_four_themes(&mut harness, desk, "configured-synced")?;

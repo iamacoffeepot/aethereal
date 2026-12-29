@@ -497,14 +497,7 @@ impl Desk {
     }
 
     pub fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_popovers();
-        self.set_active_lens(StageLens::Game, turn)?;
-        let _ = self.open_review.close();
-        self.refresh_review_view_cache();
-        let min_project = self.next_fresh_project_id();
-        self.send_stage_command(&StageBusCommand::CreateBlankStageAt { title: Str::empty(), min_project }, turn)?;
-        self.settle_focus();
-        Ok(())
+        self.create_blank_stage_impl(turn)
     }
 
     pub fn select_game_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -556,9 +549,7 @@ impl Desk {
     }
 
     pub fn set_queue_filter_current(&mut self) {
-        if !self.is_on_void() {
-            self.queue_filter = QueueFilter::CurrentProject;
-        }
+        self.queue_filter = QueueFilter::CurrentProject;
     }
 
     pub fn toggle_workers_section(&mut self) {

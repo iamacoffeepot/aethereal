@@ -37,18 +37,24 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                 }
             }
             Column { style: lens_tab_divider(self.theme) }
-            Column { style: lens_tab_shell(self.theme, self.is_swarm_lens_active()),
+            Column { show: self.has_open_swarm_tab(), style: lens_tab_shell(self.theme, self.is_swarm_lens_active()) { hover_background: self.sidebar_hover_bg() },
                 Column { style: lens_tab_top_bar(self.theme, self.is_swarm_lens_active()) }
                 Row { style: lens_tab_body,
                     Button {
                         name: lens_swarm_tab,
-                        style: lens_tab_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                        style: lens_tab_btn { hover_background: Colour::CLEAR, press_background: Colour::CLEAR },
                         click => self.select_swarm_lens(),
-                        Text { style: lens_tab_text(self.theme, self.is_swarm_lens_active()), "Swarm" }
+                        Text { style: lens_tab_text(self.theme, self.is_swarm_lens_active()), "{self.swarm_tab_label()}" }
+                    }
+                    Button {
+                        name: lens_swarm_close_btn,
+                        style: lens_tab_close_btn,
+                        click => self.close_swarm_lens(),
+                        Text { style: remove_x_text(self.theme), "×" }
                     }
                 }
             }
-            Column { style: lens_tab_divider(self.theme) }
+            Column { show: self.has_open_swarm_tab(), style: lens_tab_divider(self.theme) }
             Column { show: self.has_open_review_tab(), style: lens_tab_shell(self.theme, self.is_review_lens_active()) { hover_background: self.sidebar_hover_bg() },
                 Column { style: lens_tab_top_bar(self.theme, self.is_review_lens_active()) }
                 Row { style: lens_tab_body,

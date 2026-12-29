@@ -116,6 +116,8 @@ impl Desk {
     pub fn close_file_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_open.close();
         self.file_open_lines.clear();
+        let active_stage = self.active_stage_id();
+        self.drawer_cache.project_open_files.clear_for_project(active_stage);
         self.refresh_file_view_cache();
         if self.active_lens == StageLens::File {
             self.set_active_lens(StageLens::Game, turn)?;

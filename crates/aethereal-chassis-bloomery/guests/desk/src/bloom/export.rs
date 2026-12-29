@@ -28,9 +28,38 @@ impl Desk {
     pub fn bloom_export_subtitle(&self) -> Str {
         let builtin = self.active_export_builtin();
         if builtin.is_empty() {
-            Str::from_static("Package a bloom.toml project directory as a portable .bloom bundle.")
+            Str::from_static("Package a project directory containing bloom.toml as a portable .bloom bundle.")
         } else {
-            text!("Built-in '{builtin}' exports Play-Only directly; add a bloom.toml directory for Hybrid.")
+            text!(
+                "Built-in '{builtin}' exports Play-Only directly; select a project directory containing bloom.toml for Hybrid or Source."
+            )
+        }
+    }
+
+    /// Whether the active project is a new blank project with no files generated yet.
+    #[must_use]
+    pub fn bloom_export_is_blank_project(&self) -> bool {
+        !self.is_on_void() && self.active_stage_is_blank() && self.active_export_builtin().is_empty()
+    }
+
+    /// Friendly explanation shown in Export when the active project has no generated files yet.
+    #[must_use]
+    pub fn bloom_export_blank_message(&self) -> Str {
+        text!(
+            "No files in {} yet — describe what you want to build in Chat before exporting.",
+            self.active_export_title()
+        )
+    }
+
+    /// Concise 1-line helper description for the currently selected `.bloom` bundle mode.
+    #[must_use]
+    pub fn bloom_export_mode_description(&self) -> &'static str {
+        match self.bloom_export_effective_mode() {
+            BundleMode::PlayOnly => {
+                "Play-Only: Compiled runnable bundle — opens directly to play without exposing source."
+            }
+            BundleMode::Hybrid => "Hybrid: Runnable bundle plus full source — recipients can play and remix.",
+            BundleMode::SourceOnly => "Source: Source files and bloom.toml manifest only — smallest archive.",
         }
     }
 
@@ -44,7 +73,10 @@ impl Desk {
     #[must_use]
     pub fn bloom_export_output_draft(&self) -> String {
         let state = &self.drawer_cache.bloom_export;
-        if state.synced_stage == Some(self.active_stage_id()) && !state.output_path_draft.is_empty() {
+        let current_title = self.active_export_title();
+        let synced_same = state.synced_stage == Some(self.active_stage_id());
+        let title_matches = state.project_title == current_title;
+        if synced_same && title_matches && !state.output_path_draft.is_empty() {
             state.output_path_draft.clone()
         } else {
             format!("{}.bloom", self.active_export_slug())
@@ -125,14 +157,13 @@ impl Desk {
         }
     }
 
-    /// Active project slug used for default `.bloom` filenames.
-    fn active_export_slug(&self) -> String {
-        let active = self.active_stage_id();
-        if active.is_void() {
-            String::from("void")
-        } else {
-            active.pin_label().map_or_else(|| String::from("void"), |s| s.as_str().to_owned())
+    /// Active project human-readable slug used for default `.bloom` filenames (`bubble-shiba`, never `project-1`).
+    #[must_use]
+    pub fn active_export_slug(&self) -> String {
+        if self.active_stage_id().is_void() {
+            return String::from("void");
         }
+        slugify_project_title(&self.active_export_title())
     }
 
     /// Active project human title for the Export tab header.
@@ -156,7 +187,19 @@ impl Desk {
     /// Syncs `drawer_cache.bloom_export` to the currently active stage if it changed.
     pub fn sync_bloom_export_to_active_stage(&mut self) {
         let stage = self.active_stage_id();
+        let current_title = self.active_export_title();
         if self.drawer_cache.bloom_export.synced_stage == Some(stage) {
+            if self.drawer_cache.bloom_export.project_title != current_title {
+                let prev_default =
+                    format!("{}.bloom", slugify_project_title(&self.drawer_cache.bloom_export.project_title));
+                let next_default = format!("{}.bloom", slugify_project_title(&current_title));
+                let unchanged_default = self.drawer_cache.bloom_export.output_path_draft.is_empty()
+                    || self.drawer_cache.bloom_export.output_path_draft == prev_default;
+                if unchanged_default {
+                    self.drawer_cache.bloom_export.output_path_draft = next_default;
+                }
+                self.drawer_cache.bloom_export.project_title = current_title;
+            }
             return;
         }
         let slug = self.active_export_slug();
@@ -312,5 +355,44 @@ impl Desk {
                 state.status = format!("export_bloom failed: {other:?}");
             }
         }
+    }
+}
+
+/// Converts a human project title (e.g. `"Bubble Shiba"`, `"Color Pad!"`) into a clean kebab-case `.bloom` filename
+/// stem (`"bubble-shiba"`, `"color-pad"`).
+#[must_use]
+pub fn slugify_project_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut pending_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+            pending_dash = false;
+        } else if !out.is_empty() {
+            pending_dash = true;
+        }
+    }
+
+    if out.is_empty() {
+        String::from("project")
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod slug_tests {
+    use super::slugify_project_title;
+
+    #[test]
+    fn slugify_project_title_turns_human_names_into_clean_bloom_stems() {
+        // Catches Export leaking internal `project-1.bloom` slugs instead of human-readable project filenames.
+        assert_eq!(slugify_project_title("Bubble Shiba"), "bubble-shiba");
+        assert_eq!(slugify_project_title("Amber Kitsune"), "amber-kitsune");
+        assert_eq!(slugify_project_title("Color Pad! (v2)"), "color-pad-v2");
+        assert_eq!(slugify_project_title("   "), "project");
     }
 }
