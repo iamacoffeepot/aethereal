@@ -1,0 +1,15 @@
+[package]
+name = "aethereal-ichor-sdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A character as a plain document of signed distance shapes, bones, and ribbons, the field it describes, and the ground it stands on (ICDR-0001)"
+
+[dependencies]
+aethereal-data = { path = "../aethereal-data" }
+aethereal-math = { path = "../aethereal-math" }
+libm = { workspace = true }
+
+[lints]
+workspace = true

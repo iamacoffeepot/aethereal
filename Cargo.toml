@@ -23,6 +23,9 @@ members = [
     "crates/aethereal-guest-build",
     "crates/aethereal-http",
     "crates/aethereal-hub",
+    "crates/aethereal-ichor-mesh",
+    "crates/aethereal-ichor-rig",
+    "crates/aethereal-ichor-sdf",
     "crates/aethereal-lattice",
     "crates/aethereal-library",
     "crates/aethereal-link",
@@ -81,6 +84,9 @@ default-members = [
     "crates/aethereal-guest-build",
     "crates/aethereal-http",
     "crates/aethereal-hub",
+    "crates/aethereal-ichor-mesh",
+    "crates/aethereal-ichor-rig",
+    "crates/aethereal-ichor-sdf",
     "crates/aethereal-lattice",
     "crates/aethereal-library",
     "crates/aethereal-link",
@@ -127,6 +133,7 @@ exclude = [
     "crates/aethereal-chassis-headless/guests/session-reactor",
     "crates/aethereal-chassis-headless/guests/session-view",
     "crates/aethereal-chassis-headless/guests/view",
+    "crates/aethereal-ichor-mesh/guests/bake",
     "fuzz",
     "tools/analyse-bloomery",
 ]
@@ -198,6 +205,16 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
+# Baking whole forms at millimetre resolution takes minutes unoptimized.
+[profile.dev.package.aethereal-ichor-mesh]
+opt-level = 3
+
+[profile.dev.package.aethereal-ichor-sdf]
+opt-level = 3
+
+[profile.dev.package.aethereal-math]
 opt-level = 3
 
 # Hot graph-resolution crates exercised by `xtask affected` checks on every PR: optimizing them keeps `xtask`

@@ -1,0 +1,37 @@
+[package]
+name = "aethereal-ichor-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A character's solids and ribbons, and the ground, baked into skinned meshes a slab at a time, and the actors that bake them (ICDR-0001, ICDR-0002)"
+
+[features]
+default = ["host"]
+# What runs the bakes (ADR-0059: `run(with = "host")`): without it the crate is its mail, its actors as markers, and
+# the extraction, which is plain functions of a field and names no actor, so a guest links only what it calls.
+host = ["dep:aethereal-substrate"]
+# Builds the guest that bakes on wasm32 for the test that holds it to the native bytes (ICDR-0001). A test's alone.
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+aethereal-math = { path = "../aethereal-math" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+libm = { workspace = true }
+# A sculpt's file is deflated, as the archive of `aethereal-bloomery-tree` is.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+# The test of the bytes bakes on wasm32 in a guest, whose types it names, on the chassis that runs guests.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
+aethereal-guest-ichor-bake = { path = "guests/bake" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

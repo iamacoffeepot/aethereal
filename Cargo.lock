@@ -618,6 +618,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-guest-ichor-bake"
+version = "0.0.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-ichor-mesh",
+ "aethereal-ichor-sdf",
+]
+
+[[package]]
 name = "aethereal-guest-program"
 version = "0.0.0"
 dependencies = [
@@ -713,6 +723,41 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-tcp",
  "aethereal-tools",
+]
+
+[[package]]
+name = "aethereal-ichor-mesh"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-chassis-headless",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-guest-ichor-bake",
+ "aethereal-ichor-sdf",
+ "aethereal-math",
+ "aethereal-substrate",
+ "libm",
+ "miniz_oxide 0.9.1",
+]
+
+[[package]]
+name = "aethereal-ichor-rig"
+version = "0.1.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-ichor-sdf",
+ "aethereal-math",
+ "libm",
+]
+
+[[package]]
+name = "aethereal-ichor-sdf"
+version = "0.1.0"
+dependencies = [
+ "aethereal-data",
+ "aethereal-math",
+ "libm",
 ]
 
 [[package]]
