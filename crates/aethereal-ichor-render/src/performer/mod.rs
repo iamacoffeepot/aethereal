@@ -1,0 +1,231 @@
+//! What draws one entity, or the ground (ICDR-0001, ICDR-0004).
+
+#[cfg(feature = "host")]
+mod fineness;
+#[cfg(feature = "host")]
+mod fitting;
+#[cfg(feature = "host")]
+mod host;
+#[cfg(feature = "host")]
+mod lens;
+#[cfg(feature = "host")]
+mod part;
+mod state;
+
+use crate::stage::Studio;
+use crate::{CharacterRefused, EntityId, Material, Stage};
+#[cfg(feature = "host")]
+use aethereal_actor::{Answered, Beginning, Fault, Tick, Turn};
+use aethereal_actor::{Bytes, Reply, actor};
+use aethereal_data::{Bound, Plain};
+#[cfg(feature = "host")]
+use aethereal_ichor_mesh::{Baked, Baker};
+use aethereal_ichor_rig::{Contact, Intent};
+use aethereal_ichor_sdf::RigidPose;
+use aethereal_math::{Aabb, Vec3};
+#[cfg(feature = "host")]
+use aethereal_render::Renderer;
+#[cfg(feature = "host")]
+use aethereal_render::mesh::Meshed;
+#[cfg(feature = "host")]
+use aethereal_render::placement::Placed;
+#[cfg(feature = "host")]
+use aethereal_render::storage::Stored;
+#[cfg(feature = "host")]
+use aethereal_render::uniforms::Uniformed;
+#[cfg(feature = "host")]
+pub use lens::Lens;
+use state::{Act, Next, Underfoot};
+
+/// What a [`Performer`] begins with.
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "aether.ichor.render.performer_config")]
+pub struct PerformerConfig {
+    pub role: Role,
+    pub studio: Studio,
+    /// The ground that is drawn as it begins.
+    pub floor: Floor,
+    pub vantage: Vantage,
+}
+
+/// Where the scene is seen from, as far as how finely a thing is drawn goes. Told to every performer as it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.ichor.render.vantage")]
+pub struct Vantage {
+    pub eye: Vec3,
+    /// How wide a pixel is on what is a metre away, in metres.
+    pub pixel_ratio: f32,
+}
+
+/// Whom a performer plays.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+pub enum Role {
+    Entity { entity: EntityId, at: RigidPose },
+    Ground,
+}
+
+/// The ground a rig stands on. Told to every performer as it is swapped in.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.ichor.render.floor")]
+pub enum Floor {
+    /// The level plane at height 0.
+    Level,
+    /// A `Terrain`, as plain data.
+    Terrain(Bytes),
+}
+
+/// Asks a performer to be drawn as `costume` says. Answered with [`Performed`] once it is.
+#[derive(Debug, Clone, PartialEq, Bound)]
+#[kind(name = "aether.ichor.render.perform")]
+pub struct Perform {
+    pub costume: Costume,
+}
+
+/// What a performer is drawn from: a character for an entity, and a terrain for the ground.
+#[derive(Debug, Clone, PartialEq, Bound)]
+pub enum Costume {
+    Character(Box<crate::Character>),
+    Ground { terrain: Bytes, materials: Vec<Material> },
+}
+
+/// What [`Perform`] is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.ichor.render.performed")]
+pub enum Performed {
+    Drawn,
+    Refused(CharacterRefused),
+}
+
+/// Tells a performer that its entity left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.exit")]
+pub struct Exit;
+
+/// Told to the stage at each `Tick`: where an entity is, for the key light's shadow to cover, and its soles, for the
+/// ground to darken beneath.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.ichor.render.footprint")]
+pub struct Footprint {
+    pub entity: EntityId,
+    pub bounds: Aabb,
+    pub soles: Vec<Contact>,
+}
+
+/// Told to the stage in the turn that swaps the ground in.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.ichor.render.ground_laid")]
+pub struct GroundLaid {
+    pub terrain: Bytes,
+}
+
+/// Which fitting a bake, or a thing the renderer was asked for, is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ichor.render.sewing")]
+pub struct Sewing {
+    number: u64,
+    what: Piece,
+}
+
+/// One thing an entity is drawn from. A part is a place among the baked form's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Piece {
+    Bake,
+    Entity,
+    Palette,
+    Rows,
+    Mesh(u32),
+    Deltas(u32),
+    Shown(u32),
+    /// The indirect records of a part with several levels.
+    Records(u32),
+    Placement(u32),
+    /// What casts of a part with several levels: it is drawn coarser than what is seen.
+    Casting(u32),
+}
+
+/// Draws one entity, or the ground: it holds its meshes, its materials, its pose, and its rig, which it steps at each
+/// `Tick`.
+#[derive(Bound)]
+#[kind(name = "aether.ichor.render.performer")]
+pub struct Performer {
+    role: Role,
+    studio: Studio,
+    underfoot: Underfoot,
+    vantage: Vantage,
+    /// What it was last told to do, held until the next.
+    intent: Intent,
+    /// What of the time that has passed was too short for a step.
+    spare_nanos: u64,
+    act: Act,
+    next: Next,
+    /// The number of the next fitting.
+    fittings: u64,
+}
+
+#[actor(parent = Stage, key = u64, depends(Renderer, Baker), run(with = "host"))]
+impl Performer {
+    fn begin(config: PerformerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self::handle_begin(&config, turn))
+    }
+
+    #[request]
+    fn perform(&mut self, perform: Perform, turn: &mut Turn<'_, Self>) -> Result<Reply<Performed>, Fault> {
+        self.handle_perform(perform, turn)
+    }
+
+    #[on]
+    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_tick(&tick, turn)
+    }
+
+    #[tell]
+    fn direct(&mut self, intent: Intent) -> Result<(), Fault> {
+        self.handle_direct(intent);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn floor(&mut self, floor: Floor, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_floor(&floor, turn)
+    }
+
+    #[tell]
+    fn vantage(&mut self, vantage: Vantage) -> Result<(), Fault> {
+        self.handle_vantage(vantage);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn exit(&mut self, _: Exit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+
+    #[answer]
+    fn baked(&mut self, mail: (Answered<Baked>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_baked(mail, turn)
+    }
+
+    #[answer]
+    fn meshed(&mut self, mail: (Answered<Meshed>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_meshed(mail, turn)
+    }
+
+    #[answer]
+    fn stored(&mut self, mail: (Answered<Stored>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_stored(mail, turn)
+    }
+
+    #[answer]
+    fn uniformed(&mut self, mail: (Answered<Uniformed>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_uniformed(mail, turn)
+    }
+
+    #[answer]
+    fn placed(&mut self, mail: (Answered<Placed>, Sewing), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_placed(mail, turn)
+    }
+}

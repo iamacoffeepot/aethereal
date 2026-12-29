@@ -65,6 +65,34 @@ const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo
 const ADDRESSED_WITHOUT_HOST: [&str; 4] =
     ["aethereal-bloomery-acp", "aethereal-bloomery-build", "aethereal-render", "aethereal-wasi"];
 
+/// The lint of the capability crates a wasm guest names for their mail, and of Ichor's as the Sabi base packs them, each
+/// built without `host` as a guest builds it.
+const GUEST_NAMED_LINT: &[&str] = &[
+    "clippy",
+    "-p",
+    "aethereal-render",
+    "-p",
+    "aethereal-window",
+    "-p",
+    "aethereal-pace",
+    "-p",
+    "aethereal-bloomery-acp",
+    "-p",
+    "aethereal-bloomery-build",
+    "-p",
+    "aethereal-wasi",
+    "-p",
+    "aethereal-ichor-mesh",
+    "-p",
+    "aethereal-ichor-render",
+    "--no-default-features",
+    "--target",
+    "wasm32-unknown-unknown",
+    "--",
+    "-D",
+    "warnings",
+];
+
 /// Capability crate whose guest-addressable actor marker lives behind `mail` so view/reactor bundles can still depend
 /// on its bare vocabulary without the actor runtime (ADR-0006, ADR-0065).
 const REACTOR_MAIL_PACKAGE: &str = "aethereal-bloomery-reactor";
@@ -134,30 +162,7 @@ impl Job {
                     env: NO_ENV,
                 },
                 // Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001).
-                LintStep {
-                    args: &[
-                        "clippy",
-                        "-p",
-                        "aethereal-render",
-                        "-p",
-                        "aethereal-window",
-                        "-p",
-                        "aethereal-pace",
-                        "-p",
-                        "aethereal-bloomery-acp",
-                        "-p",
-                        "aethereal-bloomery-build",
-                        "-p",
-                        "aethereal-wasi",
-                        "--no-default-features",
-                        "--target",
-                        "wasm32-unknown-unknown",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ],
-                    env: NO_ENV,
-                },
+                LintStep { args: GUEST_NAMED_LINT, env: NO_ENV },
                 // Reactor mail interface an actor guest addresses without the host runtime (ADR-0006, ADR-0065).
                 LintStep {
                     args: &[

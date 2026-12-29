@@ -5,6 +5,7 @@ use crate::failure::Failure;
 use sabi_contracts::Digest;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 /// A graph patched to build a base layer, and what the patch changed.
@@ -12,42 +13,36 @@ use std::path::{Path, PathBuf};
 pub struct Patched {
     /// The graph.
     pub graph: Value,
-    /// The id of each crate dropped as a root: one no other crate depends on.
+    /// The id of each crate dropped: the roots, which no other crate depends on, then the crate left out.
     pub dropped: Vec<String>,
     /// The id of each crate that was a `cdylib` as well as a library, built now as the library alone.
     pub stripped: Vec<String>,
 }
 
 /// `graph` patched to build only the libraries its roots depend on: each root, a crate no other crate depends on such as
-/// the module the graph was made for, is dropped, and a library a dependency declares as a `cdylib` too has that type
+/// the seed the graph was made for, is dropped, then the crate rustc names `left_out`, which only a root may depend on. A
+/// library a dependency declares as a `cdylib` too has that type
 /// stripped, so Sabi packs it as a library rather than linking it as a module.
 ///
 /// # Errors
 ///
 /// Why the graph cannot be patched: it holds no `crates` array, a crate has no `id`, a dependency is only a `cdylib`,
-/// or nothing is left once the roots are dropped.
-pub fn patch(mut graph: Value) -> Result<Patched, Failure> {
+/// `left_out` is not in it or a library of it depends on that, or nothing is left once those are dropped.
+pub fn patch(mut graph: Value, left_out: &str) -> Result<Patched, Failure> {
     let crates = graph
         .get_mut("crates")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| Failure::new("the build graph holds no `crates` array"))?;
-    let mut used = BTreeSet::new();
-    for krate in crates.iter() {
-        for dep in krate.get("deps").and_then(Value::as_array).into_iter().flatten() {
-            used.insert(text(dep, "id")?.to_owned());
-        }
+    let (mut kept, mut dropped) = without_roots(mem::take(crates))?;
+    let left = kept.iter().position(|krate| krate.get("crate_name").and_then(Value::as_str) == Some(left_out));
+    let Some(left) = left else {
+        return Err(Failure::new(format_args!("refused crate={left_out}: the build graph holds no such library")));
+    };
+    let id = text(&kept.remove(left), "id")?.to_owned();
+    if depended_on(&kept)?.contains(&id) {
+        return Err(Failure::new(format_args!("refused crate={left_out}: a packed library depends on it")));
     }
-
-    let mut dropped = Vec::new();
-    let mut kept = Vec::with_capacity(crates.len());
-    for krate in crates.drain(..) {
-        let id = text(&krate, "id")?.to_owned();
-        if used.contains(&id) {
-            kept.push(krate);
-        } else {
-            dropped.push(id);
-        }
-    }
+    dropped.push(id);
     if kept.is_empty() {
         return Err(Failure::new("the build graph holds no library once its roots are dropped"));
     }
@@ -73,6 +68,30 @@ pub fn patch(mut graph: Value) -> Result<Patched, Failure> {
     *crates = kept;
 
     Ok(Patched { graph, dropped, stripped })
+}
+
+/// `crates` with those no other depends on taken out, and the id of each taken.
+fn without_roots(crates: Vec<Value>) -> Result<(Vec<Value>, Vec<String>), Failure> {
+    let used = depended_on(&crates)?;
+    let mut dropped = Vec::new();
+    let mut kept = Vec::with_capacity(crates.len());
+    for krate in crates {
+        let id = text(&krate, "id")?.to_owned();
+        if used.contains(&id) {
+            kept.push(krate);
+        } else {
+            dropped.push(id);
+        }
+    }
+
+    Ok((kept, dropped))
+}
+
+/// The id of each crate that one of `crates` depends on.
+fn depended_on(crates: &[Value]) -> Result<BTreeSet<String>, Failure> {
+    let deps = crates.iter().filter_map(|krate| krate.get("deps").and_then(Value::as_array)).flatten();
+
+    deps.map(|dep| text(dep, "id").map(str::to_owned)).collect()
 }
 
 /// One crate of a graph, as packing reads it.
