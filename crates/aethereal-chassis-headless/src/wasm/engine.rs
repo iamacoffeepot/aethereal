@@ -19,7 +19,9 @@
 use crate::WorkerStack;
 use std::error::Error;
 use std::fmt;
-use wasmtime::{Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, ProfilingStrategy};
+use wasmtime::{
+    Config, Engine, InstanceAllocationStrategy, OptLevel, PoolingAllocationConfig, ProfilingStrategy, RegallocAlgorithm,
+};
 
 /// The bytes of a WebAssembly page: what a linear memory grows by.
 const PAGE_BYTES: usize = 1 << 16;
@@ -48,6 +50,11 @@ const MOST_THROUGHPUT_INSTANCE_BYTES: usize = 16 << 20;
 /// The address space a 32-bit memory can reach: what a throughput engine's memory reserves on a 64-bit host, so its
 /// loads and stores need no bounds check of their own.
 const MEMORY_RESERVATION_BYTES: u64 = 1 << 32;
+
+/// Pooled linear-memory slots reserved per concurrent instance on engines with `wasm_exceptions(true)`: one for the
+/// module's own linear memory (`max_memories_per_module(1)`) and one for the store's lazy WebAssembly exception GC
+/// heap (`MemoryKind::GcHeap`), which Wasmtime allocates out of the same `MemoryPool`.
+const MEMORIES_PER_EXCEPTION_SLOT: u32 = 2;
 
 /// Whether an engine's code checks its epoch, so a store of it can be cancelled from another thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +142,7 @@ pub fn engine(
             let bounded_slots = slots.max(1);
             let mut pool = PoolingAllocationConfig::new();
             pool.total_core_instances(bounded_slots)
-                .total_memories(bounded_slots)
+                .total_memories(bounded_slots.saturating_mul(MEMORIES_PER_EXCEPTION_SLOT))
                 .total_tables(bounded_slots)
                 .total_gc_heaps(bounded_slots)
                 .table_elements(table_elements)
@@ -225,7 +232,7 @@ pub fn throughput_engine(
         let slots = slots.max(1);
         let mut pool = PoolingAllocationConfig::new();
         pool.total_core_instances(slots)
-            .total_memories(slots)
+            .total_memories(slots.saturating_mul(MEMORIES_PER_EXCEPTION_SLOT))
             .total_tables(slots)
             .total_gc_heaps(slots)
             .max_memories_per_module(1)
@@ -241,11 +248,12 @@ pub fn throughput_engine(
     Engine::new(&config).map_err(|error| Unstarted::new(executor, format!("{error:#}")))
 }
 
-/// A guest engine, for actor guests: it checks its epoch, maps each instance as it is made, and disables exception
-/// handling and the GC infrastructure and proposals Cargo's `gc` feature enables, which only the deterministic and
-/// throughput profiles take for WebAssembly exception handling. It names its code to `profiler` and omits native OS
-/// unwind tables on non-Windows hosts whenever `profiler` is [`ProfilingStrategy::None`], keeping them when an
-/// external OS profiler is requested or when targeting Windows.
+/// A guest engine, for actor guests: it checks its epoch, maps each instance as it is made, uses Cranelift's fast
+/// compile profile (`OptLevel::None` with `RegallocAlgorithm::SinglePass`) so hot-reloaded guest modules compile in
+/// a fraction of the time while `throughput_engine` keeps full `OptLevel::Speed` for Sabi compiler passes, and
+/// disables exception handling and the GC infrastructure and proposals Cargo's `gc` feature enables. It names its
+/// code to `profiler` and omits native OS unwind tables on non-Windows hosts whenever `profiler` is
+/// [`ProfilingStrategy::None`], keeping them when an external OS profiler is requested or when targeting Windows.
 ///
 /// # Errors
 ///
@@ -258,6 +266,8 @@ pub fn guest_engine(profiler: ProfilingStrategy) -> wasmtime::Result<Engine> {
         .wasm_gc(false)
         .wasm_function_references(false)
         .gc_support(false)
+        .cranelift_opt_level(OptLevel::None)
+        .cranelift_regalloc_algorithm(RegallocAlgorithm::SinglePass)
         .native_unwind_info(needs_native_unwind_info(cfg!(windows), profiler))
         .profiler(profiler);
 
@@ -797,5 +807,71 @@ mod tests {
             panic!("advanced epoch must interrupt");
         };
         assert_eq!(err.downcast_ref::<Trap>(), Some(&Trap::Interrupt));
+    }
+
+    /// A minimal module declaring both a 1-page linear memory and a WebAssembly exception (`tag` + `try_table` +
+    /// `throw`) so instantiating and calling `run` allocates both a linear memory slot and a lazy GC heap memory slot.
+    fn throwing_memory_module() -> Vec<u8> {
+        let types = vector(&[vec![0x60, 1, 0x7f, 0], vec![0x60, 0, 1, 0x7f]]);
+        let functions = vector(&[vec![1]]);
+        let memories = vector(&[vec![0x00, 0x01]]);
+        let tags = vector(&[vec![0x00, 0x00]]);
+        let exports = vector(&[[name("run"), vec![0, 0]].concat()]);
+        let body = vec![
+            0x00, 0x02, 0x7f, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x41, 42, 0x08, 0x00, 0x0b, 0x41, 0x00, 0x0b, 0x0b,
+        ];
+        let bodies = vector(&[[leb(body.len()), body].concat()]);
+
+        [
+            b"\0asm\x01\0\0\0".to_vec(),
+            wasm_section(1, &types),
+            wasm_section(3, &functions),
+            wasm_section(5, &memories),
+            wasm_section(13, &tags),
+            wasm_section(7, &exports),
+            wasm_section(10, &bodies),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn pooled_engines_allow_full_concurrency_when_instances_use_linear_memory_and_exceptions() {
+        // Catches `total_memories(slots)` exhausting memory stripe 0 when `slots` concurrent instances each hold a
+        // linear memory and allocate a lazy GC heap for WebAssembly exceptions (as parallel Sabi `analyse` + `emit`
+        // runs do).
+        let slots: u32 = 4;
+        let wasm = throwing_memory_module();
+        let throughput = throughput_engine("test", Epochs::Interrupt, false, memory_bound(1 << 20), 1 << 20, slots)
+            .unwrap_or_else(|unstarted| panic!("{unstarted}"));
+        let deterministic = engine(
+            "test",
+            memory_bound(1 << 20),
+            DEFAULT_WASM_STACK_BYTES,
+            Allocation::Pooled { slots, table_elements: 1_024 },
+        )
+        .unwrap_or_else(|unstarted| panic!("{unstarted}"));
+
+        for (label, eng, metered) in [("throughput", &throughput, false), ("deterministic", &deterministic, true)] {
+            let module = Module::new(eng, &wasm).unwrap_or_else(|error| panic!("{label} compiles: {error:#}"));
+            let mut live = Vec::with_capacity(usize::try_from(slots).unwrap_or(4));
+            for slot in 0..slots {
+                let mut store = Store::new(eng, ());
+                ride_epochs(&mut store);
+                if metered {
+                    assert!(store.set_fuel(1_000_000).is_ok());
+                }
+                let instance = Instance::new(&mut store, &module, &[])
+                    .unwrap_or_else(|error| panic!("{label} slot {slot} instantiates: {error:#}"));
+                let run = instance
+                    .get_typed_func::<(), i32>(&mut store, "run")
+                    .unwrap_or_else(|error| panic!("{label} slot {slot} exports run: {error:#}"));
+                let answer = run
+                    .call(&mut store, ())
+                    .unwrap_or_else(|error| panic!("{label} slot {slot} catches exception: {error:#}"));
+                assert_eq!(answer, 42);
+                live.push((store, instance));
+            }
+            assert_eq!(live.len(), usize::try_from(slots).unwrap_or(4));
+        }
     }
 }
