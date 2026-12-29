@@ -1,5 +1,5 @@
 //! Pure, actor-free UI widgets, styles, theme palettes, syntax highlighting, diff review parsing, vector marks,
-//! and thread/tool-group models shared by Bloomery's `Desk` guest and UI scratchpads.
+//! and thread/tool-group models for Bloomery's `Desk` guest.
 
 #![forbid(unsafe_code)]
 

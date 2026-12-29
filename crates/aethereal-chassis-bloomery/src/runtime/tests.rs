@@ -1632,6 +1632,11 @@ pub mod booting {
         };
         assert!(screens.iter().any(|screen| screen.name == PinName::new("desk")), "Desk remains pinned");
         assert!(screens.iter().any(|screen| screen.name == PinName::new("void")), "VoidBackdrop remains pinned");
+        assert_eq!(
+            screens.len(),
+            3,
+            "only VoidBackdrop, Desk, and the healthy restored project should be pinned: {screens:?}"
+        );
         assert!(
             !screens.iter().any(|screen| screen.name == PinName::new("project-1")),
             "corrupt stage was skipped gracefully"
@@ -2201,9 +2206,9 @@ pub mod booting {
         use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
-        // Scratchpad::WASM publishes into Library cleanly, but does not export `bloomery.pong`, so PinScreen refuses
+        // Sandbox::WASM publishes into Library cleanly, but does not export `bloomery.pong`, so PinScreen refuses
         // with `Refused::NoHead` ("no code is published for `bloomery.pong`"), exercising handle_restore_pinned.
-        let seeded = seed_journal_with_stale_stage(&vault, crate::Scratchpad::WASM.to_vec(), true)?;
+        let seeded = seed_journal_with_stale_stage(&vault, crate::Sandbox::WASM.to_vec(), true)?;
 
         let mode = StubRebuildMode::Succeed {
             wasm: seeded.fresh_pong_ref,

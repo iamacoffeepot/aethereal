@@ -1,4 +1,4 @@
-//! Studio v5 layout styles, theme palettes, and Markdown prose tokens for Bloomery's Desk and UI scratchpads.
+//! Studio v5 layout styles, theme palettes, and Markdown prose tokens for Bloomery's Desk.
 
 mod agent;
 mod bloom;

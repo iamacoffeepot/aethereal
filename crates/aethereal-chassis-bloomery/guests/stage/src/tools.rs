@@ -312,7 +312,7 @@ mod tests {
         OfferStageTools, ProjectId, StageToolWorker, StageToolsChanged, StageToolsOffered, SubscribeStageTools,
         UnsubscribeStageTools, WithdrawStageTools,
     };
-    use crate::{BindStageActor, BoardStage, StageBus, StageBusConfig, StageGuest};
+    use crate::{BindStageActor, StageBus, StageBusConfig, StageGuest};
     use aethereal_actor::{
         Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
     };
@@ -497,14 +497,8 @@ mod tests {
         let mut harness = Harness::bare(engine)?;
         harness.settle();
         let bus = harness.root::<StageBus>();
-        harness.tell(
-            bus,
-            &BindStageActor { actor: keyed_root_path::<StageWorker>(1), stage: BoardStage::Project(ProjectId::new(1)) },
-        )?;
-        harness.tell(
-            bus,
-            &BindStageActor { actor: keyed_root_path::<StageWorker>(2), stage: BoardStage::Project(ProjectId::new(1)) },
-        )?;
+        harness.tell(bus, &BindStageActor { actor: keyed_root_path::<StageWorker>(1), stage: ProjectId::new(1) })?;
+        harness.tell(bus, &BindStageActor { actor: keyed_root_path::<StageWorker>(2), stage: ProjectId::new(1) })?;
         harness.settle();
         Ok(harness)
     }

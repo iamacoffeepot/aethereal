@@ -509,13 +509,6 @@ impl Desk {
         Ok(())
     }
 
-    pub fn select_scratchpad_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.set_active_lens(StageLens::Scratchpad, turn)?;
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
-    }
-
     pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.select_review_lens_impl(turn)
     }

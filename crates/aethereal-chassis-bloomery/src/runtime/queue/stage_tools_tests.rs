@@ -14,7 +14,7 @@ use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, Journa
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
-use aethereal_bloomery_stage::{BindStageActor, BoardStage, OfferStageTools, StageBus, StageGuest, StageToolsOffered};
+use aethereal_bloomery_stage::{BindStageActor, OfferStageTools, StageBus, StageGuest, StageToolsOffered};
 use aethereal_bloomery_views::{
     AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRescoped, AgentRole, AgentScope, AgentThoughtLevel,
 };
@@ -236,7 +236,7 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Isolated
     harness.add_root::<LivePianoStage>(&2, LiveStageConfig { version: 2 })?;
     harness.settle();
     let bus = harness.root::<StageBus>();
-    let project_one = BoardStage::Project(aethereal_bloomery_journal::ProjectId::new(1));
+    let project_one = aethereal_bloomery_journal::ProjectId::new(1);
     harness.tell(
         bus,
         &BindStageActor {

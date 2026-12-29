@@ -2215,42 +2215,42 @@ fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> 
 }
 
 #[test]
-fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() -> Result<(), Unheard> {
-    // Catches broken Scratchpad lens tab switching, missing StageBus pin override, leaked isolation preamble in the
-    // visible chat bubble, or missing Scratchpad context in outbound DeskRequested prompts.
+fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Result<(), Unheard> {
+    // Catches permanent extra tabs creeping into StageLensStrip or broken primary tab labels when switching between
+    // Void ("Canvas") and a project stage ("Stage").
     use aethereal_bloomery_desk::StageLens;
+    use aethereal_ui::InspectScreen;
 
     let mut harness = program()?;
-    report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    let strip_prefix = DeskNode::LensStrip(LensStripNode::StageLensStrip).path().format_str();
 
-    // 1. Click Scratchpad lens tab in the Stage Lens Strip.
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensScratchpadTab).path())?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Scratchpad);
-    assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "scratchpad");
+    let void_state = harness.state(desk)?;
+    assert_eq!(void_state.active_lens(), StageLens::Game);
+    assert_eq!(void_state.game_lens_tab_label(), "Canvas");
+    assert_eq!(void_state.inspect_stage_id().as_str(), "void");
+    let void_report = void_state.ui.inspect(&InspectScreen::default());
+    let void_tabs: Vec<&str> = void_report
+        .nodes
+        .iter()
+        .filter(|node| node.path.as_str().starts_with(strip_prefix.as_str()) && node.interactive)
+        .map(|node| node.text.as_str())
+        .collect();
+    assert_eq!(void_tabs, vec!["Canvas"], "Void lens strip must render only Canvas before instanced tabs open");
 
-    // 2. Submit a prompt while Scratchpad is active: DeskRequested gets the Scratchpad isolation context while the
-    //    visible user bubble keeps only what the user typed.
-    type_text(&mut harness, "prototype two card variants")?;
-    enter(&mut harness)?;
-    run(&mut harness, 3);
+    report_demo_stages(&mut harness)?;
+    let project_state = harness.state(desk)?;
+    assert_eq!(project_state.active_lens(), StageLens::Game);
+    assert_eq!(project_state.game_lens_tab_label(), "Stage");
+    let project_report = project_state.ui.inspect(&InspectScreen::default());
+    let project_tabs: Vec<&str> = project_report
+        .nodes
+        .iter()
+        .filter(|node| node.path.as_str().starts_with(strip_prefix.as_str()) && node.interactive)
+        .map(|node| node.text.as_str())
+        .collect();
+    assert_eq!(project_tabs, vec!["Stage"], "Project lens strip must render only Stage before instanced tabs open");
 
-    let after_send = harness.state(desk)?;
-    assert_eq!(after_send.stage_hub().agents.len(), 1, "first send promotes Pong's draft into a project agent");
-    let outbound = after_send.outbound_request_text(&Str::from_static("prototype two card variants"));
-    assert!(
-        outbound.as_str().contains("[Active lens: Scratchpad")
-            && outbound.as_str().contains("pinned as `scratchpad`")
-            && outbound.as_str().contains("prototype two card variants"),
-        "expected Scratchpad isolation context in outbound prompt, got: {}",
-        outbound.as_str(),
-    );
-    let user_msg = after_send.thread.messages().iter().find(|msg| msg.text.rope() == "prototype two card variants");
-    assert!(user_msg.is_some(), "visible user chat bubble must stay clean without the agent context preamble");
-
-    // 3. Return to Game lens cleanly via LensGameTab.
     click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensGameTab).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);

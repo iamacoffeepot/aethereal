@@ -132,24 +132,6 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Soft non-interactive borderless badge tag for static stage headers (such as `Scratchpad`).
-    pub stage_static_badge(theme: WorkbenchTheme) {
-        height: Length::Pixels(20.0),
-        padding: pad(8.0, 8.0, 0.0, 0.0),
-        radius: 5.0,
-        background: chrome(theme).chip_bg,
-        border: Border { width: 0.0, colour: Colour::CLEAR },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Label inside [`stage_static_badge`].
-    pub stage_static_badge_text(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 11.0,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
-    }
     /// Segmented `Diff | Live Preview` toggle container inside the Lens Strip and Review header.
     pub lens_mode_cluster(theme: WorkbenchTheme) {
         height: Length::Pixels(24.0),

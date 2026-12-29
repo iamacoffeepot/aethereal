@@ -113,20 +113,6 @@ pub const fn bundled_sandbox_wasm() -> Option<&'static [u8]> {
     }
 }
 
-/// Returns the compiled Scratchpad corkboard `.wasm` module (`Scratchpad`), when built with `bundled`.
-#[must_use]
-pub const fn bundled_scratchpad_wasm() -> Option<&'static [u8]> {
-    #[cfg(feature = "bundled")]
-    {
-        use aethereal_ui::DefaultPin;
-        Some(aethereal_bloomery_scratchpad::Scratchpad::WASM)
-    }
-    #[cfg(not(feature = "bundled"))]
-    {
-        None
-    }
-}
-
 /// Returns the compiled genesis tree programs `.wasm` bundle when built with `bundled`.
 #[must_use]
 pub const fn bundled_programs_wasm() -> Option<&'static [u8]> {
@@ -559,7 +545,6 @@ impl GenesisPreparer {
             insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
             insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
-            insert_bundled(&mut screens, "scratchpad", bundled_scratchpad_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
         } else {
             (None, None)
@@ -614,7 +599,6 @@ impl GenesisPreparer {
         insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
         insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
         insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
-        insert_bundled(&mut screens, "scratchpad", bundled_scratchpad_wasm());
 
         let input = BundledRefreshInput {
             current_release: req.current_release.as_ref(),

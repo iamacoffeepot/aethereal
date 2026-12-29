@@ -4,9 +4,7 @@
 #![allow(clippy::disallowed_methods, reason = "blocking bundle I/O actors run on host worker threads")]
 
 use crate::runtime::Platform;
-use crate::runtime::release::{
-    bundled_backdrop_wasm, bundled_pong_wasm, bundled_sandbox_wasm, bundled_scratchpad_wasm, bundled_shell_wasm,
-};
+use crate::runtime::release::{bundled_backdrop_wasm, bundled_pong_wasm, bundled_sandbox_wasm, bundled_shell_wasm};
 use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, actor};
 use aethereal_bloomery_bundle::fs::{pack_directory, read_bloom_file, write_bloom_file};
 use aethereal_bloomery_bundle::{
@@ -259,7 +257,6 @@ pub fn builtin_screen_wasm(name: &str) -> Option<&'static [u8]> {
     match name {
         "pong" => bundled_pong_wasm(),
         "sandbox" => bundled_sandbox_wasm(),
-        "scratchpad" => bundled_scratchpad_wasm(),
         "void" | "backdrop" => bundled_backdrop_wasm(),
         "desk" => bundled_shell_wasm(),
         _ => None,
@@ -348,7 +345,6 @@ pub fn builtin_screen_manifest(name: &str) -> Option<BloomManifest> {
     let (id, title, pin, kind, layer) = match name {
         "pong" => ("pong", "Pong", "pong", "bloomery.pong", BloomLayer::Board),
         "sandbox" => ("sandbox", "Particle Sandbox", "sandbox", "bloomery.sandbox", BloomLayer::Board),
-        "scratchpad" => ("scratchpad", "Scratchpad", "scratchpad", "bloomery.scratchpad", BloomLayer::Board),
         "void" | "backdrop" => ("void", "Void Backdrop", "void", "bloomery.void_backdrop", BloomLayer::Back),
         "desk" => ("desk", "Studio Desk", "desk", "bloomery.desk", BloomLayer::Top),
         _ => return None,
