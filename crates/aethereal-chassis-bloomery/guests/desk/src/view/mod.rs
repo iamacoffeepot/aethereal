@@ -28,9 +28,9 @@ use crate::Visibility;
 use crate::canvas::{InspectOverlay, MarkupCanvas, WindowResizeEdge};
 use crate::pins::TargetHighlight;
 use crate::styles::{
-    blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bloom_modal_scrim, compact_glyph_slot,
-    edge_handle_btn, edge_handle_content, edge_handle_dock, spacer, tip_box, tip_text, whole, win_corner_cap,
-    win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
+    blank_stage_canvas, bloom_modal_scrim, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock,
+    spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert, win_perimeter_cap_row,
+    win_perimeter_mid_row, workspace_body, workspace_frame,
 };
 use aethereal_lattice::controls::Lightbox;
 use aethereal_ui::prelude::*;
@@ -47,10 +47,12 @@ aethereal_ui::view! { Desk, ui,
                     self.blank_stage_top_pixels(),
                     self.blank_stage_width_pixels(),
                     self.blank_stage_height_pixels(),
-                ),
-                Row { show: self.show_blank_stage_hint(), style: blank_stage_hint_pill(self.theme),
-                    Text { style: blank_stage_hint_text(self.theme), "{self.blank_stage_hint_text()}" }
-                }
+                ) {
+                    background: self.blank_stage_backdrop_colour(),
+                    align_items: Alignment::Center,
+                    justify_content: Distribute::Center,
+                },
+                subview stage::BlankStageCard { show: self.show_blank_stage_hint() }
             }
         }
         MarkupCanvas {

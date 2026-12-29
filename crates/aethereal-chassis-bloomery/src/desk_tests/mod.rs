@@ -1325,7 +1325,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(2))
+        .child(Segment::Place(1))
         .child(Segment::Place(0));
     assert!(harness.state(desk)?.ui.laid(&archive_void).is_none(), "pinned Void project hides archive button");
 
@@ -1336,7 +1336,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(2))
+        .child(Segment::Place(1))
         .child(Segment::Place(0));
     click(&mut harness, &archive_sandbox)?;
     run(&mut harness, 2);
@@ -1409,7 +1409,7 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         void_state.ui.laid(&DeskNode::composer(ComposerNode::StageTransport).path()).is_none(),
         "Transport hidden on Void"
     );
-    assert_eq!(void_state.game_lens_tab_label(), "Void");
+    assert_eq!(void_state.game_lens_tab_label(), "Canvas");
 
     let titlebar = void_state
         .ui
@@ -2980,8 +2980,10 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         assert!(!fourth_presents.is_empty(), "30 Hz uniform upload must trigger a GPU frame present");
     }
 
-    // Switch Desk into the opaque Swarm stage overlay via the Stage Lens Strip -> VoidBackdrop pauses completely.
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensSwarmTab).path())?;
+    // Open an instanced Swarm overlay from the Right Swarm tab -> VoidBackdrop pauses completely.
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabSwarm).path())?;
+    let _ = pump_step(&mut harness, step_120hz);
+    click(&mut harness, &DeskNode::swarm(aethereal_bloomery_desk::SwarmPaneNode::SwarmNewDraftBtn).path())?;
     let _ = pump_step(&mut harness, step_120hz);
     assert!(!harness.state(void)?.is_visible(), "opaque Swarm overlay must pause VoidBackdrop");
 
@@ -3233,7 +3235,7 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(2))
+        .child(Segment::Place(1))
         .child(Segment::Place(0));
     click(&mut harness, &archive_stage1)?;
     run(&mut harness, 3);
@@ -3320,5 +3322,120 @@ fn draft_first_send_forwards_xray_pins_before_clearing_markup() -> Result<(), Un
         prompt.as_str().contains("[Viewport markup]") && prompt.as_str().contains("Brighten this button"),
         "Draft first send must forward `[Viewport markup]` pins into `AgentCreated.initial_prompt`, got: {prompt:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::{DrawerTab, ExportPaneNode, FilesPaneNode, StageLens, SwarmPaneNode, SwarmStageNode};
+    use aethereal_ui::ItemKey;
+    use std::path::Path;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // 1. Flat Projects Sidebar: zero child sub-rows, Void pinned with divider, and Stage lens on user projects.
+    let initial = harness.state(desk)?;
+    assert_eq!(initial.game_lens_tab_label(), "Stage");
+    assert!(initial.titlebar_breadcrumb_label().as_str().ends_with(" / Stage"));
+    assert!(!initial.has_open_swarm_tab(), "Swarm center tab is instanced and absent by default");
+    assert!(
+        initial.ui.laid(&DeskNode::LensStrip(LensStripNode::LensSwarmTab).path()).is_none(),
+        "Center lens strip must not show a permanent dead-end Swarm tab",
+    );
+    for project in initial.active_project_items() {
+        assert!(project.subtabs.is_empty(), "Projects sidebar must be flat with no duplicated sub-rows");
+        assert_eq!(project.show_divider_after, project.id.is_void(), "Void gets hairline divider below it");
+    }
+
+    // 2. Instanced Swarm Draft tab: opening `+` in Right Swarm spawns closable center tab; closing returns to Stage.
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabSwarm).path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::swarm(SwarmPaneNode::SwarmNewDraftBtn).path())?;
+    run(&mut harness, 2);
+    {
+        let state = harness.state(desk)?;
+        assert!(state.has_open_swarm_tab(), "Creating a Swarm draft must open an instanced center Swarm tab");
+        assert_eq!(state.active_lens, StageLens::Swarm);
+        assert!(
+            state.ui.laid(&DeskNode::LensStrip(LensStripNode::LensSwarmTab).path()).is_some(),
+            "Instanced Swarm center tab must appear in lens strip",
+        );
+        assert!(
+            state.ui.laid(&DeskNode::swarm_stage(SwarmStageNode::SwarmTopologyFlow).path()).is_some(),
+            "Swarm topology preview must render in center stage",
+        );
+    }
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensSwarmCloseBtn).path())?;
+    run(&mut harness, 2);
+    {
+        let state = harness.state(desk)?;
+        assert!(!state.has_open_swarm_tab(), "Closing instanced Swarm tab removes it from lens strip");
+        assert_eq!(state.active_lens, StageLens::Game, "Closing Swarm tab returns cleanly to Stage");
+    }
+
+    // 3. Create a new blank project -> auto-switches Right Panel to Chat, renders BlankStageCard,
+    //    scopes Files empty (never leaking host branches), and uses slugified Export filename.
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
+    run(&mut harness, 3);
+    {
+        let state = harness.state(desk)?;
+        assert_eq!(state.drawer_tab, DrawerTab::Chat, "+ New blank project must auto-switch Right Panel to Chat");
+        assert!(state.active_stage_is_blank(), "new project must be blank");
+        assert!(state.show_blank_stage_starter_ideas(), "blank project shows starter idea chips");
+        assert!(state.files_project_is_empty(), "blank project Files pane must show scoped empty state");
+        assert!(!state.show_git_remote_section(), "blank project hides Git remote section until files exist");
+        assert!(
+            !state.bloom_export_output_draft().as_str().contains("project-"),
+            "Export path must use human slug, got `{}`",
+            state.bloom_export_output_draft(),
+        );
+        assert!(
+            Path::new(state.bloom_export_output_draft().as_str())
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bloom")),
+            "Export path must end with `.bloom`, got `{}`",
+            state.bloom_export_output_draft(),
+        );
+    }
+
+    // Open Files and Export tabs on the blank project to verify clean empty states.
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
+    run(&mut harness, 2);
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::files(FilesPaneNode::FilesEmptyProjectCard).path()).is_some(),
+        "Blank project Files pane must render FilesEmptyProjectCard",
+    );
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabExport).path())?;
+    run(&mut harness, 2);
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::export(ExportPaneNode::BloomExportBlankNotice).path()).is_some(),
+        "Blank project Export pane must render BloomExportBlankNotice",
+    );
+
+    // 4. Archive the active blank project -> 1-click Undo toast restores it immediately.
+    let blank_index = harness.state(desk)?.active_project_items().len() - 1;
+    let blank_id = harness.state(desk)?.active_stage_id();
+    let archive_blank = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(blank_index as u64)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1))
+        .child(Segment::Place(0));
+    click(&mut harness, &archive_blank)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_stage_archived(blank_id), "project archived on click");
+    assert!(harness.state(desk)?.has_archive_undo_toast(), "archiving shows 1-click Undo toast");
+
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ArchiveUndoBtn).path())?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_stage_archived(blank_id), "Undo restores archived project");
+    assert!(!harness.state(desk)?.has_archive_undo_toast(), "Undo dismisses toast");
+
     Ok(())
 }

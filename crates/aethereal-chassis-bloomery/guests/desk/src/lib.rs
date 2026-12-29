@@ -38,13 +38,14 @@ pub use bloom::{
 };
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
-    ActiveAgent, AgentConnectionNotice, DraftAgentTab, HistoryFilter, LastUsedAgentConfig, OpenAgentStage,
-    OpenAgentTab, PendingAgentConfig, SessionCapabilities, SessionModelChoice,
+    ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, DraftAgentTab, HistoryFilter, LastUsedAgentConfig,
+    OpenAgentStage, OpenAgentTab, OpenSwarmTarget, PendingAgentConfig, ProjectOpenFiles, ProjectRenameState,
+    ProjectSwarmTabs, SessionCapabilities, SessionModelChoice,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
-    OpenFile, OpenReview, PenPreview, PendingDraftBind, ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag,
-    VoidDrawerPos,
+    OpenFile, OpenReview, PenPreview, PendingDraftBind, ProjectClickTracker, ReviewSabiPanel, StageRectSync,
+    StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
@@ -102,19 +103,6 @@ use core::time::Duration;
 /// Fast, unobtrusive tooltip hover delay.
 const TIP_DELAY_MILLIS: Duration = Duration::from_millis(320);
 
-/// Cached derived view payloads for the Files and Review drawer tabs so continuous resize frames never re-parse
-/// Markdown documents, re-run syntax highlighting, or re-parse patch diffs.
-/// Ephemeral inline rename state for renaming a project in the left Projects sidebar.
-#[derive(Debug, Default)]
-enum ProjectRenameState {
-    #[default]
-    Idle,
-    Editing {
-        stage: ProjectId,
-        draft: Str,
-    },
-}
-
 /// Ephemeral copy confirmation badge state for chat oversized code blocks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum CopiedCodeBlock {
@@ -143,6 +131,9 @@ struct DrawerViewCache {
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
     project_rename: ProjectRenameState,
+    project_clicks: ProjectClickTracker,
+    archive_undo: ArchiveUndoToast,
+    project_open_files: ProjectOpenFiles,
     bloom_modal: BloomModalState,
     bloom_export: BloomExportState,
     bloom_picker: BloomPickerState,
@@ -672,7 +663,7 @@ impl Desk {
             archived_section_open: false,
             queue_open: false,
             drawer_tab: DrawerTab::Chat,
-            queue_filter: QueueFilter::All,
+            queue_filter: QueueFilter::CurrentProject,
             workers_section_open: true,
             patches_section_open: true,
             drawer_expanded: false,

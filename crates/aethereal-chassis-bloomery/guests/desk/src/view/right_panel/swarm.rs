@@ -171,8 +171,12 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 Text { style: swarm_body_text(self.theme), "No active swarms in this project." }
                 Text {
                     style: swarm_muted_text(self.theme),
-                    "Start a lazy draft to preview Foundry, Council, Atelier, or Crystallize before allocating any ACP session."
+                    "Preview a multi-agent workflow before starting any agents."
                 }
+                Text { style: swarm_muted_text(self.theme), "Foundry: Plan → Build → Review" }
+                Text { style: swarm_muted_text(self.theme), "Council: Parallel perspectives → Synthesis" }
+                Text { style: swarm_muted_text(self.theme), "Atelier: Design → Implement → Polish" }
+                Text { style: swarm_muted_text(self.theme), "Crystallize: Audit → Harden → Verify" }
                 Row { style: swarm_wrap_row,
                     Button {
                         name: swarm_empty_new_btn,
@@ -189,7 +193,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 name: swarm_draft_card,
                 show: self.is_swarm_draft_selected(),
                 style: swarm_section_card(self.theme),
-                Text { style: queue_section_label(self.theme), "DRAFT SWARM · 0 SESSIONS" }
+                Text { style: queue_section_label(self.theme), "DRAFT SWARM · LIVE PREVIEW" }
                 Column { style: git_field_group,
                     Text { style: git_field_label(self.theme), "BLUEPRINT" }
                     Row {
@@ -208,6 +212,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                             }
                         }
                     }
+                    Text { style: swarm_muted_text(self.theme), "{self.swarm_draft_blueprint_subtitle()}" }
                 }
                 Column { style: git_field_group,
                     Text { style: git_field_label(self.theme), "TITLE" }
@@ -241,7 +246,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                         name: swarm_draft_branch_input,
                         style: git_field_input(self.theme),
                         text: self.swarm_draft_branch_string(),
-                        placeholder: "engine/main (default)",
+                        placeholder: self.swarm_draft_branch_placeholder(),
                         most_lines: 1,
                         enter: Enter::Submits,
                         change => self.typed_draft_branch(),

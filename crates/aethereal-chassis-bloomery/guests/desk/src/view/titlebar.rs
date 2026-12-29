@@ -3,12 +3,12 @@
 use crate::Desk;
 use crate::canvas::TitlebarDrag;
 use crate::styles::{
-    HERO_STAMP, WorkbenchTheme, compact_glyph_slot, dropdown_caption, header_icon_btn, hero_blossom, horizontal_rim,
-    prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, queue_badge_text,
-    rail_chrome_cluster, stage_picker_row, stamp_layer, status_dot, studio_titlebar_row, studio_titlebar_shell,
-    tip_box, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_rebuild_status,
-    titlebar_rebuild_status_text, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
-    topbar_panel_toggle_btn, topbar_panel_toggle_text, whole, win_ctrl_btn,
+    HERO_STAMP, WorkbenchTheme, chrome, compact_glyph_slot, dropdown_caption, header_icon_btn, hero_blossom,
+    horizontal_rim, prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel,
+    queue_badge_text, rail_chrome_cluster, stage_picker_row, stamp_layer, status_dot, studio_titlebar_row,
+    studio_titlebar_shell, tip_box, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster,
+    titlebar_rebuild_status, titlebar_rebuild_status_text, titlebar_sep, titlebar_status_pill, titlebar_status_text,
+    titlebar_win_cluster, topbar_panel_toggle_btn, topbar_panel_toggle_text, whole, win_ctrl_btn,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
@@ -18,6 +18,22 @@ aethereal_ui::style! {
     win_ctrl_slot(col: Placed) {
         row: Placed::At { line: 1, span: 1 },
         column: col,
+        shrink: 0.0,
+    }
+
+    /// Compact inline row pairing a theme color swatch dot with its label.
+    theme_option_inner {
+        gap: Gap { columns: Space::Pixels(6.0), rows: Space::Pixels(0.0) },
+        align_items: Alignment::Center,
+    }
+
+    /// 9px circular preview swatch showing a theme's surface color in the Settings popover.
+    theme_swatch_dot(theme: WorkbenchTheme) {
+        width: Length::Pixels(9.0),
+        height: Length::Pixels(9.0),
+        radius: 4.5,
+        background: chrome(theme).sidebar_bg,
+        border: Border { width: 1.0, colour: chrome(theme).ink_muted },
         shrink: 0.0,
     }
 }
@@ -40,7 +56,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                 Button {
                     name: brand_home_btn,
                     style: titlebar_brand_btn,
-                    tooltip: "Home / Void workspace",
+                    tooltip: "Bloomery Studio (Void)",
                     tooltip_delay: self.tip_delay(),
                     tooltip_style: tip_box(self.theme),
                     tooltip_text_style: tip_text(self.theme),
@@ -100,7 +116,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                     }
                     Text {
                         style: titlebar_status_text(self.theme, self.is_recording(), self.window_focused),
-                        "{self.titlebar_status_label()}"
+                        "{self.titlebar_breadcrumb_label()}"
                     }
                 }
                 TitlebarDrag {
@@ -134,13 +150,19 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                     name: theme_sumi_btn,
                                     style: prefs_option_btn(self.theme, self.theme == WorkbenchTheme::Sumi),
                                     click => self.set_theme(WorkbenchTheme::Sumi),
-                                    Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Sumi), "Sumi" }
+                                    Row { style: theme_option_inner,
+                                        Column { style: theme_swatch_dot(WorkbenchTheme::Sumi) }
+                                        Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Sumi), "Sumi (Dark)" }
+                                    }
                                 }
                                 Button {
                                     name: theme_obsidian_btn,
                                     style: prefs_option_btn(self.theme, self.theme == WorkbenchTheme::Obsidian),
                                     click => self.set_theme(WorkbenchTheme::Obsidian),
-                                    Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Obsidian), "Obsidian" }
+                                    Row { style: theme_option_inner,
+                                        Column { style: theme_swatch_dot(WorkbenchTheme::Obsidian) }
+                                        Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Obsidian), "Obsidian (Dark)" }
+                                    }
                                 }
                             }
                             Row { style: prefs_option_row,
@@ -148,13 +170,19 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                     name: theme_kuro_btn,
                                     style: prefs_option_btn(self.theme, self.theme == WorkbenchTheme::Kuro),
                                     click => self.set_theme(WorkbenchTheme::Kuro),
-                                    Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Kuro), "Kuro" }
+                                    Row { style: theme_option_inner,
+                                        Column { style: theme_swatch_dot(WorkbenchTheme::Kuro) }
+                                        Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Kuro), "Kuro (Dark)" }
+                                    }
                                 }
                                 Button {
                                     name: theme_washi_btn,
                                     style: prefs_option_btn(self.theme, self.theme == WorkbenchTheme::Washi),
                                     click => self.set_theme(WorkbenchTheme::Washi),
-                                    Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Washi), "Washi" }
+                                    Row { style: theme_option_inner,
+                                        Column { style: theme_swatch_dot(WorkbenchTheme::Washi) }
+                                        Text { style: prefs_option_text(self.theme, self.theme == WorkbenchTheme::Washi), "Washi (Light)" }
+                                    }
                                 }
                             }
                             Column { style: horizontal_rim(self.header_rim()) }
@@ -180,23 +208,24 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                 }
                             }
                             Column { style: horizontal_rim(self.header_rim()) }
-                            Text { style: dropdown_caption(self.theme), "DOCK SIDE" }
+                            Text { style: dropdown_caption(self.theme), "INSPECTOR POSITION" }
                             Row { style: prefs_option_row,
                                 Button {
                                     name: dock_left_btn,
                                     style: prefs_option_btn(self.theme, self.is_left_rail()),
                                     click => self.set_dock_left(),
-                                    Text { style: prefs_option_text(self.theme, self.is_left_rail()), "Dock Left" }
+                                    Text { style: prefs_option_text(self.theme, self.is_left_rail()), "Left" }
                                 }
                                 Button {
                                     name: dock_right_btn,
                                     style: prefs_option_btn(self.theme, self.is_right_rail()),
                                     click => self.set_dock_right(),
-                                    Text { style: prefs_option_text(self.theme, self.is_right_rail()), "Dock Right" }
+                                    Text { style: prefs_option_text(self.theme, self.is_right_rail()), "Right" }
                                 }
                             }
+                            Text { style: prefs_caption_note(self.theme), "Choose which side holds the Chat and Inspector panel." }
                             Column { style: horizontal_rim(self.header_rim()) }
-                            Text { style: dropdown_caption(self.theme), "SABI STEERING CADENCE" }
+                            Text { style: dropdown_caption(self.theme), "AGENT GUIDANCE CHECKPOINTS" }
                             Row { style: prefs_option_row,
                                 Button {
                                     name: cadence_per_edit_btn,
@@ -217,9 +246,9 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                     Text { style: prefs_option_text(self.theme, self.is_cadence_pre_pr()), "Pre-PR" }
                                 }
                             }
-                            Text { style: prefs_caption_note(self.theme), "{self.steering_cadence_hint()}" }
+                            Text { style: prefs_caption_note(self.theme), "{self.agent_guidance_cadence_hint()}" }
                             Column { style: horizontal_rim(self.header_rim()) }
-                            Text { style: dropdown_caption(self.theme), "IDLE HIBERNATION" }
+                            Text { style: dropdown_caption(self.theme), "IDLE AGENT SLEEP" }
                             Row { style: prefs_option_row,
                                 Button {
                                     name: hibernate_off_btn,
@@ -240,6 +269,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                     Text { style: prefs_option_text(self.theme, self.is_hibernation_15m()), "15m" }
                                 }
                             }
+                            Text { style: prefs_caption_note(self.theme), "Pause idle agents automatically to save memory." }
                             Row { style: prefs_option_row,
                                 Button {
                                     name: auto_compact_btn,
@@ -252,7 +282,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                 }
                             }
                             Column { style: horizontal_rim(self.header_rim()) }
-                            Text { style: dropdown_caption(self.theme), "ACTIVE BAR LIMIT" }
+                            Text { style: dropdown_caption(self.theme), "MAX OPEN CHAT TABS" }
                             Row { style: prefs_option_row,
                                 Button {
                                     name: lru_cap_4_btn,
@@ -273,16 +303,17 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                                     Text { style: prefs_option_text(self.theme, self.is_lru_cap_12()), "12" }
                                 }
                             }
+                            Text { style: prefs_caption_note(self.theme), "Maximum agent tabs kept open in the chat bar." }
                         }
                     }
                     Column { style: tip_box(self.theme),
-                        Text { style: tip_text(self.theme), "Workspace preferences" }
+                        Text { style: tip_text(self.theme), "Settings" }
                     }
                 }
                 Button {
                     name: right_panel_btn,
                     style: topbar_panel_toggle_btn(self.theme, self.right_panel_open()),
-                    tooltip: "{self.right_panel_tooltip()}",
+                    tooltip: "{self.inspector_panel_tooltip()}",
                     tooltip_delay: self.tip_delay(),
                     tooltip_style: tip_box(self.theme),
                     tooltip_text_style: tip_text(self.theme),

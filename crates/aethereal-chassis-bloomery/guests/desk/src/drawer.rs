@@ -4,7 +4,7 @@ use crate::Desk;
 use crate::desk_state::OpenFile;
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, FileLinkRow, FileSearchMatchItem, PatchItem, QueueFilter,
-    StageLens, WorkerItem, stage_display_name, worker_phase_label, worker_step_items,
+    StageLens, WorkerItem, format_search_file_path, stage_display_name, worker_phase_label, worker_step_items,
 };
 use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
@@ -14,7 +14,7 @@ use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::programs::TextMatcher;
 use aethereal_bloomery_views::LinkStatus;
 use aethereal_data::{Str, text};
@@ -23,9 +23,24 @@ use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 
 /// Maximum preview match rows rendered in the Files drawer Matches list.
-const MAX_FILE_SEARCH_PREVIEW_MATCHES: usize = 100;
+const MAX_FILE_SEARCH_PREVIEW_MATCHES: usize = 8;
 /// Target maximum character width of each clickable match preview snippet.
 const MAX_FILE_SEARCH_SNIPPET_CHARS: usize = 68;
+
+#[aethereal_ui::events]
+impl Desk {
+    /// Switches the Markdown file viewer explicitly to Rendered view.
+    pub fn set_file_markdown_rendered(&mut self) {
+        self.file_markdown_rendered = true;
+        self.save_active_project_open_file();
+    }
+
+    /// Switches the Markdown file viewer explicitly to Plain source lines view.
+    pub fn set_file_markdown_plain(&mut self) {
+        self.file_markdown_rendered = false;
+        self.save_active_project_open_file();
+    }
+}
 
 impl Desk {
     #[must_use]
@@ -53,10 +68,77 @@ impl Desk {
     #[must_use]
     pub fn file_markdown_toggle_label(&self) -> &'static str {
         if self.file_markdown_rendered {
-            "Plain"
-        } else {
             "Rendered"
+        } else {
+            "Plain"
         }
+    }
+
+    /// Plain-English 1-line guidance checkpoint description shown in Settings.
+    #[must_use]
+    pub fn agent_guidance_cadence_hint(&self) -> &'static str {
+        match self.stage_hub.steering_cadence {
+            SteeringCadence::PerEdit => "Check agent work after each file edit.",
+            SteeringCadence::PerCompile => "Check agent work at build and patch milestones.",
+            SteeringCadence::PrePr => "Check agent work only before review and merge.",
+        }
+    }
+
+    /// Quiet 1-line empty state displayed in the Queue tab when no patches match the current filter.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub const fn queue_empty_message(&self) -> &'static str {
+        "Agent changes appear here for your review before applying to your project."
+    }
+
+    /// Whether the active user project has no workspace files or branches yet (prevents leaking host repo files).
+    #[must_use]
+    pub fn files_project_is_empty(&self) -> bool {
+        if self.is_on_void() {
+            return false;
+        }
+        let no_entries = self.file_entries.is_empty() && self.file_branch_index.is_empty();
+        let no_scoped_branch = self.scoped_branch_names_for_stage(self.active_stage_id()).is_empty();
+        if self.active_stage_is_blank() {
+            return no_entries && no_scoped_branch;
+        }
+        !self.file_branches.is_empty() && no_entries && no_scoped_branch
+    }
+
+    /// Heading for the empty project-scoped Files card (`No files in <Project> yet`).
+    #[must_use]
+    pub fn files_empty_title(&self) -> Str {
+        text!("No files in {} yet", self.active_stage_title())
+    }
+
+    /// Whether the `GIT REMOTE` section should appear (hidden while searching or on empty projects).
+    #[must_use]
+    pub fn show_git_remote_section(&self) -> bool {
+        !self.files_project_is_empty() && self.file_search_is_empty()
+    }
+
+    /// Whether the expanded `GIT REMOTE` target summary and sync actions should appear.
+    #[must_use]
+    pub fn show_git_remote_details(&self) -> bool {
+        self.git_is_configured() || self.git_config_open()
+    }
+
+    /// Whether the `MATCHING FILES` section header should appear above filtered tree results.
+    #[must_use]
+    pub fn show_files_matching_header(&self) -> bool {
+        !self.files_project_is_empty() && !self.file_search_is_empty() && !self.file_diff_vs_main_active()
+    }
+
+    /// Section header labeling filename/path search results separately from in-file text matches.
+    #[must_use]
+    pub fn files_matching_heading(&self) -> Str {
+        let shown = self.file_entries_view().len();
+        let total = if self.file_branch_index.is_empty() {
+            self.file_entries.len()
+        } else {
+            self.file_branch_index.len()
+        };
+        text!("MATCHING FILES · {shown} of {total}")
     }
 
     #[must_use]
@@ -415,31 +497,7 @@ impl Desk {
 
     #[must_use]
     pub fn file_branch_items(&self) -> Vec<FileBranchItem> {
-        let mut names: Vec<Str> = self.file_branches.iter().map(|(name, _)| name.clone()).collect();
-        if !names.iter().any(|name| name.as_str() == "engine/main") {
-            names.push(Str::from_static("engine/main"));
-        }
-        for run in &self.stage_hub.swarm.runs {
-            for stage in &run.stages {
-                if let Some(branch) = &stage.branch {
-                    let ref_name = branch.to_ref_name();
-                    if !names.contains(&ref_name) {
-                        names.push(ref_name);
-                    }
-                }
-            }
-            for node in &run.nodes {
-                if let Some(branch) = &node.branch {
-                    let ref_name = branch.to_ref_name();
-                    if !names.contains(&ref_name) {
-                        names.push(ref_name);
-                    }
-                }
-            }
-        }
-        if !self.file_branch.is_empty() && !names.contains(&self.file_branch) {
-            names.push(self.file_branch.clone());
-        }
+        let names = self.scoped_branch_names_for_stage(self.active_stage_id());
         names
             .into_iter()
             .enumerate()
@@ -527,17 +585,18 @@ impl Desk {
     #[must_use]
     pub fn file_search_matches_heading(&self) -> Str {
         if self.drawer_cache.file_search_invalid_regex {
-            return Str::from_static("Invalid regex");
+            return Str::from_static("IN-FILE MATCHES · Invalid regex");
         }
+        let file_name = self.file_tab_label();
         let count = self.drawer_cache.file_search_matches.len();
         if count == 0 {
-            return Str::from_static("0 matches");
+            return text!("IN-FILE MATCHES · {} · 0", file_name.as_str());
         }
         let active = self.drawer_cache.file_search_active_match.min(count - 1) + 1;
         if count == 1 {
-            Str::from_static("1 match")
+            text!("IN-FILE MATCHES · {} · 1", file_name.as_str())
         } else {
-            text!("{active} / {count} matches")
+            text!("IN-FILE MATCHES · {} · {active} / {count}", file_name.as_str())
         }
     }
 
@@ -579,7 +638,7 @@ impl Desk {
                     .filter(|entry| active_matcher.is_match(entry.name.as_str()))
                     .map(|entry| FileEntryRow {
                         index: entry.index,
-                        name: entry.name.clone(),
+                        name: format_search_file_path(entry.name.as_str()),
                         is_dir: false,
                         active: open_path == Some(entry.name.as_str()),
                         icon: self.mark_entry_icon(entry.name.as_str(), false),

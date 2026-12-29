@@ -2,7 +2,7 @@
 //! and Files `Diff vs. main` branch switcher state and `#[aethereal_ui::events]` handlers (Bloomery ADR-0006 Phase 2B).
 
 use crate::Desk;
-use crate::desk_state::OpenFile;
+use crate::desk_state::{OpenFile, OpenSwarmTarget, ProjectSwarmTabs};
 use crate::items::{DrawerTab, StageLens};
 use crate::live::{DeskArtifactRead, DeskToolCall};
 use crate::review::OpenSwarmReview;
@@ -102,6 +102,7 @@ pub struct PendingSwarmLaunch {
 #[derive(Debug, Default)]
 pub struct SwarmWorkbenchState {
     pub active_tab: SwarmActiveTab,
+    pub open_tabs: ProjectSwarmTabs,
     pub drafts: Vec<DraftSwarmTab>,
     pub next_draft_id: u64,
     pub selection: SwarmSelection,
@@ -261,11 +262,31 @@ pub struct FileDiffEntryItem {
 
 #[aethereal_ui::events]
 impl Desk {
-    /// Selects the Center Stage `Swarm` Topology Map lens.
+    /// Focuses the active project's instanced Center Stage `Swarm` tab.
     pub fn select_swarm_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        let Some(target) = self.open_swarm_target_for_stage(project) else {
+            return Ok(());
+        };
         self.close_popovers();
+        self.drawer_cache.swarm.active_tab = match target {
+            OpenSwarmTarget::Draft(id) => SwarmActiveTab::Draft(id),
+            OpenSwarmTarget::Run(run_id) => SwarmActiveTab::Run(run_id),
+        };
         self.set_active_lens(StageLens::Swarm, turn)?;
         self.request_active_swarm_images(turn);
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Closes the active project's instanced Center Stage `Swarm` tab without cancelling any running swarm.
+    pub fn close_swarm_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        self.drawer_cache.swarm.open_tabs.close(project);
+        if self.active_lens == StageLens::Swarm {
+            self.set_active_lens(StageLens::Game, turn)?;
+        }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -281,17 +302,25 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    /// Switches BOTH Center Topology Map and Right Inspector to the clicked swarm tab.
+    /// Switches BOTH the instanced Center Swarm tab and Right Inspector to the clicked swarm.
     pub fn select_swarm_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        if (key & SWARM_DRAFT_TAB_TAG) != 0 {
+        let project = self.active_stage_id();
+        let target = if (key & SWARM_DRAFT_TAB_TAG) != 0 {
             let draft_id = key & !SWARM_DRAFT_TAB_TAG;
             self.drawer_cache.swarm.active_tab = SwarmActiveTab::Draft(draft_id);
+            Some(OpenSwarmTarget::Draft(draft_id))
         } else {
             let index = usize::try_from(key).unwrap_or(usize::MAX);
             let run_id = self.active_project_swarm_runs().get(index).map(|run| run.run_id);
             if let Some(id) = run_id {
                 self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(id);
             }
+            run_id.map(OpenSwarmTarget::Run)
+        };
+        if let Some(open_target) = target {
+            self.drawer_cache.swarm.open_tabs.open(project, open_target);
+            self.set_active_lens(StageLens::Swarm, turn)?;
+            self.sync_stage_rect(turn)?;
         }
         self.drawer_cache.swarm.pending_launch = None;
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
@@ -316,6 +345,7 @@ impl Desk {
         });
         self.drawer_cache.swarm.pending_launch = None;
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Draft(next_id);
+        self.drawer_cache.swarm.open_tabs.open(stage, OpenSwarmTarget::Draft(next_id));
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         if self.drawer_tab != DrawerTab::Swarm {
             self.drawer_tab = DrawerTab::Swarm;
@@ -327,13 +357,29 @@ impl Desk {
     }
 
     /// Discards the active lazy `DraftSwarmTab` without touching `SwarmDirector`.
-    pub fn discard_draft_swarm_tab(&mut self) {
+    pub fn discard_draft_swarm_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let SwarmActiveTab::Draft(draft_id) = self.drawer_cache.swarm.active_tab else {
-            return;
+            return Ok(());
         };
+        let project = self.active_stage_id();
         self.drawer_cache.swarm.drafts.retain(|draft| draft.id != draft_id);
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Auto;
         self.ensure_swarm_tab_selected();
+        let replacement = match self.drawer_cache.swarm.active_tab {
+            SwarmActiveTab::Run(run_id) => Some(OpenSwarmTarget::Run(run_id)),
+            SwarmActiveTab::Draft(id) => Some(OpenSwarmTarget::Draft(id)),
+            SwarmActiveTab::Auto => None,
+        };
+        if let Some(target) = replacement {
+            self.drawer_cache.swarm.open_tabs.open(project, target);
+        } else {
+            self.drawer_cache.swarm.open_tabs.close(project);
+            if self.active_lens == StageLens::Swarm {
+                self.set_active_lens(StageLens::Game, turn)?;
+                self.sync_stage_rect(turn)?;
+            }
+        }
+        Ok(())
     }
 
     /// Switches the active `DraftSwarmTab`'s starter blueprint (`Foundry | Council | Atelier | Crystallize`).
@@ -390,16 +436,26 @@ impl Desk {
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         self.arm_pending_launch(draft.stage);
 
+        let resolved_branch = if !branch_text.is_empty() {
+            Some(HeadRef::Branch(branch_text))
+        } else if let WorkspaceStageId::Project(project) = draft.stage {
+            let project_ref = HeadRef::Project(project);
+            let ref_name = project_ref.to_ref_name();
+            let exists = self.file_branches.iter().any(|(name, _)| name == &ref_name);
+            if exists {
+                Some(project_ref)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let action = StageSwarmAction::Launch {
             stage: draft.stage,
             blueprint: draft.blueprint,
             title: title_text,
             goal: goal_text,
-            branch: if branch_text.is_empty() {
-                None
-            } else {
-                Some(HeadRef::Branch(branch_text))
-            },
+            branch: resolved_branch,
         };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)?;
         self.select_newly_launched_swarm_if_waiting();
@@ -437,9 +493,15 @@ impl Desk {
         let Some(run) = self.active_real_swarm_run() else {
             return Ok(());
         };
+        let project = self.active_stage_id();
         let run_id = run.run_id;
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Auto;
+        self.drawer_cache.swarm.open_tabs.close(project);
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
+        if self.active_lens == StageLens::Swarm {
+            self.set_active_lens(StageLens::Game, turn)?;
+            self.sync_stage_rect(turn)?;
+        }
         self.send_stage_command(&StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id }), turn)
     }
 
@@ -450,9 +512,13 @@ impl Desk {
         let Some(run) = archived.get(index) else {
             return Ok(());
         };
+        let project = self.active_stage_id();
         let run_id = run.run_id;
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run_id);
+        self.drawer_cache.swarm.open_tabs.open(project, OpenSwarmTarget::Run(run_id));
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
+        self.set_active_lens(StageLens::Swarm, turn)?;
+        self.sync_stage_rect(turn)?;
         self.send_stage_command(&StageBusCommand::Swarm(StageSwarmAction::UnarchiveRun { run_id }), turn)
     }
 
@@ -931,16 +997,86 @@ impl Desk {
 }
 
 impl Desk {
+    /// Resolves the open instanced Center `Swarm` tab target for `project` if its draft or run still exists.
+    fn open_swarm_target_for_stage(&self, project: WorkspaceStageId) -> Option<OpenSwarmTarget> {
+        let target = self.drawer_cache.swarm.open_tabs.target_for_project(project)?;
+        match target {
+            OpenSwarmTarget::Draft(draft_id) => {
+                let exists =
+                    self.drawer_cache.swarm.drafts.iter().any(|draft| draft.id == draft_id && draft.stage == project);
+                if exists {
+                    Some(target)
+                } else {
+                    None
+                }
+            }
+            OpenSwarmTarget::Run(run_id) => {
+                let exists = self
+                    .stage_hub
+                    .swarm
+                    .runs
+                    .iter()
+                    .any(|run| run.run_id == run_id && run.stage == project && !run.archived);
+                if exists {
+                    Some(target)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Whether the active project currently has an open instanced Center `Swarm` tab.
+    #[must_use]
+    pub fn has_open_swarm_tab(&self) -> bool {
+        self.open_swarm_target_for_stage(self.active_stage_id()).is_some()
+    }
+
+    /// Label rendered inside the active project's instanced Center `Swarm` tab (`Swarm: Foundry`, etc.).
+    #[must_use]
+    pub fn swarm_tab_label(&self) -> Str {
+        let project = self.active_stage_id();
+        let Some(target) = self.open_swarm_target_for_stage(project) else {
+            return Str::empty();
+        };
+        match target {
+            OpenSwarmTarget::Draft(draft_id) => {
+                let draft = self.drawer_cache.swarm.drafts.iter().find(|d| d.id == draft_id && d.stage == project);
+                let Some(draft) = draft else {
+                    return Str::from_static("Swarm");
+                };
+                let trimmed = draft.title.trim();
+                if trimmed.is_empty() {
+                    text!("Swarm: {}", blueprint_display_label(draft.blueprint))
+                } else {
+                    text!("Swarm: {trimmed}")
+                }
+            }
+            OpenSwarmTarget::Run(run_id) => {
+                let run = self.stage_hub.swarm.runs.iter().find(|r| r.run_id == run_id && r.stage == project);
+                let Some(run) = run else {
+                    return Str::from_static("Swarm");
+                };
+                let trimmed = run.title.as_str().trim();
+                if trimmed.is_empty() {
+                    text!("Swarm: {}", blueprint_display_label(run.blueprint))
+                } else {
+                    text!("Swarm: {trimmed}")
+                }
+            }
+        }
+    }
+
     /// Whether the Center Stage `Swarm` Topology Map surface is visible.
     #[must_use]
     pub fn show_swarm_stage_surface(&self) -> bool {
-        self.active_lens == StageLens::Swarm
+        self.active_lens == StageLens::Swarm && self.has_open_swarm_tab()
     }
 
     /// Whether the `Swarm` center lens tab is currently selected.
     #[must_use]
     pub fn is_swarm_lens_active(&self) -> bool {
-        self.active_lens == StageLens::Swarm
+        self.active_lens == StageLens::Swarm && self.has_open_swarm_tab()
     }
 
     /// Whether the Right Panel `Swarm` tab is currently selected.
@@ -1022,7 +1158,9 @@ impl Desk {
             })
             .map(|run| run.run_id);
         if let Some(run_id) = launched {
+            let launched_stage = pending.stage;
             self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run_id);
+            self.drawer_cache.swarm.open_tabs.promote_draft_to_run(launched_stage, run_id);
             self.drawer_cache.swarm.pending_launch = None;
             self.drawer_cache.swarm.selection = SwarmSelection::Board;
             self.drawer_cache.swarm.stage_outcomes_initialized = false;
@@ -1263,7 +1401,7 @@ impl Desk {
     #[must_use]
     pub fn swarm_control_caption_text(&self) -> Str {
         if self.is_swarm_draft_selected() {
-            return Str::from_static("Preview updates live · Zero ACP sessions until Launch");
+            return Str::from_static("Live preview · No agents start until Launch");
         }
         self.active_real_swarm_run().map_or_else(Str::empty, |run| {
             if run.pause_reason.is_empty() {
@@ -1282,8 +1420,6 @@ impl Desk {
         };
         let is_real = self.has_active_real_swarm();
         let fallback = swarm_placeholder_pixels();
-        let stage_count = run.stages.len();
-
         run.stages
             .iter()
             .enumerate()
@@ -1343,7 +1479,7 @@ impl Desk {
                     summary,
                     has_summary,
                     open,
-                    has_next_edge: stage_idx + 1 < stage_count,
+                    has_next_edge: stage_has_sequential_next_edge(&run, stage_idx),
                     edge_active,
                     can_inject_gate: is_real,
                     nodes,
@@ -1606,7 +1742,10 @@ impl Desk {
     /// Provider button label inside `<Provider> <Model> <Effort>`.
     #[must_use]
     pub fn swarm_focus_provider_label(&self) -> Str {
-        self.selected_swarm_node().map_or_else(Str::empty, |node| text!("Provider: {}", node.provider.as_str()))
+        self.selected_swarm_node().map_or_else(Str::empty, |node| {
+            let label = swarm_provider_display_label(node.provider.as_str());
+            text!("Provider: {label}")
+        })
     }
 
     /// Model button label inside `<Provider> <Model> <Effort>`.
@@ -1812,6 +1951,25 @@ impl Desk {
         self.active_draft_swarm().map_or_else(String::new, |draft| draft.branch.clone())
     }
 
+    /// Plain-English 1-line workflow subtitle for the currently selected Swarm draft blueprint.
+    #[must_use]
+    pub fn swarm_draft_blueprint_subtitle(&self) -> &'static str {
+        let blueprint = self.active_draft_swarm().map_or(SwarmBlueprint::Foundry, |draft| draft.blueprint);
+        swarm_blueprint_subtitle(blueprint)
+    }
+
+    /// Project-scoped placeholder shown in the Swarm draft Base Branch input.
+    #[must_use]
+    pub fn swarm_draft_branch_placeholder(&self) -> Str {
+        if self.is_on_void() {
+            return Str::from_static("engine/main (default)");
+        }
+        if let Some(branch) = self.active_project_default_branch() {
+            return text!("{branch} (default)");
+        }
+        Str::from_static("Project branch (auto)")
+    }
+
     /// `SegmentedControl` options for the `Watcher` Advisor Suggestion Table (`All | Perf | Boilerplate | Simplify | Dismissed (N)`).
     #[must_use]
     pub fn swarm_advisor_filter_options(&self) -> SegmentItems {
@@ -1888,7 +2046,7 @@ impl Desk {
     /// Whether `Diff vs. main` is actionable for the currently selected `Files` branch (disabled on `engine/main`).
     #[must_use]
     pub fn file_can_diff_vs_main(&self) -> bool {
-        self.file_branch.as_str() != "engine/main"
+        !self.file_branch.is_empty() && self.file_branch.as_str() != "engine/main"
     }
 
     /// Whether `Files` is currently displaying the read-only `Diff vs. main` view.
@@ -2258,7 +2416,8 @@ fn build_node_card_item(
                 if node.provider.is_empty() {
                     Str::empty()
                 } else {
-                    text!("{} · {} · {}", node.provider.as_str(), node.model.as_str(), node.effort.as_str())
+                    let provider_label = swarm_provider_display_label(node.provider.as_str());
+                    text!("{provider_label} · {} · {}", node.model.as_str(), node.effort.as_str())
                 }
             },
             HeadRef::to_ref_name,
@@ -2424,5 +2583,106 @@ fn project_artifact_request_item(idx: usize, req: &StageArtifactRequest, inbound
         status_tone,
         can_launch,
         can_resolve,
+    }
+}
+
+/// Maps raw provider slugs (`agy`, `claude`, `codex`, `gemini`) to plain-English product names for Swarm cards.
+#[must_use]
+pub fn swarm_provider_display_label(raw: &str) -> &str {
+    match raw {
+        "agy" | "antigravity" => "Antigravity",
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        other => other,
+    }
+}
+
+/// Concise 1-line summary describing a Swarm blueprint's stages in plain English.
+#[must_use]
+pub const fn swarm_blueprint_subtitle(blueprint: SwarmBlueprint) -> &'static str {
+    match blueprint {
+        SwarmBlueprint::Foundry | SwarmBlueprint::Custom => "Foundry: Plan → Build → Review",
+        SwarmBlueprint::Council => "Council: Parallel perspectives → Synthesis",
+        SwarmBlueprint::Atelier => "Atelier: Design → Implement → Polish",
+        SwarmBlueprint::Crystallize => "Crystallize: Audit → Harden → Verify",
+    }
+}
+
+/// Whether `stage_id` is a non-sequential background observer rail (contains only `Watcher` or `Board` nodes).
+fn is_background_swarm_stage(run: &StageSwarmSummary, stage_id: &StageId) -> bool {
+    let mut has_node = false;
+    for node in &run.nodes {
+        if node.stage_id == *stage_id {
+            has_node = true;
+            if !matches!(node.kind, StageSwarmNodeKind::Watcher | StageSwarmNodeKind::Board) {
+                return false;
+            }
+        }
+    }
+
+    has_node
+}
+
+/// Whether `stage_idx` in `run.stages` transitions sequentially to `stage_idx + 1` (never emitting a trailing arrow
+/// after the last sequential stage before a wrapped background watcher rail).
+#[must_use]
+pub fn stage_has_sequential_next_edge(run: &StageSwarmSummary, stage_idx: usize) -> bool {
+    let Some(current) = run.stages.get(stage_idx) else {
+        return false;
+    };
+    let Some(next) = run.stages.get(stage_idx + 1) else {
+        return false;
+    };
+
+    !is_background_swarm_stage(run, &current.id) && !is_background_swarm_stage(run, &next.id)
+}
+
+#[cfg(test)]
+mod topology_and_copy_tests {
+    use super::{stage_has_sequential_next_edge, swarm_blueprint_subtitle, swarm_provider_display_label};
+    use aethereal_bloomery_stage::{StageId as WorkspaceStageId, project_blueprint_preview};
+    use aethereal_bloomery_swarm::SwarmBlueprint;
+    use aethereal_data::Str;
+
+    #[test]
+    fn foundry_atelier_and_crystallize_never_emit_dangling_arrow_before_background_watcher_rail() {
+        // Catches a dangling trailing `->` arrow after the last sequential stage before a wrapped Background Hygiene rail.
+        let foundry =
+            project_blueprint_preview(SwarmBlueprint::Foundry, WorkspaceStageId::Void, Str::empty(), Str::empty());
+        let foundry_edges: Vec<bool> =
+            (0..foundry.stages.len()).map(|idx| stage_has_sequential_next_edge(&foundry, idx)).collect();
+        assert_eq!(foundry_edges, vec![true, true, false, false]);
+
+        let atelier =
+            project_blueprint_preview(SwarmBlueprint::Atelier, WorkspaceStageId::Void, Str::empty(), Str::empty());
+        let atelier_edges: Vec<bool> =
+            (0..atelier.stages.len()).map(|idx| stage_has_sequential_next_edge(&atelier, idx)).collect();
+        assert_eq!(atelier_edges, vec![true, false, false]);
+
+        let crystallize =
+            project_blueprint_preview(SwarmBlueprint::Crystallize, WorkspaceStageId::Void, Str::empty(), Str::empty());
+        let crystallize_edges: Vec<bool> =
+            (0..crystallize.stages.len()).map(|idx| stage_has_sequential_next_edge(&crystallize, idx)).collect();
+        assert_eq!(crystallize_edges, vec![true, false, false]);
+
+        let council =
+            project_blueprint_preview(SwarmBlueprint::Council, WorkspaceStageId::Void, Str::empty(), Str::empty());
+        let council_edges: Vec<bool> =
+            (0..council.stages.len()).map(|idx| stage_has_sequential_next_edge(&council, idx)).collect();
+        assert_eq!(council_edges, vec![true, false]);
+    }
+
+    #[test]
+    fn swarm_provider_labels_replace_agy_with_antigravity_and_blueprints_have_plain_subtitles() {
+        // Catches raw internal `agy` provider slug leaking into Swarm DAG node cards or missing blueprint subtitles.
+        assert_eq!(swarm_provider_display_label("agy"), "Antigravity");
+        assert_eq!(swarm_provider_display_label("claude"), "Claude");
+        assert_eq!(swarm_provider_display_label("codex"), "Codex");
+        assert_eq!(swarm_provider_display_label("gemini"), "Gemini");
+        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Foundry).contains("Plan → Build → Review"));
+        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Council).contains("Parallel perspectives → Synthesis"));
+        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Atelier).contains("Design → Implement → Polish"));
+        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Crystallize).contains("Audit → Harden → Verify"));
     }
 }

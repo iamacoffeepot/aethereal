@@ -1,9 +1,10 @@
 //! Active stage switcher, blank stage canvas, lens tabs, transport controls, and step recording for [`Desk`].
 
 use crate::Desk;
+use crate::desk_state::ProjectRenameState;
 use crate::items::{
-    ArchivedProjectItem, ProjectSidebarItem, ProjectSubtabItem, RailSide, RecordedFrame, SCRATCHPAD_SUBTAB_SENTINEL,
-    StageLens, format_activity_counts, stage_display_name,
+    ArchivedProjectItem, ProjectSidebarItem, RailSide, RecordedFrame, StageLens, format_activity_counts,
+    stage_display_name,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
@@ -14,7 +15,6 @@ use aethereal_bloomery_stage::{
     WorkerPhase,
 };
 use aethereal_data::{Str, text};
-use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::SvgSource;
 
@@ -124,7 +124,43 @@ impl Desk {
         if self.active_stage_is_unmounted() {
             return text!("{} · Rebuilding stage — follow progress in chat", self.active_stage_title());
         }
-        text!("{} · Empty stage — describe what to build in chat", self.active_stage_title())
+        text!("{} is ready — describe what you want to build in Chat", self.active_stage_title())
+    }
+
+    /// Calm opaque stage backdrop separating blank/unmounted projects from Void's ASCII ocean.
+    #[must_use]
+    pub fn blank_stage_backdrop_colour(&self) -> Colour {
+        styles::chrome(self.theme).sidebar_bg
+    }
+
+    /// Primary heading displayed inside the centered empty-stage card.
+    #[must_use]
+    pub fn blank_stage_card_title(&self) -> Str {
+        if self.active_stage_is_upgrade_failed() {
+            return text!("{} is out of date", self.active_stage_title());
+        }
+        if self.active_stage_is_unmounted() {
+            return text!("Rebuilding {}", self.active_stage_title());
+        }
+        text!("{} is ready", self.active_stage_title())
+    }
+
+    /// Secondary guidance text displayed inside the centered empty-stage card.
+    #[must_use]
+    pub fn blank_stage_card_subtitle(&self) -> &'static str {
+        if self.active_stage_is_upgrade_failed() {
+            return "Automatic rebuild failed — ask Chat to port and rebuild this project.";
+        }
+        if self.active_stage_is_unmounted() {
+            return "Preparing your project stage — follow progress in Chat.";
+        }
+        "Describe what you want to build in Chat, or pick a starter idea below."
+    }
+
+    /// Whether clickable starter idea chips should appear on the blank project stage card.
+    #[must_use]
+    pub fn show_blank_stage_starter_ideas(&self) -> bool {
+        self.active_stage_is_blank() && !self.active_stage_is_upgrade_failed() && !self.active_stage_is_unmounted()
     }
 
     #[must_use]
@@ -206,9 +242,53 @@ impl Desk {
     #[must_use]
     pub fn game_lens_tab_label(&self) -> &'static str {
         if self.is_on_void() {
-            "Void"
+            "Canvas"
         } else {
-            "Game"
+            "Stage"
+        }
+    }
+
+    /// Clear `Project / View` titlebar breadcrumb (`Studio (Void) / Canvas`, `Bubble Shiba / Stage`, etc.).
+    #[must_use]
+    pub fn titlebar_breadcrumb_label(&self) -> Str {
+        if self.recording.active {
+            return text!("REC {}f · {}", self.recording.frames.len(), self.active_stage_title());
+        }
+        if self.state.waits() {
+            return text!("Working · {}", self.active_stage_title());
+        }
+        let project_label = if self.is_on_void() {
+            Str::from_static("Studio (Void)")
+        } else {
+            self.active_stage_title()
+        };
+        let view_label = match self.active_lens {
+            StageLens::Game => Str::from_static(self.game_lens_tab_label()),
+            StageLens::Scratchpad => Str::from_static("Scratchpad"),
+            StageLens::Swarm => Str::from_static("Swarm"),
+            StageLens::Review { .. } | StageLens::SwarmReview => Str::from_static("Review"),
+            StageLens::Agent { .. } => Str::from_static("Agent"),
+            StageLens::History => Str::from_static("History"),
+            StageLens::File => {
+                let tab = self.file_tab_label();
+                if tab.is_empty() {
+                    Str::from_static("File")
+                } else {
+                    tab
+                }
+            }
+        };
+
+        text!("{} / {}", project_label.as_str(), view_label.as_str())
+    }
+
+    /// Tooltip for the titlebar Inspector panel toggle button.
+    #[must_use]
+    pub fn inspector_panel_tooltip(&self) -> &'static str {
+        if self.right_panel_open() {
+            "Hide Inspector panel (F1)"
+        } else {
+            "Show Inspector panel (F1)"
         }
     }
 
@@ -397,7 +477,7 @@ impl Desk {
                 let is_upgrade_failed = id.project().is_some_and(|p| self.is_stage_upgrade_failed(p));
                 let is_porting = id.project().is_some_and(|p| self.is_stage_porting(p));
                 let active = !is_rebuilding && active_id == id;
-                let expanded = !is_rebuilding && !is_upgrade_failed && self.is_project_expanded(id);
+                let _ = review_patch;
                 let badge = self.stage_activity_badge(id);
                 let has_activity = !badge.is_empty();
                 let meta = if is_rebuilding {
@@ -418,34 +498,6 @@ impl Desk {
                 let has_meta = !meta.is_empty();
                 let swarm_badge = self.project_swarm_badge(id);
                 let has_swarm_badge = !swarm_badge.is_empty();
-                let mut subtabs = Vec::new();
-                if expanded {
-                    let primary_label = if id.is_void() {
-                        Str::from_static("Void")
-                    } else {
-                        Str::from_static("Game")
-                    };
-                    subtabs.push(ProjectSubtabItem {
-                        key: stage_index << 32,
-                        label: primary_label,
-                        active: active && self.is_game_lens_active(),
-                    });
-                    subtabs.push(ProjectSubtabItem {
-                        key: (stage_index << 32) | SCRATCHPAD_SUBTAB_SENTINEL,
-                        label: Str::from_static("Scratchpad"),
-                        active: active && self.is_scratchpad_lens_active(),
-                    });
-                    if let Some(patch) = review_patch {
-                        if patch.stage == id {
-                            let review_key = (stage_index << 32) | (patch.id & 0xffff_ffff);
-                            subtabs.push(ProjectSubtabItem {
-                                key: review_key,
-                                label: text!("Review: {}", patch.title.as_str()),
-                                active: active && self.is_review_lens_active(),
-                            });
-                        }
-                    }
-                }
                 let dot_colour = if is_rebuilding {
                     Colour { alpha: 0.55, ..styles::chrome(self.theme).ink_muted }
                 } else if is_upgrade_failed || is_porting {
@@ -453,27 +505,26 @@ impl Desk {
                 } else {
                     self.project_dot_colour(active, has_activity)
                 };
-                let agents = if expanded {
-                    self.project_sidebar_agents(id)
-                } else {
-                    Vec::new()
-                };
                 let can_archive = !id.is_void() && !is_rebuilding && !is_upgrade_failed;
+                let renaming = id.project().is_some_and(|p| self.drawer_cache.project_rename.is_editing_project(p));
+                let show_divider_after = id.is_void();
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
                     title,
                     active,
                     disabled: is_rebuilding,
-                    expanded,
+                    expanded: false,
+                    renaming,
+                    show_divider_after,
                     can_archive,
                     dot_colour,
                     meta,
                     has_meta,
                     swarm_badge,
                     has_swarm_badge,
-                    subtabs,
-                    agents,
+                    subtabs: Vec::new(),
+                    agents: Vec::new(),
                 }
             })
             .collect()
@@ -511,11 +562,7 @@ impl Desk {
 
     #[must_use]
     pub fn archived_toggle_icon(&self) -> SvgSource {
-        if self.show_archived_projects() {
-            Icon::Minus.source()
-        } else {
-            Icon::Plus.source()
-        }
+        self.fold_chevron(self.show_archived_projects())
     }
 
     #[must_use]
@@ -615,9 +662,11 @@ impl Desk {
             state.active = state.id == target;
         }
         if target_changed {
+            self.drawer_cache.project_rename = ProjectRenameState::Idle;
             self.clear_submitted_markup();
             self.tool = super::ToolMode::None;
             self.active_lens = StageLens::Game;
+            self.sync_files_for_stage_switch(prev_stage, target, turn)?;
             if let Some(patch_id) = self.open_review.patch_id() {
                 let patch_matches =
                     self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.stage == target);

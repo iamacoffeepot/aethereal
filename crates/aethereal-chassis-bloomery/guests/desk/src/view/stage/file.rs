@@ -1,12 +1,13 @@
-//! Full-stage file viewer subview (code lines and Markdown preview).
+//! Full-stage file viewer subview (read-only code lines and Rendered | Plain Markdown toggle).
 
 use crate::Desk;
 use crate::styles::{
     agent_dropdown_meta, agent_stage_shell, compact_glyph_slot, file_code_gutter, file_code_line, file_code_text,
     file_markdown_card, file_stage_header, file_stage_lines_scroll, file_stage_scroll, file_stage_title,
-    horizontal_rim, md_bubble_body, queue_action_btn, queue_action_text, queue_inline_x_btn, remove_x_text, tip_box,
-    tip_text,
+    horizontal_rim, md_bubble_body, swarm_pill, swarm_pill_text, swarm_segment_bar, swarm_segment_btn,
+    swarm_segment_btn_text,
 };
+use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::{Flow as RichFlow, Rich};
@@ -27,23 +28,33 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                 fit: PictureFit::Contain,
             }
             Text { style: file_stage_title(self.theme), "{self.file_stage_path_label()}" }
-            Text { style: agent_dropdown_meta(self.theme), "{self.file_stage_meta_label()}" }
-            Button {
-                name: file_stage_md_toggle_btn,
-                show: self.show_file_markdown_toggle(),
-                style: queue_action_btn(self.theme, self.file_markdown_rendered),
-                click => self.toggle_file_markdown_mode(),
-                Text { style: queue_action_text(self.theme, self.file_markdown_rendered), "{self.file_markdown_toggle_label()}" }
+            Column {
+                name: file_stage_readonly_badge,
+                style: swarm_pill(self.theme, SabiTone::Muted),
+                Text { style: swarm_pill_text(self.theme, SabiTone::Muted), "Read-only" }
             }
-            Tooltip { side: Side::Below, delay: self.tip_delay(),
+            Text { style: agent_dropdown_meta(self.theme), "{self.file_stage_meta_label()}" }
+            Row {
+                name: file_stage_md_toggle_bar,
+                show: self.show_file_markdown_toggle(),
+                style: swarm_segment_bar(self.theme),
                 Button {
-                    name: file_stage_close_btn,
-                    style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                    click => self.close_file_lens(),
-                    Text { style: remove_x_text(self.theme), "×" }
+                    name: file_stage_md_rendered_btn,
+                    style: swarm_segment_btn(self.theme, self.file_markdown_rendered) {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.set_file_markdown_rendered(),
+                    Text { style: swarm_segment_btn_text(self.theme, self.file_markdown_rendered), "Rendered" }
                 }
-                Column { style: tip_box(self.theme),
-                    Text { style: tip_text(self.theme), "Close file viewer" }
+                Button {
+                    name: file_stage_md_plain_btn,
+                    style: swarm_segment_btn(self.theme, !self.file_markdown_rendered) {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.set_file_markdown_plain(),
+                    Text { style: swarm_segment_btn_text(self.theme, !self.file_markdown_rendered), "Plain" }
                 }
             }
         }

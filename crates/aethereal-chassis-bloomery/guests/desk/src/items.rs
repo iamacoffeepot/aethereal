@@ -137,8 +137,8 @@ pub enum DrawerTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.queue_filter")]
 pub enum QueueFilter {
-    #[default]
     All,
+    #[default]
     CurrentProject,
 }
 
@@ -223,6 +223,8 @@ pub struct ProjectSidebarItem {
     pub active: bool,
     pub disabled: bool,
     pub expanded: bool,
+    pub renaming: bool,
+    pub show_divider_after: bool,
     pub can_archive: bool,
     pub dot_colour: Colour,
     pub meta: Str,
@@ -701,14 +703,34 @@ pub const fn worker_phase_label(phase: WorkerPhase) -> &'static str {
     }
 }
 
-/// Formats a compact queue activity count (`2w · 2r`, `1 work`, `2 ready`, or empty).
+/// Formats a compact queue activity count (`2w · 2r`, `1 working`, `2 ready`, or empty).
 pub fn format_activity_counts(worker_count: usize, patch_count: usize) -> Str {
     match (worker_count, patch_count) {
         (0, 0) => Str::empty(),
-        (workers, 0) => text!("{workers} work"),
+        (workers, 0) => text!("{workers} working"),
         (0, patches) => text!("{patches} ready"),
         (workers, patches) => text!("{workers}w · {patches}r"),
     }
+}
+
+/// Formats a nested search file path filename-first with a middle-truncated directory context so the filename is never
+/// clipped off the right edge of the Files panel.
+#[must_use]
+pub fn format_search_file_path(path: &str) -> Str {
+    let Some((dir, file_name)) = path.rsplit_once('/') else {
+        return Str::copy_str(path);
+    };
+
+    let dir_chars = dir.chars().count();
+    let max_dir_chars = 26_usize;
+    if dir_chars <= max_dir_chars {
+        return text!("{file_name} — {dir}");
+    }
+
+    let head: String = dir.chars().take(10).collect();
+    let tail_skip = dir_chars.saturating_sub(14);
+    let tail: String = dir.chars().skip(tail_skip).collect();
+    text!("{file_name} — {head}…{tail}")
 }
 
 /// Formats stacked tool-step rows for one worker card using Bloomery's `ToolStatus` semantics.
@@ -852,5 +874,24 @@ mod stage_display_name_tests {
         assert_eq!(stage_display_name(StageId::Project(ProjectId::new(1)), &[]).as_str(), "Bubble Shiba");
         assert_eq!(stage_display_name(StageId::Project(ProjectId::new(2)), &[]).as_str(), "Amber Kitsune");
         assert_eq!(stage_display_name(StageId::Void, &[]).as_str(), "Void");
+    }
+
+    #[test]
+    fn activity_counts_use_working_and_queue_filter_defaults_to_current_project() {
+        // Catches abbreviated `"1 work"` badges or Queue defaulting away from the active project.
+        assert_eq!(super::format_activity_counts(1, 0).as_str(), "1 working");
+        assert_eq!(super::format_activity_counts(2, 0).as_str(), "2 working");
+        assert_eq!(super::QueueFilter::default(), super::QueueFilter::CurrentProject);
+    }
+
+    #[test]
+    fn search_file_path_keeps_filename_first_and_middle_truncates_deep_directories() {
+        // Catches deep repository paths clipping the filename off the right edge of the Files panel.
+        assert_eq!(super::format_search_file_path("Cargo.toml").as_str(), "Cargo.toml");
+        let deep = super::format_search_file_path(
+            "crates/aethereal-chassis-bloomery/guests/desk/src/view/right_panel/files.rs",
+        );
+        assert!(deep.as_str().starts_with("files.rs — "), "filename must come first: {deep}");
+        assert!(deep.as_str().contains('…'), "deep parent directory must middle-truncate: {deep}");
     }
 }

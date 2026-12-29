@@ -15,7 +15,8 @@ use crate::styles::{
     git_field_group, git_field_input, git_field_label, git_form_footer_row, git_policy_badge, git_policy_badge_text,
     git_policy_segment_wrap, git_remote_header_row, git_remote_section, git_remote_status_text, git_remote_summary,
     git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list, queue_section_label,
-    remove_x_text, spacer, swarm_pill, swarm_pill_text, tiny_glyph_slot, tip_box, tip_text, tool_chevron,
+    remove_x_text, spacer, swarm_action_btn, swarm_action_btn_text, swarm_body_text, swarm_muted_text, swarm_pill,
+    swarm_pill_text, swarm_section_card, swarm_wrap_row, tiny_glyph_slot, tip_box, tip_text, tool_chevron,
 };
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
 use aethereal_lattice::icons::Icon;
@@ -24,7 +25,39 @@ use aethereal_ui::prelude::*;
 aethereal_ui::subview! { FilesPane for Desk, ui,
     Column {
         style: files_drawer_pane(self.queue_pane_width_pixels()),
-        Column { style: files_sticky_header,
+        Column {
+            name: files_empty_project_card,
+            show: self.files_project_is_empty(),
+            style: files_sticky_header {
+                padding: Edges {
+                    left: Space::Pixels(12.0),
+                    right: Space::Pixels(12.0),
+                    top: Space::Pixels(14.0),
+                    bottom: Space::Pixels(14.0),
+                },
+            },
+            Column { style: swarm_section_card(self.theme),
+                Text { style: swarm_body_text(self.theme), "{self.files_empty_title()}" }
+                Text {
+                    style: swarm_muted_text(self.theme),
+                    "Send a prompt in Chat to generate your project's files and branch."
+                }
+                Row { style: swarm_wrap_row,
+                    Button {
+                        name: files_empty_open_chat_btn,
+                        style: swarm_action_btn(self.theme, true) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.select_drawer_chat(),
+                        Text { style: swarm_action_btn_text(self.theme, true), "Open Chat" }
+                    }
+                }
+            }
+        }
+        Column {
+            show: !self.files_project_is_empty(),
+            style: files_sticky_header,
             Row { style: file_header_controls_row,
                 Popup { ..,
                     name: file_branch_btn,
@@ -162,14 +195,17 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                 Text { style: queue_section_label(self.theme), "{self.file_status_label()}" }
             }
         }
-        Column { style: horizontal_rim(self.deck_rim()) }
+        Column { show: !self.files_project_is_empty(), style: horizontal_rim(self.deck_rim()) }
         Scroll { ..,
+            show: !self.files_project_is_empty(),
             style: files_body_scroll(self.theme, self.queue_pane_width_pixels()),
             Column {
                 name: git_remote_section,
+                show: self.show_git_remote_section(),
                 style: git_remote_section,
                 Row { style: git_remote_header_row,
-                    Text { style: queue_section_label(self.theme), "GIT REMOTE" }
+                    Text { show: self.show_git_remote_details(), style: queue_section_label(self.theme), "GIT REMOTE" }
+                    Text { show: !self.show_git_remote_details(), style: git_remote_target_text(self.theme, false), "Git remote: None" }
                     Column {
                         name: git_policy_badge,
                         show: self.git_is_configured(),
@@ -187,7 +223,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         Text { style: git_action_btn_text(self.theme, true), "{self.git_configure_toggle_label()}" }
                     }
                 }
-                Column { style: git_remote_summary,
+                Column { show: self.show_git_remote_details(), style: git_remote_summary,
                     Text { style: git_remote_target_text(self.theme, self.git_is_configured()), "{self.git_target_label()}" }
                     Text {
                         show: self.git_is_configured(),
@@ -195,7 +231,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         "{self.git_status_label()}"
                     }
                 }
-                Row { style: git_action_row,
+                Row { show: self.show_git_remote_details(), style: git_action_row,
                     Button {
                         name: git_pull_btn,
                         disabled: !self.git_can_sync(),
@@ -341,7 +377,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     }
                 }
             }
-            Column { style: horizontal_rim(self.deck_rim()) }
+            Column { show: self.show_git_remote_section(), style: horizontal_rim(self.deck_rim()) }
             Column {
                 name: files_links_section,
                 show: self.has_file_branch_links(),
@@ -469,6 +505,12 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                 }
             }
             Column { show: self.show_file_search_matches_section(), style: horizontal_rim(self.deck_rim()) }
+            Row {
+                name: files_matching_header,
+                show: self.show_files_matching_header(),
+                style: file_search_matches_header,
+                Text { style: queue_section_label(self.theme), "{self.files_matching_heading()}" }
+            }
             Column {
                 name: files_tree_list,
                 show: !self.file_diff_vs_main_active(),

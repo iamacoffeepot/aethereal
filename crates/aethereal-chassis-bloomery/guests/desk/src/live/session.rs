@@ -12,9 +12,7 @@ use aethereal_bloomery_llm::{
     IdError, ModelId, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus, SessionView,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
-use aethereal_bloomery_views::{
-    AgentAnswer, BranchSnapshot, DEPLOYED_SOURCE, DeskLife, DeskSession, DeskSessions, GenesisSnapshot, MAIN_SOURCE,
-};
+use aethereal_bloomery_views::{AgentAnswer, BranchSnapshot, DeskLife, DeskSession, DeskSessions, GenesisSnapshot};
 use aethereal_data::{Budget, Str, from_bytes, text};
 
 impl Desk {
@@ -199,24 +197,7 @@ impl Desk {
                     self.file_status = Str::from_static("Could not decode branches");
                     return Ok(());
                 };
-                self.file_branches =
-                    snapshot.heads.iter().map(|head| (Str::copy_str(head.head.as_str()), head.tree)).collect();
-                let head = snapshot
-                    .heads
-                    .iter()
-                    .find(|item| item.head.as_str() == self.file_branch.as_str())
-                    .or_else(|| snapshot.get(DEPLOYED_SOURCE.symbol()))
-                    .or_else(|| snapshot.get(MAIN_SOURCE.symbol()))
-                    .or_else(|| snapshot.heads.first());
-                let Some(head) = head else {
-                    self.file_status = Str::from_static("No source branches found");
-                    return Ok(());
-                };
-                self.file_branch = Str::copy_str(head.head.as_str());
-                self.file_dir_stack.clear();
-                self.request_branch_index(head.tree, turn)?;
-                self.request_branch_links(turn)?;
-                self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
+                self.on_branches_loaded(&snapshot, turn)?;
             }
         }
 

@@ -3,7 +3,7 @@
 use crate::canvas::{DockAnchor, Stroke};
 use crate::items::EffortLevel;
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect};
+use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect, SwarmRunId};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
@@ -672,4 +672,299 @@ pub enum HistoryFilter {
     All,
     Recent,
     Archived,
+}
+
+/// Target shown inside an instanced Center Stage `Swarm` tab (either a lazy draft or a launched run).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenSwarmTarget {
+    Draft(u64),
+    Run(SwarmRunId),
+}
+
+/// One per-project instanced closable Center Stage `Swarm` tab entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenProjectSwarmTab {
+    pub project: StageId,
+    pub target: OpenSwarmTarget,
+}
+
+/// Per-project instanced Center Stage `Swarm` tabs, scoped strictly to each project.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ProjectSwarmTabs {
+    entries: Vec<OpenProjectSwarmTab>,
+}
+
+impl ProjectSwarmTabs {
+    /// Opens or updates the instanced Center `Swarm` tab for `project`.
+    pub fn open(&mut self, project: StageId, target: OpenSwarmTarget) {
+        if let Some(entry) = self.entries.iter_mut().find(|item| item.project == project) {
+            entry.target = target;
+            return;
+        }
+
+        self.entries.push(OpenProjectSwarmTab { project, target });
+    }
+
+    /// Closes the instanced Center `Swarm` tab for `project` without cancelling any running swarm.
+    pub fn close(&mut self, project: StageId) {
+        self.entries.retain(|item| item.project != project);
+    }
+
+    /// Returns the open Center `Swarm` target for `project`, if an instanced tab is open.
+    #[must_use]
+    pub fn target_for_project(&self, project: StageId) -> Option<OpenSwarmTarget> {
+        self.entries.iter().find(|item| item.project == project).map(|item| item.target)
+    }
+
+    /// Whether `project` currently has an open instanced Center `Swarm` tab.
+    #[must_use]
+    pub fn is_open(&self, project: StageId) -> bool {
+        self.target_for_project(project).is_some()
+    }
+
+    /// Promotes an open draft tab on `project` to its newly launched run id.
+    pub fn promote_draft_to_run(&mut self, project: StageId, run_id: SwarmRunId) {
+        if let Some(entry) = self.entries.iter_mut().find(|item| item.project == project) {
+            if matches!(entry.target, OpenSwarmTarget::Draft(_)) {
+                entry.target = OpenSwarmTarget::Run(run_id);
+            }
+        }
+    }
+}
+
+/// Saved open file viewer state scoped to a single project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectOpenFileEntry {
+    pub project: StageId,
+    pub path: Str,
+    pub branch: Str,
+    pub lines: Vec<Str>,
+    pub markdown_rendered: bool,
+}
+
+/// Per-project open file viewer tabs so switching projects never leaks open code tabs across projects.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ProjectOpenFiles {
+    entries: Vec<ProjectOpenFileEntry>,
+}
+
+impl ProjectOpenFiles {
+    /// Saves or replaces the open file state for `project`.
+    pub fn save(&mut self, entry: ProjectOpenFileEntry) {
+        if let Some(existing) = self.entries.iter_mut().find(|item| item.project == entry.project) {
+            *existing = entry;
+            return;
+        }
+
+        self.entries.push(entry);
+    }
+
+    /// Clears any saved open file for `project`.
+    pub fn clear_for_project(&mut self, project: StageId) {
+        self.entries.retain(|item| item.project != project);
+    }
+
+    /// Looks up the saved open file for `project`, if any.
+    #[must_use]
+    pub fn get_for_project(&self, project: StageId) -> Option<&ProjectOpenFileEntry> {
+        self.entries.iter().find(|item| item.project == project)
+    }
+}
+
+/// Transient 1-click Undo toast displayed after archiving a project from the Projects sidebar.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ArchiveUndoToast {
+    #[default]
+    Hidden,
+    Visible {
+        project: ProjectId,
+        title: Str,
+    },
+}
+
+impl ArchiveUndoToast {
+    /// Whether the undo toast is currently visible.
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        matches!(self, Self::Visible { .. })
+    }
+
+    /// Archived project id held by the toast, if visible.
+    #[must_use]
+    pub const fn project(&self) -> Option<ProjectId> {
+        match self {
+            Self::Hidden => None,
+            Self::Visible { project, .. } => Some(*project),
+        }
+    }
+
+    /// Archived project title held by the toast, if visible.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Hidden => "",
+            Self::Visible { title, .. } => title.as_str(),
+        }
+    }
+
+    /// Dismisses the toast.
+    pub fn clear(&mut self) {
+        *self = Self::Hidden;
+    }
+}
+
+/// Ephemeral in-place rename state for renaming a project directly on its row in the Projects sidebar.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ProjectRenameState {
+    #[default]
+    Idle,
+    Editing {
+        stage: ProjectId,
+        original: Str,
+        draft: Str,
+    },
+}
+
+impl ProjectRenameState {
+    /// Whether `project` is currently being renamed inline.
+    #[must_use]
+    pub fn is_editing_project(&self, project: ProjectId) -> bool {
+        matches!(self, Self::Editing { stage, .. } if *stage == project)
+    }
+
+    /// Whether any project rename input is open.
+    #[must_use]
+    pub const fn is_editing(&self) -> bool {
+        matches!(self, Self::Editing { .. })
+    }
+
+    /// Placeholder showing the existing project title while the clean draft is empty.
+    #[must_use]
+    pub fn placeholder(&self) -> Str {
+        match self {
+            Self::Idle => Str::empty(),
+            Self::Editing { original, .. } => original.clone(),
+        }
+    }
+}
+
+/// Double-click detection window in milliseconds for in-place project rename on sidebar rows.
+const PROJECT_DOUBLE_CLICK_WINDOW_MILLIS: u64 = 500;
+
+/// Tracks the last project row click so double-clicking an active project opens in-place rename.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectClickTracker {
+    #[default]
+    Idle,
+    Clicked {
+        project: ProjectId,
+        at_millis: u64,
+    },
+}
+
+impl ProjectClickTracker {
+    /// Records a click on `project` at `now_millis` and returns `true` when it completes a double-click.
+    pub fn record_and_is_double_click(&mut self, project: ProjectId, now_millis: u64) -> bool {
+        let is_double = match *self {
+            Self::Clicked { project: prev, at_millis } => {
+                let same_project = prev == project;
+                let within_window = now_millis.saturating_sub(at_millis) <= PROJECT_DOUBLE_CLICK_WINDOW_MILLIS;
+                same_project && within_window
+            }
+            Self::Idle => false,
+        };
+
+        if is_double {
+            *self = Self::Idle;
+            return true;
+        }
+
+        *self = Self::Clicked { project, at_millis: now_millis };
+        false
+    }
+
+    /// Resets click tracking.
+    pub fn clear(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
+#[cfg(test)]
+mod scoping_and_undo_tests {
+    use super::{
+        ArchiveUndoToast, OpenSwarmTarget, ProjectClickTracker, ProjectOpenFileEntry, ProjectOpenFiles,
+        ProjectRenameState, ProjectSwarmTabs,
+    };
+    use aethereal_bloomery_stage::{ProjectId, StageId, SwarmRunId};
+    use aethereal_data::Str;
+
+    #[test]
+    fn project_swarm_tabs_are_instanced_closable_and_project_scoped() {
+        // Catches Swarm tabs leaking across projects or failing to promote a draft tab to its launched run.
+        let mut tabs = ProjectSwarmTabs::default();
+        let project_a = StageId::Project(ProjectId::new(1));
+        let project_b = StageId::Project(ProjectId::new(2));
+
+        assert!(!tabs.is_open(StageId::Void));
+        assert!(!tabs.is_open(project_a));
+
+        tabs.open(project_a, OpenSwarmTarget::Draft(7));
+        assert_eq!(tabs.target_for_project(project_a), Some(OpenSwarmTarget::Draft(7)));
+        assert!(!tabs.is_open(project_b));
+        assert!(!tabs.is_open(StageId::Void));
+
+        tabs.promote_draft_to_run(project_a, SwarmRunId::new(42));
+        assert_eq!(tabs.target_for_project(project_a), Some(OpenSwarmTarget::Run(SwarmRunId::new(42))));
+
+        tabs.close(project_a);
+        assert!(!tabs.is_open(project_a));
+    }
+
+    #[test]
+    fn project_open_files_isolates_open_tabs_per_project() {
+        // Catches Void's open Cargo.toml tab leaking into a new Blank project.
+        let mut files = ProjectOpenFiles::default();
+        let blank_project = StageId::Project(ProjectId::new(1));
+
+        files.save(ProjectOpenFileEntry {
+            project: StageId::Void,
+            path: Str::from_static("Cargo.toml"),
+            branch: Str::from_static("engine/deployed"),
+            lines: vec![Str::from_static("[workspace]")],
+            markdown_rendered: true,
+        });
+
+        assert!(files.get_for_project(StageId::Void).is_some());
+        assert!(files.get_for_project(blank_project).is_none());
+
+        files.clear_for_project(StageId::Void);
+        assert!(files.get_for_project(StageId::Void).is_none());
+    }
+
+    #[test]
+    fn archive_undo_toast_and_project_double_click_rename_state_work_cleanly() {
+        // Catches broken 1-click archive Undo state or double-click threshold regressions.
+        let project = ProjectId::new(3);
+        let mut toast = ArchiveUndoToast::Visible { project, title: Str::from_static("Bubble Shiba") };
+        assert!(toast.is_visible());
+        assert_eq!(toast.project(), Some(project));
+        assert_eq!(toast.title(), "Bubble Shiba");
+        toast.clear();
+        assert!(!toast.is_visible());
+
+        let mut clicks = ProjectClickTracker::default();
+        assert!(!clicks.record_and_is_double_click(project, 1000));
+        assert!(clicks.record_and_is_double_click(project, 1300));
+        assert!(!clicks.record_and_is_double_click(project, 1400));
+        assert!(!clicks.record_and_is_double_click(project, 2500));
+
+        let rename = ProjectRenameState::Editing {
+            stage: project,
+            original: Str::from_static("Bubble Shiba"),
+            draft: Str::empty(),
+        };
+        assert!(rename.is_editing_project(project));
+        assert!(!rename.is_editing_project(ProjectId::new(4)));
+        assert_eq!(rename.placeholder().as_str(), "Bubble Shiba");
+    }
 }

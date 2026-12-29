@@ -27,7 +27,9 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
             Row {
                 name: swarm_control_pill,
                 style: swarm_control_pill(self.theme),
-                Column { style: swarm_pill(self.theme, self.swarm_status_badge_tone()),
+                Column {
+                    show: self.has_active_real_swarm(),
+                    style: swarm_pill(self.theme, self.swarm_status_badge_tone()),
                     Text { style: swarm_pill_text(self.theme, self.swarm_status_badge_tone()), "{self.swarm_status_badge_label()}" }
                 }
                 Text { style: swarm_control_meta(self.theme), "{self.swarm_control_pill_label()}" }
@@ -78,7 +80,10 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                 items: self.swarm_stage_cards() as stage key stage.key,
                 Row { style: swarm_stage_slot_row,
                     Column {
-                        style: swarm_stage_card(self.theme, stage.selected),
+                        style: swarm_stage_card(self.theme, stage.selected) {
+                            width: Length::Pixels(276.0),
+                            min_width: Length::Pixels(256.0),
+                        },
                         Button {
                             style: swarm_stage_header_btn {
                                 hover_background: self.sidebar_hover_bg(),
@@ -86,8 +91,14 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                             },
                             click => self.select_swarm_stage(stage.key),
                             Row { style: swarm_stage_header_row,
-                                Text { style: swarm_stage_title(self.theme), text: stage.title }
-                                Column { style: spacer }
+                                Text {
+                                    style: swarm_stage_title(self.theme) {
+                                        grow: 1.0,
+                                        shrink: 1.0,
+                                        min_width: Length::Pixels(0.0),
+                                    },
+                                    text: stage.title,
+                                }
                                 Column { style: swarm_pill(self.theme, stage.tone),
                                     Text { style: swarm_pill_text(self.theme, stage.tone), text: stage.status_label }
                                 }
