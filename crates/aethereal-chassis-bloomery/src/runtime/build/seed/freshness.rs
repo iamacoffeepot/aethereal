@@ -227,25 +227,14 @@ fn is_newer(meta: &fs::Metadata, reference: SystemTime) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
-    use std::process;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use aethereal_chassis_headless::scratch::Scratch;
     use std::time::Duration;
-
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_dir(label: &str) -> PathBuf {
-        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("aethereal-freshness-{}-{label}-{id}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("temp dir: {e}"));
-        dir
-    }
 
     #[test]
     fn sidecar_check_reports_fresh_when_matching_and_stale_when_workspace_crate_changes() {
         // Catches startup base-bundle freshness missing a modified workspace crate or falsely flagging a matching one.
-        let root = temp_dir("sidecar");
+        let scratch = Scratch::new("sidecar");
+        let root = scratch.root();
         let crate_dir = root.join("crates").join("sample");
         fs::create_dir_all(crate_dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
         fs::write(crate_dir.join("Cargo.toml"), b"[package]\nname = \"sample\"\n").unwrap_or_else(|e| panic!("{e}"));
@@ -258,22 +247,21 @@ mod tests {
         let sidecar_text = format!("[crates]\n\"crates/sample\" = \"{digest}\"\n");
         fs::write(&sidecar, sidecar_text).unwrap_or_else(|e| panic!("{e}"));
 
-        assert_eq!(check_base_freshness(&bundle, Some(&root)), Some(BaseFreshness::Fresh));
+        assert_eq!(check_base_freshness(&bundle, Some(root)), Some(BaseFreshness::Fresh));
 
         fs::write(crate_dir.join("src").join("lib.rs"), b"pub fn a() -> u32 { 2 }").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            check_base_freshness(&bundle, Some(&root)),
+            check_base_freshness(&bundle, Some(root)),
             Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: true })
         );
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn mtime_fallback_flags_crates_newer_than_bundle_when_sidecar_is_absent() {
         // Catches bundles packed before `.sources.toml` sidecars existed silently passing when workspace sources are
         // strictly newer than the bundle file.
-        let root = temp_dir("mtime");
+        let scratch = Scratch::new("mtime");
+        let root = scratch.root();
         let crate_dir = root.join("crates").join("sample");
         fs::create_dir_all(crate_dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
         fs::write(crate_dir.join("Cargo.toml"), b"[package]\nname = \"sample\"\n").unwrap_or_else(|e| panic!("{e}"));
@@ -296,10 +284,8 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
 
         assert_eq!(
-            check_base_freshness(&bundle, Some(&root)),
+            check_base_freshness(&bundle, Some(root)),
             Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: false })
         );
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -8,6 +8,7 @@
 
 use aethereal_actor::path;
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Plain, Str};
 use aethereal_git::{Git, GitSettings, Readiness};
@@ -22,7 +23,7 @@ use aethereal_tools::Caller;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::{env, fs, process, thread};
+use std::{fs, thread};
 
 mod git_client;
 mod stacks;
@@ -81,39 +82,10 @@ stack!(GitStack, "test.git.git_stack", "git_stack", (Badge, GitRoutes), [], depe
 /// The session the tests push as.
 const SESSION: u32 = 3;
 
-/// A directory of the test's own, named for it, removed when dropped: the repository, the clones, and git's home.
-struct Scratch {
-    dir: PathBuf,
-}
-
-impl Scratch {
-    fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-git-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok(), "the test makes its directory");
-
-        Self { dir }
-    }
-
-    /// The path `name` in it.
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
-    }
-
-    /// The settings of a root serving the repository `repository.git` in it, which is not there yet, with the crate's
-    /// own hooks.
-    fn settings(&self) -> GitSettings {
-        GitSettings {
-            repository: Str::from_owned(self.path("repository.git").display().to_string()),
-            ..GitSettings::default()
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
+/// The settings of a root serving the repository `repository.git` in `scratch`, which is not there yet, with the crate's
+/// own hooks. The clones and git's home are kept beside it.
+fn settings(scratch: &Scratch) -> GitSettings {
+    GitSettings { repository: Str::from_owned(scratch.named("repository.git")), ..GitSettings::default() }
 }
 
 /// What `command` came to, run to its end, reaching nothing the host serves.
@@ -195,7 +167,7 @@ fn remote(port: u16, session: u32) -> String {
 
 /// The clone `name` of the repository the host serves on `port`, made in the test's directory as session `session`.
 fn cloned(harness: &mut Harness<Headless>, port: u16, scratch: &Scratch, name: &str) -> PathBuf {
-    let cloning = git(&scratch.dir, &["clone", "--quiet", &remote(port, SESSION), name]);
+    let cloning = git(scratch.root(), &["clone", "--quiet", &remote(port, SESSION), name]);
     let clone = served(harness, cloning);
     assert!(clone.status.success(), "the session clones the repository: {}", said(&clone));
 
@@ -242,7 +214,7 @@ fn the_repository_is_made_where_none_was_and_a_session_clones_it() -> Result<(),
         return Ok(());
     }
     let scratch = Scratch::new("made");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
 
     let bare = ran(git(&scratch.path("repository.git"), &["rev-parse", "--is-bare-repository"]));
     let work = cloned(&mut harness, port, &scratch, "work");
@@ -263,7 +235,7 @@ fn a_session_creates_force_moves_and_deletes_its_own_branches() -> Result<(), Un
         return Ok(());
     }
     let scratch = Scratch::new("own");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     let repository = scratch.path("repository.git");
     let work = cloned(&mut harness, port, &scratch, "work");
     let branch = format!("refs/heads/sessions/{SESSION}/x");
@@ -301,7 +273,7 @@ fn a_session_is_refused_main_a_tag_and_another_session_s_branch_each_said_why() 
         return Ok(());
     }
     let scratch = Scratch::new("refused");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     let repository = scratch.path("repository.git");
     let work = cloned(&mut harness, port, &scratch, "work");
     commit(&work, "first", b"first");
@@ -327,12 +299,12 @@ fn a_request_bearing_no_session_is_challenged_and_starts_no_program() -> Result<
         return Ok(());
     }
     let scratch = Scratch::new("unborne");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     let unborne = format!("http://127.0.0.1:{port}/git");
 
-    let refused = served(&mut harness, git(&scratch.dir, &["ls-remote", &unborne]));
+    let refused = served(&mut harness, git(scratch.root(), &["ls-remote", &unborne]));
     let unrun = runs(&mut harness)?;
-    let listed = served(&mut harness, git(&scratch.dir, &["ls-remote", &remote(port, SESSION)]));
+    let listed = served(&mut harness, git(scratch.root(), &["ls-remote", &remote(port, SESSION)]));
 
     assert!(!refused.status.success(), "a request with no session is refused");
     assert!(
@@ -357,14 +329,14 @@ fn a_pack_larger_than_the_stack_s_window_is_pushed_and_fetched_whole() -> Result
     }
     let scratch = Scratch::new("large");
     let narrow = StackSettings { chunk_bytes: 4096, window: 2, ..on_loopback() };
-    let (mut harness, port) = hub(scratch.settings(), narrow)?;
+    let (mut harness, port) = hub(settings(&scratch), narrow)?;
     let work = cloned(&mut harness, port, &scratch, "work");
     let bytes = noise(2 << 20);
     let branch = format!("sessions/{SESSION}/large");
 
     commit(&work, "large", &bytes);
     let pushed = served(&mut harness, git(&work, &["push", "--quiet", "origin", &format!("HEAD:refs/heads/{branch}")]));
-    let fetching = git(&scratch.dir, &["clone", "--quiet", "--branch", &branch, &remote(port, SESSION), "back"]);
+    let fetching = git(scratch.root(), &["clone", "--quiet", "--branch", &branch, &remote(port, SESSION), "back"]);
     let fetched = served(&mut harness, fetching);
 
     assert!(pushed.status.success(), "{}", said(&pushed));
@@ -388,14 +360,13 @@ fn a_repository_that_cannot_be_made_or_whose_hook_is_not_in_place_is_never_serve
     assert!(fs::create_dir_all(scratch.path("hooks")).is_ok(), "the test makes a directory with no hook");
     let blocked = GitSettings {
         repository: Str::from_owned(scratch.path("file").join("repository.git").display().to_string()),
-        ..scratch.settings()
+        ..settings(&scratch)
     };
-    let hookless =
-        GitSettings { hooks: Str::from_owned(scratch.path("hooks").display().to_string()), ..scratch.settings() };
+    let hookless = GitSettings { hooks: Str::from_owned(scratch.named("hooks")), ..settings(&scratch) };
 
     for unmade in [blocked, hookless] {
         let (mut harness, port) = hub(unmade, on_loopback())?;
-        let listed = served(&mut harness, git(&scratch.dir, &["ls-remote", &remote(port, SESSION)]));
+        let listed = served(&mut harness, git(scratch.root(), &["ls-remote", &remote(port, SESSION)]));
 
         assert_eq!(readiness(&mut harness)?, Readiness::Unmade);
         assert!(!listed.status.success(), "the repository is not served");
@@ -467,7 +438,7 @@ fn seeded(scratch: &Scratch) -> PathBuf {
     let made = ran(git(&seed, &["init", "--quiet", "--initial-branch=main"]));
     assert!(made.status.success(), "{}", said(&made));
     commit(&seed, "first", b"first");
-    let repository = scratch.path("repository.git").display().to_string();
+    let repository = scratch.named("repository.git");
     let pushed = ran(git(&seed, &["push", "--quiet", &repository, "HEAD:refs/heads/main"]));
     assert!(pushed.status.success(), "{}", said(&pushed));
 
@@ -486,7 +457,7 @@ fn the_start_script_clones_an_empty_home_then_fetches_and_leaves_the_tree_as_it_
         return Ok(());
     }
     let scratch = Scratch::new("start");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     let seed = seeded(&scratch);
     let url = format!("http://127.0.0.1:{port}/git");
     let container = Container { url: &url, bearer: &SESSION.to_string(), secs: 60 };
@@ -506,7 +477,7 @@ fn the_start_script_clones_an_empty_home_then_fetches_and_leaves_the_tree_as_it_
     let checked_out = named(&work, "HEAD");
     assert!(fs::write(work.join("first"), b"edited").is_ok(), "the session edits its tree");
     let later = commit(&seed, "later", b"later");
-    let repository = scratch.path("repository.git").display().to_string();
+    let repository = scratch.named("repository.git");
     let refs = ["HEAD:refs/heads/main", "HEAD:refs/heads/sessions/4/later"];
     let pushed = ran(git(&seed, &[&["push", "--quiet", &repository][..], &refs].concat()));
     assert!(pushed.status.success(), "{}", said(&pushed));
@@ -531,7 +502,7 @@ fn a_start_script_clones_past_a_clone_cut_short_and_puts_back_an_origin_that_was
         return Ok(());
     }
     let scratch = Scratch::new("recover");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     let seed = seeded(&scratch);
     let url = format!("http://127.0.0.1:{port}/git");
     let container = Container { url: &url, bearer: &SESSION.to_string(), secs: 60 };
@@ -550,7 +521,7 @@ fn a_start_script_clones_past_a_clone_cut_short_and_puts_back_an_origin_that_was
     let removed = ran(git(&work, &["remote", "remove", "origin"]));
     assert!(removed.status.success(), "{}", said(&removed));
     let later = commit(&seed, "later", b"later");
-    let repository = scratch.path("repository.git").display().to_string();
+    let repository = scratch.named("repository.git");
     let pushed = ran(git(&seed, &["push", "--quiet", &repository, "HEAD:refs/heads/main"]));
     assert!(pushed.status.success(), "{}", said(&pushed));
     let fetched = served(&mut harness, container.start(&scratch, "home"));
@@ -575,7 +546,7 @@ fn a_start_script_whose_clone_or_fetch_fails_or_runs_past_its_limit_exits_with_i
         return Ok(());
     }
     let scratch = Scratch::new("unbootstrapped");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     seeded(&scratch);
     let url = format!("http://127.0.0.1:{port}/git");
     let session = SESSION.to_string();
@@ -639,7 +610,7 @@ fn a_start_script_clears_the_locks_a_git_killed_mid_step_left_and_leaves_the_tre
         return Ok(());
     }
     let scratch = Scratch::new("locks");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     seeded(&scratch);
     let url = format!("http://127.0.0.1:{port}/git");
     let container = Container { url: &url, bearer: &SESSION.to_string(), secs: 60 };
@@ -676,7 +647,7 @@ fn a_start_script_moves_a_tree_that_is_not_a_repository_aside_whole_and_clones_o
         return Ok(());
     }
     let scratch = Scratch::new("unrecognised");
-    let (mut harness, port) = hub(scratch.settings(), on_loopback())?;
+    let (mut harness, port) = hub(settings(&scratch), on_loopback())?;
     seeded(&scratch);
     let url = format!("http://127.0.0.1:{port}/git");
     let container = Container { url: &url, bearer: &SESSION.to_string(), secs: 60 };

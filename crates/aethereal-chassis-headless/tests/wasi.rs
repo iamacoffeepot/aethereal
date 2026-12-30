@@ -3,6 +3,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{Answered, Bytes, Uncancellable};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Headless, WasmWasiExecutor};
 use aethereal_data::{Digest, Str, text};
@@ -13,10 +14,10 @@ use aethereal_wasi::{
     WasiOutcome, WasiRan, WasiRun, WasiSettings,
 };
 use std::fmt::Write;
+use std::fs;
 use std::path::Path;
 use std::sync::Barrier;
 use std::thread::{self, ScopedJoinHandle};
-use std::{env, fs, process};
 
 /// Where the prelude's helpers keep their scratch: an iovec at 0, the count a call answers at 8, and the descriptor an
 /// open answers at 16. Paths and text a module names lie from 64, and what it reads from 4096.
@@ -589,14 +590,13 @@ fn cached(dir: &Path) -> Vec<String> {
 fn an_executor_runs_a_module_another_kept_compiled_in_its_cache_directory_the_same() {
     // Catches an executor with a cache directory that writes nothing to it, or one whose module, loaded back by a
     // fresh executor, is not linked and vetted as a compiled one is, or runs to anything else.
-    let dir = env::temp_dir().join(format!("aethereal-wasi-executor-cache-{}", process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let scratch = Scratch::new("executor-cache");
+    let dir = scratch.root();
     let wasm = module(&[(64, b"cached")], "(call $write (i32.const 1) (i32.const 64) (i32.const 6))");
 
-    let compiled = ran_cached(&dir, &wasm);
-    let written = cached(&dir);
-    let loaded = ran_cached(&dir, &wasm);
-    let _ = fs::remove_dir_all(&dir);
+    let compiled = ran_cached(dir, &wasm);
+    let written = cached(dir);
+    let loaded = ran_cached(dir, &wasm);
 
     assert_eq!(written.len(), 1, "one module is kept: {written:?}");
     assert!(matches!(&compiled, WasiOutcome::Exited(Exited { exit_code: 0, stdout, .. }) if stdout == b"cached"));
@@ -715,10 +715,10 @@ fn a_run_s_macro_host_runs_a_program_of_its_store_natively_each_time_it_is_asked
     // run's store, its standard input or output lost between the run and the program, a program compiled once that
     // does not run again, and a macro host whose programs, on the sibling engine they run on, the executor's disk
     // cache never keeps.
-    let dir = env::temp_dir().join(format!("aethereal-wasi-macro-host-{}", process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let scratch = Scratch::new("macro-host");
+    let dir = scratch.root();
     let settings = settings();
-    let executor = match WasmWasiExecutor::with_cache_dir(&settings, dir.clone()) {
+    let executor = match WasmWasiExecutor::with_cache_dir(&settings, dir.to_path_buf()) {
         Ok(executor) => executor,
         Err(unstarted) => panic!("{unstarted}"),
     };
@@ -727,8 +727,7 @@ fn a_run_s_macro_host_runs_a_program_of_its_store_natively_each_time_it_is_asked
 
     let first = macro_chunks(&executor, &settings, &wasm, &[&program, b"another file"]);
     let again = macro_chunks(&executor, &settings, &wasm, &[&program]);
-    let written = cached(&dir);
-    let _ = fs::remove_dir_all(&dir);
+    let written = cached(dir);
 
     let invocation = [Chunk::Stdout(b"macro:".to_vec()), Chunk::Stdout(b"tokens".to_vec()), Chunk::ExitedOk];
     let expected = [&invocation[..], &invocation[..]].concat();

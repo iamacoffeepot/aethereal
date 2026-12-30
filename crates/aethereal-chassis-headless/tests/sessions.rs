@@ -6,6 +6,7 @@
 
 use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, path};
 use aethereal_actor::{Service, ServiceFuture, Spares, actor};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
@@ -330,7 +331,7 @@ struct Connection {
 /// A Docker daemon faked on a Unix socket in a directory named for the test, removed when dropped, whose containers'
 /// output the test writes as Claude would.
 struct Daemon {
-    dir: PathBuf,
+    dir: Scratch,
     listener: UnixListener,
     connections: Vec<Connection>,
     containers: BTreeMap<String, Container>,
@@ -356,14 +357,12 @@ struct Daemon {
 
 impl Daemon {
     fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-sessions-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok(), "the test makes its directory");
-        let Ok(listener) = UnixListener::bind(dir.join("docker.sock")) else {
+        let dir = Scratch::new(test);
+        let Ok(listener) = UnixListener::bind(dir.path("docker.sock")) else {
             panic!("the test binds its socket");
         };
         assert!(listener.set_nonblocking(true).is_ok(), "the listener's accepts return at once");
-        assert!(fs::write(dir.join("claude.env"), "# the test's\nCLAUDE_CODE_OAUTH_TOKEN=not-a-token\n").is_ok());
+        assert!(fs::write(dir.path("claude.env"), "# the test's\nCLAUDE_CODE_OAUTH_TOKEN=not-a-token\n").is_ok());
 
         Self {
             dir,
@@ -383,14 +382,14 @@ impl Daemon {
     }
 
     fn docker(&self) -> DockerSettings {
-        DockerSettings { socket: self.dir.join("docker.sock").display().to_string(), ..DockerSettings::default() }
+        DockerSettings { socket: self.dir.named("docker.sock"), ..DockerSettings::default() }
     }
 
     /// The sessions' settings: kept in the test's directory, each container's limit and idle time as `most_running`
     /// and `idle_secs` say.
     fn sessions(&self, most_running: u32, idle_secs: u32) -> SessionsSettings {
         SessionsSettings {
-            credential: Str::from_owned(self.dir.join("claude.env").display().to_string()),
+            credential: Str::from_owned(self.dir.named("claude.env")),
             label: text!("test"),
             labels: vec![text!("aethereal.test=1")],
             most_running,
@@ -401,20 +400,17 @@ impl Daemon {
 
     /// The store's settings: kept in the test's directory, where each session's drop box is made.
     fn store(&self) -> StoreSettings {
-        StoreSettings { root: self.dir.join("store").display().to_string(), ..StoreSettings::default() }
+        StoreSettings { root: self.dir.named("store"), ..StoreSettings::default() }
     }
 
     /// The repository's settings: made in the test's directory, with the crate's own hooks.
     fn git(&self) -> GitSettings {
-        GitSettings {
-            repository: Str::from_owned(self.dir.join("repository.git").display().to_string()),
-            ..GitSettings::default()
-        }
+        GitSettings { repository: Str::from_owned(self.dir.named("repository.git")), ..GitSettings::default() }
     }
 
     /// `Files`' settings: each namespace a directory in the test's.
     fn files(&self) -> FileRoots {
-        let directory = |name: &str| self.dir.join(name).display().to_string();
+        let directory = |name: &str| self.dir.named(name);
 
         FileRoots {
             assets: directory("assets"),
@@ -427,7 +423,7 @@ impl Daemon {
 
     /// Where the file at `path` in `Files`' `Save` is on the disk.
     fn saved(&self, path: &str) -> PathBuf {
-        self.dir.join("save").join(path)
+        self.dir.path("save").join(path)
     }
 
     /// Accepts what dials, reads what came, answers each request whole, and writes each stream what it has to.
@@ -722,12 +718,6 @@ impl Daemon {
         };
         let said = container.variable("AETHEREAL_HUB_BEARER");
         container.body = container.body.replace(&format!(",{said}"), "");
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -2086,7 +2076,7 @@ fn listed_as(harness: &mut Harness<Headless>, daemon: &mut Daemon, bearer: &str)
     });
     let port = bound(harness, |stack: &ContainerStack| stack.serving.port());
     let url = format!("http://127.0.0.1:{port}/git");
-    let listing = container_git(&daemon.dir, &url, bearer, &["ls-remote", &url]);
+    let listing = container_git(daemon.dir.root(), &url, bearer, &["ls-remote", &url]);
 
     git_served(harness, daemon, listing)
 }
@@ -2122,7 +2112,7 @@ fn logs_hold(harness: &mut Harness<Headless>, text: &str) -> bool {
 
 /// Whether any file `Files` keeps in `Save`, the sessions' index, records, and transcripts, holds `bytes`.
 fn saves_hold(daemon: &Daemon, bytes: &[u8]) -> bool {
-    let mut directories = vec![daemon.dir.join("save")];
+    let mut directories = vec![daemon.dir.path("save")];
     let mut files = Vec::new();
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
@@ -2311,8 +2301,8 @@ fn git_s_client_answers_the_sessions_challenge_with_a_session_s_bearer_and_a_str
         harness.state(repository).is_ok_and(|git| git.readiness() != Readiness::Making)
     });
     let remote = |password: &str| format!("http://session:{password}@127.0.0.1:{port}/git");
-    let listing = git(&daemon.dir, &["ls-remote", &remote(&bearer)]);
-    let impostor = git(&daemon.dir, &["ls-remote", &remote(&"5a".repeat(16))]);
+    let listing = git(daemon.dir.root(), &["ls-remote", &remote(&bearer)]);
+    let impostor = git(daemon.dir.root(), &["ls-remote", &remote(&"5a".repeat(16))]);
 
     let listed = git_served(&mut harness, &mut daemon, listing);
     let refused = git_served(&mut harness, &mut daemon, impostor);
@@ -2793,7 +2783,7 @@ fn a_transcript_s_append_is_answered_before_its_record_is_written_and_one_write_
     let mut harness = Harness::of(program)?;
     let session = open(&mut harness, &mut daemon, "ordered")?;
     let id = daemon.claude(0);
-    let log = daemon.dir.join("writes.log");
+    let log = daemon.dir.path("writes.log");
     say(&mut harness, &mut daemon, session, "one")?;
     // The first append finishes before the next line is said, so that line is a second append rather than one batched
     // beside the first.

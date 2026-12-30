@@ -33,6 +33,9 @@ mod tcp;
 mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod tls;
+// A test of this crate, or one that steps it through the harness, keeps its files in it.
+#[cfg(any(test, feature = "harness"))]
+pub mod scratch;
 #[cfg(not(target_arch = "wasm32"))]
 mod wasi;
 #[cfg(not(target_arch = "wasm32"))]

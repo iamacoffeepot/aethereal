@@ -21,7 +21,7 @@ mod module;
 pub use boundary::{Boundary, Halt, HaltReason, Limiter, halt};
 pub use cache::Modules;
 #[cfg(any(test, feature = "harness"))]
-pub use disk_cache::Scratch;
+pub use disk_cache::cached;
 pub use disk_cache::{DiskCache, MOST_CACHED_MODULES, Origin, compile, default_wasm_cache_dir};
 pub use engine::{
     Allocation, Epochs, GUEST_MAX_WASM_STACK_BYTES, Unstarted, engine, guest_engine, memory_bound, throughput_engine,

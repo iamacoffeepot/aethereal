@@ -3,29 +3,24 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use super::*;
+use crate::scratch::Scratch;
 use aethereal_actor::actor;
 use aethereal_tcp::{ConnectUnix, ConnectedUnix, SocketPath};
-use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::{env, process};
 
 /// A directory for a test's sockets, named for the test, removed when dropped.
-struct Sockets(PathBuf);
+struct Sockets(Scratch);
 
 impl Sockets {
     fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-unix-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok(), "the test makes its directory");
-
-        Self(dir)
+        Self(Scratch::new(test))
     }
 
     /// Where the socket `name` is in the directory.
     fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path(name)
     }
 
     /// The socket `name` in the directory, as the root is asked to dial it.
@@ -44,12 +39,6 @@ impl Sockets {
         };
 
         listener
-    }
-}
-
-impl Drop for Sockets {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

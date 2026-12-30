@@ -27,6 +27,7 @@ use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{Files, Storage};
 use aethereal_library::Library;
@@ -38,28 +39,8 @@ use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Toolbox, Tools};
 use aethereal_ui::CorkBoard;
 use aethereal_window::{Button, Event as WindowEvent, Hearer, Over, Pointed, PointerEvent, Windows};
-use std::env;
 use std::fs;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let dir = env::temp_dir().join(format!("bloom-runtime-test-{label}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn pong_manifest(id: &'static str, mode: BundleMode) -> BloomManifest {
     BloomManifest {
@@ -121,15 +102,15 @@ fn cli_routes_open_direct_bloom_and_passthrough_flags() {
 fn real_pong_wasm_passes_static_inspection_and_cli_pack_inspect_unpack_round_trip() {
     use aethereal_ui::DefaultPin;
 
-    let temp = TempDir::new("cli-pong");
-    let src_dir = temp.0.join("pong-proj");
+    let temp = Scratch::new("cli-pong");
+    let src_dir = temp.path("pong-proj");
     fs::create_dir_all(src_dir.join("src")).expect("create src");
     let manifest = pong_manifest("pong-cli", BundleMode::Hybrid);
     fs::write(src_dir.join(BLOOM_TOML_NAME), render_bloom_toml(&manifest)).expect("write bloom.toml");
     fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"pong-cli\"\n").expect("write Cargo.toml");
     fs::write(src_dir.join("src/lib.rs"), "// pong source\n").expect("write lib.rs");
 
-    let bundle_path = temp.0.join("pong-cli.bloom");
+    let bundle_path = temp.path("pong-cli.bloom");
     let packed = dispatch(&[
         String::from("pack"),
         src_dir.to_string_lossy().into_owned(),
@@ -161,7 +142,7 @@ fn real_pong_wasm_passes_static_inspection_and_cli_pack_inspect_unpack_round_tri
         "Pong should require only standard capabilities: {direct_report:?}"
     );
 
-    let unpacked_dir = temp.0.join("unpacked");
+    let unpacked_dir = temp.path("unpacked");
     let unpacked = dispatch(&[
         String::from("unpack"),
         bundle_path.to_string_lossy().into_owned(),
@@ -195,14 +176,14 @@ fn call_tool<I: Plain, O: Plain>(
 #[cfg(feature = "bundled")]
 #[test]
 fn bundle_tools_export_inspect_and_import_pins_real_pong_and_creates_project_branch() -> Result<(), Unheard> {
-    let temp = TempDir::new("live-import");
-    let src_dir = temp.0.join("pong-src");
+    let temp = Scratch::new("live-import");
+    let src_dir = temp.path("pong-src");
     fs::create_dir_all(src_dir.join("src")).expect("create src");
     let manifest = pong_manifest("pong-shared", BundleMode::Hybrid);
     fs::write(src_dir.join(BLOOM_TOML_NAME), render_bloom_toml(&manifest)).expect("write bloom.toml");
     fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"pong-shared\"\n").expect("write Cargo.toml");
     fs::write(src_dir.join("src/lib.rs"), "pub fn tick() {}\n").expect("write lib.rs");
-    let bundle_path = temp.0.join("pong-shared.bloom");
+    let bundle_path = temp.path("pong-shared.bloom");
 
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
@@ -291,8 +272,8 @@ fn bundle_tools_export_inspect_and_import_pins_real_pong_and_creates_project_bra
 #[cfg(feature = "bundled")]
 #[test]
 fn export_bloom_synthesizes_play_only_bundle_for_builtin_screen_without_project_dir() -> Result<(), Unheard> {
-    let temp = TempDir::new("play-only-builtin");
-    let bundle_path = temp.0.join("pong-play-only.bloom");
+    let temp = Scratch::new("play-only-builtin");
+    let bundle_path = temp.path("pong-play-only.bloom");
 
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
@@ -355,14 +336,14 @@ fn export_bloom_synthesizes_play_only_bundle_for_builtin_screen_without_project_
 #[test]
 #[allow(clippy::too_many_lines, reason = "full live Desk + Windows FileDropped + BundleTools + CorkBoard E2E test")]
 fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(), Unheard> {
-    let temp = TempDir::new("desk-file-drop");
-    let src_dir = temp.0.join("pong-src");
+    let temp = Scratch::new("desk-file-drop");
+    let src_dir = temp.path("pong-src");
     fs::create_dir_all(src_dir.join("src")).expect("create src");
     let manifest = pong_manifest("pong-dropped", BundleMode::Hybrid);
     fs::write(src_dir.join(BLOOM_TOML_NAME), render_bloom_toml(&manifest)).expect("write bloom.toml");
     fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"pong-dropped\"\n").expect("write Cargo.toml");
     fs::write(src_dir.join("src/lib.rs"), "pub fn tick() {}\n").expect("write lib.rs");
-    let bundle_path = temp.0.join("pong-dropped.bloom");
+    let bundle_path = temp.path("pong-dropped.bloom");
 
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
@@ -512,15 +493,15 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
         Ok(())
     }
 
-    let temp = TempDir::new("desk-browse-picker");
-    let src_dir = temp.0.join("src-proj");
+    let temp = Scratch::new("desk-browse-picker");
+    let src_dir = temp.path("src-proj");
     fs::create_dir_all(src_dir.join("src")).expect("create src dir");
     let manifest = pong_manifest("pong-picked", BundleMode::Hybrid);
     fs::write(src_dir.join(BLOOM_TOML_NAME), render_bloom_toml(&manifest)).expect("write bloom.toml");
     fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"pong-picked\"\n").expect("write Cargo.toml");
     fs::write(src_dir.join("src/lib.rs"), "pub fn tick() {}\n").expect("write lib.rs");
-    let bundle_path = temp.0.join("pong-picked.bloom");
-    let save_target = temp.0.join("custom-export");
+    let bundle_path = temp.path("pong-picked.bloom");
+    let save_target = temp.path("custom-export");
 
     let picker = Arc::new(ScriptedFilePicker::with_answers([
         FilePicked::Chosen(bundle_path.to_string_lossy().into_owned()),
@@ -630,8 +611,8 @@ fn pack_samples_cli_produces_valid_hybrid_pong_and_sandbox_bundles() {
     use aethereal_bloomery_bundle::CapabilityTier;
     use aethereal_bloomery_bundle::fs::read_bloom_file;
 
-    let tmp = TempDir::new("pack-samples");
-    let out_dir = tmp.0.join("samples");
+    let tmp = Scratch::new("pack-samples");
+    let out_dir = tmp.path("samples");
     let out_arg = out_dir.to_string_lossy().into_owned();
     let result = dispatch(&[String::from("pack-samples"), out_arg]).expect("pack-samples succeeds");
     let CliAction::Handled(summary) = result else {
@@ -667,8 +648,8 @@ fn pack_samples_cli_produces_valid_hybrid_pong_and_sandbox_bundles() {
 fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
     use aethereal_bloomery_stage::{HeadRef, ProjectId, ReadStageSnapshot, StageId};
 
-    let tmp = TempDir::new("void-boot-import-samples");
-    let out_dir = tmp.0.join("samples");
+    let tmp = Scratch::new("void-boot-import-samples");
+    let out_dir = tmp.path("samples");
     let _ = dispatch(&[String::from("pack-samples"), out_dir.to_string_lossy().into_owned()])
         .expect("pack standalone sample bundles");
 
@@ -775,8 +756,8 @@ fn two_imported_pong_instances_run_independently_with_zero_id_collision() -> Res
     use aethereal_bloomery_journal::{ProjectId, StageId};
     use aethereal_bloomery_stage::ReadStageSnapshot;
 
-    let temp = TempDir::new("multi-pong");
-    let bundle_path = temp.0.join("pong.bloom");
+    let temp = Scratch::new("multi-pong");
+    let bundle_path = temp.path("pong.bloom");
 
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };

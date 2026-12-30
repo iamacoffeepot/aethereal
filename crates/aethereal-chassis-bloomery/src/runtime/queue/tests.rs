@@ -24,6 +24,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::Kind;
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mcp::Mcp;
@@ -35,10 +36,6 @@ use aethereal_tools::{
 };
 use sabi_attention::verdicts::{VerdictKind, parse_verdicts_jsonl};
 use std::collections::BTreeMap;
-use std::env::temp_dir;
-use std::fs;
-use std::path::PathBuf;
-use std::process;
 
 #[derive(Debug, Default, Plain)]
 #[kind(name = "bloomery.queue_test.observer_config")]
@@ -94,28 +91,9 @@ impl<H: Host> Bootstrap<H> for Observer {
     }
 }
 
-struct TempJournalDir(PathBuf);
-
-impl TempJournalDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture creates an isolated temp journal directory")]
-    fn new(name: &str) -> Self {
-        let dir = temp_dir().join(format!("bloomery-queue-test-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        Self(dir)
-    }
-}
-
-impl Drop for TempJournalDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture removes its isolated temp journal directory")]
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, TempJournalDir), Unheard> {
-    let dir = TempJournalDir::new(name);
-    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+    let dir = Scratch::new(name);
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
@@ -514,9 +492,9 @@ impl<H: Host> Bootstrap<H> for ReviewToolHost {
     }
 }
 
-fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, TempJournalDir), Unheard> {
-    let dir = TempJournalDir::new(name);
-    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+    let dir = Scratch::new(name);
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()

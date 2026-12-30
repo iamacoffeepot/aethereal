@@ -3,6 +3,7 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, ProtocolRef, Turn, Unanswered, actor};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{
     ActorPath, Budget, FixedStr, Json, Kind, PathSegment, Plain, Schema, SchemaNodes, Str, fixed, from_bytes,
@@ -23,12 +24,11 @@ use aethereal_tools::{
     Call, Called, Caller, Offer, OfferScoped, Offered, Output, Tool, ToolInput, ToolScope, ToolSheet, Toolbox,
     ToolboxConfig, Tooling, Withdraw,
 };
+use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use std::{env, fs, process};
 
 mod stacks;
 
@@ -1380,15 +1380,14 @@ fn a_name_held_already_fails_the_boot_naming_the_toolbox() -> Result<(), Unheard
 
 /// A directory for one test, named for it, removed when dropped: the files the test reads, and the store a hub keeps
 /// beneath `store/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// A directory for `test` holding `files`, each a name in it and its bytes.
     fn new(test: &str, files: &[(&str, &[u8])]) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-mcp-{}-{test}", process::id()));
-        assert!(fs::create_dir_all(&root).is_ok(), "the directory is made");
+        let root = Scratch::new(test);
         for (name, bytes) in files {
-            assert!(fs::write(root.join(name), bytes).is_ok(), "the file is written");
+            assert!(fs::write(root.path(name), bytes).is_ok(), "the file is written");
         }
 
         Self(root)
@@ -1398,13 +1397,7 @@ impl Dir {
     /// into. The hub holds the store and the process capability because the engines it spawns depend on them
     /// (ADR-0059).
     fn store(&self) -> StoreSettings {
-        StoreSettings { root: self.0.join("store").display().to_string(), ..StoreSettings::default() }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        StoreSettings { root: self.0.named("store"), ..StoreSettings::default() }
     }
 }
 
@@ -1450,12 +1443,8 @@ fn read_tool_answers_a_file_over_mcp_and_says_what_it_could_not_read() -> Result
     let files: [(&str, &[u8]); 4] =
         [("a.txt", b"hello \"there\"\n"), ("b.bin", &[0xFF, 0xFE]), ("full.txt", &full), ("large.txt", &large)];
     let assets = Dir::new("read", &files);
-    let roots = FileRoots {
-        assets: assets.0.display().to_string(),
-        save: assets.0.join("save").display().to_string(),
-        readers: 2,
-        ..FileRoots::default()
-    };
+    let roots =
+        FileRoots { assets: assets.0.setting(), save: assets.0.named("save"), readers: 2, ..FileRoots::default() };
     let program = program().root_with::<Files>(roots).root::<Toolbox<(ReadTool,), Mcp>>();
     let mut harness = Harness::of(program)?;
     let port = port_of(&mut harness);
@@ -1495,13 +1484,9 @@ fn write_tool_writes_a_save_over_mcp_that_read_file_reads_back() -> Result<(), U
     // Catches the write tool's decode, hold, ask, and encode each going wrong, its text written as anything but its
     // bytes, a write to `Assets` or past the namespace taken, and a write the disk refused answered as done.
     let assets = Dir::new("write", &[("a.txt", b"an asset")]);
-    let save = assets.0.join("save");
-    let roots = FileRoots {
-        assets: assets.0.display().to_string(),
-        save: save.display().to_string(),
-        readers: 2,
-        ..FileRoots::default()
-    };
+    let save = assets.0.path("save");
+    let roots =
+        FileRoots { assets: assets.0.setting(), save: save.display().to_string(), readers: 2, ..FileRoots::default() };
     let program = program().root_with::<Files>(roots).root::<Toolbox<(ReadTool, WriteTool), Mcp>>();
     let mut harness = Harness::of(program)?;
     let port = port_of(&mut harness);
@@ -1526,7 +1511,7 @@ fn write_tool_writes_a_save_over_mcp_that_read_file_reads_back() -> Result<(), U
         assert!(written.body.contains(says), "{path}: {written:?}");
         assert!(written.body.contains("\"isError\":true"), "{path}: {written:?}");
     }
-    assert_eq!(fs::read(assets.0.join("a.txt")).ok(), Some(b"an asset".to_vec()));
+    assert_eq!(fs::read(assets.0.path("a.txt")).ok(), Some(b"an asset".to_vec()));
 
     let listed = answered(&mut harness, port, &Post::of(Rpc::List));
     assert!(listed.body.contains("\"name\":\"write_file\""), "{listed:?}");

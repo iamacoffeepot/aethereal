@@ -18,6 +18,7 @@ use aethereal_bloomery_views::{
     AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRescoped, AgentRole, AgentScope, AgentThoughtLevel,
 };
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
     ActorPath, Bound, Budget, JsonView, Kind, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
@@ -30,33 +31,6 @@ use aethereal_tcp::Tcp;
 use aethereal_tools::{Call, Called, Caller, ToolError, ToolRouter, Toolbox, Tools};
 use core::mem;
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-struct IsolatedDir(PathBuf);
-
-impl IsolatedDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture creates an isolated temp journal directory")]
-    fn new(label: &str) -> Self {
-        let id = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("bloomery-stage-tools-{label}-{}-{id}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp test dir");
-        Self(dir)
-    }
-}
-
-impl Drop for IsolatedDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture cleans up its isolated temp journal directory")]
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage_tools_test.insert_note")]
@@ -211,9 +185,9 @@ fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Headless>, key: 
     ActorRef::found(seated)
 }
 
-fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, IsolatedDir), Unheard> {
-    let dir = IsolatedDir::new(label);
-    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+    let dir = Scratch::new(label);
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
     let mut harness = Harness::of(
         Headless::program()

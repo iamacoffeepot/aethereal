@@ -11,6 +11,7 @@ use aethereal_actor::{
     ProtocolRef, Refused, Root, Runs, Table, Unfit,
 };
 use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{
@@ -25,10 +26,9 @@ use aethereal_library::{
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Halted, Head, Host, Lifecycle, Program};
 use aethereal_tools::{Call, Called, Caller, Tool, Tooling};
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
-use std::{env, fs, process};
+use std::{env, fs};
 
 /// The echo guest the build script built.
 const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
@@ -44,13 +44,12 @@ const ANSWER_BYTES: usize = 1 << 20;
 
 /// A directory for a program's files, named for `test`, removed when dropped: `Code` is its `code`, made only once a
 /// module is put there.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// A directory whose `Code` holds `modules`, each a name in it and its bytes: none for a program with no `Code`.
     fn new(test: &str, modules: &[(&str, &[u8])]) -> Self {
-        let dir = Self(env::temp_dir().join(format!("aethereal-library-{}-{test}", process::id())));
-        assert!(fs::create_dir_all(&dir.0).is_ok(), "the directory is made");
+        let dir = Self(Scratch::new(test));
         for (name, bytes) in modules {
             dir.put(name, bytes);
         }
@@ -60,22 +59,16 @@ impl Dir {
 
     /// Writes `bytes` as the module `name` in `Code`.
     fn put(&self, name: &str, bytes: &[u8]) {
-        let code = self.0.join("code");
+        let code = self.0.path("code");
         assert!(fs::create_dir_all(&code).is_ok(), "`Code` is made");
         assert!(fs::write(code.join(name), bytes).is_ok(), "the module is written");
     }
 
     /// Where the file capability finds each namespace.
     fn roots(&self) -> FileRoots {
-        let at = |name: &str| self.0.join(name).display().to_string();
+        let at = |name: &str| self.0.named(name);
 
         FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

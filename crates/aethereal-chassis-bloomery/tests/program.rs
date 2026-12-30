@@ -13,6 +13,7 @@ use aethereal_bloomery_program::{
     Memoized, Program, ProgramManifest, ProgramRef, Requested, SECTION_NAME, Transition, read_manifest, section,
 };
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{
     ClockEcho, Clocked, Double, Doubled, Echoed, HttpsProbe, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan,
@@ -22,36 +23,26 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use core::num::NonZeroU32;
 use core::str;
-use std::path::PathBuf;
-use std::{env, fs, process, thread};
+use std::{env, fs, thread};
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-program-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The journal's settings, kept here, within bounds no test reaches but the bundle fits.
     fn settings(&self) -> JournalSettings {
         JournalSettings {
-            root: self.0.join("journal").display().to_string(),
+            root: self.0.named("journal"),
             most_artifact_bytes: 1 << 24,
             most_batch_events: 64,
             most_read_entries: 64,
             ..JournalSettings::default()
         }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

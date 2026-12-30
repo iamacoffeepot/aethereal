@@ -36,6 +36,7 @@ use aethereal_bloomery_swarm::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::Digest;
 use aethereal_data::{Budget, FixedStr, Kind, Plain, Str, from_bytes, text, to_bytes};
@@ -45,34 +46,8 @@ use aethereal_substrate::Host as _;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec, Tools};
 use std::collections::BTreeMap;
-use std::env::temp_dir;
 use std::fs;
 use std::path::Path;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-struct TempSwarmDir(PathBuf);
-
-impl TempSwarmDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture creates an isolated temp journal directory")]
-    fn new(label: &str) -> Self {
-        let id = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = temp_dir().join(format!("bloomery-swarm-director-{label}-{}-{id}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp test dir");
-        Self(dir)
-    }
-}
-
-impl Drop for TempSwarmDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture removes its isolated temp journal directory")]
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn settle_swarm(harness: &mut Harness<Headless>) {
     let director = harness.root::<SwarmDirector>();
@@ -91,9 +66,9 @@ fn settle_swarm(harness: &mut Harness<Headless>) {
     assert!(settled, "timed out waiting for SwarmDirector to settle");
 }
 
-fn build_swarm_harness(label: &str) -> Result<(Harness<Headless>, TempSwarmDir), Unheard> {
-    let dir = TempSwarmDir::new(label);
-    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+fn build_swarm_harness(label: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+    let dir = Scratch::new(label);
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
@@ -1109,17 +1084,11 @@ fn source_tools_diff_branch_inspects_swarm_branch_read_only_without_mutating_mai
     use aethereal_tools::Toolbox;
     use std::sync::Arc;
 
-    let dir = TempSwarmDir::new("diff-branch-readonly");
-    let journal_cfg = JournalSettings {
-        root: dir.0.join("journal").display().to_string(),
-        most_artifact_bytes: 1 << 26,
-        ..JournalSettings::default()
-    };
-    let reactors_cfg = ReactorSettings {
-        view_snapshot_dir: dir.0.join("snapshots").display().to_string(),
-        ..ReactorSettings::default()
-    };
-    let at = |name: &str| dir.0.join(name).display().to_string();
+    let dir = Scratch::new("diff-branch-readonly");
+    let journal_cfg =
+        JournalSettings { root: dir.named("journal"), most_artifact_bytes: 1 << 26, ..JournalSettings::default() };
+    let reactors_cfg = ReactorSettings { view_snapshot_dir: dir.named("snapshots"), ..ReactorSettings::default() };
+    let at = |name: &str| dir.named(name);
     let roots = FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 };
 
     let mut harness = Harness::of(
@@ -2049,7 +2018,7 @@ fn seed_bundled_programs_genesis(harness: &mut Harness<Headless>) -> Result<(), 
     Ok(())
 }
 
-fn build_remote_acp_harness(dir: &TempSwarmDir) -> Result<Harness<Headless>, Unheard> {
+fn build_remote_acp_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
     use aethereal_acp::{LoopbackRemoteAcp, LoopbackRemoteAcpStack, LoopbackRemoteConfig};
     use aethereal_bloomery_acp::{AcpSessionsSettings, AcpStack};
     use aethereal_http::Http;
@@ -2058,9 +2027,9 @@ fn build_remote_acp_harness(dir: &TempSwarmDir) -> Result<Harness<Headless>, Unh
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
 
-    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
     let acp_sessions_settings = AcpSessionsSettings {
-        working_dir: Str::from_owned(dir.0.display().to_string()),
+        working_dir: Str::from_owned(dir.setting()),
         permission_policy: PermissionPolicy::OfferedToolsOnly,
         ..AcpSessionsSettings::default()
     };
@@ -2100,7 +2069,7 @@ fn remote_http_acp_loopback_achieves_full_parity_with_permission_fence_and_journ
     // PermissionPolicy::OfferedToolsOnly enforcement over remote Streamable HTTP ACP endpoints.
     use aethereal_acp::{LoopbackRemoteAcp, LoopbackRemoteSnapshot, QueryLoopbackRemote};
 
-    let dir = TempSwarmDir::new("remote-acp-parity");
+    let dir = Scratch::new("remote-acp-parity");
     let mut harness = build_remote_acp_harness(&dir)?;
     settle_swarm(&mut harness);
     seed_bundled_programs_genesis(&mut harness)?;
@@ -2183,9 +2152,9 @@ fn headless_swarm_runner_validates_swarm_toml_and_executes_loopback_run() {
     // Catches broken `bloomery-swarm` CLI parsing, invalid pinned mount verification, or failing headless loopback run.
     use super::runner::{CliCommand, parse_cli_args, run_headless};
 
-    let dir = TempSwarmDir::new("headless-runner");
-    let manifest_path = dir.0.join("swarm.toml");
-    let journal_dir = dir.0.join("journal");
+    let dir = Scratch::new("headless-runner");
+    let manifest_path = dir.path("swarm.toml");
+    let journal_dir = dir.path("journal");
     let pin_digest = Digest::of(b"canon-pack-headless");
 
     let toml_text = format!(
@@ -2944,8 +2913,8 @@ fn startup_journal_replay_reaps_historical_completed_and_paused_swarm_slots() ->
     // or sending HibernateSession to AcpSessions once startup catch-up settles.
     use aethereal_bloomery_acp::AcpSessionsSettings;
 
-    let dir = TempSwarmDir::new("r3-replay-reap");
-    let journal_root = dir.0.join("journal");
+    let dir = Scratch::new("r3-replay-reap");
+    let journal_root = dir.path("journal");
     seed_completed_council_and_paused_foundry(&journal_root)?;
 
     let mut boot_two =

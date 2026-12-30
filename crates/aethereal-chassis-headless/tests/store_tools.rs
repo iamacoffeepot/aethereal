@@ -4,6 +4,7 @@
 
 use aethereal_actor::{Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::Digest;
 use aethereal_data::{
     Budget, JsonValue, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, read_json, text, to_bytes, to_json,
@@ -15,24 +16,22 @@ use aethereal_store::{
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tools::{Call, Called, Caller, Done, Tool, Tooling};
+use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
-use std::{env, fs, process};
 
 /// The most bytes a test's walk takes.
 const WALK_BYTES: usize = 1 << 20;
 
 /// A directory for one test, named for it, removed when dropped: the files a test checks in beneath `files/`, and the
 /// store kept beneath `store/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-store-tools-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let made = fs::create_dir_all(root.join("files"));
+        let root = Scratch::new(test);
+        let made = fs::create_dir_all(root.path("files"));
         assert!(made.is_ok(), "the test's directory is made");
 
         Self(root)
@@ -40,7 +39,7 @@ impl Dir {
 
     /// Writes `bytes` as the file `name` beneath `files/`, and answers with its path.
     fn file(&self, name: &str, bytes: &[u8]) -> String {
-        let file = self.0.join("files").join(name);
+        let file = self.0.path("files").join(name);
         assert!(fs::write(&file, bytes).is_ok(), "the test's file `{name}` is written");
 
         file.display().to_string()
@@ -48,18 +47,12 @@ impl Dir {
 
     /// The path of `name` beneath `files/`, which the test may not have written.
     fn path(&self, name: &str) -> String {
-        self.0.join("files").join(name).display().to_string()
+        self.0.path("files").join(name).display().to_string()
     }
 
     /// The store's settings, kept here, each file at most `most_file_bytes`.
     fn settings(&self, most_file_bytes: u64) -> StoreSettings {
-        StoreSettings { root: self.0.join("store").display().to_string(), most_bytes: 1 << 30, most_file_bytes }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        StoreSettings { root: self.0.named("store"), most_bytes: 1 << 30, most_file_bytes }
     }
 }
 
@@ -270,7 +263,7 @@ fn each_case_short_of_done_is_refused_with_its_own_reason() -> Result<(), Unhear
     // sent to the store anyway, which would move no name but leave the agent reading a decoder's fault.
     let dir = Dir::new("refused");
     let (mut harness, worker) = store_tools(dir.settings(8))?;
-    let directory = dir.0.join("files").display().to_string();
+    let directory = dir.0.named("files");
     let unknown = hash_of(b"never checked in");
     let fits = dir.file("fits", b"8 bytes!").replace('\\', "\\\\");
     let bad_input = from_json(
@@ -327,7 +320,7 @@ fn a_session_checks_in_only_a_regular_file_of_its_own_drop_box_and_follows_no_li
     let dir = Dir::new("drop-box");
     let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
     let secret = dir.file("secret", b"the owner's");
-    let drops = dir.0.join("store").join("drops");
+    let drops = dir.0.path("store").join("drops");
     let made = [fs::create_dir_all(drops.join("3")), fs::create_dir_all(drops.join("4"))];
     assert!(made.iter().all(Result::is_ok), "the boxes are made");
     let written =

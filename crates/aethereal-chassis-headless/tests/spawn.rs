@@ -11,6 +11,7 @@ use aethereal_actor::{ActorRef, Answered, ProtocolRef};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::Digest;
 use aethereal_data::{
@@ -184,30 +185,22 @@ fn link_program(args: &[impl AsRef<str>]) -> Option<LinkProgram> {
 
 /// A directory for one test, named for it, removed when dropped: the store kept beneath `store/`, and the file a
 /// spawned program writes its token to.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-spawn-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        assert!(fs::create_dir_all(&root).is_ok(), "the test's directory is made");
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The store's settings, kept here, with room for this binary.
     fn store(&self) -> StoreSettings {
-        StoreSettings {
-            root: self.0.join("store").display().to_string(),
-            most_bytes: 1 << 36,
-            most_file_bytes: 1 << 34,
-        }
+        StoreSettings { root: self.0.named("store"), most_bytes: 1 << 36, most_file_bytes: 1 << 34 }
     }
 
     /// The file a spawned program writes its token to.
     fn token_file(&self) -> PathBuf {
-        self.0.join("token")
+        self.0.path("token")
     }
 
     /// The token a spawned program wrote, once it has.
@@ -227,12 +220,6 @@ impl Dir {
         }
 
         Token(bytes)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -680,7 +667,7 @@ fn spawn_engine_answers_the_linked_engine_and_terminate_engine_answers_done_or_r
 
 /// Checks `bytes` into the hub's store under `name`, written first as a file in `dir`: the hash it was stored by.
 fn check_in(harness: &mut Harness<Headless>, dir: &Dir, name: &str, bytes: &[u8]) -> Result<Digest, Unheard> {
-    let file = dir.0.join(name);
+    let file = dir.0.path(name);
     assert!(fs::write(&file, bytes).is_ok(), "the module is written");
     let Ok(name) = StoreName::parse(name) else {
         panic!("the module's name conforms");
@@ -783,7 +770,7 @@ fn a_module_placed_in_a_spawned_engines_code_is_published_by_its_returned_path_a
     assert_eq!(second_modules[0].path, second_path);
     assert_eq!(second_modules[0].blob, second.to_string());
     assert!(second_modules[0].kinds.contains(&echo::Mover::NAME), "{second_modules:?}");
-    let code = dir.0.join("store").join("code").join("0");
+    let code = dir.0.path("store").join("code").join("0");
     assert!(code.join(module_file(first)).is_file(), "the first build stays untouched beside the second");
     assert!(code.join(module_file(second)).is_file(), "the second build is placed under its own hash");
     assert!(refuses(&partial, "no binary is stored by never-checked-in"), "{partial:?}");

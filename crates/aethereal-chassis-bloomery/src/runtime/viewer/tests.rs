@@ -23,6 +23,7 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{
     ActorPath, Bound, Kind, KindKey, KindName, PathSegment, Plain, Str, text, to_bytes, to_framed_bytes,
 };
@@ -37,9 +38,7 @@ use aethereal_ui::{CorkBoard, Unpin};
 use aethereal_window::Windows;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::fs;
-use std::process;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -174,9 +173,8 @@ fn specs_from_manifest_converts_bloom_toml_viewers() {
 #[test]
 fn prefs_store_round_trips_atomically_enforces_size_cap_and_lru_evicts() {
     // Catches broken studio-local JSON persistence, oversized viewer states, or unbounded saved_states growth.
-    let dir = env::temp_dir().join(format!("bloomery-viewer-prefs-test-{}", process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    let prefs_path = dir.join("viewer-prefs.json");
+    let dir = Scratch::new("viewer-prefs");
+    let prefs_path = dir.path("viewer-prefs.json");
 
     let stage = StageId::Project(ProjectId::new(1));
     let path = TreePath::parse("characters/wren/head.sculpt").expect("valid path");
@@ -210,8 +208,6 @@ fn prefs_store_round_trips_atomically_enforces_size_cap_and_lru_evicts() {
     // Corrupt file resets calmly.
     fs::write(&prefs_path, "{ not valid json").expect("write corrupt");
     assert_eq!(ViewerPrefsStore::load_or_default(&prefs_path), ViewerPrefsStore::new());
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

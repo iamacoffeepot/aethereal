@@ -35,6 +35,7 @@ use aethereal_bloomery_reactor::{
 use aethereal_bloomery_tree::programs::{EditFile, EditFileInput, EditFileOutput, ReadFile, ReadFileInput};
 use aethereal_bloomery_tree::{Name, Node, Tree};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
     Bare, Budget, Decode, Encode, JsonView, Kind, KindId, Reader, Str, Writer, base64, from_bytes, read_json, text,
@@ -51,7 +52,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Read as _, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::{env, fs, process, thread};
 
 /// How an agent this test starts behaves.
@@ -599,32 +599,23 @@ fn this_binary() -> Str {
 }
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-acp-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The journal's settings, kept here, within bounds the bundles fit.
     fn settings(&self) -> JournalSettings {
         JournalSettings {
-            root: self.0.join("journal").display().to_string(),
+            root: self.0.named("journal"),
             most_artifact_bytes: 1 << 24,
             most_batch_events: 64,
             most_read_entries: 64,
             ..JournalSettings::default()
         }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

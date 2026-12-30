@@ -15,6 +15,7 @@ use aethereal_bloomery_journal::{
     JournalSettings, ReadArtifact, ReadEntries, Seq,
 };
 use aethereal_bloomery_program::{Call, Called, Driver, DriverSettings, ProgramRef};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{ExternalSecretSettings, Headless, SecretsBootSettings, TlsBootSettings};
 use aethereal_data::{Bound, Budget, Plain, Str, bounded, from_bytes, text, to_bytes};
@@ -39,9 +40,8 @@ use rustls::{AlertDescription, Error as TlsError, NamedGroup, ProtocolVersion, S
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::{env, fs, process};
+use std::{env, fs};
 
 /// How many parts a follower's stream is kept ahead of it: the head and one part of the body.
 const WINDOW: u32 = 2;
@@ -102,28 +102,26 @@ impl Authority {
 }
 
 /// A directory for a test's file of roots, named for the test, removed when dropped.
-struct Roots(PathBuf);
+struct Roots(Scratch);
 
 impl Roots {
     /// The file of `authority`'s root, for the test named `test`.
     fn of(test: &str, authority: &Authority) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-tls-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok(), "the test makes its directory");
-        assert!(fs::write(dir.join("roots.pem"), authority.issuer.pem()).is_ok(), "the test writes its roots");
+        let dir = Scratch::new(test);
+        assert!(fs::write(dir.path("roots.pem"), authority.issuer.pem()).is_ok(), "the test writes its roots");
 
         Self(dir)
     }
 
     /// The path of the file, as the settings name it.
     fn path(&self) -> String {
-        self.0.join("roots.pem").display().to_string()
+        self.0.named("roots.pem")
     }
 
     /// A file beside the roots holding `secret`, its owner's alone, as a host keeps a secret it loads from outside:
     /// its path, as the settings name it.
     fn secret(&self, name: &str, secret: &[u8]) -> String {
-        let path = self.0.join(name);
+        let path = self.0.path(name);
         assert!(fs::write(&path, secret).is_ok(), "the test writes its secret");
         #[cfg(unix)]
         {
@@ -133,12 +131,6 @@ impl Roots {
         }
 
         path.display().to_string()
-    }
-}
-
-impl Drop for Roots {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -674,7 +666,7 @@ fn a_wasm_program_fetches_over_https_with_a_secret_it_never_sees_and_none_out_of
         ..SecretsBootSettings::default()
     };
     let journal = JournalSettings {
-        root: roots.0.join("journal").display().to_string(),
+        root: roots.0.named("journal"),
         most_artifact_bytes: 1 << 24,
         most_batch_events: 64,
         most_read_entries: 64,

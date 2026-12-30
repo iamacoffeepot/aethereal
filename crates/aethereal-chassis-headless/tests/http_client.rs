@@ -7,6 +7,7 @@ use aethereal_actor::{
     ActorRef, Answered, Fault, Held, Later, Number, Part, ProtocolRef, Streams, Turn, Unanswered, actor,
 };
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Plain, Str, bounded, text};
 use aethereal_http::stack::{FromStack, Gathered, Request, Response, StackSettings};
@@ -22,8 +23,6 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::{env, fs, process};
 
 mod stacks;
 
@@ -301,20 +300,16 @@ fn fetched(
 }
 
 /// A directory for a test's socket, named for the test, removed when dropped.
-struct Sockets(PathBuf);
+struct Sockets(Scratch);
 
 impl Sockets {
     fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-http-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok(), "the test makes its directory");
-
-        Self(dir)
+        Self(Scratch::new(test))
     }
 
     /// A listener on the directory's socket, and its path as a peer is named.
     fn listen(&self) -> (UnixListener, Peer) {
-        let file = self.0.join("api.sock");
+        let file = self.0.path("api.sock");
         let Ok(listener) = UnixListener::bind(&file) else {
             panic!("the test binds its socket");
         };
@@ -323,12 +318,6 @@ impl Sockets {
         };
 
         (listener, Peer::Unix { path })
-    }
-}
-
-impl Drop for Sockets {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

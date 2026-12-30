@@ -3,16 +3,16 @@
 
 use super::*;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, Text, Unkept};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Plain, text, to_bytes};
 use std::error::Error;
-use std::{env, fs, process};
 
 #[test]
 fn a_read_before_the_vault_opens_is_refused_and_makes_nothing() {
     // Catches a read asked before the vault opens that makes the journal's directory, or is never answered, and a
     // reader that keeps the refusal it met before the writer opened, so it never reads once the journal is open.
-    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-unopened", process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = Scratch::new("unopened");
+    let root = scratch.path("journal");
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let vault = JournalDirectory::new(&settings);
 
@@ -21,7 +21,6 @@ fn a_read_before_the_vault_opens_is_refused_and_makes_nothing() {
     let opened = pollster::block_on(vault.open());
     let read = pollster::block_on(vault.read_entries(Seq::ZERO, 8)).map(|page| (page.entries, page.head));
     drop(vault);
-    let _ = fs::remove_dir_all(&root);
 
     assert_eq!(early, Err(Unkept));
     assert!(!made_early, "nothing is made before the vault opens");
@@ -97,8 +96,8 @@ fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<
     // Catches citations not written to disk with their artifact, read back out of their order or as another
     // artifact's, a staged leaf read as missing rather than citing nothing, and an unknown digest read as citing
     // nothing.
-    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-citations", process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = Scratch::new("citations");
+    let root = scratch.path("journal");
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let graph = Graph::new()?;
     let text = to_bytes(&Text(text!("staged")))?;
@@ -115,7 +114,6 @@ fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<
     let staged_read = staged.map(|kept| pollster::block_on(vault.read_artifact_citations(kept.digest)));
     let unknown = pollster::block_on(vault.read_artifact_citations(Digest::of(b"never")));
     drop(vault);
-    let _ = fs::remove_dir_all(&root);
 
     assert_eq!(opened, Ok(Seq::ZERO));
     assert_eq!(appended, Ok(Decision::Committed { first: Seq::new(1), head: Seq::new(1) }));
@@ -134,8 +132,8 @@ fn an_artifact_graph_cites_in_order_after_the_vault_reopens() -> Result<(), Box<
 fn an_artifact_appended_again_keeps_its_citations_once() -> Result<(), Box<dyn Error>> {
     // Catches a second append of an artifact already kept that writes its citations again, refused by their key so
     // the append fails, or kept doubled so they read back twice.
-    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-citations-again", process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = Scratch::new("citations-again");
+    let root = scratch.path("journal");
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let (first, again) = (Graph::new()?, Graph::new()?);
 
@@ -144,7 +142,6 @@ fn an_artifact_appended_again_keeps_its_citations_once() -> Result<(), Box<dyn E
     let appended = [append(&vault, Seq::ZERO, first.batch), append(&vault, Seq::new(1), again.batch)];
     let read = [cites(&vault, first.library), cites(&vault, first.shelf)];
     drop(vault);
-    let _ = fs::remove_dir_all(&root);
 
     assert_eq!(opened, Ok(Seq::ZERO));
     assert_eq!(
@@ -163,8 +160,8 @@ fn an_artifact_appended_again_keeps_its_citations_once() -> Result<(), Box<dyn E
 fn read_artifacts_returns_inline_file_and_missing_in_order() -> Result<(), Box<dyn Error>> {
     // Catches a batched vault read that drops out-of-line blob files, reorders results, or fails the whole batch when
     // one digest is missing.
-    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-read-artifacts-batch", process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = Scratch::new("read-artifacts-batch");
+    let root = scratch.path("journal");
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
 
     let small_payload = to_bytes(&Text(text!("small-inline")))?;
@@ -183,7 +180,6 @@ fn read_artifacts_returns_inline_file_and_missing_in_order() -> Result<(), Box<d
         panic!("batched read succeeds");
     };
     drop(vault);
-    let _ = fs::remove_dir_all(&root);
 
     assert_eq!(batch.len(), 3);
     assert!(matches!(&batch[0], Found::Found(stored) if stored.kind_id == KindId::of::<Blob>()));
@@ -199,8 +195,8 @@ fn sqlite_vault_read_stats_reports_counts_heads_blobs_and_owner_attribution() ->
     // inline vs out-of-line blob bytes, and citing-owner kind attribution for raw `Blob` artifacts.
     use aethereal_bloomery_journal::{Head, Symbol};
 
-    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-stats", process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = Scratch::new("stats");
+    let root = scratch.path("journal");
     let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
     let vault = JournalDirectory::new(&settings);
     assert_eq!(pollster::block_on(vault.open()), Ok(Seq::ZERO));
@@ -222,7 +218,6 @@ fn sqlite_vault_read_stats_reports_counts_heads_blobs_and_owner_attribution() ->
 
     let stats = pollster::block_on(vault.read_stats()).map_err(|_| "read_stats failed")?;
     drop(vault);
-    let _ = fs::remove_dir_all(&root);
 
     assert_eq!(stats.entry_count, 3);
     assert_eq!(stats.head_seq, 3);

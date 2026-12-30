@@ -21,49 +21,19 @@ use aethereal_bloomery_tree::{Commit, Tree, TreePath};
 use aethereal_bloomery_views::{BuildView, GenesisView};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{FixedStr, Str, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Steps as _, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolOutput, ToolSpec, Toolbox, Tools};
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let id = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("bloomery-reactor-tools-{label}-{}-{id}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn build_harness(dir: &TempDir) -> Result<Harness<Headless>, Unheard> {
-    let journal = JournalSettings {
-        root: dir.0.join("journal").display().to_string(),
-        most_artifact_bytes: 1 << 26,
-        ..JournalSettings::default()
-    };
-    let reactors = ReactorSettings {
-        view_snapshot_dir: dir.0.join("snapshots").display().to_string(),
-        ..ReactorSettings::default()
-    };
+fn build_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
+    let journal =
+        JournalSettings { root: dir.named("journal"), most_artifact_bytes: 1 << 26, ..JournalSettings::default() };
+    let reactors = ReactorSettings { view_snapshot_dir: dir.named("snapshots"), ..ReactorSettings::default() };
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })
@@ -225,7 +195,7 @@ fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> R
         return Ok(());
     };
 
-    let dir = TempDir::new("deploy");
+    let dir = Scratch::new("deploy");
     let mut harness = build_harness(&dir)?;
 
     // Seed initial BuildView + GenesisView + Release + old programs blob so BuildView and GenesisView are live.

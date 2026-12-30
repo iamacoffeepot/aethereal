@@ -34,6 +34,7 @@ use aethereal_bloomery_views::{
     Deployment, GenesisView, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN, UPSTREAM_SOURCE,
 };
 use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{Bare, Budget, Decode, Digest, Kind as _, Plain, Reader, Str, from_bytes, text, to_bytes};
 use aethereal_files::Files;
@@ -48,9 +49,8 @@ use sabi_contracts::{
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::fs;
 use std::sync::Arc;
-use std::{env, fs, process};
 
 /// The smallest module there is, which the stand-in `link` answers with.
 const LINKED: &[u8] = b"\0asm\x01\0\0\0";
@@ -286,26 +286,23 @@ fn link_leaving(module: &[u8]) -> Vec<u8> {
 
 /// A directory for one test, named for it, removed when dropped: the seed's files beneath `seed/`, and the journal
 /// and the view snapshots beside them.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-build-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// Writes the stand-in programs and the sysroot bundle, and answers the settings that seed them.
     fn seed(&self) -> SabiSeedSettings {
-        let programs = self.0.join("seed").join("programs");
+        let programs = self.0.path("seed").join("programs");
         fs::create_dir_all(&programs).unwrap_or_else(|error| panic!("the seed's directory is made: {error}"));
         // `emit` runs on no unit of a crate of none, so any program stands in for it.
         for (name, wasm) in [("analyse.wasm", analyse()), ("emit.wasm", link()), ("link.wasm", link())] {
             fs::write(programs.join(name), wasm).unwrap_or_else(|error| panic!("{name} is written: {error}"));
         }
         let (set, artifacts) = sysroot();
-        let bundle_path = self.0.join("seed").join("sysroot.bundle");
+        let bundle_path = self.0.path("seed").join("sysroot.bundle");
         fs::write(&bundle_path, bundle(set, &artifacts))
             .unwrap_or_else(|error| panic!("the bundle is written: {error}"));
 
@@ -321,13 +318,13 @@ impl Dir {
     /// Writes the stand-in programs and the sysroot bundle each gzipped, as Sabi releases them, and answers the settings
     /// that seed them.
     fn seed_gzipped(&self) -> SabiSeedSettings {
-        let programs = self.0.join("seed").join("packed");
+        let programs = self.0.path("seed").join("packed");
         fs::create_dir_all(&programs).unwrap_or_else(|error| panic!("the seed's directory is made: {error}"));
         for (name, wasm) in [("analyse.wasm.gz", analyse()), ("emit.wasm.gz", link()), ("link.wasm.gz", link())] {
             fs::write(programs.join(name), gzip(&wasm)).unwrap_or_else(|error| panic!("{name} is written: {error}"));
         }
         let (set, artifacts) = sysroot();
-        let bundle_path = self.0.join("seed").join("sysroot.bundle.gz");
+        let bundle_path = self.0.path("seed").join("sysroot.bundle.gz");
         fs::write(&bundle_path, gzip(&bundle(set, &artifacts)))
             .unwrap_or_else(|error| panic!("the bundle is written: {error}"));
 
@@ -342,7 +339,7 @@ impl Dir {
     /// pack-sabi-base` packs one, and answers the settings that seed them.
     fn seed_with_libraries(&self) -> SabiSeedSettings {
         let (set, artifacts) = prebuilt();
-        let libraries_path = self.0.join("seed").join("libraries.bundle.gz");
+        let libraries_path = self.0.path("seed").join("libraries.bundle.gz");
         let settings = self.seed();
         fs::write(&libraries_path, gzip(&bundle(set, &artifacts)))
             .unwrap_or_else(|error| panic!("the libraries bundle is written: {error}"));
@@ -353,30 +350,18 @@ impl Dir {
     /// Where the file capability finds each namespace: `Code` holds nothing, as every module is published from a
     /// build's.
     fn roots(&self) -> FileRoots {
-        let at = |name: &str| self.0.join(name).display().to_string();
+        let at = |name: &str| self.0.named(name);
 
         FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
 /// Bloomery's build over a journal kept in `dir`, seeded as `seed` says, with the reactors, the library and the guests
 /// it publishes, and the build tools.
 fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unheard> {
-    let journal = JournalSettings {
-        root: dir.0.join("journal").display().to_string(),
-        most_artifact_bytes: 1 << 26,
-        ..JournalSettings::default()
-    };
-    let reactors = ReactorSettings {
-        view_snapshot_dir: dir.0.join("snapshots").display().to_string(),
-        ..ReactorSettings::default()
-    };
+    let journal =
+        JournalSettings { root: dir.0.named("journal"), most_artifact_bytes: 1 << 26, ..JournalSettings::default() };
+    let reactors = ReactorSettings { view_snapshot_dir: dir.0.named("snapshots"), ..ReactorSettings::default() };
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })

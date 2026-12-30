@@ -75,31 +75,15 @@ fn ensure_working_dir(working_dir: &str) -> Result<(), Unbuilt> {
 #[allow(clippy::disallowed_methods, reason = "tests create and remove temporary directories outside the engine")]
 mod tests {
     use super::ensure_working_dir;
-    use std::path::PathBuf;
-    use std::{env, fs, process};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let root = env::temp_dir().join(format!("aethereal-acp-working-dir-{}-{name}", process::id()));
-            let _ = fs::remove_dir_all(&root);
-            Self(root)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use aethereal_chassis_headless::scratch::Scratch;
+    use std::fs;
 
     #[test]
     fn creates_missing_nested_working_dir_and_accepts_existing_dir() {
         // Catches a first-launch or overridden `--journal.root` leaving `bloomery_acp.working_dir` absent on disk, which
         // previously caused every ACP agent launch to fault with `InvalidWorkingDir`.
-        let dir = TempDir::new("nested");
-        let nested = dir.0.join("sub").join("bloomery");
+        let dir = Scratch::new("nested");
+        let nested = dir.path("sub").join("bloomery");
         let nested_str = nested.to_string_lossy().into_owned();
 
         assert!(!nested.exists());
@@ -112,9 +96,8 @@ mod tests {
     fn refuses_working_dir_pointing_at_regular_file() {
         // Catches a misconfigured `bloomery_acp.working_dir` that points to a file failing late on first prompt instead
         // of failing fast at bootstrap.
-        let dir = TempDir::new("file");
-        fs::create_dir_all(&dir.0).expect("create temp root");
-        let file = dir.0.join("not-a-dir");
+        let dir = Scratch::new("file");
+        let file = dir.path("not-a-dir");
         fs::write(&file, b"x").expect("write regular file");
 
         assert!(ensure_working_dir(&file.to_string_lossy()).is_err());

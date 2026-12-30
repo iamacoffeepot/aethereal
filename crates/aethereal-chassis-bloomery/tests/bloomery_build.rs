@@ -21,6 +21,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_tree::{Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
@@ -33,7 +34,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::{env, fs, process};
+use std::{env, fs};
 
 /// The functions every stand-in program is written over: it opens files beneath the preopened `/`, descriptor 3,
 /// reads, writes, finds bytes among bytes, and exits.
@@ -316,30 +317,21 @@ impl Programs {
 }
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-build-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     fn settings(&self) -> JournalSettings {
         JournalSettings {
-            root: self.0.join("journal").display().to_string(),
+            root: self.0.named("journal"),
             most_artifact_bytes: 1 << 28,
             most_batch_events: 64,
             most_read_entries: 64,
             ..JournalSettings::default()
         }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

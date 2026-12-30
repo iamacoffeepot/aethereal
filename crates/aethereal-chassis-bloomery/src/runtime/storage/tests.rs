@@ -6,19 +6,19 @@ use aethereal_actor::Answered;
 use aethereal_bloomery_journal::{Append, Batch, Blob, Cause, Head, Seq, Symbol, Text};
 use aethereal_bloomery_stage::{BlobCategory, ReadStageSnapshot, StageBusCommand};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{text, to_bytes};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
-use std::{env, fs, process};
+use std::fs;
 
 #[test]
 fn scan_locations_avoids_double_counting_nested_caches_and_shared_cache_dirs() {
     // Catches double-counting when WASI/Reactors caches live beneath `sabi.programs_dir` or when both caches share one
     // directory path (Bloomery's default).
-    let base = env::temp_dir().join(format!("aethereal-storage-scan-{}", process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let journal_dir = base.join("journal");
-    let sabi_dir = base.join("sabi");
+    let base = Scratch::new("storage-scan");
+    let journal_dir = base.path("journal");
+    let sabi_dir = base.path("sabi");
     let wasi_dir = sabi_dir.join("cwasm-cache");
     let reactors_dir = sabi_dir.join("reactors-cache");
     fs::create_dir_all(&journal_dir).expect("journal dir");
@@ -59,21 +59,18 @@ fn scan_locations_avoids_double_counting_nested_caches_and_shared_cache_dirs() {
         12_000 + 5_000,
         "shared WASI/Reactors cache dir must be counted once in total_bytes (not 22_000)"
     );
-
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
 fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() -> Result<(), Unheard> {
     // Catches broken StageBusCommand::RefreshStorageStats -> StorageBridge -> Journal::ReadStats + StorageScanner ->
     // StageStorageSync -> StageHubSnapshot.storage round-trip.
-    let base = env::temp_dir().join(format!("aethereal-storage-bridge-{}", process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let wasi_dir = base.join("wasi");
+    let base = Scratch::new("storage-bridge");
+    let wasi_dir = base.path("wasi");
     fs::create_dir_all(&wasi_dir).expect("wasi dir");
     fs::write(wasi_dir.join("cached.cwasm"), vec![42_u8; 4_096]).expect("write cwasm");
 
-    let journal_root = base.join("journal").to_string_lossy().into_owned();
+    let journal_root = base.path("journal").to_string_lossy().into_owned();
     let settings = StorageBridgeSettings {
         journal_root: journal_root.clone(),
         wasi_cache_dir: wasi_dir.to_string_lossy().into_owned(),
@@ -138,6 +135,5 @@ fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() 
         .expect("reactors location present");
     assert_eq!(reactors.status, StorageLocationStatus::Disabled);
 
-    let _ = fs::remove_dir_all(&base);
     Ok(())
 }

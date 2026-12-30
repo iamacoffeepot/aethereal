@@ -1,5 +1,6 @@
 use super::*;
-use crate::wasm::{Origin as LoadedFrom, Scratch};
+use crate::scratch::Scratch;
+use crate::wasm::Origin as LoadedFrom;
 
 /// The path of the librarian root.
 fn librarian() -> ActorPath {
@@ -632,7 +633,7 @@ fn code_of_another_abi_kept_compiled_on_disk_is_refused() {
     let stale = prefixed(ECHO, ABI_SECTION, &(!host).to_le_bytes());
 
     let scratch = Scratch::new("stale-guests");
-    let launch = || Runtime::with_cache_dir(PathBuf::from(scratch.setting()));
+    let launch = || Runtime::with_cache_dir(scratch.root().to_path_buf());
     let earlier = launch();
     let (engine, disk) = earlier.compiler();
     assert!(compile(engine, disk, &stale).is_ok(), "the stale guest compiles");
