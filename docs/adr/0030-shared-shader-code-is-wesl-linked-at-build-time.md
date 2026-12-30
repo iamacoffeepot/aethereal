@@ -54,6 +54,8 @@ A linker turns a WESL module and what it imports into one WGSL module. It includ
 
 **Each piece is linked and validated as it is built.** A test in `aethereal-render` links each module of the package, alone, into a WGSL module, then parses and validates it with the `naga` the renderer uses. A reserved name, a built-in shadowed, or WGSL that WESL's parser and `naga` read differently fails there, before any program or page runs. The hash also has a test that it matches the JavaScript it ports, on a fixed set of inputs. The segment follows the table of cases `aethereal-math` asserts its own `Segment` against, and a test runs it on a GPU where the machine has one and compares its answers with the CPU's.
 
+**A build script writes what `wesl` makes in an order of its own:** a package's modules by name, and a linked program's declarations by their text. `wesl` keeps both in hash maps, so their order differs each run, and as they are compiled into a crate, that crate and all that depend on it would differ from build to build, and a compiler cache would hold none of them. WGSL gives the order of a module's declarations no meaning.
+
 **`wesl` is a build dependency, at an exact version.** It is before its first stable release, so a newer version is taken on purpose, with the validation test as its gate. The package's static is written in the types of `wesl-core`, two structs of static strings with no dependencies of their own, which `aethereal-render` depends on at the version `wesl` uses.
 
 ## Consequences

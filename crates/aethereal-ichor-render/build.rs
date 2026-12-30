@@ -24,16 +24,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=shaders");
     let mut compiler = Compiler::default();
     compiler.options.dependencies.push(&PACKAGE);
+    // `wesl` links the modules in a hash map's order, and lists a package's in a hash set's, another each run. Both are
+    // compiled into this crate, so they are written in an order of their own: otherwise each build makes another crate,
+    // which a compiler cache never holds. The order of a WGSL module's declarations means nothing.
     for program in PROGRAMS {
-        compiler.compile(format!("shaders/{program}.wesl"))?.write_artifact(program);
+        let mut linked = compiler.compile(format!("shaders/{program}.wesl"))?;
+        linked.syntax.global_declarations.sort_by_cached_key(ToString::to_string);
+        linked.write_artifact(program);
     }
 
     #[cfg(feature = "host")]
-    PackageBuilder::new("aethereal_ichor_render")
-        .add_package(&PIECES)
-        .scan_root("shaders")?
-        .validate()?
-        .build_artifact()?;
+    {
+        let mut package =
+            PackageBuilder::new("aethereal_ichor_render").add_package(&PIECES).scan_root("shaders")?.validate()?;
+        package.root.submodules.sort_by(|one, other| one.name.cmp(&other.name));
+        package.build_artifact()?;
+    }
 
     let guest = aethereal_guest_build::build_crate_if_bundled(
         "guests/stage/Cargo.toml",

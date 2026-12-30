@@ -7,7 +7,12 @@ use std::error::Error;
 #[cfg(feature = "shaders")]
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=shaders");
-    wesl::PackageBuilder::new("aethereal_render").scan_root("shaders")?.validate()?.build_artifact()?;
+    let mut package = wesl::PackageBuilder::new("aethereal_render").scan_root("shaders")?.validate()?;
+    // `wesl` lists the modules in a hash set's order, another each run. What is written is compiled into this crate, so
+    // each build would make another crate, and a compiler cache would hold neither it nor anything that depends on it.
+    package.root.submodules.sort_by(|one, other| one.name.cmp(&other.name));
+    package.build_artifact()?;
+
     Ok(())
 }
 

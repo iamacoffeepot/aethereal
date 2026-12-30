@@ -69,6 +69,13 @@ fn each_piece_links_alone_into_wgsl_the_renderer_validates() {
     }
 }
 
+// Catches a build script that writes the modules in the order `wesl` lists them, which differs each run: every build
+// would then make another crate, and no compiler cache would hold it or what depends on it.
+#[test]
+fn the_package_lists_its_modules_by_name() {
+    assert!(PACKAGE.root.submodules.is_sorted_by_key(|module| module.name));
+}
+
 // Linking keeps every function a module holds, so the validation above checked each of them.
 #[test]
 fn a_piece_linked_alone_keeps_its_functions_and_brings_what_it_imports() {
