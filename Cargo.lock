@@ -1023,6 +1023,16 @@ dependencies = [
  "aethereal-actor",
  "aethereal-data",
  "aethereal-substrate",
+ "aethereal-tools-derive",
+]
+
+[[package]]
+name = "aethereal-tools-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

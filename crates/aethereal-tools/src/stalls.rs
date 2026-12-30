@@ -31,8 +31,13 @@ pub enum StallDetail {
 
 /// Asks for stalled steps recorded by the engine's causal flight recorder.
 /// The tool reads a field left out as its fallback, which the field's doc names.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.tools.read_recent_stalls")]
+#[tool(
+    name = "recent_stalls",
+    output = RecentStallsReport,
+    doc = "Reads stalled steps frozen by the engine's causal flight recorder. Use `order` (`recent` when left out, or `slowest` for the N worst stalls over the engine's lifetime), `detail` (`summary` when left out for a compact `hot_turn`-only overview, or `full` to expand the grouped `causal_chain` and `other_hot_turns`), `most` (3 when left out, and never more than 8), and optional `min_millis`. Recommended: call with defaults or `order: Slowest` in `summary` first, then `detail: Full` with `most: 1` to inspect a specific stall's causal chain.",
+)]
 pub struct ReadRecentStalls {
     /// Which frozen stall bucket to return: none for `recent`; `slowest` returns the N worst stalls over the engine's
     /// lifetime.
@@ -148,17 +153,4 @@ pub struct StallHopEntry {
     pub sent_count: u32,
     /// Whether any turn in this hop executed as a fused intra-step hop (ADR-0013).
     pub fused: bool,
-}
-
-/// `recent_stalls`. The default and maximum stalls it returns are held to the engine's bounds by a test.
-impl ToolSpec for ReadRecentStalls {
-    const NAME: &'static str = "recent_stalls";
-    const DOC: &'static str = "Reads stalled steps frozen by the engine's causal flight recorder. Use `order` \
-        (`recent` when left out, or `slowest` for the N worst stalls over the engine's lifetime), `detail` \
-        (`summary` when left out for a compact `hot_turn`-only overview, or `full` to expand the grouped \
-        `causal_chain` and `other_hot_turns`), `most` (3 when left out, and never more than 8), and optional \
-        `min_millis`. Recommended: call with defaults or `order: Slowest` in `summary` first, then `detail: Full` \
-        with `most: 1` to inspect a specific stall's causal chain.";
-    type Input = Self;
-    type Output = RecentStallsReport;
 }

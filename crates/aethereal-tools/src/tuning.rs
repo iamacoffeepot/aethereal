@@ -8,8 +8,12 @@ use aethereal_data::{ActorPath, Json, Plain, SchemaNodes, Str};
 use alloc::vec::Vec;
 
 /// What the agent asks `list_tuning` for: nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.tuning.list_tuning")]
+#[tool(
+    output = TuningList,
+    doc = "Lists the tuning of each tunable root. Tuning is the values a root takes while the program runs, unlike the settings it starts with. Each is answered with its actor's path, which names it to `tune`, its values, their JSON Schema, and each field's doc comment, which says what the field does and what it keeps to.",
+)]
 pub struct ListTuning;
 
 /// The tuning of each root the tool lists that is live, in the order it lists them.
@@ -47,8 +51,13 @@ pub struct About {
 
 /// What the agent asks `tune` for: the fields of `actor`'s tuning to set, each to the value given, an object of
 /// them.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.tuning.tune_fields")]
+#[tool(
+    name = "tune",
+    output = FieldsSet,
+    doc = "Sets fields of one actor's tuning. `values` is an object of the fields to set, each replaced whole by the value given and every other kept, checked against the tuning's schema before anything is sent. The actor may refuse a value past what it can take, saying why. Answers only the fields it set, as the actor then holds them; `list_tuning` reads the whole tuning. The next frame drawn is drawn with it.",
+)]
 pub struct TuneFields {
     /// The path of the actor whose tuning is set.
     #[flag(position)]
@@ -63,26 +72,4 @@ pub struct Listed {
     pub actor: ActorPath,
     pub schema: SchemaNodes,
     pub fields: &'static [Declared],
-}
-
-/// `list_tuning`. Its sheet's description goes on to name the roots tuned here, which only its worker's list knows.
-impl ToolSpec for ListTuning {
-    const NAME: &'static str = "list_tuning";
-    const DOC: &'static str = "Lists the tuning of each tunable root. Tuning is the values a root takes while the \
-        program runs, unlike the settings it starts with. Each is answered with its actor's path, which names it to \
-        `tune`, its values, their JSON Schema, and each field's doc comment, which says what the field does and what \
-        it keeps to.";
-    type Input = Self;
-    type Output = TuningList;
-}
-
-/// `tune`.
-impl ToolSpec for TuneFields {
-    const NAME: &'static str = "tune";
-    const DOC: &'static str = "Sets fields of one actor's tuning. `values` is an object of the fields to set, each \
-        replaced whole by the value given and every other kept, checked against the tuning's schema before anything \
-        is sent. The actor may refuse a value past what it can take, saying why. Answers only the fields it set, as \
-        the actor then holds them; `list_tuning` reads the whole tuning. The next frame drawn is drawn with it.";
-    type Input = Self;
-    type Output = FieldsSet;
 }

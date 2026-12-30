@@ -32,6 +32,7 @@
 )]
 
 extern crate alloc;
+extern crate self as aethereal_tools;
 
 #[cfg(feature = "host")]
 mod host;
@@ -43,6 +44,9 @@ mod stalls;
 mod stats;
 mod tuning;
 
+pub use aethereal_tools_derive::ToolSpec;
+#[cfg(feature = "mail")]
+pub use aethereal_tools_derive::tools;
 #[cfg(feature = "host")]
 pub use host::*;
 pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
@@ -55,3 +59,66 @@ pub use stalls::{
 };
 pub use stats::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
 pub use tuning::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};
+
+#[cfg(feature = "mail")]
+#[doc(hidden)]
+pub mod __derive {
+    #[cfg(feature = "host")]
+    pub use crate::Tool;
+    pub use crate::{
+        Call, Called, Caller, DEFAULT_DECODE_BUDGET_BYTES, Done, ToolError, ToolOutput, ToolResponse, ToolSheet,
+        ToolSpec, Tooling,
+    };
+    pub use aethereal_actor::{ActorRef, Fault, ProtocolRef, Reply, Turn};
+    pub use aethereal_data::{Budget, Plain, Str, from_bytes, text};
+    pub use alloc::vec;
+    pub use alloc::vec::Vec;
+
+    /// Decodes a tool call's input payload within `budget_bytes`, mapping decode errors to `Called::Refused`.
+    pub fn decode_input<T: Plain, A>(
+        call: &Call,
+        turn: &Turn<'_, A>,
+        tool_name: &str,
+        budget_bytes: usize,
+    ) -> Result<T, Called> {
+        let mut budget = Budget::new(budget_bytes);
+        from_bytes::<T>(turn.read(&call.input), &mut budget)
+            .map_err(|fault| Called::Refused(text!("the input of `{tool_name}`: {fault}")))
+    }
+
+    /// Encodes a bare `ToolResponse` output value into a `Called` reply.
+    pub fn encode_value<Out: ToolResponse, A>(output: Out, turn: &mut Turn<'_, A>) -> Result<Called, Fault> {
+        output.into_called(turn)
+    }
+
+    /// Encodes a `Result<Out, E>` handler return into `Result<Called, Fault>`.
+    pub fn encode_result<Out: ToolResponse, E: Into<ToolError>, A>(
+        result: Result<Out, E>,
+        turn: &mut Turn<'_, A>,
+    ) -> Result<Called, Fault> {
+        match result {
+            Ok(output) => output.into_called(turn),
+            Err(error) => match error.into() {
+                ToolError::Refused(reason) => Ok(Called::Refused(reason)),
+                ToolError::Fault(fault) => Err(fault),
+            },
+        }
+    }
+
+    /// Maps a `Result<Called, E>` handler return into `Result<Called, Fault>`.
+    pub fn encode_called_result<E: Into<ToolError>>(result: Result<Called, E>) -> Result<Called, Fault> {
+        match result {
+            Ok(called) => Ok(called),
+            Err(error) => match error.into() {
+                ToolError::Refused(reason) => Ok(Called::Refused(reason)),
+                ToolError::Fault(fault) => Err(fault),
+            },
+        }
+    }
+
+    /// Builds the refusal reply for an unrecognized tool name.
+    #[must_use]
+    pub fn unknown_tool(name: &Str) -> Called {
+        Called::Refused(text!("unknown tool `{name}`"))
+    }
+}

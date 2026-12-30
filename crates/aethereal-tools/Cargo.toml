@@ -21,6 +21,7 @@ mail = ["dep:aethereal-actor"]
 aethereal-actor = { path = "../aethereal-actor", optional = true }
 aethereal-data = { path = "../aethereal-data", features = ["json"] }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+aethereal-tools-derive = { path = "../aethereal-tools-derive" }
 
 [dev-dependencies]
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
