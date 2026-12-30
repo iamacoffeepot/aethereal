@@ -7,32 +7,32 @@ use super::fetching::{Fetching, Refused};
 use aethereal_actor::{Bytes, Fault, Fills, Job, Runner, Running};
 use aethereal_data::{Bound, FilePath, Plain};
 use aethereal_files::{
-    ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Namespace, RangeRead,
+    ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount, RangeRead,
 };
 use js_sys::Uint8Array;
 
-/// Reads the whole file at `path` in `namespace`, and puts its bytes as a blob.
+/// Reads the whole file at `path` in `mount`, and puts its bytes as a blob.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_read")]
 pub struct Read {
-    pub namespace: Namespace,
+    pub mount: Mount,
     pub path: FilePath,
 }
 
-/// Reads the bytes of `range` of the file at `path` in `namespace`, and puts them as a blob.
+/// Reads the bytes of `range` of the file at `path` in `mount`, and puts them as a blob.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_read_range")]
 pub struct ReadPart {
-    pub namespace: Namespace,
+    pub mount: Mount,
     pub path: FilePath,
     pub range: ByteRange,
 }
 
-/// Says what the file at `path` in `namespace` is.
+/// Says what the file at `path` in `mount` is.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_stat")]
 pub struct Stat {
-    pub namespace: Namespace,
+    pub mount: Mount,
     pub path: FilePath,
 }
 
@@ -40,12 +40,12 @@ pub struct Stat {
 #[derive(Debug, Bound)]
 #[kind(name = "aether.files.page_write")]
 pub enum Write {
-    /// Writes `bytes` as the whole of the file at `path` in `namespace`.
-    Whole { namespace: Namespace, path: FilePath, bytes: Bytes },
-    /// Writes `bytes` after what the file at `path` in `namespace` holds.
-    Append { namespace: Namespace, path: FilePath, bytes: Bytes },
-    /// Opens the staged write `number` of the file at `path` in `namespace`.
-    Open { number: u64, namespace: Namespace, path: FilePath },
+    /// Writes `bytes` as the whole of the file at `path` in `mount`.
+    Whole { mount: Mount, path: FilePath, bytes: Bytes },
+    /// Writes `bytes` after what the file at `path` in `mount` holds.
+    Append { mount: Mount, path: FilePath, bytes: Bytes },
+    /// Opens the staged write `number` of the file at `path` in `mount`.
+    Open { number: u64, mount: Mount, path: FilePath },
     /// Writes `bytes` after what the staged write `number` holds.
     Part { number: u64, bytes: Bytes },
     /// Lands what the staged write `number` holds as the whole file.
@@ -54,26 +54,26 @@ pub enum Write {
     Discard { number: u64 },
 }
 
-/// Removes the file at `path` in `namespace`.
+/// Removes the file at `path` in `mount`.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_remove")]
 pub struct Remove {
-    pub namespace: Namespace,
+    pub mount: Mount,
     pub path: FilePath,
 }
 
-/// Lists the paths of the files of `namespace`.
+/// Lists the paths of the files of `mount`.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_list")]
 pub struct List {
-    pub namespace: Namespace,
+    pub mount: Mount,
 }
 
-/// Lists every file of `namespace` beneath `prefix`, or all of them with none.
+/// Lists every file of `mount` beneath `prefix`, or all of them with none.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.page_list_entries")]
 pub struct ListEntries {
-    pub namespace: Namespace,
+    pub mount: Mount,
     pub prefix: Option<FilePath>,
 }
 
@@ -88,7 +88,7 @@ impl Job for Read {
         let Some(page) = job.service::<Fetching>() else {
             return Ok(FileRead::Unavailable);
         };
-        let read = page.read(self.namespace, &self.path).await;
+        let read = page.read(&self.mount, &self.path).await;
         let answer = match read.and_then(|array| put(job, &array)) {
             Ok(bytes) => FileRead::Read { bytes },
             Err(Refused::Missing) => FileRead::Missing,
@@ -110,7 +110,7 @@ impl Job for ReadPart {
         let Some(page) = job.service::<Fetching>() else {
             return Ok(RangeRead::Unavailable);
         };
-        let read = page.read_range(self.namespace, &self.path, self.range).await;
+        let read = page.read_range(&self.mount, &self.path, self.range).await;
         let answer = match read.and_then(|(array, total_bytes)| Ok((put(job, &array)?, total_bytes))) {
             Ok((bytes, total_bytes)) => RangeRead::Read { bytes, total_bytes },
             Err(Refused::Missing) => RangeRead::Missing,
@@ -130,7 +130,7 @@ impl Job for Stat {
         let Some(page) = job.service::<Fetching>() else {
             return Ok(FileStat::Unavailable);
         };
-        let answer = match page.stat(self.namespace, &self.path).await {
+        let answer = match page.stat(&self.mount, &self.path).await {
             Ok(found) => found,
             Err(Refused::Missing) => FileStat::Missing,
             Err(Refused::Unavailable) => FileStat::Unavailable,
@@ -151,9 +151,9 @@ impl Job for Write {
             return Ok(FileWritten::Unavailable);
         };
         let written = match self {
-            Self::Whole { namespace, path, bytes } => page.write(namespace, &path, job.read(&bytes)).await,
-            Self::Append { namespace, path, bytes } => page.append(namespace, &path, job.read(&bytes)).await,
-            Self::Open { number, namespace, path } => page.open_staged(number, namespace, &path).await,
+            Self::Whole { mount, path, bytes } => page.write(&mount, &path, job.read(&bytes)).await,
+            Self::Append { mount, path, bytes } => page.append(&mount, &path, job.read(&bytes)).await,
+            Self::Open { number, mount, path } => page.open_staged(number, &mount, &path).await,
             Self::Part { number, bytes } => page.write_staged(number, job.read(&bytes)).await,
             Self::Commit { number } => page.commit_staged(number).await,
             Self::Discard { number } => page.discard_staged(number).await,
@@ -176,7 +176,7 @@ impl Job for Remove {
         let Some(page) = job.service::<Fetching>() else {
             return Ok(FileRemoved::Unavailable);
         };
-        let answer = match page.remove(self.namespace, &self.path).await {
+        let answer = match page.remove(&self.mount, &self.path).await {
             Ok(()) => FileRemoved::Removed,
             Err(Refused::Missing) => FileRemoved::Missing,
             Err(Refused::Unavailable) => FileRemoved::Unavailable,
@@ -195,7 +195,7 @@ impl Job for List {
         let Some(page) = job.service::<Fetching>() else {
             return Ok(FilesListed::Unavailable);
         };
-        let answer = match page.list(self.namespace).await {
+        let answer = match page.list(&self.mount).await {
             Ok(paths) => FilesListed::Listed { paths },
             Err(Refused::Missing) => FilesListed::Missing,
             Err(Refused::Unavailable) => FilesListed::Unavailable,
@@ -214,7 +214,7 @@ impl Job for ListEntries {
         let Some(page) = job.service::<Fetching>() else {
             return Ok(EntriesListed::Unavailable);
         };
-        let answer = match page.list_entries(self.namespace, self.prefix.as_ref()).await {
+        let answer = match page.list_entries(&self.mount, self.prefix.as_ref()).await {
             Ok(entries) => EntriesListed::Listed { entries },
             Err(Refused::Missing) => EntriesListed::Missing,
             Err(Refused::Unavailable) => EntriesListed::Unavailable,

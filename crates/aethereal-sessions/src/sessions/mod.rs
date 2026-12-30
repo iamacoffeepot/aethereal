@@ -56,7 +56,7 @@ use crate::{
 };
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Later, Number, Part, Slept, Speaks, Streams, Turn, actor};
 use aethereal_data::{Bound, Plain, Str};
-use aethereal_files::{FileRead, FileWritten, Files, Namespace, ReadFile};
+use aethereal_files::{FileRead, FileWritten, Files, Mount, ReadFile};
 use aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward};
 use aethereal_tcp::Wrote;
 use aethereal_tools::Caller;
@@ -162,7 +162,7 @@ pub enum Unfound {
 /// Nothing ends a session but archiving. Any session,
 /// archived ones among them, reads in full from its transcript with no container. Every line its
 /// container writes and every line written to it is numbered in its transcript, kept with its record in `Files`'
-/// `Save` namespace, which it asks as any actor does and needs listed before it, so a hub that starts again knows its
+/// `Save` mount, which it asks as any actor does and needs listed before it, so a hub that starts again knows its
 /// sessions: it follows Docker's events, lists the containers that carry its label, and adopts each a record names that
 /// still runs, reading what it missed from its logs. A session's record says a container of it may exist before
 /// anything of the container is made, and says so until it is removed, so no point a hub is killed at leaves a
@@ -251,7 +251,7 @@ enum Named {
 impl Sessions {
     /// Reads the index of its sessions through `Files`.
     fn begin(settings: SessionsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let index = ReadFile { namespace: Namespace::Save, path: saves::INDEX };
+        let index = ReadFile { mount: Mount::save(), path: saves::INDEX };
         turn.to(aethereal_actor::path::<Files>(())).ask(&index, &Loading::Index)?;
 
         Ok(Self {

@@ -1,4 +1,4 @@
-//! Where the capability keeps its sessions (ADR-0057): `Files`' `Save` namespace, asked as any other actor asks it.
+//! Where the capability keeps its sessions (ADR-0057): `Files`' `Save` mount, asked as any other actor asks it.
 //! `sessions/index` lists every session's number and is written whole as a session is added; a session's record is
 //! `sessions/<n>/record`, written whole; and its transcript `sessions/<n>/transcript`, each entry a frame appended to it.
 //! One write runs at a time, so a transcript's append is answered before its record is written, and each lands in the
@@ -10,7 +10,7 @@ use super::session::{Stage, Step};
 use super::{Sessions, Unfound};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_data::{DecodeError, FilePath, Plain, to_bytes};
-use aethereal_files::{FileWritten, Files, Namespace, WriteFile, Writes};
+use aethereal_files::{FileWritten, Files, Mount, WriteFile, Writes};
 use core::mem;
 
 /// The file that lists every session's number.
@@ -181,7 +181,7 @@ impl Sessions {
         let Ok(bytes) = turn.put(bytes) else {
             return Err(Fault::new(&Unfound::NoRoom)?);
         };
-        let write = WriteFile { namespace: Namespace::Save, path: file.clone(), bytes, how };
+        let write = WriteFile { mount: Mount::save(), path: file.clone(), bytes, how };
         turn.to(path::<Files>(())).ask(&write, &Keeping)?;
         self.lane = Lane::Writing { file, landing, next: puts.collect() };
 

@@ -6,13 +6,10 @@ use crate::prelude::*;
 use crate::{NodeVisibility, SandboxAction, SandboxInputApplied, ScreenInspected};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Birth, BlobId, BlobType, Bytes, Declared, Fault, Guests, Links, Prepare, Refused,
-    Render, Requests, Runs, Service, ServiceFuture, Services, Spares, Tick, Turn, Unfit, actor,
+    Render, Requests, Runs, Services, Tick, Turn, Unfit, actor,
 };
-use aethereal_data::{Bound, Budget, FilePath, KindName, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
-    Stating, Storage, Unread, Unremoved, Unwritten, Writing,
-};
+use aethereal_data::{Bound, Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_files::{Files, FilesConfig, MemoryMount, MemoryMountConfig, RegisterMount};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_render::mapping::{Mapped, Mapping};
 use aethereal_render::pass::Interface;
@@ -244,60 +241,6 @@ impl Guests for VersionedGuests {
     }
 }
 
-/// Minimal empty in-memory file storage so `Library` finishes starting cleanly.
-#[derive(Default)]
-struct EmptyStorage;
-
-impl Storage for EmptyStorage {
-    fn read<'a>(&'a self, _: Namespace, _: &'a FilePath, lent: Spares) -> Reading<'a> {
-        ServiceFuture::ready(Read { bytes: Err(Unread::Missing), lent })
-    }
-
-    fn read_range<'a>(&'a self, _: Namespace, _: &'a FilePath, _: ByteRange, lent: Spares) -> ReadingPart<'a> {
-        ServiceFuture::ready(ReadPart { part: Err(Unread::Missing), lent })
-    }
-
-    fn stat<'a>(&'a self, _: Namespace, _: &'a FilePath) -> Stating<'a> {
-        ServiceFuture::ready(Err(Unread::Missing))
-    }
-
-    fn write<'a>(&'a self, _: Namespace, _: &'a FilePath, _: Vec<u8>) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn append<'a>(&'a self, _: Namespace, _: &'a FilePath, _: Vec<u8>) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn remove<'a>(&'a self, _: Namespace, _: &'a FilePath) -> Removing<'a> {
-        ServiceFuture::ready(Err(Unremoved::Missing))
-    }
-
-    fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn commit_staged(&self, _: u64) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn discard_staged(&self, _: u64) -> Writing<'_> {
-        ServiceFuture::ready(Ok(()))
-    }
-
-    fn list(&self, _: Namespace) -> Listing<'_> {
-        ServiceFuture::ready(Ok(Vec::new()))
-    }
-
-    fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
-        ServiceFuture::ready(Ok(Vec::new()))
-    }
-}
-
 desk!(
     struct HeadlessSandboxDesk(HeadlessSandboxKept);
 );
@@ -317,7 +260,8 @@ impl Bootstrap<HeadlessSandboxDesk> for Files {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, HeadlessSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), FilesConfig)?;
+        let mount = cx.begin_beside::<MemoryMount>(&(), MemoryMountConfig::default())?;
+        cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
         Ok(())
     }
@@ -389,9 +333,8 @@ fn sandbox_harness() -> Result<Harness<HeadlessSandboxDesk>, Unheard> {
         .root::<Renderer>()
         .root::<Tools>()
         .root::<UiSandbox>();
-    let services = Service::<dyn Storage>::of(Arc::new(EmptyStorage)).added_to(Services::none());
     let mut harness = Harness::of(program)?;
-    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
     // Wait for Library to finish its startup listing of `Code` and become open.
@@ -877,7 +820,8 @@ impl Bootstrap<RealGpuSandboxDesk> for Files {
     type Provides = ();
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, RealGpuSandboxDesk, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), FilesConfig)?;
+        let mount = cx.begin_beside::<MemoryMount>(&(), MemoryMountConfig::default())?;
+        cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
         Ok(())
     }
@@ -962,12 +906,11 @@ fn on_a_gpu_offscreen_sandbox_renders_real_ui_pixels_with_zero_windows() -> Resu
         .root::<Renderer>()
         .root::<Tools>()
         .root::<UiSandbox>();
-    let services = Service::<dyn Storage>::of(Arc::new(EmptyStorage)).added_to(Services::none());
     let mut harness = Harness::of(program)?;
     if harness.host().kept().skipped {
         return Ok(());
     }
-    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
     let library = harness.root::<Library>();

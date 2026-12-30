@@ -9,7 +9,7 @@ The hub needs a single durable ledger of typed events and content-addressed arti
 
 Neither storage capability on `main` fills that role:
 
-- **`Files`** (ADR-0032, ADR-0039: `Files`, `Namespace::Save`, `ReadFile`, `WriteFile`, `Writes::Append`) reads and writes individual files by checked path, with no cross-file atomic transactions, no referential integrity between records and blobs, and no indexed queries.
+- **`Files`** (ADR-0032, ADR-0039: `Files`, `Mount::save()`, `ReadFile`, `WriteFile`, `Writes::Append`) reads and writes individual files by checked path, with no cross-file atomic transactions, no referential integrity between records and blobs, and no indexed queries.
 - **`Store`** (ADR-0039, ADR-0040: `Store`, `Stockroom`, `CheckIn`, `Launch`, `Place`) is an LRU-pruned binary launcher that reads host filesystem paths, evicts unpinned entries to a byte budget, and by design never returns an entry's bytes.
 
 What is already decided and leaned on here:

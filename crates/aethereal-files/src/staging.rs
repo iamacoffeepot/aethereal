@@ -1,34 +1,22 @@
 //! What an actor asks to write a file in parts, and what it is answered (ADR-0039).
 
-use crate::{Mount, Namespace, Staged};
+use crate::{Mount, Staged};
 use aethereal_actor::{ActorRef, Bytes};
 use aethereal_data::{Bound, FilePath, Plain};
 
-/// Open a staged write of the file at `path` in `namespace`: asked of [`Files`](crate::Files), and answered a
+/// Open a staged write of the file at `path` in `mount`: asked of [`Files`](crate::Files), and answered a
 /// [`StagedOpened`]. Its parts are written to the [`Staged`] it is answered, and land as the whole file once it is
 /// committed.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.open_staged")]
 pub struct OpenStaged {
-    /// The namespace the file is in.
-    pub namespace: Namespace,
-    /// Where it is in the namespace.
-    pub path: FilePath,
-}
-
-/// Open a staged write of the file at `path` in `mount`: asked of [`Files`](crate::Files), as an [`OpenStaged`] is, and
-/// answered a [`StagedOpened`].
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.open_staged_mount")]
-pub struct OpenStagedMount {
     /// The mount the file is in.
     pub mount: Mount,
     /// Where it is in the mount.
     pub path: FilePath,
 }
 
-/// What became of an [`OpenStaged`] or an [`OpenStagedMount`]: a staged write open, or why not. Each host answers in it
-/// the same way.
+/// What became of an [`OpenStaged`]: a staged write open, or why not. Each host answers in it the same way.
 #[derive(Debug, PartialEq, Eq, Bound)]
 #[kind(name = "aether.files.staged_opened")]
 pub enum StagedOpened {
@@ -38,7 +26,7 @@ pub enum StagedOpened {
         /// The staged write.
         staged: ActorRef<Staged>,
     },
-    /// The namespace or the mount is not written, as `Assets` is not. Answered with nothing run.
+    /// The mount is not written, as `Assets` is not. Answered in the turn that asks, with nothing asked of the mount.
     ReadOnly,
     /// The host has nowhere to write it.
     Unavailable,

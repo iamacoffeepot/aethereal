@@ -1,6 +1,6 @@
 //! Files the store keeps or reads that only their owner may read: a vault, a master key, an external secret
 //! (ADR-0067, §4). The store reads them itself, as the host starts or on a job of the secrets root, and never through
-//! `Files`, whose namespaces any actor may read.
+//! `Files`, whose mounts any actor may read.
 
 use super::SecretsUnopened;
 use std::ffi::OsString;

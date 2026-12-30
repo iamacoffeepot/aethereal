@@ -1,20 +1,21 @@
 //! What an actor asks the file capability to write, and what it is answered (ADR-0039).
 
-use crate::{Namespace, Unwritten};
+use crate::Mount;
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, FilePath, Plain};
 
-/// Write `bytes` to the file at `path` in `namespace`, as `how` says: asked of [`Files`](crate::Files), and answered a
+/// Write `bytes` to the file at `path` in `mount`, as `how` says: asked of [`Files`](crate::Files), and answered a
 /// [`FileWritten`].
 #[derive(Debug, PartialEq, Eq, Bound)]
 #[kind(name = "aether.files.write_file")]
 pub struct WriteFile {
-    /// The namespace the file is in.
-    pub namespace: Namespace,
-    /// Where it is in the namespace.
+    /// The mount the file is in.
+    pub mount: Mount,
+    /// Where it is in the mount.
     pub path: FilePath,
     /// What is written, in a blob (ADR-0042).
     pub bytes: Bytes,
+    /// How the write lands.
     pub how: Writes,
 }
 
@@ -38,7 +39,7 @@ pub enum Writes {
 pub enum FileWritten {
     /// The file is written as asked: whole, or appended to.
     Written,
-    /// The namespace is not written, as `Assets` is not. Answered in the turn that asks, with no job run.
+    /// The mount is not written, as `Assets` is not. Answered in the turn that asks, with nothing asked of the mount.
     ReadOnly,
     /// The host has nowhere to write it.
     Unavailable,
@@ -46,14 +47,23 @@ pub enum FileWritten {
     Failed,
 }
 
-impl FileWritten {
-    /// What a write its storage did comes to.
-    pub(crate) const fn of(written: Result<(), Unwritten>) -> Self {
-        match written {
-            Ok(()) => Self::Written,
-            Err(Unwritten::ReadOnly) => Self::ReadOnly,
-            Err(Unwritten::Unavailable) => Self::Unavailable,
-            Err(Unwritten::Failed) => Self::Failed,
+/// Why a file was not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unwritten {
+    /// The mount is not written, as `Assets` is not.
+    ReadOnly,
+    /// The mount has nowhere to write it.
+    Unavailable,
+    /// The mount could not write it.
+    Failed,
+}
+
+impl From<Unwritten> for FileWritten {
+    fn from(unwritten: Unwritten) -> Self {
+        match unwritten {
+            Unwritten::ReadOnly => Self::ReadOnly,
+            Unwritten::Unavailable => Self::Unavailable,
+            Unwritten::Failed => Self::Failed,
         }
     }
 }

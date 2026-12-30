@@ -129,7 +129,7 @@ pub enum Launched {
 
 ### Placing guest modules in an engine's `Code`
 
-A guest is built where its agent works, in a session's container (ADR-0057), and checked into the store as any file is (ADR-0039: `check_in`). An engine reads the modules it runs from `Code`, through `Files` (ADR-0054: `Namespace::Code`), on its own host, which for an engine the hub spawns is the hub's.
+A guest is built where its agent works, in a session's container (ADR-0057), and checked into the store as any file is (ADR-0039: `check_in`). An engine reads the modules it runs from `Code`, through `Files` (ADR-0054: `Mount::code()`), on its own host, which for an engine the hub spawns is the hub's.
 
 ```rust
 impl Carries<Place> for Store { type Answers = (Placed,); }

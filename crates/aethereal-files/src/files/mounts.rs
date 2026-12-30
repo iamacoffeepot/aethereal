@@ -1,6 +1,5 @@
-//! The mounts registered with the file capability, and what each request of one is done through (ADR-0032).
+//! The mounts registered with the file capability, and the actor each request of one is asked of (ADR-0032).
 
-use crate::backing::Backing;
 use crate::{
     EntriesListed, FileMount, FileRemoved, FileWritten, FilesListed, Mount, MountCapabilities, MountInfo,
     MountRegistered, MountUnregistered, RegisterMount, StagedOpened,
@@ -71,44 +70,38 @@ impl Mounts {
         infos
     }
 
-    /// What reads the files of `mount`, which every mount served allows.
-    pub fn reads(&self, mount: &Mount) -> Result<Backing, Refused> {
+    /// The actor that reads the files of `mount`, which every mount served allows.
+    pub fn reads(&self, mount: &Mount) -> Result<ProtocolRef<FileMount>, Refused> {
         self.allowing(mount, |_| true)
     }
 
-    /// What changes the files of `mount`.
-    pub fn changes(&self, mount: &Mount) -> Result<Backing, Refused> {
+    /// The actor that changes the files of `mount`.
+    pub fn changes(&self, mount: &Mount) -> Result<ProtocolRef<FileMount>, Refused> {
         self.allowing(mount, |capabilities| capabilities.writable)
     }
 
-    /// What lists the paths of `mount`.
-    pub fn lists(&self, mount: &Mount) -> Result<Backing, Refused> {
+    /// The actor that lists the paths of `mount`.
+    pub fn lists(&self, mount: &Mount) -> Result<ProtocolRef<FileMount>, Refused> {
         self.allowing(mount, |capabilities| capabilities.listable)
     }
 
-    /// What lists the entries of `mount`.
-    pub fn lists_entries(&self, mount: &Mount) -> Result<Backing, Refused> {
+    /// The actor that lists the entries of `mount`.
+    pub fn lists_entries(&self, mount: &Mount) -> Result<ProtocolRef<FileMount>, Refused> {
         self.allowing(mount, |capabilities| capabilities.list_entries)
     }
 
-    /// What serves `mount`, when what it allows is `enough`.
-    fn allowing(&self, mount: &Mount, enough: impl FnOnce(MountCapabilities) -> bool) -> Result<Backing, Refused> {
-        let (backing, capabilities) = self.serving(mount).ok_or(Refused::Unserved)?;
-        if !enough(capabilities) {
+    /// The actor registered for the kind of `mount`, when what the kind allows is `enough`.
+    fn allowing(
+        &self,
+        mount: &Mount,
+        enough: impl FnOnce(MountCapabilities) -> bool,
+    ) -> Result<ProtocolRef<FileMount>, Refused> {
+        let registered = self.registered.get(&mount.kind()).ok_or(Refused::Unserved)?;
+        if !enough(registered.info.capabilities) {
             return Err(Refused::NotAllowed);
         }
 
-        Ok(backing)
-    }
-
-    /// What serves `mount`, and what it allows: the actor registered for its kind first, then the `Storage` served for
-    /// a namespace, and none for any other.
-    fn serving(&self, mount: &Mount) -> Option<(Backing, MountCapabilities)> {
-        if let Some(registered) = self.registered.get(&mount.kind()) {
-            return Some((Backing::Mounted(registered.handler), registered.info.capabilities));
-        }
-
-        mount.as_namespace().map(|namespace| (Backing::Stored(namespace), MountCapabilities::of(namespace)))
+        Ok(registered.handler)
     }
 }
 

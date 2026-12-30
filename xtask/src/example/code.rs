@@ -1,9 +1,9 @@
-//! The manifest of a page's code: the modules in its `code/`, which a browser lists the namespace `Code` from, as a
+//! The manifest of a page's code: the modules in its `code/`, which a browser lists `Code` from, as a
 //! fetch cannot list (ADR-0032, ADR-0054).
 
 use crate::failure::Failure;
 use aethereal_data::FilePath;
-use aethereal_files::{Manifest, Namespace};
+use aethereal_files::Manifest;
 use std::fs;
 use std::path::Path;
 
@@ -17,14 +17,14 @@ pub fn write(pkg: &Path) -> Result<(), Failure> {
     if !code.is_dir() {
         return Ok(());
     }
-    let manifest = Manifest::of(Namespace::Code, found(&code)?);
+    let manifest = Manifest::of(found(&code)?);
     fs::write(code.join(Manifest::PATH.as_str()), manifest.text())?;
 
     Ok(())
 }
 
 /// The files directly in `directory`, each a file or a link to one, whose names a path spells, as a native host's
-/// storage finds them: the manifest holds what the namespace's listing holds of them.
+/// mount finds them: the manifest holds what the listing of `Code` holds of them.
 fn found(directory: &Path) -> Result<Vec<FilePath>, Failure> {
     let mut found = Vec::new();
     for entry in fs::read_dir(directory)? {

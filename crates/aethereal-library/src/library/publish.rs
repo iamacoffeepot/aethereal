@@ -7,7 +7,7 @@ use super::{Answering, CodeCompiled, CompilingModule, Library, PublishPhase, Pub
 use crate::{BytesPublished, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishModules, Unloaded};
 use aethereal_actor::{Answered, Bytes, CompiledCode, Dependent, Fault, Handle, Level, Refused, Reply, Turn, path};
 use aethereal_data::{EncodeError, KindName, to_bytes};
-use aethereal_files::{FileRead, Files, Namespace, ReadFile};
+use aethereal_files::{FileRead, Files, Mount, ReadFile};
 use std::collections::BTreeMap;
 use std::mem;
 
@@ -44,7 +44,7 @@ impl Library {
         let (held, later) = turn.hold();
         let number = self.next_number();
         for (place, module) in (0..).zip(&paths) {
-            let read = ReadFile { namespace: Namespace::Code, path: module.clone() };
+            let read = ReadFile { mount: Mount::code(), path: module.clone() };
             turn.to(path::<Files>(())).ask(&read, &ReadingModule::Publishing { number, place })?;
         }
         let publishing =

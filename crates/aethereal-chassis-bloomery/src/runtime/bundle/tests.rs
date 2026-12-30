@@ -5,7 +5,6 @@
 
 use super::cli::{CliAction, dispatch};
 use super::{BundleTools, ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};
-use crate::runtime::tests::booting::MemoryCode;
 use crate::tests::{Bench, TestHost, desk_of, push_window_event, run, window_of};
 use crate::{Desk, StageBus};
 use aethereal_acp::Acp;
@@ -29,7 +28,7 @@ use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_files::{Files, Storage};
+use aethereal_files::Files;
 use aethereal_library::Library;
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
@@ -204,8 +203,7 @@ fn bundle_tools_export_inspect_and_import_pins_real_pong_and_creates_project_bra
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 16);
@@ -294,8 +292,7 @@ fn export_bloom_synthesizes_play_only_bundle_for_builtin_screen_without_project_
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 16);
@@ -371,8 +368,7 @@ fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 16);
@@ -535,7 +531,6 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
     let services = Services::none()
-        .with::<dyn Storage>(Arc::new(MemoryCode::default()))
         .with::<dyn Vault>(Arc::clone(&vault))
         .with::<dyn FilePicker>(Arc::clone(&picker) as Arc<dyn FilePicker>);
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
@@ -672,8 +667,7 @@ fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 16);
@@ -778,8 +772,7 @@ fn two_imported_pong_instances_run_independently_with_zero_id_collision() -> Res
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 16);

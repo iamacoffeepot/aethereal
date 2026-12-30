@@ -31,7 +31,7 @@ use crate::{
 };
 use aethereal_actor::{ActorRef, Answered, Fault, Level, Turn, path};
 use aethereal_data::{Budget, Plain, Str, from_bytes};
-use aethereal_files::{FileRead, Files, Namespace, ReadFile};
+use aethereal_files::{FileRead, Files, Mount, ReadFile};
 use core::{fmt, mem};
 use std::collections::BTreeMap;
 
@@ -125,7 +125,7 @@ impl Sessions {
                 (transcript(session)?, Loading::Transcript { session }),
             ];
             for (file, loading) in files {
-                turn.to(path::<Files>(())).ask(&ReadFile { namespace: Namespace::Save, path: file }, &loading)?;
+                turn.to(path::<Files>(())).ask(&ReadFile { mount: Mount::save(), path: file }, &loading)?;
                 out += 1;
             }
         }

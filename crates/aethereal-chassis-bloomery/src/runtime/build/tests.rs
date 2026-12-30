@@ -347,7 +347,7 @@ impl Dir {
         SabiSeedSettings { libraries_bundle: libraries_path.display().to_string(), ..settings }
     }
 
-    /// Where the file capability finds each namespace: `Code` holds nothing, as every module is published from a
+    /// Where the file capability finds each mount: `Code` holds nothing, as every module is published from a
     /// build's.
     fn roots(&self) -> FileRoots {
         let at = |name: &str| self.0.named(name);

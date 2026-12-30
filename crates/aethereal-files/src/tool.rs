@@ -1,6 +1,6 @@
 //! The file capability's tools (ADR-0037, ADR-0039).
 
-use crate::{FileRead, FileWritten, Files, Namespace, ReadFile, WriteFile, Writes};
+use crate::{FileRead, FileWritten, Files, Mount, ReadFile, WriteFile, Writes};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{
     Bare, Bound, Budget, Encode, EncodeError, FilePath, Plain, Schema, SchemaNodes, Str, Writer, from_bytes, text,
@@ -28,15 +28,52 @@ pub struct FileContents {
     pub text: Str,
 }
 
+/// One of the four mounts every host has, as an agent names it: a mount's target is bytes, which an agent does not
+/// write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum BuiltIn {
+    /// The files the program ships with: read, never written.
+    Assets,
+    /// What the program saves: read and written.
+    Save,
+    /// The guest modules the program runs: read, never written.
+    Code,
+    /// What the program caches: read and written.
+    Cache,
+}
+
+impl From<BuiltIn> for Mount {
+    fn from(named: BuiltIn) -> Self {
+        match named {
+            BuiltIn::Assets => Self::assets(),
+            BuiltIn::Save => Self::save(),
+            BuiltIn::Code => Self::code(),
+            BuiltIn::Cache => Self::cache(),
+        }
+    }
+}
+
+/// The file of text at `path` in `namespace`, as an agent asks to read it.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.read_text")]
+pub struct ReadText {
+    /// The mount the file is in.
+    #[flag(position)]
+    pub namespace: BuiltIn,
+    /// Where it is in the mount.
+    #[flag(position)]
+    pub path: FilePath,
+}
+
 /// A file of text at `path` in `namespace`, as the agent writes it: a `WriteFile`'s bytes have a hexadecimal JSON form,
 /// and an agent writes text.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.text_file")]
 pub struct TextFile {
-    /// The namespace the file is in, one that is written.
+    /// The mount the file is in, one that is written.
     #[flag(position)]
-    pub namespace: Namespace,
-    /// Where it is in the namespace.
+    pub namespace: BuiltIn,
+    /// Where it is in the mount.
     #[flag(position)]
     pub path: FilePath,
     /// The whole file.
@@ -56,8 +93,8 @@ pub struct Calling {
 #[kind(name = "aether.files.read_tool_config")]
 pub struct ReadToolConfig;
 
-/// The tool `read_file`: asks [`Files`] the [`ReadFile`] its input is, and answers the file's text. A file that is not
-/// UTF-8 is refused, as an agent reads text.
+/// The tool `read_file`: asks [`Files`] to read the file its input names, and answers the file's text. A file that is
+/// not UTF-8 is refused, as an agent reads text.
 #[derive(Bound)]
 #[kind(name = "aether.files.read_tool")]
 pub struct ReadTool {
@@ -74,13 +111,14 @@ impl ReadTool {
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Ok(read) = from_bytes::<ReadFile>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
+        let Ok(named) = from_bytes::<ReadText>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
             // The schema says a string of any spelling, and a path is narrower.
             return Ok(Reply::Now(Called::Refused(text!("that is no path"))));
         };
         let (held, later) = turn.hold();
         let number = self.next;
         self.next += 1;
+        let read = ReadFile { mount: named.namespace.into(), path: named.path };
         turn.to(path::<Files>(())).ask(&read, &Calling { number })?;
         self.calls.insert(number, held);
 
@@ -111,7 +149,7 @@ impl ReadTool {
 
 impl Tool for ReadTool {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of::<ReadFile>(
+        vec![ToolSheet::of::<ReadText>(
             text!("read_file"),
             text!("Reads a text file of the program's own, up to {MOST_BYTES} bytes."),
             Output::Value(SchemaNodes::of(&FileContents::SHAPE)),
@@ -159,7 +197,7 @@ fn written(text: &str, buffer: Vec<u8>) -> Result<Vec<u8>, EncodeError> {
 pub struct WriteToolConfig;
 
 /// The tool `write_file`: asks [`Files`] to write its input's text as the whole file at its path, and answers that it
-/// did. A write to a namespace that is not written, as `Assets` is not, is refused, as is each write the host could
+/// did. A write to a mount that is not written, as `Assets` is not, is refused, as is each write the host could
 /// not do, with the reason.
 #[derive(Bound)]
 #[kind(name = "aether.files.write_tool")]
@@ -197,7 +235,7 @@ impl WriteTool {
         let (held, later) = turn.hold();
         let number = self.next;
         self.next += 1;
-        let write = WriteFile { namespace: text.namespace, path: text.path, bytes, how: Writes::Whole };
+        let write = WriteFile { mount: text.namespace.into(), path: text.path, bytes, how: Writes::Whole };
         turn.to(path::<Files>(())).ask(&write, &Calling { number })?;
         self.calls.insert(number, held);
 

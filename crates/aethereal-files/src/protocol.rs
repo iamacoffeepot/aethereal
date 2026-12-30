@@ -1,25 +1,27 @@
 //! What an actor that serves a mount speaks, and how it is registered with the file capability (ADR-0032).
 
 use crate::{
-    Assets, ByteRange, Cache, Code, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount,
-    MountCapabilities, MountInfo, Namespace, RangeRead, Save, Writes,
+    Assets, Cache, Code, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries,
+    ListFiles, Mount, MountCapabilities, MountInfo, RangeRead, ReadFile, ReadRange, RemoveFile, Save, StatFile,
+    WriteFile,
 };
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_data::{Bound, FilePath, Kind, KindKey, KindName, Plain, SchemaNodes};
 
 /// What an actor that serves a kind of mount speaks: [`Files`](crate::Files) asks it each request of a mount of a kind
-/// it is registered for, and it answers with what became of the file (ADR-0032).
+/// it is registered for, as `Files` was asked it, and it answers with what became of the file (ADR-0032). A staged
+/// write, which `Files` keeps, it is asked by number instead (ADR-0039).
 ///
 /// `Files` checks what the mount allows and asks one change of a file at a time, so the actor does neither. A change it
 /// never answers holds back the changes of its file asked after it.
 #[protocol(
-    MountRead(answers = FileRead),
-    MountReadRange(answers = RangeRead),
-    MountStat(answers = FileStat),
-    MountWrite(answers = FileWritten),
-    MountRemove(answers = FileRemoved),
-    MountList(answers = FilesListed),
-    MountListEntries(answers = EntriesListed),
+    ReadFile(answers = FileRead),
+    ReadRange(answers = RangeRead),
+    StatFile(answers = FileStat),
+    WriteFile(answers = FileWritten),
+    RemoveFile(answers = FileRemoved),
+    ListFiles(answers = FilesListed),
+    ListEntries(answers = EntriesListed),
     MountOpenStaged(answers = FileWritten),
     MountWriteStaged(answers = FileWritten),
     MountCommitStaged(answers = FileWritten),
@@ -27,89 +29,8 @@ use aethereal_data::{Bound, FilePath, Kind, KindKey, KindName, Plain, SchemaNode
 )]
 pub struct FileMount;
 
-/// Read the whole file at `path` in `mount`: asked of [`Files`](crate::Files), as a [`ReadFile`](crate::ReadFile) is.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.mount_read")]
-pub struct MountRead {
-    /// The mount the file is in.
-    pub mount: Mount,
-    /// Where it is in the mount.
-    pub path: FilePath,
-}
-
-/// Read the bytes of `range` of the file at `path` in `mount`: asked of [`Files`](crate::Files), as a
-/// [`ReadRange`](crate::ReadRange) is.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.mount_read_range")]
-pub struct MountReadRange {
-    /// The mount the file is in.
-    pub mount: Mount,
-    /// Where it is in the mount.
-    pub path: FilePath,
-    /// The bytes of the file to read, cut back to its end ([`ByteRange::within`]).
-    pub range: ByteRange,
-}
-
-/// Say what the file at `path` in `mount` is, without reading it: asked of [`Files`](crate::Files), as a
-/// [`StatFile`](crate::StatFile) is.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.mount_stat")]
-pub struct MountStat {
-    /// The mount the file is in.
-    pub mount: Mount,
-    /// Where it is in the mount.
-    pub path: FilePath,
-}
-
-/// Write `bytes` to the file at `path` in `mount`, as `how` says: asked of [`Files`](crate::Files), as a
-/// [`WriteFile`](crate::WriteFile) is.
-#[derive(Debug, PartialEq, Eq, Bound)]
-#[kind(name = "aether.files.mount_write")]
-pub struct MountWrite {
-    /// The mount the file is in.
-    pub mount: Mount,
-    /// Where it is in the mount.
-    pub path: FilePath,
-    /// What is written, in a blob (ADR-0042).
-    pub bytes: Bytes,
-    /// How the write lands.
-    pub how: Writes,
-}
-
-/// Remove the file at `path` in `mount`: asked of [`Files`](crate::Files), as a [`RemoveFile`](crate::RemoveFile) is.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.mount_remove")]
-pub struct MountRemove {
-    /// The mount the file is in.
-    pub mount: Mount,
-    /// Where it is in the mount.
-    pub path: FilePath,
-}
-
-/// List the paths of the files of `mount`: asked of [`Files`](crate::Files), as a [`ListFiles`](crate::ListFiles) is.
-/// What serves a namespace's mount lists what the namespace's listing holds ([`Namespace::listing`]).
-///
-/// [`Namespace::listing`]: crate::Namespace::listing
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.mount_list")]
-pub struct MountList {
-    /// The mount to list.
-    pub mount: Mount,
-}
-
-/// List every file of `mount` beneath `prefix`, or all of them with none, however deep: asked of
-/// [`Files`](crate::Files), as a [`ListEntries`](crate::ListEntries) is.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.mount_list_entries")]
-pub struct MountListEntries {
-    /// The mount to list.
-    pub mount: Mount,
-    /// The directory of the mount to list beneath: none for the whole mount.
-    pub prefix: Option<FilePath>,
-}
-
 /// Open the staged write `number` of the file at `path` in `mount`: asked of a mount's actor alone, by
-/// [`Files`](crate::Files) for whoever asked it an [`OpenStagedMount`](crate::OpenStagedMount). `Files` never gives a
+/// [`Files`](crate::Files) for whoever asked it an [`OpenStaged`](crate::OpenStaged). `Files` never gives a
 /// number twice.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.mount_open_staged")]
@@ -174,15 +95,16 @@ impl RegisterMount {
         Self { kind, name, schema, capabilities, handler }
     }
 
-    /// Serve the mount of every namespace through `handler`, each allowing what its namespace does: what a host gives
-    /// the capability as it begins it ([`FilesConfig::mounting`](crate::FilesConfig::mounting)).
+    /// Serve the four mounts every host has, [`Assets`], [`Save`], [`Code`], and [`Cache`], through `handler`, each
+    /// allowing what [`MountCapabilities::of`] says: what a host gives the capability as it begins it
+    /// ([`FilesConfig::new`](crate::FilesConfig::new)).
     #[must_use]
-    pub fn namespaces(handler: ProtocolRef<FileMount>) -> Vec<Self> {
+    pub fn built_in(handler: ProtocolRef<FileMount>) -> Vec<Self> {
         vec![
-            Self::of::<Assets>(MountCapabilities::of(Namespace::Assets), handler),
-            Self::of::<Save>(MountCapabilities::of(Namespace::Save), handler),
-            Self::of::<Code>(MountCapabilities::of(Namespace::Code), handler),
-            Self::of::<Cache>(MountCapabilities::of(Namespace::Cache), handler),
+            Self::of::<Assets>(MountCapabilities::READ_ONLY, handler),
+            Self::of::<Save>(MountCapabilities::WRITTEN, handler),
+            Self::of::<Code>(MountCapabilities::LISTED, handler),
+            Self::of::<Cache>(MountCapabilities::WRITTEN, handler),
         ]
     }
 }
@@ -226,8 +148,7 @@ pub enum MountUnregistered {
 #[kind(name = "aether.files.list_mounts")]
 pub struct ListMounts;
 
-/// Each kind of mount registered, in the order of their names. A namespace a [`Storage`](crate::Storage) serves is not
-/// among them.
+/// Each kind of mount registered, in the order of their names.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.mounts_listed")]
 pub struct MountsListed {

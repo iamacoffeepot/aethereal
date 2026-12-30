@@ -25,7 +25,7 @@ use core::num::NonZeroUsize;
 use driving::{Digests, Garble, Guess, Mislabel, PROGRAMS, Publish};
 use std::sync::Arc;
 
-/// A rig running the file capability over no storage, the library over the harness's native modules, the journal over
+/// A rig running the file capability over no mount, the library over the harness's native modules, the journal over
 /// `vault`, the driver over the [`Replaying`](crate::driving::Replaying) executor, and the handler, recording its jobs,
 /// once the library has found `Code` unavailable and opened.
 fn rig(vault: Memory) -> Result<(Harness<Bench>, ActorRef<LibraryEffects>), Unheard> {
@@ -38,7 +38,7 @@ fn rig(vault: Memory) -> Result<(Harness<Bench>, ActorRef<LibraryEffects>), Unhe
     let setup = Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 26, 0)
         .with_guests(lamps as Arc<dyn Guests>)
         .with_jobs(jobs)
-        .add_root::<Files>(&(), FilesConfig);
+        .add_root::<Files>(&(), FilesConfig::default());
     let Ok(setup) = setup else {
         panic!("the file capability is made");
     };

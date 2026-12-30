@@ -9,13 +9,10 @@ use crate::widgets::{Enter, Trigger};
 use crate::{Controls, LayoutFindingKind, Screen, Target};
 use aethereal_actor::{
     Actor, ActorRef, Anywhere, Birth, BlobId, BlobType, Bytes, Declared, Guests, Held, Links, Prepare, Render, Reply,
-    Root, Runs, Service, ServiceFuture, Services, Spares, Tick, Unfit,
+    Root, Runs, Services, Tick, Unfit,
 };
 use aethereal_data::{Budget, FilePath, Schema, SchemaNodes, Str, from_bytes, from_json, text, to_bytes, to_json};
-use aethereal_files::{
-    ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing,
-    Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
-};
+use aethereal_files::{Files, FilesConfig, MemoryFile, MemoryMount, MemoryMountConfig, Mount, RegisterMount};
 use aethereal_library::Library;
 use aethereal_render::Renderer;
 use aethereal_render::pass::Interface;
@@ -486,100 +483,41 @@ impl Guests for NativeGuests {
     }
 }
 
-/// In-memory file storage for `Files` + `Library` tests, exposing files under `Namespace::Code`.
-#[derive(Default)]
-struct MemoryCode {
-    files: Mutex<BTreeMap<FilePath, Vec<u8>>>,
+/// A file `Code` holds from the start.
+#[derive(Debug, Clone, Default, Plain)]
+#[kind(name = "aether.ui.test.code_file")]
+#[settings]
+pub struct CodeFile {
+    path: Str,
+    bytes: Vec<u8>,
 }
 
-impl MemoryCode {
-    fn with_files(entries: &[(&str, &[u8])]) -> Self {
-        let mut files = BTreeMap::new();
-        for (path, bytes) in entries {
-            let parsed = FilePath::parse(*path).expect("test path");
-            files.insert(parsed, bytes.to_vec());
-        }
+/// The files `Code` holds from the start.
+#[derive(Debug, Clone, Default, Plain)]
+#[kind(name = "aether.ui.test.code_files")]
+#[settings]
+pub struct CodeFiles(Vec<CodeFile>);
 
-        Self { files: Mutex::new(files) }
-    }
-}
-
-impl Storage for MemoryCode {
-    fn read<'a>(&'a self, _: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
-        let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).cloned().ok_or(Unread::Missing);
-
-        ServiceFuture::ready(Read { bytes, lent })
-    }
-
-    fn read_range<'a>(&'a self, _: Namespace, path: &'a FilePath, range: ByteRange, lent: Spares) -> ReadingPart<'a> {
-        let part = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(|file| range.part_of(file));
-        let part = part.ok_or(Unread::Missing);
-
-        ServiceFuture::ready(ReadPart { part, lent })
-    }
-
-    fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
-        let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(Vec::len);
-        let stat = bytes.map(|bytes| Stat { bytes: u64::try_from(bytes).unwrap_or(u64::MAX), modified: None });
-        let stat = stat.ok_or(Unread::Missing);
-
-        ServiceFuture::ready(stat)
-    }
-
-    fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone(), bytes);
-
-        ServiceFuture::ready(Ok(()))
-    }
-
-    fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.clone()).or_default().extend(bytes);
-
-        ServiceFuture::ready(Ok(()))
-    }
-
-    fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
-        let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
-
-        ServiceFuture::ready(removed.map(drop).ok_or(Unremoved::Missing))
-    }
-
-    fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn commit_staged(&self, _: u64) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn discard_staged(&self, _: u64) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn list(&self, _: Namespace) -> Listing<'_> {
-        let paths: Vec<FilePath> = self.files.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
-
-        ServiceFuture::ready(Ok(paths))
-    }
-
-    /// It lists no entries, which nothing here asks for.
-    fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
-        ServiceFuture::ready(Err(Unlisted::Unavailable))
-    }
-}
-
+/// The files root over a [`MemoryMount`] whose `Code` holds the settings' files.
 impl Bootstrap<Desk> for Files {
     const SECTION: &'static str = "files";
-    type Settings = ();
+    type Settings = CodeFiles;
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), FilesConfig)?;
+    async fn bootstrap(
+        CodeFiles(files): CodeFiles,
+        (): (),
+        cx: &mut Bootstrapping<'_, Desk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let mut config = MemoryMountConfig::default();
+        for CodeFile { path, bytes } in files {
+            let path = FilePath::parse(path.as_str()).expect("test path");
+            let bytes = cx.put_blob(bytes)?;
+            config = config.holding(MemoryFile { mount: Mount::code(), path, bytes });
+        }
+        let mount = cx.begin_beside::<MemoryMount>(&(), config)?;
+        cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
         Ok(())
     }
@@ -595,20 +533,20 @@ fn library_board_harness<D: DefaultPins>(code_files: &[(&str, &[u8])]) -> Result
     let guests = Arc::new(NativeGuests::new());
     let begun = guests.begun_log();
     let settings = EngineSettings { read_limit: 1 << 20, mail_bytes: 0, blob_bytes: 1 << 24, ..Default::default() };
+    let code = code_files.iter().map(|(path, bytes)| CodeFile { path: Str::copy_str(path), bytes: bytes.to_vec() });
     let program = Desk::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_guests(guests)
         .with_engine(settings)
-        .root::<Files>()
+        .root_with::<Files>(CodeFiles(code.collect()))
         .root::<Library>()
         .root::<Windows>()
         .root::<Renderer>()
         .root::<Tools>()
         .root::<CorkBoard<D>>()
         .root::<Listener<D>>();
-    let services = Service::<dyn Storage>::of(Arc::new(MemoryCode::with_files(code_files))).added_to(Services::none());
     let mut harness = Harness::of(program)?;
-    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     let _ = heard_when_ready::<Listener<D>>(&mut harness)?;
     let library = harness.root::<Library>();

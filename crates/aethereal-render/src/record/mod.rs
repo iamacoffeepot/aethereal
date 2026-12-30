@@ -14,7 +14,7 @@ use crate::readback::{Pixels, ReadBack, Readable};
 use crate::spec::{Record, Recorded};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_data::{Bound, DecodeError, FilePath, Plain, Str, text, to_bytes};
-use aethereal_files::{FileWritten, Files, Namespace, WriteFile, Writes};
+use aethereal_files::{FileWritten, Files, Mount, WriteFile, Writes};
 use aethereal_pace::{Advance, Advanced, Pace, PaceSet, Pacer, SetPace, Unadvanced};
 use aethereal_tools::{Called, tools};
 use core::mem;
@@ -372,7 +372,7 @@ impl RecordTool {
         };
         let (frames, frames_per_second) = (recording.asked.frames, recording.asked.rate());
         *step = Step::Writing(Recorded { file: file.clone(), frames, frames_per_second, width, height });
-        let write = WriteFile { namespace: Namespace::Save, path: file, bytes: mp4, how: Writes::Whole };
+        let write = WriteFile { mount: Mount::save(), path: file, bytes: mp4, how: Writes::Whole };
         turn.to(path::<Files>(())).ask(&write, &Filing { clip })?;
 
         Ok(())

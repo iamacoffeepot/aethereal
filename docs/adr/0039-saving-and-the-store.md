@@ -9,7 +9,7 @@ The hub stack's last two slices are a hub that spawns its engines, and one that 
 
 What is already decided:
 
-- **`Files` reads in named namespaces, by a checked path, through a job only it makes** (ADR-0032: `Files`, `Namespace`, `FilePath`, `Load`, `Storage`). It planned saving next: namespaces that are written, each file written whole by writing a sibling and renaming it over the file, natively, and through the origin private file system (OPFS) in a browser.
+- **`Files` reads in mounts, by a checked path, each request asked of the actor that serves the mount** (ADR-0032: `Files`, `Mount`, `FilePath`, `FileMount`). It planned saving next: mounts that are written, each file written whole by writing a sibling and renaming it over the file, natively, and through the origin private file system (OPFS) in a browser.
 - **Work that waits is a job, and what a job needs of its host is a service its capability defines** (ADR-0018: `Job`; ADR-0034: `Running::service`). A native service that blocks does so on threads of its own (ADR-0032).
 - **A blob's content hash is BLAKE3** (ADR-0014), which the workspace depends on.
 - **A byte array is written in JSON as a hexadecimal string** (ADR-0007), so a 32-byte hash reads as 64 hex digits.
@@ -19,40 +19,37 @@ The earlier engine's hub kept such a store. Its lessons kept here: binaries are 
 
 ## Decision
 
-**`Files` gains a namespace that is written, `Save`, staged writes of it in parts, and a `WriteTool`. A new capability, `Store`, in `aethereal-store`, keeps binaries checked in from a path, each named by the BLAKE3 hash of its bytes, under names that move to the latest build, pruned to a byte budget.**
+**`Files` gains mounts that are written, `Save` and `Cache`, staged writes of them in parts, and a `WriteTool`. A new capability, `Store`, in `aethereal-store`, keeps binaries checked in from a path, each named by the BLAKE3 hash of its bytes, under names that move to the latest build, pruned to a byte budget.**
 
 ### Saving
 
 ```rust
-pub enum Namespace {
-    Assets,   // the files the program ships with: read, never written
-    Save,     // what the program saves: read and written
-    Cache,    // what the program caches: read, written, and evicted, apart from its saves
-}
+pub struct Save;    // what the program saves: read and written, named `Mount::save()`
+pub struct Cache;   // what the program caches: read, written, and evicted, apart from its saves, named `Mount::cache()`
 
 impl Carries<WriteFile> for Files { type Answers = (FileWritten,); }
 
-pub struct WriteFile { pub namespace: Namespace, pub path: FilePath, pub bytes: Vec<u8>, pub how: Writes }
+pub struct WriteFile { pub mount: Mount, pub path: FilePath, pub bytes: Bytes, pub how: Writes }
 pub enum Writes {
     Whole,    // as the whole file: a reader sees it as it was, or all of it
     Append,   // after what the file holds, made when missing, and synced before it is answered
 }
 pub enum FileWritten {
     Written,
-    ReadOnly,      // the namespace is not written, as `Assets` is not
+    ReadOnly,      // the mount is not written, as `Assets` is not
     Unavailable,   // the host has nowhere to write it
     Failed,        // the host could not write it
 }
 ```
 
-- **A write is asked of the host's mount, as a read is** (ADR-0032: `MountWrite`). Natively a `DiskWorker` writes a sibling of the file and renames it over the file, and makes the directories the path names. A browser's job writes to OPFS, whose writable stream replaces a file whole as it is closed. A reader never sees half a file.
-- **An append is the one other way a write lands,** for a file that only grows, such as a log: `Storage` gains `append`. Natively it opens the file to append, making it and its directories when missing, writes, and syncs before it answers; in a browser, OPFS's writable stream keeps the file's data, is moved to its end, and is closed. **It is not all or nothing:** a crash can leave a cut-off tail, so whoever appends frames what it writes and reads back only whole frames.
-- **A file's writes land in the order they were asked,** whole or appended. The native mount hands each to any of its workers, so two writes of one file in flight at once could land in either order: the older renamed over the newer, though both are answered `Written`. So `Files` runs one write of a file at a time. One asked of a file while another of it runs waits behind it, in the order asked, and is run once the one before it is answered; `Files` keeps each file it is writing with the writes waiting on it. A mount need promise no order of its own, so the order holds on every host. A write its mount never answers holds back the writes of its file asked after it.
-- **`ReadOnly` is answered in the turn that asks,** with no job run.
-- **The bytes are inline,** as a TCP write's are (ADR-0033): a save is written once, and a blob would cost a put and a hash for bytes not read again.
+- **A write is asked of the actor that serves its mount, as a read is** (ADR-0032: `FileMount`). Natively a `DiskWorker` writes a sibling of the file and renames it over the file, and makes the directories the path names. A browser's job writes to OPFS, whose writable stream replaces a file whole as it is closed. A reader never sees half a file.
+- **An append is the one other way a write lands,** for a file that only grows, such as a log (`Writes::Append`). Natively a worker opens the file to append, making it and its directories when missing, writes, and syncs before it answers; in a browser, OPFS's writable stream keeps the file's data, is moved to its end, and is closed. **It is not all or nothing:** a crash can leave a cut-off tail, so whoever appends frames what it writes and reads back only whole frames.
+- **A file's writes land in the order they were asked,** whole or appended. The native host hands each to any of its workers, so two writes of one file in flight at once could land in either order: the older renamed over the newer, though both are answered `Written`. So `Files` runs one write of a file at a time. One asked of a file while another of it runs waits behind it, in the order asked, and is run once the one before it is answered; `Files` keeps each file it is writing with the writes waiting on it. A mount's actor need promise no order of its own, so the order holds whatever serves the mount. A write that actor never answers holds back the writes of its file asked after it.
+- **`ReadOnly` is answered in the turn that asks,** with nothing asked of the mount's actor.
+- **The bytes are a blob,** as all bytes between actors are (ADR-0042), so handing a write on from `Files` to the mount's actor, and from it to a worker, copies none of them.
 - **Each host's settings gain the root of `Save`:** `save`, beside the program, natively, and nothing to set in a browser, whose OPFS is the origin's.
-- **`Cache` is written as `Save` is, in a root of its own:** `cache` natively (`files.cache`, `--cache`), and the directory `cache` beside `save` in OPFS. What a program caches it may evict by the thousand, or a host may clear whole, and neither should ever reach a save; and a cache's entries are listed to be evicted oldest first (ADR-0032: `ListEntries`), which a listing that held the saves too would count among them. Each of its writes, removals, and staged writes is a change of its file as a save's is, and a file is its namespace and its path, so a file of `Cache` and one of `Save` at the same path are two files, whose changes never wait on each other. The hub's shared build cache keeps its entries there (ADR-0057).
-- **`WriteTool`** (`aethereal-files`, behind `tools`) writes text: `write_file { namespace, path, text } -> {}`, refused for `Assets`. With `ReadTool`, an agent reads and writes a program's saves.
+- **`Cache` is written as `Save` is, in a root of its own:** `cache` natively (`files.cache`, `--cache`), and the directory `cache` beside `save` in OPFS. What a program caches it may evict by the thousand, or a host may clear whole, and neither should ever reach a save; and a cache's entries are listed to be evicted oldest first (ADR-0032: `ListEntries`), which a listing that held the saves too would count among them. Each of its writes, removals, and staged writes is a change of its file as a save's is, and a file is its mount and its path, so a file of `Cache` and one of `Save` at the same path are two files, whose changes never wait on each other. The hub's shared build cache keeps its entries there (ADR-0057).
+- **`WriteTool`** (`aethereal-files`, behind `tools`) writes text: `write_file { namespace, path, text } -> {}`, refused for `Assets`. Its `namespace` is one of the four mounts every host has, by name (`BuiltIn`), so an agent spells no target. With `ReadTool`, an agent reads and writes a program's saves.
 
 ### Staged writes
 
@@ -71,10 +68,10 @@ impl Carries<WritePart>    for Staged { type Answers = (FileWritten,); }
 impl Carries<CommitStaged> for Staged { type Answers = (FileWritten,); }
 // DiscardStaged is told: it asks for nothing.
 
-pub struct OpenStaged { pub namespace: Namespace, pub path: FilePath }
+pub struct OpenStaged { pub mount: Mount, pub path: FilePath }
 pub enum StagedOpened {
     Opened { staged: ActorRef<Staged> },   // holding it is what lets an actor write, commit, or discard it
-    ReadOnly,                              // the namespace is not written: answered in the turn that asks
+    ReadOnly,                              // the mount is not written: answered in the turn that asks
     Unavailable,
     Failed,
 }
@@ -85,9 +82,9 @@ pub struct DiscardStaged;
 
 - **A staged write is a child of `Files`, as a dialed connection is of `Tcp`** (ADR-0033: `Dialed`). Holding its reference is the authority: there is no table of staged writes to check a number against, and the number that keys it, taken from the root's one count, is what names it to the mount that serves it.
 - **A staged write is one of its file's changes,** beside its writes and its removals (ADR-0032: `RemoveFile`). `Files` queues an `OpenStaged` behind the changes of its file asked before it, as it queues a `WriteFile` or a `RemoveFile`, and runs none of the file's changes asked after it until the staged write has ended: committed, discarded, or faulted. So a file's changes, a write whole or appended, a removal, or a staged write, land in the order they were asked: a removal asked while a staged write is open removes what it commits, and a staged write asked while a removal runs makes the file again. Once a staged write's open is answered, `Files` stands `Staged` up beneath it, watches it, and answers the opener. When it ends, `Files` runs the file's next change; one that faulted is discarded first, as it may have left what it held.
-- **Its steps are asked of the actor that serves its mount** (ADR-0032: `FileMount`), the host's for a namespace: `MountOpenStaged`, `MountWriteStaged`, `MountCommitStaged`, and `MountDiscardStaged`, each keyed by the staged write's number. `Staged` runs one step at a time: parts are written in the order asked, a commit waits for the parts asked before it, and a part or a commit asked once a commit or a discard has begun is answered `Failed`. A part's blob is let go of once it is written.
+- **Its steps are asked of the actor that serves its mount** (ADR-0032: `FileMount`): `MountOpenStaged`, `MountWriteStaged`, `MountCommitStaged`, and `MountDiscardStaged`, each keyed by the staged write's number. `Staged` runs one step at a time: parts are written in the order asked, a commit waits for the parts asked before it, and a part or a commit asked once a commit or a discard has begun is answered `Failed`. A part's blob is let go of once it is written.
 - **A part that fails discards the staged write.** It may have left some of its bytes behind, so it is answered with its failure, every part and commit waiting behind it is answered `Failed`, and nothing of it is ever committed: a commit lands every part asked before it, or nothing.
-- **A staged write of any mount is written through the actor that serves it,** opened with an `OpenStagedMount`, or an `OpenStaged` of a namespace. A staged write keeps to the actor that opened it, whatever is registered since. `Staged` watches that actor too: when it ends, every part and commit not done is answered `Failed`, and the staged write ends, so its file is free.
+- **A staged write keeps to the actor that opened it,** whatever is registered for its mount since. `Staged` watches that actor too: when it ends, every part and commit not done is answered `Failed`, and the staged write ends, so its file is free.
 - **A discard is told, not asked,** so an actor may discard from the turn it closes in, which asks nothing. A part in flight is written first, then the staged write is let go of; once a commit has begun, a discard changes nothing.
 - **A staged write whose opener ends is discarded.** `Staged` watches the actor that asked to open it, and is shown at once one that ended before it opened, so a write left open by an actor that faulted or closed never holds its file's other changes for good.
 - **Natively, the parts are written to a sibling of the file,** named as a whole write's sibling is and beside the file, so the rename stays on one file system and is atomic. Parts are appended unsynced; the commit syncs the sibling once, renames it over the file, and syncs the directory, as a whole write does. A discard removes the sibling. The mount hands its workers one step of a staged write at a time, in the order asked, whichever workers do them, and keeps the staged writes open as a resource (ADR-0010), so as it ends, or its engine is dropped with no closing turn run, the sibling of each is removed.
@@ -119,7 +116,7 @@ pub enum CheckedIn {
 }
 ```
 
-- **Check-in reads any path.** The hub is a program running as its user, and copying a file it is named is what any program does: no root or namespace confines it, as none would stop a caller that can already have the user's files read some other way. **The store never gives bytes back:** an entry is listed, pinned, held, and (in the next ADR) spawned, and no ask answers its contents. Two checks keep a check-in well behaved, not safe: only a regular file is read, so a device or a pipe cannot hang it, and one past the setting `most_file_bytes` is refused, so a wrong path cannot fill the disk.
+- **Check-in reads any path.** The hub is a program running as its user, and copying a file it is named is what any program does: no root or mount confines it, as none would stop a caller that can already have the user's files read some other way. **The store never gives bytes back:** an entry is listed, pinned, held, and (in the next ADR) spawned, and no ask answers its contents. Two checks keep a check-in well behaved, not safe: only a regular file is read, so a device or a pipe cannot hang it, and one past the setting `most_file_bytes` is refused, so a wrong path cannot fill the disk.
 - **The copy is a job only `Store` makes, and the bytes never enter the engine.** `Stock` runs on `Io`, and the native store's service copies the file into the store's directory on threads of its own, hashing as it copies, to a sibling it renames to `entries/<hash>`. Bytes already held are not copied twice: the copy is discarded and the entry kept. A binary of tens of megabytes costs no blob budget and no mail. A browser serves no store, and `Store` is bootstrapped only by the native hosts (ADR-0029).
 - **Nothing is run to check a binary in.** An entry records its hash, size, and when it was checked in. What an engine offers is learned once it links, from its `Sheets` (ADR-0038), so the store need not ask the binary.
 
@@ -171,7 +168,7 @@ unpin { hash }                            -> {}
 - **A rebuild is a check-in,** under the same name. Engines already running keep their build, held.
 - **Check-in executes nothing.** What a binary is, beyond its bytes, is known once it runs and links.
 - **The store's bytes are never read back through it.** An ask that answered them would make check-in a way to read any file the hub's user can, and would need this ADR revisited.
-- `Files` writes two namespaces, `Save` and `Cache`, and lists what is written in each beneath a prefix (ADR-0032: `ListEntries`). `Config` is still to come.
+- Every host writes two mounts, `Save` and `Cache`, and lists what is written in each beneath a prefix (ADR-0032: `ListEntries`). `Config` is still to come.
 - A file larger than the budget for blobs is written as a staged write, in parts that each fit it, and read back with ranged reads, a part at a time (ADR-0032).
 - A browser host has no store, as it has no processes to spawn.
 
