@@ -36,7 +36,12 @@ pub enum StallDetail {
 #[tool(
     name = "recent_stalls",
     output = RecentStallsReport,
-    doc = "Reads stalled steps frozen by the engine's causal flight recorder. Use `order` (`recent` when left out, or `slowest` for the N worst stalls over the engine's lifetime), `detail` (`summary` when left out for a compact `hot_turn`-only overview, or `full` to expand the grouped `causal_chain` and `other_hot_turns`), `most` (3 when left out, and never more than 8), and optional `min_millis`. Recommended: call with defaults or `order: Slowest` in `summary` first, then `detail: Full` with `most: 1` to inspect a specific stall's causal chain.",
+    doc = "Reads stalled steps frozen by the engine's causal flight recorder. Use `order` (`recent` when left out, or \
+           `slowest` for the N worst stalls over the engine's lifetime), `detail` (`summary` when left out for a \
+           compact `hot_turn`-only overview, or `full` to expand the grouped `causal_chain` and `other_hot_turns`), \
+           `most` (3 when left out, and never more than 8), and optional `min_millis`. Recommended: call with defaults \
+           or `order: Slowest` in `summary` first, then `detail: Full` with `most: 1` to inspect a specific stall's \
+           causal chain.",
 )]
 pub struct ReadRecentStalls {
     /// Which frozen stall bucket to return: none for `recent`; `slowest` returns the N worst stalls over the engine's

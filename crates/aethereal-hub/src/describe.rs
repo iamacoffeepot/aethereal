@@ -14,7 +14,9 @@ const COMMIT: &str = env!("AETHEREAL_BUILD_COMMIT");
 #[kind(name = "aether.hub.describe_hub")]
 #[tool(
     output = HubBuild,
-    doc = "Describes this hub's build: `source`, the git commit it was built from, or `Unknown` when it was built where git read none; and `link_revision`, the revision of the link it speaks, which every engine linked to it speaks too, as an engine of another is refused.",
+    doc = "Describes this hub's build: `source`, the git commit it was built from, or `Unknown` when it was built \
+           where git read none; and `link_revision`, the revision of the link it speaks, which every engine linked to \
+           it speaks too, as an engine of another is refused.",
 )]
 pub struct DescribeHub;
 

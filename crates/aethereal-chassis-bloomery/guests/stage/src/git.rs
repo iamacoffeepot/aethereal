@@ -410,7 +410,12 @@ pub fn apply_stage_git_action(remotes: &mut Vec<StageGitRemoteStatus>, action: &
 /// Input of `configure_git_remote`: binds a Bloomery Journal head to a Smart HTTP Git remote.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.git.configure_remote")]
-#[tool(output = GitRemoteStatusOutcome, doc = "Configures a Smart HTTP Git remote for a Bloomery head (`project/*`, `branch/*`, or `engine/main`), validating the URL (refusing embedded credentials), branch ref, explicit author attribution, optional `aethereal-secrets` key name, and link policy.")]
+#[tool(
+    output = GitRemoteStatusOutcome,
+    doc = "Configures a Smart HTTP Git remote for a Bloomery head (`project/*`, `branch/*`, or `engine/main`), \
+           validating the URL (refusing embedded credentials), branch ref, explicit author attribution, optional \
+           `aethereal-secrets` key name, and link policy.",
+)]
 pub struct ConfigureGitRemote {
     pub head: Str,
     pub url: Str,
@@ -424,7 +429,10 @@ pub struct ConfigureGitRemote {
 /// Input of `remove_git_remote`: removes the Git remote binding for a Bloomery head.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.git.remove_remote")]
-#[tool(output = GitRemoteRemovedOutcome, doc = "Removes the configured Smart HTTP Git remote binding for a Bloomery head.")]
+#[tool(
+    output = GitRemoteRemovedOutcome,
+    doc = "Removes the configured Smart HTTP Git remote binding for a Bloomery head.",
+)]
 pub struct RemoveGitRemote {
     pub head: Str,
 }
@@ -440,7 +448,11 @@ pub struct GitRemoteRemovedOutcome {
 /// Input of `git_remote_status`: queries configured remote metadata and last sync status for a head.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.git.remote_status")]
-#[tool(output = GitRemoteStatusOutcome, doc = "Returns the configured Git remote metadata, secret presence (never secret bytes), link policy, and last synced Bloomery commit and Git OID for a Bloomery head.")]
+#[tool(
+    output = GitRemoteStatusOutcome,
+    doc = "Returns the configured Git remote metadata, secret presence (never secret bytes), link policy, and last \
+           synced Bloomery commit and Git OID for a Bloomery head.",
+)]
 pub struct GitRemoteStatus {
     pub head: Str,
 }
@@ -456,7 +468,11 @@ pub struct GitRemoteStatusOutcome {
 /// Input of `pull_git_remote`: fetches from the configured Git remote and updates or merges into `head`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.git.pull_remote")]
-#[tool(output = GitPullOutcome, doc = "Fetches commits from the configured Smart HTTP Git remote into the Journal and updates the Bloomery head by fast-forward or clean three-way merge (refusing on conflict).")]
+#[tool(
+    output = GitPullOutcome,
+    doc = "Fetches commits from the configured Smart HTTP Git remote into the Journal and updates the Bloomery head by \
+           fast-forward or clean three-way merge (refusing on conflict).",
+)]
 pub struct PullGitRemote {
     pub head: Str,
     pub fast_forward_only: bool,
@@ -476,7 +492,11 @@ pub struct GitPullOutcome {
 /// Input of `push_git_remote`: exports Bloomery commits from `head` and pushes them to the configured remote.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.git.push_remote")]
-#[tool(output = GitPushOutcome, doc = "Exports commits from a Bloomery head using its configured GitLinkPolicy and explicit author identity, pushing them over Smart HTTP without shelling out to git.")]
+#[tool(
+    output = GitPushOutcome,
+    doc = "Exports commits from a Bloomery head using its configured GitLinkPolicy and explicit author identity, \
+           pushing them over Smart HTTP without shelling out to git.",
+)]
 pub struct PushGitRemote {
     pub head: Str,
     pub force: bool,

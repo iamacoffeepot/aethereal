@@ -39,7 +39,12 @@ pub struct AttentionDischargeInput {
 /// Host tool input handing a compiled branch patch and its unified diff against `engine/main` to `QueueBridge`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.queue.enqueue_patch")]
-#[tool(output = PatchEnqueued, doc = "Queues a compiled branch patch and its unified diff against `engine/main` into                                Bloomery's Ready to Review queue without publishing live or mutating `engine/main`.")]
+#[tool(
+    output = PatchEnqueued,
+    doc = "Queues a compiled branch patch and its unified diff against `engine/main` \
+           into                                Bloomery's Ready to Review queue without publishing live or mutating \
+           `engine/main`.",
+)]
 pub struct EnqueuePatch {
     /// Optional target stage identifier; resolved from the session's agent scope or build target when omitted.
     pub stage: Option<StageId>,
@@ -129,7 +134,11 @@ pub struct FilePatch {
 /// artifacts into `Journal` so subsequent build/diff calls in the same compound turn can read them immediately.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.source_tools.apply_tree_edits")]
-#[tool(output = TreeEditsApplied, doc = "Applies batched file edits onto a Merkle tree directly via the host Vault and commits                                the new tree artifacts into the Journal.")]
+#[tool(
+    output = TreeEditsApplied,
+    doc = "Applies batched file edits onto a Merkle tree directly via the host Vault and \
+           commits                                the new tree artifacts into the Journal.",
+)]
 pub struct ApplyTreeEdits {
     /// Base workspace tree to apply `edits` onto.
     pub tree: Ref<Tree>,

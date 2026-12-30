@@ -543,7 +543,12 @@ pub struct AudioComparisonInput {
 /// evidence to a queued patch or branch.
 #[derive(Debug, Clone, PartialEq, Plain, ToolSpec)]
 #[kind(name = "bloomery.review.attach_review_card")]
-#[tool(output = ReviewCardAttached, doc = "Attaches a typed DomainReviewCard (visual contact sheets, quantitative metrics, CritiqueCard verdicts, and optional A/B audio) to a queued patch or branch, storing raw PNG/audio payloads content-addressed in the Journal.")]
+#[tool(
+    output = ReviewCardAttached,
+    doc = "Attaches a typed DomainReviewCard (visual contact sheets, quantitative metrics, CritiqueCard verdicts, and \
+           optional A/B audio) to a queued patch or branch, storing raw PNG/audio payloads content-addressed in the \
+           Journal.",
+)]
 pub struct AttachReviewCard {
     pub patch_id: Option<u64>,
     pub branch: Str,

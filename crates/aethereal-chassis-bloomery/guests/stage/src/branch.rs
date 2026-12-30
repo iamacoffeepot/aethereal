@@ -63,7 +63,11 @@ pub struct BranchDiff {
 /// any workspace head or appending to the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.stage.diff_branch")]
-#[tool(output = BranchDiff, doc = "Computes a read-only unified diff of a branch head against engine/main (or an explicit base head) without mutating any branch.")]
+#[tool(
+    output = BranchDiff,
+    doc = "Computes a read-only unified diff of a branch head against engine/main (or an explicit base head) without \
+           mutating any branch.",
+)]
 pub struct DiffBranch {
     /// Branch head to inspect read-only.
     pub branch: Str,

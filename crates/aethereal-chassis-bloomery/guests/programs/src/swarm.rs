@@ -18,7 +18,10 @@ use alloc::vec::Vec;
 /// Input for `swarm_read_board`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.read_board")]
-#[tool(output = SwarmBoardSlice, doc = "Reads chronological posts from the active project's Swarm Board after `since_seq` up to `limit`.")]
+#[tool(
+    output = SwarmBoardSlice,
+    doc = "Reads chronological posts from the active project's Swarm Board after `since_seq` up to `limit`.",
+)]
 pub struct SwarmReadBoard {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -41,7 +44,10 @@ pub struct SwarmBoardSlice {
 /// Input for `swarm_post_board`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.post_board")]
-#[tool(output = SwarmBoardAck, doc = "Appends a durable status note or handoff post onto the active project's Swarm Board.")]
+#[tool(
+    output = SwarmBoardAck,
+    doc = "Appends a durable status note or handoff post onto the active project's Swarm Board.",
+)]
 pub struct SwarmPostBoard {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -64,7 +70,10 @@ pub struct SwarmBoardAck {
 /// Input for `swarm_submit_artifact`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.submit_artifact")]
-#[tool(output = SwarmSubmissionAck, doc = "Marks a Worker turn complete and submits its branch and artifact digests to downstream ExpertGates.")]
+#[tool(
+    output = SwarmSubmissionAck,
+    doc = "Marks a Worker turn complete and submits its branch and artifact digests to downstream ExpertGates.",
+)]
 pub struct SwarmSubmitArtifact {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -93,7 +102,10 @@ pub struct SwarmSubmissionAck {
 /// Input for `swarm_submit_verdict`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.submit_verdict")]
-#[tool(output = SwarmVerdictAck, doc = "Submits a structured Pass, Rework, Analysis, or TasteFork verdict from a blind or adversarial ExpertGate.")]
+#[tool(
+    output = SwarmVerdictAck,
+    doc = "Submits a structured Pass, Rework, Analysis, or TasteFork verdict from a blind or adversarial ExpertGate.",
+)]
 pub struct SwarmSubmitVerdict {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -124,7 +136,11 @@ pub struct SwarmVerdictAck {
 /// Input for `swarm_propose_suggestion`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.propose_suggestion")]
-#[tool(output = SwarmSuggestionAck, doc = "Proposes a read-only hygiene suggestion into the project's deduplicated Advisor Table without mutating code.")]
+#[tool(
+    output = SwarmSuggestionAck,
+    doc = "Proposes a read-only hygiene suggestion into the project's deduplicated Advisor Table without mutating \
+           code.",
+)]
 pub struct SwarmProposeSuggestion {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -153,7 +169,10 @@ pub struct SwarmSuggestionAck {
 /// Input for `swarm_publish_report`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.publish_report")]
-#[tool(output = SwarmReportAck, doc = "Publishes a synthesized read-only Council decision table or audit report to the Owner.")]
+#[tool(
+    output = SwarmReportAck,
+    doc = "Publishes a synthesized read-only Council decision table or audit report to the Owner.",
+)]
 pub struct SwarmPublishReport {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -287,7 +306,12 @@ impl Program for SwarmPublishReportProgram {
 /// `Journal` (strictly never accepting file paths or source text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.read_artifact_image")]
-#[tool(output = ReadArtifactImageOutput, doc = "Reads a validated PNG, JPEG, or WebP visual artifact blob by BLAKE3 digest from the                                project Journal for blind visual evaluation (never reads file paths or source text).")]
+#[tool(
+    output = ReadArtifactImageOutput,
+    doc = "Reads a validated PNG, JPEG, or WebP visual artifact blob by BLAKE3 digest from \
+           the                                project Journal for blind visual evaluation (never reads file paths or \
+           source text).",
+)]
 pub struct ReadArtifactImage {
     /// Content-addressed BLAKE3 digest of the PNG, JPEG, or WebP `Blob` in `Journal`.
     pub digest: Digest,
@@ -336,7 +360,11 @@ impl Program for ReadArtifactImageProgram {
 /// target project's Merkle tree (Bloomery ADR-0006 Phase 4).
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.request_artifact")]
-#[tool(output = SwarmRequestArtifactAck, doc = "Emits a typed cross-project ArtifactRequest into another isolated project's inbox and parks this worker until a read-only BLAKE3-pinned BranchLink is fulfilled.")]
+#[tool(
+    output = SwarmRequestArtifactAck,
+    doc = "Emits a typed cross-project ArtifactRequest into another isolated project's inbox and parks this worker \
+           until a read-only BLAKE3-pinned BranchLink is fulfilled.",
+)]
 pub struct SwarmRequestArtifact {
     /// Requesting swarm run identifier.
     pub run_id: SwarmRunId,

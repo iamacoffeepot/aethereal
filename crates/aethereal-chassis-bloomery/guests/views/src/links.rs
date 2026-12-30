@@ -50,7 +50,13 @@ pub struct BranchLinks {
 /// Input of `list_links`: list all cross-branch links on `branch` with live Merkle freshness status.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.list_links")]
-#[tool(output = BranchLinks, doc = "Lists every cross-branch Merkle link mounted on `branch` alongside its live freshness                                status (`UpToDate`, `UpdateAvailable`, or `UpstreamMissing`) by comparing each link's                                pinned target hash against the upstream head's current Merkle hash. Read only.")]
+#[tool(
+    output = BranchLinks,
+    doc = "Lists every cross-branch Merkle link mounted on `branch` alongside its live \
+           freshness                                status (`UpToDate`, `UpdateAvailable`, or `UpstreamMissing`) by \
+           comparing each link's                                pinned target hash against the upstream head's current \
+           Merkle hash. Read only.",
+)]
 pub struct ListLinks {
     /// Source branch head to inspect (e.g. `project/world-director`, `branch/desk-1`, `engine/main`).
     pub branch: Str,
@@ -60,7 +66,14 @@ pub struct ListLinks {
 /// `branch`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.link_branch")]
-#[tool(output = LinkUpdated, doc = "Mounts an upstream branch root (`source_path: null`), subdirectory, or single file from                                `head` as a read-only cross-branch Merkle link at `local_path` on `branch`                                (`branch/<name>` or `project/<id>`), and commits the updated tree atomically. Calling                                again at the same `local_path` replaces or updates the link metadata (including `follow`).")]
+#[tool(
+    output = LinkUpdated,
+    doc = "Mounts an upstream branch root (`source_path: null`), subdirectory, or single file \
+           from                                `head` as a read-only cross-branch Merkle link at `local_path` on \
+           `branch`                                (`branch/<name>` or `project/<id>`), and commits the updated tree \
+           atomically. Calling                                again at the same `local_path` replaces or updates the \
+           link metadata (including `follow`).",
+)]
 pub struct LinkBranch {
     /// Target branch to update (`branch/<name>` or `project/<id>`).
     pub branch: Str,
@@ -97,7 +110,14 @@ pub struct LinkUpdated {
 /// Input of `sync_link`: advance one or all stale cross-branch links on `branch` whose upstream Merkle hash changed.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.sync_link")]
-#[tool(output = SyncLinksOutcome, doc = "Syncs one (`local_path`) or all (`local_path: null`) cross-branch links on `branch` by                                comparing each link's pinned target against the upstream head's current Merkle hash.                                Unchanged hashes are a zero-op (no commit written). Set `follow_only: true` with                                `local_path: null` to auto-advance only `follow: true` links.")]
+#[tool(
+    output = SyncLinksOutcome,
+    doc = "Syncs one (`local_path`) or all (`local_path: null`) cross-branch links on `branch` \
+           by                                comparing each link's pinned target against the upstream head's current \
+           Merkle hash.                                Unchanged hashes are a zero-op (no commit written). Set \
+           `follow_only: true` with                                `local_path: null` to auto-advance only `follow: \
+           true` links.",
+)]
 pub struct SyncLink {
     /// Target branch to update (`branch/<name>` or `project/<id>`).
     pub branch: Str,
@@ -146,7 +166,12 @@ pub struct SyncLinksOutcome {
 /// Input of `unlink_branch`: remove the cross-branch link at `local_path` on `branch` without touching upstream.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.unlink_branch")]
-#[tool(output = LinkRemoved, doc = "Removes the cross-branch Merkle link at `local_path` on `branch` without touching the                                upstream branch, pruning directories left empty and committing the updated tree.")]
+#[tool(
+    output = LinkRemoved,
+    doc = "Removes the cross-branch Merkle link at `local_path` on `branch` without touching \
+           the                                upstream branch, pruning directories left empty and committing the \
+           updated tree.",
+)]
 pub struct UnlinkBranch {
     /// Target branch to update (`branch/<name>` or `project/<id>`).
     pub branch: Str,
