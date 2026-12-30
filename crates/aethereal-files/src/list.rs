@@ -140,3 +140,22 @@ impl From<Unlisted> for EntriesListed {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::FileEntry;
+    use aethereal_data::FilePath;
+
+    #[test]
+    fn a_name_in_either_case_is_listed_and_a_hidden_or_unspelled_one_is_not() {
+        // Catches a walk that leaves out a repository's `Cargo.toml` or `README.md`, or lowers its name so no read finds
+        // it, and one that lists a hidden name, a write's sibling among them, or fails on a name no path spells.
+        let docs = FilePath::new("docs");
+
+        assert_eq!(FileEntry::path_of(None, "Cargo.toml"), Some(FilePath::new("Cargo.toml")));
+        assert_eq!(FileEntry::path_of(Some(&docs), "README.md"), Some(FilePath::new("docs/README.md")));
+        assert_eq!(FileEntry::path_of(None, ".Hidden"), None);
+        assert_eq!(FileEntry::path_of(Some(&docs), ".README.md.1-0.saving"), None);
+        assert_eq!(FileEntry::path_of(Some(&docs), "READ ME.md"), None);
+    }
+}

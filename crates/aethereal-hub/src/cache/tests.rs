@@ -341,7 +341,7 @@ fn until_gone(harness: &mut Harness<Headless>, dirs: &Dirs, path: &str) {
 #[test]
 fn entries_stream_whole_through_files_in_either_case_and_the_least_recently_used_is_evicted() -> Result<(), Unheard> {
     // Catches broken streaming PUT/GET chunking through `Files`' staged writes and ranged reads, a wrong
-    // `.sccache_check` or `preprocessor/` routing, an upper-case key that no `FilePath` takes, missing LRU eviction
+    // `.sccache_check` or `preprocessor/` routing, an upper-case key kept at a path of its own, missing LRU eviction
     // over `most_bytes`, path traversal bypassing `CacheKey`, an entry kept outside `Files`' cache directory, and
     // concurrent requests answered to each other.
     let dirs = Dirs::new("streaming");

@@ -11,11 +11,12 @@ const MAX_SEGMENT_BYTES: usize = 255;
 /// The most bytes a path holds.
 const MAX_BYTES: usize = 1024;
 
-/// Where a file is within a mount: one or more segments joined by single `/`, each of `a`–`z`, `0`–`9`, `.`,
-/// `_`, and `-`, none `.` or `..`, at most 255 bytes a segment and 1024 a path (ADR-0032).
+/// Where a file is within a mount: one or more segments joined by single `/`, each of `A`–`Z`, `a`–`z`,
+/// `0`–`9`, `.`, `_`, and `-`, none `.` or `..`, at most 255 bytes a segment and 1024 a path (ADR-0032).
 ///
-/// No path climbs out of its mount, and one names a single file on a host that ignores case and on one that does
-/// not. A path that does not conform is refused where it is made and where it is read.
+/// No path climbs out of its mount. A path keeps its case, and two that differ only by case are two paths: whether they
+/// name two files or one is the mount's to say, as a host whose file system ignores case opens one file by both. A path
+/// that does not conform is refused where it is made and where it is read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FilePath(Cow<'static, str>);
 
@@ -41,7 +42,7 @@ impl FilePath {
     pub const fn new(path: &'static str) -> Self {
         assert!(
             Self::spells(path.as_bytes()),
-            "a file path is segments of `a`-`z`, `0`-`9`, `.`, `_`, `-` joined by `/`, none `.` or `..`"
+            "a file path is segments of `A`-`Z`, `a`-`z`, `0`-`9`, `.`, `_`, `-` joined by `/`, none `.` or `..`"
         );
         Self(Cow::Borrowed(path))
     }
@@ -82,7 +83,7 @@ impl FilePath {
             } else {
                 let byte = bytes[index];
                 let allowed =
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'_' || byte == b'-';
+                    byte.is_ascii_alphabetic() || byte.is_ascii_digit() || byte == b'.' || byte == b'_' || byte == b'-';
                 if !allowed {
                     return false;
                 }
@@ -152,11 +153,26 @@ mod tests {
 
     #[test]
     fn conforming_paths_decode_and_print() {
-        // Catches a decoder or printer that disagrees with `spells`, and a limit one byte short.
+        // Catches a decoder or printer that disagrees with `spells`, and a limit one byte short,
+        // or a capital refused or lowered, so a repository's own files could not be named.
         let longest_segment = "a".repeat(255);
         let longest = ["b".repeat(255), "c".repeat(255), "d".repeat(255), "e".repeat(254), String::from("f")].join("/");
         let longest = longest.as_str();
-        let paths = ["a", "tiles/grass.png", "a/b/c", ".hidden", "a..b", "v1.2_x-y", &longest_segment, longest];
+        let paths = [
+            "a",
+            "tiles/grass.png",
+            "a/b/c",
+            ".hidden",
+            "a..b",
+            "v1.2_x-y",
+            "Cargo.toml",
+            "README.md",
+            "docs/Guide_V2.md",
+            "A",
+            "a/B.png",
+            &longest_segment,
+            longest,
+        ];
         for path in paths {
             let Ok(decoded) = decode_text::<FilePath>(path) else {
                 panic!("the path `{path}` decodes");
@@ -167,7 +183,7 @@ mod tests {
 
     #[test]
     fn nonconforming_paths_are_refused() {
-        // Catches a path that climbs out of its mount, names a root, differs only by case, or passes a limit.
+        // Catches a path that climbs out of its mount, names a root, holds a byte no path spells, or passes a limit.
         let long_segment = "a".repeat(256);
         let too_long = vec!["a".repeat(255); 5].join("/");
         let paths = [
@@ -181,8 +197,6 @@ mod tests {
             "../a",
             "a/..",
             "a/./b",
-            "A",
-            "a/B.png",
             "a b",
             "a\\b",
             "c:",
