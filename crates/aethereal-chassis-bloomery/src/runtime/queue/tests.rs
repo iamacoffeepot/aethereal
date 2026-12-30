@@ -7,12 +7,12 @@ use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
-    ProjectId, ReadEntries, Ref, Seq, StageId,
+    AgentId, Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
+    JournalSettings, ProjectId, ReadEntries, Ref, Seq, StageId,
 };
 use aethereal_bloomery_programs::{
     AttentionDischargeInput, BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow,
-    PatchEnqueued, PublishBuild,
+    PatchEnqueued, PublishBuild, ReadAgentTranscript,
 };
 use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ReactorSettings, ViewFault, ViewFaultReason, ViewName,
@@ -1357,9 +1357,7 @@ fn call_spawn_agent(
 #[test]
 fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard> {
     use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled, ToolName};
-    use aethereal_bloomery_programs::{
-        AgentSnapshotList, AgentTranscript, ListAgents, ReadAgentTranscript, SpawnAgent,
-    };
+    use aethereal_bloomery_programs::{AgentSnapshotList, AgentTranscript, ListAgents, SpawnAgent};
 
     let (mut harness, _dir) = harness_with_queue("spawn_agent_transcript")?;
     let tools = harness.root::<Tools>();
@@ -1431,7 +1429,7 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
     assert!(listed.agents[0].recent_steps.iter().any(|s| s.as_str().contains("open_ui_sandbox")));
 
     let tx_input = harness.put(
-        to_bytes(&ReadAgentTranscript { agent_id: spawned.agent_id, max_items: Some(10) })
+        to_bytes(&ReadAgentTranscript { agent_id: spawned.agent_id, limit: Some(10), before: None })
             .map_err(|why| Unheard::Program(format!("{why}")))?,
     )?;
     let tx_asked = harness.ask(
@@ -1452,6 +1450,58 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
         from_bytes(&tx_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
     assert_eq!(transcript.agent_id, spawned.agent_id);
     assert!(transcript.items.iter().any(|item| item.text.as_str().contains("open_ui_sandbox")));
+    Ok(())
+}
+
+#[test]
+fn a_transcript_cut_short_says_how_many_older_entries_it_leaves_out_and_reads_back_to_them() -> Result<(), Unheard> {
+    // Catches a transcript of more entries than its limit answered as if it were whole, and a page back that skips or
+    // repeats an entry.
+    use aethereal_bloomery_llm::UserPrompted;
+    use aethereal_bloomery_programs::SpawnAgent;
+
+    let (mut harness, _dir) = harness_with_queue("transcript_pages")?;
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+        panic!("ListTools must answer Sheets");
+    };
+    let spawn = SpawnAgent {
+        title: text!("Audit review screen"),
+        prompt: text!("Report issues."),
+        scope: None,
+        profile: None,
+        model: None,
+        thought_level: None,
+    };
+    let agent_id = call_spawn_agent(&mut harness, tools, revision, &spawn)?.agent_id;
+    let session = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1))
+        .map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let mut prompts = Batch::new();
+    for content in [text!("first"), text!("second"), text!("third")] {
+        prompts
+            .event(&UserPrompted { session: session.clone(), content, attachments: Vec::new() }, Cause::Seed)
+            .map_err(|why| Unheard::Program(format!("{why}")))?;
+    }
+    append_batch(&mut harness, Seq::new(1), &prompts)?;
+    harness.settle();
+
+    let everything = ReadAgentTranscript { agent_id, limit: None, before: None };
+    let whole = read_transcript_for(&mut harness, tools, revision, &everything)?;
+    assert_eq!(whole.omitted, 0);
+    let older = whole.items.len() - 2;
+
+    let newest = ReadAgentTranscript { limit: Some(2), ..everything };
+    let cut = read_transcript_for(&mut harness, tools, revision, &newest)?;
+    assert_eq!(cut.items, whole.items[older..]);
+    assert_eq!(usize::try_from(cut.omitted), Ok(older));
+
+    let before = ReadAgentTranscript { before: cut.items.first().map(|item| item.seq), ..everything };
+    let rest = read_transcript_for(&mut harness, tools, revision, &before)?;
+    assert_eq!(rest.items, whole.items[..older]);
+    assert_eq!(rest.omitted, 0);
+
     Ok(())
 }
 
@@ -1852,14 +1902,9 @@ fn read_transcript_for(
     harness: &mut Harness<Headless>,
     tools: ActorRef<Tools>,
     revision: u64,
-    agent_id: u64,
+    request: &ReadAgentTranscript,
 ) -> Result<aethereal_bloomery_programs::AgentTranscript, Unheard> {
-    use aethereal_bloomery_programs::ReadAgentTranscript;
-
-    let read_input = harness.put(
-        to_bytes(&ReadAgentTranscript { agent_id, max_items: Some(20) })
-            .map_err(|why| Unheard::Program(format!("{why}")))?,
-    )?;
+    let read_input = harness.put(to_bytes(request).map_err(|why| Unheard::Program(format!("{why}")))?)?;
     let read_call = harness.ask(
         tools,
         &CallTool {
@@ -1982,7 +2027,8 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     assert_eq!(decoded[0].kind_key, AgentGenerationOpened::KEY, "generation handoff precedes AgentPrompted");
     assert_eq!(decoded[1].kind_key, AgentPrompted::KEY);
 
-    let transcript = read_transcript_for(&mut harness, tools, revision, u64::from(agent_id.0))?;
+    let whole = ReadAgentTranscript { agent_id: u64::from(agent_id.0), limit: Some(20), before: None };
+    let transcript = read_transcript_for(&mut harness, tools, revision, &whole)?;
     assert!(transcript.items.iter().any(|item| item.text.as_str() == "Built the grand staff strip."));
     assert!(transcript.items.iter().any(|item| item.kind.as_str() == "status"));
     assert!(transcript.items.iter().any(|item| item.kind.as_str() == "handoff" && item.generation == 2));
