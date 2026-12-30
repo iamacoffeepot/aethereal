@@ -8,8 +8,9 @@ use aethereal_window::WindowId;
 /// What the agent asks `record_clip` for: `frames` frames drawn onto `window` at `frames_per_second`, each cut by
 /// `crop` and its longer side at most `longest` pixels, encoded into the program's saves as `clips/<name>.mp4`. The
 /// tool reads a field left out as its fallback, which the field's doc names.
-#[derive(Debug, Clone, Plain)]
+#[derive(Debug, Clone, Plain, ToolSpec)]
 #[kind(name = "aether.render.record")]
+#[tool(name = "record_clip", output = Recorded, doc = "Records frames drawn onto a window as an MP4. It records `frames` frames of the window at `frames_per_second` (60 when left out), encoded as H.264 and written into the program's saves as clips/<name>.mp4. It holds the program's clock and advances it one cycle per frame, each by exactly 1/fps, so the clip plays in exact real time however slowly its frames draw, and two runs of a deterministic program match frame for frame. The clock is left as it was found. `crop` and `longest` cut and shrink each frame as capture_frame's do; each side is then rounded down to even, as H.264 stores colour two by two pixels, so a frame not shrunk loses its last column or row. At most 3600 frames and 240 a second, and the file must fit the engine's budget for blobs. It answers the file, within the save directory the engine was given, and its frames, rate and size. The program must list the pacer and the file capability; a browser's engine has no encoder.")]
 pub struct Record {
     /// The window, by its number.
     #[flag(position)]
@@ -42,21 +43,4 @@ pub struct Recorded {
     pub frames_per_second: u32,
     pub width: u32,
     pub height: u32,
-}
-
-/// `record_clip`. The bounds its description names are its worker's.
-impl ToolSpec for Record {
-    const NAME: &'static str = "record_clip";
-    const DOC: &'static str = "Records frames drawn onto a window as an MP4. It records `frames` frames of the window \
-        at `frames_per_second` (60 when left out), encoded as H.264 and written into the program's saves as \
-        clips/<name>.mp4. It holds the program's clock and advances it one cycle per frame, each by exactly 1/fps, so \
-        the clip plays in exact real time however slowly its frames draw, and two runs of a deterministic program \
-        match frame for frame. The clock is left as it was found. `crop` and `longest` cut and shrink each frame as \
-        capture_frame's do; each side is then rounded down to even, as H.264 stores colour two by two pixels, so a \
-        frame not shrunk loses its last column or row. At most 3600 frames and 240 a second, and the file must fit \
-        the engine's budget for blobs. It answers the file, within the save directory the engine was given, and its \
-        frames, rate and size. The program must list the pacer and the file capability; a browser's engine has no \
-        encoder.";
-    type Input = Self;
-    type Output = Recorded;
 }

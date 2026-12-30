@@ -694,6 +694,24 @@ pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStr
         return Err(syn::Error::new(item.impl_token.span(), "`#[tools]` block contains no `#[tool]` methods"));
     }
 
+    let has_actor_attr =
+        item.attrs.iter().any(|attr| attr.path().segments.last().is_some_and(|seg| seg.ident == "actor"));
+    if has_actor_attr {
+        item.items.push(syn::parse_quote! {
+            #[request]
+            fn __aethereal_tool_call(
+                &mut self,
+                call: ::aethereal_tools::Call,
+                turn: &mut ::aethereal_tools::__derive::Turn<'_, Self>,
+            ) -> ::core::result::Result<
+                ::aethereal_tools::__derive::Reply<::aethereal_tools::Called>,
+                ::aethereal_tools::__derive::Fault,
+            > {
+                self.dispatch_tool_reply(&call, turn)
+            }
+        });
+    }
+
     let self_ty = &item.self_ty;
     let (impl_generics, _, where_clause) = item.generics.split_for_impl();
 
@@ -714,6 +732,12 @@ pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStr
             quote!(::aethereal_tools::Called),
             quote!(::core::result::Result::Ok(::aethereal_tools::__derive::unknown_tool(&call.tool))),
         )
+    };
+
+    let reply_body = if block_args.is_async {
+        quote!(self.dispatch_tool(call, turn))
+    } else {
+        quote!(self.dispatch_tool(call, turn).map(::aethereal_tools::__derive::Reply::Now))
     };
 
     let host_impl = if block_args.host {
@@ -750,6 +774,7 @@ pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStr
                 }
 
                 /// Dispatches `call` to the matching `#[tool]` method declared on this type.
+                #[allow(dead_code)]
                 pub fn dispatch_tool(
                     &mut self,
                     call: &::aethereal_tools::Call,
@@ -757,6 +782,20 @@ pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStr
                 ) -> ::core::result::Result<#dispatch_ret, ::aethereal_tools::__derive::Fault> {
                     #( #dispatch_branches )*
                     #unknown_ret
+                }
+
+                /// Uniform `Reply<Called>` dispatcher called by `#[actor(..., tools)]` for both sync and async blocks.
+                #[doc(hidden)]
+                #[allow(dead_code)]
+                pub fn dispatch_tool_reply(
+                    &mut self,
+                    call: &::aethereal_tools::Call,
+                    turn: &mut ::aethereal_tools::__derive::Turn<'_, Self>,
+                ) -> ::core::result::Result<
+                    ::aethereal_tools::__derive::Reply<::aethereal_tools::Called>,
+                    ::aethereal_tools::__derive::Fault,
+                > {
+                    #reply_body
                 }
             }
 

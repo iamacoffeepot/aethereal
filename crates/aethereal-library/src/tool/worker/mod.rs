@@ -7,9 +7,9 @@ mod tests;
 
 use super::{HolderRecord, ModuleRecord, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use crate::{Holder, Library, Made, ModulesPublished, PublishModules, Unloaded};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Moves, Pool, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Moves, Pool, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_tools::{Called, ToolError, ToolSpec, tools};
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
@@ -44,44 +44,11 @@ pub struct LibraryTool {
     next: u64,
 }
 
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Library))]
 impl LibraryTool {
     fn begin(_: LibraryToolConfig) -> Result<Self, Fault> {
         Ok(Self { calls: BTreeMap::new(), next: 0 })
-    }
-
-    /// `publish` is held and asked of the library; `upgrades` is answered at once.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input = turn.read(&call.input);
-        let mut budget = Budget::new(INPUT_BYTES);
-        match call.tool.as_str() {
-            Publish::NAME => {
-                let publish = match from_bytes::<Publish>(input, &mut budget) {
-                    Ok(publish) => publish,
-                    Err(fault) => return Ok(Reply::Now(refused(text!("the input of `{}`: {fault}", Publish::NAME)))),
-                };
-                let call = self.next;
-                self.next += 1;
-                turn.to(path::<Library>(())).ask(&PublishModules { paths: publish.paths }, &Calling { call })?;
-                let (held, later) = turn.hold();
-                self.calls.insert(call, held);
-
-                Ok(Reply::Later(later))
-            }
-            ReadUpgrades::NAME => {
-                let Moves::Read(standings) = turn.moves() else {
-                    let why = text!("`{}` runs where no engine's heads are read", ReadUpgrades::NAME);
-                    return Ok(Reply::Now(refused(why)));
-                };
-
-                Ok(Reply::Now(Called::output(turn, to_bytes(&Upgrading::of(&standings))?)))
-            }
-            _ => {
-                let why = text!("this worker serves {} and {} alone", Publish::NAME, ReadUpgrades::NAME);
-                Ok(Reply::Now(refused(why)))
-            }
-        }
     }
 
     /// The library published the modules, or did not: the publish is answered either way.
@@ -99,15 +66,25 @@ impl LibraryTool {
 
         Ok(())
     }
-}
 
-impl Tool for LibraryTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<Publish>(), ToolSheet::json_spec::<ReadUpgrades>()]
+    #[tool(spec, flagged, input_bytes = INPUT_BYTES)]
+    fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let call = self.next;
+        self.next += 1;
+        turn.to(path::<Library>(())).ask(&PublishModules { paths: publish.paths }, &Calling { call })?;
+        let (held, later) = turn.hold();
+        self.calls.insert(call, held);
+
+        Ok(Reply::Later(later))
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn upgrades(&mut self, _: ReadUpgrades, turn: &mut Turn<'_, Self>) -> Result<Upgrading, ToolError> {
+        let Moves::Read(standings) = turn.moves() else {
+            return Err(ToolError::refused(text!("`{}` runs where no engine's heads are read", ReadUpgrades::NAME)));
+        };
+
+        Ok(Upgrading::of(&standings))
     }
 }
 

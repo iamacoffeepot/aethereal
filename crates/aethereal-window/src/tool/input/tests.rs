@@ -11,10 +11,10 @@ use crate::pointing::{Probed, SubscribeProbes};
 use crate::window::WindowId;
 use crate::windows::{Heard, Windowing, Windows};
 use aethereal_actor::{Beginning, actor};
-use aethereal_data::{ActorPath, Kind, PathSegment, Str, text};
+use aethereal_data::{ActorPath, Budget, Kind, PathSegment, Str, from_bytes, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Steps, Turned, Unheard};
-use aethereal_tools::{Caller, CommandLine, FlagsFault};
+use aethereal_tools::{Call, Caller, CommandLine, FlagsFault, Tool};
 use std::num::NonZeroUsize;
 
 /// The surface the window is opened at.

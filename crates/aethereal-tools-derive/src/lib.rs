@@ -27,6 +27,9 @@ pub fn derive_tool_spec(input: TokenStream) -> TokenStream {
 /// Generates `tool_sheets()`, `dispatch_tool()`, and optionally `impl aethereal_tools::Tool` for an `impl` block
 /// containing `#[tool]` methods.
 ///
+/// When placed directly above `#[actor(...)]` on the same `impl` block, `#[tools]` also injects the `#[request]`
+/// `Tooling` handler automatically so the actor and its tools live in one unified `impl` block.
+///
 /// Block attributes:
 /// - `host`: also emit `impl aethereal_tools::Tool for Self`.
 /// - `flagged`: default `#[tool(spec)]` methods in this block to `ToolSheet::of_spec`.

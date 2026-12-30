@@ -9,7 +9,7 @@ use crate::windows::{Heard, Listed, Logical, Place, Unplaced, Windowing};
 use aethereal_data::{Str, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
-use aethereal_tools::{Caller, CommandLine, FlagsFault};
+use aethereal_tools::{Call, Caller, CommandLine, FlagsFault, Tool};
 use std::num::NonZeroUsize;
 
 /// The surface the window is opened at.

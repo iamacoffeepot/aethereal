@@ -9,18 +9,18 @@ mod tests;
 pub use aethereal_bloomery_bundle::{ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};
 
 use crate::StageBus;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{Answered, Anywhere, Bytes, Fault, Held, Level, Reply, Turn, actor, path};
 use aethereal_bloomery_bundle::{BloomInspection, BloomLayer};
 use aethereal_bloomery_journal::{
     Append, Appended, HeadRef, Journal, ProjectId, Seq, Stage as StageArtifact, StagePayload, Staged,
 };
 use aethereal_bloomery_stage::{AllocateProjectId, BindStageActor, StageBusCommand};
 use aethereal_data::{
-    Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, KeyName, Kind, KindName, Plain, Reader,
-    Schema, Shape, Str, Writer, from_bytes, text, to_bytes,
+    Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, KeyName, Kind, KindName, Plain, Reader, Schema,
+    Shape, Str, Writer, text, to_bytes,
 };
 use aethereal_library::{BytesPublished, Library, PublishBytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_tools::{Called, tools};
 use aethereal_ui::DefaultPins;
 use aethereal_ui::{BoardReply, CorkBoard, PinLayer, PinName, PinScreen};
 use core::marker::PhantomData;
@@ -172,10 +172,11 @@ where
     }
 }
 
+#[tools(host, flagged, async)]
 #[actor(
     parent = Anywhere,
     depends(Library, CorkBoard<D>, Journal, StageBus),
-    spawns(BundleInspector, BundleLoader, BundleExporter)
+    spawns(BundleInspector, BundleLoader, BundleExporter),
 )]
 impl<D: DefaultPins> BundleTools<D> {
     fn begin(_: BundleToolsConfig) -> Result<Self, Fault> {
@@ -187,69 +188,6 @@ impl<D: DefaultPins> BundleTools<D> {
             next_stage: ProjectId::new(FIRST_IMPORTED_PROJECT_ID),
             board: PhantomData,
         })
-    }
-
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input = turn.read(&call.input);
-        match call.tool.as_str() {
-            name if name == <InspectBloom as ToolSpec>::NAME => {
-                let req = match from_bytes::<InspectBloom>(input, &mut Budget::new(INPUT_BYTES)) {
-                    Ok(req) => req,
-                    Err(why) => return Ok(Reply::Now(Called::Refused(text!("invalid inspect_bloom input: {why}")))),
-                };
-                let id = self.next_id();
-                let Ok(worker) = turn.spawn::<BundleInspector>(&id, BundleInspectorConfig) else {
-                    return Ok(Reply::Now(Called::Refused(text!("could not spawn bundle inspector"))));
-                };
-                let (held, later) = turn.hold();
-                self.inspect_calls.insert(id, held);
-                turn.to(worker).ask(&InspectFile { path: req.path }, &Inspecting { call: id })?;
-                Ok(Reply::Later(later))
-            }
-            name if name == <ImportBloom as ToolSpec>::NAME => {
-                let req = match from_bytes::<ImportBloom>(input, &mut Budget::new(INPUT_BYTES)) {
-                    Ok(req) => req,
-                    Err(why) => return Ok(Reply::Now(Called::Refused(text!("invalid import_bloom input: {why}")))),
-                };
-                let id = self.next_id();
-                let min_project = self.next_stage;
-                let (held, later) = turn.hold();
-                self.imports.insert(
-                    id,
-                    PendingImport {
-                        held,
-                        stage: min_project,
-                        activate: req.activate,
-                        inspection: None,
-                        branch: None,
-                        blobs: Vec::new(),
-                        batch: None,
-                        pinned: false,
-                        source_imported: false,
-                        expect_head: Seq::ZERO,
-                    },
-                );
-                turn.to(path::<StageBus>(()))
-                    .ask(&AllocateProjectId { min_project }, &AllocatingStage { call: id, path: req.path })?;
-                Ok(Reply::Later(later))
-            }
-            name if name == <ExportBloom as ToolSpec>::NAME => {
-                let req = match from_bytes::<ExportBloom>(input, &mut Budget::new(INPUT_BYTES)) {
-                    Ok(req) => req,
-                    Err(why) => return Ok(Reply::Now(Called::Refused(text!("invalid export_bloom input: {why}")))),
-                };
-                let id = self.next_id();
-                let Ok(worker) = turn.spawn::<BundleExporter>(&id, BundleExporterConfig) else {
-                    return Ok(Reply::Now(Called::Refused(text!("could not spawn bundle exporter"))));
-                };
-                let (held, later) = turn.hold();
-                self.export_calls.insert(id, held);
-                turn.to(worker).ask(&req, &Exporting { call: id })?;
-                Ok(Reply::Later(later))
-            }
-            other => Ok(Reply::Now(Called::Refused(text!("unknown bundle tool `{other}`")))),
-        }
     }
 
     #[answer]
@@ -500,6 +438,55 @@ impl<D: DefaultPins> BundleTools<D> {
             }
         }
     }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn inspect_bloom(&mut self, req: InspectBloom, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let id = self.next_id();
+        let Ok(worker) = turn.spawn::<BundleInspector>(&id, BundleInspectorConfig) else {
+            return Ok(Reply::Now(Called::Refused(text!("could not spawn bundle inspector"))));
+        };
+        let (held, later) = turn.hold();
+        self.inspect_calls.insert(id, held);
+        turn.to(worker).ask(&InspectFile { path: req.path }, &Inspecting { call: id })?;
+        Ok(Reply::Later(later))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn import_bloom(&mut self, req: ImportBloom, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let id = self.next_id();
+        let min_project = self.next_stage;
+        let (held, later) = turn.hold();
+        self.imports.insert(
+            id,
+            PendingImport {
+                held,
+                stage: min_project,
+                activate: req.activate,
+                inspection: None,
+                branch: None,
+                blobs: Vec::new(),
+                batch: None,
+                pinned: false,
+                source_imported: false,
+                expect_head: Seq::ZERO,
+            },
+        );
+        turn.to(path::<StageBus>(()))
+            .ask(&AllocateProjectId { min_project }, &AllocatingStage { call: id, path: req.path })?;
+        Ok(Reply::Later(later))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn export_bloom(&mut self, req: ExportBloom, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let id = self.next_id();
+        let Ok(worker) = turn.spawn::<BundleExporter>(&id, BundleExporterConfig) else {
+            return Ok(Reply::Now(Called::Refused(text!("could not spawn bundle exporter"))));
+        };
+        let (held, later) = turn.hold();
+        self.export_calls.insert(id, held);
+        turn.to(worker).ask(&req, &Exporting { call: id })?;
+        Ok(Reply::Later(later))
+    }
 }
 
 impl<D: DefaultPins> BundleTools<D> {
@@ -575,19 +562,5 @@ const fn to_pin_layer(layer: BloomLayer) -> PinLayer {
         BloomLayer::Back => PinLayer::Back,
         BloomLayer::Board => PinLayer::Board,
         BloomLayer::Top => PinLayer::Top,
-    }
-}
-
-impl<D: DefaultPins> Tool for BundleTools<D> {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::of_spec::<InspectBloom>(),
-            ToolSheet::of_spec::<ImportBloom>(),
-            ToolSheet::of_spec::<ExportBloom>(),
-        ]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
     }
 }

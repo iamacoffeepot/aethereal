@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::stats::FrameDrawn;
-use aethereal_tools::{CommandLine, FlagsFault};
+use aethereal_tools::{CommandLine, FlagsFault, Tool};
 
 #[test]
 fn every_sheet_s_flags_fit_its_input() {

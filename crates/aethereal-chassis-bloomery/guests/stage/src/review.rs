@@ -547,8 +547,9 @@ pub struct AudioComparisonInput {
 
 /// Engine tool input served by `QueueBridge` (`attach_review_card`) to attach visual, metric, critique, and audio
 /// evidence to a queued patch or branch.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, ToolSpec)]
 #[kind(name = "bloomery.review.attach_review_card")]
+#[tool(output = ReviewCardAttached, doc = "Attaches a typed DomainReviewCard (visual contact sheets, quantitative metrics, CritiqueCard verdicts, and optional A/B audio) to a queued patch or branch, storing raw PNG/audio payloads content-addressed in the Journal.")]
 pub struct AttachReviewCard {
     pub patch_id: Option<u64>,
     pub branch: Str,
@@ -572,13 +573,6 @@ pub struct ReviewCardAttached {
     pub staged_blobs: u32,
     pub applied_to_queued_patch: bool,
     pub card: DomainReviewCard,
-}
-
-impl ToolSpec for AttachReviewCard {
-    const NAME: &'static str = "attach_review_card";
-    const DOC: &'static str = "Attaches a typed DomainReviewCard (visual contact sheets, quantitative metrics, CritiqueCard verdicts, and optional A/B audio) to a queued patch or branch, storing raw PNG/audio payloads content-addressed in the Journal.";
-    type Input = Self;
-    type Output = ReviewCardAttached;
 }
 
 /// Maximum visual comparisons packed onto one auto-assembled Swarm [`DomainReviewCard`].

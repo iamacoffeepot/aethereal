@@ -37,8 +37,9 @@ pub struct AttentionDischargeInput {
 }
 
 /// Host tool input handing a compiled branch patch and its unified diff against `engine/main` to `QueueBridge`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.queue.enqueue_patch")]
+#[tool(output = PatchEnqueued, doc = "Queues a compiled branch patch and its unified diff against `engine/main` into                                Bloomery's Ready to Review queue without publishing live or mutating `engine/main`.")]
 pub struct EnqueuePatch {
     /// Optional target stage identifier; resolved from the session's agent scope or build target when omitted.
     pub stage: Option<StageId>,
@@ -114,13 +115,6 @@ pub enum PatchEnqueued {
     },
 }
 
-impl ToolSpec for EnqueuePatch {
-    const NAME: &'static str = "enqueue_patch";
-    const DOC: &'static str = "Queues a compiled branch patch and its unified diff against `engine/main` into                                Bloomery's Ready to Review queue without publishing live or mutating `engine/main`.";
-    type Input = Self;
-    type Output = PatchEnqueued;
-}
-
 /// One file edit inside [`SubmitPatch`] or [`ApplyTreeEdits`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.file_patch")]
@@ -133,8 +127,9 @@ pub struct FilePatch {
 
 /// Host `SourceTools` request applying batched file edits over `Vault` and committing the resulting Merkle tree
 /// artifacts into `Journal` so subsequent build/diff calls in the same compound turn can read them immediately.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.source_tools.apply_tree_edits")]
+#[tool(output = TreeEditsApplied, doc = "Applies batched file edits onto a Merkle tree directly via the host Vault and commits                                the new tree artifacts into the Journal.")]
 pub struct ApplyTreeEdits {
     /// Base workspace tree to apply `edits` onto.
     pub tree: Ref<Tree>,
@@ -152,14 +147,6 @@ pub struct TreeEditsApplied {
     pub edits_applied: u32,
     /// Nearest enclosing crate directory containing `Cargo.toml` for the edited files, if found.
     pub inferred_crate_dir: Option<Str>,
-}
-
-impl ToolSpec for ApplyTreeEdits {
-    const NAME: &'static str = "apply_tree_edits";
-    const DOC: &'static str = "Applies batched file edits onto a Merkle tree directly via the host Vault and commits                                the new tree artifacts into the Journal.";
-
-    type Input = Self;
-    type Output = TreeEditsApplied;
 }
 
 /// Execution mode for `submit_patch`.

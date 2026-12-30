@@ -13,9 +13,9 @@ use crate::stats::{
     DescribeGpu, FrameDrawing, FrameStats, GpuDescribed, GpuTimes, SubscribeFrameStats, SubscribeGpuTimes,
     UnsubscribeFrameStats, UnsubscribeGpuTimes,
 };
-use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
+use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Held, Reply, Turn, actor, path};
+use aethereal_data::{Bound, Plain, Str, text, to_bytes};
+use aethereal_tools::{Called, tools};
 
 /// The most bytes reading an input may take: one switch.
 const INPUT_BYTES: usize = 8;
@@ -83,33 +83,13 @@ enum TimesHeard {
     Heard(GpuTimes),
 }
 
+#[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Renderer))]
 impl StatsTool {
     fn begin(_: StatsToolConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Renderer>(())).ask(&DescribeGpu, &Describing)?;
 
         Ok(Self { adapter: Adapter::Asked, reading: Reading::Idle })
-    }
-
-    /// Holds the call, and subscribes to the renderer when it is the first to wait.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Ok(asked) = from_bytes::<ReadRenderStats>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(Called::Refused(text!("that is no ask of the render stats"))));
-        };
-        let (held, later) = turn.hold();
-        let waiting = Waiting { held, times: asked.gpu_times.unwrap_or(true) };
-        match &mut self.reading {
-            Reading::Waiting { calls, .. } => calls.push(waiting),
-            Reading::Idle => {
-                turn.to(path::<Renderer>(())).send(&SubscribeFrameStats)?;
-                turn.to(path::<Renderer>(())).send(&SubscribeGpuTimes)?;
-                self.reading =
-                    Reading::Waiting { calls: vec![waiting], frame: FrameHeard::Awaited, times: TimesHeard::Awaited };
-            }
-        }
-
-        Ok(Reply::Later(later))
     }
 
     /// Keeps the first frame's statistics heard while calls wait, and answers what it can.
@@ -146,15 +126,22 @@ impl StatsTool {
 
         self.answer(turn)
     }
-}
 
-impl Tool for StatsTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<ReadRenderStats>()]
-    }
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn render_stats(&mut self, asked: ReadRenderStats, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let (held, later) = turn.hold();
+        let waiting = Waiting { held, times: asked.gpu_times.unwrap_or(true) };
+        match &mut self.reading {
+            Reading::Waiting { calls, .. } => calls.push(waiting),
+            Reading::Idle => {
+                turn.to(path::<Renderer>(())).send(&SubscribeFrameStats)?;
+                turn.to(path::<Renderer>(())).send(&SubscribeGpuTimes)?;
+                self.reading =
+                    Reading::Waiting { calls: vec![waiting], frame: FrameHeard::Awaited, times: TimesHeard::Awaited };
+            }
+        }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+        Ok(Reply::Later(later))
     }
 }
 

@@ -2,7 +2,7 @@
 //! before any frame is drawn, and each frame's size rounded down to even.
 
 use super::*;
-use aethereal_tools::{CommandLine, FlagsFault};
+use aethereal_tools::{CommandLine, FlagsFault, Tool};
 
 #[test]
 fn the_deltas_of_a_clip_s_frames_sum_to_its_length_exactly() {
