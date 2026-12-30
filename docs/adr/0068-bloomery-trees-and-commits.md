@@ -161,6 +161,23 @@ The §4 operations are what an LLM session's tools (ADR-0069) and a reactor's re
 - **Pure:** each is `type Mode = Pure`, so the driver reuses a result for the same program and input (`Memoized`) instead of running it again.
 - **Branches are read by sampled wrappers:** a head moves, so a pure program refuses `branch`. Bloomery's bundle carries `ReadFileProgram` and `ListTreeProgram` under the same names, which ask `list_branches` for the branch's tree when a call names one and then run the same read. A session's workspace slot stays at the tree it was opened or last edited at, so a link mounted on a branch after that is seen through `branch`, not through the workspace. The cost is that Bloomery's reads are run again rather than reused, as its `SearchTreeProgram`'s are.
 
+### 7. A branch is a mount of files
+
+What reads and writes files by a mount and a path (ADR-0032) reads and writes a branch the same way, so an artifact made outside the engine reaches a branch without a program written for it. `JournalMount`, a root actor of Bloomery's chassis, speaks `FileMount` for one kind of mount:
+
+```rust
+#[kind(name = "bloomery.files.branch")]
+pub struct BranchMount { pub branch: Symbol }              // `{ "branch": "branch/assets" }` to `ResolveMount`
+```
+
+- **Every source head is read; only `branch/<name>` is written.** `engine/main`, `engine/upstream`, `engine/deployed`, and `project/<id>` move by a merge, a deploy, or a release, so a write or a removal there is `ReadOnly`. A read or a listing of a head that is not set is `Missing`, and the first write of a `branch/<name>` that is not set makes it, with a commit of no parents.
+- **Links are followed to read, never to write** (§2). A read, a stat, and a listing go through a `BranchLink` to the same cap every tree operation keeps (`LinksFollowed`); a change at or beneath one is `ReadOnly`. A file is never written over a directory or a symbolic link, and one written again stays executable if it was.
+- **A change is one commit, in one batch:** its blob, the directories its spine makes new, the commit, authored `bloomery`, and the head's move. A write that leaves the tree as it was commits nothing. A staged write's parts are held in the mount's memory, up to the most an artifact holds, and reach the journal only as it is committed, so one discarded leaves no entry and no artifact.
+- **No change overwrites another's.** `BranchView` may be short of the log's head, so the mount reads how far the view has folded, asks it, and reads the head's moves since, which places the head at an exact entry. It appends with that entry as `expect_head`; one refused as `HeadMoved` is placed again, and made again if the branch itself moved.
+- **What a tree does not say, a listing does not make up.** An entry's `modified` is the epoch and a stat's is absent, as a tree keeps no time. A file whose path is no `FilePath`, which has no capitals, is left out of a listing, as nothing could read it here. The journal says how large an artifact is only by answering it, so a stat or `ListEntries` reads each file it measures.
+
+**The hub's `read_file`, `write_file`, and `list_mounts` reach it.** Bloomery's root `Tools` offers the three from `aethereal-files`. Its `write_file` is stood up by `HostWriteTool` with `allow_host_path`, so an operator streams a large file of the host into a branch as one commit; `WriteTool` refuses a host path to a `Caller::Scoped`, as an agent's session is. None of the three is in the desk reactor's list of tools, so an agent in Bloomery is offered none of them.
+
 ## Consequences
 
 - **One clean primitive for Bloomery:** `Tree` and the 4-field `Commit` become the shared vocabulary for future `aethereal-bloomery-tar` / `aethereal-bloomery-workspace` (Docker runs over `Ref<Tree>`) and the Bloomery LLM tree tools, which `ReadFile`, `ListTree`, `EditFile`, and `DiffTrees` (§6) provide as pure programs, with zero Git complexity inside the core.

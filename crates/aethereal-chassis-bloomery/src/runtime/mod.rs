@@ -32,6 +32,10 @@
 //! Journal, Reactors, Library ─> SourceTools
 //! ```
 //!
+//! [`JournalMount`] stands after the files, the journal, and the reactors, and serves each branch's tree as a mount of
+//! `Files` ([`vfs`]), so `read_file`, `write_file`, and `list_mounts` reach a branch as they do a save.
+//! [`HostWriteTool`] offers `write_file` set to read the host's own files.
+//!
 //! Sabi's artifacts are large, its front end above a hundred mebibytes, so Bloomery's journal holds artifacts up to
 //! [`MOST_ARTIFACT_BYTES`] and its engine blobs up to [`MOST_BLOB_BYTES`].
 //!
@@ -78,6 +82,7 @@ pub mod swarm;
 mod tests;
 #[cfg(test)]
 mod tool_inputs;
+pub mod vfs;
 pub mod viewer;
 
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
@@ -102,6 +107,7 @@ pub use swarm::{
     StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorConfig, SwarmDirectorSnapshot,
     SwarmNotification, SwarmOutboundArtifactRequest, SwarmQueuedPatch, SwarmRunViewState, SwarmSlotBinding,
 };
+pub use vfs::{BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig};
 pub use viewer::{ViewerBridge, ViewerBridgeConfig, ViewerBridgeSettings};
 
 use aethereal_acp::protocol::AgentProfileName;
