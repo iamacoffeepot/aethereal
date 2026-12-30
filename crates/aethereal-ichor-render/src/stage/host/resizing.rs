@@ -1,12 +1,12 @@
 //! A stage's texture at another size (ICDR-0004): its main frame, and every target of it, is made again beside the one
 //! that is drawn, each performer places what it draws in both, and they are swapped at a `Tick`.
 
-use super::host::GROUND;
-use super::state::{Act, Company, Laying, Order, Rebuild, Resizing, Step, Wanted};
-use super::target::Screen;
-use super::{Fixture, Output, Rehanging, Resize, Stage, StageTarget};
+use super::GROUND;
 use crate::Performer;
 use crate::performer::{Cue, Restage, Restaged};
+use crate::stage::state::{Act, Company, Laying, Order, Rebuild, Resizing, Step, Wanted};
+use crate::stage::target::Screen;
+use crate::stage::{Fixture, Output, Rehanging, Resize, Stage, StageTarget};
 use aethereal_actor::{ActorRef, Answered, Fault, Held, Level, Reply, Turn, path};
 use aethereal_render::frame::{Framed, Size};
 use aethereal_render::{Release, Renderer};

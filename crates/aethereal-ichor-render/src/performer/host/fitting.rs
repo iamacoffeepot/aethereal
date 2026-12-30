@@ -1,8 +1,8 @@
 //! What an entity is drawn from, made piece by piece beside what it is drawn from now (ICDR-0001).
 
 use super::fineness::RECORD_BYTES;
-use super::state::{Cut, Fitting, Sewn, Stitch, Wardrobe};
-use super::{Lens, Performer, Piece, Role, Sewing, Vantage};
+use crate::performer::state::{Cut, Fitting, Sewn, Stitch, Wardrobe};
+use crate::performer::{Lens, Performer, Piece, Role, Sewing, Vantage};
 use crate::stage::{Fixture, Studio, picked};
 use crate::{Casts, Census, EntityId, Material, Surfaces, Veils, layout};
 use aethereal_actor::{Bytes, Fault, Level, Refused, Turn, path};

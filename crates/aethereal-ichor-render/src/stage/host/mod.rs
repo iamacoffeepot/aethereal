@@ -1,4 +1,18 @@
-use super::making::compose;
+//! What runs the stage.
+
+mod block;
+mod clock;
+mod making;
+mod resizing;
+mod scene;
+
+pub use block::Block;
+pub use making::picked;
+#[cfg(test)]
+pub use making::{Effects, casts_frame, main_frame};
+#[cfg(test)]
+pub use scene::air_block;
+
 use super::state::{Act, Asker, Clock, Company, Laying, Made, Order, Owed, Resizing, Scene, Standing, Studio};
 use super::target::Screen;
 use super::{Awaiting, Fixture, Opens, Output, Stage, StageConfig, StageSettings, StageTarget};
@@ -27,6 +41,7 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_window::{Event, InitialWindows, Subscribe, Window};
 use core::fmt::Debug;
 use core::mem;
+use making::compose;
 
 /// Why a stage does not begin: it was given a camera that sees nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]

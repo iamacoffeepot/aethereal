@@ -1,6 +1,6 @@
 //! How much of the engine's time is the stage's.
 
-use super::state::Clock;
+use crate::stage::state::Clock;
 use core::mem;
 
 /// The most that steps may owe at once: what is owed runs whole in one frame, however long that takes.

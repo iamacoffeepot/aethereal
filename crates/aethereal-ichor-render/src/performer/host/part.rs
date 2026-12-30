@@ -1,7 +1,7 @@
 //! What is played: a character's form and rig, or the ground.
 
-use super::state::{Acting, Part, Underfoot};
-use super::{Costume, Performer, Role};
+use crate::performer::state::{Acting, Part, Underfoot};
+use crate::performer::{Costume, Performer, Role};
 use crate::{CharacterRefused, Likeness, LocalLight, Material};
 use aethereal_actor::{Bytes, Turn};
 use aethereal_data::{Budget, Plain, from_bytes};
