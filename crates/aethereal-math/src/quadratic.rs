@@ -1,6 +1,6 @@
 //! Planar quadratic Bézier curves in `f64`.
 
-use crate::{Roots, Vec2, cubic_roots};
+use crate::{Roots, cubic_roots};
 
 /// A planar quadratic Bézier curve from `start` to `end` shaped by `control`, stored in `f64` so root finding for
 /// nearest points and extrema keeps full precision.
@@ -17,16 +17,6 @@ impl QuadraticBezier {
     #[inline]
     pub const fn new(start: [f64; 2], control: [f64; 2], end: [f64; 2]) -> Self {
         Self { start, control, end }
-    }
-
-    /// Builds the curve by widening `f32` planar points to `f64`.
-    #[inline]
-    pub fn from_vec2(start: Vec2, control: Vec2, end: Vec2) -> Self {
-        Self {
-            start: [f64::from(start.x), f64::from(start.y)],
-            control: [f64::from(control.x), f64::from(control.y)],
-            end: [f64::from(end.x), f64::from(end.y)],
-        }
     }
 
     /// Whether every control point coincides, so the curve has zero length.

@@ -37,38 +37,12 @@ impl Ray {
             None
         }
     }
-
-    /// Returns the distance along the ray to the plane through `point` with `normal`. `None` when
-    /// the ray is parallel to the plane (`along * along <= 1e-10 * direction.length_squared() *
-    /// normal.length_squared()`) or the plane is behind the origin.
-    #[inline]
-    #[must_use]
-    pub fn plane_hit(self, point: Vec3, normal: Vec3) -> Option<f32> {
-        let along = self.direction.dot(normal);
-        let direction_squared = self.direction.length_squared();
-        let normal_squared = normal.length_squared();
-        let scale = direction_squared * normal_squared;
-        let threshold = 1e-10 * scale;
-        let parallel = along * along <= threshold;
-        if parallel {
-            return None;
-        }
-        let offset = point - self.origin;
-        let numerator = offset.dot(normal);
-        let distance = numerator / along;
-        let ahead = distance >= 0.0;
-        if ahead {
-            Some(distance)
-        } else {
-            None
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approx::{close, close_vec3};
+    use crate::approx::close_vec3;
     use core::f32::consts::FRAC_PI_2;
 
     // The centre of the screen runs from the near plane straight at the target.
@@ -123,47 +97,5 @@ mod tests {
     fn unproject_through_flat_depth_is_none() {
         let flattened = Mat4::from_scale(Vec3::new(1.0, 1.0, 0.0));
         assert_eq!(Ray::unproject(flattened, Vec2::new(0.0, 0.0)), None);
-    }
-
-    // A tilted plane meets the ray two units down, at the origin.
-    #[test]
-    fn plane_hit_measures_tilted_plane() {
-        let ray = Ray { origin: Vec3::new(0.0, 2.0, 0.0), direction: Vec3::new(0.0, -1.0, 0.0) };
-        let Some(distance) = ray.plane_hit(Vec3::ZERO, Vec3::new(0.0, 1.0, 1.0)) else {
-            panic!("the ray crosses the plane");
-        };
-        let pinned = close(distance, 2.0, 1e-5);
-        let at_origin = close_vec3(ray.at(distance), Vec3::ZERO, 1e-5);
-        assert!(pinned);
-        assert!(at_origin);
-    }
-
-    // Scaling the plane normal scales both sides of the divide away.
-    #[test]
-    fn plane_hit_ignores_normal_length() {
-        let ray = Ray { origin: Vec3::new(0.0, 2.0, 0.0), direction: Vec3::new(0.0, -1.0, 0.0) };
-        let unit = Vec3::new(0.0, 1.0, 1.0).normalize();
-        let Some(short) = ray.plane_hit(Vec3::ZERO, unit) else {
-            panic!("the unit normal hits");
-        };
-        let Some(long) = ray.plane_hit(Vec3::ZERO, Vec3::new(0.0, 8.0, 8.0)) else {
-            panic!("the long normal hits");
-        };
-        let same = close(short, long, 1e-5);
-        assert!(same);
-    }
-
-    // A ray across the plane never meets it.
-    #[test]
-    fn plane_hit_parallel_is_none() {
-        let ray = Ray { origin: Vec3::new(0.0, 2.0, 0.0), direction: Vec3::X };
-        assert_eq!(ray.plane_hit(Vec3::ZERO, Vec3::Y), None);
-    }
-
-    // A plane behind the origin is not ahead.
-    #[test]
-    fn plane_hit_behind_is_none() {
-        let ray = Ray { origin: Vec3::new(0.0, 2.0, 0.0), direction: Vec3::Y };
-        assert_eq!(ray.plane_hit(Vec3::ZERO, Vec3::Y), None);
     }
 }

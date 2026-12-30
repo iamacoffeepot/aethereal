@@ -2,7 +2,7 @@
 //! geometry bounds, and raised actions (ADR-0006, ADR-0056, ADR-0062).
 
 use crate::input::Raised;
-use crate::pixels::{PictureId, Pixels};
+use crate::pixels::Pixels;
 use crate::view::{EventData, Handed};
 use crate::widgets::picture::{PictureFit, fitted};
 use aethereal_data::{Plain, Str, text};
@@ -50,12 +50,6 @@ impl LightboxItem {
     pub fn with_badge(mut self, badge: Str) -> Self {
         self.badge = badge;
         self
-    }
-
-    /// The content-addressed [`PictureId`] identifying this item's pixels.
-    #[must_use]
-    pub const fn picture_id(&self) -> PictureId {
-        self.pixels.id()
     }
 }
 
@@ -205,28 +199,6 @@ impl LightboxState {
         multiple && before_end
     }
 
-    /// Steps one item backward (clamping at `0`), resetting `pan` when the index changes.
-    pub fn step_prev(&mut self) -> Option<u32> {
-        if !self.can_step_prev() {
-            return None;
-        }
-        self.active_index -= 1;
-        self.pan = Vec2::ZERO;
-
-        Some(self.active_index)
-    }
-
-    /// Steps one item forward (clamping at `len - 1`), resetting `pan` when the index changes.
-    pub fn step_next(&mut self) -> Option<u32> {
-        if !self.can_step_next() {
-            return None;
-        }
-        self.active_index += 1;
-        self.pan = Vec2::ZERO;
-
-        Some(self.active_index)
-    }
-
     /// Jumps to `index` (clamped to `0..len`), resetting `pan` when the index changes.
     pub fn step_to(&mut self, index: u32) -> Option<u32> {
         if self.items.is_empty() {
@@ -241,33 +213,6 @@ impl LightboxState {
         self.pan = Vec2::ZERO;
 
         Some(target)
-    }
-
-    /// Multiplies the zoom by `factor`, clamping to `[LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM]`.
-    ///
-    /// Non-finite or non-positive factors leave `zoom` unchanged.
-    pub fn zoom_by(&mut self, factor: f32) -> f32 {
-        let invalid = !factor.is_finite() || factor <= 0.0;
-        if invalid {
-            return self.zoom;
-        }
-        self.zoom = clamp_zoom(self.zoom * factor);
-        let at_fit_base = self.fit_mode == LightboxFitMode::Fit && self.zoom <= 1.0;
-        if at_fit_base {
-            self.pan = Vec2::ZERO;
-        }
-
-        self.zoom
-    }
-
-    /// Zooms in by one [`LIGHTBOX_ZOOM_STEP_FACTOR`] increment.
-    pub fn zoom_in(&mut self) -> f32 {
-        self.zoom_by(LIGHTBOX_ZOOM_STEP_FACTOR)
-    }
-
-    /// Zooms out by one [`LIGHTBOX_ZOOM_STEP_FACTOR`] increment.
-    pub fn zoom_out(&mut self) -> f32 {
-        self.zoom_by(1.0 / LIGHTBOX_ZOOM_STEP_FACTOR)
     }
 
     /// Sets `zoom` directly, clamping to `[LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM]`.
@@ -289,17 +234,6 @@ impl LightboxState {
         self.fit_mode = mode;
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
-    }
-
-    /// Translates `pan` by `delta_pixels` (in logical pixels), clamping to safe finite bounds.
-    pub fn pan_by(&mut self, delta_pixels: Vec2) -> Vec2 {
-        let finite = delta_pixels.x.is_finite() && delta_pixels.y.is_finite();
-        if !finite {
-            return self.pan;
-        }
-        self.pan = sanitize_pan(self.pan + delta_pixels);
-
-        self.pan
     }
 
     /// Resets `fit_mode` to [`LightboxFitMode::Fit`], `zoom` to `1.0`, and `pan` to `Vec2::ZERO`.

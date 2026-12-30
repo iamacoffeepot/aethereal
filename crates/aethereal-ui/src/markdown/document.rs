@@ -128,19 +128,6 @@ impl Document {
         }
     }
 
-    /// Sets its markdown to `source` ([`Str`]): extends incrementally with zero-copy slicing when `self` is a prefix,
-    /// or adopts `source` directly with zero byte copies otherwise.
-    pub fn set_str(&mut self, source: Str) {
-        if self.source.is_prefix_of(source.as_str()) {
-            let prefix = self.source.len();
-            if prefix < source.len() {
-                self.push(source.slice(prefix..source.len()));
-            }
-        } else {
-            *self = Self::from_rope(Rope::from_str_chunk(source));
-        }
-    }
-
     /// Adds a [`Str`] chunk `more` at its end in amortized O(1), reading again only from the start of the line its
     /// last block starts on (ADR-0062).
     pub fn push(&mut self, more: Str) {

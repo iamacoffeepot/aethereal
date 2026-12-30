@@ -26,7 +26,6 @@ fn parses_http_https_ws_endpoints_and_refuses_cleartext_auth_secret() {
     assert_eq!(tls.scheme, RemoteScheme::Https);
     assert_eq!(tls.port, 443);
     assert_eq!(tls.auth_secret.as_ref().map(SecretName::as_str), Some("acp_token"));
-    assert!(tls.redacted_label().as_str().contains("secret: acp_token"));
 }
 
 #[test]

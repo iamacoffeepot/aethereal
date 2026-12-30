@@ -1817,64 +1817,21 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
 }
 
 #[test]
-fn pinned_cross_project_branch_links_read_through_and_enforce_read_only_write_fence() {
-    // Catches broken #1162 BranchLink composition, `follow` accidentally set to true, or writes succeeding inside a
-    // read-only cross-project pinned mount.
-    use super::federation::{mount_fulfilled_artifact_link, mount_pinned_links_in_tree};
-    use aethereal_bloomery_swarm::{PinnedMount, PinnedMountKind};
-    use aethereal_bloomery_tree::{
-        BlobWrite as _, MemoryStore, Name, Node, Tree, TreeError, TreePath, TreeWrite as _, lookup, write,
-    };
+fn a_pinned_mount_links_its_exact_digest_and_never_follows() {
+    // Catches a mount that follows its upstream head, or one linked under another path or to another object than the
+    // mount names.
+    use super::pinned_mount_to_branch_link;
+    use aethereal_bloomery_swarm::PinnedMount;
+    use aethereal_bloomery_tree::{LinkTarget, MemoryStore, Tree, TreePath, TreeWrite as _};
 
-    let mut store = MemoryStore::new();
-    let upstream_blob = store.write_blob(&Blob(b"wren-sculpt-mesh-v1".to_vec())).expect("write upstream blob");
-    let exports_tree = store
-        .write_tree(&Tree::new(BTreeMap::from([(
-            Name::parse("wren.sculpt").expect("valid name"),
-            Node::File(upstream_blob),
-        )])))
-        .expect("write upstream exports tree");
-    let upstream_root = store
-        .write_tree(&Tree::new(BTreeMap::from([(
-            Name::parse("exports").expect("valid name"),
-            Node::Directory(exports_tree),
-        )])))
-        .expect("write upstream root");
-    let upstream_digest_before = upstream_root.digest();
+    let tree = MemoryStore::new().write_tree(&Tree::empty()).expect("the tree is kept");
+    let mount =
+        PinnedMount::tree(text!("mounts/character-a"), ProjectId::new(23), Some(text!("exports")), tree.digest());
 
-    let base_tree = store.write_tree(&Tree::empty()).expect("write requesting base tree");
-    let mount = PinnedMount::tree(
-        text!("mounts/character-a"),
-        ProjectId::new(23),
-        Some(text!("exports")),
-        exports_tree.digest(),
-    );
-    let mounted_tree = mount_pinned_links_in_tree(&mut store, base_tree, &[mount]).expect("mount pinned tree");
-
-    let read_path = TreePath::parse("mounts/character-a/wren.sculpt").expect("valid path");
-    assert_eq!(lookup(&store, mounted_tree, &read_path).expect("lookup succeeds"), Some(Node::File(upstream_blob)));
-
-    let rogue_blob = store.write_blob(&Blob(b"mutated-from-other-project".to_vec())).expect("write rogue blob");
-    let write_attempt = write(&mut store, mounted_tree, &read_path, Node::File(rogue_blob));
-    assert!(matches!(write_attempt, Err(TreeError::ReadOnlyLink { .. })));
-
-    let (with_fulfilled, link) = mount_fulfilled_artifact_link(
-        &mut store,
-        mounted_tree,
-        "mounts/bell-tower.bin",
-        ProjectId::new(21),
-        Some("exports/bell-tower.bin"),
-        upstream_blob.digest(),
-        PinnedMountKind::Blob,
-    )
-    .expect("mount fulfilled blob link");
+    let (path, link) = pinned_mount_to_branch_link(&mount).expect("a valid mount links");
+    assert_eq!(path, TreePath::parse("mounts/character-a").expect("valid path"));
     assert!(!link.follow, "pinned federated mounts must always keep follow = false");
-    let blob_mount_path = TreePath::parse("mounts/bell-tower.bin").expect("valid blob mount path");
-    assert!(matches!(
-        write(&mut store, with_fulfilled, &blob_mount_path, Node::File(rogue_blob)),
-        Err(TreeError::ReadOnlyLink { .. })
-    ));
-    assert_eq!(upstream_root.digest(), upstream_digest_before, "upstream project tree must never be mutated");
+    assert_eq!(link.target, LinkTarget::Tree(tree));
 }
 
 fn assert_request_artifact_fence_isolation() {

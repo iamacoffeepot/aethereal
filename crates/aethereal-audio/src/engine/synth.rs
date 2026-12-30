@@ -692,12 +692,6 @@ impl VoicePool {
         Self { voices: vec![Voice::inactive(); count] }
     }
 
-    /// Maximum simultaneous polyphony of this pool.
-    #[must_use]
-    pub const fn capacity(&self) -> usize {
-        self.voices.len()
-    }
-
     /// Number of currently active voices.
     #[must_use]
     pub fn active_count(&self) -> usize {

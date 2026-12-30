@@ -295,12 +295,6 @@ impl Paint {
         found
     }
 
-    /// Whether the strokes use two swatches or more, so each wants a note of what it marks.
-    #[must_use]
-    pub fn has_multi_color_strokes(&self) -> bool {
-        self.active_color_indices().len() >= 2
-    }
-
     /// The swatches that want a note of what they mark, in the order first drawn: those the strokes use, when they
     /// use two or more, and none otherwise.
     #[must_use]
@@ -383,7 +377,6 @@ mod tests {
         }
 
         assert_eq!(paint.active_color_indices(), [3, 1]);
-        assert!(paint.has_multi_color_strokes());
     }
 
     #[test]

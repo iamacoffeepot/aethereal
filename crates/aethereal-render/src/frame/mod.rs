@@ -201,12 +201,6 @@ impl Attachment {
         Self { target, load: Load::Clear }
     }
 
-    /// Writes `target`, cleared to all zeros `(0, 0, 0, 0)`.
-    #[must_use]
-    pub const fn clear_zero(target: Target) -> Self {
-        Self { target, load: Load::ClearZero }
-    }
-
     /// Writes `target`, keeping what an earlier pass drew there.
     #[must_use]
     pub const fn keep(target: Target) -> Self {

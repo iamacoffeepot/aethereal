@@ -156,12 +156,6 @@ pub enum AttentionResolution {
 }
 
 impl AttentionResolution {
-    /// Whether this frame was explicitly overridden/discharged rather than fixed.
-    #[must_use]
-    pub const fn is_discharged(&self) -> bool {
-        matches!(self, Self::Discharged { .. })
-    }
-
     /// Short status label rendered beside the frame.
     #[must_use]
     pub const fn label(&self) -> &'static str {
@@ -260,12 +254,6 @@ impl AttentionFrameId {
     pub fn from_external(raw: &str) -> Self {
         let symbol = raw.split_once(':').map_or(raw, |(_, tail)| tail);
         Self { wire_id: Str::copy_str(raw), symbol: Str::copy_str(symbol) }
-    }
-
-    /// External wire identifier string for `verdicts.jsonl` persistence.
-    #[must_use]
-    pub fn wire_str(&self) -> &str {
-        self.wire_id.as_str()
     }
 
     /// Extracted symbol segment for UI display and cross-referencing.

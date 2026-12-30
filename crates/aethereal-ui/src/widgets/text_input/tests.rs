@@ -582,8 +582,8 @@ fn placeholder_draws_muted_when_empty_and_hides_when_text_or_composition_is_pres
 #[test]
 fn read_only_text_input_allows_selection_and_copy_while_blocking_edits() {
     // Catches read_only either breaking focus/selection/copy or leaking edits via typing, delete, cut, paste, or IME.
-    let mut typing =
-        Typing::new(TextInput::new("secret-token", Ev::Changed).submit(Ev::Submitted).with_read_only(true), 200.0, 1.0);
+    let input = TextInput { read_only: true, ..TextInput::new("secret-token", Ev::Changed).submit(Ev::Submitted) };
+    let mut typing = Typing::new(input, 200.0, 1.0);
 
     assert_eq!(typing.input.pointer(&typing.editing), Pointer::Blocks(Cursor::Text));
     assert!(typing.input.focusable());

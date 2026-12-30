@@ -23,12 +23,6 @@ impl Json {
         Self(Str::from_static("{}"))
     }
 
-    /// The empty array, `[]`: nothing is allocated.
-    #[must_use]
-    pub const fn empty_array() -> Self {
-        Self(Str::from_static("[]"))
-    }
-
     /// `null`: nothing is allocated.
     #[must_use]
     pub const fn null() -> Self {
@@ -189,7 +183,7 @@ mod tests {
     fn the_constant_values_are_json_and_encode_as_parsed_text_does() {
         // Catches a constant whose text is not JSON, as nothing reads it where it is made, or one encoded otherwise than
         // the same text parsed.
-        for (constant, text) in [(Json::empty_object(), "{}"), (Json::empty_array(), "[]"), (Json::null(), "null")] {
+        for (constant, text) in [(Json::empty_object(), "{}"), (Json::null(), "null")] {
             let mut budget = Budget::new(1024);
             assert_eq!(Json::parse(text, &mut budget).as_ref(), Ok(&constant));
             assert_eq!(to_bytes(&constant), Ok(string_bytes(text)));

@@ -42,11 +42,6 @@ pub fn write_flush(out: &mut Vec<u8>) {
     write_length(out, 0);
 }
 
-/// Appends a delim-pkt, `0001`, to `out`.
-pub fn write_delim(out: &mut Vec<u8>) {
-    write_length(out, 1);
-}
-
 /// Appends `length`, at most `0xffff`, to `out` as 4 lowercase hexadecimal digits.
 fn write_length(out: &mut Vec<u8>, length: usize) {
     for shift in [12, 8, 4, 0] {
@@ -86,18 +81,6 @@ pub fn read_pkt_line(input: &[u8]) -> Result<(PktLine<'_>, &[u8]), WireError> {
             Ok((PktLine::Data(data), rest))
         }
     }
-}
-
-/// Every pkt-line of `input`, which must end where its last pkt-line does.
-pub fn parse_pkt_lines(input: &[u8]) -> Result<Vec<PktLine<'_>>, WireError> {
-    let mut lines = Vec::new();
-    let mut rest = input;
-    while !rest.is_empty() {
-        let (line, after) = read_pkt_line(rest)?;
-        lines.push(line);
-        rest = after;
-    }
-    Ok(lines)
 }
 
 /// The next pkt-line of a section that a flush-pkt must close: the bytes ending first is a missing flush.
@@ -146,13 +129,10 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(write_pkt_line(&mut out, b"hello world\n"), Ok(()));
         assert_eq!(write_pkt_line(&mut out, b""), Ok(()));
-        write_delim(&mut out);
         write_flush(&mut out);
-        assert_eq!(out, b"0010hello world\n000400010000");
-        assert_eq!(
-            parse_pkt_lines(&out),
-            Ok(vec![PktLine::Data(b"hello world\n"), PktLine::Data(b""), PktLine::Delim, PktLine::Flush])
-        );
+        assert_eq!(out, b"0010hello world\n00040000");
+        assert_eq!(read_pkt_line(&out), Ok((PktLine::Data(b"hello world\n"), &b"00040000"[..])));
+        assert_eq!(read_pkt_line(b"00040000"), Ok((PktLine::Data(b""), &b"0000"[..])));
     }
 
     #[test]
@@ -185,6 +165,5 @@ mod tests {
             read_pkt_line(b"0009don"),
             Err(WireError::TruncatedPayload { declared_bytes: 5, available_bytes: 3 })
         );
-        assert_eq!(parse_pkt_lines(b"0000000"), Err(WireError::TruncatedHeader { length_bytes: 3 }));
     }
 }

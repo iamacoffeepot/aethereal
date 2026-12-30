@@ -1,10 +1,8 @@
 //! Deterministic offline rendering and RIFF/WAVE header/payload verification (ADR-0073 §3).
 
-use crate::engine::mixer_engine::{MixerConfig, MixerEngine};
+use crate::engine::mixer_engine::MixerConfig;
 use crate::engine::mp3::{Mp3EncodeError, encode_mp3};
-use crate::engine::offline::{
-    encode_wav_f32, encode_wav_pcm16, render_offline, render_score_offline, render_score_tracks_offline,
-};
+use crate::engine::offline::{encode_wav_f32, encode_wav_pcm16, render_score_offline, render_score_tracks_offline};
 use crate::ids::TrackId;
 use crate::mail::{Mp3Bitrate, PedalKind};
 use crate::mixer::{MasterBus, TrackStrip};
@@ -67,25 +65,6 @@ fn offline_wav_export_has_valid_riff_headers_and_is_bit_deterministic() {
     assert_eq!(u16::from_le_bytes([wav_f32[20], wav_f32[21]]), 3);
     assert_eq!(u16::from_le_bytes([wav_f32[34], wav_f32[35]]), 32);
     assert_eq!(wav_f32.len(), 44 + run_a.pcm_interleaved.len() * 4);
-}
-
-#[test]
-fn render_offline_matches_direct_block_rendering() {
-    // Catches chunk-boundary truncation in `render_offline`.
-    let track = TrackId::new(1);
-    let mut engine_a = MixerEngine::new(MixerConfig::default());
-    engine_a.note_on(track, 60, 0.8, 0);
-    let offline = render_offline(&mut engine_a, 1_000, 128);
-
-    let mut engine_b = MixerEngine::new(MixerConfig::default());
-    engine_b.note_on(track, 60, 0.8, 0);
-    let mut direct = vec![0.0_f32; 1_000 * 2];
-    engine_b.render_block(&mut direct);
-
-    assert_eq!(offline.len(), 2_000);
-    for (a, b) in offline.iter().zip(&direct) {
-        assert!((a - b).abs() < 1e-6, "chunked offline render must match single-block render");
-    }
 }
 
 #[test]

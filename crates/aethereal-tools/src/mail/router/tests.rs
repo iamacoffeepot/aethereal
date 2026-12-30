@@ -108,11 +108,11 @@ fn call_tool(harness: &mut Harness<Bench>, name: &str, payload: Vec<u8>) -> Resu
 
 #[test]
 fn sheets_match_manual_tool_sheets_and_replace_duplicate_names() {
-    // Catches schema or flag drift between ToolRouter and ToolSheet constructors, or duplicate sheet names that
+    // Catches schema drift between ToolRouter and ToolSheet constructors, or duplicate sheet names that
     // Offered::Taken would reject.
     let router = ToolRouter::<RouterStage>::new()
         .tool::<AddNote, NoteAdded>(text!("alpha"), text!("old doc"), |_, _, _| Err(text!("old").into()))
-        .tool_flagged::<AddNote, NoteAdded>(text!("beta"), text!("flagged doc"), |_, _, _| Err(text!("beta").into()))
+        .tool::<AddNote, NoteAdded>(text!("beta"), text!("beta doc"), |_, _, _| Err(text!("beta").into()))
         .tool::<AddNote, NoteAdded>(text!("alpha"), text!("new doc"), |_, _, _| Err(text!("new").into()))
         .tool_spec::<RenderPreview>(|_, _, _| Err(text!("img").into()));
 
@@ -132,9 +132,9 @@ fn sheets_match_manual_tool_sheets_and_replace_duplicate_names() {
                 text!("new doc"),
                 Output::Value(SchemaNodes::of(&NoteAdded::SHAPE)),
             ),
-            ToolSheet::of::<AddNote>(
+            ToolSheet::json::<AddNote>(
                 text!("beta"),
-                text!("flagged doc"),
+                text!("beta doc"),
                 Output::Value(SchemaNodes::of(&NoteAdded::SHAPE)),
             ),
             ToolSheet::json_spec::<RenderPreview>(),

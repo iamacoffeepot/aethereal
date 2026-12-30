@@ -72,13 +72,6 @@ impl BlockingWork {
         Self { leaving, puts, engine, most_kept_bytes, shard }
     }
 
-    /// The token that stops the turn: what a host that can stop the turn's code from outside it registers its own stop
-    /// with, through [`CancelToken::on_cancel`] (ADR-0072).
-    #[must_use]
-    pub const fn cancel_token(&self) -> &Arc<CancelToken> {
-        &self.leaving.cancel
-    }
-
     /// The actor whose turn it is.
     #[must_use]
     pub const fn actor(&self) -> Seated {

@@ -9,7 +9,6 @@ mod tests;
 
 use crate::{Call, Called, ToolImage, ToolOutput, ToolSheet, ToolSpec};
 use aethereal_actor::{Fault, Turn};
-use aethereal_data::config::Flagged;
 use aethereal_data::{Budget, EncodeError, Plain, Str, from_bytes, text, to_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -98,8 +97,8 @@ struct Route<A> {
 
 /// Typed dispatcher for an actor `A` serving [`Tooling`](crate::Tooling) calls.
 ///
-/// Register handlers with [`Self::tool`], [`Self::tool_with_budget`], [`Self::tool_flagged`], or [`Self::tool_spec`],
-/// publish [`Self::sheets`] when offering tools, and route incoming [`Call`] messages with [`Self::dispatch`].
+/// Register handlers with [`Self::tool`], [`Self::tool_with_budget`], or [`Self::tool_spec`], publish
+/// [`Self::sheets`] when offering tools, and route incoming [`Call`] messages with [`Self::dispatch`].
 pub struct ToolRouter<A> {
     routes: Vec<Route<A>>,
 }
@@ -159,20 +158,6 @@ impl<A> ToolRouter<A> {
         let sheet = ToolSheet::json::<In>(name, description, Out::output());
 
         self.insert_route(sheet, decode_budget_bytes, handler)
-    }
-
-    /// Registers a typed tool whose input derives `Flagged` for command-line flag parsing (ADR-0053), using
-    /// [`DEFAULT_DECODE_BUDGET_BYTES`].
-    #[must_use]
-    pub fn tool_flagged<In, Out>(self, name: Str, description: Str, handler: ToolHandler<A, In, Out>) -> Self
-    where
-        A: 'static,
-        In: Plain + Flagged + 'static,
-        Out: ToolResponse,
-    {
-        let sheet = ToolSheet::of::<In>(name, description, Out::output());
-
-        self.insert_route(sheet, DEFAULT_DECODE_BUDGET_BYTES, handler)
     }
 
     /// Registers a typed tool described by a [`ToolSpec`], using [`DEFAULT_DECODE_BUDGET_BYTES`].

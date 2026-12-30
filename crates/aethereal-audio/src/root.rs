@@ -1,6 +1,6 @@
-//! The `Audio` root actor, its protocol, and its boot configuration (ADR-0073 §1).
+//! The `Audio` root actor and its boot configuration (ADR-0073 §1).
 //!
-//! Every build sees [`Audio`], [`AudioProtocol`], and [`AudioConfig`], so WASM guests depend on `aethereal-audio`
+//! Every build sees [`Audio`] and [`AudioConfig`], so WASM guests depend on `aethereal-audio`
 //! without its `engine` feature and address `Audio` at its typed path with zero DSP or host code linked. Only builds
 //! with `engine` compile the actor handlers and DSP resources (ADR-0006, ADR-0059).
 
@@ -11,7 +11,7 @@ use crate::mail::{
 };
 use crate::mixer::{SetMasterBus, SetTrackStrip};
 use crate::score::{LoadScore, ScrubSlice, SetTransport};
-use aethereal_actor::{Given, Handle, Held, Later, Speaks, Subscribers, actor, protocol};
+use aethereal_actor::{Given, Handle, Held, Later, Speaks, Subscribers, actor};
 use aethereal_data::{Bound, Plain};
 use alloc::collections::BTreeMap;
 #[cfg(feature = "engine")]
@@ -64,7 +64,7 @@ pub struct LoadingReverb {
 
 /// The audio capability root actor (ADR-0073).
 ///
-/// Guests address `Audio` at `path::<Audio>(())` through [`AudioProtocol`]. The actor itself never runs audio DSP on
+/// Guests address `Audio` at `path::<Audio>(())`. The actor itself never runs audio DSP on
 /// actor turns: it forwards real-time musical commands over [`AudioBridge`], drains retired `Arc` assets and publishes
 /// [`AudioTelemetry`] on `Tick`, and dispatches instrument loads, reverb IR partitioning, and offline [`BounceWav`]
 /// renders to compute jobs.
@@ -79,29 +79,6 @@ pub struct Audio {
     pub pending_instruments: BTreeMap<u64, Held<LoadInstrumentOutcome>>,
     pub pending_reverbs: BTreeMap<u64, Held<LoadReverbOutcome>>,
 }
-
-/// Protocol spoken by [`Audio`].
-#[protocol(
-    CreateTrack(answers = TrackCreated),
-    RemoveTrack,
-    LoadInstrument(answers = LoadInstrumentOutcome),
-    UnloadInstrument,
-    LoadReverbIr(answers = LoadReverbOutcome),
-    NoteOn,
-    NoteOff,
-    Pedal,
-    AllNotesOff,
-    LoadScore,
-    SetTransport,
-    ScrubSlice,
-    SetTrackStrip,
-    SetMasterBus,
-    SubscribeTelemetry,
-    UnsubscribeTelemetry,
-    BounceWav(answers = BounceWavOutcome),
-    BounceAudio(answers = BounceAudioOutcome),
-)]
-pub struct AudioProtocol;
 
 #[actor(run(with = "engine"))]
 impl Audio {

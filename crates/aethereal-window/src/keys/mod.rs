@@ -57,12 +57,6 @@ impl KeySet {
             Self::Of(codes) => codes.iter().any(|held| held == code),
         }
     }
-
-    /// Whether it holds the typed [`KeyCode`].
-    #[must_use]
-    pub fn holds_code(&self, code: KeyCode) -> bool {
-        self.holds(code.as_str())
-    }
 }
 
 /// The `Keys` entries of the draw lists walked for a window's main frame, sent to the window's actor by the subscriber

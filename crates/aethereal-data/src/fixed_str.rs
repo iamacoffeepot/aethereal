@@ -9,7 +9,7 @@ use core::error::Error;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::ops::{Deref, Range};
-use core::str::{from_utf8, from_utf8_mut};
+use core::str::from_utf8;
 
 /// UTF-8 text of at most `N` bytes, held inline in `N` bytes and a length: no heap, `Copy` (ADR-0062).
 ///
@@ -181,14 +181,6 @@ impl<const N: usize> FixedStr<N> {
         room.copy_from_slice(text.as_bytes());
         self.len = len;
         Ok(())
-    }
-
-    /// The text, to change in place.
-    #[must_use]
-    pub fn as_mut_str(&mut self) -> &mut str {
-        let len = self.len();
-        // As in `as_str`, the bytes are always UTF-8.
-        from_utf8_mut(&mut self.bytes[..len]).unwrap_or_default()
     }
 
     /// Changes each ASCII letter to lowercase in place, leaving other characters as they are.

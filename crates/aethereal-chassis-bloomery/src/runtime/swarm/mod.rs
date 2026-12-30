@@ -19,8 +19,7 @@ mod tests;
 mod tools;
 
 pub use federation::{
-    FederatedArtifactRecord, FederatedArtifactStatus, PinnedBranchLinkRecord, mount_fulfilled_artifact_link,
-    mount_pinned_links_in_tree, pinned_mount_to_branch_link,
+    FederatedArtifactRecord, FederatedArtifactStatus, PinnedBranchLinkRecord, pinned_mount_to_branch_link,
 };
 pub use fences::{
     build_slot_system_prompt, build_swarm_session_opened, expected_session_tool_names, session_stage_for_fence,

@@ -6,7 +6,7 @@ use crate::runtime::swarm::{
     SwarmOutboundArtifactRequest,
 };
 use aethereal_actor::{Fault, Held, Reply, Turn};
-use aethereal_bloomery_journal::{Blob, ErasedRef, HeadRef, ProjectId, Ref, StageId as WorkspaceStageId, SwarmRunId};
+use aethereal_bloomery_journal::{Blob, ErasedRef, HeadRef, ProjectId, StageId as WorkspaceStageId, SwarmRunId};
 use aethereal_bloomery_stage::{
     StageArtifactRequest, StageArtifactRequestStatus, blueprint_display_label, build_blueprint_graph,
 };
@@ -14,9 +14,8 @@ use aethereal_bloomery_swarm::{
     ArtifactRequestId, NodeId, OracleRef, PinnedMount, PinnedMountKind, SwarmArtifactRequested, SwarmBlueprint,
     SwarmBoardPosted, SwarmRunStarted, short_digest_hex,
 };
-use aethereal_bloomery_tree::{BranchLink, LinkTarget, Tree, TreeError, TreePath, TreeRead, TreeWrite, put_link};
+use aethereal_bloomery_tree::{BranchLink, LinkTarget, Tree, TreePath};
 use aethereal_data::{Digest, Kind, KindId, Plain, Str, text};
-use core::fmt::Display;
 
 /// Durable lifecycle state of one federated cross-project [`ArtifactRequest`](FederatedArtifactRecord).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -122,51 +121,6 @@ pub fn pinned_mount_to_branch_link(mount: &PinnedMount) -> Result<(TreePath, Bra
     Ok((local_path, link))
 }
 
-/// Mounts every [`PinnedMount`] as an immutable `Node::Link(BranchLink { follow: false })` inside `base_tree` without
-/// mutating any upstream project's tree. Subsequent writes beneath any mounted path fail closed with
-/// [`TreeError::ReadOnlyLink`].
-pub fn mount_pinned_links_in_tree<S: TreeRead + TreeWrite>(
-    store: &mut S,
-    base_tree: Ref<Tree>,
-    mounts: &[PinnedMount],
-) -> Result<Ref<Tree>, Str>
-where
-    S::Error: Display,
-{
-    let mut current = base_tree;
-    for mount in mounts {
-        let (local_path, link) = pinned_mount_to_branch_link(mount)?;
-        current = put_link(store, current, &local_path, link).map_err(|error| format_tree_error(&error))?;
-    }
-    Ok(current)
-}
-
-/// Mounts a fulfilled federated artifact as an immutable read-only `Node::Link(BranchLink { follow: false })` inside
-/// `base_tree`, preserving `ReadOnlyLink` write-fencing on the mounted subtree or blob.
-pub fn mount_fulfilled_artifact_link<S: TreeRead + TreeWrite>(
-    store: &mut S,
-    base_tree: Ref<Tree>,
-    mount_path: &str,
-    source_project: ProjectId,
-    source_path: Option<&str>,
-    fulfilled_digest: Digest,
-    kind: PinnedMountKind,
-) -> Result<(Ref<Tree>, BranchLink), Str>
-where
-    S::Error: Display,
-{
-    let mount = PinnedMount {
-        mount_path: Str::copy_str(mount_path),
-        source_project,
-        source_path: source_path.map(Str::copy_str),
-        pinned_digest: fulfilled_digest,
-        kind,
-    };
-    let (local_path, link) = pinned_mount_to_branch_link(&mount)?;
-    let next_tree = put_link(store, base_tree, &local_path, link.clone()).map_err(|error| format_tree_error(&error))?;
-    Ok((next_tree, link))
-}
-
 fn link_target_from_digest(digest: Digest, kind: PinnedMountKind) -> Result<LinkTarget, Str> {
     match kind {
         PinnedMountKind::Tree => {
@@ -180,10 +134,6 @@ fn link_target_from_digest(digest: Digest, kind: PinnedMountKind) -> Result<Link
             Ok(LinkTarget::Blob(blob_ref))
         }
     }
-}
-
-fn format_tree_error<E: Display>(error: &TreeError<E>) -> Str {
-    text!("failed to mount read-only pinned BranchLink: {error}")
 }
 
 /// Folds a durable [`SwarmArtifactRequested`] journal event into [`SwarmDirector`]'s cross-project inbox table so

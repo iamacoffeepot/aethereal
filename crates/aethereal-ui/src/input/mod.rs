@@ -244,11 +244,6 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
         &self.laid
     }
 
-    /// Where its border box starts in its screen's physical pixels.
-    pub const fn screen_origin(&self) -> Vec2 {
-        self.origin
-    }
-
     /// Converts a widget-local physical pixel coordinate `at` (as [`Pointing`] delivers) into screen-logical
     /// coordinates.
     pub fn screen_logical(&self, at: Vec2) -> Vec2 {

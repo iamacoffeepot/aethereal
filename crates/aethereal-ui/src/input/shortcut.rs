@@ -41,9 +41,6 @@ impl ShortcutModifiers {
     /// Platform primary command modifier combined with Shift.
     pub const PRIMARY_SHIFT: Self = Self { primary: true, shift: true, ..Self::NONE };
 
-    /// Platform primary command modifier combined with Alt / Option.
-    pub const PRIMARY_ALT: Self = Self { primary: true, alt: true, ..Self::NONE };
-
     /// Shift modifier alone.
     pub const SHIFT: Self = Self { shift: true, ..Self::NONE };
 
@@ -128,12 +125,6 @@ impl Shortcut {
         Self { code: FixedStr::from_static(code), modifiers }
     }
 
-    /// Constructs a shortcut from a typed [`KeyCode`] and explicit [`ShortcutModifiers`].
-    #[must_use]
-    pub const fn from_code(code: KeyCode, modifiers: ShortcutModifiers) -> Self {
-        Self::new(code.as_str(), modifiers)
-    }
-
     /// An unmodified single-key shortcut (e.g. `Shortcut::key("Space")`).
     #[must_use]
     pub const fn key(code: &'static str) -> Self {
@@ -150,12 +141,6 @@ impl Shortcut {
     #[must_use]
     pub const fn primary_shift(code: &'static str) -> Self {
         Self::new(code, ShortcutModifiers::PRIMARY_SHIFT)
-    }
-
-    /// A platform-primary + Alt shortcut (e.g. `Shortcut::primary_alt("KeyF")`).
-    #[must_use]
-    pub const fn primary_alt(code: &'static str) -> Self {
-        Self::new(code, ShortcutModifiers::PRIMARY_ALT)
     }
 
     /// A Shift-modified shortcut (e.g. `Shortcut::shift("Tab")`).
@@ -369,15 +354,6 @@ impl<A> ShortcutMap<A> {
 
         codes
     }
-
-    /// Formats the shortcut hint for the first binding matching `action` in `style`.
-    #[must_use]
-    pub fn hint_for(&self, action: &A, style: ShortcutStyle) -> Option<Str>
-    where
-        A: PartialEq,
-    {
-        self.bindings.iter().find(|binding| &binding.action == action).map(|binding| binding.shortcut.label(style))
-    }
 }
 
 /// Human-readable display label for a W3C physical key code under `style`.
@@ -427,8 +403,8 @@ fn display_key_code(code: &str, style: ShortcutStyle) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shortcut, ShortcutMap, ShortcutModifiers, ShortcutStyle};
-    use crate::input::{Held, Key, KeyCode};
+    use super::{Shortcut, ShortcutMap, ShortcutStyle};
+    use crate::input::{Held, Key};
     use aethereal_data::{Str, text};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,7 +447,7 @@ mod tests {
         let redo = Shortcut::primary_shift("KeyZ");
         let reset = Shortcut::alt("KeyR");
         let palette = Shortcut::primary("KeyK");
-        let enter = Shortcut::from_code(KeyCode::Enter, ShortcutModifiers::PRIMARY);
+        let enter = Shortcut::primary("Enter");
         let escape = Shortcut::key("Escape");
         let digit = Shortcut::primary("Digit1");
         let unknown = Shortcut::key("MediaPlayPause");
@@ -508,7 +484,6 @@ mod tests {
             map.resolve(&key("KeyZ", Held { control: true, shift: true, ..Held::default() })),
             Some(&StudioAction::Redo)
         );
-        assert_eq!(map.hint_for(&StudioAction::CommandPalette, ShortcutStyle::Mac), Some(text!("⌘K")));
 
         let mut repeated = key("Space", Held::default());
         repeated.repeat = true;

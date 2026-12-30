@@ -1,7 +1,7 @@
 //! Git's Smart HTTP protocol, version 0 (ADR-0068): the bytes a fetch and a push send and receive, framed and parsed
 //! in pure Rust, with no I/O of their own.
 //!
-//! Every message is a stream of [`PktLine`]s ([`write_pkt_line`], [`read_pkt_line`], [`parse_pkt_lines`]). A client
+//! Every message is a stream of [`PktLine`]s ([`write_pkt_line`], [`read_pkt_line`]). A client
 //! first reads the ref advertisement of a [`Service`] ([`parse_ref_advertisement`]). A fetch then posts an
 //! [`UploadPackRequest`] ([`encode_upload_pack_request`]) and reads the pack from the [`UploadPackResponse`]
 //! ([`parse_upload_pack_response`]); a push posts a [`ReceivePackRequest`] of [`RefUpdate`]s and a pack
@@ -18,7 +18,7 @@ mod side_band;
 mod upload_pack;
 
 pub use error::WireError;
-pub use pkt_line::{MAX_DATA_BYTES, PktLine, parse_pkt_lines, read_pkt_line, write_delim, write_flush, write_pkt_line};
+pub use pkt_line::{MAX_DATA_BYTES, PktLine, read_pkt_line, write_flush, write_pkt_line};
 pub use receive_pack::{
     ReceivePackRequest, RefStatus, RefUpdate, ReportStatus, UnpackStatus, encode_receive_pack_request,
     parse_receive_pack_response,

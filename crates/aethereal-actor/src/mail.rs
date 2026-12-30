@@ -207,8 +207,7 @@ impl<'a> Mail<'a> {
     }
 
     /// The mail's contents, when it is of kind `K`; nothing when it is of another kind. It is read where no actor reads
-    /// it, as a harness does, so a protocol reference in it is refused: an actor reads mail with `turn.read_mail`, which
-    /// proves each one as it reads it (ADR-0054).
+    /// it, as a harness does, so a protocol reference in it is refused (ADR-0054).
     ///
     /// Mail can arrive as bytes a guest wrote, so bytes that do not decode as the kind they claim are an error.
     pub fn read<K: Kind + Decode<Actors>>(&self) -> Result<Option<K>, DecodeError> {

@@ -98,9 +98,4 @@ impl Standings {
     pub fn head(&self, kind: &KindName) -> Option<&HeadMoves> {
         self.heads.iter().find(|head| head.kind == *kind)
     }
-
-    /// The groups that have not moved whose guest it names is of the kind `kind`.
-    pub fn behind_of<'a>(&'a self, kind: &'a KindName) -> impl Iterator<Item = &'a Behind> + 'a {
-        self.behind.iter().filter(move |behind| behind.kind == *kind)
-    }
 }

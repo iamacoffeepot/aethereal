@@ -24,20 +24,6 @@ impl Mat4 {
         ],
     };
 
-    /// Builds a matrix from sixteen floats in column-major order. Column 0 is the first four floats,
-    /// column 1 the next four.
-    #[inline]
-    pub const fn from_columns_array(components: [f32; 16]) -> Self {
-        Self {
-            columns: [
-                Vec4::new(components[0], components[1], components[2], components[3]),
-                Vec4::new(components[4], components[5], components[6], components[7]),
-                Vec4::new(components[8], components[9], components[10], components[11]),
-                Vec4::new(components[12], components[13], components[14], components[15]),
-            ],
-        }
-    }
-
     /// Returns the sixteen floats in column-major order.
     #[inline]
     #[must_use]
@@ -399,18 +385,22 @@ mod tests {
     // Tripwire: transpose layout with sixteen distinct entries.
     #[test]
     fn transpose_swaps_rows_and_columns() {
-        let matrix = Mat4::from_columns_array([
-            1.0, 2.0, 3.0, 4.0, //
-            5.0, 6.0, 7.0, 8.0, //
-            9.0, 10.0, 11.0, 12.0, //
-            13.0, 14.0, 15.0, 16.0, //
-        ]);
-        let expected = Mat4::from_columns_array([
-            1.0, 5.0, 9.0, 13.0, //
-            2.0, 6.0, 10.0, 14.0, //
-            3.0, 7.0, 11.0, 15.0, //
-            4.0, 8.0, 12.0, 16.0, //
-        ]);
+        let matrix = Mat4 {
+            columns: [
+                Vec4::new(1.0, 2.0, 3.0, 4.0),
+                Vec4::new(5.0, 6.0, 7.0, 8.0),
+                Vec4::new(9.0, 10.0, 11.0, 12.0),
+                Vec4::new(13.0, 14.0, 15.0, 16.0),
+            ],
+        };
+        let expected = Mat4 {
+            columns: [
+                Vec4::new(1.0, 5.0, 9.0, 13.0),
+                Vec4::new(2.0, 6.0, 10.0, 14.0),
+                Vec4::new(3.0, 7.0, 11.0, 15.0),
+                Vec4::new(4.0, 8.0, 12.0, 16.0),
+            ],
+        };
         assert_eq!(matrix.transpose(), expected);
     }
 

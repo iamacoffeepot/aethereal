@@ -78,7 +78,6 @@ pub struct FlightRecorder {
     pending: Vec<TurnRecord>,
     threshold_nanos: u64,
     cooldown_nanos: u64,
-    freeze_limit: Option<u64>,
     last_freeze: Option<LastFreeze>,
     total_stalls: u64,
     frozen_stalls: u64,
@@ -112,7 +111,6 @@ impl FlightRecorder {
             pending: Vec::new(),
             threshold_nanos: DEFAULT_STALL_THRESHOLD_NANOS,
             cooldown_nanos: DEFAULT_STALL_COOLDOWN_NANOS,
-            freeze_limit: None,
             last_freeze: None,
             total_stalls: 0,
             frozen_stalls: 0,
@@ -129,11 +127,6 @@ impl FlightRecorder {
     /// Sets the freeze cooldown in nanoseconds; within cooldown, only a strictly worse stall freezes a snapshot.
     pub const fn set_cooldown_nanos(&mut self, cooldown_nanos: u64) {
         self.cooldown_nanos = cooldown_nanos;
-    }
-
-    /// Sets an optional lifetime cap on the total number of stall snapshots frozen (`None` for unlimited).
-    pub const fn set_freeze_limit(&mut self, limit: Option<u64>) {
-        self.freeze_limit = limit;
     }
 
     /// Stages one worker's recorded turns from `step`, emptying `batch` while keeping its capacity for reuse.
@@ -183,12 +176,9 @@ impl FlightRecorder {
         self.pending.clear();
     }
 
-    /// Returns whether a stalled step at `now` with `severity_nanos` should freeze a snapshot under the lifetime cap
-    /// and freeze cooldown.
+    /// Returns whether a stalled step at `now` with `severity_nanos` should freeze a snapshot under the freeze
+    /// cooldown.
     fn should_freeze(&self, now: Time, severity_nanos: u64) -> bool {
-        if self.freeze_limit.is_some_and(|limit| self.frozen_stalls >= limit) {
-            return false;
-        }
         let Some(last) = self.last_freeze else {
             return true;
         };

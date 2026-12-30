@@ -97,15 +97,6 @@ impl StageId {
         }
     }
 
-    /// Default human display title when no custom title is set.
-    #[must_use]
-    pub fn default_title(self) -> Str {
-        match self {
-            Self::Void => Str::from_static("Void"),
-            Self::Project(project) => project.codename(),
-        }
-    }
-
     /// Substrate-only `CorkBoard` pin name when this stage is a project, or `None` for Void.
     #[must_use]
     pub fn pin_label(self) -> Option<Str> {
@@ -335,7 +326,7 @@ impl Key for HeadRef {}
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentId, HeadRef, ProjectId, StageId, SwarmRunId};
+    use super::{AgentId, HeadRef, ProjectId, SwarmRunId};
     use aethereal_data::Str;
     use alloc::collections::BTreeSet;
 
@@ -345,7 +336,6 @@ mod tests {
         assert_eq!(ProjectId::new(1).codename().as_str(), "Bubble Shiba");
         assert_eq!(ProjectId::new(6).codename().as_str(), "Velvet Finch");
         assert_ne!(ProjectId::new(6).codename().as_str(), "Stage 6");
-        assert_eq!(StageId::Void.default_title().as_str(), "Void");
 
         let mut seen = BTreeSet::new();
         for number in 1..=600_u32 {

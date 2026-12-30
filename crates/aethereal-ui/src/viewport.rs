@@ -70,19 +70,6 @@ pub enum ViewportAction {
     Release(Release),
 }
 
-impl ViewportAction {
-    /// Builds a [`CreateFrame`] spec when this action is [`ViewportAction::Create`].
-    #[must_use]
-    pub fn into_create_frame(self, targets: Vec<TargetSpec>, passes: Vec<PassSpec>) -> Option<CreateFrame> {
-        match self {
-            Self::Create { size, format, .. } => {
-                Some(CreateFrame { ends: Ends::Texture { size, format }, targets, passes })
-            }
-            Self::Release(_) => None,
-        }
-    }
-}
-
 /// Outcome of delivering a [`Framed`] renderer reply into [`OffscreenViewport::on_framed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ViewportReply {
@@ -134,17 +121,6 @@ impl OffscreenViewport {
             last_refusal: None,
             torn_down: false,
         }
-    }
-
-    /// Sets the maximum physical width and height in pixels (clamped to at least 1).
-    #[must_use]
-    pub const fn with_max_dimension_pixels(mut self, max_dimension_pixels: u32) -> Self {
-        self.max_dimension_pixels = if max_dimension_pixels == 0 {
-            1
-        } else {
-            max_dimension_pixels
-        };
-        self
     }
 
     /// The texture format used for created offscreen frames.

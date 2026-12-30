@@ -2,10 +2,10 @@
 //! checked against the table as a cast is, and a reference to a guest relies on it, held by the actor that read it
 //! (ADR-0054).
 
-use super::{Asked, Doing, Seat, Turning, has_ended};
+use super::{Asked, Turning, has_ended};
 use crate::decoded::{Decoded, Refs, unkept};
-use crate::{Actors, DeclaredRef, Effect, Guard, HolderSet, Listing, Mail, Reliant, SeatNumber, Seated, Table};
-use aethereal_data::{ActorId, Decode, DecodeError, Kind, KindId, Schema};
+use crate::{DeclaredRef, Effect, HolderSet, Listing, Reliant, SeatNumber, Seated, Table};
+use aethereal_data::{ActorId, DecodeError, Schema};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -147,18 +147,6 @@ impl Turning<'_> {
     }
 }
 
-impl Seat<'_> {
-    /// What `read` reads, a value of `T`, handed what it does with each protocol reference it reads, as
-    /// [`read_proven`] does, held by this actor.
-    ///
-    /// # Errors
-    ///
-    /// What [`read_proven`] fails with.
-    fn proven<T: Schema>(&mut self, read: impl FnOnce(Refs<'_>) -> Result<T, DecodeError>) -> Result<T, DecodeError> {
-        read_proven((self.me, self.table), (self.held.reborrow(), self.asked), read)
-    }
-}
-
 /// What `read` reads, a value of `T`, in a turn of the actor `me`, which reads `table`, handed what it does with each
 /// protocol reference it reads: each noted in `asked`, and proven once the value is read, as [`prove`] proves it, held
 /// by `me` in what it holds of its proofs, `held`, and asked for among the turn's effects; or, in a guest's code, whose
@@ -188,23 +176,4 @@ fn read_proven<T: Schema>(
     prove(noted, (me, table), (stood_seats, &mut buffers.effects), held)?;
 
     Ok(value)
-}
-
-impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
-    /// The contents of `mail`, when it is of kind `K`, each protocol reference in them proven as this actor reads it,
-    /// as a cast proves one, and held by this actor: what a fallback reads the mail it is handed with (ADR-0054).
-    /// Nothing when it is of another kind.
-    ///
-    /// # Errors
-    ///
-    /// Why the bytes do not read as `K`, as mail that does not read is its sender's fault, and
-    /// [`DecodeError::Refused`] when a reference's actor's type does not keep its protocol.
-    pub fn read_mail<K: Kind + Decode<Actors>>(&mut self, mail: &Mail<'_>) -> Result<Option<K>, DecodeError> {
-        let is_kind = mail.kind() == KindId::of::<K>();
-        if !is_kind {
-            return Ok(None);
-        }
-
-        self.seat.proven(|refs| mail.contents(refs)).map(Some)
-    }
 }

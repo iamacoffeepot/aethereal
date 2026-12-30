@@ -351,20 +351,6 @@ impl ScriptedFilePicker {
         }
     }
 
-    /// Creates a scripted picker with queued answers for both [`PickFile`] and [`SaveFile`].
-    #[must_use]
-    pub fn with_pick_and_save_answers(
-        pick_answers: impl IntoIterator<Item = FilePicked>,
-        save_answers: impl IntoIterator<Item = FileSaved>,
-    ) -> Self {
-        Self {
-            answers: Mutex::new(pick_answers.into_iter().collect()),
-            requests: Mutex::new(Vec::new()),
-            save_answers: Mutex::new(save_answers.into_iter().collect()),
-            save_requests: Mutex::new(Vec::new()),
-        }
-    }
-
     /// Returns a snapshot of every [`PickFile`] request handled so far, in order.
     #[must_use]
     pub fn recorded(&self) -> Vec<PickFile> {

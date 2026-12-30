@@ -106,7 +106,7 @@ fn scroll_offset_pixels(screen: &Screen, path: &KeyPath) -> f32 {
 
 #[test]
 fn state_open_close_step_zoom_pan_and_fit_lifecycle() {
-    // Catches broken index clamping, single-item helper, zoom bounds, pan reset on step/fit toggle, or non-finite inputs.
+    // Catches broken index clamping, single-item helper, zoom bounds, or a pan kept across a step or a fit toggle.
     let mut state = LightboxState::default();
     assert!(!state.is_open());
     assert_eq!(state.counter_label().as_str(), "0 / 0");
@@ -128,27 +128,24 @@ fn state_open_close_step_zoom_pan_and_fit_lifecycle() {
     assert_eq!(state.counter_label().as_str(), "3 / 3");
     assert!(state.can_step_prev());
     assert!(!state.can_step_next());
-    assert_eq!(state.step_next(), None);
 
-    let _ = state.zoom_by(2.0);
+    state.apply(LightboxAction::ZoomChanged(2.0));
     assert!((state.zoom - 2.0).abs() < 1.0e-5);
-    let _ = state.pan_by(Vec2::new(40.0, -25.0));
+    state.apply(LightboxAction::Panned(Vec2::new(40.0, -25.0)));
     assert_eq!(state.pan, Vec2::new(40.0, -25.0));
 
-    assert_eq!(state.step_prev(), Some(1));
+    state.apply(LightboxAction::Stepped(1));
     assert_eq!(state.pan, Vec2::ZERO, "stepping must reset pan");
     assert_eq!(state.counter_label().as_str(), "2 / 3");
 
-    let _ = state.zoom_by(100.0);
+    state.apply(LightboxAction::ZoomChanged(100.0));
     assert_eq!(state.zoom, LIGHTBOX_MAX_ZOOM);
-    let _ = state.zoom_by(0.0001);
+    state.apply(LightboxAction::ZoomChanged(0.0001));
     assert_eq!(state.zoom, LIGHTBOX_MIN_ZOOM);
-    let _ = state.zoom_by(f32::NAN);
-    assert_eq!(state.zoom, LIGHTBOX_MIN_ZOOM);
-    let _ = state.zoom_by(-2.0);
+    state.apply(LightboxAction::ZoomChanged(f32::NAN));
     assert_eq!(state.zoom, LIGHTBOX_MIN_ZOOM);
 
-    let _ = state.pan_by(Vec2::new(30.0, 20.0));
+    state.apply(LightboxAction::Panned(Vec2::new(30.0, 20.0)));
     state.set_fit_mode(LightboxFitMode::ActualPixels);
     assert_eq!(state.fit_mode, LightboxFitMode::ActualPixels);
     assert_eq!(state.zoom, 1.0);
