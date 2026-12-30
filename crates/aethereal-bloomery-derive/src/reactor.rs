@@ -1,59 +1,12 @@
-//! Typed handler attribute macros for `aethereal-bloomery-reactor`: `#[view]` and `#[reactor]` (ADR-0065).
-//!
-//! Mirroring `#[actor]`, handler methods annotated with `#[on]` (or `#[on(artifact)]`) derive `Subscribes` directly
-//! from their typed parameter signatures and wire `fold` / `react` through the single evolution-aware typed dispatcher.
+//! Typed handler attribute macro implementations for `#[view]` and `#[reactor]` (ADR-0065).
 
-use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{
-    Attribute, FnArg, GenericArgument, ImplItem, ImplItemFn, ItemImpl, LitStr, PathArguments, Token, Type,
-    parse_macro_input,
-};
+use syn::{Attribute, FnArg, GenericArgument, ImplItem, ImplItemFn, ItemImpl, LitStr, PathArguments, Token, Type};
 
-/// Generates `impl View` and `impl OnFold<...>` for every `#[on]` method in an `impl` block (ADR-0065).
-///
-/// Arguments:
-/// - `name = "view.name"` (required)
-/// - `query = QueryType` (required)
-/// - `answer = AnswerType` (required)
-/// - `doc = "summary"` (optional)
-///
-/// Method attributes inside the `impl` block:
-/// - `#[on]` on `fn(&mut self, event: E [, entry: &Entry [, env: &mut ViewEnv]]) -> Result<(), FaultError>` (sync or async)
-/// - `#[on(artifact)]` on `fn(&mut self, reference: Ref<A> [, entry: &Entry [, env: &mut ViewEnv]]) -> Result<(), FaultError>`
-/// - `#[query]` on `fn(&self, query: &Q) -> Result<A, FaultError>` (required)
-/// - `#[snapshot]` on `fn(&self) -> Option<Vec<u8>>` (optional)
-/// - `#[restore]` on `fn(&mut self, bytes: &[u8]) -> Result<(), FaultError>` (optional)
-#[proc_macro_attribute]
-pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let args = parse_macro_input!(attr as ViewArgs);
-    let impl_block = parse_macro_input!(item as ItemImpl);
-    expand_view(args, impl_block).unwrap_or_else(syn::Error::into_compile_error).into()
-}
-
-/// Generates `impl Reactor` and `impl OnReaction<...>` for every `#[on]` method in an `impl` block (ADR-0065).
-///
-/// Arguments:
-/// - `name = "reactor.name"` (required)
-/// - `reads = (ViewA, ViewB)` (optional, defaults to `()`)
-/// - `emits = (Event<E>, ...)` (optional, defaults to `()`)
-/// - `config = ConfigType` (optional, defaults to `()`)
-/// - `doc = "summary"` (optional)
-///
-/// Method attributes inside the `impl` block:
-/// - `#[on]` on `fn(&self, event: E [, entry: &Entry], env: &mut ReactorEnv<...>) -> Result<(), FaultError>` (sync or async)
-/// - `#[on(artifact)]` on `fn(&self, reference: Ref<A> [, entry: &Entry], env: &mut ReactorEnv<...>) -> Result<(), FaultError>`
-#[proc_macro_attribute]
-pub fn reactor(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let args = parse_macro_input!(attr as ReactorArgs);
-    let impl_block = parse_macro_input!(item as ItemImpl);
-    expand_reactor(args, impl_block).unwrap_or_else(syn::Error::into_compile_error).into()
-}
-
-struct ViewArgs {
+pub(crate) struct ViewArgs {
     name: LitStr,
     doc: Option<LitStr>,
     query: Type,
@@ -116,7 +69,7 @@ impl Parse for ViewArgs {
     }
 }
 
-struct ReactorArgs {
+pub(crate) struct ReactorArgs {
     name: LitStr,
     doc: Option<LitStr>,
     reads: Option<Type>,
@@ -289,7 +242,7 @@ fn tuple_type(items: &[TokenStream2]) -> TokenStream2 {
     }
 }
 
-fn expand_view(args: ViewArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
+pub(crate) fn expand_view(args: ViewArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
     if impl_block.trait_.is_some() {
         return Err(syn::Error::new(impl_block.span(), "`#[view]` belongs on an inherent `impl MyView { ... }` block"));
     }
@@ -399,7 +352,7 @@ fn expand_view(args: ViewArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStr
     })
 }
 
-fn expand_reactor(args: ReactorArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
+pub(crate) fn expand_reactor(args: ReactorArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
     if impl_block.trait_.is_some() {
         return Err(syn::Error::new(
             impl_block.span(),

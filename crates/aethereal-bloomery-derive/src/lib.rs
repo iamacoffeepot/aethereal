@@ -1,0 +1,65 @@
+//! Procedural attribute macros for Bloomery guests:
+//!
+//! - `#[view]` and `#[reactor]` (ADR-0065): typed `#[on]` handler dispatch for `aethereal-bloomery-reactor`.
+//! - `#[stage]` (Bloomery ADR-0009): stacked attribute above `#[actor(...)]` unifying `Stage`, `with(stage)`,
+//!   `guest!(...)`, and the `bloomery.stages` custom section for `aethereal-bloomery-stage`.
+
+mod reactor;
+mod stage;
+
+use proc_macro::TokenStream;
+use syn::{ItemImpl, parse_macro_input};
+
+/// Generates `impl View` and `impl OnFold<...>` for every `#[on]` method in an `impl` block (ADR-0065).
+///
+/// Arguments:
+/// - `name = "view.name"` (required)
+/// - `query = QueryType` (required)
+/// - `answer = AnswerType` (required)
+/// - `doc = "summary"` (optional)
+///
+/// Method attributes inside the `impl` block:
+/// - `#[on]` on `fn(&mut self, event: E [, entry: &Entry [, env: &mut ViewEnv]]) -> Result<(), FaultError>` (sync or async)
+/// - `#[on(artifact)]` on `fn(&mut self, reference: Ref<A> [, entry: &Entry [, env: &mut ViewEnv]]) -> Result<(), FaultError>`
+/// - `#[query]` on `fn(&self, query: &Q) -> Result<A, FaultError>` (required)
+/// - `#[snapshot]` on `fn(&self) -> Option<Vec<u8>>` (optional)
+/// - `#[restore]` on `fn(&mut self, bytes: &[u8]) -> Result<(), FaultError>` (optional)
+#[proc_macro_attribute]
+pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as reactor::ViewArgs);
+    let impl_block = parse_macro_input!(item as ItemImpl);
+    reactor::expand_view(args, impl_block).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Generates `impl Reactor` and `impl OnReaction<...>` for every `#[on]` method in an `impl` block (ADR-0065).
+///
+/// Arguments:
+/// - `name = "reactor.name"` (required)
+/// - `reads = (ViewA, ViewB)` (optional, defaults to `()`)
+/// - `emits = (Event<E>, ...)` (optional, defaults to `()`)
+/// - `config = ConfigType` (optional, defaults to `()`)
+/// - `doc = "summary"` (optional)
+#[proc_macro_attribute]
+pub fn reactor(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as reactor::ReactorArgs);
+    let impl_block = parse_macro_input!(item as ItemImpl);
+    reactor::expand_reactor(args, impl_block).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Unifies a Bloomery `Stage` declaration with its `#[actor(...)]` block (Bloomery ADR-0009).
+///
+/// Arguments:
+/// - `label = "..."` (required): static display label embedded in `bloomery.stages`.
+/// - `input = Type` (optional, defaults to `()`): typed `Stage::Input` (`()`, any `Kind`, `AssetBundle<T>`, or `Extension<T>`).
+/// - `probe_pin` (optional): sets `const SUPPORTS_PROBE_PIN: bool = true;`.
+/// - `helpers(HelperA, HelperB)` (optional): internal helper actors exported alongside this stage in `guest!(...)`
+///   without appearing in `bloomery.stages`.
+/// - `bundle = false` (optional): omit the crate-level `stages!(...)` emission (for multi-stage `.wasm` crates that
+///   call `stages!(StageA, StageB; helpers: ...)` once at crate root).
+/// - `crate = path` (optional): override the `aethereal_bloomery_stage` crate path (used in internal tests).
+#[proc_macro_attribute]
+pub fn stage(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as stage::StageArgs);
+    let item = parse_macro_input!(item as ItemImpl);
+    stage::expand(args, item).unwrap_or_else(syn::Error::into_compile_error).into()
+}

@@ -59,8 +59,8 @@ mod verify;
 mod view;
 mod wire;
 
+pub use aethereal_bloomery_derive::{reactor, view};
 pub use aethereal_bloomery_program::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
-pub use aethereal_bloomery_reactor_derive::{reactor, view};
 pub use contract::{
     AnyRequest, Artifact, At, ConfigForm, ConfigSpec, Deliverable, DispatchFold, DispatchReaction, Emission,
     EmissionItem, EmissionSet, Event, ListsEmission, ListsView, MovesHead, OnFold, OnReaction, Request, SchemaLookup,
