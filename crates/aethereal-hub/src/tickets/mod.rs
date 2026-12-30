@@ -1,6 +1,6 @@
 //! Hub visual tickets capability: persists paint-annotated screenshots, vector markup, reproducibility context, labels,
 //! written tickets, and discussion comments from trusted engines, keeping every file through `Files` in its `Save`
-//! namespace, syncs live updates to linked engines, and serves a pull/update MCP API (`list_tickets`, `read_ticket`,
+//! mount, syncs live updates to linked engines, and serves a pull/update MCP API (`list_tickets`, `read_ticket`,
 //! `update_ticket`, `delete_ticket`) on both the owner's and sessions' ports.
 
 mod bridge;
@@ -19,7 +19,7 @@ use aethereal_actor::{
     path,
 };
 use aethereal_data::{Bound, Plain, Str, text};
-use aethereal_files::{FileRead, FileRemoved, FileWritten, Files, Namespace, ReadFile, RemoveFile, WriteFile, Writes};
+use aethereal_files::{FileRead, FileRemoved, FileWritten, Files, Mount, ReadFile, RemoveFile, WriteFile, Writes};
 use aethereal_link::{TicketAction, TicketComment, TicketEvent, TicketJoined, TicketRow, TicketStatus, Ticketed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use core::mem;
@@ -212,7 +212,7 @@ enum Waiting {
 }
 
 /// Root actor owning the hub's persistent visual tickets store and live engine subscriptions. It keeps its files in
-/// `Files`' `Save` namespace ([`saves`]), reads its index as it begins, and answers nothing until it has: an index that
+/// `Files`' `Save` mount ([`saves`]), reads its index as it begins, and answers nothing until it has: an index that
 /// is not there starts it empty, and one that cannot be taken in fails it, as a root that fails while the program boots
 /// stops the program (ADR-0029), before it writes anything.
 #[derive(Bound)]
@@ -244,7 +244,7 @@ impl<H: Host> Bootstrap<H> for Tickets {
 impl Tickets {
     /// Reads its index through `Files`.
     fn begin(settings: TicketsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let index = ReadFile { namespace: Namespace::Save, path: saves::INDEX };
+        let index = ReadFile { mount: Mount::save(), path: saves::INDEX };
         turn.to(path::<Files>(())).ask(&index, &Reading::Index)?;
 
         Ok(Self {
@@ -623,7 +623,7 @@ impl Tickets {
         let request = self.next_read;
         self.next_read += 1;
         self.reads.insert(request, waiting);
-        let read = ReadFile { namespace: Namespace::Save, path: saves::image(id)? };
+        let read = ReadFile { mount: Mount::save(), path: saves::image(id)? };
         turn.to(path::<Files>(())).ask(&read, &Reading::Image { request })?;
 
         Ok(())
@@ -689,7 +689,7 @@ impl Tickets {
             return Ok(TicketDeleted::Missing);
         };
         if row.image_bytes > 0 {
-            let remove = RemoveFile { namespace: Namespace::Save, path: saves::image(id)? };
+            let remove = RemoveFile { mount: Mount::save(), path: saves::image(id)? };
             turn.to(path::<Files>(())).ask(&remove, &Removing { id })?;
         }
         self.write_index(turn)?;
@@ -714,7 +714,7 @@ impl Tickets {
             turn.log(Level::Error, "the engine has no room for the tickets' index, so it is not written");
             return Ok(());
         };
-        let write = WriteFile { namespace: Namespace::Save, path: saves::INDEX, bytes, how: Writes::Whole };
+        let write = WriteFile { mount: Mount::save(), path: saves::INDEX, bytes, how: Writes::Whole };
         turn.to(path::<Files>(())).ask(&write, &Persisting::Index)?;
 
         Ok(())
@@ -735,7 +735,7 @@ impl Tickets {
 
 /// Writes `png`, the screenshot of the ticket numbered `id`, through `Files`.
 fn write_image<F: Guard<Tickets>>(id: u64, png: Bytes, turn: &mut Turn<'_, Tickets, F>) -> Result<(), Fault> {
-    let write = WriteFile { namespace: Namespace::Save, path: saves::image(id)?, bytes: png, how: Writes::Whole };
+    let write = WriteFile { mount: Mount::save(), path: saves::image(id)?, bytes: png, how: Writes::Whole };
     turn.to(path::<Files>(())).ask(&write, &Persisting::Image { id })?;
 
     Ok(())

@@ -4,7 +4,7 @@
 use crate::clock::wall_time_of;
 use aethereal_actor::{Pool, WallTime};
 use aethereal_data::FilePath;
-use aethereal_files::{ByteRange, FileEntry, FileStat, Namespace};
+use aethereal_files::{ByteRange, Code, FileEntry, FileStat};
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
@@ -239,9 +239,9 @@ pub fn remove_synced(file: &Path) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The files directly in `directory` that `namespace`'s listing holds. Each is a file, or a link to one; a name no path
-/// spells is not listed, as no path could read it.
-pub fn list_whole(directory: &Path, namespace: Namespace) -> Result<Vec<FilePath>, Refused> {
+/// The modules directly in `directory`, that of `Code` ([`Code::modules`]). Each is a file, or a link to one; a name no
+/// path spells is not listed, as no path could read it.
+pub fn list_modules(directory: &Path) -> Result<Vec<FilePath>, Refused> {
     let mut found = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -256,14 +256,14 @@ pub fn list_whole(directory: &Path, namespace: Namespace) -> Result<Vec<FilePath
         }
     }
 
-    Ok(namespace.listing(found))
+    Ok(Code::modules(found))
 }
 
-/// Every regular file beneath `prefix` of the namespace whose directory is `root`, or beneath `root` with none, however
+/// Every regular file beneath `prefix` of the mount whose directory is `root`, or beneath `root` with none, however
 /// deep, walked with a stack of the directories still to read rather than by recursion. Each name is taken by
 /// [`FileEntry::path_of`], so a hidden one, as a write's or a staged write's sibling is, or one no path spells, is left
 /// out, and a directory so named is not walked. A link is no regular file and is neither listed nor followed, so the
-/// walk never leaves the namespace or goes round a loop; nor is any other entry that is not a file or a directory. A
+/// walk never leaves the mount or goes round a loop; nor is any other entry that is not a file or a directory. A
 /// file or a directory removed while it is walked is left out. A prefix naming nothing, or a file, is missing.
 pub fn list_entries(root: &Path, prefix: Option<FilePath>) -> Result<Vec<FileEntry>, Refused> {
     let start = prefix.as_ref().map_or_else(|| root.to_path_buf(), |prefix| root.join(prefix.as_str()));

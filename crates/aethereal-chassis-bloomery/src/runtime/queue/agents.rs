@@ -31,7 +31,7 @@ use aethereal_tools::{Call, Called};
 /// Default ACP profile used when a caller omits `profile`.
 const DEFAULT_PROFILE: &str = "agy";
 
-/// Default maximum timeline entries returned by `read_agent_transcript`.
+/// How many timeline entries `read_agent_transcript` answers when no `limit` is given.
 const DEFAULT_TRANSCRIPT_LIMIT: u32 = 40;
 
 /// Handles Main's `spawn_agent` tool call: validates config, creates a branch-backed agent, and queues [`AgentCreated`].
@@ -187,20 +187,21 @@ pub fn handle_read_agent_transcript(
             return Ok(Reply::Now(Called::Refused(text!("the input of `read_agent_transcript`: {fault}"))));
         }
     };
-    let limit = request.max_items.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
     let Some(agent_id) = u32::try_from(request.agent_id).ok().map(AgentId::new) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
     };
-    let Some(detail) = bridge.agent_view.detail(agent_id, limit) else {
+    let Some(detail) = bridge.agent_view.detail(agent_id, 0) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
     };
-    let items = detail.timeline.into_iter().map(format_timeline_entry).collect();
+    let limit = request.limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
+    let (newest, omitted) = newest_before(detail.timeline, request.before, limit);
     let transcript = AgentTranscript {
         agent_id: u64::from(detail.summary.agent_id.raw()),
         title: detail.summary.title,
         branch: detail.summary.branch.to_ref_name(),
         phase: Str::from_static(detail.summary.phase.as_str()),
-        items,
+        items: newest.into_iter().map(format_timeline_entry).collect(),
+        omitted,
     };
     let bytes = to_bytes(&transcript)?;
     Ok(Reply::Now(Called::output(turn, bytes)))
@@ -593,6 +594,22 @@ fn stage_config_to_agent_config(profile: &Str, model: &Str, thought_level: Stage
         model: resolved_model,
         thought_level: from_stage_thought_level(thought_level),
     }
+}
+
+/// The newest `limit` items of `timeline` recorded before the sequence number `before`, or of all of it when none is
+/// given, and how many older ones that leaves out.
+fn newest_before(
+    mut timeline: Vec<AgentTimelineItem>,
+    before: Option<u64>,
+    limit: u32,
+) -> (Vec<AgentTimelineItem>, u32) {
+    if let Some(before) = before {
+        timeline.truncate(timeline.partition_point(|item| item.seq().value() < before));
+    }
+    let omitted = timeline.len().saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX));
+    let newest = timeline.split_off(omitted);
+
+    (newest, u32::try_from(omitted).unwrap_or(u32::MAX))
 }
 
 fn format_timeline_entry(item: AgentTimelineItem) -> AgentTranscriptEntry {

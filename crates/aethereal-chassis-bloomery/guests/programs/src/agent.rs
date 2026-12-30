@@ -93,15 +93,20 @@ pub struct AgentSnapshotList {
 #[tool(
     output = AgentTranscript,
     doc = "Reads the durable append-only transcript (user turns, tool steps, assistant replies, compaction dividers, \
-           and generation handoffs) for an agent by `agent_id`.",
+           and generation handoffs) for an agent by `agent_id`: its newest `limit` entries (40 by default), oldest \
+           first. `omitted` is how many older entries are left out: while it is not 0, call again with `before` set \
+           to the first entry's `seq` to read further back. A tool step shows the start of its result, ending in `…` \
+           when cut."
 )]
 pub struct ReadAgentTranscript {
     /// Numeric identifier of the agent to inspect (returned by `spawn_agent` or `list_agents`).
     #[flag(position)]
     pub agent_id: u64,
-    /// Maximum number of most recent timeline items to return (defaults to 40).
+    /// The most entries answered, the newest ones (defaults to 40).
     #[flag(short = 'n')]
-    pub max_items: Option<u32>,
+    pub limit: Option<u32>,
+    /// Reads only entries older than this sequence number: the first `seq` of the answer before, to go on from it.
+    pub before: Option<u64>,
 }
 
 /// One readable entry in an [`AgentTranscript`].
@@ -122,6 +127,9 @@ pub struct AgentTranscript {
     pub title: Str,
     pub branch: Str,
     pub phase: Str,
+    /// How many entries older than the first of `items` were left out: ask again with its `seq` as `before`.
+    pub omitted: u32,
+    /// The entries read, oldest first. They are told last, so an answer a client cuts short still holds `omitted`.
     pub items: Vec<AgentTranscriptEntry>,
 }
 
@@ -153,8 +161,10 @@ pub enum AgentAction {
     ReadTranscript {
         /// Numeric identifier of the agent to inspect.
         agent_id: u64,
-        /// Maximum number of most recent timeline items to return (defaults to 40).
-        max_items: Option<u32>,
+        /// The most entries answered, the newest ones (defaults to 40).
+        limit: Option<u32>,
+        /// Reads only entries older than this sequence number: the first `seq` of the answer before, to go on from it.
+        before: Option<u64>,
     },
 }
 
@@ -184,7 +194,11 @@ pub struct ManageAgentsProgram;
 
 impl Program for ManageAgentsProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.agent.manage_agents");
-    const DOC: &'static str = "Manage isolated background Bloomery agents via `action`:                                `Spawn { title, prompt, scope, profile, model, thought_level }` (non-blocking, returns                                immediately on its own Merkle branch), `List { include_archived }`, or                                `ReadTranscript { agent_id, max_items }`.";
+    const DOC: &'static str = "Manage isolated background Bloomery agents via `action`: `Spawn { title, prompt, scope, \
+                               profile, model, thought_level }` (non-blocking, returns immediately on its own Merkle \
+                               branch), `List { include_archived }`, or `ReadTranscript { agent_id, limit, before }` \
+                               (the newest `limit` entries, 40 by default: while the answer's `omitted` is not 0, \
+                               older ones are left out, read with `before` set to its first entry's `seq`).";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = ManageAgentsInput;
@@ -207,8 +221,8 @@ impl Program for ManageAgentsProgram {
                 let req = ListAgents { include_archived: *include_archived };
                 AgentOutput::Listed(env.call_typed(&req).await?)
             }
-            AgentAction::ReadTranscript { agent_id, max_items } => {
-                let req = ReadAgentTranscript { agent_id: *agent_id, max_items: *max_items };
+            AgentAction::ReadTranscript { agent_id, limit, before } => {
+                let req = ReadAgentTranscript { agent_id: *agent_id, limit: *limit, before: *before };
                 AgentOutput::Transcript(env.call_typed(&req).await?)
             }
         };

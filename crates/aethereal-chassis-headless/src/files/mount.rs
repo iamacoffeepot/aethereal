@@ -1,4 +1,4 @@
-//! The native host's mount of every namespace, and the workers it hands its requests out to (ADR-0032, ADR-0072).
+//! The actor that serves the native host's mounts, and the workers it hands its requests out to (ADR-0032, ADR-0072).
 
 use super::directories::DirectoriesConfig;
 use super::staging::{Staging, Stagings};
@@ -9,15 +9,15 @@ use aethereal_actor::{
 };
 use aethereal_data::{Bound, Encode, Kind};
 use aethereal_files::{
-    EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount, MountCapabilities,
-    MountCommitStaged, MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRead, MountReadRange,
-    MountRemove, MountStat, MountWrite, MountWriteStaged, RangeRead,
+    EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
+    MountCapabilities, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountWriteStaged, RangeRead, ReadFile,
+    ReadRange, RemoveFile, StatFile, WriteFile,
 };
 use std::collections::{BTreeSet, VecDeque};
 
-/// Serves every namespace from a directory of the native host's disk, as an actor that speaks
-/// [`FileMount`](aethereal_files::FileMount): the host begins it beside [`Files`](aethereal_files::Files) and mounts
-/// the namespaces through it (ADR-0032, ADR-0039, ADR-0054).
+/// Serves each of the host's four mounts from a directory of its disk, as an actor that speaks
+/// [`FileMount`](aethereal_files::FileMount): the host begins it beside [`Files`](aethereal_files::Files) and registers
+/// it for them (ADR-0032, ADR-0039, ADR-0054).
 ///
 /// Nothing it does waits on the disk. It hands each request to one of its blocking workers that is idle, making them as
 /// they are first needed up to as many as its config says, and keeps the rest in the order asked until one is, so as
@@ -30,6 +30,8 @@ use std::collections::{BTreeSet, VecDeque};
 /// answered. A removal unlinks the file and syncs its directory before it is answered. A staged write is written to a
 /// sibling of its file part by part, one step of it at a time, and synced and renamed over the file as it is committed;
 /// as the mount ends, the sibling of each still open is removed.
+///
+/// It checks what a mount allows, as `Files` does before it asks, since an actor that holds it could ask it directly.
 #[derive(Bound)]
 #[kind(name = "aether.files.directories_mount")]
 pub struct DirectoriesMount {
@@ -52,31 +54,31 @@ pub struct DirectoriesMount {
 enum Work {
     Read {
         held: Held<FileRead>,
-        read: MountRead,
+        read: ReadFile,
     },
     ReadRange {
         held: Held<RangeRead>,
-        read: MountReadRange,
+        read: ReadRange,
     },
     Stat {
         held: Held<FileStat>,
-        stat: MountStat,
+        stat: StatFile,
     },
     Write {
         held: Held<FileWritten>,
-        write: MountWrite,
+        write: WriteFile,
     },
     Remove {
         held: Held<FileRemoved>,
-        remove: MountRemove,
+        remove: RemoveFile,
     },
     List {
         held: Held<FilesListed>,
-        list: MountList,
+        list: ListFiles,
     },
     ListEntries {
         held: Held<EntriesListed>,
-        list: MountListEntries,
+        list: ListEntries,
     },
     /// Opens a staged write.
     Open {
@@ -172,7 +174,7 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn read(&mut self, read: MountRead, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRead>, Fault> {
+    fn read(&mut self, read: ReadFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRead>, Fault> {
         let (held, later) = turn.hold();
         self.enlist(Work::Read { held, read }, turn)?;
 
@@ -180,7 +182,7 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn read_range(&mut self, read: MountReadRange, turn: &mut Turn<'_, Self>) -> Result<Reply<RangeRead>, Fault> {
+    fn read_range(&mut self, read: ReadRange, turn: &mut Turn<'_, Self>) -> Result<Reply<RangeRead>, Fault> {
         let (held, later) = turn.hold();
         self.enlist(Work::ReadRange { held, read }, turn)?;
 
@@ -188,7 +190,7 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn stat(&mut self, stat: MountStat, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
+    fn stat(&mut self, stat: StatFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
         let (held, later) = turn.hold();
         self.enlist(Work::Stat { held, stat }, turn)?;
 
@@ -196,8 +198,8 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn write(&mut self, write: MountWrite, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
-        if !capabilities(&write.mount).writable {
+    fn write(&mut self, write: WriteFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
+        if !MountCapabilities::of(&write.mount).writable {
             return Ok(Reply::Now(FileWritten::ReadOnly));
         }
         let (held, later) = turn.hold();
@@ -207,8 +209,8 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn remove(&mut self, remove: MountRemove, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
-        if !capabilities(&remove.mount).writable {
+    fn remove(&mut self, remove: RemoveFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
+        if !MountCapabilities::of(&remove.mount).writable {
             return Ok(Reply::Now(FileRemoved::ReadOnly));
         }
         let (held, later) = turn.hold();
@@ -218,8 +220,8 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn list(&mut self, list: MountList, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
-        if !capabilities(&list.mount).listable {
+    fn list(&mut self, list: ListFiles, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
+        if !MountCapabilities::of(&list.mount).listable {
             return Ok(Reply::Now(FilesListed::NotListed));
         }
         let (held, later) = turn.hold();
@@ -229,12 +231,8 @@ impl DirectoriesMount {
     }
 
     #[request]
-    fn list_entries(
-        &mut self,
-        list: MountListEntries,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<EntriesListed>, Fault> {
-        if !capabilities(&list.mount).list_entries {
+    fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Reply<EntriesListed>, Fault> {
+        if !MountCapabilities::of(&list.mount).list_entries {
             return Ok(Reply::Now(EntriesListed::NotListed));
         }
         let (held, later) = turn.hold();
@@ -246,7 +244,7 @@ impl DirectoriesMount {
     #[request]
     fn open_staged(&mut self, open: MountOpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let MountOpenStaged { number, mount, path } = open;
-        if !capabilities(&mount).writable {
+        if !MountCapabilities::of(&mount).writable {
             return Ok(Reply::Now(FileWritten::ReadOnly));
         }
         let (held, later) = turn.hold();
@@ -459,14 +457,6 @@ impl DirectoriesMount {
 /// Whether the worker that was to answer has ended instead.
 const fn is_gone<A>(answered: &Answered<A>) -> bool {
     matches!(answered, Answered::No(Unanswered::Ended | Unanswered::Failed))
-}
-
-/// What `mount` allows: nothing but reading, for one that is no namespace's. `Files` checks it before it asks, and it
-/// is checked here again, as an actor that holds the mount could ask it directly.
-fn capabilities(mount: &Mount) -> MountCapabilities {
-    let read_only = MountCapabilities { writable: false, listable: false, list_entries: false };
-
-    mount.as_namespace().map_or(read_only, MountCapabilities::of)
 }
 
 /// What `step` of a staged write that is not open comes to: one discarded is discarded already, and any other fails.

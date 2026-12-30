@@ -5,11 +5,11 @@
 
 ## Context
 
-A job sometimes needs something from its host that its own code cannot do on both hosts. A file read is `std::fs` natively and a `fetch` in a browser. A dial out is a blocking connect natively, and a browser cannot make one at all. A job's code is linked unchanged into both builds (ADR-0018: `JobType`, `JobCode::Native`), so the host-specific part has to come from the host, through something the running job is handed.
+A job sometimes needs something from its host that its own code cannot do on both hosts. A dial out is a blocking connect natively, and a browser cannot make one at all. A job's code is linked unchanged into both builds (ADR-0018: `JobType`, `JobCode::Native`), so the host-specific part has to come from the host, through something the running job is handed.
 
 ADR-0018 handed every running job one such thing: the host's timer (`Running::until`, `Timer`). That is the engine's own. The engine ships `Sleep`, which every host runs, so the timer is part of what a job is, and it belongs in `aethereal-actor`.
 
-ADR-0032 needed a second one, the host's storage, and gave it the timer's whole route: "the host's storage reaches a job as its timer does". `Storage`, `Namespace`, `Unread`, and `NoStorage` went into `aethereal-actor`. `Running` gained a field and `Running::storage`. `JobType::drive` gained an argument, and so did every runner (`Inline`, the native `Runners` and their `Io` thread, the browser's `EventLoop`). Every host's serving gained a field, a method, and a `Serves<FileHosting>` impl. The timer was the only precedent, and its route was taken whole without asking whether storage was the engine's own. It is not: one capability, `Files`, uses it.
+ADR-0032 at first needed a second one, a host's storage of files, and gave it the timer's whole route: "the host's storage reaches a job as its timer does". `Storage`, `Namespace`, `Unread`, and `NoStorage` went into `aethereal-actor`. `Running` gained a field and `Running::storage`. `JobType::drive` gained an argument, and so did every runner (`Inline`, the native `Runners` and their `Io` thread, the browser's `EventLoop`). Every host's serving gained a field, a method, and a `Serves<FileHosting>` impl. The timer was the only precedent, and its route was taken whole without asking whether storage was the engine's own. It was not: one capability, `Files`, used it.
 
 ADR-0033's dial was about to take the same route a third time (`Dialer`, `Running::dialer`). The cost is plain by then. Each capability with a host service touches five layers in every host: a trait in the actor crate, a field on `Running`, an argument to `drive`, a field in every runner, and a field and an impl in every host's serving. Adding the dialer changed fourteen files. The core crates would come to name every capability that needs its host, which is the opposite of building the engine from pieces.
 
@@ -18,7 +18,7 @@ ADR-0033's dial was about to take the same route a third time (`Dialer`, `Runnin
 **What a job reaches of its host is of two kinds, and only the engine's own is named in the core.**
 
 - **The engine's own** is what every host must give every job because the engine's own jobs need it: today, the timer, for `Sleep`. It stays as ADR-0018 has it: `Timer` in `aethereal-actor`, `Running::until`, and an argument to `JobType::drive`.
-- **A capability's own** is what one capability's jobs need of the host: the storage files are read from, the dialer connections are made through, and whatever comes next. The core does not name it. The capability's crate defines it, the hosts that can implement it, and the core carries it without knowing what it is.
+- **A capability's own** is what one capability's jobs need of the host: the dialer connections are made through, the vault a journal is kept in, and whatever comes next. The core does not name it. The capability's crate defines it, the hosts that can implement it, and the core carries it without knowing what it is.
 
 **A capability's service is a trait in the capability's crate, and a job finds it on `Running` by its type.**
 
@@ -33,19 +33,19 @@ impl Running {
     pub fn service<S: ?Sized + 'static>(&self) -> Option<&S>;   // the host's service of type S, when it serves one
 }
 
-// aethereal-files: the capability owns its trait
-pub trait Storage: Send + Sync { fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Reading<'a>; }
+// aethereal-tcp: the capability owns its trait
+pub trait Dialer: Send + Sync { fn dial<'a>(&'a self, host: &'a str, port: u16) -> Dialing<'a>; }
 
-impl Job for Load {
-    async fn run(self, job: &mut Running) -> Result<FileRead, Fault> {
-        let Some(storage) = job.service::<dyn Storage>() else { return Ok(FileRead::Unavailable) };
+impl Job for Dial {
+    async fn run(self, job: &mut Running) -> Result<Reached, Fault> {
+        let Some(dialer) = job.service::<dyn Dialer>() else { return Ok(Reached::Unavailable) };
         // ...
     }
 }
 ```
 
-- **A service is keyed by its type,** usually a trait object (`dyn Storage`), and held as an `Arc` of it. The set holds at most one of each type. Serving a second one of a type replaces the first, the same as a host whose second root serves the same service.
-- **`Running::service` is a lookup that can miss.** A host that serves no storage leaves it out of the set, and the job answers as its capability decides: `Load` answers `FileRead::Unavailable`. **No stand-in service fills an absence** (a `NoStorage` or a `NoDialer`): an absent service is absent, and the capability that looks for it says what that means.
+- **A service is keyed by its type,** usually a trait object (`dyn Dialer`), and held as an `Arc` of it. The set holds at most one of each type. Serving a second one of a type replaces the first, the same as a host whose second root serves the same service.
+- **`Running::service` is a lookup that can miss.** A host that serves no dialer leaves it out of the set, and the job answers as its capability decides: `Dial` answers `Reached::Unavailable`. **No stand-in service fills an absence** (a `NoDialer`): an absent service is absent, and the capability that looks for it says what that means.
 - **The set is fixed once the runners are made.** ADR-0029 has a host make its runners once its roots have bootstrapped, with what they served. The set is built then, wrapped in an `Arc`, and never changes, so it takes no lock.
 
 **A runner carries the set and nothing else of its host's services.** `JobType::drive` takes the timer and the set: `drive(bytes, lent, limit, timer, services)`. Every runner holds one `Arc<Services>` and hands it to every job it drives: `Inline`, the native runners and their `Io` thread, and the browser's event loop. A capability added later changes none of them.
@@ -61,16 +61,16 @@ impl<S: ?Sized + Send + Sync + 'static> Service<S> { pub fn of(service: Arc<S>) 
 impl<S: ?Sized + Send + Sync + 'static> Serves<Service<S>> for Headless { .. }
 
 // a capability's bootstrap on a host
-cx.serve(Service::<dyn Storage>::of(Arc::new(storage)));
+cx.serve(Service::<dyn Dialer>::of(Arc::new(dialers)));
 ```
 
 - **A host implements `Serves<Service<S>>` once, for every `S`.** Its serving keeps a `Services`, and adds each service a root serves. **No capability has a hosting type and a `Serves` impl of its own** (a `FileHosting`, `Serves<FileHosting>`, `Serving::files`).
 - **The ends a host drives itself keep their own `Serves` impls:** the window's `Hosting` and the renderer's `Drawing` (ADR-0024, ADR-0021). These are not services a job reaches. They are fronts the host's event loop works through, and a host that cannot drive one should fail to build when a root serves it.
-- **A host's crate still implements each service it can,** and writes each capability's bootstrap on it (ADR-0029). That is where host-specific code belongs. A service one host's crate alone names, such as the browser's `Fetching` behind its files' mount (ADR-0032), is keyed by its own type and private to that crate. Only the core's plumbing stops naming capabilities.
+- **A host's crate still implements each service it can,** and writes each capability's bootstrap on it (ADR-0029). That is where host-specific code belongs. A service one host's crate alone names, such as the browser's `Fetching` behind its files' mounts (ADR-0032), is keyed by its own type and private to that crate. Only the core's plumbing stops naming capabilities.
 
 **What moves:**
 
-- `Storage`, `Reading`, `Unread`, and `Namespace` move from `aethereal-actor` to `aethereal-files`. `NoStorage`, `Running::storage`, and `FileHosting` are removed.
+- What `aethereal-actor` held of files goes, `Running::storage` and `FileHosting` with it. No service stands for a host's storage: files are served by an actor each host begins (ADR-0032: `FileMount`).
 - ADR-0033's dialer becomes `aethereal-tcp`'s: `Dialer`, `Dialing`, and `Undialed` live in that crate, `Dial` finds the dialer with `job.service::<dyn Dialer>()`, and a host with none is answered `Reached::Unavailable`. `Running::dialer` and `NoDialer` are never added.
 
 ## Consequences
@@ -88,5 +88,5 @@ cx.serve(Service::<dyn Storage>::of(Arc::new(storage)));
 - **One struct of every host service, `HostServices { timer, storage, dialer, .. }`.** One argument instead of several, but still a type in the core that names every capability, and edited for each new one.
 - **A service generic on the job, `Job::Service`, handed to `run`.** The runner would have to know each job's service type to find it, which is the naming this record removes.
 - **A service as a resource an actor owns** (ADR-0010), passed in the job. A job is given no resource (ADR-0018), and a service is shared by every job that runs at once, not owned by one actor.
-- **A stand-in for each absent service** (`NoStorage`, `NoDialer`). Each capability would ship one, and every host would have to serve every capability's stand-in. An absent entry in the set says the same thing.
+- **A stand-in for each absent service** (a `NoDialer`). Each capability would ship one, and every host would have to serve every capability's stand-in. An absent entry in the set says the same thing.
 - **Keying by a name instead of a type.** Two capabilities could pick the same name, and the lookup would need a cast that might fail. A trait object's type id is unique and needs no cast.

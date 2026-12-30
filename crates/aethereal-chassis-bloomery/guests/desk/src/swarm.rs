@@ -10,10 +10,11 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_desk_ui::styles::{SabiTone, chrome};
 use aethereal_bloomery_journal::{Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
-    BranchDiff, BranchDiffStatus, DiffBranch, DomainReviewCard, HeadRef, ReviewDomain, StageArtifactRequest,
-    StageArtifactRequestStatus, StageBusCommand, StageId as WorkspaceStageId, StageSwarmAction, StageSwarmNode,
-    StageSwarmNodeKind, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, SwarmRunId, VisualComparison,
-    blob_ref_from_digest, blueprint_display_label, project_blueprint_preview, suggestion_category_label,
+    BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch, DomainReviewCard, HeadRef, ReviewDomain,
+    StageArtifactRequest, StageArtifactRequestStatus, StageBusCommand, StageId as WorkspaceStageId, StageSwarmAction,
+    StageSwarmNode, StageSwarmNodeKind, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, SwarmRunId,
+    VisualComparison, blob_ref_from_digest, blueprint_display_label, project_blueprint_preview,
+    suggestion_category_label,
 };
 use aethereal_bloomery_swarm::{
     NodeId, NodePhase, StageId, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmBlueprint,
@@ -969,7 +970,7 @@ impl Desk {
     pub fn open_file_diff_entry(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
         let index = usize::try_from(key).unwrap_or(usize::MAX);
         let found = self.drawer_cache.swarm.file_branch_diff.as_ref().and_then(|diff| {
-            diff.files.get(index).map(|file| (file.path.clone(), diff.base.clone(), file.diff_lines.clone()))
+            diff.files.get(index).map(|file| (file.path.clone(), diff.base.clone(), shown_diff_lines(file)))
         });
         let Some((path, base, lines)) = found else {
             return Ok(());
@@ -2055,13 +2056,7 @@ impl Desk {
     #[must_use]
     pub fn file_diff_summary_label(&self) -> Str {
         if let Some(diff) = &self.drawer_cache.swarm.file_branch_diff {
-            return text!(
-                "DIFF VS. {} · {} files (+{} -{})",
-                diff.base.as_str(),
-                diff.files.len(),
-                diff.total_added,
-                diff.total_removed
-            );
+            return branch_diff_summary(diff);
         }
         if self.drawer_cache.swarm.file_diff_status.is_empty() {
             return text!("DIFF VS. engine/main · {}", self.file_branch.as_str());
@@ -2111,7 +2106,11 @@ impl Desk {
             return Ok(());
         }
         self.drawer_cache.swarm.file_diff_status = text!("Diffing {} vs. engine/main…", self.file_branch.as_str());
-        let request = DiffBranch { branch: self.file_branch.clone(), base: Some(Str::from_static("engine/main")) };
+        let request = DiffBranch {
+            branch: self.file_branch.clone(),
+            base: Some(Str::from_static("engine/main")),
+            ..DiffBranch::default()
+        };
         let Some(input) = Self::put_encoded(&request, turn) else {
             return Ok(());
         };
@@ -2325,6 +2324,29 @@ impl Desk {
         let node = run.nodes.iter().find(|node| &node.id == node_id)?.clone();
         Some((run.run_id, node))
     }
+}
+
+/// The heading over the files of `diff`, which says how many of the changed ones are listed when not all are.
+fn branch_diff_summary(diff: &BranchDiff) -> Str {
+    let BranchDiff { base, files, changed, omitted, listed_added, listed_removed, .. } = diff;
+    let listed = files.len();
+    if *omitted > 0 {
+        return text!(
+            "DIFF VS. {base} · first {listed} of {changed} files (+{listed_added} -{listed_removed} in those)"
+        );
+    }
+
+    text!("DIFF VS. {base} · {listed} files (+{listed_added} -{listed_removed})")
+}
+
+/// The lines a diff tab shows of `file`, the last of them saying how many were left out when any were.
+fn shown_diff_lines(file: &BranchDiffFile) -> Vec<Str> {
+    let mut lines = file.diff_lines.clone();
+    if file.omitted_lines > 0 {
+        lines.push(text!("… {} more diff lines not shown", file.omitted_lines));
+    }
+
+    lines
 }
 
 fn collect_card_image_digests(card: &DomainReviewCard, digests: &mut Vec<Digest>) {
@@ -2618,10 +2640,40 @@ pub fn stage_has_sequential_next_edge(run: &StageSwarmSummary, stage_idx: usize)
 
 #[cfg(test)]
 mod topology_and_copy_tests {
-    use super::stage_has_sequential_next_edge;
-    use aethereal_bloomery_stage::{StageId as WorkspaceStageId, project_blueprint_preview};
+    use super::{branch_diff_summary, shown_diff_lines, stage_has_sequential_next_edge};
+    use aethereal_bloomery_stage::{
+        BranchDiff, BranchDiffFile, BranchDiffStatus, StageId as WorkspaceStageId, project_blueprint_preview,
+    };
     use aethereal_bloomery_swarm::SwarmBlueprint;
-    use aethereal_data::Str;
+    use aethereal_data::{Str, text};
+
+    #[test]
+    fn a_shortened_branch_diff_says_what_it_leaves_out() {
+        // Catches a diff of more files, or of more lines, than it lists shown as the whole of the branch's changes.
+        let file = BranchDiffFile {
+            path: text!("demo/main.rs"),
+            status: BranchDiffStatus::Modified,
+            added_lines: 900,
+            removed_lines: 1,
+            diff_lines: vec![text!("+first")],
+            omitted_lines: 501,
+        };
+        assert_eq!(shown_diff_lines(&file), [text!("+first"), text!("… 501 more diff lines not shown")]);
+
+        let shortened = BranchDiff {
+            base: text!("engine/main"),
+            files: vec![file],
+            changed: 3,
+            omitted: 2,
+            listed_added: 900,
+            listed_removed: 1,
+            ..BranchDiff::default()
+        };
+        assert_eq!(branch_diff_summary(&shortened), "DIFF VS. engine/main · first 1 of 3 files (+900 -1 in those)");
+
+        let whole = BranchDiff { changed: 1, omitted: 0, ..shortened };
+        assert_eq!(branch_diff_summary(&whole), "DIFF VS. engine/main · 1 files (+900 -1)");
+    }
 
     #[test]
     fn foundry_atelier_and_crystallize_never_emit_dangling_arrow_before_background_watcher_rail() {

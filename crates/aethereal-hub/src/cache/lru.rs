@@ -12,7 +12,7 @@ struct Entry {
     seq: u64,
 }
 
-/// Least-recently-used size index over the paths of the cache's entries in `Files`' `Cache` namespace.
+/// Least-recently-used size index over the paths of the cache's entries in `Files`' `Cache` mount.
 #[derive(Debug, Default, Plain)]
 pub struct LruIndex {
     entries: BTreeMap<FilePath, Entry>,

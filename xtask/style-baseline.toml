@@ -1351,12 +1351,6 @@ visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-files/src/write.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
 ["crates/aethereal-git/src/call/mod.rs"]
 glued = 0
 visibility = 3

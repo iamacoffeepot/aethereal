@@ -13,9 +13,8 @@ use aethereal_chassis_headless::{DirectoriesConfig, DirectoriesMount, FileRoots,
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
     Assets, Cache, Code, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, Files, FilesConfig, FilesListed,
-    MountCapabilities, MountCommitStaged, MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRead,
-    MountReadRange, MountRemove, MountStat, MountWrite, MountWriteStaged, Namespace, RangeRead, RegisterMount, Save,
-    Writes,
+    ListEntries, ListFiles, MountCapabilities, MountCommitStaged, MountDiscardStaged, MountOpenStaged,
+    MountWriteStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile, Save, StatFile, WriteFile, Writes,
 };
 use aethereal_git::{Git, GitSettings, Readiness};
 use aethereal_http::stack::{LayerForm, StackSettings};
@@ -405,7 +404,7 @@ impl Daemon {
         GitSettings { repository: Str::from_owned(self.dir.named("repository.git")), ..GitSettings::default() }
     }
 
-    /// `Files`' settings: each namespace a directory in the test's.
+    /// `Files`' settings: each mount a directory in the test's.
     fn files(&self) -> FileRoots {
         let directory = |name: &str| self.dir.named(name);
 
@@ -2837,7 +2836,7 @@ impl Keeper {
     }
 
     #[request]
-    fn read(&mut self, read: MountRead, turn: &mut Turn<'_, Self>) -> Result<Later<FileRead>, Fault> {
+    fn read(&mut self, read: ReadFile, turn: &mut Turn<'_, Self>) -> Result<Later<FileRead>, Fault> {
         let (held, later) = turn.hold();
         turn.to(self.directories).ask(&read, &PassingRead(held))?;
 
@@ -2845,7 +2844,7 @@ impl Keeper {
     }
 
     #[request]
-    fn read_range(&mut self, read: MountReadRange, turn: &mut Turn<'_, Self>) -> Result<Later<RangeRead>, Fault> {
+    fn read_range(&mut self, read: ReadRange, turn: &mut Turn<'_, Self>) -> Result<Later<RangeRead>, Fault> {
         let (held, later) = turn.hold();
         turn.to(self.directories).ask(&read, &PassingRange(held))?;
 
@@ -2853,7 +2852,7 @@ impl Keeper {
     }
 
     #[request]
-    fn stat(&mut self, stat: MountStat, turn: &mut Turn<'_, Self>) -> Result<Later<FileStat>, Fault> {
+    fn stat(&mut self, stat: StatFile, turn: &mut Turn<'_, Self>) -> Result<Later<FileStat>, Fault> {
         let (held, later) = turn.hold();
         turn.to(self.directories).ask(&stat, &PassingStat(held))?;
 
@@ -2861,7 +2860,7 @@ impl Keeper {
     }
 
     #[request]
-    fn write(&mut self, write: MountWrite, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
+    fn write(&mut self, write: WriteFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let path = write.path.clone();
         self.kept.push(Kept::Begun { path: path.clone() });
         let bytes = turn.read(&write.bytes);
@@ -2883,7 +2882,7 @@ impl Keeper {
     }
 
     #[request]
-    fn remove(&mut self, remove: MountRemove, turn: &mut Turn<'_, Self>) -> Result<Later<FileRemoved>, Fault> {
+    fn remove(&mut self, remove: RemoveFile, turn: &mut Turn<'_, Self>) -> Result<Later<FileRemoved>, Fault> {
         let (held, later) = turn.hold();
         turn.to(self.directories).ask(&remove, &PassingRemoval(held))?;
 
@@ -2891,7 +2890,7 @@ impl Keeper {
     }
 
     #[request]
-    fn list(&mut self, list: MountList, turn: &mut Turn<'_, Self>) -> Result<Later<FilesListed>, Fault> {
+    fn list(&mut self, list: ListFiles, turn: &mut Turn<'_, Self>) -> Result<Later<FilesListed>, Fault> {
         let (held, later) = turn.hold();
         turn.to(self.directories).ask(&list, &PassingList(held))?;
 
@@ -2899,11 +2898,7 @@ impl Keeper {
     }
 
     #[request]
-    fn list_entries(
-        &mut self,
-        list: MountListEntries,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Later<EntriesListed>, Fault> {
+    fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Later<EntriesListed>, Fault> {
         let (held, later) = turn.hold();
         turn.to(self.directories).ask(&list, &PassingEntries(held))?;
 
@@ -3061,7 +3056,7 @@ fn answer_or<A>(answered: Answered<A>, failed: A) -> A {
     }
 }
 
-/// Bootstraps `Files` with its saves mounted through a [`Keeper`], and every other namespace on the native host's mount
+/// Bootstraps `Files` with its saves mounted through a [`Keeper`], and every other mount on the native host's mount
 /// alone.
 struct KeptFiles;
 
@@ -3082,12 +3077,12 @@ impl Boot<Headless> for KeptFiles {
         let directories = cx.begin_beside::<DirectoriesMount>(&(), config)?;
         let keeper = cx.begin_beside::<Keeper>(&(), KeeperConfig { directories, withhold, append_millis })?;
         let mounts = vec![
-            RegisterMount::of::<Assets>(MountCapabilities::of(Namespace::Assets), directories.protocol()),
-            RegisterMount::of::<Save>(MountCapabilities::of(Namespace::Save), keeper.protocol()),
-            RegisterMount::of::<Code>(MountCapabilities::of(Namespace::Code), directories.protocol()),
-            RegisterMount::of::<Cache>(MountCapabilities::of(Namespace::Cache), directories.protocol()),
+            RegisterMount::of::<Assets>(MountCapabilities::READ_ONLY, directories.protocol()),
+            RegisterMount::of::<Save>(MountCapabilities::WRITTEN, keeper.protocol()),
+            RegisterMount::of::<Code>(MountCapabilities::LISTED, directories.protocol()),
+            RegisterMount::of::<Cache>(MountCapabilities::WRITTEN, directories.protocol()),
         ];
-        cx.begin(&(), FilesConfig::mounting(mounts))?;
+        cx.begin(&(), FilesConfig::new(mounts))?;
 
         Ok(())
     }

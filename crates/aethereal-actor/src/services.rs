@@ -10,7 +10,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 
 /// The services a host serves its jobs, at most one of each type: each an `Arc` of the capability's own trait object,
-/// such as `dyn Storage` (ADR-0034). Built once, as the host makes its runners, and never changed after. Copying it
+/// such as `dyn Dialer` (ADR-0034). Built once, as the host makes its runners, and never changed after. Copying it
 /// copies only the `Arc`s it holds.
 #[derive(Default, Clone)]
 pub struct Services {

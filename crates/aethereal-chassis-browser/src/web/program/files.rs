@@ -8,7 +8,7 @@ use aethereal_files::{Files, FilesConfig, RegisterMount};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::sync::Arc;
 
-/// Begins a [`BrowserMount`] and, beside it, the file capability, serving every namespace through it from its first
+/// Begins a [`BrowserMount`] and, beside it, the file capability, serving its four mounts through it from its first
 /// turn on. The mount's jobs reach the page through a `Fetching` beneath the URLs its settings name, which refuses a
 /// range past the engine's budget for blobs.
 impl Bootstrap<Browser<Performance>> for Files {
@@ -24,7 +24,7 @@ impl Bootstrap<Browser<Performance>> for Files {
     ) -> Result<(), Unbuilt> {
         cx.serve(Service::<Fetching>::of(Arc::new(Fetching::new(&urls, cx.blob_bytes()))));
         let mount = cx.begin_beside::<BrowserMount>(&(), BrowserMountConfig)?;
-        cx.begin(&(), FilesConfig::mounting(RegisterMount::namespaces(mount.protocol())))?;
+        cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
         Ok(())
     }

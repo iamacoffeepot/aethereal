@@ -1,5 +1,5 @@
 //! Validated cache key captures for `sccache` `WebDAV` routes (`GET` / `HEAD` / `PUT`), and where each key is kept in
-//! `Files`' `Cache` namespace.
+//! `Files`' `Cache` mount.
 
 use aethereal_data::{BoundedStr, DecodeError, FilePath, FixedStr, Plain};
 use aethereal_http::Captures;

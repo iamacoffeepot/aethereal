@@ -75,6 +75,21 @@ pub enum AgentTimelineItem {
     },
 }
 
+impl AgentTimelineItem {
+    /// The journal sequence number of the event the item was made from: no two items of a timeline share one.
+    #[must_use]
+    pub const fn seq(&self) -> Seq {
+        match self {
+            Self::UserTurn { seq, .. }
+            | Self::ToolStep { seq, .. }
+            | Self::AssistantTurn { seq, .. }
+            | Self::CompactionDivider { seq, .. }
+            | Self::GenerationHandoff { seq, .. }
+            | Self::StatusNote { seq, .. } => *seq,
+        }
+    }
+}
+
 /// Compact roster summary of one agent answered by [`AgentView`](super::AgentView).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_summary")]

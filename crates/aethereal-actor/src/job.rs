@@ -135,20 +135,6 @@ impl Running {
     pub fn utf8(&mut self, room: usize) -> Utf8Buffer<'_> {
         self.split().1.utf8_kept(room)
     }
-
-    /// Takes out the buffers this job was lent and has not taken, for code that learns the room it needs only as it
-    /// fills, such as a storage's read, to take one by the same rule with [`Spares::take`]. The job gives back what is
-    /// left with [`Self::give_back`], to go back to its actor with its answer; until then it holds none (ADR-0042).
-    #[must_use]
-    pub fn lent(&mut self) -> Spares {
-        mem::take(&mut self.buffers)
-    }
-
-    /// Holds `lent` again, the buffers taken out with [`Self::lent`] that were left, to hand out or to go back to the
-    /// job's actor with its answer (ADR-0042).
-    pub fn give_back(&mut self, lent: Spares) {
-        self.buffers.keep_all(lent, usize::MAX);
-    }
 }
 
 #[cfg(feature = "std")]
@@ -232,7 +218,7 @@ impl Working {
         Until::new(at, &*self.timer)
     }
 
-    /// The host's service of type `S`, such as `dyn Storage`, when the host serves one (ADR-0034): defined by the
+    /// The host's service of type `S`, such as `dyn Dialer`, when the host serves one (ADR-0034): defined by the
     /// capability whose jobs need it, and served by the host's bootstrap of that capability.
     #[must_use]
     pub fn service<S: ?Sized + 'static>(&self) -> Option<&S> {

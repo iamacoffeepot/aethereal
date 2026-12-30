@@ -1,9 +1,8 @@
 //! What names a set of files the file capability serves, and what a mount says of itself (ADR-0032).
 
-use crate::Namespace;
 use aethereal_data::{
-    Bare, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, Key, Kind, KindKey, KindName, Plain,
-    Reader, Schema, SchemaNodes, Shape, Writer, from_bytes, to_bytes,
+    Bare, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, FilePath, Key, Kind, KindKey, KindName,
+    Plain, Reader, Schema, SchemaNodes, Shape, Writer, from_bytes, to_bytes,
 };
 use std::error::Error;
 use std::fmt;
@@ -102,25 +101,6 @@ impl Mount {
         Self::unit::<Cache>()
     }
 
-    /// The mount that holds the files of `namespace`.
-    #[must_use]
-    pub const fn from_namespace(namespace: Namespace) -> Self {
-        match namespace {
-            Namespace::Assets => Self::assets(),
-            Namespace::Save => Self::save(),
-            Namespace::Code => Self::code(),
-            Namespace::Cache => Self::cache(),
-        }
-    }
-
-    /// The namespace whose files it holds: none for a mount of any other kind.
-    #[must_use]
-    pub fn as_namespace(&self) -> Option<Namespace> {
-        [Namespace::Assets, Namespace::Save, Namespace::Code, Namespace::Cache]
-            .into_iter()
-            .find(|namespace| *self == Self::from_namespace(*namespace))
-    }
-
     /// The key of its kind, which the actor that serves it is registered under.
     #[must_use]
     pub const fn kind(&self) -> KindKey {
@@ -182,6 +162,28 @@ pub struct Save;
 #[kind(name = "aether.files.code")]
 pub struct Code;
 
+impl Code {
+    /// Of `paths`, files found in the mount, the ones its listing holds, sorted and each once: its modules, the files
+    /// directly in it whose names end in `.wasm`. Every host lists through it, so each lists the same files.
+    #[must_use]
+    pub fn modules(paths: impl IntoIterator<Item = FilePath>) -> Vec<FilePath> {
+        let mut modules: Vec<FilePath> = paths.into_iter().filter(Self::is_module).collect();
+        modules.sort();
+        modules.dedup();
+
+        modules
+    }
+
+    /// Whether the file at `path` is one of its modules.
+    fn is_module(path: &FilePath) -> bool {
+        let is_direct = !path.as_str().contains('/');
+        // A path is lower case, so its extension is spelled one way.
+        let is_wasm = matches!(path.as_str().rsplit_once('.'), Some((_, "wasm")));
+
+        is_direct && is_wasm
+    }
+}
+
 /// What the program caches: read and written, apart from what it saves (ADR-0032).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.cache")]
@@ -194,20 +196,34 @@ pub struct Cache;
 pub struct MountCapabilities {
     /// Its files are written, whole, appended to, or staged, and removed.
     pub writable: bool,
-    /// The paths of its files are listed, by a [`MountList`](crate::MountList).
+    /// The paths of its files are listed, by a [`ListFiles`](crate::ListFiles).
     pub listable: bool,
     /// Its files are listed beneath a prefix, each with its size and when it was last written, by a
-    /// [`MountListEntries`](crate::MountListEntries).
+    /// [`ListEntries`](crate::ListEntries).
     pub list_entries: bool,
 }
 
 impl MountCapabilities {
-    /// What `namespace` allows.
-    #[must_use]
-    pub const fn of(namespace: Namespace) -> Self {
-        let is_written = namespace.is_written();
+    /// Its files are read and stated, and nothing more: what [`Assets`] allows.
+    pub const READ_ONLY: Self = Self { writable: false, listable: false, list_entries: false };
 
-        Self { writable: is_written, listable: namespace.is_listed(), list_entries: is_written }
+    /// The paths of its files are listed too: what [`Code`] allows, so the program's modules can be found.
+    pub const LISTED: Self = Self { writable: false, listable: true, list_entries: false };
+
+    /// Its files are written and removed, and listed as entries: what [`Save`] and [`Cache`] allow.
+    pub const WRITTEN: Self = Self { writable: true, listable: false, list_entries: true };
+
+    /// What a host allows of `mount`, one of the four it serves: only reading, for any other.
+    #[must_use]
+    pub fn of(mount: &Mount) -> Self {
+        if *mount == Mount::code() {
+            return Self::LISTED;
+        }
+        if *mount == Mount::save() || *mount == Mount::cache() {
+            return Self::WRITTEN;
+        }
+
+        Self::READ_ONLY
     }
 }
 
@@ -235,8 +251,7 @@ impl MountInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mount, MountDecodeError, Save};
-    use crate::Namespace;
+    use super::{Cache, Code, Mount, MountCapabilities, MountDecodeError, Save, Target};
     use aethereal_data::{Budget, DecodeError, Kind, Plain, Str, from_bytes, text, to_bytes};
 
     /// A mount of the test's own, with a target to name.
@@ -270,13 +285,14 @@ mod tests {
     }
 
     #[test]
-    fn each_namespace_is_one_mount_and_a_mount_of_another_kind_is_none() {
-        // Catches two namespaces given one mount, whose files would be served and ordered as one's, and a mount no
-        // namespace names taken for one, whose requests would then reach the host's storage.
-        for namespace in [Namespace::Assets, Namespace::Save, Namespace::Code, Namespace::Cache] {
-            assert_eq!(Mount::from_namespace(namespace).as_namespace(), Some(namespace));
+    fn a_mount_of_a_built_in_kind_with_a_target_allows_only_reading() {
+        // Catches what a host allows read from a mount's kind alone: mail may name the kind of the saves with a target
+        // no one gave them, whose changes would be ordered apart from the saves' and land on the same files.
+        for mount in [Mount::unit::<Save>(), Mount::unit::<Cache>()] {
+            assert_eq!(MountCapabilities::of(&mount), MountCapabilities::WRITTEN);
+            let targeted = Mount { target: Target(vec![1]), ..mount };
+            assert_eq!(MountCapabilities::of(&targeted), MountCapabilities::READ_ONLY);
         }
-        assert_eq!(Mount::of(&Save), Ok(Mount::save()));
-        assert_eq!(Mount::unit::<Shelf>().as_namespace(), None);
+        assert_eq!(MountCapabilities::of(&Mount::unit::<Code>()), MountCapabilities::LISTED);
     }
 }

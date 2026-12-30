@@ -24,7 +24,7 @@ pub struct StagedFile {
 }
 
 impl Staging {
-    /// Where it is on the disk: none when its mount is no namespace's.
+    /// Where it is on the disk: none when its mount has no directory.
     pub fn located(&self, directories: &Directories) -> Option<StagedFile> {
         let file = directories.file(&self.mount, &self.path)?;
         let sibling = disk::sibling(&file, self.number, "staging");

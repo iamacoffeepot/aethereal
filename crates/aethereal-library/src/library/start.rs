@@ -8,7 +8,7 @@ use super::{
 use crate::Defaulted;
 use aethereal_actor::{Answered, Bytes, CompiledCode, Fault, Handle, Level, Turn, path};
 use aethereal_data::{FilePath, KindName};
-use aethereal_files::{FileRead, Files, FilesListed, Namespace, ReadFile};
+use aethereal_files::{FileRead, Files, FilesListed, Mount, ReadFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
@@ -36,7 +36,7 @@ impl Library {
         }
         let left = u32::try_from(paths.len()).unwrap_or(u32::MAX);
         for module in paths {
-            let read = ReadFile { namespace: Namespace::Code, path: module.clone() };
+            let read = ReadFile { mount: Mount::code(), path: module.clone() };
             turn.to(path::<Files>(())).ask(&read, &ReadingModule::Starting { path: module })?;
         }
         self.stage = Stage::Reading(Reading { read: Vec::new(), left, deferred });

@@ -1,4 +1,4 @@
-//! A file's path within a namespace (ADR-0032).
+//! A file's path within a mount (ADR-0032).
 
 use crate::plain::{read_text, write_text};
 use crate::{Boundary, Decode, DecodeError, Element, Encode, EncodeError, Key, Plain, Reader, Schema, Shape, Writer};
@@ -11,10 +11,10 @@ const MAX_SEGMENT_BYTES: usize = 255;
 /// The most bytes a path holds.
 const MAX_BYTES: usize = 1024;
 
-/// Where a file is within a namespace: one or more segments joined by single `/`, each of `a`–`z`, `0`–`9`, `.`,
+/// Where a file is within a mount: one or more segments joined by single `/`, each of `a`–`z`, `0`–`9`, `.`,
 /// `_`, and `-`, none `.` or `..`, at most 255 bytes a segment and 1024 a path (ADR-0032).
 ///
-/// No path climbs out of its namespace, and one names a single file on a host that ignores case and on one that does
+/// No path climbs out of its mount, and one names a single file on a host that ignores case and on one that does
 /// not. A path that does not conform is refused where it is made and where it is read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FilePath(Cow<'static, str>);
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn nonconforming_paths_are_refused() {
-        // Catches a path that climbs out of its namespace, names a root, differs only by case, or passes a limit.
+        // Catches a path that climbs out of its mount, names a root, differs only by case, or passes a limit.
         let long_segment = "a".repeat(256);
         let too_long = vec!["a".repeat(255); 5].join("/");
         let paths = [

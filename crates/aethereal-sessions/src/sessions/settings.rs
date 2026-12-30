@@ -51,7 +51,7 @@ pub const BOOTSTRAP_OVERDUE: i64 = 75;
 
 /// The sessions capability's section, `sessions`: what each session's container is made of, and its limits (ADR-0057).
 /// Every field of a container comes from here or from the session's number, never from what a caller asked. Where the
-/// sessions' records and transcripts are kept is `Files`' setting for its `Save` namespace, and where each home is
+/// sessions' records and transcripts are kept is `Files`' setting for its `Save` mount, and where each home is
 /// kept is Docker's.
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "aether.sessions.settings")]

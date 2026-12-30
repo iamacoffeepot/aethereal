@@ -12,9 +12,8 @@ use aethereal_actor::{
 use aethereal_data::{Bound, FilePath, Kind, PathSegment};
 use aethereal_files::{
     CommitStaged, EntriesListed, FileEntry, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries,
-    ListFiles, Mount, MountCommitStaged, MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRemove,
-    MountWrite, MountWriteStaged, Namespace, OpenStaged, RangeRead, ReadFile, ReadRange, RemoveFile, StagedOpened,
-    StatFile, WriteFile, WritePart, Writes,
+    ListFiles, Mount, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountWriteStaged, OpenStaged, RangeRead,
+    ReadFile, ReadRange, RemoveFile, StagedOpened, StatFile, WriteFile, WritePart, Writes,
 };
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Engine, EngineSettings, Host, Unbuilt};
@@ -35,15 +34,15 @@ impl Dir {
     /// saves and no code.
     fn new(test: &str, files: &[(&str, &[u8])]) -> Self {
         let dir = Self(Scratch::new(test));
-        dir.make(Namespace::Assets, files);
+        dir.make(&Mount::assets(), files);
 
         dir
     }
 
-    /// Writes `files` in `namespace`, each a path beneath its directory and its bytes.
-    fn make(&self, namespace: Namespace, files: &[(&str, &[u8])]) {
+    /// Writes `files` in `mount`, each a path beneath its directory and its bytes.
+    fn make(&self, mount: &Mount, files: &[(&str, &[u8])]) {
         for (path, bytes) in files {
-            let file = self.file(namespace, path);
+            let file = self.file(mount, path);
             let Some(parent) = file.parent() else {
                 panic!("a file beneath the directory has a parent");
             };
@@ -62,29 +61,28 @@ impl Dir {
         FileRoots { assets, save, code, cache, readers }
     }
 
-    /// Where the file at `path` in `namespace` is on the disk.
-    fn file(&self, namespace: Namespace, path: &str) -> PathBuf {
-        let directory = match namespace {
-            Namespace::Assets => "assets",
-            Namespace::Save => "save",
-            Namespace::Code => "code",
-            Namespace::Cache => "cache",
+    /// Where the file at `path` in `mount` is on the disk.
+    fn file(&self, mount: &Mount, path: &str) -> PathBuf {
+        let named =
+            [(Mount::assets(), "assets"), (Mount::save(), "save"), (Mount::code(), "code"), (Mount::cache(), "cache")];
+        let Some((_, directory)) = named.iter().find(|(named, _)| named == mount) else {
+            panic!("{mount:?} has a directory");
         };
 
         self.0.path(directory).join(path)
     }
 
-    /// Stamps the file at `path` in `namespace` as last changed at `at`, so a test states the time it reasons about.
-    fn stamp(&self, namespace: Namespace, path: &str, at: WallTime) {
+    /// Stamps the file at `path` in `mount` as last changed at `at`, so a test states the time it reasons about.
+    fn stamp(&self, mount: &Mount, path: &str, at: WallTime) {
         let moment = SystemTime::UNIX_EPOCH + Duration::from_millis(at.millis());
         let stamped =
-            File::options().write(true).open(self.file(namespace, path)).and_then(|file| file.set_modified(moment));
+            File::options().write(true).open(self.file(mount, path)).and_then(|file| file.set_modified(moment));
         assert!(stamped.is_ok(), "the test's file `{path}` is stamped");
     }
 
     /// The names in the directory holding the save at `path`.
     fn beside(&self, path: &str) -> Vec<String> {
-        let Some(directory) = self.file(Namespace::Save, path).parent().map(Path::to_path_buf) else {
+        let Some(directory) = self.file(&Mount::save(), path).parent().map(Path::to_path_buf) else {
             panic!("a save has a directory");
         };
         let Ok(entries) = fs::read_dir(directory) else {
@@ -141,14 +139,14 @@ impl Disk {
         Ok(Self { harness, files, mount })
     }
 
-    /// What was read of the file at `path` in `namespace`.
-    fn read(&mut self, namespace: Namespace, path: &str) -> Result<Result<Vec<u8>, Refused>, Unheard> {
-        let asked = self.harness.ask(self.files, &ReadFile { namespace, path: checked(path) })?;
+    /// What was read of the file at `path` in `mount`.
+    fn read(&mut self, mount: Mount, path: &str) -> Result<Result<Vec<u8>, Refused>, Unheard> {
+        let asked = self.harness.ask(self.files, &ReadFile { mount, path: checked(path) })?;
         let read = match yes(self.harness.answer(asked)?) {
             FileRead::Read { bytes } => Ok(self.harness.read(&bytes).unwrap_or_default().to_vec()),
             FileRead::Missing => Err(Refused::Missing),
             FileRead::Failed => Err(Refused::Failed),
-            FileRead::Unavailable => panic!("`{path}` is in a namespace that is mounted"),
+            FileRead::Unavailable => panic!("`{path}` is in a mount that is mounted"),
         };
 
         Ok(read)
@@ -156,7 +154,7 @@ impl Disk {
 
     /// What was read of `bytes` of the asset at `path` from `offset` on: the bytes and the file's total.
     fn read_range(&mut self, path: &str, offset: u64, bytes: u64) -> Result<Result<(Vec<u8>, u64), Refused>, Unheard> {
-        let range = ReadRange { namespace: Namespace::Assets, path: checked(path), offset, bytes };
+        let range = ReadRange { mount: Mount::assets(), path: checked(path), offset, bytes };
         let asked = self.harness.ask(self.files, &range)?;
         let read = match yes(self.harness.answer(asked)?) {
             RangeRead::Read { bytes, total_bytes } => {
@@ -164,7 +162,7 @@ impl Disk {
             }
             RangeRead::Missing => Err(Refused::Missing),
             RangeRead::Failed => Err(Refused::Failed),
-            RangeRead::Unavailable => panic!("`{path}` is in a namespace that is mounted"),
+            RangeRead::Unavailable => panic!("`{path}` is in a mount that is mounted"),
         };
 
         Ok(read)
@@ -184,62 +182,62 @@ impl Disk {
         engine.pool_stats(Seated { id, seat })
     }
 
-    /// What became of writing `bytes` as the file at `path` in `namespace`.
-    fn write(&mut self, namespace: Namespace, path: &str, bytes: &[u8]) -> Result<FileWritten, Unheard> {
-        let write = write_file(&mut self.harness, namespace, path, bytes, Writes::Whole);
+    /// What became of writing `bytes` as the file at `path` in `mount`.
+    fn write(&mut self, mount: Mount, path: &str, bytes: &[u8]) -> Result<FileWritten, Unheard> {
+        let write = write_file(&mut self.harness, mount, path, bytes, Writes::Whole);
         let asked = self.harness.ask(self.files, &write)?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
 
-    /// What became of appending `bytes` to the file at `path` in `namespace`.
-    fn append(&mut self, namespace: Namespace, path: &str, bytes: &[u8]) -> Result<FileWritten, Unheard> {
-        let write = write_file(&mut self.harness, namespace, path, bytes, Writes::Append);
+    /// What became of appending `bytes` to the file at `path` in `mount`.
+    fn append(&mut self, mount: Mount, path: &str, bytes: &[u8]) -> Result<FileWritten, Unheard> {
+        let write = write_file(&mut self.harness, mount, path, bytes, Writes::Append);
         let asked = self.harness.ask(self.files, &write)?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
 
-    /// What became of removing the file at `path` in `namespace`.
-    fn remove(&mut self, namespace: Namespace, path: &str) -> Result<FileRemoved, Unheard> {
-        let asked = self.harness.ask(self.files, &RemoveFile { namespace, path: checked(path) })?;
+    /// What became of removing the file at `path` in `mount`.
+    fn remove(&mut self, mount: Mount, path: &str) -> Result<FileRemoved, Unheard> {
+        let asked = self.harness.ask(self.files, &RemoveFile { mount, path: checked(path) })?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
 
-    /// What the file at `path` in `namespace` is.
-    fn stat(&mut self, namespace: Namespace, path: &str) -> Result<FileStat, Unheard> {
-        let asked = self.harness.ask(self.files, &StatFile { namespace, path: checked(path) })?;
+    /// What the file at `path` in `mount` is.
+    fn stat(&mut self, mount: Mount, path: &str) -> Result<FileStat, Unheard> {
+        let asked = self.harness.ask(self.files, &StatFile { mount, path: checked(path) })?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
 
-    /// What was listed of `namespace`.
-    fn list(&mut self, namespace: Namespace) -> Result<FilesListed, Unheard> {
-        let asked = self.harness.ask(self.files, &ListFiles { namespace })?;
+    /// What was listed of `mount`.
+    fn list(&mut self, mount: Mount) -> Result<FilesListed, Unheard> {
+        let asked = self.harness.ask(self.files, &ListFiles { mount })?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
 
-    /// What was listed of the files written in `namespace` beneath `prefix`, or in all of it with none.
-    fn entries(&mut self, namespace: Namespace, prefix: Option<&str>) -> Result<EntriesListed, Unheard> {
-        let asked = self.harness.ask(self.files, &ListEntries { namespace, prefix: prefix.map(checked) })?;
+    /// What was listed of the files written in `mount` beneath `prefix`, or in all of it with none.
+    fn entries(&mut self, mount: Mount, prefix: Option<&str>) -> Result<EntriesListed, Unheard> {
+        let asked = self.harness.ask(self.files, &ListEntries { mount, prefix: prefix.map(checked) })?;
 
         Ok(yes(self.harness.answer(asked)?))
     }
 
-    /// The path and size of each file listed of `namespace`.
-    fn sizes(&mut self, namespace: Namespace) -> Result<Vec<(String, u64)>, Unheard> {
-        let EntriesListed::Listed { entries } = self.entries(namespace, None)? else {
-            panic!("{namespace:?} is listed");
+    /// The path and size of each file listed of `mount`.
+    fn sizes(&mut self, mount: Mount) -> Result<Vec<(String, u64)>, Unheard> {
+        let EntriesListed::Listed { entries } = self.entries(mount.clone(), None)? else {
+            panic!("{mount:?} is listed");
         };
 
         Ok(entries.into_iter().map(|entry| (entry.path.as_str().to_owned(), entry.bytes)).collect())
     }
 
-    /// What the mount answers, asked to open the staged write `number` of the file at `path` in `namespace`.
-    fn open_staged(&mut self, number: u64, namespace: Namespace, path: &str) -> Result<FileWritten, Unheard> {
-        let open = MountOpenStaged { number, mount: Mount::from_namespace(namespace), path: checked(path) };
+    /// What the mount answers, asked to open the staged write `number` of the file at `path` in `mount`.
+    fn open_staged(&mut self, number: u64, mount: Mount, path: &str) -> Result<FileWritten, Unheard> {
+        let open = MountOpenStaged { number, mount, path: checked(path) };
         let asked = self.harness.ask(self.mount, &open)?;
 
         Ok(yes(self.harness.answer(asked)?))
@@ -269,14 +267,14 @@ impl Disk {
 }
 
 #[test]
-fn a_file_is_read_beneath_its_namespace_s_directory() -> Result<(), Unheard> {
+fn a_file_is_read_beneath_its_mount_s_directory() -> Result<(), Unheard> {
     // Catches a path joined to the wrong directory or not at all, a read whose bytes never wake the job that polls
     // it, and many reads at once on few workers lost or handed to the wrong read.
     let dir = Dir::new("read", &[("tiles/grass.png", b"grass"), ("a.txt", b"a")]);
     let mut disk = Disk::new(dir.roots(2))?;
 
-    assert_eq!(disk.read(Namespace::Assets, "tiles/grass.png")?, Ok(b"grass".to_vec()));
-    assert_eq!(disk.read(Namespace::Assets, "a.txt")?, Ok(b"a".to_vec()));
+    assert_eq!(disk.read(Mount::assets(), "tiles/grass.png")?, Ok(b"grass".to_vec()));
+    assert_eq!(disk.read(Mount::assets(), "a.txt")?, Ok(b"a".to_vec()));
     let asset = asset("a.txt");
     let asked = (0..16).map(|_| disk.harness.ask(disk.files, &asset)).collect::<Result<Vec<_>, _>>()?;
     for answered in disk.harness.answers(asked)? {
@@ -296,8 +294,8 @@ fn a_file_that_is_not_there_is_missing() -> Result<(), Unheard> {
     let dir = Dir::new("missing", &[("tiles/grass.png", b"grass")]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.read(Namespace::Assets, "tiles/stone.png")?, Err(Refused::Missing));
-    assert_eq!(disk.read(Namespace::Assets, "tiles")?, Err(Refused::Missing));
+    assert_eq!(disk.read(Mount::assets(), "tiles/stone.png")?, Err(Refused::Missing));
+    assert_eq!(disk.read(Mount::assets(), "tiles")?, Err(Refused::Missing));
 
     Ok(())
 }
@@ -309,10 +307,10 @@ fn a_save_is_written_whole_beneath_directories_it_makes_and_read_back() -> Resul
     let dir = Dir::new("save", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
 
-    assert_eq!(disk.write(Namespace::Save, "slots/one/game.sav", b"saved")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "slots/one/game.sav", b"saved")?, FileWritten::Written);
 
-    assert_eq!(disk.read(Namespace::Save, "slots/one/game.sav")?, Ok(b"saved".to_vec()));
-    assert_eq!(fs::read(dir.file(Namespace::Save, "slots/one/game.sav")).ok(), Some(b"saved".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "slots/one/game.sav")?, Ok(b"saved".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::save(), "slots/one/game.sav")).ok(), Some(b"saved".to_vec()));
 
     Ok(())
 }
@@ -324,10 +322,10 @@ fn a_write_replaces_the_file_whole_and_leaves_no_sibling() -> Result<(), Unheard
     let dir = Dir::new("replace", &[]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.write(Namespace::Save, "game.sav", b"a long first save")?, FileWritten::Written);
-    assert_eq!(disk.write(Namespace::Save, "game.sav", b"short")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "game.sav", b"a long first save")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "game.sav", b"short")?, FileWritten::Written);
 
-    assert_eq!(disk.read(Namespace::Save, "game.sav")?, Ok(b"short".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "game.sav")?, Ok(b"short".to_vec()));
     assert_eq!(dir.beside("game.sav"), vec![String::from("game.sav")]);
 
     Ok(())
@@ -344,7 +342,7 @@ fn writes_of_one_file_at_once_each_land_whole() -> Result<(), Unheard> {
     // Asked of the mount itself, as `Files` has one change of a file with it at a time.
     let mut writes = Vec::new();
     for save in &saves {
-        let write = MountWrite {
+        let write = WriteFile {
             mount: Mount::save(),
             path: checked("game.sav"),
             bytes: disk.harness.put(save.clone())?,
@@ -354,7 +352,7 @@ fn writes_of_one_file_at_once_each_land_whole() -> Result<(), Unheard> {
     }
     assert_eq!(disk.harness.answers(writes)?, vec![Answered::Yes(FileWritten::Written); 16]);
 
-    let Ok(last) = disk.read(Namespace::Save, "game.sav")? else {
+    let Ok(last) = disk.read(Mount::save(), "game.sav")? else {
         panic!("the file is there");
     };
     assert!(saves.contains(&last), "the file is one save whole");
@@ -368,13 +366,13 @@ fn a_write_beneath_a_file_or_over_a_directory_fails() -> Result<(), Unheard> {
     // Catches a write the disk refused answered as done, and a failed write that leaves its sibling behind.
     let dir = Dir::new("refused", &[]);
     let mut disk = Disk::new(dir.roots(1))?;
-    assert_eq!(disk.write(Namespace::Save, "game.sav", b"saved")?, FileWritten::Written);
-    assert_eq!(disk.write(Namespace::Save, "slots/one.sav", b"saved")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "game.sav", b"saved")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "slots/one.sav", b"saved")?, FileWritten::Written);
 
-    assert_eq!(disk.write(Namespace::Save, "game.sav/inner.sav", b"inner")?, FileWritten::Failed);
-    assert_eq!(disk.write(Namespace::Save, "slots", b"over")?, FileWritten::Failed);
+    assert_eq!(disk.write(Mount::save(), "game.sav/inner.sav", b"inner")?, FileWritten::Failed);
+    assert_eq!(disk.write(Mount::save(), "slots", b"over")?, FileWritten::Failed);
 
-    assert_eq!(disk.read(Namespace::Save, "game.sav")?, Ok(b"saved".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "game.sav")?, Ok(b"saved".to_vec()));
     assert_eq!(dir.beside("slots/one.sav"), vec![String::from("one.sav")]);
 
     Ok(())
@@ -389,11 +387,11 @@ fn an_append_makes_a_missing_file_and_appends_land_in_the_order_answered() -> Re
     let mut disk = Disk::new(dir.roots(4))?;
 
     for number in 0..16u8 {
-        assert_eq!(disk.append(Namespace::Save, "sessions/1/transcript", &[number; 3])?, FileWritten::Written);
+        assert_eq!(disk.append(Mount::save(), "sessions/1/transcript", &[number; 3])?, FileWritten::Written);
     }
 
     let expected: Vec<u8> = (0..16u8).flat_map(|number| [number; 3]).collect();
-    assert_eq!(disk.read(Namespace::Save, "sessions/1/transcript")?, Ok(expected));
+    assert_eq!(disk.read(Mount::save(), "sessions/1/transcript")?, Ok(expected));
     assert_eq!(dir.beside("sessions/1/transcript"), vec![String::from("transcript")]);
 
     Ok(())
@@ -409,14 +407,14 @@ fn the_mount_writes_no_asset() -> Result<(), Unheard> {
     for (mount, path) in [(Mount::assets(), "a.txt"), (Mount::assets(), "new.txt"), (Mount::code(), "a.wasm")] {
         for how in [Writes::Whole, Writes::Append] {
             let bytes = disk.harness.put(b"b".to_vec())?;
-            let write = MountWrite { mount: mount.clone(), path: checked(path), bytes, how };
+            let write = WriteFile { mount: mount.clone(), path: checked(path), bytes, how };
             let asked = disk.harness.ask(disk.mount, &write)?;
             assert_eq!(disk.harness.answer(asked)?, Answered::Yes(FileWritten::ReadOnly), "{path} {how:?}");
         }
     }
 
-    assert_eq!(disk.read(Namespace::Assets, "a.txt")?, Ok(b"a".to_vec()));
-    assert!(!dir.file(Namespace::Assets, "new.txt").exists(), "no asset is made");
+    assert_eq!(disk.read(Mount::assets(), "a.txt")?, Ok(b"a".to_vec()));
+    assert!(!dir.file(&Mount::assets(), "new.txt").exists(), "no asset is made");
 
     Ok(())
 }
@@ -427,33 +425,33 @@ fn the_mount_removes_a_save_and_never_a_directory_or_an_asset() -> Result<(), Un
     // directory a path names removed or answered as a failure where a read of it is missing, and a mount that removes
     // the files the program ships with when asked directly, past the capability's check.
     let dir = Dir::new("remove", &[("a.txt", b"a")]);
-    dir.make(Namespace::Save, &[("slots/one.sav", b"one"), ("a.txt", b"a save")]);
+    dir.make(&Mount::save(), &[("slots/one.sav", b"one"), ("a.txt", b"a save")]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.remove(Namespace::Save, "slots/one.sav")?, FileRemoved::Removed);
-    assert_eq!(disk.remove(Namespace::Save, "slots/one.sav")?, FileRemoved::Missing);
-    assert_eq!(disk.remove(Namespace::Save, "slots")?, FileRemoved::Missing);
-    let asset = MountRemove { mount: Mount::assets(), path: checked("a.txt") };
+    assert_eq!(disk.remove(Mount::save(), "slots/one.sav")?, FileRemoved::Removed);
+    assert_eq!(disk.remove(Mount::save(), "slots/one.sav")?, FileRemoved::Missing);
+    assert_eq!(disk.remove(Mount::save(), "slots")?, FileRemoved::Missing);
+    let asset = RemoveFile { mount: Mount::assets(), path: checked("a.txt") };
     let asked = disk.harness.ask(disk.mount, &asset)?;
     assert_eq!(disk.harness.answer(asked)?, Answered::Yes(FileRemoved::ReadOnly));
 
-    assert_eq!(disk.read(Namespace::Save, "slots/one.sav")?, Err(Refused::Missing));
-    assert!(dir.file(Namespace::Save, "slots").is_dir(), "the directory is left");
-    assert_eq!(disk.read(Namespace::Assets, "a.txt")?, Ok(b"a".to_vec()));
-    assert_eq!(disk.read(Namespace::Save, "a.txt")?, Ok(b"a save".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "slots/one.sav")?, Err(Refused::Missing));
+    assert!(dir.file(&Mount::save(), "slots").is_dir(), "the directory is left");
+    assert_eq!(disk.read(Mount::assets(), "a.txt")?, Ok(b"a".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "a.txt")?, Ok(b"a save".to_vec()));
 
     Ok(())
 }
 
 #[test]
 fn code_lists_the_modules_directly_in_its_directory_and_reads_each() -> Result<(), Unheard> {
-    // Catches `Code` rooted at another namespace's directory, a listing that walks the tree (a build directory's
+    // Catches `Code` rooted at another mount's directory, a listing that walks the tree (a build directory's
     // `deps/` holds a second copy of each module, which would make every kind twice), one that lists a file that is
     // no module or a directory named as one, one in the order the disk gave, and one that fails on a name no path
     // spells rather than leaving it out.
     let dir = Dir::new("code", &[("b.wasm", b"an asset")]);
     dir.make(
-        Namespace::Code,
+        &Mount::code(),
         &[
             ("b.wasm", b"b"),
             ("a.wasm", b"a"),
@@ -465,22 +463,22 @@ fn code_lists_the_modules_directly_in_its_directory_and_reads_each() -> Result<(
     );
     let mut disk = Disk::new(dir.roots(2))?;
 
-    assert_eq!(disk.list(Namespace::Code)?, FilesListed::Listed { paths: vec![checked("a.wasm"), checked("b.wasm")] });
-    assert_eq!(disk.read(Namespace::Code, "b.wasm")?, Ok(b"b".to_vec()));
+    assert_eq!(disk.list(Mount::code())?, FilesListed::Listed { paths: vec![checked("a.wasm"), checked("b.wasm")] });
+    assert_eq!(disk.read(Mount::code(), "b.wasm")?, Ok(b"b".to_vec()));
 
     Ok(())
 }
 
 #[test]
-fn code_with_no_directory_is_missing_and_a_namespace_not_listed_is_refused() -> Result<(), Unheard> {
+fn code_with_no_directory_is_missing_and_a_mount_not_listed_is_refused() -> Result<(), Unheard> {
     // Catches a program with no code answered as one with none in it, which a library could not tell from a wrong
     // setting, and a mount that lists the assets or the saves when asked directly, past the capability's check.
     let dir = Dir::new("code-missing", &[("a.wasm", b"an asset")]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.list(Namespace::Code)?, FilesListed::Missing);
+    assert_eq!(disk.list(Mount::code())?, FilesListed::Missing);
     for mount in [Mount::assets(), Mount::save()] {
-        let asked = disk.harness.ask(disk.mount, &MountList { mount })?;
+        let asked = disk.harness.ask(disk.mount, &ListFiles { mount })?;
         assert_eq!(disk.harness.answer(asked)?, Answered::Yes(FilesListed::NotListed));
     }
 
@@ -489,27 +487,21 @@ fn code_with_no_directory_is_missing_and_a_namespace_not_listed_is_refused() -> 
 
 /// A request for the asset at `path`.
 fn asset(path: &str) -> ReadFile {
-    ReadFile { namespace: Namespace::Assets, path: checked(path) }
+    ReadFile { mount: Mount::assets(), path: checked(path) }
 }
 
-/// A request to write `bytes` to the file at `path` in `namespace` as `how` says, its bytes put in `harness`.
-fn write_file(
-    harness: &mut Harness<Headless>,
-    namespace: Namespace,
-    path: &str,
-    bytes: &[u8],
-    how: Writes,
-) -> WriteFile {
+/// A request to write `bytes` to the file at `path` in `mount` as `how` says, its bytes put in `harness`.
+fn write_file(harness: &mut Harness<Headless>, mount: Mount, path: &str, bytes: &[u8], how: Writes) -> WriteFile {
     let Ok(bytes) = harness.put(bytes.to_vec()) else {
         panic!("the bytes fit in the blobs' budget");
     };
 
-    WriteFile { namespace, path: checked(path), bytes, how }
+    WriteFile { mount, path: checked(path), bytes, how }
 }
 
 #[test]
 fn an_actor_reads_an_asset_through_the_file_capability() -> Result<(), Unheard> {
-    // Catches a host that mounts no namespace (every read unavailable), a read answered to no one or to the wrong
+    // Catches a host that serves no mount (every read unavailable), a read answered to no one or to the wrong
     // request, and a missing file answered as anything but missing. The program lists the capability once, and never
     // its mount.
     let dir = Dir::new("capability", &[("tiles/grass.png", b"grass")]);
@@ -535,21 +527,21 @@ fn an_actor_reads_an_asset_through_the_file_capability() -> Result<(), Unheard> 
 #[test]
 fn an_actor_writes_a_save_and_reads_it_back_through_the_file_capability() -> Result<(), Unheard> {
     // Catches a write the capability does not hold or answers to the wrong request, a host that mounts no
-    // namespace for writes, and a read of `Save` that reads the assets.
+    // mount for writes, and a read of `Save` that reads the assets.
     let dir = Dir::new("capability-save", &[("game.sav", b"an asset")]);
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
 
     let (first, other) = (
-        write_file(&mut harness, Namespace::Save, "slots/game.sav", b"first", Writes::Whole),
-        write_file(&mut harness, Namespace::Save, "other.sav", b"other", Writes::Whole),
+        write_file(&mut harness, Mount::save(), "slots/game.sav", b"first", Writes::Whole),
+        write_file(&mut harness, Mount::save(), "other.sav", b"other", Writes::Whole),
     );
     let first = harness.ask(files, &first)?;
     let other = harness.ask(files, &other)?;
     let (first, other) = harness.answers((first, other))?;
     assert_eq!((first, other), (Answered::Yes(FileWritten::Written), Answered::Yes(FileWritten::Written)));
 
-    let read = harness.ask(files, &ReadFile { namespace: Namespace::Save, path: checked("slots/game.sav") })?;
+    let read = harness.ask(files, &ReadFile { mount: Mount::save(), path: checked("slots/game.sav") })?;
     let Answered::Yes(FileRead::Read { bytes }) = harness.answer(read)? else {
         panic!("the save written is read");
     };
@@ -567,12 +559,12 @@ fn an_actor_appends_to_a_save_through_the_file_capability() -> Result<(), Unhear
     let files = harness.root::<Files>();
 
     for part in [&b"one,"[..], b"two"] {
-        let append = write_file(&mut harness, Namespace::Save, "log/parts", part, Writes::Append);
+        let append = write_file(&mut harness, Mount::save(), "log/parts", part, Writes::Append);
         let appended = harness.ask(files, &append)?;
         assert_eq!(harness.answer(appended)?, Answered::Yes(FileWritten::Written));
     }
 
-    assert_eq!(fs::read(dir.file(Namespace::Save, "log/parts")).ok(), Some(b"one,two".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::save(), "log/parts")).ok(), Some(b"one,two".to_vec()));
 
     Ok(())
 }
@@ -587,7 +579,7 @@ fn a_write_or_an_append_to_assets_is_read_only_in_the_turn_that_asks() -> Result
     harness.host().engine_mut().record_turns();
 
     for how in [Writes::Whole, Writes::Append] {
-        let write = write_file(&mut harness, Namespace::Assets, "a.txt", b"b", how);
+        let write = write_file(&mut harness, Mount::assets(), "a.txt", b"b", how);
         let written = harness.ask(files, &write)?;
         assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::ReadOnly));
     }
@@ -595,7 +587,7 @@ fn a_write_or_an_append_to_assets_is_read_only_in_the_turn_that_asks() -> Result
     let turns_of_files =
         harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
     assert_eq!(turns_of_files, 2, "the asking turns alone");
-    assert_eq!(fs::read(dir.file(Namespace::Assets, "a.txt")).ok(), Some(b"a".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::assets(), "a.txt")).ok(), Some(b"a".to_vec()));
 
     Ok(())
 }
@@ -608,26 +600,26 @@ fn an_actor_removes_a_save_through_the_file_capability_and_an_asset_is_read_only
     // `Assets` handed to the mount, which `Files` would take a second turn to answer and which leaves the mount's own
     // refusal the only guard.
     let dir = Dir::new("capability-remove", &[("game.sav", b"an asset")]);
-    dir.make(Namespace::Save, &[("game.sav", b"a save")]);
+    dir.make(&Mount::save(), &[("game.sav", b"a save")]);
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
-    let save = RemoveFile { namespace: Namespace::Save, path: checked("game.sav") };
+    let save = RemoveFile { mount: Mount::save(), path: checked("game.sav") };
 
     let removed = harness.ask(files, &save)?;
     assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
     let again = harness.ask(files, &save)?;
     assert_eq!(harness.answer(again)?, Answered::Yes(FileRemoved::Missing));
-    assert!(!dir.file(Namespace::Save, "game.sav").exists(), "the save is removed");
+    assert!(!dir.file(&Mount::save(), "game.sav").exists(), "the save is removed");
 
     harness.host().engine_mut().record_turns();
     // What the removals of the save ran is let go, so only what the removal of the asset runs is counted.
     let _ = harness.host().engine_mut().take_turned();
-    let asset = harness.ask(files, &RemoveFile { namespace: Namespace::Assets, path: checked("game.sav") })?;
+    let asset = harness.ask(files, &RemoveFile { mount: Mount::assets(), path: checked("game.sav") })?;
     assert_eq!(harness.answer(asset)?, Answered::Yes(FileRemoved::ReadOnly));
     let turns_of_files =
         harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
     assert_eq!(turns_of_files, 1, "the asking turn alone");
-    assert_eq!(fs::read(dir.file(Namespace::Assets, "game.sav")).ok(), Some(b"an asset".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::assets(), "game.sav")).ok(), Some(b"an asset".to_vec()));
 
     Ok(())
 }
@@ -639,18 +631,18 @@ fn an_actor_lists_code_through_the_file_capability_and_assets_is_refused_in_the_
     // job (every listing failed), and a listing of `Assets` handed to the mount, which `Files` would take a second turn
     // to answer and which leaves the mount's own refusal the only guard.
     let dir = Dir::new("capability-code", &[("a.wasm", b"an asset")]);
-    dir.make(Namespace::Code, &[("guest.wasm", b"guest"), ("notes.txt", b"notes")]);
+    dir.make(&Mount::code(), &[("guest.wasm", b"guest"), ("notes.txt", b"notes")]);
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
     harness.host().engine_mut().record_turns();
 
-    let assets = harness.ask(files, &ListFiles { namespace: Namespace::Assets })?;
+    let assets = harness.ask(files, &ListFiles { mount: Mount::assets() })?;
     assert_eq!(harness.answer(assets)?, Answered::Yes(FilesListed::NotListed));
     let turns_of_files =
         harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
     assert_eq!(turns_of_files, 1, "the asking turn alone");
 
-    let code = harness.ask(files, &ListFiles { namespace: Namespace::Code })?;
+    let code = harness.ask(files, &ListFiles { mount: Mount::code() })?;
     let listed = harness.answer(code)?;
     assert_eq!(listed, Answered::Yes(FilesListed::Listed { paths: vec![checked("guest.wasm")] }));
 
@@ -664,8 +656,8 @@ fn a_file_over_the_budget_fails_and_one_that_fills_it_is_read() -> Result<(), Un
     let dir = Dir::new("budget", &[("fits.bin", &[1; 8]), ("over.bin", &[2; 9])]);
     let mut disk = Disk::within(dir.roots(1), 8)?;
 
-    assert_eq!(disk.read(Namespace::Assets, "fits.bin")?, Ok(vec![1; 8]));
-    assert_eq!(disk.read(Namespace::Assets, "over.bin")?, Err(Refused::Failed));
+    assert_eq!(disk.read(Mount::assets(), "fits.bin")?, Ok(vec![1; 8]));
+    assert_eq!(disk.read(Mount::assets(), "over.bin")?, Err(Refused::Failed));
 
     let mut growing = Vec::new();
     assert_eq!(disk::read_capped(io::repeat(b'x'), &mut growing, 8), Err(Refused::Failed));
@@ -682,7 +674,7 @@ fn a_worker_reads_each_file_into_the_buffer_handed_back_from_the_last() -> Resul
     let mut disk = Disk::new(dir.roots(1))?;
 
     for _ in 0..5 {
-        assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(vec![1; 3000]));
+        assert_eq!(disk.read(Mount::assets(), "big.bin")?, Ok(vec![1; 3000]));
     }
 
     let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
@@ -698,9 +690,9 @@ fn a_kept_buffer_too_large_for_a_file_is_kept_for_the_next_it_fits() -> Result<(
     let dir = Dir::new("too-large", &[("big.bin", &[1; 3000]), ("small.bin", b"small")]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(vec![1; 3000]));
-    assert_eq!(disk.read(Namespace::Assets, "small.bin")?, Ok(b"small".to_vec()));
-    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(vec![1; 3000]));
+    assert_eq!(disk.read(Mount::assets(), "big.bin")?, Ok(vec![1; 3000]));
+    assert_eq!(disk.read(Mount::assets(), "small.bin")?, Ok(b"small".to_vec()));
+    assert_eq!(disk.read(Mount::assets(), "big.bin")?, Ok(vec![1; 3000]));
 
     let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
     assert_eq!((allocated_buffers, reused_buffers), (2, 1));
@@ -714,7 +706,7 @@ fn a_part_lands_in_a_kept_buffer_that_fits_it() -> Result<(), Unheard> {
     let dir = Dir::new("range-reused", &[("big.bin", &counting(3000))]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(counting(3000)));
+    assert_eq!(disk.read(Mount::assets(), "big.bin")?, Ok(counting(3000)));
     assert_eq!(disk.read_range("big.bin", 1000, 2000)?, Ok((counting(3000)[1000..].to_vec(), 3000)));
 
     let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
@@ -729,10 +721,10 @@ fn a_read_refused_for_the_budget_takes_no_buffer() -> Result<(), Unheard> {
     let dir = Dir::new("refused-buffer", &[("fits.bin", &[1; 8]), ("over.bin", &[2; 9])]);
     let mut disk = Disk::within(dir.roots(1), 8)?;
 
-    assert_eq!(disk.read(Namespace::Assets, "fits.bin")?, Ok(vec![1; 8]));
-    assert_eq!(disk.read(Namespace::Assets, "over.bin")?, Err(Refused::Failed));
+    assert_eq!(disk.read(Mount::assets(), "fits.bin")?, Ok(vec![1; 8]));
+    assert_eq!(disk.read(Mount::assets(), "over.bin")?, Err(Refused::Failed));
     assert_eq!(disk.read_range("over.bin", 0, 9)?, Err(Refused::Failed));
-    assert_eq!(disk.read(Namespace::Assets, "fits.bin")?, Ok(vec![1; 8]));
+    assert_eq!(disk.read(Mount::assets(), "fits.bin")?, Ok(vec![1; 8]));
 
     let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
     assert_eq!((allocated_buffers, reused_buffers), (1, 1));
@@ -746,12 +738,12 @@ fn a_read_that_grows_past_the_budget_gives_its_buffer_back() -> Result<(), Unhea
     // Catches the buffer of a read that failed partway dropped rather than given back. A file the kernel makes as it is
     // read says it holds nothing, and so grows as it is read.
     let dir = Dir::new("grown-buffer", &[]);
-    dir.make(Namespace::Assets, &[("beside.txt", b"beside")]);
-    let linked = symlink("/proc/self/status", dir.file(Namespace::Assets, "grows"));
+    dir.make(&Mount::assets(), &[("beside.txt", b"beside")]);
+    let linked = symlink("/proc/self/status", dir.file(&Mount::assets(), "grows"));
     assert!(linked.is_ok(), "the test's link is made");
     let mut disk = Disk::within(dir.roots(1), 8)?;
 
-    assert_eq!(disk.read(Namespace::Assets, "grows")?, Err(Refused::Failed));
+    assert_eq!(disk.read(Mount::assets(), "grows")?, Err(Refused::Failed));
 
     assert_eq!(disk.pool_stats().returned_buffers, 1);
 
@@ -767,7 +759,7 @@ fn a_fifo_is_refused_without_blocking_its_worker() -> Result<(), Unheard> {
     use std::os::unix::ffi::OsStrExt;
 
     let dir = Dir::new("fifo", &[("after.txt", b"after")]);
-    let fifo = dir.file(Namespace::Assets, "pipe");
+    let fifo = dir.file(&Mount::assets(), "pipe");
     let Ok(path) = CString::new(fifo.as_os_str().as_bytes()) else {
         panic!("the FIFO path holds no NUL byte");
     };
@@ -776,8 +768,8 @@ fn a_fifo_is_refused_without_blocking_its_worker() -> Result<(), Unheard> {
     assert_eq!(made, 0, "the test creates a FIFO");
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.read(Namespace::Assets, "pipe")?, Err(Refused::Failed));
-    assert_eq!(disk.read(Namespace::Assets, "after.txt")?, Ok(b"after".to_vec()));
+    assert_eq!(disk.read(Mount::assets(), "pipe")?, Err(Refused::Failed));
+    assert_eq!(disk.read(Mount::assets(), "after.txt")?, Ok(b"after".to_vec()));
 
     Ok(())
 }
@@ -795,7 +787,7 @@ fn a_file_larger_than_the_budget_is_read_whole_in_parts_that_fit() -> Result<(),
     let file = counting(1000);
     let dir = Dir::new("range-parts", &[("big.bin", &file)]);
     let mut disk = Disk::within(dir.roots(2), 64)?;
-    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Err(Refused::Failed), "the whole file is over the budget");
+    assert_eq!(disk.read(Mount::assets(), "big.bin")?, Err(Refused::Failed), "the whole file is over the budget");
 
     let mut read = Vec::new();
     for offset in (0..1000).step_by(64) {
@@ -850,12 +842,12 @@ fn an_actor_reads_a_file_in_parts_through_the_file_capability() -> Result<(), Un
     let dir = Dir::new("capability-range", &[("big.bin", &file)]);
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
-    let part = |offset| ReadRange { namespace: Namespace::Assets, path: checked("big.bin"), offset, bytes: 128 };
+    let part = |offset| ReadRange { mount: Mount::assets(), path: checked("big.bin"), offset, bytes: 128 };
 
     let asked: Vec<_> =
         [0, 128, 256].into_iter().map(|offset| harness.ask(files, &part(offset))).collect::<Result<_, _>>()?;
-    let missing = harness
-        .ask(files, &ReadRange { namespace: Namespace::Assets, path: checked("none.bin"), offset: 0, bytes: 8 })?;
+    let missing =
+        harness.ask(files, &ReadRange { mount: Mount::assets(), path: checked("none.bin"), offset: 0, bytes: 8 })?;
     let answers = harness.answers(asked)?;
 
     let mut read = Vec::new();
@@ -879,16 +871,16 @@ fn staged_parts_land_beside_the_file_and_replace_it_whole_once_committed() -> Re
     // once committed, and parts landing out of the order written.
     let dir = Dir::new("staged-commit", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
-    assert_eq!(disk.write(Namespace::Save, "slots/game.sav", b"old")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "slots/game.sav", b"old")?, FileWritten::Written);
 
-    assert_eq!(disk.open_staged(7, Namespace::Save, "slots/game.sav")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(7, Mount::save(), "slots/game.sav")?, FileWritten::Written);
     assert_eq!(disk.write_staged(7, b"first-")?, FileWritten::Written);
     assert_eq!(disk.write_staged(7, b"second")?, FileWritten::Written);
-    assert_eq!(disk.read(Namespace::Save, "slots/game.sav")?, Ok(b"old".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "slots/game.sav")?, Ok(b"old".to_vec()));
     assert_eq!(dir.beside("slots/game.sav").len(), 2, "the parts are in a sibling of the file");
     assert_eq!(disk.commit_staged(7)?, FileWritten::Written);
 
-    assert_eq!(disk.read(Namespace::Save, "slots/game.sav")?, Ok(b"first-second".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "slots/game.sav")?, Ok(b"first-second".to_vec()));
     assert_eq!(dir.beside("slots/game.sav"), vec![String::from("game.sav")]);
     assert_eq!(disk.write_staged(7, b"late")?, FileWritten::Failed);
     assert_eq!(disk.commit_staged(7)?, FileWritten::Failed);
@@ -903,10 +895,10 @@ fn a_staged_write_of_no_parts_commits_an_empty_file_beneath_directories_it_makes
     let dir = Dir::new("staged-empty", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
 
-    assert_eq!(disk.open_staged(0, Namespace::Save, "deep/er/empty")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(0, Mount::save(), "deep/er/empty")?, FileWritten::Written);
     assert_eq!(disk.commit_staged(0)?, FileWritten::Written);
 
-    assert_eq!(disk.read(Namespace::Save, "deep/er/empty")?, Ok(Vec::new()));
+    assert_eq!(disk.read(Mount::save(), "deep/er/empty")?, Ok(Vec::new()));
 
     Ok(())
 }
@@ -916,17 +908,17 @@ fn a_discarded_staged_write_leaves_the_file_as_it_was_and_no_sibling() -> Result
     // Catches a discard that lands its parts, or leaves its sibling on the disk, and one asked twice that fails.
     let dir = Dir::new("staged-discard", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
-    assert_eq!(disk.write(Namespace::Save, "kept", b"old")?, FileWritten::Written);
-    assert_eq!(disk.open_staged(1, Namespace::Save, "kept")?, FileWritten::Written);
-    assert_eq!(disk.open_staged(2, Namespace::Save, "fresh")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "kept", b"old")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(1, Mount::save(), "kept")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(2, Mount::save(), "fresh")?, FileWritten::Written);
     assert_eq!(disk.write_staged(1, b"discarded")?, FileWritten::Written);
     assert_eq!(disk.write_staged(2, b"discarded")?, FileWritten::Written);
 
     assert_eq!(disk.discard_staged(1)?, FileWritten::Written);
     assert_eq!(disk.discard_staged(2)?, FileWritten::Written);
 
-    assert_eq!(disk.read(Namespace::Save, "kept")?, Ok(b"old".to_vec()));
-    assert_eq!(disk.read(Namespace::Save, "fresh")?, Err(Refused::Missing));
+    assert_eq!(disk.read(Mount::save(), "kept")?, Ok(b"old".to_vec()));
+    assert_eq!(disk.read(Mount::save(), "fresh")?, Err(Refused::Missing));
     assert_eq!(dir.beside("kept"), vec![String::from("kept")]);
     assert_eq!(disk.discard_staged(1)?, FileWritten::Written);
 
@@ -938,7 +930,7 @@ fn a_staged_write_still_open_as_the_engine_is_dropped_leaves_no_sibling() -> Res
     // Catches a sibling of a staged write that no commit or discard came for, left on the disk for good.
     let dir = Dir::new("staged-dropped", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
-    assert_eq!(disk.open_staged(3, Namespace::Save, "slot")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(3, Mount::save(), "slot")?, FileWritten::Written);
     assert_eq!(disk.write_staged(3, b"abandoned")?, FileWritten::Written);
 
     drop(disk);
@@ -950,14 +942,14 @@ fn a_staged_write_still_open_as_the_engine_is_dropped_leaves_no_sibling() -> Res
 
 #[test]
 fn the_mount_stages_no_asset() -> Result<(), Unheard> {
-    // Catches a staged write of a namespace that is not written, whose commit would replace an asset.
+    // Catches a staged write of a mount that is not written, whose commit would replace an asset.
     let dir = Dir::new("staged-assets", &[("a.txt", b"a")]);
     let mut disk = Disk::new(dir.roots(2))?;
 
-    assert_eq!(disk.open_staged(0, Namespace::Assets, "a.txt")?, FileWritten::ReadOnly);
-    assert_eq!(disk.open_staged(1, Namespace::Code, "a.wasm")?, FileWritten::ReadOnly);
+    assert_eq!(disk.open_staged(0, Mount::assets(), "a.txt")?, FileWritten::ReadOnly);
+    assert_eq!(disk.open_staged(1, Mount::code(), "a.wasm")?, FileWritten::ReadOnly);
     assert_eq!(disk.commit_staged(0)?, FileWritten::Failed);
-    assert_eq!(disk.read(Namespace::Assets, "a.txt")?, Ok(b"a".to_vec()));
+    assert_eq!(disk.read(Mount::assets(), "a.txt")?, Ok(b"a".to_vec()));
 
     Ok(())
 }
@@ -969,7 +961,7 @@ fn an_actor_writes_a_save_in_parts_through_the_file_capability() -> Result<(), U
     let dir = Dir::new("capability-staged", &[]);
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
-    let open = harness.ask(files, &OpenStaged { namespace: Namespace::Save, path: checked("big/file") })?;
+    let open = harness.ask(files, &OpenStaged { mount: Mount::save(), path: checked("big/file") })?;
     let Answered::Yes(StagedOpened::Opened { staged }) = harness.answer(open)? else {
         panic!("the staged write opens");
     };
@@ -980,13 +972,13 @@ fn an_actor_writes_a_save_in_parts_through_the_file_capability() -> Result<(), U
         parts.push(harness.ask(staged, &WritePart { bytes })?);
     }
     let commit = harness.ask(staged, &CommitStaged)?;
-    let after = write_file(&mut harness, Namespace::Save, "big/file", b"after", Writes::Append);
+    let after = write_file(&mut harness, Mount::save(), "big/file", b"after", Writes::Append);
     let after = harness.ask(files, &after)?;
 
     assert_eq!(harness.answers(parts)?, vec![Answered::Yes(FileWritten::Written); 3]);
     assert_eq!(harness.answer(commit)?, Answered::Yes(FileWritten::Written));
     assert_eq!(harness.answer(after)?, Answered::Yes(FileWritten::Written));
-    assert_eq!(fs::read(dir.file(Namespace::Save, "big/file")).ok(), Some(b"one,two,threeafter".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::save(), "big/file")).ok(), Some(b"one,two,threeafter".to_vec()));
     assert_eq!(dir.beside("big/file"), vec![String::from("file")]);
 
     Ok(())
@@ -996,25 +988,24 @@ fn an_actor_writes_a_save_in_parts_through_the_file_capability() -> Result<(), U
 const STAMPED: WallTime = WallTime::from_millis(1_700_000_000_123);
 
 #[test]
-fn the_mount_states_a_file_in_each_namespace_beneath_its_directory_without_reading_it() -> Result<(), Unheard> {
-    // Catches a stat of the wrong namespace's directory, a size read from what fits the budget rather than the file, a
+fn the_mount_states_a_file_in_each_mount_beneath_its_directory_without_reading_it() -> Result<(), Unheard> {
+    // Catches a stat of the wrong mount's directory, a size read from what fits the budget rather than the file, a
     // stat that reads the file and so refuses one over the budget, and a time of a change dropped, taken from the
     // wrong clock, or cut to seconds.
     let dir = Dir::new("stat", &[("big.bin", &counting(100))]);
-    dir.make(Namespace::Save, &[("slots/one.sav", b"a save"), ("big.bin", b"save")]);
-    dir.make(Namespace::Code, &[("guest.wasm", b"module")]);
-    for (namespace, path) in
-        [(Namespace::Assets, "big.bin"), (Namespace::Save, "slots/one.sav"), (Namespace::Code, "guest.wasm")]
+    dir.make(&Mount::save(), &[("slots/one.sav", b"a save"), ("big.bin", b"save")]);
+    dir.make(&Mount::code(), &[("guest.wasm", b"module")]);
+    for (mount, path) in [(Mount::assets(), "big.bin"), (Mount::save(), "slots/one.sav"), (Mount::code(), "guest.wasm")]
     {
-        dir.stamp(namespace, path, STAMPED);
+        dir.stamp(&mount, path, STAMPED);
     }
     let mut disk = Disk::within(dir.roots(1), 8)?;
 
-    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Err(Refused::Failed));
-    assert_eq!(disk.stat(Namespace::Assets, "big.bin")?, FileStat::Found { bytes: 100, modified: Some(STAMPED) });
-    assert_eq!(disk.stat(Namespace::Save, "slots/one.sav")?, FileStat::Found { bytes: 6, modified: Some(STAMPED) });
-    assert_eq!(disk.stat(Namespace::Code, "guest.wasm")?, FileStat::Found { bytes: 6, modified: Some(STAMPED) });
-    let FileStat::Found { bytes: 4, .. } = disk.stat(Namespace::Save, "big.bin")? else {
+    assert_eq!(disk.read(Mount::assets(), "big.bin")?, Err(Refused::Failed));
+    assert_eq!(disk.stat(Mount::assets(), "big.bin")?, FileStat::Found { bytes: 100, modified: Some(STAMPED) });
+    assert_eq!(disk.stat(Mount::save(), "slots/one.sav")?, FileStat::Found { bytes: 6, modified: Some(STAMPED) });
+    assert_eq!(disk.stat(Mount::code(), "guest.wasm")?, FileStat::Found { bytes: 6, modified: Some(STAMPED) });
+    let FileStat::Found { bytes: 4, .. } = disk.stat(Mount::save(), "big.bin")? else {
         panic!("the save of the asset's name is the save's");
     };
 
@@ -1026,13 +1017,13 @@ fn a_stat_of_no_file_or_of_a_directory_is_missing_as_a_read_of_it_is() -> Result
     // Catches a directory stated as a file of its entry's size, where a read of it is missing; a path beneath a file
     // answered failed rather than missing; and a file not there answered as a broken disk.
     let dir = Dir::new("stat-missing", &[("a.txt", b"a")]);
-    dir.make(Namespace::Save, &[("slots/one.sav", b"one")]);
+    dir.make(&Mount::save(), &[("slots/one.sav", b"one")]);
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.stat(Namespace::Save, "slots")?, FileStat::Missing);
-    assert_eq!(disk.stat(Namespace::Save, "slots/two.sav")?, FileStat::Missing);
-    assert_eq!(disk.stat(Namespace::Assets, "a.txt/b.txt")?, FileStat::Missing);
-    assert_eq!(disk.stat(Namespace::Code, "guest.wasm")?, FileStat::Missing);
+    assert_eq!(disk.stat(Mount::save(), "slots")?, FileStat::Missing);
+    assert_eq!(disk.stat(Mount::save(), "slots/two.sav")?, FileStat::Missing);
+    assert_eq!(disk.stat(Mount::assets(), "a.txt/b.txt")?, FileStat::Missing);
+    assert_eq!(disk.stat(Mount::code(), "guest.wasm")?, FileStat::Missing);
 
     Ok(())
 }
@@ -1045,7 +1036,7 @@ fn at(secs: u64, millis: u64) -> WallTime {
 impl Dir {
     /// Sets when the save at `path` was last written to `modified`.
     fn touch(&self, path: &str, modified: WallTime) {
-        let file = self.file(Namespace::Save, path);
+        let file = self.file(&Mount::save(), path);
         let moment = UNIX_EPOCH + Duration::from_millis(modified.millis());
         let set = File::options().write(true).open(&file).and_then(|opened| opened.set_modified(moment));
         assert!(set.is_ok(), "the save `{path}` has its time set");
@@ -1059,13 +1050,13 @@ fn entry(path: &str, bytes: u64, modified: WallTime) -> FileEntry {
 
 #[test]
 fn saves_are_listed_however_deep_with_their_sizes_and_times_sorted_by_path() -> Result<(), Unheard> {
-    // Catches a walk that stops at the namespace's first level, a path relative to the directory it was found in
-    // rather than the namespace, a size or a time not the file's (a directory's, or the time it was read), entries in
+    // Catches a walk that stops at the mount's first level, a path relative to the directory it was found in
+    // rather than the mount, a size or a time not the file's (a directory's, or the time it was read), entries in
     // the order the disk gave, and one that fails on a name no path spells, rather than leaving it out; and one that
     // lists or walks a hidden name, a write's sibling among them.
     let dir = Dir::new("entries", &[("assets-only", b"an asset")]);
     dir.make(
-        Namespace::Save,
+        &Mount::save(),
         &[
             ("slot", b"one"),
             ("cache/ab/deadbeef", b"twelve bytes"),
@@ -1082,7 +1073,7 @@ fn saves_are_listed_however_deep_with_their_sizes_and_times_sorted_by_path() -> 
     }
     let mut disk = Disk::new(dir.roots(2))?;
 
-    let listed = disk.entries(Namespace::Save, None)?;
+    let listed = disk.entries(Mount::save(), None)?;
 
     let expected = vec![
         entry("cache/a", 0, at(5, 7)),
@@ -1103,7 +1094,7 @@ fn a_stat_of_a_fifo_fails_without_opening_it() -> Result<(), Unheard> {
     use std::os::unix::ffi::OsStrExt;
 
     let dir = Dir::new("stat-fifo", &[("after.txt", b"after")]);
-    let fifo = dir.file(Namespace::Assets, "pipe");
+    let fifo = dir.file(&Mount::assets(), "pipe");
     let Ok(path) = CString::new(fifo.as_os_str().as_bytes()) else {
         panic!("the FIFO path holds no NUL byte");
     };
@@ -1112,8 +1103,8 @@ fn a_stat_of_a_fifo_fails_without_opening_it() -> Result<(), Unheard> {
     assert_eq!(made, 0, "the test creates a FIFO");
     let mut disk = Disk::new(dir.roots(1))?;
 
-    assert_eq!(disk.stat(Namespace::Assets, "pipe")?, FileStat::Failed);
-    let FileStat::Found { bytes: 5, .. } = disk.stat(Namespace::Assets, "after.txt")? else {
+    assert_eq!(disk.stat(Mount::assets(), "pipe")?, FileStat::Failed);
+    let FileStat::Found { bytes: 5, .. } = disk.stat(Mount::assets(), "after.txt")? else {
         panic!("the file after the FIFO is stated");
     };
 
@@ -1126,16 +1117,16 @@ fn an_actor_states_files_through_the_file_capability_as_its_writes_and_removals_
     // wrong request, a budget for blobs that refuses a stat of a file too large to read, and a stat that sees a save
     // as it was before a write or a removal answered since.
     let dir = Dir::new("capability-stat", &[("big.bin", &counting(100))]);
-    dir.stamp(Namespace::Assets, "big.bin", STAMPED);
+    dir.stamp(&Mount::assets(), "big.bin", STAMPED);
     let program = Headless::program()
         .with_engine(EngineSettings { blob_bytes: 32, ..Default::default() })
         .with_cycle::<(Tick,)>()
         .root_with::<Files>(dir.roots(2));
     let mut harness = Harness::of(program)?;
     let files = harness.root::<Files>();
-    let save = StatFile { namespace: Namespace::Save, path: checked("slot.sav") };
+    let save = StatFile { mount: Mount::save(), path: checked("slot.sav") };
 
-    let big = harness.ask(files, &StatFile { namespace: Namespace::Assets, path: checked("big.bin") })?;
+    let big = harness.ask(files, &StatFile { mount: Mount::assets(), path: checked("big.bin") })?;
     let none = harness.ask(files, &save)?;
     let answers = harness.answers((big, none))?;
     assert_eq!(
@@ -1143,7 +1134,7 @@ fn an_actor_states_files_through_the_file_capability_as_its_writes_and_removals_
         (Answered::Yes(FileStat::Found { bytes: 100, modified: Some(STAMPED) }), Answered::Yes(FileStat::Missing))
     );
 
-    let write = write_file(&mut harness, Namespace::Save, "slot.sav", b"saved", Writes::Whole);
+    let write = write_file(&mut harness, Mount::save(), "slot.sav", b"saved", Writes::Whole);
     let written = harness.ask(files, &write)?;
     assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
     let stated = harness.ask(files, &save)?;
@@ -1151,7 +1142,7 @@ fn an_actor_states_files_through_the_file_capability_as_its_writes_and_removals_
         panic!("the written save is stated with its size and a time of its change");
     };
 
-    let removed = harness.ask(files, &RemoveFile { namespace: Namespace::Save, path: checked("slot.sav") })?;
+    let removed = harness.ask(files, &RemoveFile { mount: Mount::save(), path: checked("slot.sav") })?;
     assert_eq!(harness.answer(removed)?, Answered::Yes(FileRemoved::Removed));
     let stated = harness.ask(files, &save)?;
     assert_eq!(harness.answer(stated)?, Answered::Yes(FileStat::Missing));
@@ -1162,18 +1153,18 @@ fn an_actor_states_files_through_the_file_capability_as_its_writes_and_removals_
 #[cfg(unix)]
 #[test]
 fn a_link_in_the_saves_is_neither_listed_nor_followed() -> Result<(), Unheard> {
-    // Catches a walk that follows a link out of the namespace, or round a loop back into it, and lists a link as the
+    // Catches a walk that follows a link out of the mount, or round a loop back into it, and lists a link as the
     // file it points at.
     let dir = Dir::new("entries-links", &[("outside", b"an asset")]);
-    dir.make(Namespace::Save, &[("kept", b"kept")]);
-    let save = dir.file(Namespace::Save, "");
+    dir.make(&Mount::save(), &[("kept", b"kept")]);
+    let save = dir.file(&Mount::save(), "");
     let linked = symlink(dir.0.root(), save.join("out"))
         .and_then(|()| symlink(&save, save.join("loop")))
         .and_then(|()| symlink(save.join("kept"), save.join("again")));
     assert!(linked.is_ok(), "the test's links are made");
     let mut disk = Disk::new(dir.roots(1))?;
 
-    let EntriesListed::Listed { entries: listed } = disk.entries(Namespace::Save, None)? else {
+    let EntriesListed::Listed { entries: listed } = disk.entries(Mount::save(), None)? else {
         panic!("the saves are listed");
     };
 
@@ -1187,23 +1178,23 @@ fn a_link_in_the_saves_is_neither_listed_nor_followed() -> Result<(), Unheard> {
 fn a_prefix_lists_beneath_it_with_whole_paths_and_one_naming_no_directory_is_missing() -> Result<(), Unheard> {
     // Catches a prefix compared as text, so a sibling that begins with its name is listed; paths cut back to the
     // prefix, which no read could then find; a prefix naming a file listed as that file, or as an empty directory; and
-    // a namespace with no directory yet answered as empty, or failed.
+    // a mount with no directory yet answered as empty, or failed.
     let dir = Dir::new("entries-prefix", &[]);
     let mut disk = Disk::new(dir.roots(1))?;
-    assert_eq!(disk.entries(Namespace::Save, None)?, EntriesListed::Missing);
-    dir.make(Namespace::Save, &[("cache/ab/deadbeef", b"beef"), ("cached", b"not beneath"), ("empty/.kept", b"")]);
+    assert_eq!(disk.entries(Mount::save(), None)?, EntriesListed::Missing);
+    dir.make(&Mount::save(), &[("cache/ab/deadbeef", b"beef"), ("cached", b"not beneath"), ("empty/.kept", b"")]);
 
-    let EntriesListed::Listed { entries: listed } = disk.entries(Namespace::Save, Some("cache"))? else {
+    let EntriesListed::Listed { entries: listed } = disk.entries(Mount::save(), Some("cache"))? else {
         panic!("the cache is listed");
     };
     let paths: Vec<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
     assert_eq!(paths, vec!["cache/ab/deadbeef"]);
-    assert_eq!(disk.read(Namespace::Save, listed[0].path.as_str())?, Ok(b"beef".to_vec()));
+    assert_eq!(disk.read(Mount::save(), listed[0].path.as_str())?, Ok(b"beef".to_vec()));
 
-    assert_eq!(disk.entries(Namespace::Save, Some("empty"))?, EntriesListed::Listed { entries: Vec::new() });
-    assert_eq!(disk.entries(Namespace::Save, Some("nothing"))?, EntriesListed::Missing);
-    assert_eq!(disk.entries(Namespace::Save, Some("cached"))?, EntriesListed::Missing);
-    assert_eq!(disk.entries(Namespace::Save, Some("cached/below"))?, EntriesListed::Missing);
+    assert_eq!(disk.entries(Mount::save(), Some("empty"))?, EntriesListed::Listed { entries: Vec::new() });
+    assert_eq!(disk.entries(Mount::save(), Some("nothing"))?, EntriesListed::Missing);
+    assert_eq!(disk.entries(Mount::save(), Some("cached"))?, EntriesListed::Missing);
+    assert_eq!(disk.entries(Mount::save(), Some("cached/below"))?, EntriesListed::Missing);
 
     Ok(())
 }
@@ -1214,27 +1205,27 @@ fn a_staged_write_open_is_not_listed_until_it_is_committed() -> Result<(), Unhea
     // replaces listed with the parts written so far rather than as it was.
     let dir = Dir::new("entries-staged", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
-    assert_eq!(disk.write(Namespace::Save, "slots/game.sav", b"old")?, FileWritten::Written);
-    assert_eq!(disk.open_staged(4, Namespace::Save, "slots/game.sav")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "slots/game.sav", b"old")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(4, Mount::save(), "slots/game.sav")?, FileWritten::Written);
     assert_eq!(disk.write_staged(4, b"newer bytes")?, FileWritten::Written);
     assert_eq!(dir.beside("slots/game.sav").len(), 2, "the parts are in a sibling of the file");
 
-    assert_eq!(disk.sizes(Namespace::Save)?, vec![(String::from("slots/game.sav"), 3)]);
+    assert_eq!(disk.sizes(Mount::save())?, vec![(String::from("slots/game.sav"), 3)]);
     assert_eq!(disk.commit_staged(4)?, FileWritten::Written);
-    assert_eq!(disk.sizes(Namespace::Save)?, vec![(String::from("slots/game.sav"), 11)]);
+    assert_eq!(disk.sizes(Mount::save())?, vec![(String::from("slots/game.sav"), 11)]);
 
     Ok(())
 }
 
 #[test]
-fn the_mount_lists_the_entries_of_no_namespace_not_written() -> Result<(), Unheard> {
+fn the_mount_lists_the_entries_of_no_mount_not_written() -> Result<(), Unheard> {
     // Catches a mount that walks the assets or the modules when asked directly, past the capability's check.
     let dir = Dir::new("entries-assets", &[("a.txt", b"a")]);
-    dir.make(Namespace::Code, &[("a.wasm", b"a")]);
+    dir.make(&Mount::code(), &[("a.wasm", b"a")]);
     let mut disk = Disk::new(dir.roots(1))?;
 
     for mount in [Mount::assets(), Mount::code()] {
-        let asked = disk.harness.ask(disk.mount, &MountListEntries { mount, prefix: None })?;
+        let asked = disk.harness.ask(disk.mount, &ListEntries { mount, prefix: None })?;
         assert_eq!(disk.harness.answer(asked)?, Answered::Yes(EntriesListed::NotListed));
     }
 
@@ -1248,18 +1239,18 @@ fn an_actor_lists_saves_through_the_file_capability_and_assets_is_refused_in_the
     // on the way to the mount, a staged write open through the capability listed, and a listing of `Assets` handed
     // to a job, which `Files` would take a second turn to answer.
     let dir = Dir::new("capability-entries", &[("a.txt", b"an asset")]);
-    dir.make(Namespace::Save, &[("cache/ab/deadbeef", b"beef"), ("slot", b"slot")]);
+    dir.make(&Mount::save(), &[("cache/ab/deadbeef", b"beef"), ("slot", b"slot")]);
     dir.touch("cache/ab/deadbeef", at(1_650_000_000, 125));
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
     harness.host().engine_mut().record_turns();
-    let assets = harness.ask(files, &ListEntries { namespace: Namespace::Assets, prefix: None })?;
+    let assets = harness.ask(files, &ListEntries { mount: Mount::assets(), prefix: None })?;
     assert_eq!(harness.answer(assets)?, Answered::Yes(EntriesListed::NotListed));
     let turns_of_files =
         harness.host().engine_mut().take_turned().iter().filter(|turn| turn.actor == files.seated()).count();
     assert_eq!(turns_of_files, 1, "the asking turn alone");
 
-    let open = harness.ask(files, &OpenStaged { namespace: Namespace::Save, path: checked("cache/ab/staged") })?;
+    let open = harness.ask(files, &OpenStaged { mount: Mount::save(), path: checked("cache/ab/staged") })?;
     let Answered::Yes(StagedOpened::Opened { staged }) = harness.answer(open)? else {
         panic!("the staged write opens");
     };
@@ -1267,7 +1258,7 @@ fn an_actor_lists_saves_through_the_file_capability_and_assets_is_refused_in_the
     let part = harness.ask(staged, &WritePart { bytes })?;
     assert_eq!(harness.answer(part)?, Answered::Yes(FileWritten::Written));
 
-    let cache = ListEntries { namespace: Namespace::Save, prefix: Some(checked("cache")) };
+    let cache = ListEntries { mount: Mount::save(), prefix: Some(checked("cache")) };
     let listed = harness.ask(files, &cache)?;
     let entries = vec![entry("cache/ab/deadbeef", 4, at(1_650_000_000, 125))];
     assert_eq!(harness.answer(listed)?, Answered::Yes(EntriesListed::Listed { entries }));
@@ -1281,35 +1272,35 @@ fn the_cache_is_written_staged_stated_removed_and_listed_in_a_directory_of_its_o
     // removes a save, or the cache's listing counts the saves as entries of its own.
     let dir = Dir::new("cache-apart", &[]);
     let mut disk = Disk::new(dir.roots(2))?;
-    assert_eq!(disk.write(Namespace::Save, "a/b/c/1f", b"a save")?, FileWritten::Written);
-    assert_eq!(disk.write(Namespace::Cache, "a/b/c/1f", b"cached")?, FileWritten::Written);
-    assert_eq!(disk.open_staged(5, Namespace::Cache, "d/e/f/2a")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::save(), "a/b/c/1f", b"a save")?, FileWritten::Written);
+    assert_eq!(disk.write(Mount::cache(), "a/b/c/1f", b"cached")?, FileWritten::Written);
+    assert_eq!(disk.open_staged(5, Mount::cache(), "d/e/f/2a")?, FileWritten::Written);
     assert_eq!(disk.write_staged(5, b"staged entry")?, FileWritten::Written);
     assert_eq!(disk.commit_staged(5)?, FileWritten::Written);
 
-    assert_eq!(fs::read(dir.file(Namespace::Cache, "a/b/c/1f")).ok(), Some(b"cached".to_vec()));
-    assert_eq!(fs::read(dir.file(Namespace::Cache, "d/e/f/2a")).ok(), Some(b"staged entry".to_vec()));
-    assert_eq!(disk.sizes(Namespace::Cache)?, vec![(String::from("a/b/c/1f"), 6), (String::from("d/e/f/2a"), 12)]);
-    assert_eq!(disk.stat(Namespace::Save, "d/e/f/2a")?, FileStat::Missing);
-    assert_eq!(disk.sizes(Namespace::Save)?, vec![(String::from("a/b/c/1f"), 6)]);
+    assert_eq!(fs::read(dir.file(&Mount::cache(), "a/b/c/1f")).ok(), Some(b"cached".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::cache(), "d/e/f/2a")).ok(), Some(b"staged entry".to_vec()));
+    assert_eq!(disk.sizes(Mount::cache())?, vec![(String::from("a/b/c/1f"), 6), (String::from("d/e/f/2a"), 12)]);
+    assert_eq!(disk.stat(Mount::save(), "d/e/f/2a")?, FileStat::Missing);
+    assert_eq!(disk.sizes(Mount::save())?, vec![(String::from("a/b/c/1f"), 6)]);
 
-    assert_eq!(disk.remove(Namespace::Cache, "a/b/c/1f")?, FileRemoved::Removed);
-    assert_eq!(disk.read(Namespace::Cache, "a/b/c/1f")?, Err(Refused::Missing));
-    assert_eq!(disk.read(Namespace::Save, "a/b/c/1f")?, Ok(b"a save".to_vec()));
+    assert_eq!(disk.remove(Mount::cache(), "a/b/c/1f")?, FileRemoved::Removed);
+    assert_eq!(disk.read(Mount::cache(), "a/b/c/1f")?, Err(Refused::Missing));
+    assert_eq!(disk.read(Mount::save(), "a/b/c/1f")?, Ok(b"a save".to_vec()));
 
     Ok(())
 }
 
 #[test]
 fn an_actor_writes_the_cache_in_parts_through_the_file_capability_beside_a_save_of_one_name() -> Result<(), Unheard> {
-    // Catches a host whose mount refuses `Cache` as a namespace not written, and a staged cache write committed
+    // Catches a host whose mount refuses `Cache` as a mount not written, and a staged cache write committed
     // into the saves' directory, or over a save of the same name written through the capability at once.
     let dir = Dir::new("capability-cache", &[]);
     let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(2)))?;
     let files = harness.root::<Files>();
-    let save = write_file(&mut harness, Namespace::Save, "slot", b"a save", Writes::Whole);
+    let save = write_file(&mut harness, Mount::save(), "slot", b"a save", Writes::Whole);
     let saving = harness.ask(files, &save)?;
-    let open = harness.ask(files, &OpenStaged { namespace: Namespace::Cache, path: checked("slot") })?;
+    let open = harness.ask(files, &OpenStaged { mount: Mount::cache(), path: checked("slot") })?;
     let Answered::Yes(StagedOpened::Opened { staged }) = harness.answer(open)? else {
         panic!("the staged cache write opens");
     };
@@ -1320,9 +1311,9 @@ fn an_actor_writes_the_cache_in_parts_through_the_file_capability_beside_a_save_
 
     let written = Answered::Yes(FileWritten::Written);
     assert_eq!(harness.answers((saving, part, commit))?, (written.clone(), written.clone(), written));
-    assert_eq!(fs::read(dir.file(Namespace::Cache, "slot")).ok(), Some(b"cached".to_vec()));
-    assert_eq!(fs::read(dir.file(Namespace::Save, "slot")).ok(), Some(b"a save".to_vec()));
-    let listed = harness.ask(files, &ListEntries { namespace: Namespace::Cache, prefix: None })?;
+    assert_eq!(fs::read(dir.file(&Mount::cache(), "slot")).ok(), Some(b"cached".to_vec()));
+    assert_eq!(fs::read(dir.file(&Mount::save(), "slot")).ok(), Some(b"a save".to_vec()));
+    let listed = harness.ask(files, &ListEntries { mount: Mount::cache(), prefix: None })?;
     let Answered::Yes(EntriesListed::Listed { entries }) = harness.answer(listed)? else {
         panic!("the cache is listed");
     };
@@ -1344,7 +1335,7 @@ fn a_mount_reads_as_many_files_at_once_as_it_has_workers_and_the_rest_in_the_ord
     let mut harness = Harness::bare(engine)?;
     harness.add_root::<DirectoriesMount>(&(), DirectoriesConfig::new(&dir.roots(3), 1 << 20))?;
     let mount = harness.root::<DirectoriesMount>();
-    harness.add_root::<Files>(&(), FilesConfig::mounting(RegisterMount::namespaces(mount.protocol())))?;
+    harness.add_root::<Files>(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
     let capability = harness.root::<Files>();
 
     let asked = files.iter().map(|(path, _)| harness.ask(capability, &asset(path))).collect::<Result<Vec<_>, _>>()?;
@@ -1385,7 +1376,7 @@ fn the_steps_of_a_staged_write_asked_at_once_are_done_in_the_order_asked_by_many
 
     assert_eq!(disk.harness.answers(steps)?, vec![Answered::Yes(FileWritten::Written); 34]);
     let expected: Vec<u8> = (0..32u8).flat_map(|number| [number; 3]).collect();
-    assert_eq!(disk.read(Namespace::Save, "log")?, Ok(expected));
+    assert_eq!(disk.read(Mount::save(), "log")?, Ok(expected));
     assert_eq!(dir.beside("log"), vec![String::from("log")]);
 
     Ok(())
@@ -1448,7 +1439,7 @@ impl Bootstrap<Headless> for Reader {
 
 #[test]
 fn a_root_begun_after_the_capability_reads_a_file_as_it_begins() -> Result<(), Unheard> {
-    // Catches a capability whose namespaces are mounted by mail, which a root's first ask can arrive before and be
+    // Catches a capability whose mounts are registered by mail, which a root's first ask can arrive before and be
     // answered unavailable.
     let dir = Dir::new("first-turn", &[("a.txt", b"a")]);
     let program = Headless::program().with_cycle::<(Tick,)>().root_with::<Files>(dir.roots(1)).root::<Reader>();

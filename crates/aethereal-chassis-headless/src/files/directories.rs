@@ -1,11 +1,11 @@
-//! Where each namespace's files are on the disk (ADR-0032).
+//! Where each mount's files are on the disk (ADR-0032).
 
 use super::FileRoots;
 use aethereal_data::{FilePath, Plain, Str};
-use aethereal_files::{Mount, Namespace};
+use aethereal_files::Mount;
 use std::path::{Path, PathBuf};
 
-/// What the native host's mount is made from: the directory of each namespace, how many workers read and write them,
+/// What the native host's mount is made from: the directory of each mount, how many workers read and write them,
 /// and the most bytes one read answers.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.directories_config")]
@@ -33,7 +33,7 @@ impl DirectoriesConfig {
     }
 }
 
-/// The directory of each namespace: relative to where the program runs, or absolute.
+/// The directory of each mount: relative to where the program runs, or absolute.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Directories {
     assets: Str,
@@ -43,20 +43,20 @@ pub struct Directories {
 }
 
 impl Directories {
-    /// The directory of `namespace`.
-    pub fn root(&self, namespace: Namespace) -> &Path {
-        let root = match namespace {
-            Namespace::Assets => &self.assets,
-            Namespace::Save => &self.save,
-            Namespace::Code => &self.code,
-            Namespace::Cache => &self.cache,
-        };
+    /// The directory of `mount`: none for a mount that is not one of the four.
+    pub fn root(&self, mount: &Mount) -> Option<&Path> {
+        let roots = [
+            (Mount::assets(), &self.assets),
+            (Mount::save(), &self.save),
+            (Mount::code(), &self.code),
+            (Mount::cache(), &self.cache),
+        ];
 
-        Path::new(root.as_str())
+        roots.into_iter().find(|(named, _)| named == mount).map(|(_, root)| Path::new(root.as_str()))
     }
 
-    /// Where the file at `path` in `mount` is: none when `mount` is no namespace's.
+    /// Where the file at `path` in `mount` is: none when `mount` has no directory.
     pub fn file(&self, mount: &Mount, path: &FilePath) -> Option<PathBuf> {
-        mount.as_namespace().map(|namespace| self.root(namespace).join(path.as_str()))
+        self.root(mount).map(|root| root.join(path.as_str()))
     }
 }

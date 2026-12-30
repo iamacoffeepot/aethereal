@@ -1,20 +1,18 @@
 //! What an actor asks the file capability of a file it does not read, and what it is answered (ADR-0032).
 
-use crate::Namespace;
+use crate::{Mount, Unread};
 use aethereal_actor::WallTime;
 use aethereal_data::{FilePath, Plain};
 
-/// Say whether a file is at `path` in `namespace`, how many bytes it holds, and when it last changed, without reading
+/// Say whether a file is at `path` in `mount`, how many bytes it holds, and when it last changed, without reading
 /// it: asked of [`Files`](crate::Files), and answered a [`FileStat`]. A file larger than the engine's budget for blobs,
 /// which a [`ReadFile`](crate::ReadFile) cannot read, is stated as any other.
 #[derive(Debug, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.stat_file")]
 pub struct StatFile {
-    /// The namespace the file is in.
-    #[flag(position)]
-    pub namespace: Namespace,
-    /// Where it is in the namespace.
-    #[flag(position)]
+    /// The mount the file is in.
+    pub mount: Mount,
+    /// Where it is in the mount.
     pub path: FilePath,
 }
 
@@ -36,4 +34,14 @@ pub enum FileStat {
     Unavailable,
     /// The host could not find what it is, or what is there is neither a file nor a directory, as a pipe is.
     Failed,
+}
+
+impl From<Unread> for FileStat {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Missing => Self::Missing,
+            Unread::Unavailable => Self::Unavailable,
+            Unread::Failed => Self::Failed,
+        }
+    }
 }

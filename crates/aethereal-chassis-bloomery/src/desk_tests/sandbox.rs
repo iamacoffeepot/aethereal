@@ -8,7 +8,7 @@ use crate::runtime::release::bundled_views_wasm;
 use crate::runtime::{BuildSandboxTool, OpenBuildUiSandbox};
 use crate::tests::{Bench, BenchRendererSettings, desk_of, program, run};
 use aethereal_acp::Acp;
-use aethereal_actor::{Answered, Prepare, Render, Service, ServiceFuture, Services, Spares, Tick};
+use aethereal_actor::{Answered, Prepare, Render, Services, Tick};
 use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::memory::Memory;
@@ -22,11 +22,8 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{ACTIVE_REACTORS, BuildView};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Budget, FilePath, Kind, Str, from_bytes, text, to_bytes};
-use aethereal_files::{
-    ByteRange, Files, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart, Removing, Stating,
-    Storage, Unread, Unremoved, Unwritten, Writing,
-};
+use aethereal_data::{Budget, Kind, Str, from_bytes, text, to_bytes};
+use aethereal_files::Files;
 use aethereal_library::{BytesPublished, Defaults, Library, PublishBytes};
 use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
@@ -44,59 +41,6 @@ use aethereal_ui::{
 use aethereal_window::Windows;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-#[derive(Default)]
-struct EmptyCodeStorage;
-
-impl Storage for EmptyCodeStorage {
-    fn read<'a>(&'a self, _: Namespace, _: &'a FilePath, lent: Spares) -> Reading<'a> {
-        ServiceFuture::ready(Read { bytes: Err(Unread::Missing), lent })
-    }
-
-    fn read_range<'a>(&'a self, _: Namespace, _: &'a FilePath, _: ByteRange, lent: Spares) -> ReadingPart<'a> {
-        ServiceFuture::ready(ReadPart { part: Err(Unread::Missing), lent })
-    }
-
-    fn stat<'a>(&'a self, _: Namespace, _: &'a FilePath) -> Stating<'a> {
-        ServiceFuture::ready(Err(Unread::Missing))
-    }
-
-    fn write<'a>(&'a self, _: Namespace, _: &'a FilePath, _: Vec<u8>) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn append<'a>(&'a self, _: Namespace, _: &'a FilePath, _: Vec<u8>) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn remove<'a>(&'a self, _: Namespace, _: &'a FilePath) -> Removing<'a> {
-        ServiceFuture::ready(Err(Unremoved::Missing))
-    }
-
-    fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn commit_staged(&self, _: u64) -> Writing<'_> {
-        ServiceFuture::ready(Err(Unwritten::Unavailable))
-    }
-
-    fn discard_staged(&self, _: u64) -> Writing<'_> {
-        ServiceFuture::ready(Ok(()))
-    }
-
-    fn list(&self, _: Namespace) -> Listing<'_> {
-        ServiceFuture::ready(Ok(Vec::new()))
-    }
-
-    fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
-        ServiceFuture::ready(Ok(Vec::new()))
-    }
-}
 
 fn boot_sandbox_bench(real_gpu: bool) -> Result<Harness<Bench>, Unheard> {
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
@@ -122,8 +66,7 @@ fn boot_sandbox_bench(real_gpu: bool) -> Result<Harness<Bench>, Unheard> {
         .draws::<()>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services = Service::<dyn Storage>::of(Arc::new(EmptyCodeStorage))
-        .added_to(Services::none().with::<dyn Vault>(Arc::new(Memory::default())));
+    let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 

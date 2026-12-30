@@ -5,7 +5,7 @@
 use super::FileUrls;
 use aethereal_actor::WallTime;
 use aethereal_data::FilePath;
-use aethereal_files::{ByteRange, FileEntry, FileStat, Manifest, Namespace};
+use aethereal_files::{ByteRange, FileEntry, FileStat, Manifest, Mount};
 use js_sys::{AsyncIterator, Date, IteratorNext, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use web_sys::{
     FileSystemWritableFileStream, Headers, RequestInit, Response, StorageManager,
 };
 
-/// The directory of the origin private file system the program's saves are in, so each namespace written there has a
+/// The directory of the origin private file system the program's saves are in, so each mount written there has a
 /// directory of its own.
 const SAVES: &str = "save";
 
@@ -69,7 +69,7 @@ impl StagedStream {
     }
 }
 
-/// The namespaces as a page reaches them (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its
+/// The mounts as a page reaches them (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its
 /// URL, the modules listed from the [`Manifest`] beneath theirs, and each save and each file of the cache read,
 /// written, and removed in the origin private file system, in a directory for each. A writable stream there replaces a
 /// file whole as it is closed, or, keeping its data, appends to it. A staged write is one writable stream, written part
@@ -77,7 +77,7 @@ impl StagedStream {
 ///
 /// It is the service the [`BrowserMount`](super::BrowserMount)'s jobs reach the page through, and private to the mount:
 /// each of its futures is a promise the page's event loop drives, so a job holds it and no turn does. The mount has
-/// refused what a namespace does not allow before a job asks it. Dropping it aborts each staged write it holds open.
+/// refused what is not allowed before a job asks it. Dropping it aborts each staged write it holds open.
 pub struct Fetching {
     /// The URL of the program's assets, with no `/` at its end.
     assets: String,
@@ -126,7 +126,7 @@ impl Drop for Fetching {
     }
 }
 
-/// Where the files of a namespace are.
+/// Where the files of a mount are.
 enum Place<'a> {
     /// Beneath a URL the page fetches from.
     Page(&'a str),
@@ -134,40 +134,41 @@ enum Place<'a> {
     Origin(&'static str),
 }
 
-/// The directory of the origin private file system `namespace` is written in: failed for one that is fetched, which the
-/// mount refuses before it is asked of the page.
-const fn written_in(namespace: Namespace) -> Result<&'static str, Refused> {
-    match namespace {
-        Namespace::Save => Ok(SAVES),
-        Namespace::Cache => Ok(CACHE),
-        Namespace::Assets | Namespace::Code => Err(Refused::Failed),
-    }
-}
-
 impl Fetching {
-    /// Where the files of `namespace` are.
-    fn place(&self, namespace: Namespace) -> Place<'_> {
-        match namespace {
-            Namespace::Assets => Place::Page(&self.assets),
-            Namespace::Code => Place::Page(&self.code),
-            Namespace::Save => Place::Origin(SAVES),
-            Namespace::Cache => Place::Origin(CACHE),
+    /// Where the files of `mount` are: unavailable for a mount that is not one of the four.
+    fn place(&self, mount: &Mount) -> Result<Place<'_>, Refused> {
+        let places = [
+            (Mount::assets(), Place::Page(&self.assets)),
+            (Mount::code(), Place::Page(&self.code)),
+            (Mount::save(), Place::Origin(SAVES)),
+            (Mount::cache(), Place::Origin(CACHE)),
+        ];
+
+        places.into_iter().find(|(named, _)| named == mount).map(|(_, place)| place).ok_or(Refused::Unavailable)
+    }
+
+    /// The directory of the origin private file system `mount` is written in: failed for one that is fetched, which the
+    /// mount's actor refuses before it is asked of the page.
+    fn written_in(&self, mount: &Mount) -> Result<&'static str, Refused> {
+        match self.place(mount)? {
+            Place::Origin(root) => Ok(root),
+            Place::Page(_) => Err(Refused::Failed),
         }
     }
 
-    /// The whole of the file at `path` in `namespace`.
-    pub async fn read(&self, namespace: Namespace, path: &FilePath) -> Result<Uint8Array, Refused> {
-        match self.place(namespace) {
+    /// The whole of the file at `path` in `mount`.
+    pub async fn read(&self, mount: &Mount, path: &FilePath) -> Result<Uint8Array, Refused> {
+        match self.place(mount)? {
             Place::Page(url) => fetch(format!("{url}/{path}")).await,
             Place::Origin(root) => read_saved(root, path).await,
         }
     }
 
-    /// The bytes of `range` of the file at `path` in `namespace`, and how many the whole file holds: failed, and
+    /// The bytes of `range` of the file at `path` in `mount`, and how many the whole file holds: failed, and
     /// nothing fetched, for a range asking more than the engine's budget for blobs.
     pub async fn read_range(
         &self,
-        namespace: Namespace,
+        mount: &Mount,
         path: &FilePath,
         range: ByteRange,
     ) -> Result<(Uint8Array, u64), Refused> {
@@ -175,38 +176,38 @@ impl Fetching {
             return Err(Refused::Failed);
         }
 
-        match self.place(namespace) {
+        match self.place(mount)? {
             Place::Page(url) => fetch_range(format!("{url}/{path}"), range).await,
             Place::Origin(root) => read_saved_range(root, path, range).await,
         }
     }
 
-    /// What the file at `path` in `namespace` is, without reading it.
-    pub async fn stat(&self, namespace: Namespace, path: &FilePath) -> Result<FileStat, Refused> {
-        match self.place(namespace) {
+    /// What the file at `path` in `mount` is, without reading it.
+    pub async fn stat(&self, mount: &Mount, path: &FilePath) -> Result<FileStat, Refused> {
+        match self.place(mount)? {
             Place::Page(url) => stat_fetched(format!("{url}/{path}")).await,
             Place::Origin(root) => stat_saved(root, path).await,
         }
     }
 
-    /// Writes `bytes` as the whole of the file at `path` in `namespace`.
-    pub async fn write(&self, namespace: Namespace, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
-        write_saved(written_in(namespace)?, path, bytes).await
+    /// Writes `bytes` as the whole of the file at `path` in `mount`.
+    pub async fn write(&self, mount: &Mount, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
+        write_saved(self.written_in(mount)?, path, bytes).await
     }
 
-    /// Writes `bytes` after what the file at `path` in `namespace` holds.
-    pub async fn append(&self, namespace: Namespace, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
-        append_saved(written_in(namespace)?, path, bytes).await
+    /// Writes `bytes` after what the file at `path` in `mount` holds.
+    pub async fn append(&self, mount: &Mount, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
+        append_saved(self.written_in(mount)?, path, bytes).await
     }
 
-    /// Removes the file at `path` in `namespace`.
-    pub async fn remove(&self, namespace: Namespace, path: &FilePath) -> Result<(), Refused> {
-        remove_saved(written_in(namespace)?, path).await
+    /// Removes the file at `path` in `mount`.
+    pub async fn remove(&self, mount: &Mount, path: &FilePath) -> Result<(), Refused> {
+        remove_saved(self.written_in(mount)?, path).await
     }
 
-    /// Opens the staged write `number` of the file at `path` in `namespace`, and holds it open.
-    pub async fn open_staged(&self, number: u64, namespace: Namespace, path: &FilePath) -> Result<(), Refused> {
-        let opened = open_staged(written_in(namespace)?, path).await?;
+    /// Opens the staged write `number` of the file at `path` in `mount`, and holds it open.
+    pub async fn open_staged(&self, number: u64, mount: &Mount, path: &FilePath) -> Result<(), Refused> {
+        let opened = open_staged(self.written_in(mount)?, path).await?;
         STAGED.with_borrow_mut(|staged| staged.insert((self.staging, number), opened));
 
         Ok(())
@@ -252,24 +253,20 @@ impl Fetching {
         open.discard().await
     }
 
-    /// The paths of the files of `namespace`, as the manifest beneath its URL lists them: missing when the server
-    /// answers it is not found, as a page built with no code has none, and failed for a namespace that is not fetched.
-    pub async fn list(&self, namespace: Namespace) -> Result<Vec<FilePath>, Refused> {
-        let Place::Page(url) = self.place(namespace) else {
+    /// The paths of the files of `mount`, as the manifest beneath its URL lists them: missing when the server
+    /// answers it is not found, as a page built with no code has none, and failed for a mount that is not fetched.
+    pub async fn list(&self, mount: &Mount) -> Result<Vec<FilePath>, Refused> {
+        let Place::Page(url) = self.place(mount)? else {
             return Err(Refused::Failed);
         };
         let array = fetch(format!("{url}/{}", Manifest::PATH)).await?;
 
-        Manifest::read(namespace, &array.to_vec()).map(Manifest::into_paths).map_err(|_| Refused::Failed)
+        Manifest::read(&array.to_vec()).map(Manifest::into_paths).map_err(|_| Refused::Failed)
     }
 
-    /// Every file of `namespace` beneath `prefix`, or all of them with none.
-    pub async fn list_entries(
-        &self,
-        namespace: Namespace,
-        prefix: Option<&FilePath>,
-    ) -> Result<Vec<FileEntry>, Refused> {
-        list_saved(written_in(namespace)?, prefix).await
+    /// Every file of `mount` beneath `prefix`, or all of them with none.
+    pub async fn list_entries(&self, mount: &Mount, prefix: Option<&FilePath>) -> Result<Vec<FileEntry>, Refused> {
+        list_saved(self.written_in(mount)?, prefix).await
     }
 }
 
@@ -516,7 +513,7 @@ fn check_writable(handle: &FileSystemFileHandle) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The directory the file at `path` of the namespace written in `root`, [`SAVES`] or [`CACHE`], is in, each directory
+/// The directory the file at `path` of the mount written in `root`, [`SAVES`] or [`CACHE`], is in, each directory
 /// on the way made when `make` says so, and the file's name in it.
 async fn directory_of<'a>(
     root: &str,
@@ -534,7 +531,7 @@ async fn directory_of<'a>(
     Ok((directory, name))
 }
 
-/// The whole of the file at `path` of the namespace written in `root`.
+/// The whole of the file at `path` of the mount written in `root`.
 async fn read_saved(root: &str, path: &FilePath) -> Result<Uint8Array, Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
@@ -544,7 +541,7 @@ async fn read_saved(root: &str, path: &FilePath) -> Result<Uint8Array, Refused> 
     Ok(Uint8Array::new(&buffer))
 }
 
-/// How many bytes the file at `path` of the namespace written in `root` holds, and when it last changed, as its file
+/// How many bytes the file at `path` of the mount written in `root` holds, and when it last changed, as its file
 /// says, without reading it. A directory of that name is missing, as a read of it is.
 async fn stat_saved(root: &str, path: &FilePath) -> Result<FileStat, Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
@@ -559,7 +556,7 @@ async fn stat_saved(root: &str, path: &FilePath) -> Result<FileStat, Refused> {
     Ok(FileStat::Found { bytes, modified: Some(modified) })
 }
 
-/// The bytes of `range` of the file at `path` of the namespace written in `root`, a slice of its file, and how many the
+/// The bytes of `range` of the file at `path` of the mount written in `root`, a slice of its file, and how many the
 /// whole file holds.
 async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Result<(Uint8Array, u64), Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
@@ -578,7 +575,7 @@ async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Resu
     Ok((Uint8Array::new(&buffer), total_bytes))
 }
 
-/// Writes `bytes` as the whole of the file at `path` of the namespace written in `root`, making the directories it
+/// Writes `bytes` as the whole of the file at `path` of the mount written in `root`, making the directories it
 /// names. The writable stream writes beside the file and replaces it as it is closed, so a reader never sees half of
 /// it; one that could not be written is aborted, and the file is left as it was.
 async fn write_saved(root: &str, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
@@ -600,7 +597,7 @@ async fn write_saved(root: &str, path: &FilePath, bytes: &[u8]) -> Result<(), Re
     Ok(())
 }
 
-/// Opens a writable stream on the file at `path` of the namespace written in `root`, making the directories it names,
+/// Opens a writable stream on the file at `path` of the mount written in `root`, making the directories it names,
 /// and the file when it is missing.
 async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Refused> {
     let (directory, name) = directory_of(root, path, true).await?;
@@ -633,7 +630,7 @@ async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Refuse
     Ok(StagedStream { stream, directory, name, made })
 }
 
-/// Appends `bytes` after what the file at `path` of the namespace written in `root` holds, making it and the
+/// Appends `bytes` after what the file at `path` of the mount written in `root` holds, making it and the
 /// directories it names when they are missing. The writable stream keeps the file's data, is moved to its end, and
 /// lands what it wrote as it is closed; one that could not be written is aborted, and the file is left as it was.
 async fn append_saved(root: &str, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
@@ -655,7 +652,7 @@ async fn append_saved(root: &str, path: &FilePath, bytes: &[u8]) -> Result<(), R
     Ok(())
 }
 
-/// Removes the file at `path` of the namespace written in `root`. Its handle is found first, so a directory of that
+/// Removes the file at `path` of the mount written in `root`. Its handle is found first, so a directory of that
 /// name is missing, as a read of it is, and never removed; the directories its path names are left as they are.
 async fn remove_saved(root: &str, path: &FilePath) -> Result<(), Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
@@ -665,10 +662,10 @@ async fn remove_saved(root: &str, path: &FilePath) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Every file of the namespace written in `root` beneath the directory `prefix` names, or beneath its root with none,
+/// Every file of the mount written in `root` beneath the directory `prefix` names, or beneath its root with none,
 /// however deep, walked with a stack of the directories still to read rather than by recursion. Each name is taken by
 /// [`FileEntry::path_of`], so a hidden one, or one no path spells, is left out, and a directory so named is not walked.
-/// A file or a directory removed while it is walked is left out. No directory of the namespace yet, or a prefix naming
+/// A file or a directory removed while it is walked is left out. No directory of the mount yet, or a prefix naming
 /// nothing or a file, is missing.
 async fn list_saved(root: &str, prefix: Option<&FilePath>) -> Result<Vec<FileEntry>, Refused> {
     let folders = prefix.map(FilePath::as_str).into_iter().flat_map(|prefix| prefix.split('/'));

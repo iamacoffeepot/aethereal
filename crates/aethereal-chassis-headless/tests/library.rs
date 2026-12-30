@@ -64,7 +64,7 @@ impl Dir {
         assert!(fs::write(code.join(name), bytes).is_ok(), "the module is written");
     }
 
-    /// Where the file capability finds each namespace.
+    /// Where the file capability finds each mount.
     fn roots(&self) -> FileRoots {
         let at = |name: &str| self.0.named(name);
 

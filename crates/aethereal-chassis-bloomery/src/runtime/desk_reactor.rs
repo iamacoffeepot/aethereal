@@ -14,10 +14,10 @@ use aethereal_bloomery_programs::{
     EnqueuePatch, FilePatch, GitLinkAction, GitLinkOutput, HistoryOutput, HistoryQuery, InspectScreenInput,
     InspectScreenProgram, InspectScreenReport, InspectTarget, ManageAgentsInput, ManageAgentsProgram, ManageBoardInput,
     ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram, OpenBuildUiSandbox, PatchEnqueued, PatchSubmitted,
-    PlanCrateGraph, PointerTarget, PublishBuild, ReadDiagnosticsInput, ReadDiagnosticsProgram, ReadHistoryInput,
-    ReadHistoryProgram, RequestBuild, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome, ScreenTestTarget,
-    SearchTreeProgram, SubmitMode, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TestScreenInput,
-    TestScreenProgram, TestScreenReport, TreeEditsApplied, WaitForBuild, WorkspaceCommitted,
+    PlanCrateGraph, PointerTarget, PublishBuild, ReadAgentTranscript, ReadDiagnosticsInput, ReadDiagnosticsProgram,
+    ReadHistoryInput, ReadHistoryProgram, RequestBuild, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome,
+    ScreenTestTarget, SearchTreeProgram, SubmitMode, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram,
+    TestScreenInput, TestScreenProgram, TestScreenReport, TreeEditsApplied, WaitForBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -2140,9 +2140,15 @@ fn consolidated_enum_programs_dispatch_diagnostics_history_board_agents_and_git_
     });
     assert!(matches!(list_agents_out, AgentOutput::Listed(_)));
 
-    let tx_in = ManageAgentsInput { action: AgentAction::ReadTranscript { agent_id: 3, max_items: Some(10) } };
-    let (tx_out, _, _) = drive_program::<ManageAgentsProgram>(&tx_in, &BTreeMap::new(), |tool, _| {
+    let tx_in =
+        ManageAgentsInput { action: AgentAction::ReadTranscript { agent_id: 3, limit: Some(10), before: Some(7) } };
+    let (tx_out, _, _) = drive_program::<ManageAgentsProgram>(&tx_in, &BTreeMap::new(), |tool, req| {
         assert_eq!(tool, "read_agent_transcript");
+        // Catches a page that reads the newest entries again, its `before` or `limit` not passed on.
+        assert_eq!(
+            decode_input::<ReadAgentTranscript>(req),
+            ReadAgentTranscript { agent_id: 3, limit: Some(10), before: Some(7) }
+        );
         tool_ok(&AgentTranscript { agent_id: 3, ..Default::default() })
     });
     assert!(matches!(tx_out, AgentOutput::Transcript(t) if t.agent_id == 3));

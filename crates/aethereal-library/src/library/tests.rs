@@ -25,13 +25,13 @@ fn lamps() -> Arc<dyn Guests> {
 
 /// An engine whose guests' code is the harness's native modules and whose jobs run inline, its blocking turns pumped
 /// by the test, with the file capability
-/// over no storage and the library holding the engine's publisher: its harness, before any step.
+/// over no mount and the library holding the engine's publisher: its harness, before any step.
 fn unopened() -> Result<Harness<Bench>, Unheard> {
     let jobs: Arc<dyn Jobs> = Arc::new(Inline::new(Arc::new(Services::none())));
     let setup = Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 26, 0)
         .with_guests(lamps())
         .with_jobs(jobs)
-        .add_root::<Files>(&(), FilesConfig);
+        .add_root::<Files>(&(), FilesConfig::default());
     let Ok(setup) = setup else {
         panic!("the file capability is made");
     };

@@ -12,7 +12,7 @@ const DEFAULT_MOST_ENTRY_BYTES: u64 = 256 << 20;
 const DEFAULT_CHUNK_BYTES: u32 = 256 * 1024;
 
 /// The `sccache` section: how much space the hub's cached compilation artifacts may take, and how they are streamed.
-/// They are kept through `Files` in its `Cache` namespace, whose directory is `files.cache` (`--cache`). Configured
+/// They are kept through `Files` in its `Cache` mount, whose directory is `files.cache` (`--cache`). Configured
 /// via `--set sccache.most_bytes=...`, etc.; setting `most_bytes` to `0` disables caching cleanly.
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "aether.hub.build_cache_settings")]
