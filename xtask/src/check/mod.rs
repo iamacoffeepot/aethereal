@@ -85,7 +85,7 @@ const TEST_ONLY_WASM_PACKAGES: [&str; 2] = ["aethereal-chassis-headless", "aethe
 
 /// Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001), plus Ichor crates
 /// packed into the Sabi base.
-const GUEST_NAMED_PACKAGES: [&str; 9] = [
+const GUEST_NAMED_PACKAGES: [&str; 10] = [
     "aethereal-render",
     "aethereal-window",
     "aethereal-pace",
@@ -95,6 +95,7 @@ const GUEST_NAMED_PACKAGES: [&str; 9] = [
     "aethereal-ichor-asset",
     "aethereal-ichor-mesh",
     "aethereal-ichor-render",
+    "aethereal-ichor-viewer",
 ];
 
 /// Capability crate whose guest-addressable actor marker lives behind `mail` so view/reactor bundles can still depend
@@ -122,6 +123,8 @@ const GUEST_NAMED_LINT: &[&str] = &[
     "aethereal-ichor-mesh",
     "-p",
     "aethereal-ichor-render",
+    "-p",
+    "aethereal-ichor-viewer",
     "--no-default-features",
     "--target",
     "wasm32-unknown-unknown",
@@ -171,16 +174,30 @@ const PEDANTIC_CLIPPY_TAIL: &[&str] = &[
     "warnings",
 ];
 
+/// The guest-named crate that draws with [`SCREEN_PACKAGE`], so a change to the screen selects it as a dependent.
+const SCREEN_GUEST_PACKAGE: &str = "aethereal-ichor-viewer";
+
+/// The shared widget crate over `aethereal-ui`, selected by a change to either. Neither runs [`Job::Browser`] on a pull
+/// request.
+const SCREEN_PACKAGE: &str = "aethereal-lattice";
+
 /// Whether a narrowed PR selection `packages` reaches any browser chassis, headless echo guest, or wasm32 guest-named
 /// capability crate checked by [`Job::Browser`].
 ///
 /// Any change to a transitive dependency of `aethereal-chassis-browser` (`aethereal-actor`, `aethereal-data`,
 /// `aethereal-render`, `aethereal-substrate`, `aethereal-window`, etc.) includes `aethereal-chassis-browser` in the
 /// reverse-dependency closure, and any change to the nested `guests/echo` crate includes `aethereal-chassis-headless`.
+///
+/// [`SCREEN_GUEST_PACKAGE`] counts only when [`SCREEN_PACKAGE`] is not selected too: otherwise every change to the
+/// screen would run the job. A pull request changing both leaves the viewer's wasm32 lint to `main` and the daily sweep.
 pub fn browser_affected(packages: &BTreeSet<String>) -> bool {
     let core_browser =
         packages.contains("aethereal-chassis-browser") || packages.contains("aethereal-chassis-headless");
-    let guest_named = GUEST_NAMED_PACKAGES.iter().any(|name| packages.contains(*name));
+    let through_screen = packages.contains(SCREEN_PACKAGE);
+    let guest_named = GUEST_NAMED_PACKAGES
+        .iter()
+        .filter(|name| !(through_screen && **name == SCREEN_GUEST_PACKAGE))
+        .any(|name| packages.contains(*name));
     let reactor_mail = packages.contains(REACTOR_MAIL_PACKAGE);
     core_browser || guest_named || reactor_mail
 }

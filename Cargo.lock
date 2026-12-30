@@ -319,6 +319,7 @@ dependencies = [
  "aethereal-ichor-render",
  "aethereal-ichor-rig",
  "aethereal-ichor-sdf",
+ "aethereal-ichor-viewer",
 ]
 
 [[package]]
@@ -791,6 +792,26 @@ version = "0.1.0"
 dependencies = [
  "aethereal-data",
  "aethereal-math",
+ "libm",
+]
+
+[[package]]
+name = "aethereal-ichor-viewer"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-ichor-asset",
+ "aethereal-ichor-mesh",
+ "aethereal-ichor-render",
+ "aethereal-ichor-rig",
+ "aethereal-ichor-sdf",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-ui",
+ "aethereal-window",
  "libm",
 ]
 
