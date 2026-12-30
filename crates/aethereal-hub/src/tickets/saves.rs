@@ -1,4 +1,4 @@
-//! Where [`Tickets`](super::Tickets) keeps its tickets: `Files`' `Save` namespace, asked as any other actor asks it
+//! Where [`Tickets`](super::Tickets) keeps its tickets: `Files`' `Save` mount, asked as any other actor asks it
 //! (ADR-0032, ADR-0039). `tickets/index.json` holds every ticket and the next id, written whole each time a ticket
 //! changes; `tickets/<id>.png` holds a ticket's screenshot, written once as it is saved and removed as it is deleted.
 //! `Files` lands the writes of one file in the order they were asked, so the index on disk is always the last one sent.

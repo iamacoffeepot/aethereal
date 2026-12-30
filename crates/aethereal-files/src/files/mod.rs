@@ -4,49 +4,33 @@ mod mounts;
 #[cfg(test)]
 mod tests;
 
-use crate::backing::Backing;
-use crate::erase::Erase;
-use crate::inspect::Inspect;
-use crate::load::Load;
-use crate::load_range::LoadRange;
-use crate::save::Save;
-use crate::scan::Scan;
-use crate::scan_entries::ScanEntries;
-use crate::stage::Stage;
 use crate::staged::StagedConfig;
 use crate::{
-    ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
-    ListMounts, Mount, MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRead, MountReadRange,
-    MountRegistered, MountRemove, MountStat, MountUnregistered, MountWrite, MountsListed, OpenStaged, OpenStagedMount,
-    RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile, Staged, StagedOpened, StatFile, UnregisterMount,
-    WriteFile, Writes,
+    EntriesListed, FileMount, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
+    ListMounts, Mount, MountDiscardStaged, MountOpenStaged, MountRegistered, MountUnregistered, MountsListed,
+    OpenStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile, Staged, StagedOpened, StatFile,
+    UnregisterMount, WriteFile, Writes,
 };
 use aethereal_actor::{
-    ActorRef, Actors, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Forwarded, Held, How, Reply,
-    Spawn, Turn, actor,
+    ActorRef, Actors, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Forwarded, Held, How, ProtocolRef,
+    Reply, Spawn, Turn, actor,
 };
 use aethereal_data::{Bound, Encode, FilePath, Key, Kind, KindKey, Plain};
 use mounts::{Mounts, Refused};
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 
-/// The file capability: reads, states, writes, removes, and lists files for every other actor, in named namespaces, by
-/// path (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`StatFile`], a
+/// The file capability: reads, states, writes, removes, and lists files for every other actor, in the mounts registered
+/// with it, by path (ADR-0032, ADR-0039, ADR-0054). An actor asks it a [`ReadFile`], a [`ReadRange`], a [`StatFile`], a
 /// [`WriteFile`], a [`RemoveFile`], an [`OpenStaged`], a [`ListFiles`], or a [`ListEntries`] at its typed path,
 /// `path::<Files>(())`, and is answered a [`FileRead`], a [`RangeRead`], a [`FileStat`], a [`FileWritten`], a
 /// [`FileRemoved`], a [`StagedOpened`], a [`FilesListed`], or an [`EntriesListed`] once the work is done.
 ///
-/// It holds each request, runs a read, a stat, a write, a removal, the opening of a staged write, or a listing for it,
-/// and answers it with what that came to; one that could not be run is answered `Failed`. A write, a removal, or a
-/// staged write in a namespace that is not written is answered `ReadOnly`, a listing of one that is not listed
-/// [`FilesListed::NotListed`], and a listing of the entries of one that is not written [`EntriesListed::NotListed`], in
-/// the turn that asks, with no job run.
-///
-/// A namespace is one [`Mount`], and an actor names any other as it names those, with a [`MountRead`] and the requests
-/// beside it. It serves a mount through the actor registered for its kind with a [`RegisterMount`], which it asks each
-/// request the mount allows, or for a namespace none is registered for through a [`Storage`](crate::Storage), by a job.
-/// A mount nothing serves is `Unavailable`. It watches each actor registered, and once one ends serves none of its
-/// mounts.
+/// It holds each request, asks it of the actor registered for the kind of its [`Mount`] with a [`RegisterMount`], and
+/// answers it with what that came to; one that could not be done is answered `Failed`. What a mount does not allow is
+/// answered in the turn that asks, with nothing asked of its actor: a write, a removal, or a staged write `ReadOnly`, a
+/// listing [`FilesListed::NotListed`], and a listing of entries [`EntriesListed::NotListed`]. A mount nothing serves is
+/// `Unavailable`. It watches each actor registered, and once one ends serves none of its mounts.
 ///
 /// It runs one change of a file at a time, a write, a removal, or a staged write, which counts as one from its opening
 /// until it ends: one asked of a file while another of it runs waits until that one is answered, or the staged write
@@ -66,12 +50,12 @@ pub struct Files {
     removals: BTreeMap<u64, Held<FileRemoved>>,
     /// The staged writes it has begun to open and not seen end, each by its number.
     staging: BTreeMap<u64, Stand>,
-    /// The number of the next request it runs, which names a staged write to what it is written through.
+    /// The number of the next request it runs, which names a staged write to the actor it is written through.
     next: u64,
 }
 
-/// What the file capability is made from: the mounts it serves from its first turn on.
-#[derive(Debug, Bound)]
+/// What the file capability is made from: the mounts it serves from its first turn on, none by default.
+#[derive(Debug, Default, Bound)]
 #[kind(name = "aether.files.config")]
 pub struct FilesConfig {
     /// The mounts its host serves, each through an actor begun before it.
@@ -82,15 +66,10 @@ impl FilesConfig {
     /// The capability serving `mounts` from its first turn on: no request reaches it before they are registered, as
     /// one could if each were asked for by mail.
     #[must_use]
-    pub const fn mounting(mounts: Vec<RegisterMount>) -> Self {
+    pub const fn new(mounts: Vec<RegisterMount>) -> Self {
         Self { mounts }
     }
 }
-
-/// The config that mounts nothing, for a host whose namespaces are the [`Storage`](crate::Storage) it serves, and
-/// written as a value of its own name: it goes when `Storage` does.
-#[expect(non_upper_case_globals, reason = "a host that serves a `Storage` names its config as the value `FilesConfig`")]
-pub const FilesConfig: FilesConfig = FilesConfig::mounting(Vec::new());
 
 /// A file, as its changes are run one at a time: its mount, and its path in it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Plain)]
@@ -137,19 +116,19 @@ enum Change {
 enum Stand {
     /// Opening.
     Opening(Opening),
-    /// Open beneath the root as `staged`, written through `backing`, its file running no other change until it ends.
-    Open { staged: ActorRef<Staged>, file: Changed, backing: Backing },
+    /// Open beneath the root as `staged`, written through `handler`, its file running no other change until it ends.
+    Open { staged: ActorRef<Staged>, file: Changed, handler: ProtocolRef<FileMount> },
     /// Ended with no one to discard it, and being discarded by the root.
     Discarding,
 }
 
-/// A staged write the root opens through `backing`: who asked it, held until it is answered, and the actor that opened
+/// A staged write the root opens through `handler`: who asked it, held until it is answered, and the actor that opened
 /// it.
 #[derive(Bound)]
 struct Opening {
     held: Held<StagedOpened>,
     opener: ErasedActorRef,
-    backing: Backing,
+    handler: ProtocolRef<FileMount>,
 }
 
 #[actor(spawns(Staged))]
@@ -210,12 +189,11 @@ impl Files {
 
     #[request]
     fn read(&mut self, read: ReadFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRead>, Fault> {
-        self.load(Mount::from_namespace(read.namespace), read.path, turn)
-    }
+        let Ok(handler) = self.mounts.reads(&read.mount) else {
+            return Ok(Reply::Now(FileRead::Unavailable));
+        };
 
-    #[request]
-    fn read_mount(&mut self, read: MountRead, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRead>, Fault> {
-        self.load(read.mount, read.path, turn)
+        Ok(Reply::Later(turn.forward(handler, &read, FileRead::Failed)?))
     }
 
     /// A read, a stat, or a listing is answered, as what it was asked of did. One too large to be put within the engine's
@@ -234,38 +212,56 @@ impl Files {
 
     #[request]
     fn read_range(&mut self, read: ReadRange, turn: &mut Turn<'_, Self>) -> Result<Reply<RangeRead>, Fault> {
-        let range = read.range();
+        let Ok(handler) = self.mounts.reads(&read.mount) else {
+            return Ok(Reply::Now(RangeRead::Unavailable));
+        };
 
-        self.load_range(Mount::from_namespace(read.namespace), read.path, range, turn)
+        Ok(Reply::Later(turn.forward(handler, &read, RangeRead::Failed)?))
     }
 
-    #[request]
-    fn read_mount_range(&mut self, read: MountReadRange, turn: &mut Turn<'_, Self>) -> Result<Reply<RangeRead>, Fault> {
-        self.load_range(read.mount, read.path, read.range, turn)
-    }
-
+    /// A stat reads no bytes, so it runs on a file of any size and is never refused for the budget for blobs. It is no
+    /// change of its file, so it runs at once, beside a change of that file in flight, and finds the file as it was or
+    /// as that change left it.
     #[request]
     fn stat(&mut self, stat: StatFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
-        self.inspect(Mount::from_namespace(stat.namespace), stat.path, turn)
+        let Ok(handler) = self.mounts.reads(&stat.mount) else {
+            return Ok(Reply::Now(FileStat::Unavailable));
+        };
+
+        Ok(Reply::Later(turn.forward(handler, &stat, FileStat::Failed)?))
     }
 
     #[request]
-    fn stat_mount(&mut self, stat: MountStat, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
-        self.inspect(stat.mount, stat.path, turn)
+    fn list(&mut self, list: ListFiles, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
+        let handler = match self.mounts.lists(&list.mount) {
+            Ok(handler) => handler,
+            Err(refused) => return Ok(Reply::Now(refused.into())),
+        };
+
+        Ok(Reply::Later(turn.forward(handler, &list, FilesListed::Failed)?))
+    }
+
+    #[request]
+    fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Reply<EntriesListed>, Fault> {
+        let handler = match self.mounts.lists_entries(&list.mount) {
+            Ok(handler) => handler,
+            Err(refused) => return Ok(Reply::Now(refused.into())),
+        };
+
+        Ok(Reply::Later(turn.forward(handler, &list, EntriesListed::Failed)?))
     }
 
     #[request]
     fn write(&mut self, write: WriteFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
-        let WriteFile { namespace, path, bytes, how } = write;
+        let WriteFile { mount, path, bytes, how } = write;
+        let handler = match self.mounts.changes(&mount) {
+            Ok(handler) => handler,
+            Err(refused) => return Ok(Reply::Now(refused.into())),
+        };
+        let (held, later) = turn.hold();
+        self.change(Changed { mount, path }, Change::Write { held, bytes, how }, handler, turn)?;
 
-        self.save(Changed { mount: Mount::from_namespace(namespace), path }, bytes, how, turn)
-    }
-
-    #[request]
-    fn write_mount(&mut self, write: MountWrite, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
-        let MountWrite { mount, path, bytes, how } = write;
-
-        self.save(Changed { mount, path }, bytes, how, turn)
+        Ok(Reply::Later(later))
     }
 
     #[answer]
@@ -283,7 +279,7 @@ impl Files {
         // Not a write's: the opening of a staged write, or its discarding.
         match self.staging.remove(&number) {
             Some(Stand::Opening(opening)) => self.opened(file, number, opening, written, turn),
-            // No job of a staged write open is the root's, so none answers here; it stands as it was.
+            // No step of a staged write open is the root's, so none answers here; it stands as it was.
             Some(open @ Stand::Open { .. }) => {
                 self.staging.insert(number, open);
                 Ok(())
@@ -294,16 +290,16 @@ impl Files {
 
     #[request]
     fn open_staged(&mut self, open: OpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<StagedOpened>, Fault> {
-        self.open(Changed { mount: Mount::from_namespace(open.namespace), path: open.path }, turn)
-    }
+        let OpenStaged { mount, path } = open;
+        let handler = match self.mounts.changes(&mount) {
+            Ok(handler) => handler,
+            Err(refused) => return Ok(Reply::Now(refused.into())),
+        };
+        let (held, later) = turn.hold();
+        let opener = turn.sender();
+        self.change(Changed { mount, path }, Change::Open { held, opener }, handler, turn)?;
 
-    #[request]
-    fn open_staged_mount(
-        &mut self,
-        open: OpenStagedMount,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<StagedOpened>, Fault> {
-        self.open(Changed { mount: open.mount, path: open.path }, turn)
+        Ok(Reply::Later(later))
     }
 
     /// A staged write has ended, and its file's next change runs; or an actor that served mounts has, and they are served
@@ -313,7 +309,7 @@ impl Files {
         for kind in self.mounts.ended(ended.actor()) {
             self.refuse_waiting(kind, turn)?;
         }
-        let Some((number, file, backing)) = self.open_as(ended.actor()) else {
+        let Some((number, file, handler)) = self.open_as(ended.actor()) else {
             return Ok(());
         };
 
@@ -324,17 +320,20 @@ impl Files {
             return self.changed(file, turn);
         }
 
-        self.discard(file, number, backing, turn)
+        self.discard(file, number, handler, turn)
     }
 
     #[request]
     fn remove(&mut self, remove: RemoveFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
-        self.erase(Changed { mount: Mount::from_namespace(remove.namespace), path: remove.path }, turn)
-    }
+        let RemoveFile { mount, path } = remove;
+        let handler = match self.mounts.changes(&mount) {
+            Ok(handler) => handler,
+            Err(refused) => return Ok(Reply::Now(refused.into())),
+        };
+        let (held, later) = turn.hold();
+        self.change(Changed { mount, path }, Change::Remove { held }, handler, turn)?;
 
-    #[request]
-    fn remove_mount(&mut self, remove: MountRemove, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
-        self.erase(Changed { mount: remove.mount, path: remove.path }, turn)
+        Ok(Reply::Later(later))
     }
 
     #[answer]
@@ -350,192 +349,34 @@ impl Files {
 
         self.changed(file, turn)
     }
-
-    #[request]
-    fn list(&mut self, list: ListFiles, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
-        self.scan(Mount::from_namespace(list.namespace), turn)
-    }
-
-    #[request]
-    fn list_mount(&mut self, list: MountList, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
-        self.scan(list.mount, turn)
-    }
-
-    #[request]
-    fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Reply<EntriesListed>, Fault> {
-        self.scan_entries(Mount::from_namespace(list.namespace), list.prefix, turn)
-    }
-
-    #[request]
-    fn list_mount_entries(
-        &mut self,
-        list: MountListEntries,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<EntriesListed>, Fault> {
-        self.scan_entries(list.mount, list.prefix, turn)
-    }
 }
 
 impl Files {
-    /// Reads the file at `path` in `mount`, for the asker of the request the turn handles.
-    fn load(&mut self, mount: Mount, path: FilePath, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRead>, Fault> {
-        let Ok(backing) = self.mounts.reads(&mount) else {
-            return Ok(Reply::Now(FileRead::Unavailable));
-        };
-        let later = match backing {
-            Backing::Mounted(handler) => turn.forward(handler, &MountRead { mount, path }, FileRead::Failed)?,
-            Backing::Stored(namespace) => turn.forward_to_job(&Load::new(namespace, path), FileRead::Failed)?,
-        };
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Reads `range` of the file at `path` in `mount`, for the asker of the request the turn handles.
-    fn load_range(
-        &mut self,
-        mount: Mount,
-        path: FilePath,
-        range: ByteRange,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<RangeRead>, Fault> {
-        let Ok(backing) = self.mounts.reads(&mount) else {
-            return Ok(Reply::Now(RangeRead::Unavailable));
-        };
-        let later = match backing {
-            Backing::Mounted(handler) => {
-                turn.forward(handler, &MountReadRange { mount, path, range }, RangeRead::Failed)?
-            }
-            Backing::Stored(namespace) => {
-                turn.forward_to_job(&LoadRange::new(namespace, path, range), RangeRead::Failed)?
-            }
-        };
-
-        Ok(Reply::Later(later))
-    }
-
-    /// States the file at `path` in `mount`, for the asker of the request the turn handles.
-    ///
-    /// A stat reads no bytes, so it runs on a file of any size and is never refused for the budget for blobs. It is no
-    /// change of its file, so it runs at once, beside a change of that file in flight, and finds the file as it was or
-    /// as that change left it.
-    fn inspect(&mut self, mount: Mount, path: FilePath, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
-        let Ok(backing) = self.mounts.reads(&mount) else {
-            return Ok(Reply::Now(FileStat::Unavailable));
-        };
-        let later = match backing {
-            Backing::Mounted(handler) => turn.forward(handler, &MountStat { mount, path }, FileStat::Failed)?,
-            Backing::Stored(namespace) => turn.forward_to_job(&Inspect::new(namespace, path), FileStat::Failed)?,
-        };
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Lists the paths of `mount`, for the asker of the request the turn handles.
-    fn scan(&mut self, mount: Mount, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
-        let backing = match self.mounts.lists(&mount) {
-            Ok(backing) => backing,
-            Err(refused) => return Ok(Reply::Now(refused.into())),
-        };
-        let later = match backing {
-            Backing::Mounted(handler) => turn.forward(handler, &MountList { mount }, FilesListed::Failed)?,
-            Backing::Stored(namespace) => turn.forward_to_job(&Scan::new(namespace), FilesListed::Failed)?,
-        };
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Lists the entries of `mount` beneath `prefix`, for the asker of the request the turn handles.
-    fn scan_entries(
-        &mut self,
-        mount: Mount,
-        prefix: Option<FilePath>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<EntriesListed>, Fault> {
-        let backing = match self.mounts.lists_entries(&mount) {
-            Ok(backing) => backing,
-            Err(refused) => return Ok(Reply::Now(refused.into())),
-        };
-        let later = match backing {
-            Backing::Mounted(handler) => {
-                turn.forward(handler, &MountListEntries { mount, prefix }, EntriesListed::Failed)?
-            }
-            Backing::Stored(namespace) => {
-                turn.forward_to_job(&ScanEntries::new(namespace, prefix), EntriesListed::Failed)?
-            }
-        };
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Writes `bytes` to `file`, in its place among the file's changes, for the asker of the request the turn handles.
-    fn save(
-        &mut self,
-        file: Changed,
-        bytes: Bytes,
-        how: Writes,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<Reply<FileWritten>, Fault> {
-        let backing = match self.mounts.changes(&file.mount) {
-            Ok(backing) => backing,
-            Err(refused) => return Ok(Reply::Now(refused.into())),
-        };
-        let (held, later) = turn.hold();
-        self.change(file, Change::Write { held, bytes, how }, backing, turn)?;
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Removes `file`, in its place among the file's changes, for the asker of the request the turn handles.
-    fn erase(&mut self, file: Changed, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
-        let backing = match self.mounts.changes(&file.mount) {
-            Ok(backing) => backing,
-            Err(refused) => return Ok(Reply::Now(refused.into())),
-        };
-        let (held, later) = turn.hold();
-        self.change(file, Change::Remove { held }, backing, turn)?;
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Opens a staged write of `file`, in its place among the file's changes, for the asker of the request the turn
-    /// handles.
-    fn open(&mut self, file: Changed, turn: &mut Turn<'_, Self>) -> Result<Reply<StagedOpened>, Fault> {
-        let backing = match self.mounts.changes(&file.mount) {
-            Ok(backing) => backing,
-            Err(refused) => return Ok(Reply::Now(refused.into())),
-        };
-        let (held, later) = turn.hold();
-        let opener = turn.sender();
-        self.change(file, Change::Open { held, opener }, backing, turn)?;
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Runs `change` of `file` through `backing`, or queues it behind the change of it that runs.
+    /// Runs `change` of `file` through `handler`, or queues it behind the change of it that runs.
     fn change(
         &mut self,
         file: Changed,
         change: Change,
-        backing: Backing,
+        handler: ProtocolRef<FileMount>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if let Some(queued) = self.changing.get_mut(&file) {
             queued.push_back(change);
             return Ok(());
         }
-        self.run(file.clone(), change, backing, turn)?;
+        self.run(file.clone(), change, handler, turn)?;
         self.changing.insert(file, VecDeque::new());
 
         Ok(())
     }
 
     /// The change of `file` that ran is answered: the one asked after it runs only now, so the two never land out of
-    /// order; with none waiting, the file leaves the map. What a change runs through is found as it runs, so one its
-    /// mount no longer takes is refused, and the one after it runs.
+    /// order; with none waiting, the file leaves the map. The actor a change is asked of is found as it runs, so one
+    /// its mount no longer takes is refused, and the one after it runs.
     fn changed(&mut self, file: Changed, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         while let Some(next) = self.changing.get_mut(&file).and_then(VecDeque::pop_front) {
             match self.mounts.changes(&file.mount) {
-                Ok(backing) => return self.run(file, next, backing, turn),
+                Ok(handler) => return self.run(file, next, handler, turn),
                 Err(refused) => Self::refuse(next, refused, turn)?,
             }
         }
@@ -544,55 +385,32 @@ impl Files {
         Ok(())
     }
 
-    /// Runs `change` of `file` through `backing`. What it asks of an actor is due `Never`, as a job is, whatever its
-    /// asker's deadline: the file's next change waits until this one is done, not until its asker has given up on it.
-    fn run(&mut self, file: Changed, change: Change, backing: Backing, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Runs `change` of `file` through `handler`. What it asks is due `Never`, whatever its asker's deadline: the
+    /// file's next change waits until this one is done, not until its asker has given up on it.
+    fn run(
+        &mut self,
+        file: Changed,
+        change: Change,
+        handler: ProtocolRef<FileMount>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let number = self.number();
         let Changed { mount, path } = file.clone();
         match change {
             Change::Write { held, bytes, how } => {
-                let saving = Saving { file, number };
-
-                match backing {
-                    Backing::Mounted(handler) => {
-                        let write = MountWrite { mount, path, bytes, how };
-                        turn.to(handler).within(Due::Never).ask(&write, &saving)?;
-                    }
-                    Backing::Stored(namespace) => {
-                        turn.run(&Save::new(namespace, path, bytes, how), &saving)?;
-                    }
-                }
-
+                let write = WriteFile { mount, path, bytes, how };
+                turn.to(handler).within(Due::Never).ask(&write, &Saving { file, number })?;
                 self.writes.insert(number, held);
             }
             Change::Remove { held } => {
-                let erasing = Erasing { file, number };
-
-                match backing {
-                    Backing::Mounted(handler) => {
-                        turn.to(handler).within(Due::Never).ask(&MountRemove { mount, path }, &erasing)?;
-                    }
-                    Backing::Stored(namespace) => {
-                        turn.run(&Erase::new(namespace, path), &erasing)?;
-                    }
-                }
-
+                let remove = RemoveFile { mount, path };
+                turn.to(handler).within(Due::Never).ask(&remove, &Erasing { file, number })?;
                 self.removals.insert(number, held);
             }
             Change::Open { held, opener } => {
-                let saving = Saving { file, number };
-
-                match backing {
-                    Backing::Mounted(handler) => {
-                        let open = MountOpenStaged { number, mount, path };
-                        turn.to(handler).within(Due::Never).ask(&open, &saving)?;
-                    }
-                    Backing::Stored(namespace) => {
-                        turn.run(&Stage::open(number, namespace, path), &saving)?;
-                    }
-                }
-
-                self.staging.insert(number, Stand::Opening(Opening { held, opener, backing }));
+                let open = MountOpenStaged { number, mount, path };
+                turn.to(handler).within(Due::Never).ask(&open, &Saving { file, number })?;
+                self.staging.insert(number, Stand::Opening(Opening { held, opener, handler }));
             }
         }
 
@@ -622,12 +440,12 @@ impl Files {
         Ok(())
     }
 
-    /// The staged write open that `actor` is: its number, its file, and what it is written through; none when it is no
-    /// staged write open.
-    fn open_as(&self, actor: ErasedActorRef) -> Option<(u64, Changed, Backing)> {
+    /// The staged write open that `actor` is: its number, its file, and the actor it is written through; none when it
+    /// is no staged write open.
+    fn open_as(&self, actor: ErasedActorRef) -> Option<(u64, Changed, ProtocolRef<FileMount>)> {
         self.staging.iter().find_map(|(number, stand)| match stand {
-            Stand::Open { staged, file, backing } if ErasedActorRef::from(*staged) == actor => {
-                Some((*number, file.clone(), *backing))
+            Stand::Open { staged, file, handler } if ErasedActorRef::from(*staged) == actor => {
+                Some((*number, file.clone(), *handler))
             }
             Stand::Opening(_) | Stand::Open { .. } | Stand::Discarding => None,
         })
@@ -656,39 +474,29 @@ impl Files {
 
     /// Stands the staged write `number` of `file` up beneath the root, watched, and answers its asker with it.
     fn stand(&mut self, file: Changed, number: u64, opening: Opening, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Opening { held, opener, backing } = opening;
-        let Ok(staged) = turn.spawn::<Staged>(&number, StagedConfig::new(number, opener, backing)) else {
+        let Opening { held, opener, handler } = opening;
+        let Ok(staged) = turn.spawn::<Staged>(&number, StagedConfig::new(number, opener, handler)) else {
             // Nothing stands to write or discard it, so it is discarded here before the file's next change runs.
             turn.answer(held, &StagedOpened::Failed)?;
-            return self.discard(file, number, backing, turn);
+            return self.discard(file, number, handler, turn);
         };
         turn.watch(staged);
-        self.staging.insert(number, Stand::Open { staged, file, backing });
+        self.staging.insert(number, Stand::Open { staged, file, handler });
         turn.answer(held, &StagedOpened::Opened { staged })?;
 
         Ok(())
     }
 
-    /// Discards the staged write `number` of `file`, which nothing else will, through what it was written through, and
-    /// runs the file's next change once that is answered.
+    /// Discards the staged write `number` of `file`, which nothing else will, through the actor it was written through,
+    /// and runs the file's next change once that is answered.
     fn discard(
         &mut self,
         file: Changed,
         number: u64,
-        backing: Backing,
+        handler: ProtocolRef<FileMount>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let saving = Saving { file, number };
-
-        match backing {
-            Backing::Mounted(handler) => {
-                turn.to(handler).within(Due::Never).ask(&MountDiscardStaged { number }, &saving)?;
-            }
-            Backing::Stored(_) => {
-                turn.run(&Stage::discard(number), &saving)?;
-            }
-        }
-
+        turn.to(handler).within(Due::Never).ask(&MountDiscardStaged { number }, &Saving { file, number })?;
         self.staging.insert(number, Stand::Discarding);
 
         Ok(())

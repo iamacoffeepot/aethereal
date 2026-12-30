@@ -96,7 +96,7 @@ turn.answer(held, &Fetched::Got(blob))?;          // in a later turn
 pub struct Forwarded<A, C = ()> { .. }            // the held request, what to answer when no answer comes, and a context
 
 #[request]
-fn read(&mut self, read: MountRead, turn: &mut Turn<'_, Self>) -> Result<Later<FileRead>, Fault> {
+fn read(&mut self, read: ReadFile, turn: &mut Turn<'_, Self>) -> Result<Later<FileRead>, Fault> {
     Ok(turn.forward(self.disk, &read, FileRead::Failed)?)        // or turn.forward_to_job(&job, FileRead::Failed)
 }
 

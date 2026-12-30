@@ -1,7 +1,7 @@
 //! Shared HTTP build cache for `sccache` (ADR-0057): serves `GET`, `HEAD`, and `PUT` on `/sccache/.sccache_check`,
 //! `/sccache/{d0}/{d1}/{d2}/{key}`, and `/sccache/preprocessor/{d0}/{d1}/{d2}/{key}` over the hub's existing
 //! bearer-authenticated `ContainerStack`, streaming request and response bodies in chunks behind one LRU-owning actor.
-//! Every entry is kept through `Files`, in its `Cache` namespace: stated and read in ranges as it is downloaded, written
+//! Every entry is kept through `Files`, in its `Cache` mount: stated and read in ranges as it is downloaded, written
 //! as a staged write as it is uploaded, listed as the hub starts, and removed as it is evicted (ADR-0032, ADR-0039).
 
 mod key;
@@ -20,7 +20,7 @@ use aethereal_actor::{
 use aethereal_data::{Bound, FilePath, Plain, bounded, text};
 use aethereal_files::{
     CommitStaged, DiscardStaged, EntriesListed, FileEntry, FileRemoved, FileStat, FileWritten, Files, ListEntries,
-    Namespace, OpenStaged, RangeRead, ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WritePart,
+    Mount, OpenStaged, RangeRead, ReadRange, RemoveFile, Staged, StagedOpened, StatFile, WritePart,
 };
 use aethereal_http::stack::{
     BodyHandle, BodyLength, BodyRead, FromStack, InboundBody, OutboundBody, Request, Response, ResponseBody,
@@ -235,7 +235,7 @@ impl BuildCache {
         let lookup = self.next_id;
         self.next_id += 1;
         let (held, later) = turn.hold();
-        let stat = StatFile { namespace: Namespace::Cache, path: file.clone() };
+        let stat = StatFile { mount: Mount::cache(), path: file.clone() };
         turn.to(path::<Files>(())).ask(&stat, &Stating { lookup })?;
         self.lookups.insert(lookup, Lookup { path: file, kind, held });
 
@@ -258,7 +258,7 @@ impl BuildCache {
         self.next_id += 1;
         let number = self.bodies.open(turn, body.reader, body.read(), upload)?;
         let (held, later) = turn.hold();
-        let open = OpenStaged { namespace: Namespace::Cache, path: file.clone() };
+        let open = OpenStaged { mount: Mount::cache(), path: file.clone() };
         turn.to(path::<Files>(())).ask(&open, &Opening { upload })?;
         self.uploads.insert(
             upload,
@@ -321,7 +321,7 @@ impl BuildCache {
         let remaining = download.len - download.offset;
         let chunk_cap = u64::from(self.settings.chunk_bytes.max(1));
         let read = ReadRange {
-            namespace: Namespace::Cache,
+            mount: Mount::cache(),
             path: download.path.clone(),
             offset: download.offset,
             bytes: remaining.min(chunk_cap),
@@ -398,7 +398,7 @@ impl BuildCache {
     /// Asks `Files` to remove each entry of `paths`, evicted from the index.
     fn evict(paths: Vec<FilePath>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         for evicted in paths {
-            let remove = RemoveFile { namespace: Namespace::Cache, path: evicted.clone() };
+            let remove = RemoveFile { mount: Mount::cache(), path: evicted.clone() };
             turn.to(path::<Files>(())).ask(&remove, &Evicting { path: evicted })?;
         }
 
@@ -427,7 +427,7 @@ impl BuildCache {
     /// Asks `Files` to list each shard of the cache apart.
     fn shard(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         for prefix in SHARDS {
-            let list = ListEntries { namespace: Namespace::Cache, prefix: Some(prefix.clone()) };
+            let list = ListEntries { mount: Mount::cache(), prefix: Some(prefix.clone()) };
             turn.to(path::<Files>(())).ask(&list, &Scanning::Shard { prefix })?;
         }
         // Seventeen shards, which a `u32` holds.
@@ -485,7 +485,7 @@ impl BuildCache {
     /// served while the listing runs: an entry stored meanwhile is tracked already, and the listing leaves it as it is.
     fn begin(settings: BuildCacheSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let scan = if settings.most_bytes > 0 {
-            let list = ListEntries { namespace: Namespace::Cache, prefix: None };
+            let list = ListEntries { mount: Mount::cache(), prefix: None };
             turn.to(path::<Files>(())).ask(&list, &Scanning::Whole)?;
             Scan::Listing
         } else {

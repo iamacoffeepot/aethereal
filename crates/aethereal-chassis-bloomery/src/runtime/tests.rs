@@ -164,7 +164,7 @@ struct Asked {
     request: u32,
 }
 
-/// Where the file capability finds each namespace, beneath `dir`: its `Code` holds no module, so the library opens
+/// Where the file capability finds each mount, beneath `dir`: its `Code` holds no module, so the library opens
 /// with none.
 fn files(dir: &Path) -> FileRoots {
     let at = |name: &str| dir.join(name).display().to_string();
@@ -338,7 +338,7 @@ pub mod booting {
     use crate::tests::{Bench, run};
     use crate::{Desk, VoidBackdrop};
     use aethereal_acp::Acp;
-    use aethereal_actor::{Answered, Prepare, Render, ServiceFuture, Services, Spares, Tick, WallTime};
+    use aethereal_actor::{Answered, Prepare, Render, Services, Tick, WallTime};
     use aethereal_bloomery_acp::AcpSessions;
     use aethereal_bloomery_effects::https::HttpsEffects;
     use aethereal_bloomery_effects::library::LibraryEffects;
@@ -353,11 +353,8 @@ pub mod booting {
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_data::Str;
-    use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
-    use aethereal_files::{
-        ByteRange, Files, FilesConfig, Listing, ListingEntries, Namespace, Read, ReadPart, Reading, ReadingPart,
-        Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
-    };
+    use aethereal_data::{Budget, Kind, Plain, from_bytes, to_bytes};
+    use aethereal_files::{Files, FilesConfig, MemoryMount, MemoryMountConfig, RegisterMount};
     use aethereal_http::Http;
     use aethereal_library::Library;
     use aethereal_mcp::Mcp;
@@ -370,12 +367,12 @@ pub mod booting {
     use aethereal_ui::{BoardReply, CorkBoard, PinName, UnpinScreen};
     use aethereal_window::Windows;
     use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
 
     /// Bloomery's board's bundled defaults.
     type Board = (VoidBackdrop, Desk);
 
-    /// The files root, its code directory served by the jobs the test runs.
+    /// The files root, over a mount in memory.
     impl Bootstrap<Bench> for Files {
         const SECTION: &'static str = "files";
         type Settings = ();
@@ -383,7 +380,8 @@ pub mod booting {
         type Provides = ();
 
         async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(), Unbuilt> {
-            cx.begin(&(), FilesConfig)?;
+            let mount = cx.begin_beside::<MemoryMount>(&(), MemoryMountConfig::default())?;
+            cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
             Ok(())
         }
@@ -405,89 +403,6 @@ pub mod booting {
             cx.begin(&(), config)?;
 
             Ok(())
-        }
-    }
-
-    /// A code directory in memory, served to the files root's jobs: it holds what the library writes, as a disk would.
-    #[derive(Default)]
-    pub struct MemoryCode {
-        /// Locked as the files root's storage is reached through `&self` from the jobs that read and write it.
-        files: Mutex<BTreeMap<FilePath, Vec<u8>>>,
-    }
-
-    impl Storage for MemoryCode {
-        fn read<'a>(&'a self, _: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
-            let bytes =
-                self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).cloned().ok_or(Unread::Missing);
-
-            ServiceFuture::ready(Read { bytes, lent })
-        }
-
-        fn read_range<'a>(
-            &'a self,
-            _: Namespace,
-            path: &'a FilePath,
-            range: ByteRange,
-            lent: Spares,
-        ) -> ReadingPart<'a> {
-            let part =
-                self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(|file| range.part_of(file));
-            let part = part.ok_or(Unread::Missing);
-
-            ServiceFuture::ready(ReadPart { part, lent })
-        }
-
-        fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
-            let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(Vec::len);
-            let stat = bytes.map(|bytes| Stat { bytes: u64::try_from(bytes).unwrap_or(u64::MAX), modified: None });
-            let stat = stat.ok_or(Unread::Missing);
-
-            ServiceFuture::ready(stat)
-        }
-
-        fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-            self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone(), bytes);
-
-            ServiceFuture::ready(Ok(()))
-        }
-
-        fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-            self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.clone()).or_default().extend(bytes);
-
-            ServiceFuture::ready(Ok(()))
-        }
-
-        fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
-            let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
-
-            ServiceFuture::ready(removed.map(drop).ok_or(Unremoved::Missing))
-        }
-
-        fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
-            ServiceFuture::ready(Err(Unwritten::Unavailable))
-        }
-
-        fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
-            ServiceFuture::ready(Err(Unwritten::Unavailable))
-        }
-
-        fn commit_staged(&self, _: u64) -> Writing<'_> {
-            ServiceFuture::ready(Err(Unwritten::Unavailable))
-        }
-
-        fn discard_staged(&self, _: u64) -> Writing<'_> {
-            ServiceFuture::ready(Err(Unwritten::Unavailable))
-        }
-
-        fn list(&self, _: Namespace) -> Listing<'_> {
-            let paths = self.files.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
-
-            ServiceFuture::ready(Ok(paths))
-        }
-
-        /// It lists no entries, which nothing here asks for.
-        fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
-            ServiceFuture::ready(Err(Unlisted::Unavailable))
         }
     }
 
@@ -532,7 +447,7 @@ pub mod booting {
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(started_millis));
-        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        let services = Services::none().with::<dyn Vault>(vault);
         Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
         // The compilers' blocking turns run inline between steps, as a browser's do (ADR-0072).
         Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
@@ -2073,8 +1988,7 @@ pub mod booting {
                 .map_err(|error| Unheard::Program(error.to_string()))?;
             let mut harness = Harness::over(built)?;
             harness.set_wall_time(WallTime::from_millis(started_millis));
-            let services =
-                Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+            let services = Services::none().with::<dyn Vault>(vault);
             Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
             Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
             let stub = harness.root::<RebuildToolsStub>();
@@ -2088,7 +2002,7 @@ pub mod booting {
             .map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(started_millis));
-        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        let services = Services::none().with::<dyn Vault>(vault);
         Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
         Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
@@ -2851,7 +2765,7 @@ pub mod booting {
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(1_000));
-        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
+        let services = Services::none().with::<dyn Vault>(vault);
         Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
         Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 

@@ -4,7 +4,6 @@
 #![allow(clippy::disallowed_methods, reason = "viewer prefs persistence tests read/write temporary files")]
 
 use super::*;
-use crate::runtime::tests::booting::MemoryCode;
 use crate::tests::{Bench, run};
 use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path};
 use aethereal_bloomery_bundle::{
@@ -27,7 +26,7 @@ use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{
     ActorPath, Bound, Kind, KindKey, KindName, PathSegment, Plain, Str, text, to_bytes, to_framed_bytes,
 };
-use aethereal_files::{Files, Storage};
+use aethereal_files::Files;
 use aethereal_library::Library;
 use aethereal_math::Vec2;
 use aethereal_render::Renderer;
@@ -505,8 +504,7 @@ fn viewer_bridge_reuses_warm_slot_preserves_state_hot_reloads_on_commit_and_susp
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
@@ -729,8 +727,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
@@ -861,8 +858,7 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
@@ -1098,8 +1094,7 @@ fn viewer_bridge_opens_multiple_bloom_toml_apps_and_toggles_view_as_raw_toml_cle
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
-    let services =
-        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 

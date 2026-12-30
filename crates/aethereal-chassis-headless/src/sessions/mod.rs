@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The credential's file, where the settings name it, read whole as each container is made. It is a secret, so it is
-/// read here, by the host, and never through `Files`, whose namespaces any actor may read; its bytes are handed only
+/// read here, by the host, and never through `Files`, whose mounts any actor may read; its bytes are handed only
 /// to the job that turns them into the container's environment.
 pub struct CredentialFile {
     path: PathBuf,

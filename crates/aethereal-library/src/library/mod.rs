@@ -19,7 +19,7 @@ use aethereal_actor::{
     Turn, actor, path,
 };
 use aethereal_data::{Bound, FilePath, KindName, Plain};
-use aethereal_files::{FileRead, Files, FilesListed, ListFiles, Namespace};
+use aethereal_files::{FileRead, Files, FilesListed, ListFiles, Mount};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The compilers of one batch, by the place of the module each compiles.
@@ -200,7 +200,7 @@ pub enum CompilingModule {
 impl Library {
     fn begin(config: LibraryConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let publisher = turn.take(config.publisher)?;
-        turn.to(path::<Files>(())).ask(&ListFiles { namespace: Namespace::Code }, &Listing)?;
+        turn.to(path::<Files>(())).ask(&ListFiles { mount: Mount::code() }, &Listing)?;
 
         Ok(Self {
             publisher,

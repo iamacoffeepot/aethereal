@@ -1,6 +1,6 @@
-//! The native host's files: a directory for each namespace, read whole or in ranges, stated, written, removed from, and
-//! listed, the modules of `Code` and the files written in `Save` and `Cache`, by blocking workers beneath one mount
-//! (ADR-0032, ADR-0039, ADR-0054, ADR-0072).
+//! The native host's files: a directory for each of its four mounts, read whole or in ranges, stated, written, removed
+//! from, and listed, the modules of `Code` and the files written in `Save` and `Cache`, by blocking workers beneath one
+//! actor (ADR-0032, ADR-0039, ADR-0054, ADR-0072).
 #![allow(clippy::disallowed_methods, reason = "the native host's disk, which `Files` is served from (ADR-0032)")]
 
 mod directories;
@@ -19,8 +19,8 @@ use aethereal_data::Plain;
 use aethereal_files::{Files, FilesConfig, RegisterMount};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 
-/// Where the native host reads and writes each namespace, and how many workers do it: the file capability's section,
-/// `files` (ADR-0028, ADR-0032, ADR-0039, ADR-0054).
+/// Where the native host reads and writes each of its mounts, and how many workers do it: the file capability's
+/// section, `files` (ADR-0028, ADR-0032, ADR-0039, ADR-0054).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
 #[kind(name = "aether.files.directories")]
 #[settings]
@@ -58,7 +58,7 @@ impl Default for FileRoots {
 }
 
 /// Stands the file capability up from `roots` on a native host: a [`DirectoriesMount`] over the directories they name,
-/// refusing reads past the engine's budget for blobs, and beside it [`Files`], serving every namespace through it from
+/// refusing reads past the engine's budget for blobs, and beside it [`Files`], serving its four mounts through it from
 /// its first turn on (ADR-0029, ADR-0032). The headless host's bootstrap is this, and the desktop's.
 ///
 /// # Errors
@@ -67,7 +67,7 @@ impl Default for FileRoots {
 pub fn bootstrap_files<H: Host>(roots: &FileRoots, cx: &mut Bootstrapping<'_, H, Files>) -> Result<(), Unbuilt> {
     let config = DirectoriesConfig::new(roots, cx.blob_bytes());
     let mount = cx.begin_beside::<DirectoriesMount>(&(), config)?;
-    cx.begin(&(), FilesConfig::mounting(RegisterMount::namespaces(mount.protocol())))?;
+    cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! What each session's container is given beside its settings (ADR-0057), readied by one job as each container is
 //! made: the credential, a file of `KEY=VALUE` lines the host reads where the settings name it; the bearer of the
 //! session's route to the hub's tools, drawn from the host's randomness; and the session's drop box, which the store's
-//! stockroom makes. The credential and the bearer are secrets, so neither is ever kept in `Files`, whose namespaces any
+//! stockroom makes. The credential and the bearer are secrets, so neither is ever kept in `Files`, whose mounts any
 //! actor may read, nor a setting's value, an argument, a log line, or a record: only the credential's path is a
 //! setting, and each crosses the engine only as this job's answer and the create Docker is asked, as the container's
 //! environment, and the bearer in the capability's own state, which checks the sessions' requests against it, each

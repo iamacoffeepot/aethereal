@@ -7,12 +7,12 @@ use super::staging::{StagedFile, Staging};
 use aethereal_actor::{Beginning, BlockingTurn, Bytes, Ended, Fault, actor};
 use aethereal_data::{Bound, Plain};
 use aethereal_files::{
-    EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, MountList, MountListEntries, MountRead,
-    MountReadRange, MountRemove, MountStat, MountWrite, RangeRead, Writes,
+    EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles, RangeRead,
+    ReadFile, ReadRange, RemoveFile, StatFile, WriteFile, Writes,
 };
 use std::io;
 
-/// What a [`DiskWorker`] is made from: the number its mount gave it, where each namespace's files are, and the most
+/// What a [`DiskWorker`] is made from: the number its mount gave it, where each mount's files are, and the most
 /// bytes one read answers.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.disk_worker_config")]
@@ -76,7 +76,7 @@ impl DiskWorker {
     }
 
     #[request]
-    fn read(&mut self, read: MountRead, turn: &mut BlockingTurn<'_, Self>) -> Result<FileRead, Fault> {
+    fn read(&mut self, read: ReadFile, turn: &mut BlockingTurn<'_, Self>) -> Result<FileRead, Fault> {
         let Some(file) = self.directories.file(&read.mount, &read.path) else {
             return Ok(FileRead::Unavailable);
         };
@@ -91,12 +91,12 @@ impl DiskWorker {
     }
 
     #[request]
-    fn read_range(&mut self, read: MountReadRange, turn: &mut BlockingTurn<'_, Self>) -> Result<RangeRead, Fault> {
+    fn read_range(&mut self, read: ReadRange, turn: &mut BlockingTurn<'_, Self>) -> Result<RangeRead, Fault> {
         let Some(file) = self.directories.file(&read.mount, &read.path) else {
             return Ok(RangeRead::Unavailable);
         };
         let (turn, pool) = turn.split();
-        let answer = match disk::read_part(&file, read.range, pool, self.most_bytes()) {
+        let answer = match disk::read_part(&file, read.range(), pool, self.most_bytes()) {
             Ok(Part { bytes, total_bytes }) => {
                 turn.put(bytes).map_or(RangeRead::Failed, |bytes| RangeRead::Read { bytes, total_bytes })
             }
@@ -108,7 +108,7 @@ impl DiskWorker {
     }
 
     #[request]
-    fn stat(&mut self, stat: MountStat) -> Result<FileStat, Fault> {
+    fn stat(&mut self, stat: StatFile) -> Result<FileStat, Fault> {
         let Some(file) = self.directories.file(&stat.mount, &stat.path) else {
             return Ok(FileStat::Unavailable);
         };
@@ -122,7 +122,7 @@ impl DiskWorker {
     }
 
     #[request]
-    fn write(&mut self, write: MountWrite, turn: &mut BlockingTurn<'_, Self>) -> Result<FileWritten, Fault> {
+    fn write(&mut self, write: WriteFile, turn: &mut BlockingTurn<'_, Self>) -> Result<FileWritten, Fault> {
         let Some(file) = self.directories.file(&write.mount, &write.path) else {
             return Ok(FileWritten::Unavailable);
         };
@@ -140,7 +140,7 @@ impl DiskWorker {
     }
 
     #[request]
-    fn remove(&mut self, remove: MountRemove) -> Result<FileRemoved, Fault> {
+    fn remove(&mut self, remove: RemoveFile) -> Result<FileRemoved, Fault> {
         let Some(file) = self.directories.file(&remove.mount, &remove.path) else {
             return Ok(FileRemoved::Unavailable);
         };
@@ -154,11 +154,11 @@ impl DiskWorker {
     }
 
     #[request]
-    fn list(&mut self, list: MountList) -> Result<FilesListed, Fault> {
-        let Some(namespace) = list.mount.as_namespace() else {
+    fn list(&mut self, list: ListFiles) -> Result<FilesListed, Fault> {
+        let Some(root) = self.directories.root(&list.mount) else {
             return Ok(FilesListed::Unavailable);
         };
-        let answer = match disk::list_whole(self.directories.root(namespace), namespace) {
+        let answer = match disk::list_modules(root) {
             Ok(paths) => FilesListed::Listed { paths },
             Err(Refused::Missing) => FilesListed::Missing,
             Err(Refused::Failed) => FilesListed::Failed,
@@ -168,11 +168,11 @@ impl DiskWorker {
     }
 
     #[request]
-    fn list_entries(&mut self, list: MountListEntries) -> Result<EntriesListed, Fault> {
-        let Some(namespace) = list.mount.as_namespace() else {
+    fn list_entries(&mut self, list: ListEntries) -> Result<EntriesListed, Fault> {
+        let Some(root) = self.directories.root(&list.mount) else {
             return Ok(EntriesListed::Unavailable);
         };
-        let answer = match disk::list_entries(self.directories.root(namespace), list.prefix) {
+        let answer = match disk::list_entries(root, list.prefix) {
             Ok(entries) => EntriesListed::Listed { entries },
             Err(Refused::Missing) => EntriesListed::Missing,
             Err(Refused::Failed) => EntriesListed::Failed,

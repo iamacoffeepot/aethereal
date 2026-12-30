@@ -4,7 +4,7 @@ use crate::said::{Program, say};
 use aethereal_actor::{Answered, Beginning, Fault, Render, Start, Tick, Turn, actor, path};
 use aethereal_chassis_browser::Browser;
 use aethereal_data::{Bound, FilePath, Plain};
-use aethereal_files::{FileRead, FileWritten, Files, Namespace, ReadFile, WriteFile, Writes};
+use aethereal_files::{FileRead, FileWritten, Files, Mount, ReadFile, WriteFile, Writes};
 use aethereal_render::Renderer;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_window::Windows;
@@ -94,8 +94,8 @@ impl FilesProbe {
             }
         };
 
-        let write = WriteFile { namespace: Namespace::Save, path: save_path, bytes, how: Writes::Whole };
-        let read_asset = ReadFile { namespace: Namespace::Assets, path: asset_path };
+        let write = WriteFile { mount: Mount::save(), path: save_path, bytes, how: Writes::Whole };
+        let read_asset = ReadFile { mount: Mount::assets(), path: asset_path };
         turn.to(path::<Files>(())).ask(&write, &Asked::Save)?.ask(&read_asset, &Asked::Asset)?;
 
         Ok(())
@@ -112,7 +112,7 @@ impl FilesProbe {
             Answered::Yes(FileWritten::Written) => {
                 say(format!("{label}: written"));
                 if let Ok(save_path) = FilePath::parse(SAVE_PATH) {
-                    let read = ReadFile { namespace: Namespace::Save, path: save_path };
+                    let read = ReadFile { mount: Mount::save(), path: save_path };
                     turn.to(path::<Files>(())).ask(&read, &Asked::ReadBack)?;
                 }
             }
