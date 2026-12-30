@@ -10,8 +10,9 @@ use aethereal_data::{Str, text};
 use aethereal_ui::EventData;
 use core::mem;
 
+#[aethereal_ui::events]
 impl Desk {
-    pub fn toggle_step_recording_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn toggle_step_recording(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.is_on_playable_stage() {
             return Ok(());
         }
@@ -33,7 +34,7 @@ impl Desk {
     }
 
     /// Handles typed stage click, pin, and stroke annotation actions raised by `MarkupCanvas`.
-    pub fn on_stage_canvas_impl(
+    pub fn on_stage_canvas(
         &mut self,
         turn: &mut Turn<'_, Self>,
         action: EventData<StageCanvasAction>,

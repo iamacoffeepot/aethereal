@@ -9,8 +9,9 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_data::Str;
 
+#[aethereal_ui::events]
 impl Desk {
-    pub fn toggle_review_file_section_impl(&mut self, file_index: usize) {
+    pub fn toggle_review_file_section(&mut self, file_index: usize) {
         let Some(patch) = self.open_review_patch() else {
             return;
         };
@@ -26,7 +27,7 @@ impl Desk {
         self.refresh_review_view_cache();
     }
 
-    pub fn select_review_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.drawer_cache.domain_review.swarm_review.is_some() && self.open_review.patch_id().is_none() {
             self.set_active_lens(StageLens::SwarmReview, turn)?;
             self.sync_stage_rect(turn)?;
@@ -45,7 +46,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn open_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn open_patch_review(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
             return Ok(());
         };
@@ -70,7 +71,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn set_review_mode_diff_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -85,7 +86,7 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn set_review_mode_live_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_review_mode_live(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -102,7 +103,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn select_file_branch_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
@@ -137,7 +138,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn close_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_swarm_review_active() {
             self.review_lightbox.close();
             self.drawer_cache.domain_review.swarm_review = None;
@@ -167,7 +168,7 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn merge_open_review_patch_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -182,7 +183,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn discard_patch_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         if self.open_review.is_patch(id) {
             let _ = self.open_review.close();
             self.review_lightbox.close();

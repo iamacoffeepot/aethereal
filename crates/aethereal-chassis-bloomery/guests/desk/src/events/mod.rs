@@ -57,10 +57,6 @@ impl Desk {
         self.enqueue_animated_step(30, turn)
     }
 
-    pub fn toggle_step_recording(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.toggle_step_recording_impl(turn)
-    }
-
     pub fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.play_mode_saved_rails = PlayModeSavedRails::Inactive;
@@ -160,18 +156,6 @@ impl Desk {
         }
     }
 
-    pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.archive_project_impl(turn, index)
-    }
-
-    pub fn restore_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.restore_archived_project_impl(turn, index)
-    }
-
-    pub fn soft_delete_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.soft_delete_archived_project_impl(turn, index)
-    }
-
     pub fn select_agent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.drawer_tab = DrawerTab::Chat;
@@ -247,10 +231,6 @@ impl Desk {
 
     pub fn set_ui_scale_130(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_ui_scale_percent(130, turn)
-    }
-
-    pub fn toggle_review_file_section(&mut self, file_index: usize) {
-        self.toggle_review_file_section_impl(file_index);
     }
 
     pub fn set_dock_left(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -411,50 +391,8 @@ impl Desk {
         self.select_stage(stage_id, turn)
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "events macro handler returns Result")]
-    pub fn toggle_stage_upgrade_diagnostics(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.toggle_stage_upgrade_diagnostics_impl();
-        Ok(())
-    }
-
-    pub fn port_failed_stage_with_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.port_failed_stage_with_agent_impl(turn)
-    }
-
-    pub fn dismiss_failed_stage_upgrade(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.dismiss_failed_stage_upgrade_impl(turn)
-    }
-
-    pub fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.create_blank_stage_impl(turn)
-    }
-
-    pub fn select_app_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.open_app_tab_impl(turn)
-    }
-
-    pub fn close_app_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_app_tab_impl(turn)
-    }
-
-    pub fn open_files_from_empty_workspace(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.open_files_from_empty_workspace_impl(turn)
-    }
-
     pub fn toggle_app_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.toggle_true_play_mode(turn)
-    }
-
-    pub fn trigger_active_stage_action(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.trigger_active_stage_action_impl(index, turn)
-    }
-
-    pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_review_lens_impl(turn)
-    }
-
-    pub fn open_patch_review(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.open_patch_review_impl(turn, id)
     }
 
     pub fn toggle_review_preview(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -463,14 +401,6 @@ impl Desk {
         } else {
             self.set_review_mode_live(turn)
         }
-    }
-
-    pub fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.set_review_mode_diff_impl(turn)
-    }
-
-    pub fn set_review_mode_live(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.set_review_mode_live_impl(turn)
     }
 
     pub fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -497,10 +427,6 @@ impl Desk {
         self.pin_review_diff_row(row_id);
     }
 
-    pub fn load_review_file_diff(&mut self, turn: &mut Turn<'_, Self>, file_index: usize) -> Result<(), Fault> {
-        self.load_review_file_diff_impl(turn, file_index)
-    }
-
     pub fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Files;
         self.queue_open = true;
@@ -512,10 +438,6 @@ impl Desk {
 
     pub fn file_browser_refresh(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.request_file_browser_root(turn)
-    }
-
-    pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.select_file_branch_impl(turn, index)
     }
 
     pub fn typed_file_search(&mut self, value: String) {
@@ -544,14 +466,6 @@ impl Desk {
         self.request_toggle_branch_link_follow(index, turn)
     }
 
-    pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_patch_review_impl(turn)
-    }
-
-    pub fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.merge_open_review_patch_impl(turn)
-    }
-
     pub fn discard_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
@@ -559,17 +473,9 @@ impl Desk {
         self.discard_patch(turn, patch_id)
     }
 
-    pub fn send_queued_message_now(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.send_queued_message_now_impl(turn, id)
-    }
-
     pub fn remove_queued_message(&mut self, id: u64) {
         self.queued_messages.retain(|item| item.id != id);
         self.focus_line();
-    }
-
-    pub fn remove_attachment_chip(&mut self, encoded_id: u64) {
-        self.remove_attachment_chip_impl(encoded_id);
     }
 
     pub fn cancel_worker(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
@@ -579,34 +485,14 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::CancelWorker(id), turn)
     }
 
-    pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.discard_patch_impl(turn, id)
-    }
-
     pub fn typed(&mut self, text: String) {
         self.state.type_line(text);
         self.release_unnamed_pins();
         self.sync_draft_doc();
     }
 
-    pub fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.submitted_impl(turn)
-    }
-
-    pub fn stop_active_turn_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.stop_active_turn_clicked_impl(turn)
-    }
-
     pub fn cancel_xray(&mut self) {
         self.cancel_active_tool();
-    }
-
-    pub fn preview_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.preview_chat_patch_impl(turn, id)
-    }
-
-    pub fn review_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.review_chat_patch_impl(turn, id)
     }
 
     pub fn settle_focus(&mut self) {
@@ -718,10 +604,6 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub fn clear_markup(&mut self) {
-        self.clear_markup_impl();
-    }
-
     pub fn toggle_tools(&mut self, id: u64) {
         self.thread.toggle_tools(id);
     }
@@ -787,15 +669,6 @@ impl Desk {
         }
     }
 
-    /// Handles typed stage click, pin, and stroke annotation actions raised by `MarkupCanvas`.
-    pub fn on_stage_canvas(
-        &mut self,
-        turn: &mut Turn<'_, Self>,
-        action: EventData<StageCanvasAction>,
-    ) -> Result<(), Fault> {
-        self.on_stage_canvas_impl(turn, action)
-    }
-
     pub fn minimize(&mut self) {
         self.tool = ToolMode::None;
         self.pen_preview.clear();
@@ -807,10 +680,6 @@ impl Desk {
         self.focus_line();
     }
 
-    pub fn start_project_rename(&mut self, index: u64) {
-        self.start_project_rename_impl(index);
-    }
-
     pub fn typed_project_rename(&mut self, value: String) {
         if let crate::ProjectRenameState::Editing { draft, .. } = &mut self.drawer_cache.project_rename {
             *draft = Str::from_owned(value);
@@ -819,10 +688,6 @@ impl Desk {
 
     pub fn cancel_project_rename(&mut self) {
         self.drawer_cache.project_rename = crate::ProjectRenameState::Idle;
-    }
-
-    pub fn submit_project_rename(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.submit_project_rename_impl(turn)
     }
 
     pub fn open_import_bloom_modal(&mut self) {
@@ -896,14 +761,6 @@ impl Desk {
         self.request_browse_export_output(turn)
     }
 
-    pub fn close_git_config(&mut self) {
-        self.close_git_config_impl();
-    }
-
-    pub fn dismiss_git_error(&mut self) {
-        self.dismiss_git_error_impl();
-    }
-
     pub fn typed_git_url(&mut self, value: String) {
         self.drawer_cache.git_editor.url_draft = value;
     }
@@ -924,30 +781,6 @@ impl Desk {
         self.drawer_cache.git_editor.author_email_draft = value;
     }
 
-    pub fn select_git_link_policy(&mut self, id: u32) {
-        self.select_git_link_policy_impl(id);
-    }
-
-    pub fn save_git_config(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.save_git_config_impl(turn)
-    }
-
-    pub fn trigger_git_pull(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.trigger_git_pull_impl(turn)
-    }
-
-    pub fn trigger_git_push(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.trigger_git_push_impl(turn)
-    }
-
-    pub fn toggle_settings_modal(&mut self) {
-        self.toggle_settings_modal_impl();
-    }
-
-    pub fn close_settings_modal(&mut self) {
-        self.close_settings_modal_impl();
-    }
-
     pub fn select_settings_tab_appearance(&mut self) {
         self.settings_tab = SettingsTab::Appearance;
     }
@@ -960,32 +793,12 @@ impl Desk {
         self.settings_tab = SettingsTab::GitRemotes;
     }
 
-    pub fn select_settings_tab_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_settings_tab_storage_impl(turn)
-    }
-
-    pub fn refresh_storage_stats(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.refresh_storage_stats_impl(turn)
-    }
-
-    pub fn open_add_git_remote(&mut self) {
-        self.open_add_git_remote_impl();
-    }
-
     pub fn edit_git_remote(&mut self, index: u64) {
         self.edit_git_remote_by_index(index);
     }
 
     pub fn select_git_target_head(&mut self, index: u64) {
         self.select_git_target_head_by_index(index);
-    }
-
-    pub fn typed_git_custom_head(&mut self, value: String) {
-        self.typed_git_custom_head_impl(value);
-    }
-
-    pub fn dismiss_git_form_error(&mut self) {
-        self.dismiss_git_form_error_impl();
     }
 
     pub fn dismiss_git_remote_error(&mut self, index: u64) {

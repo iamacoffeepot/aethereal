@@ -234,20 +234,10 @@ impl Desk {
         self.set_files_panel_mode_impl(FilesPanelMode::from_segment_index(selected), turn)
     }
 
-    /// Opens a file or expands/collapses a folder in the collapsible `Tree` view.
-    pub fn file_tree_row_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_tree_row_clicked_impl(index, turn)
-    }
-
-    /// Runs a `bloom.toml` app or opens an `asset.json` bundle from its quiet inline tree action button.
-    pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_tree_row_action_clicked_impl(index, turn)
-    }
-
     /// Updates the project-wide `Search` query and triggers host-accelerated `search_tree`.
     pub fn typed_project_search(&mut self, turn: &mut Turn<'_, Self>, value: String) -> Result<(), Fault> {
         self.project_search_query = Str::from_owned(value);
-        self.run_project_search_impl(turn)
+        self.run_project_search(turn)
     }
 
     /// Clears the project-wide `Search` query and its grouped matches.
@@ -260,17 +250,113 @@ impl Desk {
     /// Toggles regex (`.*`) mode in project-wide `Search` and re-runs the active query.
     pub fn toggle_project_search_regex(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.project_search_regex = !self.project_search_regex;
-        self.run_project_search_impl(turn)
+        self.run_project_search(turn)
     }
 
-    /// Submits the current project-wide `Search` query immediately.
+    /// Handles clicking one row in `Tree`: toggles folder expansion or opens/focuses the file's instanced tab.
+    pub fn file_tree_row_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
+            return Ok(());
+        };
+        if target.row.is_dir {
+            self.drawer_cache.file_tree.user_toggled = true;
+            if let Some(pos) =
+                self.drawer_cache.file_tree.expanded_dirs.iter().position(|item| item == &target.full_path)
+            {
+                self.drawer_cache.file_tree.expanded_dirs.remove(pos);
+            } else {
+                self.drawer_cache.file_tree.expanded_dirs.push(target.full_path.clone());
+                if !self.drawer_cache.file_tree.dirs.contains_key(&target.full_path) {
+                    if let (Some(branch_root), Some(sub_tree)) = (self.active_file_branch_root(), target.tree) {
+                        self.request_tree_dir_artifact(branch_root, target.full_path, sub_tree, turn)?;
+                    }
+                }
+            }
+            self.refresh_file_tree_cache();
+            return Ok(());
+        }
+
+        if let Some(blob) = target.blob {
+            return self.request_file_artifact(target.full_path, blob, None, turn);
+        }
+        self.open_file_path_at_line(target.full_path, None, turn)
+    }
+
+    /// Handles clicking the quiet inline `Run` / `Open` action on a `bloom.toml` runnable app or `asset.json` bundle
+    /// row without toggling its folder chevron (Bloomery ADR-0008 Phase C).
+    pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
+            return Ok(());
+        };
+        if target.inline_action == FileTreeRowAction::None || target.action_path.is_empty() {
+            return Ok(());
+        }
+        if let Some(blob) = target.action_blob {
+            return self.request_file_artifact(target.action_path, blob, None, turn);
+        }
+        if target.inline_action == FileTreeRowAction::OpenBundle {
+            let fallback_lines = vec![text!("// Bundle directory: {}", target.action_path)];
+            return self.open_file_tab_with_lines(
+                target.action_path,
+                self.file_branch.clone(),
+                fallback_lines,
+                None,
+                crate::desk_state::OpenFileDiffMode::File,
+                turn,
+            );
+        }
+        self.open_file_path_at_line(target.action_path, None, turn)
+    }
+
+    /// Validates `project_search_query` and dispatches host-accelerated `search_tree`.
     pub fn run_project_search(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.run_project_search_impl(turn)
+        let trimmed = self.project_search_query.as_str().trim();
+        if trimmed.is_empty() {
+            self.drawer_cache.project_search.bump_generation();
+            self.drawer_cache.project_search.clear_results();
+            return Ok(());
+        }
+        match FileSearchMatcher::compile(trimmed, self.project_search_regex) {
+            FileSearchCompile::Empty => {
+                self.drawer_cache.project_search.clear_results();
+                return Ok(());
+            }
+            FileSearchCompile::InvalidRegex => {
+                self.drawer_cache.project_search.bump_generation();
+                self.drawer_cache.project_search.clear_results();
+                self.drawer_cache.project_search.invalid_regex = true;
+                return Ok(());
+            }
+            FileSearchCompile::Ready(_) => {
+                self.drawer_cache.project_search.invalid_regex = false;
+            }
+        }
+        self.request_project_search(turn)
     }
 
-    /// Opens or focuses the file tab for a clicked `Search` file header or match row and jumps to its line.
+    /// Handles clicking a grouped `Search` file header or match row: opens/focuses its file tab and jumps to its line.
     pub fn select_project_search_row(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.select_project_search_row_impl(key, turn)
+        let found = self
+            .drawer_cache
+            .project_search
+            .rows
+            .iter()
+            .find(|entry| entry.row.key == key)
+            .map(|entry| (entry.file_path.clone(), entry.line_number));
+        let Some((file_path, line_number)) = found else {
+            return Ok(());
+        };
+        self.drawer_cache.project_search.selected_key = Some(key);
+        for entry in &mut self.drawer_cache.project_search.rows {
+            entry.row.active = entry.row.key == key;
+        }
+        self.open_file_path_at_line(file_path, line_number, turn)
     }
 
     /// Pins `line_number` from the open file tab into the active project's Chat composer and reveals Chat.
@@ -281,11 +367,6 @@ impl Desk {
             self.sync_stage_rect(turn)?;
         }
         Ok(())
-    }
-
-    /// Opens the Git remote editor (delegates to `toggle_git_config_impl`, wired into Settings -> Git Remotes).
-    pub fn toggle_git_remote_editor(&mut self) {
-        self.toggle_git_config_impl();
     }
 }
 
@@ -741,7 +822,7 @@ impl Desk {
                     && !self.drawer_cache.project_search.in_flight
                     && self.drawer_cache.project_search.rows.is_empty()
                 {
-                    self.run_project_search_impl(turn)?;
+                    self.run_project_search(turn)?;
                 }
             }
             FilesPanelMode::Changed => {
@@ -940,67 +1021,6 @@ impl Desk {
         self.drawer_cache.file_tree.visible_rows.iter().map(|entry| entry.row.clone()).collect()
     }
 
-    /// Handles clicking one row in `Tree`: toggles folder expansion or opens/focuses the file's instanced tab.
-    pub fn file_tree_row_clicked_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
-            return Ok(());
-        };
-        if target.row.is_dir {
-            self.drawer_cache.file_tree.user_toggled = true;
-            if let Some(pos) =
-                self.drawer_cache.file_tree.expanded_dirs.iter().position(|item| item == &target.full_path)
-            {
-                self.drawer_cache.file_tree.expanded_dirs.remove(pos);
-            } else {
-                self.drawer_cache.file_tree.expanded_dirs.push(target.full_path.clone());
-                if !self.drawer_cache.file_tree.dirs.contains_key(&target.full_path) {
-                    if let (Some(branch_root), Some(sub_tree)) = (self.active_file_branch_root(), target.tree) {
-                        self.request_tree_dir_artifact(branch_root, target.full_path, sub_tree, turn)?;
-                    }
-                }
-            }
-            self.refresh_file_tree_cache();
-            return Ok(());
-        }
-
-        if let Some(blob) = target.blob {
-            return self.request_file_artifact(target.full_path, blob, None, turn);
-        }
-        self.open_file_path_at_line(target.full_path, None, turn)
-    }
-
-    /// Handles clicking the quiet inline `Run` / `Open` action on a `bloom.toml` runnable app or `asset.json` bundle
-    /// row without toggling its folder chevron (Bloomery ADR-0008 Phase C).
-    pub fn file_tree_row_action_clicked_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
-            return Ok(());
-        };
-        if target.inline_action == FileTreeRowAction::None || target.action_path.is_empty() {
-            return Ok(());
-        }
-        if let Some(blob) = target.action_blob {
-            return self.request_file_artifact(target.action_path, blob, None, turn);
-        }
-        if target.inline_action == FileTreeRowAction::OpenBundle {
-            let fallback_lines = vec![text!("// Bundle directory: {}", target.action_path)];
-            return self.open_file_tab_with_lines(
-                target.action_path,
-                self.file_branch.clone(),
-                fallback_lines,
-                None,
-                crate::desk_state::OpenFileDiffMode::File,
-                turn,
-            );
-        }
-        self.open_file_path_at_line(target.action_path, None, turn)
-    }
-
     #[must_use]
     pub fn project_search_string(&self) -> String {
         String::from(self.project_search_query.as_str())
@@ -1061,32 +1081,6 @@ impl Desk {
         } else {
             text!("{matches} {match_word} in {files} {file_word}")
         }
-    }
-
-    /// Validates `project_search_query` and dispatches host-accelerated `search_tree`.
-    pub fn run_project_search_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let trimmed = self.project_search_query.as_str().trim();
-        if trimmed.is_empty() {
-            self.drawer_cache.project_search.bump_generation();
-            self.drawer_cache.project_search.clear_results();
-            return Ok(());
-        }
-        match FileSearchMatcher::compile(trimmed, self.project_search_regex) {
-            FileSearchCompile::Empty => {
-                self.drawer_cache.project_search.clear_results();
-                return Ok(());
-            }
-            FileSearchCompile::InvalidRegex => {
-                self.drawer_cache.project_search.bump_generation();
-                self.drawer_cache.project_search.clear_results();
-                self.drawer_cache.project_search.invalid_regex = true;
-                return Ok(());
-            }
-            FileSearchCompile::Ready(_) => {
-                self.drawer_cache.project_search.invalid_regex = false;
-            }
-        }
-        self.request_project_search(turn)
     }
 
     /// Converts a [`SearchTreeOutput`] into grouped file-header + clickable match rows.
@@ -1251,25 +1245,6 @@ impl Desk {
         cache.matched_files = matched_files;
         cache.selected_key = None;
         cache.rows = rows;
-    }
-
-    /// Handles clicking a grouped `Search` file header or match row: opens/focuses its file tab and jumps to its line.
-    pub fn select_project_search_row_impl(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let found = self
-            .drawer_cache
-            .project_search
-            .rows
-            .iter()
-            .find(|entry| entry.row.key == key)
-            .map(|entry| (entry.file_path.clone(), entry.line_number));
-        let Some((file_path, line_number)) = found else {
-            return Ok(());
-        };
-        self.drawer_cache.project_search.selected_key = Some(key);
-        for entry in &mut self.drawer_cache.project_search.rows {
-            entry.row.active = entry.row.key == key;
-        }
-        self.open_file_path_at_line(file_path, line_number, turn)
     }
 
     /// Whether the `Changed` mode currently has a quiet empty-state message to display.

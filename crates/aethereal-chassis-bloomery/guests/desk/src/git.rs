@@ -175,6 +175,7 @@ fn format_remote_status(remote: &StageGitRemoteStatus) -> Str {
     }
 }
 
+#[aethereal_ui::events]
 impl Desk {
     /// Returns the configured [`StageGitRemoteStatus`] for the currently viewed branch in the Files panel, if any.
     #[must_use]
@@ -585,7 +586,7 @@ impl Desk {
     }
 
     /// Opens the centered Settings modal directly to `SettingsTab::GitRemotes` pre-targeted to `self.file_branch`.
-    pub fn toggle_git_config_impl(&mut self) {
+    pub fn toggle_git_remote_editor(&mut self) {
         self.close_popovers();
         self.settings_open = true;
         self.settings_tab = SettingsTab::GitRemotes;
@@ -610,7 +611,7 @@ impl Desk {
     }
 
     /// Opens the Add Git Remote form inside `Settings -> Git Remotes` pre-selecting the current project/head.
-    pub fn open_add_git_remote_impl(&mut self) {
+    pub fn open_add_git_remote(&mut self) {
         let target = self.default_add_git_target();
         let editor = &mut self.drawer_cache.git_editor;
         editor.seed_fresh_defaults();
@@ -647,19 +648,19 @@ impl Desk {
     }
 
     /// Updates the custom head symbol draft while `GitTargetSelection::Custom` is selected.
-    pub fn typed_git_custom_head_impl(&mut self, value: String) {
+    pub fn typed_git_custom_head(&mut self, value: String) {
         if let GitEditorMode::Adding { custom_head_draft, .. } = &mut self.drawer_cache.git_editor.mode {
             *custom_head_draft = value;
         }
     }
 
     /// Returns from the Add / Edit form back to the Configured Git Remotes list.
-    pub fn close_git_config_impl(&mut self) {
+    pub fn close_git_config(&mut self) {
         self.drawer_cache.git_editor.reset_to_list();
     }
 
     /// Dismisses the active `FilesPane` remote sync error.
-    pub fn dismiss_git_error_impl(&mut self) {
+    pub fn dismiss_git_error(&mut self) {
         if let Some(remote) = self.active_git_remote() {
             let head = remote.head;
             let message = remote.last_error.clone();
@@ -668,7 +669,7 @@ impl Desk {
     }
 
     /// Dismisses the local form validation error inside `Settings -> Git Remotes`.
-    pub fn dismiss_git_form_error_impl(&mut self) {
+    pub fn dismiss_git_form_error(&mut self) {
         self.drawer_cache.git_editor.local_error = Str::empty();
     }
 
@@ -685,7 +686,7 @@ impl Desk {
         self.drawer_cache.git_editor.dismiss_error(head, message);
     }
 
-    pub fn select_git_link_policy_impl(&mut self, id: u32) {
+    pub fn select_git_link_policy(&mut self, id: u32) {
         self.drawer_cache.git_editor.link_policy = match id {
             POLICY_SEGMENT_MATERIALIZE => GitLinkPolicy::Materialize,
             POLICY_SEGMENT_SKIP => GitLinkPolicy::Skip,
@@ -713,7 +714,7 @@ impl Desk {
     }
 
     /// Validates editor drafts and dispatches `StageBusCommand::Git(StageGitAction::Configure(..))`.
-    pub fn save_git_config_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn save_git_config(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let head = match self.resolve_editor_target_head() {
             Ok(sym) => sym,
             Err(reason) => {
@@ -746,7 +747,7 @@ impl Desk {
     }
 
     /// Dispatches `StageBusCommand::Git(StageGitAction::Pull { .. })` for the active `Files` branch.
-    pub fn trigger_git_pull_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn trigger_git_pull(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.git_can_sync() {
             return Ok(());
         }
@@ -758,7 +759,7 @@ impl Desk {
     }
 
     /// Dispatches `StageBusCommand::Git(StageGitAction::Push { .. })` for the active `Files` branch.
-    pub fn trigger_git_push_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn trigger_git_push(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.git_can_sync() {
             return Ok(());
         }

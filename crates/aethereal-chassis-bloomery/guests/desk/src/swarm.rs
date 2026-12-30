@@ -735,7 +735,7 @@ impl Desk {
             if let Some(patch_id) =
                 self.stage_hub.patches.iter().find(|patch| &patch.branch == branch).map(|patch| patch.id)
             {
-                return self.open_patch_review_impl(turn, patch_id);
+                return self.open_patch_review(turn, patch_id);
             }
         }
         let card = stage

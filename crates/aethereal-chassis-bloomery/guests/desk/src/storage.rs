@@ -158,6 +158,7 @@ fn format_folder_stats(loc: &StorageLocationStat) -> (Str, Str, bool) {
     }
 }
 
+#[aethereal_ui::events]
 impl Desk {
     /// Whether `Settings -> Storage` is the active Settings modal tab.
     #[must_use]
@@ -349,13 +350,13 @@ impl Desk {
     }
 
     /// Switches to `Settings -> Storage` and requests fresh live stats from `StorageBridge`.
-    pub fn select_settings_tab_storage_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_settings_tab_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.settings_tab = SettingsTab::Storage;
-        self.refresh_storage_stats_impl(turn)
+        self.refresh_storage_stats(turn)
     }
 
     /// Triggers an asynchronous storage stats refresh via `StageBusCommand::RefreshStorageStats`.
-    pub fn refresh_storage_stats_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn refresh_storage_stats(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.storage_refresh.is_refreshing() {
             return Ok(());
         }

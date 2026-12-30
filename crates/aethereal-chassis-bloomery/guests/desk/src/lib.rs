@@ -340,6 +340,7 @@ pub struct Desk {
     pub storage_refresh: StorageRefreshState,
 }
 
+#[aethereal_ui::events]
 impl Desk {
     /// What it shows and holds.
     #[must_use]
@@ -515,9 +516,9 @@ impl Desk {
     }
 
     /// Toggles the centered Studio Settings modal from the titlebar gear icon.
-    pub fn toggle_settings_modal_impl(&mut self) {
+    pub fn toggle_settings_modal(&mut self) {
         if self.settings_open {
-            self.close_settings_modal_impl();
+            self.close_settings_modal();
         } else {
             self.close_popovers();
             self.settings_open = true;
@@ -528,7 +529,7 @@ impl Desk {
     }
 
     /// Closes the centered Studio Settings modal and resets any open Git remote form.
-    pub fn close_settings_modal_impl(&mut self) {
+    pub fn close_settings_modal(&mut self) {
         self.settings_open = false;
         self.drawer_cache.git_editor.reset_to_list();
         self.settle_focus();
@@ -698,7 +699,7 @@ impl Controls for Desk {
                     self.review_lightbox.close();
                     self.settle_focus();
                 } else if self.settings_open {
-                    self.close_settings_modal_impl();
+                    self.close_settings_modal();
                 } else if self.bloom_modal_open() {
                     self.dismiss_bloom_modal();
                     self.settle_focus();
@@ -738,7 +739,7 @@ impl Desk {
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
         if self.settings_open {
-            self.close_settings_modal_impl();
+            self.close_settings_modal();
         } else if self.any_popover_open() {
             self.close_popovers();
             self.settle_focus();
