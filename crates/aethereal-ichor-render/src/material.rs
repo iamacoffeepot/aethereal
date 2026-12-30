@@ -1,11 +1,9 @@
-#[cfg(feature = "host")]
 use crate::stage::Block;
 use aethereal_data::Plain;
 use aethereal_ichor_sdf::MaterialId;
 use aethereal_math::Vec3;
 
 /// The most any channel of an emission may be: a target of floats holds at most 65504.
-#[cfg(feature = "host")]
 const MOST_EMISSION: f32 = 64.0;
 
 /// What a surface is made of, as its author writes it.
@@ -64,7 +62,6 @@ pub enum Medium {
 
 impl Medium {
     /// Its number in the shaders' `media`.
-    #[cfg(feature = "host")]
     const fn code(self) -> u32 {
         match self {
             Self::Skin => 0,
@@ -90,7 +87,6 @@ pub enum MaterialsRefused {
     Material { material: MaterialId },
 }
 
-#[cfg(feature = "host")]
 impl Material {
     fn is_sound(&self) -> bool {
         let part = |value: f32| (0.0..=1.0).contains(&value);
@@ -134,7 +130,7 @@ impl Material {
     }
 }
 
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

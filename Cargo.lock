@@ -627,6 +627,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-guest-ichor-stage"
+version = "0.0.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-ichor-mesh",
+ "aethereal-ichor-render",
+]
+
+[[package]]
 name = "aethereal-guest-program"
 version = "0.0.0"
 dependencies = [
@@ -761,7 +771,10 @@ name = "aethereal-ichor-render"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-chassis-headless",
  "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-guest-ichor-stage",
  "aethereal-ichor-mesh",
  "aethereal-ichor-rig",
  "aethereal-ichor-sdf",

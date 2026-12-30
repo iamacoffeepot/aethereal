@@ -1,30 +1,24 @@
 //! What draws one entity, or the ground (ICDR-0001, ICDR-0004).
 
-#[cfg(feature = "host")]
-mod host;
+mod run;
 mod state;
 
-#[cfg(feature = "host")]
-pub use host::{Lens, MOST_ADVANCED_NANOS};
+pub use run::{Lens, MOST_ADVANCED_NANOS};
 
 use crate::stage::{Screen, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
-use aethereal_actor::{Bytes, Reply, actor};
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Portability, Reply, Turn, Upgrades, actor};
 use aethereal_data::{Bound, Plain};
+use aethereal_ichor_mesh::{Baked, Baker};
 use aethereal_ichor_rig::{Contact, Intent};
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_math::{Aabb, Vec3};
+use aethereal_render::Renderer;
+use aethereal_render::mesh::Meshed;
+use aethereal_render::placement::Placed;
+use aethereal_render::storage::Stored;
+use aethereal_render::uniforms::Uniformed;
 use state::{Act, Hanging, Next, Underfoot};
-#[cfg(feature = "host")]
-use {
-    aethereal_actor::{Answered, Beginning, Fault, Turn},
-    aethereal_ichor_mesh::{Baked, Baker},
-    aethereal_render::Renderer,
-    aethereal_render::mesh::Meshed,
-    aethereal_render::placement::Placed,
-    aethereal_render::storage::Stored,
-    aethereal_render::uniforms::Uniformed,
-};
 
 /// What a [`Performer`] begins with.
 #[derive(Debug, Clone, PartialEq, Bound)]
@@ -32,6 +26,8 @@ use {
 pub struct PerformerConfig {
     pub role: Role,
     pub studio: Studio,
+    /// Who bakes what it is drawn from.
+    pub baker: ActorRef<Baker>,
     /// The ground that is drawn as it begins.
     pub floor: Floor,
     pub vantage: Vantage,
@@ -168,25 +164,37 @@ pub enum Piece {
 
 /// Draws one entity, or the ground: it holds its meshes, its materials, its pose, and its rig, which it steps at each
 /// `Advance`.
-#[derive(Bound)]
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.render.performer")]
 pub struct Performer {
+    #[upgrade(required)]
     role: Role,
+    #[upgrade(required)]
     studio: Studio,
+    #[upgrade(required)]
+    baker: ActorRef<Baker>,
+    #[upgrade(required)]
     underfoot: Underfoot,
+    #[upgrade(required)]
     vantage: Vantage,
     /// What it was last told to do, held until the next.
+    #[upgrade(required)]
     intent: Intent,
     /// What of the time that has passed was too short for a step.
+    #[upgrade(required)]
     spare_nanos: u64,
+    #[upgrade(required)]
     act: Act,
+    #[upgrade(required)]
     next: Next,
+    #[upgrade(required)]
     hanging: Hanging,
     /// The number of the next fitting, or of the next move to another frame.
+    #[upgrade(required)]
     fittings: u64,
 }
 
-#[actor(parent = Stage, key = u64, depends(Renderer, Baker), run(with = "host"))]
+#[actor(parent = Stage, key = u64, depends(Renderer))]
 impl Performer {
     fn begin(config: PerformerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Ok(Self::handle_begin(&config, turn))

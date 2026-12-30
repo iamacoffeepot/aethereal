@@ -28,6 +28,8 @@ pub mod readback;
 #[cfg(feature = "tools")]
 mod record;
 mod rendering;
+#[cfg(feature = "shaders")]
+pub mod shaders;
 pub mod shape;
 mod spec;
 mod state;
@@ -47,7 +49,7 @@ pub use capture::encode::{Encode, Encoded, PngEncoder, PngEncoderConfig};
 #[cfg(feature = "tools")]
 pub use capture::{CaptureTool, crop_or_whole, image as capture_image, is_shown, longest_or_frame, unread};
 #[cfg(feature = "host")]
-pub use host::{Gpu, RendererConfig, mapping, shaders, surface};
+pub use host::{Gpu, RendererConfig, mapping, surface};
 #[cfg(feature = "tools")]
 pub use record::{RecordTool, RecordToolConfig};
 pub use rendering::{Release, Renderer, Rendering};

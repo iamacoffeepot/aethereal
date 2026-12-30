@@ -1,7 +1,6 @@
 //! What a mood is to the hand that paints a sitter: its three lights, its shade, and its paper (ICDR-0004).
 
 use aethereal_data::Plain;
-#[cfg(feature = "host")]
 use aethereal_math::Vec3;
 
 /// Each is four numbers, as `Scene` in `scene.wesl` says of the field of the same name. Colours are linear, and ways
@@ -26,7 +25,6 @@ pub struct Hand {
     pub sheets: [f32; 4],
 }
 
-#[cfg(feature = "host")]
 impl Hand {
     /// Of [`StorybookMood::MorningAtelierPaper`].
     pub const ATELIER: Self = Self {
@@ -169,7 +167,7 @@ impl Hand {
     }
 }
 
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

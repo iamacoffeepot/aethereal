@@ -1,9 +1,7 @@
 //! Where a stage's picture is drawn, and the frame that is made there.
 
 use aethereal_data::Plain;
-#[cfg(feature = "host")]
-use aethereal_render::frame::Ends;
-use aethereal_render::frame::{Frame, FrameId, Size};
+use aethereal_render::frame::{Ends, Frame, FrameId, Size};
 use aethereal_render::texture::{TextureFormat, TextureId};
 use aethereal_window::WindowId;
 
@@ -78,7 +76,6 @@ impl Screen {
         }
     }
 
-    #[cfg(feature = "host")]
     pub const fn output(self) -> Output {
         match self {
             Self::Window(window) => Output::Window(window),
@@ -87,7 +84,6 @@ impl Screen {
     }
 }
 
-#[cfg(feature = "host")]
 impl StageTarget {
     /// What the main frame ends on.
     #[must_use]

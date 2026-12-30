@@ -15,20 +15,20 @@ pub use scene::air_block;
 
 use super::state::{Act, Asker, Clock, Company, Laying, Made, Order, Owed, Resizing, Scene, Standing, Studio};
 use super::target::Screen;
-use super::{Awaiting, Fixture, Opens, Output, Stage, StageConfig, StageSettings, StageTarget};
+use super::{Awaiting, BakerSource, Fixture, Output, Stage, StageConfig, StageTarget};
 use crate::performer::{
     Advance, Costume, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed, PerformerConfig,
     Role, Vantage,
 };
 use crate::{
     CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
-    Replace, Replaced, SceneBindings, SetGround, SetMood, SetTimeScale, SetWind, Shared, StepStage, StorybookMood,
-    shaders,
+    Replace, Replaced, SceneBindings, SetGround, SetMood, SetTimeScale, SetWind, Shared, StepStage, shaders,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, Reply, Spawn, Tick, Turn, child, path,
 };
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str, text};
+use aethereal_ichor_mesh::Baker;
 use aethereal_ichor_rig::{Gaze, Intent};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
@@ -37,8 +37,7 @@ use aethereal_render::frame::{Framed, Shaped};
 use aethereal_render::program::Programmed;
 use aethereal_render::storage::{Stored, WriteStorage};
 use aethereal_render::uniforms::{Uniformed, WriteUniforms};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_window::{Event, InitialWindows, Subscribe, Window};
+use aethereal_window::{Event, Subscribe, Window};
 use core::fmt::Debug;
 use core::mem;
 use making::compose;
@@ -47,6 +46,14 @@ use making::compose;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.no_look")]
 pub struct NoLook;
+
+/// Why a stage does not begin: its own baker was not stood up.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.no_baker")]
+pub struct NoBaker {
+    /// What refused it.
+    pub why: Str,
+}
 
 /// The ground's own key among the performers. An entity's is the count of those before it, from 1.
 pub const GROUND: u64 = 0;
@@ -66,27 +73,18 @@ impl Asker {
     }
 }
 
-/// Begins the stage where its settings say, the first window opened if they say nothing, on cream paper, before a figure at the origin. What it is told after
-/// changes both.
-impl<H: Host> Bootstrap<H> for Stage {
-    const SECTION: &'static str = "ichor_render";
-    type Settings = StageSettings;
-    type Needs = (InitialWindows,);
-    type Provides = ();
-
-    async fn bootstrap(
-        settings: StageSettings,
-        (windows,): (InitialWindows,),
-        cx: &mut Bootstrapping<'_, H, Self>,
-    ) -> Result<(), Unbuilt> {
-        let target = match settings.opens {
-            Opens::FirstWindow => StageTarget::Window(windows.first().id()),
-            Opens::Offscreen { size, format } => StageTarget::Texture { size, format },
+impl BakerSource {
+    /// The baker it says, stood up beneath the stage where it is to be the stage's own.
+    fn stand(self, turn: &mut Beginning<'_, Stage>) -> Result<ActorRef<Baker>, Fault> {
+        let config = match self {
+            Self::At(baker) => return Ok(baker),
+            Self::Owned(config) => config,
         };
-        let config = StageConfig { target, mood: StorybookMood::default(), look: Look::default() };
-        cx.begin(&(), config)?;
 
-        Ok(())
+        match turn.spawn::<Baker>(&(), config) {
+            Ok(baker) => Ok(baker),
+            Err(refused) => Err(Fault::new(&NoBaker { why: text!("{refused}") })?),
+        }
     }
 }
 
@@ -148,7 +146,8 @@ impl Company {
         let key = self.next_key;
         self.next_key += 1;
         let role = Role::Entity { entity, at };
-        let config = PerformerConfig { role, studio: self.studio, floor: self.floor.clone(), vantage };
+        let config =
+            PerformerConfig { role, studio: self.studio, baker: self.baker, floor: self.floor.clone(), vantage };
         let Ok(performer) = turn.spawn::<Performer>(&key, config) else {
             turn.answer(held, &Entered::Refused(CharacterRefused::Renderer))?;
             return Ok(());
@@ -178,7 +177,13 @@ impl Company {
         let performer = match self.ground {
             Laying::Laid(performer) => performer,
             Laying::Bare => {
-                let config = PerformerConfig { role: Role::Ground, studio: self.studio, floor: Floor::Level, vantage };
+                let config = PerformerConfig {
+                    role: Role::Ground,
+                    studio: self.studio,
+                    baker: self.baker,
+                    floor: Floor::Level,
+                    vantage,
+                };
                 let Ok(performer) = turn.spawn::<Performer>(&GROUND, config) else {
                     turn.answer(held, &Grounded::Refused(CharacterRefused::Renderer.into()))?;
                     return Ok(());
@@ -304,10 +309,12 @@ impl Stage {
             }
             StageTarget::Texture { size, .. } => scene.resize(size.width, size.height),
         }
+        let baker = config.baker.stand(turn)?;
         let rigging = Self::ask_fixtures(config.target, turn)?;
 
         Ok(Self {
             target: config.target,
+            baker,
             scene,
             clock: Clock::RUNNING,
             act: Act::Making { rigging, orders: Vec::new() },
@@ -676,6 +683,7 @@ impl Stage {
         };
         self.act = Act::Standing(Box::new(Company {
             studio,
+            baker: self.baker,
             rigging,
             resizing: Resizing::Settled,
             floor: Floor::Level,

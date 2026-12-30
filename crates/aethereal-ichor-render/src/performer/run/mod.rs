@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{CharacterRefused, EntityLights};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Reply, Turn, path};
-use aethereal_ichor_mesh::{BakeRefused, Baked, Baker};
+use aethereal_ichor_mesh::{BakeRefused, Baked};
 use aethereal_ichor_rig::{Footing, Ground, Intent};
 use aethereal_ichor_sdf::{Heights, Terrain};
 use aethereal_math::Vec3;
@@ -57,6 +57,7 @@ impl Performer {
         Self {
             role: config.role,
             studio: config.studio,
+            baker: config.baker,
             underfoot,
             vantage: config.vantage,
             intent: Intent::REST,
@@ -79,8 +80,8 @@ impl Performer {
         let number = self.number();
         let sewing = Sewing { number, what: Piece::Bake };
         match baking {
-            Baking::Form(bake) => turn.to(path::<Baker>(())).ask(&bake, &sewing)?,
-            Baking::Ground(bake) => turn.to(path::<Baker>(())).ask(&bake, &sewing)?,
+            Baking::Form(bake) => turn.to(self.baker).ask(&bake, &sewing)?,
+            Baking::Ground(bake) => turn.to(self.baker).ask(&bake, &sewing)?,
         };
         let (held, later) = turn.hold();
         self.next = Next::Fitting(Box::new(Fitting {

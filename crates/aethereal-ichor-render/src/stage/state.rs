@@ -10,6 +10,7 @@ use crate::{
 };
 use aethereal_actor::{ActorRef, Held};
 use aethereal_data::{Bound, Plain};
+use aethereal_ichor_mesh::Baker;
 use aethereal_ichor_rig::{Air, Wake, Wind};
 use aethereal_render::effect::MadeEffect;
 use aethereal_render::frame::{FrameId, Size};
@@ -47,6 +48,7 @@ pub enum Order {
 #[derive(Bound)]
 pub struct Company {
     pub studio: Studio,
+    pub baker: ActorRef<Baker>,
     /// What the main frame is made of, to make it again at another size.
     pub rigging: Rigging,
     pub resizing: Resizing,

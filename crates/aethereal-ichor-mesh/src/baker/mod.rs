@@ -1,21 +1,21 @@
-//! The root that bakes for whoever asks it, and how a program sets it up (ICDR-0001, ICDR-0002).
+//! The actor that bakes for whoever asks it, and how a program sets it up (ICDR-0001, ICDR-0002).
 
+mod bakes;
 #[cfg(feature = "host")]
-mod host;
+mod bootstrap;
 #[cfg(all(test, feature = "host"))]
 mod tests;
-#[cfg(feature = "host")]
 mod worker;
 
+pub use worker::BakeWorker;
+
 use crate::{Baked, Detail};
-use aethereal_actor::{ActorRef, Bytes, ErasedActorRef, Held, Reply, actor};
-use aethereal_data::{Bound, Plain};
-// What only the running baker names: its worker, and what the engine hands it.
-#[cfg(feature = "host")]
-use {
-    aethereal_actor::{Answered, Beginning, Ended, Fault, Tick, Turn},
-    worker::{BakeWorker, Slabbed},
+use aethereal_actor::{
+    ActorRef, Answered, Anywhere, Beginning, Bytes, Ended, ErasedActorRef, Fault, Held, Portability, Reply, Tick, Turn,
+    Upgrades, actor,
 };
+use aethereal_data::{Bound, Plain};
+use worker::Slabbed;
 
 /// When a bake's next slab is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
@@ -73,18 +73,23 @@ pub struct BakeGround {
 }
 
 /// Bakes forms and grounds for whoever asks, each on a blocking child of its own, a slab a turn (ADR-0072).
-#[derive(Bound)]
+///
+/// It is a root, or any actor's child, and is asked through a reference held, as it stands in no one place. A guest
+/// that spawns one lists it and [`BakeWorker`] in its `guest!`.
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.mesh.baker")]
 pub struct Baker {
+    #[upgrade(required)]
     config: BakerConfig,
     /// The oldest first.
+    #[upgrade(required)]
     baking: Vec<Baking>,
     /// The number of the next bake.
+    #[upgrade(required)]
     next: u64,
 }
 
-/// A bake being made. Erased without `host`, where no worker is spawned, as its baker's state is.
-#[aethereal_data::kind(erase(without = "host"))]
+/// A bake being made.
 #[derive(Bound)]
 struct Baking {
     number: u64,
@@ -118,7 +123,7 @@ pub struct Slabbing {
     number: u64,
 }
 
-#[actor(spawns(BakeWorker), run(with = "host"))]
+#[actor(parent = Anywhere, spawns(BakeWorker))]
 impl Baker {
     fn begin(config: BakerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Self::handle_begin(config, turn)

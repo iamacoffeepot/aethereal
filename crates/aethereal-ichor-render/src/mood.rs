@@ -48,7 +48,6 @@ pub struct Palette {
     pub hand: Hand,
 }
 
-#[cfg(feature = "host")]
 impl StorybookMood {
     #[must_use]
     pub const fn palette(self) -> Palette {
@@ -105,7 +104,6 @@ impl StorybookMood {
     }
 }
 
-#[cfg(feature = "host")]
 impl Palette {
     /// `part` of the way from this to `to`.
     pub fn toward(self, to: Self, part: f32) -> Self {

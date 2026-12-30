@@ -30,7 +30,6 @@ pub enum Chinks {
 }
 
 impl Mount {
-    #[cfg(feature = "host")]
     pub fn is_sound(self) -> bool {
         match self {
             Self::Open => true,
@@ -42,7 +41,6 @@ impl Mount {
     }
 }
 
-#[cfg(feature = "host")]
 impl Chinks {
     /// The numbers `Census` has for the materials that leave them white, or 0, which it has for none.
     #[must_use]

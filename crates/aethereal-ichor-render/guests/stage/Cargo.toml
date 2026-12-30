@@ -1,0 +1,19 @@
+[package]
+name = "aethereal-guest-ichor-stage"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A guest that stands up a stage and a baker of its own on wasm32, for the test that draws what it shows (ICDR-0001)"
+
+# Built by the renderer's build script for wasm32, apart from the workspace, which excludes it.
+
+[lib]
+# A cdylib for the blob, and an rlib so the host's test can name its types.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-ichor-mesh = { path = "../../../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-render = { path = "../..", default-features = false }

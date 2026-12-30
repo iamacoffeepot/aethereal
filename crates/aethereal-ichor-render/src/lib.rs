@@ -1,11 +1,15 @@
 //! Characters, landmarks, and the ground, drawn as watercolour and pencil (ICDR-0001, ICDR-0004).
 //!
-//! [`Stage`] is a root that owns a picture, on a window or in a texture ([`StageTarget`]): its passes, its mood, its camera, and its lights. An author asks it
-//! to [`Enter`] a [`Character`], and to [`Replace`] or [`Leave`] one, and lays the ground with [`SetGround`]. Whoever
+//! [`Stage`] owns a picture, on a window or in a texture ([`StageTarget`]): its passes, its mood, its camera, and its
+//! lights. It is a root of a program, or a child of any actor that spawns one, a guest's among them. An author asks it to [`Enter`] a [`Character`], and to [`Replace`] or [`Leave`] one, and lays the ground with [`SetGround`]. Whoever
 //! inhabits a character sends its [`Intent`](aethereal_ichor_rig::Intent) in a [`Direct`]. Each entity is drawn by a
 //! [`Performer`] of its own.
 //!
 //! [`SetTimeScale`] slows or pauses one stage's time, and [`StepStage`] moves it on by a frame.
+//!
+//! A guest that spawns a stage lists what runs beneath it in its `guest!`: [`Stage`], [`Performer`], and, unless it is
+//! handed a baker ([`BakerSource`]), the baker's crate's `Baker` and `BakeWorker`. Only the `Bootstrap` that lists a
+//! stage as a root, the desk its tests draw at, and the shader package need the `host` feature.
 //!
 //! What the world adds by itself, as grass, water, or a sky, asks for [`Share`] and joins the passes [`Census`],
 //! [`Surfaces`], and [`Veils`], with programs that import the shader package [`shaders::PACKAGE`].
@@ -18,7 +22,6 @@ pub mod desk;
 mod entity;
 mod ground;
 mod hand;
-#[cfg(feature = "host")]
 mod layout;
 mod light;
 mod likeness;
@@ -28,7 +31,6 @@ mod mood;
 mod mount;
 mod passes;
 mod performer;
-#[cfg(feature = "host")]
 pub mod shaders;
 mod share;
 mod stage;
@@ -51,5 +53,5 @@ pub use passes::{
 };
 pub use performer::Performer;
 pub use share::{SceneBindings, Share, Shared};
-pub use stage::{Opens, Output, OutputTexture, Resize, Stage, StageConfig, StageSettings, StageTarget};
+pub use stage::{BakerSource, Opens, Output, OutputTexture, Resize, Stage, StageConfig, StageSettings, StageTarget};
 pub use wind::SetWind;

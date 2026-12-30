@@ -81,7 +81,8 @@ const ADDRESSED_WITHOUT_HOST: [&str; 4] =
 /// Packages whose `build.rs` compiles test-only `wasm32` guests consumed solely by their own tests or examples: when a
 /// narrowed test selection does not include one of these packages, stubbing its nested guests avoids compiling unused
 /// `cdylib` modules while preserving real guest builds whenever the package itself is tested.
-const TEST_ONLY_WASM_PACKAGES: [&str; 2] = ["aethereal-chassis-headless", "aethereal-ichor-mesh"];
+const TEST_ONLY_WASM_PACKAGES: [&str; 3] =
+    ["aethereal-chassis-headless", "aethereal-ichor-mesh", "aethereal-ichor-render"];
 
 /// Capability crates a wasm guest names for their mail kinds without their host/GPU side (ADR-0001), plus Ichor crates
 /// packed into the Sabi base.
@@ -530,18 +531,24 @@ mod tests {
 
     #[test]
     fn test_job_stubs_unselected_test_only_wasm_crates_only() {
-        // Catches compiling 11 headless test guests during Bloomery PRs, and catches stubbing headless or ichor-mesh
-        // when their own tests are actually selected.
+        // Catches compiling 11 headless test guests during Bloomery PRs, and catches stubbing headless or an Ichor
+        // crate when its own tests are actually selected.
         let libraries = names(&["aethereal-chassis-bloomery", "aethereal-chassis-headless", "aethereal-ichor-mesh"]);
 
         let bloomery_only = test_steps(&Scope::Packages(names(&["aethereal-chassis-bloomery"])), &libraries);
         assert_eq!(
             bloomery_only[0].env,
-            [("AETHEREAL_STUB_BUNDLED_WASM", String::from("aethereal-chassis-headless,aethereal-ichor-mesh"))],
+            [(
+                "AETHEREAL_STUB_BUNDLED_WASM",
+                String::from("aethereal-chassis-headless,aethereal-ichor-mesh,aethereal-ichor-render")
+            )],
         );
 
         let with_headless = test_steps(&Scope::Packages(names(&["aethereal-chassis-headless"])), &libraries);
-        assert_eq!(with_headless[0].env, [("AETHEREAL_STUB_BUNDLED_WASM", String::from("aethereal-ichor-mesh"))]);
+        assert_eq!(
+            with_headless[0].env,
+            [("AETHEREAL_STUB_BUNDLED_WASM", String::from("aethereal-ichor-mesh,aethereal-ichor-render"))]
+        );
 
         let workspace = test_steps(&Scope::Workspace, &libraries);
         assert!(workspace.iter().all(|step| step.env.is_empty()), "full workspace tests build all real wasm guests");

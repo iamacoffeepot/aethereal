@@ -8,8 +8,8 @@ description = "A character's solids and ribbons, and the ground, baked into skin
 
 [features]
 default = ["host"]
-# What runs the bakes (ADR-0059: `run(with = "host")`): without it the crate is its mail, its actors as markers, and
-# the extraction, which is plain functions of a field and names no actor, so a guest links only what it calls.
+# `Baker` as a root of a native or a browser's program (ADR-0029). Without it the crate is whole but for that: a guest
+# spawns a `Baker` of its own (ICDR-0001).
 host = ["dep:aethereal-substrate"]
 # Builds the guest that bakes on wasm32 for the test that holds it to the native bytes (ICDR-0001). A test's alone.
 bundled = []

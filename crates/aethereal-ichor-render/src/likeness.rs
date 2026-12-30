@@ -1,6 +1,4 @@
 //! What tells one sitter from another in the hand's own media (ICDR-0004).
-
-#[cfg(feature = "host")]
 use crate::stage::Block;
 use aethereal_data::Plain;
 use aethereal_math::{Vec2, Vec3};
@@ -130,7 +128,6 @@ impl Likeness {
     };
 }
 
-#[cfg(feature = "host")]
 impl Likeness {
     /// Whether the shaders can paint by it: every number finite, every share from 0 to 1, and nothing that is divided
     /// by at 0 or below it.
@@ -170,7 +167,7 @@ impl Likeness {
     }
 }
 
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

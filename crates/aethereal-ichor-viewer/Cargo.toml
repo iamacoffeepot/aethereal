@@ -9,8 +9,8 @@ description = "A viewer of Ichor's characters to place in a screen: a camera to 
 [features]
 # The assets that a search of Bloomery's trees finds, listed as the inspector shows them (ICDR-0009).
 bloomery = ["aethereal-ichor-asset/bloomery"]
-# The stage itself, for a program that runs what it views. Without it the crate only writes the stage its mail, so a
-# guest links no renderer.
+# The stage and its baker as roots of a native or a browser's program. A guest needs none of it: it spawns a `Stage` of
+# its own, and hands the viewer the reference (ICDR-0010).
 host = ["aethereal-ichor-render/host"]
 
 [dependencies]
