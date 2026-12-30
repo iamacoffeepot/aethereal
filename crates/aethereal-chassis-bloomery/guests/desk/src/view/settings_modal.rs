@@ -1,6 +1,6 @@
 //! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | Storage`) subview.
 
-use super::settings_storage;
+use super::{settings_storage, settings_viewers};
 use crate::Desk;
 use crate::styles::{
     WorkbenchTheme, bloom_primary_btn, bloom_primary_btn_text, compact_glyph_slot, dropdown_caption, git_action_row,
@@ -88,6 +88,23 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                 show: self.has_any_git_remotes(),
                                 style: settings_nav_count_text(self.theme, self.is_settings_tab_git_remotes()),
                                 "{self.settings_git_count_label()}"
+                            }
+                        }
+                    }
+                    Button {
+                        name: settings_tab_viewers_btn,
+                        style: settings_nav_btn(self.theme, self.is_settings_tab_file_viewers()),
+                        click => self.select_settings_tab_file_viewers(),
+                        Row { style: settings_nav_btn_inner,
+                            Text {
+                                style: settings_nav_btn_text(self.theme, self.is_settings_tab_file_viewers()),
+                                "File Viewers"
+                            }
+                            Column { style: spacer }
+                            Text {
+                                show: self.has_registered_viewers(),
+                                style: settings_nav_count_text(self.theme, self.is_settings_tab_file_viewers()),
+                                "{self.settings_viewer_count_label()}"
                             }
                         }
                     }
@@ -549,6 +566,7 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                             }
                         }
 
+                        subview settings_viewers::SettingsViewersPane { show: self.is_settings_tab_file_viewers() }
                         subview settings_storage::SettingsStoragePane { show: self.is_settings_tab_storage() }
                     }
                 }
