@@ -17,7 +17,10 @@ const PER_EDIT_STEER_TIMEOUT_MILLIS: u32 = 15_000;
 /// Queries the host `QueueBridge` for Bloomery's active `sabi-attention` steering cadence.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.queue.check_steering_cadence")]
-#[tool(output = SteeringCadenceChecked, doc = "Reads Bloomery's active Sabi Attention steering cadence (`per-edit`, `per-compile`, or `pre-pr`).")]
+#[tool(
+    output = SteeringCadenceChecked,
+    doc = "Reads Bloomery's active Sabi Attention steering cadence (`per-edit`, `per-compile`, or `pre-pr`).",
+)]
 pub struct CheckSteeringCadence;
 
 /// Active `sabi-attention` steering cadence returned by [`CheckSteeringCadence`].
@@ -33,7 +36,11 @@ pub struct SteeringCadenceChecked {
 /// Evaluates `sabi-cost` and `sabi-attention` artifacts emitted by one completed Sabi build without queuing a patch.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.queue.evaluate_build_steering")]
-#[tool(output = EditSteeringOutcome, doc = "Evaluates Sabi Cost and Attention outputs from a completed build and returns any concise steering card without queuing a patch.")]
+#[tool(
+    output = EditSteeringOutcome,
+    doc = "Evaluates Sabi Cost and Attention outputs from a completed build and returns any concise steering card \
+           without queuing a patch.",
+)]
 pub struct EvaluateBuildSteering {
     /// Completed Sabi build sequence number whose `AnalyseResult.outputs` hold Sabi artifacts.
     pub build: Seq,

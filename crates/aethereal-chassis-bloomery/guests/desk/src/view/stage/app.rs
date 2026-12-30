@@ -8,6 +8,7 @@ use crate::styles::{
     file_stage_actor_shell, file_stage_header, file_stage_title, file_stage_view_as_btn, file_stage_view_as_text,
     horizontal_rim, status_dot, tip_box, tip_text, transport_icon_btn, transport_text,
 };
+use aethereal_lattice::styles;
 use aethereal_lattice::styles::gap;
 use aethereal_ui::prelude::*;
 
@@ -41,7 +42,7 @@ aethereal_ui::subview! { AppStage for Desk, ui,
             self.stage_well_left_pixels(),
             self.stage_well_width_pixels(),
         ),
-        Row { style: file_stage_header(self.theme) { padding: aethereal_lattice::styles::pad(12.0, 12.0, 0.0, 0.0), gap: gap(8.0, 0.0) },
+        Row { style: file_stage_header(self.theme) { padding: styles::pad(12.0, 12.0, 0.0, 0.0), gap: gap(8.0, 0.0) },
             Svg { ..,
                 style: compact_glyph_slot(self.chevron_colour()),
                 source: self.app_play_icon(),

@@ -18,6 +18,7 @@ use aethereal_bloomery_reactor::{
     ReactorName, ReactorRef, ReactorSet, ReactorSettings, Reactors, VIEW_SECTION_NAME, View, ViewBundleDescribed,
     ViewBundleManifest, ViewFault, ViewFaultReason, ViewManifest, ViewName, ViewQueried, ViewRef, ViewRunner,
 };
+use aethereal_chassis_bloomery::host::{NativeDriver, NativeJournal, NativeReactors};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
@@ -74,9 +75,9 @@ fn engine(dir: &Dir, reactors: ReactorSettings) -> Result<Harness<Headless>, Unh
     let driver = DriverSettings { most_concurrent_runs: 2, memory_limit_bytes: 16 << 20, ..DriverSettings::default() };
     Harness::of(
         Headless::program()
-            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
-            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver)
-            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(reactors),
+            .root_by::<NativeJournal>(dir.settings())
+            .root_by::<NativeDriver>(driver)
+            .root_by::<NativeReactors>(reactors),
     )
 }
 

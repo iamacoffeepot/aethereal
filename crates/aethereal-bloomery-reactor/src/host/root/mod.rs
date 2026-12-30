@@ -218,7 +218,8 @@ impl Reactors {
     }
 
     /// Builds a live snapshot of deployed views, reactors, and active reactions without blocking.
-    pub(crate) fn handle_inspect_reactors(&self) -> ReactorsSnapshot {
+    #[must_use]
+    pub fn handle_inspect_reactors(&self) -> ReactorsSnapshot {
         let phase = match self.phase {
             Phase::Folding => ReactorRootPhase::Folding,
             Phase::Feeding => ReactorRootPhase::Feeding,

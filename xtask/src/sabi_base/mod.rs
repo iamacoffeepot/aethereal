@@ -156,7 +156,7 @@ pub fn run(request: &Request) -> Result<(), Failure> {
     }
     let source_digests = workspace_source_digests(root(), &described.crates, &described.proc_macros)?;
     let sidecar_path = sources_sidecar_path(&request.out);
-    let rendered = sidecar::render(&AbiStamp::WORKSPACE, &source_digests)?;
+    let rendered = sidecar::render(AbiStamp::WORKSPACE, &source_digests)?;
     write_file(&sidecar_path, rendered.as_bytes())?;
     println!("fingerprint crates={} out={}", source_digests.len(), sidecar_path.display());
 

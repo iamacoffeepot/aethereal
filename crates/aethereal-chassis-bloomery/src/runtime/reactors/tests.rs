@@ -3,6 +3,7 @@
 #![allow(clippy::disallowed_methods, reason = "test fixture creates isolated temp journal and snapshot directories")]
 
 use super::{DeployReactors, InspectReactorsTool, ReactorTools, ReactorsDeployed};
+use crate::host::{NativeJournal, NativeReactors};
 use crate::runtime::release::{
     ACTIVE_REACTORS, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY, bundled_programs_wasm,
     bundled_reactors_wasm, bundled_views_wasm,
@@ -38,8 +39,8 @@ fn build_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })
             .with_guests(Arc::new(Runtime::default()))
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by::<crate::host::NativeReactors>(reactors)
+            .root_by::<NativeJournal>(journal)
+            .root_by::<NativeReactors>(reactors)
             .root::<Tools>()
             .root::<Toolbox<(ReactorTools,), Tools>>(),
     )
@@ -157,9 +158,8 @@ fn wait_snapshot(
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         harness.settle();
-        if let Ok(snapshot) = call_tool::<InspectReactorsTool>(harness, &InspectReactorsTool {})?
-            && predicate(&snapshot)
-        {
+        let inspected = call_tool::<InspectReactorsTool>(harness, &InspectReactorsTool {})?;
+        if let Some(snapshot) = inspected.ok().filter(|snapshot| predicate(snapshot)) {
             return Ok(snapshot);
         }
         if !harness.host().engine().is_idle() {
@@ -184,6 +184,10 @@ fn wait_views_caught_up(harness: &mut Harness<Headless>) -> Result<ReactorsSnaps
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one live set followed through its deployments, each step on the state the last left"
+)]
 fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> Result<(), Unheard> {
     let Some(views_wasm) = bundled_views_wasm() else {
         return Ok(());

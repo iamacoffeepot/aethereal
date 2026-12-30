@@ -60,8 +60,8 @@ pub enum Handed {
     /// after the head, and then the last `context` of them the context the receiver kept for it (ADR-0017).
     Answer { kind: KindId, request: u64, context: u32, due: Due },
     /// What the engine says of the receiver's request of the count `request`, answered with a kind `answer` names and
-    /// filed due as `due` says, which went unanswered: an [`Unanswered`](crate::Unanswered)'s bytes after the head, and
-    /// then the last `context` of them the context the receiver kept for it (ADR-0017).
+    /// filed due as `due` says, which went unanswered: an [`Unanswered`]'s bytes after the head, and then the
+    /// last `context` of them the context the receiver kept for it (ADR-0017).
     Unanswered { answer: KindId, request: u64, context: u32, due: Due },
     /// The watched actor ended so.
     Ended(Gone),
@@ -620,10 +620,7 @@ pub fn refused(answer: u64, fault: impl FnOnce(usize) -> Option<Fault>) -> Resul
         2 => Refused::TooDeep,
         3 => {
             let len = usize::try_from(answer >> 32).unwrap_or(0);
-            match fault(len) {
-                Some(fault) => Refused::Began(fault),
-                None => Refused::NotMade,
-            }
+            fault(len).map_or(Refused::NotMade, Refused::Began)
         }
         4 => Refused::NoRoom,
         6 => Refused::Waiting,
@@ -1593,6 +1590,7 @@ mod tests {
 
     /// Every case of each record, and of each code that crosses as a number, as it is written, one after another: no
     /// two fields of a record hold the same number, so two that change places are written otherwise.
+    #[expect(clippy::too_many_lines, reason = "one list, in the order the records are hashed, of every case of each")]
     fn encoded() -> Vec<u8> {
         let (kind, answer) = (KindId::of::<Fault>(), KindId::of::<Unreadable>());
         let (by, of) = (seated(11), seated(21));

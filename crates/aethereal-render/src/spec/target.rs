@@ -9,7 +9,17 @@ use aethereal_window::WindowId;
 /// the frame's targets, at the pixel `at` and those within `around` of it, in the window's surface pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.render.read_target")]
-#[tool(output = TargetRead, doc = "Reads the pixels a window's main frame drew into one of its targets. It reads the pixel `at`, in the window's surface pixels from the top left, and the pixels within `around` of it (0 to 16, 0 when left out), as the last frame drawn left it: no frame is waited for, so it reads under a held clock the frame a capture just showed. `target` is the target's place in the frame's targets; a program on the renderer's own frame keeps depth at 0. Depth is from 0 at the near plane to 1 at the far, 1 where nothing was drawn; a program that draws ids into a whole-number target is read the same way. The region is answered in the target's pixels, cut to it, row by row. Turning depth into a point in the world needs the program's camera, and is the program's own tool's.")]
+#[tool(
+    output = TargetRead,
+    doc = "Reads the pixels a window's main frame drew into one of its targets. It reads the pixel `at`, in the \
+           window's surface pixels from the top left, and the pixels within `around` of it (0 to 16, 0 when left out), \
+           as the last frame drawn left it: no frame is waited for, so it reads under a held clock the frame a capture \
+           just showed. `target` is the target's place in the frame's targets; a program on the renderer's own frame \
+           keeps depth at 0. Depth is from 0 at the near plane to 1 at the far, 1 where nothing was drawn; a program \
+           that draws ids into a whole-number target is read the same way. The region is answered in the target's \
+           pixels, cut to it, row by row. Turning depth into a point in the world needs the program's camera, and is \
+           the program's own tool's.",
+)]
 pub struct ReadTarget {
     /// The window, by its number.
     #[flag(position)]

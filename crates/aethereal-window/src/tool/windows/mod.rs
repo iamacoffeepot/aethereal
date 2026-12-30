@@ -84,36 +84,36 @@ impl WindowTool {
     fn list_windows(&mut self, list: ListWindows, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let placing = Placing { call: self.next };
         turn.to(path::<Windows>(())).ask(&list, &placing)?;
-        self.hold_call(placing, turn)
+        Ok(self.hold_call(placing, turn))
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn resize_window(&mut self, resize: ResizeWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let placing = Placing { call: self.next };
         turn.to(path::<Windows>(())).ask(&resize, &placing)?;
-        self.hold_call(placing, turn)
+        Ok(self.hold_call(placing, turn))
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn move_window(&mut self, moving: MoveWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let placing = Placing { call: self.next };
         turn.to(path::<Windows>(())).ask(&moving, &placing)?;
-        self.hold_call(placing, turn)
+        Ok(self.hold_call(placing, turn))
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn set_mode(&mut self, set: SetMode, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let placing = Placing { call: self.next };
         turn.to(path::<Windows>(())).ask(&set, &placing)?;
-        self.hold_call(placing, turn)
+        Ok(self.hold_call(placing, turn))
     }
 
-    fn hold_call(&mut self, placing: Placing, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+    fn hold_call(&mut self, placing: Placing, turn: &mut Turn<'_, Self>) -> Reply<Called> {
         self.next += 1;
         let (held, later) = turn.hold();
         self.calls.insert(placing.call, held);
 
-        Ok(Reply::Later(later))
+        Reply::Later(later)
     }
 }
 

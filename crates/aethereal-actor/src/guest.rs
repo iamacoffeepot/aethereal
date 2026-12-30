@@ -560,7 +560,7 @@ pub fn begin_at(types: &[Type], calls: &'static Calls, of: u32, me: u64, seat: u
         };
         room_for_head(&mut guest.out);
         write_ends(&mut guest.out, &guest.asked, (0, &mut guest.unread), &mut Counted::default());
-        guest.write_records(types, 1, 0, last);
+        guest.write_records(types, 1, 0, &last);
 
         handle
     })
@@ -703,7 +703,7 @@ pub fn turns(types: &[Type], calls: &'static Calls, handle: u32, items: u32, len
                 break;
             }
         }
-        guest.write_records(types, ran, stood_before, last);
+        guest.write_records(types, ran, stood_before, &last);
 
         guest.out_at()
     })
@@ -905,7 +905,7 @@ impl Guest {
     /// Writes the record of each send, line, spawn and child stood up in what the call's `ran` turns asked for, after
     /// their ends, and the head before them all, saying how the last of them ended. Each record says where its bytes
     /// lie in the guest's memory, which keeps them until the next call.
-    fn write_records(&mut self, types: &[Type], ran: u32, stood_before: usize, last: Last) {
+    fn write_records(&mut self, types: &[Type], ran: u32, stood_before: usize, last: &Last) {
         let is_failed = matches!(last, Last::Failed(_));
         // Most calls spawn nothing, and a child that began was spawned, so they keep no child and write no key.
         let spawned =
@@ -1377,7 +1377,7 @@ pub fn end_at(types: &[Type], calls: &'static Calls, handle: u32, why: u32) -> u
             Ok(()) => Last::Ran,
             Err(fault) => Last::Failed(fault),
         };
-        guest.write_records(types, 1, 0, last);
+        guest.write_records(types, 1, 0, &last);
 
         guest.out_at()
     })

@@ -85,6 +85,7 @@ impl DemoActor {
 
     /// Reports who called this tool.
     #[tool]
+    #[expect(clippy::unused_self, reason = "the one method here that takes `&self`, a receiver the macro accepts")]
     fn whoami(&self, caller: Caller) -> Str {
         match caller {
             Caller::Owner => Str::from_static("owner"),
@@ -94,12 +95,12 @@ impl DemoActor {
     }
 
     #[tool(spec, flagged)]
-    fn add(&mut self, input: AddNumbers) -> AddSum {
+    fn add(input: AddNumbers) -> AddSum {
         AddSum { sum: input.left + input.right }
     }
 
     #[tool(spec)]
-    fn snap(&self, input: SnapFrame) -> ToolImage {
+    fn snap(input: SnapFrame) -> ToolImage {
         ToolImage { png: vec![0x89, 0x50, 0x4E, 0x47], text: input.label }
     }
 }
@@ -120,12 +121,13 @@ impl AsyncDemoActor {
     }
 
     #[tool(spec, flagged)]
-    fn add_sync(&mut self, input: AddNumbers) -> AddSum {
+    fn add_sync(input: AddNumbers) -> AddSum {
         AddSum { sum: input.left + input.right }
     }
 
     #[tool(spec)]
-    fn snap_async(&mut self, input: SnapFrame, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+    #[expect(clippy::unnecessary_wraps, reason = "a method that returns `Result<Reply<Called>, _>` is what is tested")]
+    fn snap_async(input: SnapFrame, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         Ok(Reply::Now(Called::image(turn, vec![1, 2, 3], input.label)))
     }
 }
@@ -139,11 +141,11 @@ fn ask_tool(
 ) -> Result<Called, Unheard> {
     let input = harness.put(payload)?;
     let asked = harness.ask(worker, &Call { tool: Str::from_static(name), input, caller })?;
-    let Answered::Yes(called) = harness.answer(asked)? else {
+    let Answered::Yes(reply) = harness.answer(asked)? else {
         panic!("expected Answered::Yes for tool `{name}`");
     };
 
-    Ok(called)
+    Ok(reply)
 }
 
 fn read_blob<'a>(harness: &'a mut Harness<Bench>, blob: &aethereal_actor::Bytes) -> &'a [u8] {
@@ -153,6 +155,7 @@ fn read_blob<'a>(harness: &'a mut Harness<Bench>, blob: &aethereal_actor::Bytes)
 
     bytes
 }
+
 #[test]
 fn derive_tool_spec_populates_name_doc_and_types() {
     assert_eq!(AddNumbers::NAME, "add_numbers");
@@ -164,6 +167,12 @@ fn derive_tool_spec_populates_name_doc_and_types() {
 
 #[test]
 fn tools_macro_generates_sheets_flags_and_dispatches_all_shapes() -> Result<(), Unheard> {
+    #[derive(Plain)]
+    struct InsertWire {
+        pitch: u8,
+        beat: u32,
+    }
+
     let sheets = DemoActor::sheets();
     let names: Vec<&str> = sheets.iter().map(|sheet| sheet.name.as_str()).collect();
     assert_eq!(names, ["demo_insert_note", "reset_score", "demo_whoami", "add_numbers", "snap"]);
@@ -184,12 +193,6 @@ fn tools_macro_generates_sheets_flags_and_dispatches_all_shapes() -> Result<(), 
         .ready();
     let mut harness = Harness::bare(engine)?;
     let worker = harness.root::<DemoActor>().protocol();
-
-    #[derive(Plain)]
-    struct InsertWire {
-        pitch: u8,
-        beat: u32,
-    }
 
     let Ok(bytes) = to_bytes(&InsertWire { pitch: 60, beat: 4 }) else {
         panic!("encode InsertWire");

@@ -129,11 +129,7 @@ impl RecentStallsTool {
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn recent_stalls(
-        &mut self,
-        read: ReadRecentStalls,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<RecentStallsReport, ToolError> {
+    fn recent_stalls(read: ReadRecentStalls, turn: &mut Turn<'_, Self>) -> Result<RecentStallsReport, ToolError> {
         let RecentStalls::Read(report) = turn.recent_stalls() else {
             return Err(ToolError::refused(text!(
                 "`{}` runs where no engine's stalls are read",

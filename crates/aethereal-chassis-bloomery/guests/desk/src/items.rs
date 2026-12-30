@@ -633,6 +633,7 @@ pub const fn ink_name(ink: u8) -> &'static str {
 }
 
 /// Formats rich hover preview `(title, detail)` metadata for one spatial or element pin chip.
+#[must_use]
 pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
     match &held.pin.target {
         PinTarget::Element(element) => {
@@ -641,8 +642,8 @@ pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
             let detail = element.detail.clone();
             (title, detail)
         }
-        PinTarget::Spot => {
-            if let Some(viewer) = &held.viewer {
+        PinTarget::Spot => match (&held.viewer, &held.source) {
+            (Some(viewer), _) => {
                 let raw_title = if viewer.summary.is_empty() {
                     viewer.path.as_str()
                 } else {
@@ -651,18 +652,17 @@ pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
                 let title = clamp_chip_label(raw_title, 44);
                 let detail = text!("{} · ({:.0}, {:.0})px", viewer.path.as_str(), held.pin.at.x, held.pin.at.y);
                 (title, detail)
-            } else {
-                held.source.as_ref().map_or_else(
-                    || (held.pin.label.clone(), text!("Spatial pin at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y)),
-                    |source| {
-                        let raw_title = text!("{}:{}", source.file.as_str(), source.line);
-                        let title = clamp_chip_label(raw_title.as_str(), 44);
-                        let detail = held.snippet.clone().unwrap_or_else(|| held.pin.label.clone());
-                        (title, detail)
-                    },
-                )
             }
-        }
+            (None, Some(source)) => {
+                let raw_title = text!("{}:{}", source.file.as_str(), source.line);
+                let title = clamp_chip_label(raw_title.as_str(), 44);
+                let detail = held.snippet.clone().unwrap_or_else(|| held.pin.label.clone());
+                (title, detail)
+            }
+            (None, None) => {
+                (held.pin.label.clone(), text!("Spatial pin at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y))
+            }
+        },
         PinTarget::Backdrop => {
             (held.pin.label.clone(), text!("Backdrop reference at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y))
         }

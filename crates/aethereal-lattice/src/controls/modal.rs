@@ -14,6 +14,7 @@ use aethereal_data::Plain;
 use aethereal_render::text::Colour;
 use aethereal_ui::__private::{CarryTag, Erased, next_slot_token};
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets;
 use aethereal_ui::{Element, Event, Handed, Raising};
 use core::fmt;
 
@@ -42,10 +43,10 @@ impl<E> Modal<E> {
         Self { dismiss: Raises::Event(event), ..self }
     }
 
-    fn inner(self) -> aethereal_ui::widgets::Modal<E> {
+    fn inner(self) -> widgets::Modal<E> {
         let scrim = self.palette.modal_scrim().unwrap_or(Colour::CLEAR);
 
-        aethereal_ui::widgets::Modal { open: self.open, scrim, dismiss: self.dismiss }
+        widgets::Modal { open: self.open, scrim, dismiss: self.dismiss }
     }
 }
 

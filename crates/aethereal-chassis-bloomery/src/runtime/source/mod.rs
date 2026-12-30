@@ -292,6 +292,91 @@ pub struct SourceTools {
     head: Seq,
 }
 
+/// What a call of the branch tool named `tool` asks for, read from its `input`, or why it is refused.
+fn work_of(tool: &str, input: &[u8]) -> Result<Work, Str> {
+    match tool {
+        ListBranches::NAME => read::<ListBranches>(input).map(|ListBranches| Work::Listing),
+        CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from, owned_branch }| {
+            if let Some(owned) = owned_branch {
+                owned.refuse_create_branch(name.as_str())?;
+            }
+            Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
+        }),
+        CommitWorkspace::NAME => {
+            read::<CommitWorkspace>(input).and_then(|CommitWorkspace { branch, tree, message, owned_branch }| {
+                let branch = symbol(&branch)?;
+                if let Some(owned) = owned_branch {
+                    owned.check_write(branch)?;
+                }
+                committable(branch)?;
+                Ok(Work::Committing { branch, tree, message })
+            })
+        }
+        MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into, owned_branch }| {
+            let into = symbol(&into)?;
+            if let Some(owned) = owned_branch {
+                owned.check_write(into)?;
+            }
+            mergeable_into(into)?;
+            Ok(Work::Merging { from: symbol(&from)?, into, stage: Box::new(MergeStage::Heads) })
+        }),
+        PublishBuild::NAME => {
+            read::<PublishBuild>(input).map(|request| Work::Deploying { request, stage: DeployStage::Heads })
+        }
+        ListLinks::NAME => read::<ListLinks>(input).and_then(|ListLinks { branch }| {
+            Ok(Work::ListingLinks { branch: symbol(&branch)?, stage: Box::new(ListLinksStage::Heads) })
+        }),
+        LinkBranch::NAME => read::<LinkBranch>(input).and_then(
+            |LinkBranch { branch, local_path, head, source_path, follow, owned_branch }| {
+                let branch = symbol(&branch)?;
+                if let Some(owned) = owned_branch {
+                    owned.check_write(branch)?;
+                }
+                committable(branch)?;
+                let upstream = symbol(&head)?;
+                Ok(Work::Linking {
+                    branch,
+                    local_path,
+                    upstream,
+                    source_path,
+                    follow,
+                    stage: Box::new(LinkStage::Heads),
+                })
+            },
+        ),
+        SyncLink::NAME => {
+            read::<SyncLink>(input).and_then(|SyncLink { branch, local_path, follow_only, owned_branch }| {
+                let branch = symbol(&branch)?;
+                if let Some(owned) = owned_branch {
+                    owned.check_write(branch)?;
+                }
+                committable(branch)?;
+                Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
+            })
+        }
+        UnlinkBranch::NAME => {
+            read::<UnlinkBranch>(input).and_then(|UnlinkBranch { branch, local_path, owned_branch }| {
+                let branch = symbol(&branch)?;
+                if let Some(owned) = owned_branch {
+                    owned.check_write(branch)?;
+                }
+                committable(branch)?;
+                Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
+            })
+        }
+        DiffBranch::NAME => read::<DiffBranch>(input).and_then(|request| {
+            let branch = symbol(&request.branch)?;
+            let base = match &request.base {
+                Some(name) if !name.as_str().trim().is_empty() => symbol(name)?,
+                _ => MAIN_SOURCE.symbol(),
+            };
+            let scope = DiffScope::of(&request)?;
+            Ok(Work::Diffing { branch, base, scope, stage: Box::new(DiffStage::Heads) })
+        }),
+        other => Err(text!("Bloomery's source has no tool named `{other}`")),
+    }
+}
+
 #[actor(parent = Anywhere, depends(Journal, Reactors, Library))]
 impl SourceTools {
     fn begin(_: SourceToolsConfig) -> Result<Self, Fault> {
@@ -333,88 +418,7 @@ impl SourceTools {
             return Ok(Reply::Later(later));
         }
 
-        let work = match call.tool.as_str() {
-            ListBranches::NAME => read::<ListBranches>(input).map(|ListBranches| Work::Listing),
-            CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from, owned_branch }| {
-                if let Some(owned) = owned_branch {
-                    owned.refuse_create_branch(name.as_str())?;
-                }
-                Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
-            }),
-            CommitWorkspace::NAME => {
-                read::<CommitWorkspace>(input).and_then(|CommitWorkspace { branch, tree, message, owned_branch }| {
-                    let branch = symbol(&branch)?;
-                    if let Some(owned) = owned_branch {
-                        owned.check_write(branch)?;
-                    }
-                    committable(branch)?;
-                    Ok(Work::Committing { branch, tree, message })
-                })
-            }
-            MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into, owned_branch }| {
-                let into = symbol(&into)?;
-                if let Some(owned) = owned_branch {
-                    owned.check_write(into)?;
-                }
-                mergeable_into(into)?;
-                Ok(Work::Merging { from: symbol(&from)?, into, stage: Box::new(MergeStage::Heads) })
-            }),
-            PublishBuild::NAME => {
-                read::<PublishBuild>(input).map(|request| Work::Deploying { request, stage: DeployStage::Heads })
-            }
-            ListLinks::NAME => read::<ListLinks>(input).and_then(|ListLinks { branch }| {
-                Ok(Work::ListingLinks { branch: symbol(&branch)?, stage: Box::new(ListLinksStage::Heads) })
-            }),
-            LinkBranch::NAME => read::<LinkBranch>(input).and_then(
-                |LinkBranch { branch, local_path, head, source_path, follow, owned_branch }| {
-                    let branch = symbol(&branch)?;
-                    if let Some(owned) = owned_branch {
-                        owned.check_write(branch)?;
-                    }
-                    committable(branch)?;
-                    let upstream = symbol(&head)?;
-                    Ok(Work::Linking {
-                        branch,
-                        local_path,
-                        upstream,
-                        source_path,
-                        follow,
-                        stage: Box::new(LinkStage::Heads),
-                    })
-                },
-            ),
-            SyncLink::NAME => {
-                read::<SyncLink>(input).and_then(|SyncLink { branch, local_path, follow_only, owned_branch }| {
-                    let branch = symbol(&branch)?;
-                    if let Some(owned) = owned_branch {
-                        owned.check_write(branch)?;
-                    }
-                    committable(branch)?;
-                    Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
-                })
-            }
-            UnlinkBranch::NAME => {
-                read::<UnlinkBranch>(input).and_then(|UnlinkBranch { branch, local_path, owned_branch }| {
-                    let branch = symbol(&branch)?;
-                    if let Some(owned) = owned_branch {
-                        owned.check_write(branch)?;
-                    }
-                    committable(branch)?;
-                    Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
-                })
-            }
-            DiffBranch::NAME => read::<DiffBranch>(input).and_then(|request| {
-                let branch = symbol(&request.branch)?;
-                let base = match &request.base {
-                    Some(name) if !name.as_str().trim().is_empty() => symbol(name)?,
-                    _ => MAIN_SOURCE.symbol(),
-                };
-                let scope = DiffScope::of(&request)?;
-                Ok(Work::Diffing { branch, base, scope, stage: Box::new(DiffStage::Heads) })
-            }),
-            other => Err(text!("Bloomery's source has no tool named `{other}`")),
-        };
-        let work = match work {
+        let work = match work_of(call.tool.as_str(), input) {
             Ok(work) => work,
             Err(why) => return Ok(Reply::Now(Called::Refused(why))),
         };

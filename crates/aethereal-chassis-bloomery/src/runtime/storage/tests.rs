@@ -2,6 +2,7 @@
 #![allow(clippy::disallowed_methods, reason = "tests stage temporary directories to verify storage byte accounting")]
 
 use super::*;
+use crate::host::NativeJournal;
 use aethereal_actor::Answered;
 use aethereal_bloomery_journal::{Append, Batch, Blob, Cause, Head, Seq, Symbol, Text};
 use aethereal_bloomery_stage::{BlobCategory, ReadStageSnapshot, StageBusCommand};
@@ -83,7 +84,7 @@ fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() 
     let journal_settings = JournalSettings { root: journal_root, ..JournalSettings::default() };
 
     let program = Headless::program()
-        .root_by::<crate::host::NativeJournal>(journal_settings)
+        .root_by::<NativeJournal>(journal_settings)
         .root::<StageBus>()
         .root_with::<StorageBridge>(settings);
     let mut harness = Harness::of(program)?;

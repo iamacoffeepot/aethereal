@@ -1,4 +1,4 @@
-//! Native host drivers and [`Boot`](aethereal_substrate::Boot) adapters for Bloomery roots: SQLite journal vault,
+//! Native host drivers and [`Boot`](aethereal_substrate::Boot) adapters for Bloomery roots: `SQLite` journal vault,
 //! Wasmtime program driver, Wasmtime view/reactor executors, and ACP peer session bootstrap (ADR-0029, ADR-0063,
 //! ADR-0064, ADR-0065, ADR-0070).
 

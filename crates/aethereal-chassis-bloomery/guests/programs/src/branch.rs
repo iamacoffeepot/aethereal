@@ -17,13 +17,23 @@ use aethereal_tools::ToolSpec;
 /// The input of `list_branches`: nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.list_branches")]
-#[tool(output = BranchSnapshot, doc = "Lists Bloomery's source heads, each with the commit it points at and that commit's tree: `engine/main`, the canonical source; `engine/upstream`, the source the release shipped; `engine/deployed`, the source whose code is live; and each `branch/<name>`, a desk session's own `branch/desk-<session>` among them. Read only.")]
+#[tool(
+    output = BranchSnapshot,
+    doc = "Lists Bloomery's source heads, each with the commit it points at and that commit's tree: `engine/main`, the \
+           canonical source; `engine/upstream`, the source the release shipped; `engine/deployed`, the source whose \
+           code is live; and each `branch/<name>`, a desk session's own `branch/desk-<session>` among them. Read only.",
+)]
 pub struct ListBranches;
 
 /// The input of `create_branch`: make `branch/<name>` at the commit `from` points at.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.create_branch")]
-#[tool(output = BranchHead, doc = "Creates the head `branch/<name>` at the commit the source head `from` points at (`engine/main`, `engine/deployed`, or another `branch/<name>`). Refused when the branch exists already, or `from` is not set. Answers the new head.")]
+#[tool(
+    output = BranchHead,
+    doc = "Creates the head `branch/<name>` at the commit the source head `from` points at (`engine/main`, \
+           `engine/deployed`, or another `branch/<name>`). Refused when the branch exists already, or `from` is not \
+           set. Answers the new head.",
+)]
 pub struct CreateBranch {
     /// The branch's name, beneath `branch/`: ASCII without spaces.
     pub name: Str,
@@ -36,7 +46,15 @@ pub struct CreateBranch {
 /// The input of `commit_workspace`: commit `tree` onto `branch`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.commit_workspace")]
-#[tool(output = WorkspaceCommitted, doc = "Commits the workspace tree onto the branch `branch` (a `branch/<name>`; never `engine/main`, `engine/deployed`, or `engine/upstream`) as a commit parented on the branch's commit, with `message`, and moves the branch to it, so the tree can be built with `request_build` and deployed with `publish_build` targeting the branch in the same turn. Answers the branch's `commit` and its `tree`, and whether it `changed`: when the branch's commit holds the tree already, nothing is committed and the branch stays. Refused when the branch is not set (`create_branch` makes one).")]
+#[tool(
+    output = WorkspaceCommitted,
+    doc = "Commits the workspace tree onto the branch `branch` (a `branch/<name>`; never `engine/main`, \
+           `engine/deployed`, or `engine/upstream`) as a commit parented on the branch's commit, with `message`, and \
+           moves the branch to it, so the tree can be built with `request_build` and deployed with `publish_build` \
+           targeting the branch in the same turn. Answers the branch's `commit` and its `tree`, and whether it \
+           `changed`: when the branch's commit holds the tree already, nothing is committed and the branch stays. \
+           Refused when the branch is not set (`create_branch` makes one).",
+)]
 pub struct CommitWorkspace {
     /// The branch committed onto, which moves: a `branch/<name>`, never one of the engine's own heads.
     pub branch: Str,
@@ -66,7 +84,15 @@ pub struct WorkspaceCommitted {
 /// The input of `merge_branch`: merge the commit `from` points at into the head `into`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.branch_tools.merge_branch")]
-#[tool(output = BranchMerged, doc = "Merges the commit the source head `from` points at into the head `into` (`engine/main` or a `branch/<name>`; never `engine/deployed`, which only `publish_build` moves, nor `engine/upstream`). It fast-forwards when `into`'s commit is in `from`'s history, and otherwise merges the two trees three ways from their common base into a merge commit, each side's changes taken where the other left a path alone. Refused, with nothing moved, when both sides changed a path differently, naming every such path and how they differ, so all of them can be settled on one side before merging again.")]
+#[tool(
+    output = BranchMerged,
+    doc = "Merges the commit the source head `from` points at into the head `into` (`engine/main` or a \
+           `branch/<name>`; never `engine/deployed`, which only `publish_build` moves, nor `engine/upstream`). It \
+           fast-forwards when `into`'s commit is in `from`'s history, and otherwise merges the two trees three ways \
+           from their common base into a merge commit, each side's changes taken where the other left a path alone. \
+           Refused, with nothing moved, when both sides changed a path differently, naming every such path and how \
+           they differ, so all of them can be settled on one side before merging again.",
+)]
 pub struct MergeBranch {
     /// The source head merged from.
     pub from: Str,

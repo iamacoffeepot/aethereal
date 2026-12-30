@@ -7,6 +7,7 @@ use super::{
     ResumeSwarmRun, StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorSnapshot,
     expected_session_tool_names, swarm_slot_session_id,
 };
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use crate::runtime::release::bundled_programs_wasm;
 use aethereal_acp::protocol::{PermissionDecision, PermissionOption, PermissionRequest, RpcId};
 use aethereal_acp::{Acp, AcpSettings};
@@ -72,12 +73,12 @@ fn build_swarm_harness(label: &str) -> Result<(Harness<Headless>, Scratch), Unhe
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
-            .root_by_default::<crate::host::NativeAcpSessions>()
+            .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
             .root::<SwarmDirector>(),
     )?;
@@ -1070,6 +1071,7 @@ fn verify_stage_bus_suggestions_archive_and_stop(
 fn source_tools_diff_branch_inspects_swarm_branch_read_only_without_mutating_main() -> Result<(), Unheard> {
     // Catches `diff_branch` mutating `engine/main` or failing to compute read-only added/modified unified diffs
     // against `engine/main` for an isolated `branch/swarm-*` branch.
+    use crate::host::NativeReactors;
     use crate::runtime::SourceTools;
     use crate::runtime::release::bundled_views_wasm;
     use aethereal_bloomery_journal::{Head, Symbol};
@@ -1097,8 +1099,8 @@ fn source_tools_diff_branch_inspects_swarm_branch_read_only_without_mutating_mai
             .with_guests(Arc::new(Runtime::default()))
             .root_with::<Files>(roots)
             .root::<Library>()
-            .root_by::<crate::host::NativeJournal>(journal_cfg)
-            .root_by::<crate::host::NativeReactors>(reactors_cfg)
+            .root_by::<NativeJournal>(journal_cfg)
+            .root_by::<NativeReactors>(reactors_cfg)
             .root::<Tools>()
             .root::<Toolbox<(SourceTools,), Tools>>(),
     )?;
@@ -2007,11 +2009,11 @@ fn build_remote_acp_harness(dir: &Scratch) -> Result<Harness<Headless>, Unheard>
             .root::<Secrets>()
             .root::<Http>()
             .root::<Processes>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
             .root::<Mcp>()
             .root_with::<Acp>(AcpSettings::default())
-            .root_by::<crate::host::NativeAcpSessions>(acp_sessions_settings)
+            .root_by::<NativeAcpSessions>(acp_sessions_settings)
             .root::<AcpStack>()
             .root::<StageBus>()
             .root::<SwarmDirector>()
@@ -2778,12 +2780,12 @@ fn build_swarm_harness_at(
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
-            .root_by::<crate::host::NativeAcpSessions>(acp_sessions)
+            .root_by::<NativeAcpSessions>(acp_sessions)
             .root::<StageBus>()
             .root::<SwarmDirector>(),
     )?;

@@ -4,6 +4,7 @@
 
 use super::QueueBridge;
 use super::ReviewCardStore;
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::Acp;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
@@ -90,13 +91,13 @@ fn boot_harness_on_journal(journal_root: String) -> Result<Harness<Headless>, Un
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
-            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by::<NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root::<Acp>()
             .root::<Mcp>()
-            .root_by_default::<crate::host::NativeAcpSessions>()
+            .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>()
             .root::<ReviewObserver>(),

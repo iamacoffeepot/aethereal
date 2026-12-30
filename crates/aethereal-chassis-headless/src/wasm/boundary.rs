@@ -19,6 +19,7 @@ pub struct Limiter {
 
 impl Limiter {
     /// A limiter that lets a memory grow to `most_memory_bytes`, and no table past what the engine bounds.
+    #[must_use]
     pub const fn new(most_memory_bytes: usize) -> Self {
         Self { most_memory_bytes, hit_memory_limit: false }
     }
@@ -68,6 +69,7 @@ pub struct Halt {
 
 impl Halt {
     /// A halt for `reason`, saying `detail`.
+    #[must_use]
     pub const fn new(reason: HaltReason, detail: Str) -> Self {
         Self { reason, detail }
     }
@@ -243,6 +245,7 @@ fn halted(store: &Store<Limiter>, error: &wasmtime::Error, otherwise: HaltReason
 /// The halt of an instance whose store, limited by `limiter`, failed with `error` as it `what`: cancelled when its
 /// epoch callback unwound it with [`Cancelled`]; out of memory when `limiter` refused a growth, which a module's
 /// allocator turns into a trap of its own; out of fuel when it ran out; `otherwise` else.
+#[must_use]
 pub fn halt(limiter: &Limiter, error: &wasmtime::Error, otherwise: HaltReason, what: &str) -> Halt {
     // With no wasm backtrace kept, a trap's error is its message alone.
     let reason = match error.downcast_ref::<Trap>() {

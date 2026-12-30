@@ -51,6 +51,7 @@ use aethereal_ui::{
     BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinName, PinScreen, UnpinScreen,
 };
 use core::marker::PhantomData;
+use core::mem;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -110,7 +111,7 @@ pub struct ViewerBridgeConfig {
 pub struct ScanningHeads;
 
 /// Ask context for `Journal::ReadArtifact` while resolving an opened file or bundle target.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.reading_target")]
 pub enum ReadingTarget {
     Commit { job_id: u64 },
@@ -634,7 +635,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     fn fallback_slot_to_builtin<S: aethereal_actor::Guard<Self>>(
         &mut self,
         slot_key: &ViewerSlotKey,
-        notice: Str,
+        notice: &Str,
         turn: &mut Turn<'_, Self, S>,
     ) -> Result<(), Fault> {
         self.state.remove_warm_slot(slot_key);
@@ -811,8 +812,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     .loaded
                     .as_ref()
                     .or(slot.desired.as_ref())
-                    .map(|target| target.stage)
-                    .unwrap_or(self.state.active_stage);
+                    .map_or(self.state.active_stage, |target| target.stage);
                 Some((stage, slot.key.kind.clone()))
             } else {
                 None
@@ -874,6 +874,77 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
+    /// Ends the inspection of a file whose place in its tree was not found, as its path alone tells.
+    fn finish_unresolved(&mut self, job_id: u64, job: InspectJob, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.state.inspect_jobs.remove(&job_id);
+        let inspected = fallback_inspected_for_path(&job.path);
+        self.finish_inspect(job, inspected, None, turn)
+    }
+
+    /// Reads what `tree` holds under the job's path segment `segment_index`: the next tree down, or, at the last
+    /// segment, the file or bundle itself.
+    fn step_into_tree(
+        &mut self,
+        job_id: u64,
+        job: InspectJob,
+        segment_index: u32,
+        tree: &Tree,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let segments: Vec<&str> = job.path.segments().collect();
+        let idx = usize::try_from(segment_index).unwrap_or(usize::MAX);
+        let Some(&segment) = segments.get(idx) else {
+            return self.finish_unresolved(job_id, job, turn);
+        };
+        let Some(node) = tree.get(segment) else {
+            return self.finish_unresolved(job_id, job, turn);
+        };
+
+        let is_last = idx + 1 == segments.len();
+        if !is_last {
+            if let Some(next_tree) = node.readable_tree() {
+                turn.to(path::<Journal>(())).ask(
+                    &ReadArtifact { digest: next_tree.digest() },
+                    &ReadingTarget::TreeStep { job_id, segment_index: segment_index.saturating_add(1) },
+                )?;
+            } else {
+                self.finish_unresolved(job_id, job, turn)?;
+            }
+            return Ok(());
+        }
+
+        match node {
+            Node::File(blob_ref) | Node::Executable(blob_ref) => {
+                turn.to(path::<Journal>(())).ask(
+                    &ReadArtifact { digest: blob_ref.digest() },
+                    &ReadingTarget::Blob { job_id, blob_ref: *blob_ref },
+                )?;
+            }
+            Node::Directory(tree_ref) => {
+                turn.to(path::<Journal>(())).ask(
+                    &ReadArtifact { digest: tree_ref.digest() },
+                    &ReadingTarget::BundleDir { job_id, tree_ref: *tree_ref },
+                )?;
+            }
+            Node::Link(link) => match link.target {
+                LinkTarget::Blob(blob_ref) => {
+                    turn.to(path::<Journal>(()))
+                        .ask(&ReadArtifact { digest: blob_ref.digest() }, &ReadingTarget::Blob { job_id, blob_ref })?;
+                }
+                LinkTarget::Tree(tree_ref) => {
+                    turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: tree_ref.digest() },
+                        &ReadingTarget::BundleDir { job_id, tree_ref },
+                    )?;
+                }
+            },
+            Node::Symlink(_) => {
+                self.finish_unresolved(job_id, job, turn)?;
+            }
+        }
+        Ok(())
+    }
+
     fn on_target_artifact_read(
         &mut self,
         context: ReadingTarget,
@@ -894,9 +965,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let payload_bytes = match answered {
             Answered::Yes(ArtifactRead::Found { payload, .. }) => turn.read(&payload).to_vec(),
             Answered::Yes(_) | Answered::No(_) => {
-                self.state.inspect_jobs.remove(&job_id);
-                let inspected = fallback_inspected_for_path(&job.path);
-                return self.finish_inspect(job, inspected, None, turn);
+                return self.finish_unresolved(job_id, job, turn);
             }
         };
 
@@ -904,9 +973,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         match context {
             ReadingTarget::Commit { .. } => {
                 let Ok(commit) = from_bytes::<Commit>(&payload_bytes, &mut budget) else {
-                    self.state.inspect_jobs.remove(&job_id);
-                    let inspected = fallback_inspected_for_path(&job.path);
-                    return self.finish_inspect(job, inspected, None, turn);
+                    return self.finish_unresolved(job_id, job, turn);
                 };
                 turn.to(path::<Journal>(())).ask(
                     &ReadArtifact { digest: commit.tree.digest() },
@@ -915,71 +982,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             ReadingTarget::TreeStep { segment_index, .. } => {
                 let Ok(tree) = from_bytes::<Tree>(&payload_bytes, &mut budget) else {
-                    self.state.inspect_jobs.remove(&job_id);
-                    let inspected = fallback_inspected_for_path(&job.path);
-                    return self.finish_inspect(job, inspected, None, turn);
+                    return self.finish_unresolved(job_id, job, turn);
                 };
-                let segments: Vec<&str> = job.path.segments().collect();
-                let idx = usize::try_from(segment_index).unwrap_or(usize::MAX);
-                let Some(&segment) = segments.get(idx) else {
-                    self.state.inspect_jobs.remove(&job_id);
-                    let inspected = fallback_inspected_for_path(&job.path);
-                    return self.finish_inspect(job, inspected, None, turn);
-                };
-                let Some(node) = tree.get(segment) else {
-                    self.state.inspect_jobs.remove(&job_id);
-                    let inspected = fallback_inspected_for_path(&job.path);
-                    return self.finish_inspect(job, inspected, None, turn);
-                };
-
-                let is_last = idx + 1 == segments.len();
-                if !is_last {
-                    if let Some(next_tree) = node.readable_tree() {
-                        turn.to(path::<Journal>(())).ask(
-                            &ReadArtifact { digest: next_tree.digest() },
-                            &ReadingTarget::TreeStep { job_id, segment_index: segment_index.saturating_add(1) },
-                        )?;
-                    } else {
-                        self.state.inspect_jobs.remove(&job_id);
-                        let inspected = fallback_inspected_for_path(&job.path);
-                        self.finish_inspect(job, inspected, None, turn)?;
-                    }
-                    return Ok(());
-                }
-
-                match node {
-                    Node::File(blob_ref) | Node::Executable(blob_ref) => {
-                        turn.to(path::<Journal>(())).ask(
-                            &ReadArtifact { digest: blob_ref.digest() },
-                            &ReadingTarget::Blob { job_id, blob_ref: *blob_ref },
-                        )?;
-                    }
-                    Node::Directory(tree_ref) => {
-                        turn.to(path::<Journal>(())).ask(
-                            &ReadArtifact { digest: tree_ref.digest() },
-                            &ReadingTarget::BundleDir { job_id, tree_ref: *tree_ref },
-                        )?;
-                    }
-                    Node::Link(link) => match link.target {
-                        LinkTarget::Blob(blob_ref) => {
-                            turn.to(path::<Journal>(())).ask(
-                                &ReadArtifact { digest: blob_ref.digest() },
-                                &ReadingTarget::Blob { job_id, blob_ref },
-                            )?;
-                        }
-                        LinkTarget::Tree(tree_ref) => {
-                            turn.to(path::<Journal>(())).ask(
-                                &ReadArtifact { digest: tree_ref.digest() },
-                                &ReadingTarget::BundleDir { job_id, tree_ref },
-                            )?;
-                        }
-                    },
-                    Node::Symlink(_) => {
-                        self.state.inspect_jobs.remove(&job_id);
-                        let inspected = fallback_inspected_for_path(&job.path);
-                        self.finish_inspect(job, inspected, None, turn)?;
-                    }
-                }
+                self.step_into_tree(job_id, job, segment_index, &tree, turn)?;
             }
             ReadingTarget::Blob { blob_ref, .. } => {
                 self.state.inspect_jobs.remove(&job_id);
@@ -1155,7 +1160,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 if faulted {
                     self.fallback_slot_to_builtin(
                         &slot_key,
-                        Str::from_static("Viewer faulted — fell back to raw view"),
+                        &Str::from_static("Viewer faulted — fell back to raw view"),
                         turn,
                     )?;
                 } else {
@@ -1179,7 +1184,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.scanning_heads = false;
         let Answered::Yes(EntriesRead::Read { entries: entries_blob, head }) = answered else {
             self.state.initial_head_scan_done = true;
-            let queued = core::mem::take(&mut self.state.queued_opens);
+            let queued = mem::take(&mut self.state.queued_opens);
             for job in queued {
                 self.begin_inspect(job, turn)?;
             }
@@ -1206,7 +1211,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         }
 
         self.state.initial_head_scan_done = true;
-        let queued = core::mem::take(&mut self.state.queued_opens);
+        let queued = mem::take(&mut self.state.queued_opens);
         for job in queued {
             self.begin_inspect(job, turn)?;
         }
@@ -1260,9 +1265,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     }
                     self.publish_snapshot(turn)
                 }
-                Answered::Yes(BoardReply::Refused(reason)) => self.fallback_slot_to_builtin(&slot, reason, turn),
+                Answered::Yes(BoardReply::Refused(reason)) => self.fallback_slot_to_builtin(&slot, &reason, turn),
                 Answered::Yes(BoardReply::Done) | Answered::No(_) => {
-                    self.fallback_slot_to_builtin(&slot, Str::from_static("Failed to pin viewer screen"), turn)
+                    self.fallback_slot_to_builtin(&slot, &Str::from_static("Failed to pin viewer screen"), turn)
                 }
             },
             BoardOp::Unpin(_) => Ok(()),

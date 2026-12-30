@@ -11,7 +11,12 @@ use alloc::vec::Vec;
 /// (`branch/desk-agent-<id>`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.spawn_agent")]
-#[tool(output = AgentSpawned, doc = "Dispatches an isolated non-blocking agent with the full Bloomery workbench on its own Merkle branch (`branch/desk-agent-<id>`) and returns immediately so Main stays responsive. Every agent can read/edit code, audit offscreen UiSandboxes, compile via Sabi, and submit verified patches to `Ready to Review`.")]
+#[tool(
+    output = AgentSpawned,
+    doc = "Dispatches an isolated non-blocking agent with the full Bloomery workbench on its own Merkle branch \
+           (`branch/desk-agent-<id>`) and returns immediately so Main stays responsive. Every agent can read/edit \
+           code, audit offscreen UiSandboxes, compile via Sabi, and submit verified patches to `Ready to Review`.",
+)]
 pub struct SpawnAgent {
     /// Short 4-10 word title shown in the sidebar and agent switcher (e.g. `Polish Review screen markdown`).
     pub title: Str,
@@ -43,7 +48,11 @@ pub struct AgentSpawned {
 /// Lists active, recent, and optionally archived Bloomery agents with their current phase, branch, and recent steps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.list_agents")]
-#[tool(output = AgentSnapshotList, doc = "Lists Bloomery agents with their role, scope, phase, branch, open patch count, recent tool steps, and summary preview.")]
+#[tool(
+    output = AgentSnapshotList,
+    doc = "Lists Bloomery agents with their role, scope, phase, branch, open patch count, recent tool steps, and \
+           summary preview.",
+)]
 pub struct ListAgents {
     /// Include explicitly archived agents when `true`.
     #[flag(short = 'a')]

@@ -752,7 +752,7 @@ fn stage_pending_event(
             let base_branch = match spawn.workspace_stage {
                 aethereal_bloomery_journal::StageId::Void => MAIN_SOURCE.symbol(),
                 aethereal_bloomery_journal::StageId::Project(project) => {
-                    aethereal_bloomery_journal::HeadRef::Project(project).to_symbol().unwrap_or(MAIN_SOURCE.symbol())
+                    HeadRef::Project(project).to_symbol().unwrap_or(MAIN_SOURCE.symbol())
                 }
             };
             let own_branch = spawn

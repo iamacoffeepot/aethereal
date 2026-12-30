@@ -89,17 +89,20 @@ pub enum Allocation {
 
 /// The most bytes a memory bounded by `limit_bytes` grows to: within a 32-bit memory, at least a page, and whole
 /// pages.
+#[must_use]
 pub fn memory_bound(limit_bytes: u64) -> usize {
     usize::try_from(limit_bytes).unwrap_or(usize::MAX).clamp(PAGE_BYTES, MOST_MEMORY_BYTES).next_multiple_of(PAGE_BYTES)
 }
 
 /// The WebAssembly stack limit in bytes, clamped to at least 1 byte.
+#[must_use]
 pub fn wasm_stack_bound(limit_bytes: u64) -> usize {
     usize::try_from(limit_bytes).unwrap_or(usize::MAX).max(1)
 }
 
 /// The OS worker stack sizing needed to run a WebAssembly stack of `max_wasm_stack_bytes` without hitting the OS guard
 /// page before Wasmtime traps.
+#[must_use]
 pub fn worker_stack(max_wasm_stack_bytes: u64) -> WorkerStack {
     let bound = wasm_stack_bound(max_wasm_stack_bytes);
     if bound <= DEFAULT_WASM_STACK_BYTES {

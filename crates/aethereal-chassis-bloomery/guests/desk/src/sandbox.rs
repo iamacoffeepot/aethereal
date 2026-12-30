@@ -107,22 +107,7 @@ impl Desk {
     }
 
     fn sync_sandbox_app_tabs(&mut self, stage_changed: bool) {
-        let active_project = self.stage_hub.active_stage.project();
-        let mut newly_opened_active = false;
-        for state in &self.stage_hub.stages {
-            if let StageId::Project(project) = state.id
-                && !state.is_blank
-                && !self.drawer_cache.known_playable_stages.contains(&project)
-            {
-                self.drawer_cache.known_playable_stages.push(project);
-                if !self.drawer_cache.open_app_tabs.contains(&project) {
-                    self.drawer_cache.open_app_tabs.push(project);
-                }
-                if active_project == Some(project) {
-                    newly_opened_active = true;
-                }
-            }
-        }
+        let newly_opened_active = self.open_newly_playable_app_tabs();
         if stage_changed || (newly_opened_active && self.active_lens == StageLens::Empty) {
             self.active_lens = self.default_lens_for_active_stage();
         }

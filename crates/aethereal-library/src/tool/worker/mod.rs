@@ -79,7 +79,7 @@ impl LibraryTool {
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn upgrades(&mut self, _: ReadUpgrades, turn: &mut Turn<'_, Self>) -> Result<Upgrading, ToolError> {
+    fn upgrades(_: ReadUpgrades, turn: &mut Turn<'_, Self>) -> Result<Upgrading, ToolError> {
         let Moves::Read(standings) = turn.moves() else {
             return Err(ToolError::refused(text!("`{}` runs where no engine's heads are read", ReadUpgrades::NAME)));
         };

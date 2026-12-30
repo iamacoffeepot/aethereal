@@ -140,7 +140,7 @@ pub fn inspect_wasm(wasm: &[u8]) -> Result<(Vec<DeclaredActor>, Vec<DeclaredCapa
         match payload {
             wasmparser::Payload::CustomSection(custom) if custom.name() == ABI_SECTION => {
                 // The first, as the host that runs the module reads it.
-                abi_bytes.get_or_insert(custom.data());
+                abi_bytes.get_or_insert_with(|| custom.data());
             }
             wasmparser::Payload::CustomSection(custom) if custom.name() == section::NAME => {
                 declared_bytes = Some(custom.data());

@@ -117,10 +117,10 @@ fn read_sidecar(bundle_path: &Path) -> toml::Table {
 
 /// Compares the workspace sources under `source_dir` by the digests `sidecar` lists, or by age when it lists none.
 fn check_against_source(sidecar: &toml::Table, bundle_path: &Path, source_dir: &Path) -> Option<BaseFreshness> {
-    match crate_digests(sidecar) {
-        Some(expected) => Some(check_against_sidecar(&expected, source_dir)),
-        None => check_against_mtime(bundle_path, source_dir),
-    }
+    crate_digests(sidecar).map_or_else(
+        || check_against_mtime(bundle_path, source_dir),
+        |expected| Some(check_against_sidecar(&expected, source_dir)),
+    )
 }
 
 /// The `[crates]` entries of `sidecar`, mapping workspace-relative crate paths to hex digests.

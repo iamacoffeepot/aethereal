@@ -9,7 +9,7 @@ use crate::items::{
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::state::Submission;
-use aethereal_bloomery_stage::{StageAgentAction, StageBusCommand};
+use aethereal_bloomery_stage::{AgentId, StageAgentAction, StageBusCommand};
 use aethereal_bloomery_views::{DeskRequested, format_markup_prompt};
 use aethereal_data::{Str, text};
 use aethereal_ui::markdown::Document;
@@ -148,38 +148,7 @@ impl Desk {
                 return self.submit_to_draft(draft_id, &sent_text, attachments, turn);
             }
             if let ActiveAgent::Agent(agent_id) = self.active_agent {
-                let pins = self.picked_pins();
-                let pin_sources = self.picked_pin_sources();
-                let pin_viewers = self.picked_pin_viewers();
-                let strokes = self.strokes.clone();
-                let sources = pin_sources
-                    .iter()
-                    .map(|entry| aethereal_ui::SourceLocation {
-                        file: entry.source.file.clone(),
-                        line: entry.source.line,
-                        style: entry.source.style.clone(),
-                    })
-                    .collect();
-                let base_content = self.outbound_request_text(&sent_text);
-                let content = format_markup_prompt(
-                    &base_content,
-                    self.ui.logical_size(),
-                    &strokes,
-                    &pins,
-                    &pin_sources,
-                    &pin_viewers,
-                    &[],
-                );
-                self.chat_open = true;
-                self.sent_attachments = attachments;
-                self.tool = ToolMode::None;
-                self.pen_preview.clear();
-                self.clear_submitted_markup();
-                self.presubscribe_agent_prompt_session(agent_id, turn)?;
-                let action = StageAgentAction::Prompt { agent_id, content, sources };
-                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
-                turn.subscribe::<Tick>();
-                return Ok(());
+                return self.prompt_agent(agent_id, &sent_text, attachments, turn);
             }
             let session = match self.request_session(turn)? {
                 Ok(session) => session,
@@ -207,6 +176,48 @@ impl Desk {
             self.submit_or_capture(user_id, requested, self.window.id(), turn)?;
         }
 
+        Ok(())
+    }
+
+    /// Sends the active agent what was typed, with the viewport markup, and clears both from the composer.
+    fn prompt_agent(
+        &mut self,
+        agent_id: AgentId,
+        sent_text: &Str,
+        attachments: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let pins = self.picked_pins();
+        let pin_sources = self.picked_pin_sources();
+        let pin_viewers = self.picked_pin_viewers();
+        let strokes = self.strokes.clone();
+        let sources = pin_sources
+            .iter()
+            .map(|entry| aethereal_ui::SourceLocation {
+                file: entry.source.file.clone(),
+                line: entry.source.line,
+                style: entry.source.style.clone(),
+            })
+            .collect();
+        let base_content = self.outbound_request_text(sent_text);
+        let content = format_markup_prompt(
+            &base_content,
+            self.ui.logical_size(),
+            &strokes,
+            &pins,
+            &pin_sources,
+            &pin_viewers,
+            &[],
+        );
+        self.chat_open = true;
+        self.sent_attachments = attachments;
+        self.tool = ToolMode::None;
+        self.pen_preview.clear();
+        self.clear_submitted_markup();
+        self.presubscribe_agent_prompt_session(agent_id, turn)?;
+        let action = StageAgentAction::Prompt { agent_id, content, sources };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+        turn.subscribe::<Tick>();
         Ok(())
     }
 

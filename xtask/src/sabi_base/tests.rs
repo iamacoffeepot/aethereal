@@ -420,14 +420,14 @@ fn a_sidecar_records_the_abi_beside_the_crates_under_the_names_bloomery_reads() 
     // Catches a stamp of something other than the guest SDK's own hash, the hash cut to a TOML integer's 63 bits or
     // written without its leading zeros, which Bloomery refuses, and `[crates]` moved or renamed.
     let digests = BTreeMap::from([(String::from("crates/sample"), String::from("abc123"))]);
-    let text = render(&AbiStamp::WORKSPACE, &digests).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    let text = render(AbiStamp::WORKSPACE, &digests).unwrap_or_else(|failure| panic!("{}", failure.message()));
 
     // Tripwire: the sidecar's text, whose names and forms Bloomery's seed reads in a crate this one does not build.
     let expected =
         format!("[abi]\nguest_abi_hash = \"0x{GUEST_ABI_HASH:016x}\"\n\n[crates]\n\"crates/sample\" = \"abc123\"\n");
     assert_eq!(text, expected);
 
-    let short = render(&AbiStamp { guest_abi_hash: 0xAB }, &BTreeMap::new());
+    let short = render(AbiStamp { guest_abi_hash: 0xAB }, &BTreeMap::new());
     let short = short.unwrap_or_else(|failure| panic!("{}", failure.message()));
     assert_eq!(short, "[abi]\nguest_abi_hash = \"0x00000000000000ab\"\n");
 }
@@ -436,7 +436,7 @@ fn a_sidecar_records_the_abi_beside_the_crates_under_the_names_bloomery_reads() 
 fn a_sidecar_of_no_workspace_crates_records_the_abi_and_no_crates_table() {
     // Catches the ABI left unwritten when nothing was fingerprinted, and an empty `[crates]`, which Bloomery would take
     // for a bundle whose every crate is fresh.
-    let text = render(&AbiStamp::WORKSPACE, &BTreeMap::new()).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    let text = render(AbiStamp::WORKSPACE, &BTreeMap::new()).unwrap_or_else(|failure| panic!("{}", failure.message()));
     let table: toml::Table = text.parse().unwrap_or_else(|error| panic!("the sidecar reads: {error}"));
 
     assert!(table.contains_key("abi"));

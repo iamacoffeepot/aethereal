@@ -6,8 +6,8 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Expr, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Meta, Pat, PathArguments,
-    ReturnType, Token, Type,
+    Attribute, Expr, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Meta, Pat, PatType,
+    PathArguments, ReturnType, Token, Type,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -363,234 +363,240 @@ struct GeneratedTool {
     dispatch_branch: TokenStream,
 }
 
-fn process_tool_method(
-    index: usize,
-    method: &mut ImplItemFn,
-    method_args: MethodArgs,
-    block_args: &BlockArgs,
-) -> syn::Result<GeneratedTool> {
-    let fn_ident = method.sig.ident.clone();
-    let mut receiver = ReceiverKind::None;
-    let mut params: Vec<ParamRole> = Vec::new();
-    let mut saw_turn = false;
-    let mut saw_caller = false;
+/// What the dispatch hands a `#[tool]` method: how it takes `self`, then each parameter's role, in order.
+struct MethodInputs {
+    receiver: ReceiverKind,
+    params: Vec<ParamRole>,
+}
 
-    for arg in &mut method.sig.inputs {
-        match arg {
-            FnArg::Receiver(rec) => {
-                if rec.reference.is_none() {
-                    return Err(syn::Error::new(
-                        rec.span(),
-                        "`#[tool]` methods cannot take `self` by value; use `&mut self`, `&self`, or no receiver",
-                    ));
-                }
-                receiver = if rec.mutability.is_some() {
-                    ReceiverKind::MutRef
-                } else {
-                    ReceiverKind::Ref
-                };
-            }
-            FnArg::Typed(pat_ty) => {
-                if is_turn_param(&pat_ty.ty) {
-                    if saw_turn {
-                        return Err(syn::Error::new(pat_ty.span(), "duplicate `Turn` parameter in `#[tool]` method"));
-                    }
-                    saw_turn = true;
-                    params.push(ParamRole::Turn);
-                    continue;
-                }
-                if let Some(by_ref) = caller_param(&pat_ty.ty) {
-                    if saw_caller {
-                        return Err(syn::Error::new(pat_ty.span(), "duplicate `Caller` parameter in `#[tool]` method"));
-                    }
-                    saw_caller = true;
-                    params.push(ParamRole::Caller { by_ref });
-                    continue;
-                }
+impl MethodInputs {
+    /// Reads `method`'s parameters, taking off them the attributes that belong to the tool's input.
+    fn read(method: &mut ImplItemFn, is_spec: bool) -> syn::Result<Self> {
+        let mut receiver = ReceiverKind::None;
+        let mut params: Vec<ParamRole> = Vec::new();
 
-                let mut field_attrs = Vec::new();
-                let mut has_flag = false;
-                let mut kept_attrs = Vec::new();
-                for attr in pat_ty.attrs.drain(..) {
-                    if attr.path().is_ident("flag") {
-                        has_flag = true;
-                        field_attrs.push(attr);
-                    } else if attr.path().is_ident("arg") {
-                        let doc_lit = extract_arg_doc(&attr)?;
-                        field_attrs.push(syn::parse_quote!(#[doc = #doc_lit]));
-                    } else if attr.path().is_ident("doc") {
-                        field_attrs.push(attr);
+        for arg in &mut method.sig.inputs {
+            match arg {
+                FnArg::Receiver(rec) => {
+                    if rec.reference.is_none() {
+                        return Err(syn::Error::new(
+                            rec.span(),
+                            "`#[tool]` methods cannot take `self` by value; use `&mut self`, `&self`, or no receiver",
+                        ));
+                    }
+                    receiver = if rec.mutability.is_some() {
+                        ReceiverKind::MutRef
                     } else {
-                        kept_attrs.push(attr);
-                    }
+                        ReceiverKind::Ref
+                    };
                 }
-                pat_ty.attrs = kept_attrs;
-
-                let ident = match &*pat_ty.pat {
-                    Pat::Ident(pat_ident) => pat_ident.ident.clone(),
-                    Pat::Wild(_) if method_args.is_spec => format_ident!("__spec_input"),
-                    other => {
-                        return Err(syn::Error::new(other.span(), "`#[tool]` parameters must be simple identifiers"));
+                FnArg::Typed(pat_ty) => {
+                    let role = read_param(pat_ty, is_spec)?;
+                    let duplicate = params.iter().find_map(|seen| match (seen, &role) {
+                        (ParamRole::Turn, ParamRole::Turn) => Some("duplicate `Turn` parameter in `#[tool]` method"),
+                        (ParamRole::Caller { .. }, ParamRole::Caller { .. }) => {
+                            Some("duplicate `Caller` parameter in `#[tool]` method")
+                        }
+                        _ => None,
+                    });
+                    if let Some(message) = duplicate {
+                        return Err(syn::Error::new(pat_ty.span(), message));
                     }
-                };
-
-                params.push(ParamRole::Input(Box::new(InputParam {
-                    ident,
-                    ty: (*pat_ty.ty).clone(),
-                    field_attrs,
-                    has_flag,
-                })));
+                    params.push(role);
+                }
             }
         }
+
+        Ok(Self { receiver, params })
     }
 
-    let return_kind = classify_return(&method.sig.output, method_args.is_spec, block_args.is_async)?;
-    let budget_expr = match &method_args.input_bytes {
-        Some(expr) => quote!(#expr),
-        None => quote!(::aethereal_tools::__derive::DEFAULT_DECODE_BUDGET_BYTES),
-    };
-
-    let input_params: Vec<&InputParam> = params
-        .iter()
-        .filter_map(|role| match role {
-            ParamRole::Input(param) => Some(param.as_ref()),
-            ParamRole::Turn | ParamRole::Caller { .. } => None,
-        })
-        .collect();
-
-    let (synthesized_struct, name_expr, sheet_expr, decode_type, call_args) = if method_args.is_spec {
-        if input_params.len() != 1 {
-            return Err(syn::Error::new(
-                method.sig.span(),
-                "`#[tool(spec)]` requires exactly one `ToolSpec` input parameter",
-            ));
-        }
-        let spec_param = input_params[0];
-        if spec_param.has_flag {
-            return Err(syn::Error::new(
-                spec_param.ident.span(),
-                "`#[flag]` belongs on the `ToolSpec` struct fields, not on the `#[tool(spec)]` parameter",
-            ));
-        }
-        let spec_ty = &spec_param.ty;
-        let effective_mode = method_args.sheet_mode.or(block_args.sheet_mode).unwrap_or(SheetMode::Json);
-        let sheet_expr = match effective_mode {
-            SheetMode::Flagged => quote!(::aethereal_tools::ToolSheet::of_spec::<#spec_ty>()),
-            SheetMode::Json => quote!(::aethereal_tools::ToolSheet::json_spec::<#spec_ty>()),
-        };
-        let name_expr = quote!(<#spec_ty as ::aethereal_tools::ToolSpec>::NAME);
-        let decode_type = quote!(<#spec_ty as ::aethereal_tools::ToolSpec>::Input);
-
-        let args: Vec<TokenStream> = params
+    /// The parameters read from the call's input, in order.
+    fn inputs(&self) -> Vec<&InputParam> {
+        self.params
             .iter()
-            .map(|role| match role {
-                ParamRole::Turn => quote!(turn),
-                ParamRole::Caller { by_ref: true } => quote!(&call.caller),
-                ParamRole::Caller { by_ref: false } => quote!(call.caller),
-                ParamRole::Input(_) => quote!(__aethereal_input),
+            .filter_map(|role| match role {
+                ParamRole::Input(param) => Some(param.as_ref()),
+                ParamRole::Turn | ParamRole::Caller { .. } => None,
             })
-            .collect();
+            .collect()
+    }
 
-        (None, name_expr, sheet_expr, decode_type, args)
-    } else {
-        let tool_name = match method_args.name {
-            Some(lit) => lit,
-            None => {
-                let raw = match &block_args.prefix {
-                    Some(prefix) => format!("{}{}", prefix.value(), fn_ident),
-                    None => fn_ident.to_string(),
-                };
-                LitStr::new(&raw, fn_ident.span())
-            }
-        };
+    /// The call of `method` with each parameter's argument, `input` giving an input parameter's.
+    fn invocation(&self, method: &Ident, input: impl Fn(&InputParam) -> TokenStream) -> TokenStream {
+        let args = self.params.iter().map(|role| match role {
+            ParamRole::Turn => quote!(turn),
+            ParamRole::Caller { by_ref: true } => quote!(&call.caller),
+            ParamRole::Caller { by_ref: false } => quote!(call.caller),
+            ParamRole::Input(param) => input(param),
+        });
+        match self.receiver {
+            ReceiverKind::None => quote!(Self::#method(#( #args ),*)),
+            ReceiverKind::Ref | ReceiverKind::MutRef => quote!(self.#method(#( #args ),*)),
+        }
+    }
+}
 
-        let tool_doc = match method_args.doc {
-            Some(lit) => lit,
-            None => {
-                let doc = extract_doc(&method.attrs).ok_or_else(|| {
-                    syn::Error::new(
-                        fn_ident.span(),
-                        "inline `#[tool]` method requires a `///` doc comment or `#[tool(doc = \"...\")]`",
-                    )
-                })?;
-                LitStr::new(&doc, fn_ident.span())
-            }
-        };
+/// The role of one parameter besides `self`.
+fn read_param(pat_ty: &mut PatType, is_spec: bool) -> syn::Result<ParamRole> {
+    if is_turn_param(&pat_ty.ty) {
+        return Ok(ParamRole::Turn);
+    }
+    if let Some(by_ref) = caller_param(&pat_ty.ty) {
+        return Ok(ParamRole::Caller { by_ref });
+    }
 
-        let struct_ident = format_ident!("__AetherealToolInput{index}", span = Span::mixed_site());
-        let any_flagged = input_params.iter().any(|param| param.has_flag);
-        let field_defs: Vec<TokenStream> = input_params
-            .iter()
-            .map(|param| {
-                let attrs = &param.field_attrs;
-                let ident = &param.ident;
-                let ty = &param.ty;
-                quote! {
-                    #( #attrs )*
-                    #ident: #ty,
-                }
-            })
-            .collect();
-
-        let synthesized = quote! {
-            #[derive(::aethereal_tools::__derive::Plain)]
-            #[allow(dead_code)]
-            struct #struct_ident {
-                #( #field_defs )*
-            }
-        };
-
-        let output_schema_expr = match &return_kind {
-            ReturnKind::Unit => {
-                quote!(<::aethereal_tools::__derive::Done as ::aethereal_tools::ToolOutput>::output())
-            }
-            ReturnKind::Value(ty) | ReturnKind::ResultValue(ty) => {
-                quote!(<#ty as ::aethereal_tools::ToolOutput>::output())
-            }
-            ReturnKind::Called | ReturnKind::ReplyCalled | ReturnKind::ResultCalled | ReturnKind::ResultReplyCalled => {
-                unreachable!("validated in classify_return")
-            }
-        };
-
-        let sheet_ctor = if any_flagged {
-            quote!(::aethereal_tools::ToolSheet::of::<#struct_ident>)
+    let mut field_attrs = Vec::new();
+    let mut has_flag = false;
+    let mut kept_attrs = Vec::new();
+    for attr in pat_ty.attrs.drain(..) {
+        if attr.path().is_ident("flag") {
+            has_flag = true;
+            field_attrs.push(attr);
+        } else if attr.path().is_ident("arg") {
+            let doc_lit = extract_arg_doc(&attr)?;
+            field_attrs.push(syn::parse_quote!(#[doc = #doc_lit]));
+        } else if attr.path().is_ident("doc") {
+            field_attrs.push(attr);
         } else {
-            quote!(::aethereal_tools::ToolSheet::json::<#struct_ident>)
-        };
+            kept_attrs.push(attr);
+        }
+    }
+    pat_ty.attrs = kept_attrs;
 
-        let sheet_expr = quote! {
-            #sheet_ctor(
-                ::aethereal_tools::__derive::Str::from_static(#tool_name),
-                ::aethereal_tools::__derive::Str::from_static(#tool_doc),
-                #output_schema_expr,
-            )
-        };
-
-        let name_expr = quote!(#tool_name);
-        let decode_type = quote!(#struct_ident);
-
-        let args: Vec<TokenStream> = params
-            .iter()
-            .map(|role| match role {
-                ParamRole::Turn => quote!(turn),
-                ParamRole::Caller { by_ref: true } => quote!(&call.caller),
-                ParamRole::Caller { by_ref: false } => quote!(call.caller),
-                ParamRole::Input(param) => {
-                    let field = &param.ident;
-                    quote!(__aethereal_input.#field)
-                }
-            })
-            .collect();
-
-        (Some(synthesized), name_expr, sheet_expr, decode_type, args)
+    let ident = match &*pat_ty.pat {
+        Pat::Ident(pat_ident) => pat_ident.ident.clone(),
+        Pat::Wild(_) if is_spec => format_ident!("__spec_input"),
+        other => {
+            return Err(syn::Error::new(other.span(), "`#[tool]` parameters must be simple identifiers"));
+        }
     };
 
-    let invocation = match receiver {
-        ReceiverKind::None => quote!(Self::#fn_ident(#( #call_args ),*)),
-        ReceiverKind::Ref | ReceiverKind::MutRef => quote!(self.#fn_ident(#( #call_args ),*)),
+    Ok(ParamRole::Input(Box::new(InputParam { ident, ty: (*pat_ty.ty).clone(), field_attrs, has_flag })))
+}
+
+/// The tokens a tool's declaration gives its sheet and its dispatch.
+struct ToolParts {
+    synthesized_struct: Option<TokenStream>,
+    name_expr: TokenStream,
+    sheet_expr: TokenStream,
+    decode_type: TokenStream,
+    invocation: TokenStream,
+}
+
+/// The parts of a `#[tool(spec)]` method, whose one input parameter is a `ToolSpec` naming and describing the tool.
+fn spec_parts(method: &ImplItemFn, inputs: &MethodInputs, sheet_mode: SheetMode) -> syn::Result<ToolParts> {
+    let [spec_param] = inputs.inputs()[..] else {
+        return Err(syn::Error::new(
+            method.sig.span(),
+            "`#[tool(spec)]` requires exactly one `ToolSpec` input parameter",
+        ));
+    };
+    if spec_param.has_flag {
+        return Err(syn::Error::new(
+            spec_param.ident.span(),
+            "`#[flag]` belongs on the `ToolSpec` struct fields, not on the `#[tool(spec)]` parameter",
+        ));
+    }
+
+    let spec_ty = &spec_param.ty;
+    let sheet_expr = match sheet_mode {
+        SheetMode::Flagged => quote!(::aethereal_tools::ToolSheet::of_spec::<#spec_ty>()),
+        SheetMode::Json => quote!(::aethereal_tools::ToolSheet::json_spec::<#spec_ty>()),
+    };
+    Ok(ToolParts {
+        synthesized_struct: None,
+        name_expr: quote!(<#spec_ty as ::aethereal_tools::ToolSpec>::NAME),
+        sheet_expr,
+        decode_type: quote!(<#spec_ty as ::aethereal_tools::ToolSpec>::Input),
+        invocation: inputs.invocation(&method.sig.ident, |_| quote!(__aethereal_input)),
+    })
+}
+
+/// The parts of an inline `#[tool]` method, the `index`th of its block, whose input parameters become the fields of a
+/// struct written here.
+fn inline_parts(
+    index: usize,
+    method: &ImplItemFn,
+    inputs: &MethodInputs,
+    method_args: MethodArgs,
+    prefix: Option<&LitStr>,
+    return_kind: &ReturnKind,
+) -> syn::Result<ToolParts> {
+    let fn_ident = &method.sig.ident;
+    let tool_name = method_args.name.unwrap_or_else(|| {
+        let prefix = prefix.map(LitStr::value).unwrap_or_default();
+        LitStr::new(&format!("{prefix}{fn_ident}"), fn_ident.span())
+    });
+    let written_doc = method_args.doc.or_else(|| {
+        let doc = extract_doc(&method.attrs)?;
+        Some(LitStr::new(&doc, fn_ident.span()))
+    });
+    let tool_doc = written_doc.ok_or_else(|| {
+        syn::Error::new(
+            fn_ident.span(),
+            "inline `#[tool]` method requires a `///` doc comment or `#[tool(doc = \"...\")]`",
+        )
+    })?;
+
+    let struct_ident = format_ident!("__AetherealToolInput{index}", span = Span::mixed_site());
+    let input_params = inputs.inputs();
+    let field_defs = input_params.iter().map(|param| {
+        let attrs = &param.field_attrs;
+        let ident = &param.ident;
+        let ty = &param.ty;
+        quote! {
+            #( #attrs )*
+            #ident: #ty,
+        }
+    });
+    let synthesized = quote! {
+        #[derive(::aethereal_tools::__derive::Plain)]
+        #[allow(dead_code)]
+        struct #struct_ident {
+            #( #field_defs )*
+        }
     };
 
-    let reply_conversion = match (&return_kind, block_args.is_async) {
+    let output_schema_expr = match return_kind {
+        ReturnKind::Unit => {
+            quote!(<::aethereal_tools::__derive::Done as ::aethereal_tools::ToolOutput>::output())
+        }
+        ReturnKind::Value(ty) | ReturnKind::ResultValue(ty) => {
+            quote!(<#ty as ::aethereal_tools::ToolOutput>::output())
+        }
+        ReturnKind::Called | ReturnKind::ReplyCalled | ReturnKind::ResultCalled | ReturnKind::ResultReplyCalled => {
+            unreachable!("validated in classify_return")
+        }
+    };
+    let any_flagged = input_params.iter().any(|param| param.has_flag);
+    let sheet_ctor = if any_flagged {
+        quote!(::aethereal_tools::ToolSheet::of::<#struct_ident>)
+    } else {
+        quote!(::aethereal_tools::ToolSheet::json::<#struct_ident>)
+    };
+    let sheet_expr = quote! {
+        #sheet_ctor(
+            ::aethereal_tools::__derive::Str::from_static(#tool_name),
+            ::aethereal_tools::__derive::Str::from_static(#tool_doc),
+            #output_schema_expr,
+        )
+    };
+
+    Ok(ToolParts {
+        synthesized_struct: Some(synthesized),
+        name_expr: quote!(#tool_name),
+        sheet_expr,
+        decode_type: quote!(#struct_ident),
+        invocation: inputs.invocation(fn_ident, |param| {
+            let field = &param.ident;
+            quote!(__aethereal_input.#field)
+        }),
+    })
+}
+
+/// `invocation`, with what it returns made into what the dispatch answers.
+fn reply_conversion(return_kind: &ReturnKind, is_async: bool, invocation: &TokenStream) -> TokenStream {
+    match (return_kind, is_async) {
         (ReturnKind::Unit, false) => quote! {
             #invocation;
             ::aethereal_tools::__derive::encode_value(::aethereal_tools::__derive::Done {}, turn)
@@ -607,11 +613,12 @@ fn process_tool_method(
             ::aethereal_tools::__derive::encode_value(#invocation, turn)
                 .map(::aethereal_tools::__derive::Reply::Now)
         },
-        (ReturnKind::Called, false) => quote!(::core::result::Result::Ok(#invocation)),
+        (ReturnKind::Called, false) | (ReturnKind::ReplyCalled, true) => {
+            quote!(::core::result::Result::Ok(#invocation))
+        }
         (ReturnKind::Called, true) => {
             quote!(::core::result::Result::Ok(::aethereal_tools::__derive::Reply::Now(#invocation)))
         }
-        (ReturnKind::ReplyCalled, true) => quote!(::core::result::Result::Ok(#invocation)),
         (ReturnKind::ResultValue(_), false) => quote! {
             ::aethereal_tools::__derive::encode_result(#invocation, turn)
         },
@@ -630,7 +637,30 @@ fn process_tool_method(
         (ReturnKind::ReplyCalled | ReturnKind::ResultReplyCalled, false) => {
             unreachable!("validated in classify_return")
         }
+    }
+}
+
+fn process_tool_method(
+    index: usize,
+    method: &mut ImplItemFn,
+    method_args: MethodArgs,
+    block_args: &BlockArgs,
+) -> syn::Result<GeneratedTool> {
+    let is_spec = method_args.is_spec;
+    let inputs = MethodInputs::read(method, is_spec)?;
+    let return_kind = classify_return(&method.sig.output, is_spec, block_args.is_async)?;
+    let budget_expr = method_args
+        .input_bytes
+        .as_ref()
+        .map_or_else(|| quote!(::aethereal_tools::__derive::DEFAULT_DECODE_BUDGET_BYTES), |expr| quote!(#expr));
+
+    let ToolParts { synthesized_struct, name_expr, sheet_expr, decode_type, invocation } = if is_spec {
+        let sheet_mode = method_args.sheet_mode.or(block_args.sheet_mode).unwrap_or(SheetMode::Json);
+        spec_parts(method, &inputs, sheet_mode)?
+    } else {
+        inline_parts(index, method, &inputs, method_args, block_args.prefix.as_ref(), &return_kind)?
     };
+    let reply_conversion = reply_conversion(&return_kind, block_args.is_async, &invocation);
 
     let decode_fail_return = if block_args.is_async {
         quote!(return ::core::result::Result::Ok(::aethereal_tools::__derive::Reply::Now(refused)))
@@ -656,7 +686,44 @@ fn process_tool_method(
     Ok(GeneratedTool { synthesized_struct, sheet_expr, dispatch_branch })
 }
 
-pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
+/// The `#[tool]` attribute of `method`, taken off it.
+fn take_tool_attr(method: &mut ImplItemFn) -> syn::Result<Option<Attribute>> {
+    let mut tool_attr = None;
+    let mut kept_attrs = Vec::new();
+    for attr in method.attrs.drain(..) {
+        if attr.path().is_ident("tool") {
+            if tool_attr.is_some() {
+                return Err(syn::Error::new(attr.span(), "duplicate `#[tool]` attribute on method"));
+            }
+            tool_attr = Some(attr);
+        } else {
+            kept_attrs.push(attr);
+        }
+    }
+    method.attrs = kept_attrs;
+    Ok(tool_attr)
+}
+
+/// The `Tool` impl of a `#[tools(host)]` block's type, which gives a host its sheets and the actor that serves them.
+fn host_impl(item: &ItemImpl) -> TokenStream {
+    let self_ty = &item.self_ty;
+    let (impl_generics, _, where_clause) = item.generics.split_for_impl();
+    quote! {
+        impl #impl_generics ::aethereal_tools::Tool for #self_ty #where_clause {
+            fn sheets() -> ::aethereal_tools::__derive::Vec<::aethereal_tools::ToolSheet> {
+                Self::tool_sheets()
+            }
+
+            fn worker(
+                me: ::aethereal_tools::__derive::ActorRef<Self>,
+            ) -> ::aethereal_tools::__derive::ProtocolRef<::aethereal_tools::Tooling> {
+                me.protocol()
+            }
+        }
+    }
+}
+
+pub fn expand(block_args: &BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
     if item.trait_.is_some() {
         return Err(syn::Error::new(
             item.impl_token.span(),
@@ -670,23 +737,12 @@ pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStr
             continue;
         };
 
-        let mut tool_attr = None;
-        let mut kept_attrs = Vec::new();
-        for attr in method.attrs.drain(..) {
-            if attr.path().is_ident("tool") {
-                if tool_attr.is_some() {
-                    return Err(syn::Error::new(attr.span(), "duplicate `#[tool]` attribute on method"));
-                }
-                tool_attr = Some(attr);
-            } else {
-                kept_attrs.push(attr);
-            }
-        }
-        method.attrs = kept_attrs;
-
-        if let Some(attr) = tool_attr {
+        if let Some(attr) = take_tool_attr(method)? {
             let method_args = parse_method_args(&attr)?;
-            generated.push(process_tool_method(generated.len(), method, method_args, &block_args)?);
+            generated.push(process_tool_method(generated.len(), method, method_args, block_args)?);
+            // The dispatch hands a method the input it decoded, and a spec's type is read off its parameter: that the
+            // input is taken by value is not the method's own to choose.
+            method.attrs.push(syn::parse_quote!(#[allow(clippy::needless_pass_by_value)]));
         }
     }
 
@@ -740,23 +796,7 @@ pub fn expand(block_args: BlockArgs, mut item: ItemImpl) -> syn::Result<TokenStr
         quote!(self.dispatch_tool(call, turn).map(::aethereal_tools::__derive::Reply::Now))
     };
 
-    let host_impl = if block_args.host {
-        quote! {
-            impl #impl_generics ::aethereal_tools::Tool for #self_ty #where_clause {
-                fn sheets() -> ::aethereal_tools::__derive::Vec<::aethereal_tools::ToolSheet> {
-                    Self::tool_sheets()
-                }
-
-                fn worker(
-                    me: ::aethereal_tools::__derive::ActorRef<Self>,
-                ) -> ::aethereal_tools::__derive::ProtocolRef<::aethereal_tools::Tooling> {
-                    me.protocol()
-                }
-            }
-        }
-    } else {
-        quote!()
-    };
+    let host_impl = block_args.host.then(|| host_impl(&item));
 
     Ok(quote! {
         #item

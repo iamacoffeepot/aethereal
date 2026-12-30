@@ -147,6 +147,7 @@ impl From<&AssetError> for AssetStatus {
 ///
 /// Each method that changes it answers with the one [`StageCommand`] that has the stage follow. It is plain data, for an
 /// actor's state to hold.
+#[expect(clippy::struct_excessive_bools, reason = "switches the viewer's controls set one by one, in any mix")]
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "ichor.viewer.state")]
 pub struct ViewerState {

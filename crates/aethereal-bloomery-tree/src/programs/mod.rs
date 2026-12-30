@@ -104,10 +104,7 @@ fn fault(detail: impl Display) -> FaultError {
 
 /// Refuses a call that names a `branch`: a pure program reads the tree it is handed, and no head.
 fn no_branch(branch: Option<&BranchName>) -> Result<(), FaultError> {
-    match branch {
-        None => Ok(()),
-        Some(branch) => Err(fault(format_args!("a pure run reads its tree alone, not the branch {branch}"))),
-    }
+    branch.map_or(Ok(()), |branch| Err(fault(format_args!("a pure run reads its tree alone, not the branch {branch}"))))
 }
 
 /// The node at `path`, refused when there is none.

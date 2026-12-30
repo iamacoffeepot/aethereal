@@ -23,7 +23,13 @@ pub struct BoardControl;
 /// [`BoardReply::Pinned`] or [`BoardReply::Refused`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.ui.pin_screen")]
-#[tool(output = PinnedScreen, doc = "Pins a screen of `kind` onto the window under `name`, spawning it from the library's current head for `kind` with `PinConfig` under the `Pinned` protocol (`Resize`, `Unpin`). Each pinned screen receives the full window viewport and draws in its `layer` (`back`, `board`, or `top`; defaults to `board`), appended to the top of that layer when `at` is omitted.")]
+#[tool(
+    output = PinnedScreen,
+    doc = "Pins a screen of `kind` onto the window under `name`, spawning it from the library's current head for \
+           `kind` with `PinConfig` under the `Pinned` protocol (`Resize`, `Unpin`). Each pinned screen receives the \
+           full window viewport and draws in its `layer` (`back`, `board`, or `top`; defaults to `board`), appended to \
+           the top of that layer when `at` is omitted.",
+)]
 pub struct PinScreen {
     /// The screen's unique name on the board (a valid key name, e.g. `notes`, `hud`, `clock-utc`).
     #[flag(position)]
@@ -44,7 +50,10 @@ pub struct PinScreen {
 /// list: answered with [`BoardReply::Done`] or [`BoardReply::Refused`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.ui.unpin_screen")]
-#[tool(output = Done, doc = "Unpins the screen named `name` from the board, sending it `Unpin` and removing it from the draw list.")]
+#[tool(
+    output = Done,
+    doc = "Unpins the screen named `name` from the board, sending it `Unpin` and removing it from the draw list.",
+)]
 pub struct UnpinScreen {
     /// The pinned screen's name on the board.
     #[flag(position)]
@@ -55,7 +64,11 @@ pub struct UnpinScreen {
 /// respawning it: answered with [`BoardReply::Done`] or [`BoardReply::Refused`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.ui.reorder_screen")]
-#[tool(output = Done, doc = "Moves the pinned screen named `name` to `index` within its layer (or into `layer` when specified, clamped to the top of that layer) without respawning it.")]
+#[tool(
+    output = Done,
+    doc = "Moves the pinned screen named `name` to `index` within its layer (or into `layer` when specified, clamped \
+           to the top of that layer) without respawning it.",
+)]
 pub struct ReorderScreen {
     /// The pinned screen's name on the board.
     #[flag(position)]
@@ -71,14 +84,27 @@ pub struct ReorderScreen {
 /// Lists every screen pinned on the board, in draw order from bottom to top: answered with [`ScreenList`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.ui.list_screens")]
-#[tool(output = ScreenList, doc = "Lists every screen currently pinned on the board, in draw order from bottom (`back`) to top (`top`), each with its `name`, `kind`, `layer`, and the `actor` path it stands at beneath the board; with the board's own path and the window `viewport` every screen spans.")]
+#[tool(
+    output = ScreenList,
+    doc = "Lists every screen currently pinned on the board, in draw order from bottom (`back`) to top (`top`), each \
+           with its `name`, `kind`, `layer`, and the `actor` path it stands at beneath the board; with the board's own \
+           path and the window `viewport` every screen spans.",
+)]
 pub struct ListScreens;
 
 /// Inspects a live pinned screen's laid-out widget tree and deterministic UX/layout audit findings: answered with
 /// [`BoardInspectReply`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.ui.inspect_board_screen")]
-#[tool(name = "inspect_screen", output = ScreenInspected, doc = "Returns the laid-out widget tree (path, name, text, bounds, clip visibility, interactivity) and deterministic UX/layout audit findings (viewport overflow, clipped content, overlapping, zero-size, or small hit targets, popup surface blend, low-contrast text) for a live pinned screen on the board. Pass `focus_path` to scope inspection to a widget subtree, or `include_non_interactive: false` for interactive controls only.")]
+#[tool(
+    name = "inspect_screen",
+    output = ScreenInspected,
+    doc = "Returns the laid-out widget tree (path, name, text, bounds, clip visibility, interactivity) and \
+           deterministic UX/layout audit findings (viewport overflow, clipped content, overlapping, zero-size, or \
+           small hit targets, popup surface blend, low-contrast text) for a live pinned screen on the board. Pass \
+           `focus_path` to scope inspection to a widget subtree, or `include_non_interactive: false` for interactive \
+           controls only.",
+)]
 pub struct InspectBoardScreen {
     /// The pinned screen's name on the board (as reported by `list_screens`, e.g. `desk`).
     #[flag(position)]
@@ -94,7 +120,13 @@ pub struct InspectBoardScreen {
 /// answered with [`BoardDriveReply`].
 #[derive(Debug, Clone, PartialEq, Plain, ToolSpec)]
 #[kind(name = "aether.ui.drive_board_screen")]
-#[tool(name = "drive_screen", output = SandboxInputApplied, doc = "Dispatches a semantic or synthetic UI action (`ClickPath`, `HoverPath`, `ClickLabel`, `ClickAt`, `HoverAt`, `WheelAt`, `Key`, `TypeText`) directly into a live pinned screen on the board without pixel-coordinate guessing. Returns hit target, focus metadata, and raised event count.")]
+#[tool(
+    name = "drive_screen",
+    output = SandboxInputApplied,
+    doc = "Dispatches a semantic or synthetic UI action (`ClickPath`, `HoverPath`, `ClickLabel`, `ClickAt`, `HoverAt`, \
+           `WheelAt`, `Key`, `TypeText`) directly into a live pinned screen on the board without pixel-coordinate \
+           guessing. Returns hit target, focus metadata, and raised event count.",
+)]
 pub struct DriveBoardScreen {
     /// The pinned screen's name on the board (as reported by `list_screens`, e.g. `desk`).
     pub name: PinName,

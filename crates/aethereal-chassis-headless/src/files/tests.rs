@@ -227,7 +227,7 @@ impl Disk {
     }
 
     /// The path and size of each file listed of `mount`.
-    fn sizes(&mut self, mount: Mount) -> Result<Vec<(String, u64)>, Unheard> {
+    fn sizes(&mut self, mount: &Mount) -> Result<Vec<(String, u64)>, Unheard> {
         let EntriesListed::Listed { entries } = self.entries(mount.clone(), None)? else {
             panic!("{mount:?} is listed");
         };
@@ -1210,9 +1210,9 @@ fn a_staged_write_open_is_not_listed_until_it_is_committed() -> Result<(), Unhea
     assert_eq!(disk.write_staged(4, b"newer bytes")?, FileWritten::Written);
     assert_eq!(dir.beside("slots/game.sav").len(), 2, "the parts are in a sibling of the file");
 
-    assert_eq!(disk.sizes(Mount::save())?, vec![(String::from("slots/game.sav"), 3)]);
+    assert_eq!(disk.sizes(&Mount::save())?, vec![(String::from("slots/game.sav"), 3)]);
     assert_eq!(disk.commit_staged(4)?, FileWritten::Written);
-    assert_eq!(disk.sizes(Mount::save())?, vec![(String::from("slots/game.sav"), 11)]);
+    assert_eq!(disk.sizes(&Mount::save())?, vec![(String::from("slots/game.sav"), 11)]);
 
     Ok(())
 }
@@ -1280,9 +1280,9 @@ fn the_cache_is_written_staged_stated_removed_and_listed_in_a_directory_of_its_o
 
     assert_eq!(fs::read(dir.file(&Mount::cache(), "a/b/c/1f")).ok(), Some(b"cached".to_vec()));
     assert_eq!(fs::read(dir.file(&Mount::cache(), "d/e/f/2a")).ok(), Some(b"staged entry".to_vec()));
-    assert_eq!(disk.sizes(Mount::cache())?, vec![(String::from("a/b/c/1f"), 6), (String::from("d/e/f/2a"), 12)]);
+    assert_eq!(disk.sizes(&Mount::cache())?, vec![(String::from("a/b/c/1f"), 6), (String::from("d/e/f/2a"), 12)]);
     assert_eq!(disk.stat(Mount::save(), "d/e/f/2a")?, FileStat::Missing);
-    assert_eq!(disk.sizes(Mount::save())?, vec![(String::from("a/b/c/1f"), 6)]);
+    assert_eq!(disk.sizes(&Mount::save())?, vec![(String::from("a/b/c/1f"), 6)]);
 
     assert_eq!(disk.remove(Mount::cache(), "a/b/c/1f")?, FileRemoved::Removed);
     assert_eq!(disk.read(Mount::cache(), "a/b/c/1f")?, Err(Refused::Missing));

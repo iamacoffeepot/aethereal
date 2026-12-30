@@ -90,7 +90,7 @@ impl BakeWorker {
     fn slab(&mut self, slab: BakeSlab, turn: &mut BlockingTurn<'_, Self>) -> Result<Slabbed, Fault> {
         let slabbed = match self.advance(&slab.document, turn) {
             Ok(Progress::More) => return Ok(Slabbed::More),
-            Ok(Progress::Done) => self.finish(&slab.document, turn)?,
+            Ok(Progress::Done) => self.finish(&slab.document, turn),
             Err(refused) => Baked::Refused(refused),
         };
         turn.close();
@@ -121,10 +121,10 @@ impl BakeWorker {
     }
 
     /// The finished meshes as blobs, or why there are none.
-    fn finish(&mut self, document: &Document, turn: &mut BlockingTurn<'_, Self>) -> Result<Baked, Fault> {
+    fn finish(&mut self, document: &Document, turn: &mut BlockingTurn<'_, Self>) -> Baked {
         let made = match mem::take(&mut *self.making).finish() {
             Ok(made) => made,
-            Err(refused) => return Ok(Baked::Refused(refused)),
+            Err(refused) => return Baked::Refused(refused),
         };
         let key = document.key(turn);
         let corners = made.iter().map(Made::bounds).flat_map(|bounds| [bounds.min, bounds.max]);
@@ -132,9 +132,9 @@ impl BakeWorker {
         let bytes = made.iter().map(Made::bytes).sum::<usize>() as u64;
         let parts: Result<Vec<BakedPart>, Refused> = made.into_iter().map(|part| part.put(turn)).collect();
 
-        Ok(parts.map_or(Baked::Refused(BakeRefused::TooLarge { bytes }), |parts| {
+        parts.map_or(Baked::Refused(BakeRefused::TooLarge { bytes }), |parts| {
             Baked::Made(BakedForm { key, bounds, parts })
-        }))
+        })
     }
 }
 

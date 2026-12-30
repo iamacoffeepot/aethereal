@@ -267,7 +267,7 @@ fn registry_enforces_four_tier_default_cascade_and_project_scoping() {
     assert_eq!(tier3.selected, ViewerKind::Actor(KindName::new("ichor.viewer.wireframe")));
 
     // Tier 2: Per-project default overrides Studio global default only for Project 1.
-    prefs.set_default(ViewerDefaultScope::Project(p1), sculpt_ext.clone(), ViewerKind::Builtin(BuiltinViewer::Hex));
+    prefs.set_default(ViewerDefaultScope::Project(p1), sculpt_ext, ViewerKind::Builtin(BuiltinViewer::Hex));
     assert_eq!(
         registry.resolve(&prefs, stage1, &sculpt_path, &inspected_sculpt).selected,
         ViewerKind::Builtin(BuiltinViewer::Hex)
@@ -482,6 +482,7 @@ impl StageProbe {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one viewer bridge followed end to end, each step on the state the last left")]
 fn viewer_bridge_reuses_warm_slot_preserves_state_hot_reloads_on_commit_and_suspends_stage() -> Result<(), Unheard> {
     // Catches broken warm ViewerSlotKey reuse across files, lost studio-local saved_state round-trips, missing live
     // OpenTarget hot-reload on branch commits, or failure to suspend/resume the background project Stage.
@@ -596,7 +597,7 @@ fn viewer_bridge_reuses_warm_slot_preserves_state_hot_reloads_on_commit_and_susp
     );
     assert_eq!(
         harness.state(frame_probe)?.updates.last(),
-        Some(&StageFrameUpdate::SetActiveViewerPin(expected_pin.clone())),
+        Some(&StageFrameUpdate::SetActiveViewerPin(expected_pin)),
         "StageBus must direct CorkBoard to display the active viewer pin"
     );
     assert_eq!(
@@ -639,7 +640,7 @@ fn viewer_bridge_reuses_warm_slot_preserves_state_hot_reloads_on_commit_and_susp
         &StageBusCommand::Viewer(StageViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
-            head: head_ref.clone(),
+            head: head_ref,
             path: wren_path.clone(),
         }),
     )?;
@@ -705,6 +706,7 @@ fn viewer_bridge_reuses_warm_slot_preserves_state_hot_reloads_on_commit_and_susp
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one viewer bridge followed end to end, each step on the state the last left")]
 fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_refusal() -> Result<(), Unheard> {
     // Catches broken asset.json bundle directory routing, leaked warm slots after closing the last file tab, or
     // missing calm fallback to BuiltinViewer when CorkBoard refuses to pin an unavailable viewer kind.
@@ -773,7 +775,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
         &StageBusCommand::Viewer(StageViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: stage1,
-            head: head_ref.clone(),
+            head: head_ref,
             path: bundle_path.clone(),
         }),
     )?;
@@ -836,6 +838,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one viewer bridge followed end to end, each step on the state the last left")]
 fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadline() -> Result<(), Unheard> {
     // Catches broken StageBus -> ViewerBridge -> ViewerActor ProbePin routing, coordinate loss, unsanitized oversized
     // PinContext payloads, or hanging viewers stalling pin drops past the 150ms deadline (ADR-0007 Phase 2).
@@ -1071,6 +1074,7 @@ impl TestAppViewer {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one viewer bridge followed end to end, each step on the state the last left")]
 fn viewer_bridge_opens_multiple_bloom_toml_apps_and_toggles_view_as_raw_toml_cleanly() -> Result<(), Unheard> {
     // Catches ViewerBridge failing to route multiple nested `bloom.toml` apps (0, 1, or N per repo) to `Board`-layer
     // pins, failing to inspect a `bloom.toml` directory directly, or refusing `"View as: App"` <-> `"Text / Code"`
