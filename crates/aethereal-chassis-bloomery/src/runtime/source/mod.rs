@@ -75,7 +75,7 @@ use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use core::fmt::{Display, Write as _};
 use core::mem;
-use diff::DiffStage;
+use diff::{DiffScope, DiffStage};
 use links::{LinkStage, ListLinksStage, SyncLinksStage, UnlinkStage};
 use std::collections::BTreeMap;
 
@@ -183,7 +183,7 @@ enum Work {
         stage: Box<SyncLinksStage>,
     },
     /// `diff_branch` (strictly read-only).
-    Diffing { branch: Symbol, base: Symbol, stage: Box<DiffStage> },
+    Diffing { branch: Symbol, base: Symbol, scope: DiffScope, stage: Box<DiffStage> },
     /// Native `Vault` search running on `Runner::Io`.
     Searching,
     /// Appending `batch`, to answer `output` once committed.
@@ -403,13 +403,14 @@ impl SourceTools {
                     Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
                 })
             }
-            DiffBranch::NAME => read::<DiffBranch>(input).and_then(|DiffBranch { branch, base }| {
-                let branch = symbol(&branch)?;
-                let base = match base {
-                    Some(name) if !name.as_str().trim().is_empty() => symbol(&name)?,
+            DiffBranch::NAME => read::<DiffBranch>(input).and_then(|request| {
+                let branch = symbol(&request.branch)?;
+                let base = match &request.base {
+                    Some(name) if !name.as_str().trim().is_empty() => symbol(name)?,
                     _ => MAIN_SOURCE.symbol(),
                 };
-                Ok(Work::Diffing { branch, base, stage: Box::new(DiffStage::Heads) })
+                let scope = DiffScope::of(&request)?;
+                Ok(Work::Diffing { branch, base, scope, stage: Box::new(DiffStage::Heads) })
             }),
             other => Err(text!("Bloomery's source has no tool named `{other}`")),
         };
@@ -913,9 +914,9 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
             let next = links::start_sync_links(branch, local_path.clone(), follow_only, heads)?;
             Ok(Headed::Work(Box::new(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(next) })))
         }
-        Work::Diffing { branch, base, stage } if matches!(*stage, DiffStage::Heads) => {
+        Work::Diffing { branch, base, scope, stage } if matches!(*stage, DiffStage::Heads) => {
             let next = diff::start_diff(branch, base, heads)?;
-            Ok(Headed::Work(Box::new(Work::Diffing { branch, base, stage: Box::new(next) })))
+            Ok(Headed::Work(Box::new(Work::Diffing { branch, base, scope, stage: Box::new(next) })))
         }
         other => Ok(Headed::Work(Box::new(other))),
     }
@@ -930,7 +931,7 @@ fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<
         Work::Unlinking { stage, .. } => links::step_unlink(stage, call, turn),
         Work::ListingLinks { stage, .. } => links::step_list_links(stage, call, turn),
         Work::SyncingLinks { stage, .. } => links::step_sync_links(stage, call, turn),
-        Work::Diffing { stage, .. } => diff::step_diff(stage, call, turn),
+        Work::Diffing { scope, stage, .. } => diff::step_diff(stage, scope, call, turn),
         Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } | Work::Searching => {
             Ok(Next::Wait)
         }
