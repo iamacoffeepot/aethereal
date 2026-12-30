@@ -273,8 +273,18 @@ fn a_child_of_a_guests_turn_its_host_fails_is_ended_in_the_guest() {
     settle(&mut engine);
     let after = engine.blobs_held().0;
 
-    let failed = engine.log(spendthrift).any(|entry| matches!(entry, aethereal_actor::Entry::Failed(_)));
-    assert!(failed, "the spendthrift's false send failed it");
+    // Its log names the mail its host refused, and then the fault by its kind's name, not its id.
+    let logged: Vec<String> = engine
+        .log(spendthrift)
+        .filter_map(|entry| match entry {
+            aethereal_actor::Entry::Line { text, .. } => Some(text.clone()),
+            aethereal_actor::Entry::Failed(fault) => Some(fault.to_string()),
+            _ => None,
+        })
+        .collect();
+    let refused =
+        "refused its send of aether.guest.book to aether.test.dun: it refers to a blob its sender does not hold";
+    assert_eq!(logged, [refused, "aether.actor.false_send (0 bytes)"]);
     assert_eq!(after, before, "the book its librarian kept is let go");
 }
 

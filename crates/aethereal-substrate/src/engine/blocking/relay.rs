@@ -327,7 +327,7 @@ impl Runs for Relay {
                 State::Away(cancel) => {
                     self.held_blobs.clear();
                     cancel.cancel();
-                    Err(Fault::of_parts(KindId::of::<DeadlinePassed>(), Vec::new()))
+                    Err(Fault::bare::<DeadlinePassed>())
                 }
                 state => {
                     self.state = state;
@@ -338,12 +338,12 @@ impl Runs for Relay {
                 State::Away(cancel) => {
                     self.held_blobs.clear();
                     cancel.cancel();
-                    Err(Fault::of_parts(KindId::of::<Cancelled>(), Vec::new()))
+                    Err(Fault::bare::<Cancelled>())
                 }
                 State::Home(resident) => {
                     self.held_blobs.clear();
                     self.state = State::Home(resident);
-                    Err(Fault::of_parts(KindId::of::<Cancelled>(), Vec::new()))
+                    Err(Fault::bare::<Cancelled>())
                 }
                 State::Back(done) => {
                     self.held_blobs.clear();
@@ -351,7 +351,7 @@ impl Runs for Relay {
                     let puts = turning.discard(landing);
                     self.shard.give_back(puts);
                     drop(resident);
-                    Err(Fault::of_parts(KindId::of::<Cancelled>(), Vec::new()))
+                    Err(Fault::bare::<Cancelled>())
                 }
                 State::Gone => Ok(()),
             },

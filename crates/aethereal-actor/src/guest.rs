@@ -307,8 +307,8 @@ pub struct Calls {
     /// Begins the child of other code the [`Spawning`] written at the address, of the length, names: answers as
     /// [`records::refusal`] writes it.
     pub spawn: extern "C" fn(u32, u32) -> u64,
-    /// Writes the fault the `begin` of the last child of other code refused returned at the address: its reason's
-    /// kind, and then its bytes, of the length the spawn's answer said.
+    /// Writes the fault the `begin` of the last child of other code refused returned at the address, as
+    /// [`records::write_fault`] writes it, in the length the spawn's answer said.
     pub refusal: extern "C" fn(u32),
     /// The actor types the guest's blob makes, which it begins itself: its host begins a child of any other.
     pub made: &'static [&'static Declared],
@@ -739,7 +739,7 @@ fn read_item<'a>(
     let mail = |kind, bytes| Mail::new(kind, bytes, &PinSource::OFFERED, source, sender_type, chain, read_limit);
     let read = match handed {
         Handed::Mail { kind } | Handed::Asks { kind, .. } => Inboxed::Item(Item::Mail(mail(kind, bytes))),
-        Handed::Ended(gone) => Inboxed::Item(Item::Ended(ended(gone, source, bytes))),
+        Handed::Ended(gone) => Inboxed::Item(Item::Ended(ended(gone, source, bytes)?)),
         Handed::Answer { kind, request, context, due } => {
             let (bytes, asking) = filed(bytes, (request, kind, due), context)?;
             Inboxed::Answer { mail: mail(kind, bytes), asking }
@@ -764,18 +764,19 @@ fn filed(bytes: &[u8], (request, answer, due): (u64, KindId, Due), context: u32)
     Some((bytes, Asking { count: request, answer, context: carried_in(context)?, lent: Vec::new(), due }))
 }
 
-/// The ending of `source`, which ended as `gone` says, a fault's bytes in `bytes`. Kept out of line: built in the
-/// reading of mail, which most items are, it costs each piece of mail about a hundred instructions.
+/// The ending of `source`, which ended as `gone` says, a fault written in `bytes`: nothing when that does not read.
+/// Kept out of line: built in the reading of mail, which most items are, it costs each piece of mail about a hundred
+/// instructions.
 #[cold]
 #[inline(never)]
-fn ended(gone: Gone, source: Seated, bytes: &[u8]) -> Ended {
+fn ended(gone: Gone, source: Seated, bytes: &[u8]) -> Option<Ended> {
     let how = match gone {
         Gone::Closed => How::Closed,
-        Gone::Failed { kind } => How::Failed(Fault::of_parts(kind, bytes.to_vec())),
+        Gone::Failed => How::Failed(records::fault_at(bytes)?),
         Gone::Earlier => How::Earlier,
     };
 
-    Ended::new(source, how)
+    Some(Ended::new(source, how))
 }
 
 /// Where a child's state is, as its stood record is written: under a handle in this instance, taken out, at an
@@ -975,18 +976,16 @@ impl Guest {
         out.extend(unread.iter().flat_map(UnreadRecord::to_bytes));
         let fault_at = out.len();
         if let Last::Failed(fault) = &last {
-            out.extend_from_slice(fault.bytes());
+            records::write_fault(out, fault);
         }
+        let fault_len = out.len() - fault_at;
         // Every address is taken once the buffer is written, as it moves when it grows.
         let base = address(out.as_ptr());
         let at = |offset: usize| base + count(offset);
         let stopped = match last {
             Last::Ran => Stopped::No,
             Last::Closed => Stopped::Closed,
-            Last::Failed(fault) => Stopped::Failed {
-                kind: fault.kind(),
-                bytes: Span { at: at(fault_at), len: count(fault.bytes().len()) },
-            },
+            Last::Failed(_) => Stopped::Failed { fault: Span { at: at(fault_at), len: count(fault_len) } },
         };
         let head = OutHead {
             ran,
@@ -1687,12 +1686,10 @@ impl Calling {
         let bytes = to_bytes(&spawning).map_err(|_| Refused::NotMade)?;
         let answer = (self.calls.spawn)(address(bytes.as_ptr()), count(bytes.len()));
         records::refused(answer, |len| {
-            let mut fault = alloc::vec![0; 8 + len];
+            let mut fault = alloc::vec![0; len];
             (self.calls.refusal)(address(fault.as_mut_ptr()));
-            let bytes = fault.split_off(8);
-            let kind = from_bytes::<KindId>(&fault, &mut Budget::new(8)).ok()?;
 
-            Some((kind, bytes))
+            records::fault_at(&fault)
         })?;
 
         Ok(Box::new(Begun { declared }))

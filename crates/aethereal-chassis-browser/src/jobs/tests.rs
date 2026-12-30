@@ -4,7 +4,7 @@ use super::*;
 use aethereal_actor::{
     Answered, Beginning, Entry, Job, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, WallTime, actor,
 };
-use aethereal_data::{Bound, Plain};
+use aethereal_data::{Bound, KindId, Plain};
 use aethereal_substrate::harness::Turned;
 use aethereal_substrate::{Clock, Engine, Waits};
 use std::cell::RefCell;

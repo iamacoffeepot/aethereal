@@ -937,7 +937,11 @@ fn a_turn_that_fails_while_the_program_boots_fails_the_boot_naming_the_actor_and
     };
 
     assert_eq!(settled(&mut engine), [Seen::Failed(0)], "neither `Start` nor `Stop` is sent");
-    assert_eq!(engine.lifecycle(), Lifecycle::Unbooted(Unbooted::Failed(asker(), fault)));
+    let unbooted = Unbooted::Failed(asker(), fault);
+    let reported =
+        format!("{} failed before the program started, with the fault aether.test.ungranted (0 bytes)", Asker::NAME);
+    assert_eq!(unbooted.to_string(), reported);
+    assert_eq!(engine.lifecycle(), Lifecycle::Unbooted(unbooted));
 }
 
 #[test]

@@ -77,8 +77,8 @@ impl Handed {
 pub enum Gone {
     /// It asked to close.
     Closed,
-    /// A turn of its own failed with the fault whose reason is of `kind`, its bytes after the head.
-    Failed { kind: KindId },
+    /// A turn of its own failed, with the fault whose bytes, as [`write_fault`] writes them, are after the head.
+    Failed,
     /// It had ended before the step the watch was asked in.
     Earlier,
 }
@@ -98,10 +98,7 @@ impl ItemHead {
                 0
             }
             Handed::Ended(Gone::Closed) => 1,
-            Handed::Ended(Gone::Failed { kind }) => {
-                out[..8].copy_from_slice(&kind.plain_bytes());
-                2
-            }
+            Handed::Ended(Gone::Failed) => 2,
             Handed::Ended(Gone::Earlier) => 3,
             Handed::Asks { kind, request, .. } => {
                 out[..8].copy_from_slice(&kind.plain_bytes());
@@ -140,7 +137,7 @@ impl ItemHead {
         let handed = match u32_at(head, 48)? {
             0 => Handed::Mail { kind: kind_at(head, 0)? },
             1 => Handed::Ended(Gone::Closed),
-            2 => Handed::Ended(Gone::Failed { kind: kind_at(head, 0)? }),
+            2 => Handed::Ended(Gone::Failed),
             3 => Handed::Ended(Gone::Earlier),
             4 => Handed::Answer { kind: kind_at(head, 0)?, request: request?, context: context?, due: due? },
             5 => Handed::Unanswered { answer: kind_at(head, 0)?, request: request?, context: context?, due: due? },
@@ -160,8 +157,8 @@ impl ItemHead {
 pub enum Stopped {
     /// It did not: every item of the batch had its turn.
     No,
-    /// It failed, with the fault whose reason is of `kind`, its bytes where `bytes` says.
-    Failed { kind: KindId, bytes: Span },
+    /// It failed, with the fault that lies where `fault` says, as [`write_fault`] writes it.
+    Failed { fault: Span },
     /// It closed the actor.
     Closed,
 }
@@ -204,7 +201,7 @@ pub struct Span {
 
 impl OutHead {
     /// How many bytes it is.
-    pub const BYTES: usize = 80;
+    pub const BYTES: usize = 72;
 
     /// Writes it over the first [`Self::BYTES`] of `out`, every byte of them: nothing when `out` is shorter. Written in
     /// place, and over nothing zeroed first, as a guest writes one each call and zeroing this many bytes is a call out
@@ -213,30 +210,29 @@ impl OutHead {
         let Some(out) = out.get_mut(..Self::BYTES) else {
             return;
         };
-        let (stopped, kind, at, len) = match self.stopped {
-            Stopped::No => (0_u32, [0; 8], 0, 0),
-            Stopped::Failed { kind, bytes } => (1, kind.plain_bytes(), bytes.at, bytes.len),
-            Stopped::Closed => (2, [0; 8], 0, 0),
+        let (stopped, at, len) = match self.stopped {
+            Stopped::No => (0_u32, 0, 0),
+            Stopped::Failed { fault } => (1, fault.at, fault.len),
+            Stopped::Closed => (2, 0, 0),
         };
         out[..4].copy_from_slice(&self.ran.to_le_bytes());
         out[4..8].copy_from_slice(&stopped.to_le_bytes());
-        out[8..16].copy_from_slice(&kind);
-        out[16..20].copy_from_slice(&at.to_le_bytes());
-        out[20..24].copy_from_slice(&len.to_le_bytes());
-        out[24..28].copy_from_slice(&self.turns_at.to_le_bytes());
-        out[28..32].copy_from_slice(&self.sends_at.to_le_bytes());
-        out[32..36].copy_from_slice(&self.lines_at.to_le_bytes());
-        out[36..40].copy_from_slice(&self.spawns_at.to_le_bytes());
-        out[40..44].copy_from_slice(&self.stood_at.to_le_bytes());
-        out[44..48].copy_from_slice(&self.watches_at.to_le_bytes());
-        out[48..52].copy_from_slice(&self.pins_at.to_le_bytes());
-        out[52..56].copy_from_slice(&self.pins.to_le_bytes());
-        out[56..60].copy_from_slice(&self.refs_at.to_le_bytes());
-        out[60..64].copy_from_slice(&self.refs.to_le_bytes());
-        out[64..68].copy_from_slice(&self.holders_at.to_le_bytes());
-        out[68..72].copy_from_slice(&self.holders.to_le_bytes());
-        out[72..76].copy_from_slice(&self.unread_at.to_le_bytes());
-        out[76..80].copy_from_slice(&self.unread.to_le_bytes());
+        out[8..12].copy_from_slice(&at.to_le_bytes());
+        out[12..16].copy_from_slice(&len.to_le_bytes());
+        out[16..20].copy_from_slice(&self.turns_at.to_le_bytes());
+        out[20..24].copy_from_slice(&self.sends_at.to_le_bytes());
+        out[24..28].copy_from_slice(&self.lines_at.to_le_bytes());
+        out[28..32].copy_from_slice(&self.spawns_at.to_le_bytes());
+        out[32..36].copy_from_slice(&self.stood_at.to_le_bytes());
+        out[36..40].copy_from_slice(&self.watches_at.to_le_bytes());
+        out[40..44].copy_from_slice(&self.pins_at.to_le_bytes());
+        out[44..48].copy_from_slice(&self.pins.to_le_bytes());
+        out[48..52].copy_from_slice(&self.refs_at.to_le_bytes());
+        out[52..56].copy_from_slice(&self.refs.to_le_bytes());
+        out[56..60].copy_from_slice(&self.holders_at.to_le_bytes());
+        out[60..64].copy_from_slice(&self.holders.to_le_bytes());
+        out[64..68].copy_from_slice(&self.unread_at.to_le_bytes());
+        out[68..72].copy_from_slice(&self.unread.to_le_bytes());
     }
 
     /// The head `bytes` begin with: nothing when they are too few, or do not read as one.
@@ -245,10 +241,7 @@ impl OutHead {
         let head = bytes.get(..Self::BYTES)?;
         let stopped = match u32_at(head, 4)? {
             0 => Stopped::No,
-            1 => Stopped::Failed {
-                kind: kind_at(head, 8)?,
-                bytes: Span { at: u32_at(head, 16)?, len: u32_at(head, 20)? },
-            },
+            1 => Stopped::Failed { fault: Span { at: u32_at(head, 8)?, len: u32_at(head, 12)? } },
             2 => Stopped::Closed,
             _ => return None,
         };
@@ -256,20 +249,20 @@ impl OutHead {
         Some(Self {
             ran: u32_at(head, 0)?,
             stopped,
-            turns_at: u32_at(head, 24)?,
-            sends_at: u32_at(head, 28)?,
-            lines_at: u32_at(head, 32)?,
-            spawns_at: u32_at(head, 36)?,
-            stood_at: u32_at(head, 40)?,
-            watches_at: u32_at(head, 44)?,
-            pins_at: u32_at(head, 48)?,
-            pins: u32_at(head, 52)?,
-            refs_at: u32_at(head, 56)?,
-            refs: u32_at(head, 60)?,
-            holders_at: u32_at(head, 64)?,
-            holders: u32_at(head, 68)?,
-            unread_at: u32_at(head, 72)?,
-            unread: u32_at(head, 76)?,
+            turns_at: u32_at(head, 16)?,
+            sends_at: u32_at(head, 20)?,
+            lines_at: u32_at(head, 24)?,
+            spawns_at: u32_at(head, 28)?,
+            stood_at: u32_at(head, 32)?,
+            watches_at: u32_at(head, 36)?,
+            pins_at: u32_at(head, 40)?,
+            pins: u32_at(head, 44)?,
+            refs_at: u32_at(head, 48)?,
+            refs: u32_at(head, 52)?,
+            holders_at: u32_at(head, 56)?,
+            holders: u32_at(head, 60)?,
+            unread_at: u32_at(head, 64)?,
+            unread: u32_at(head, 68)?,
         })
     }
 
@@ -576,14 +569,14 @@ impl Spawning {
 }
 
 /// What a host answers a [`Spawning`] with: zero when the child began, and else why it was refused, in the low 32
-/// bits, with the length of the bytes of the fault its `begin` returned in the high 32 bits, for the guest to make
-/// room for before it asks for them.
+/// bits, with the length of the fault its `begin` returned, as [`write_fault`] writes it, in the high 32 bits, for the
+/// guest to make room for before it asks for it.
 #[must_use]
 pub fn refusal(refused: &Refused) -> u64 {
     match refused {
         Refused::KeyTaken => 1,
         Refused::TooDeep => 2,
-        Refused::Began(fault) => 3 | u64::try_from(fault.bytes().len()).unwrap_or(0) << 32,
+        Refused::Began(fault) => 3 | u64::try_from(fault_len(fault)).unwrap_or(0) << 32,
         Refused::NoRoom => 4,
         Refused::NotMade => 5,
         Refused::Waiting => 6,
@@ -609,12 +602,12 @@ pub fn refusal(refused: &Refused) -> u64 {
 }
 
 /// How a spawn whose host answered `answer`, as [`refusal`] writes it, ended: the fault of a `begin` that failed read
-/// with `fault`, handed the length of its bytes, which answers with the fault's reason's kind and its bytes.
+/// with `fault`, handed the length it is written in, as [`write_fault`] writes it.
 ///
 /// # Errors
 ///
 /// Why the spawn was refused.
-pub fn refused(answer: u64, fault: impl FnOnce(usize) -> Option<(KindId, Vec<u8>)>) -> Result<(), Refused> {
+pub fn refused(answer: u64, fault: impl FnOnce(usize) -> Option<Fault>) -> Result<(), Refused> {
     let refused = match answer & u64::from(u32::MAX) {
         0 => return Ok(()),
         1 => Refused::KeyTaken,
@@ -622,7 +615,7 @@ pub fn refused(answer: u64, fault: impl FnOnce(usize) -> Option<(KindId, Vec<u8>
         3 => {
             let len = usize::try_from(answer >> 32).unwrap_or(0);
             match fault(len) {
-                Some((kind, bytes)) => Refused::Began(Fault::of_parts(kind, bytes)),
+                Some(fault) => Refused::Began(fault),
                 None => Refused::NotMade,
             }
         }
@@ -886,6 +879,39 @@ pub fn write_carried(out: &mut Vec<u8>, bytes: &[u8], blobs: impl IntoIterator<I
         out.extend_from_slice(&blob.engine().to_le_bytes());
         out.extend_from_slice(&blob.bits().to_le_bytes());
     }
+}
+
+/// How many bytes a fault is written in before its name's text: its kind's id, and its name's length.
+const FAULT_HEAD_BYTES: usize = 12;
+
+/// How many bytes [`write_fault`] writes `fault` in.
+#[must_use]
+pub fn fault_len(fault: &Fault) -> usize {
+    FAULT_HEAD_BYTES + fault.name().as_str().len() + fault.bytes().len()
+}
+
+/// Writes `fault` after `out`, as [`fault_at`] reads it: its reason's kind's id, the length of the kind's name, the
+/// name, and then the reason's bytes to the end. The name crosses with it, as whoever is handed the fault may know no
+/// kind of that id (ADR-0009, ADR-0015).
+pub fn write_fault(out: &mut Vec<u8>, fault: &Fault) {
+    let name = fault.name().as_str();
+    out.extend_from_slice(&fault.kind().plain_bytes());
+    out.extend_from_slice(&u32::try_from(name.len()).unwrap_or(u32::MAX).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+
+    out.extend_from_slice(fault.bytes());
+}
+
+/// The fault `bytes` are, as [`write_fault`] writes it: nothing when they are too few, or what stands where its name
+/// does is no kind's name.
+#[must_use]
+pub fn fault_at(bytes: &[u8]) -> Option<Fault> {
+    let kind = kind_at(bytes, 0)?;
+    let len = usize::try_from(u32_at(bytes, 8)?).ok()?;
+    let (name, reason) = bytes.get(FAULT_HEAD_BYTES..)?.split_at_checked(len)?;
+    let name = KindName::parse(str::from_utf8(name).ok()?)?;
+
+    Some(Fault::of_parts(name, kind, reason.to_vec()))
 }
 
 /// An actor a turn watched: by whom, the actor whose turn it was or a child it spawned, in its `begin`, and which.
@@ -1274,5 +1300,47 @@ pub const fn why_of(code: u32) -> Option<Why> {
         0 => Some(Why::Closed),
         1 => Some(Why::Faulted),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_data::Kind;
+
+    /// A reason that holds bytes, so where its name ends and they begin is read.
+    #[derive(Debug, PartialEq, Plain)]
+    #[kind(name = "aether.test.overdrawn")]
+    struct Overdrawn {
+        by: u64,
+    }
+
+    #[test]
+    fn a_fault_crosses_with_its_name_and_its_reason() {
+        // Catches a length that counts the name and the bytes otherwise than they are written, which a guest makes room
+        // by, and a name read into the reason's bytes or out of them.
+        let Ok(fault) = Fault::new(&Overdrawn { by: 7 }) else {
+            panic!("a number encodes");
+        };
+
+        let mut written = Vec::new();
+        write_fault(&mut written, &fault);
+
+        assert_eq!(written.len(), fault_len(&fault));
+        assert_eq!(fault_at(&written), Some(fault));
+    }
+
+    #[test]
+    fn a_fault_whose_name_is_none_is_not_read() {
+        // Catches a guest's text taken for a kind's name unchecked, which its host then prints in its log, and a length
+        // past the end read as a panic of the host.
+        let mut forged = Vec::new();
+        write_fault(&mut forged, &Fault::bare::<Overdrawn>());
+        let name_at = forged.len() - Overdrawn::NAME.as_str().len();
+        let mut long = forged.clone();
+        forged[name_at] = b'\n';
+        long[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert_eq!((fault_at(&forged), fault_at(&long)), (None, None));
     }
 }

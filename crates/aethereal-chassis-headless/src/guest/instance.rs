@@ -580,6 +580,8 @@ impl Instance {
     pub(super) fn hand_in(&mut self, batch: &dyn Batch, offered: &mut Vec<Bytes>) -> (u32, u32) {
         let mut items = 0;
         let mut len = 0;
+        // What each ending's fault is written in, as few items are.
+        let mut failed = Vec::new();
         self.sent_as.clear();
         batch.each(&mut |peeked| {
             peeked.item.pinned().each(|_, pin| offered.push(pin.clone()));
@@ -597,7 +599,11 @@ impl Instance {
                 Item::Mail(mail) => (handed_mail(mail.kind(), peeked.tie, peeked.due), mail.bytes()),
                 Item::Ended(ended) => match ended.how() {
                     How::Closed => (Handed::Ended(Gone::Closed), &[][..]),
-                    How::Failed(fault) => (Handed::Ended(Gone::Failed { kind: fault.kind() }), fault.bytes()),
+                    How::Failed(fault) => {
+                        failed.clear();
+                        records::write_fault(&mut failed, fault);
+                        (Handed::Ended(Gone::Failed), &failed[..])
+                    }
                     How::Earlier => (Handed::Ended(Gone::Earlier), &[][..]),
                 },
                 Item::Answer { .. } | Item::Unanswered { .. } => {

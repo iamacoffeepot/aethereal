@@ -14,7 +14,7 @@ use aethereal_actor::{
     BlobId, Copied, Due, Fault, JobCode, JobId, JobType, Kept, Lending, MailId, Mailed, Maker, Never, Outcome, Pinning,
     Produced, Seated, Services, Sleep, Spares, Submitted, Tie, Time, Timer, Unanswered, lending,
 };
-use aethereal_data::{Kind, KindId, Plain};
+use aethereal_data::{KindId, Plain};
 use crossbeam_queue::SegQueue;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -139,8 +139,8 @@ impl Jobs for Inline {
         let polled = panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut context)));
         let outcome = match polled {
             Ok(Poll::Ready(outcome)) => outcome,
-            Ok(Poll::Pending) => Err(fault::<Waits>()),
-            Err(_) => Err(fault::<Panicked>()),
+            Ok(Poll::Pending) => Err(Fault::bare::<Waits>()),
+            Err(_) => Err(Fault::bare::<Panicked>()),
         };
         finish.done(outcome);
     }
@@ -152,11 +152,6 @@ impl Jobs for Inline {
     fn most(&self) -> usize {
         usize::MAX
     }
-}
-
-/// The fault whose reason is `K`, which holds nothing.
-fn fault<K: Kind>() -> Fault {
-    Fault::of_parts(KindId::of::<K>(), Vec::new())
 }
 
 /// The reason of a guest's job no runner runs: the program does not let its guests run its type (ADR-0015).
@@ -250,7 +245,7 @@ impl Engine {
         let to = Finishing::Actor { by, count, answer, given: names, _in_flight: Arc::clone(&self.in_flight) };
         let finish = Finish { to, feed, bell: self.bell.clone() };
         let Some(of) = self.code_of(code) else {
-            finish.done(Err(fault::<NoRunner>()));
+            finish.done(Err(Fault::bare::<NoRunner>()));
             return;
         };
         let lent = Lending::new(
@@ -494,7 +489,7 @@ impl Engine {
         }
         let mut blobs = Vec::with_capacity(put.len());
         for blob in put {
-            blobs.push(self.put_made(blob, Maker::Actor(by)).map_err(|_| fault::<NoRoom>())?);
+            blobs.push(self.put_made(blob, Maker::Actor(by)).map_err(|_| Fault::bare::<NoRoom>())?);
         }
         let mut written = Vec::with_capacity(held.len());
         for (at, pin) in held {

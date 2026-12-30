@@ -1,17 +1,22 @@
 //! A fault: why a turn could not go on (ADR-0009).
 
 use crate::Actors;
-use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, Plain, from_bytes, to_bytes};
+use aethereal_data::{
+    Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindName, Plain, from_bytes, to_bytes,
+};
 use alloc::vec::Vec;
+use core::fmt;
 
-/// Why a turn could not go on: a reason the actor chose, as its kind's id and bytes (ADR-0009).
+/// Why a turn could not go on: a reason the actor chose, as its kind's name and id, and its bytes (ADR-0009).
 ///
 /// A reason is a kind of plain data. An actor defines its own and returns one,
-/// and whoever is handed the fault reads it as a kind it knows. The id names
-/// the reason to a reader that cannot decode it.
+/// and whoever is handed the fault reads it as a kind it knows. The id decides
+/// which kind that is, and the name says it to a person, whether or not the
+/// program that prints it knows the kind.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.fault")]
 pub struct Fault {
+    name: KindName,
     kind: KindId,
     bytes: Vec<u8>,
 }
@@ -52,14 +57,14 @@ impl Fault {
     ///
     /// Refused when `reason` holds a collection of more elements than a count can state.
     pub fn new<K: Kind + Plain + Encode<Actors>>(reason: &K) -> Result<Self, EncodeError> {
-        Ok(Self { kind: KindId::of::<K>(), bytes: to_bytes(reason)? })
+        Ok(Self { name: K::NAME, kind: KindId::of::<K>(), bytes: to_bytes(reason)? })
     }
 
-    /// The fault whose reason is of the kind `kind`, written as `bytes`: for a host, handing on a fault a guest
-    /// returned (ADR-0015).
+    /// The fault whose reason is of the kind named `name`, of the id `kind`, written as `bytes`: for a fault that
+    /// crossed between a guest and its host, which may know no such kind (ADR-0015).
     #[must_use]
-    pub const fn of_parts(kind: KindId, bytes: Vec<u8>) -> Self {
-        Self { kind, bytes }
+    pub const fn of_parts(name: KindName, kind: KindId, bytes: Vec<u8>) -> Self {
+        Self { name, kind, bytes }
     }
 
     /// The bytes of the reason.
@@ -69,8 +74,16 @@ impl Fault {
     }
 
     /// The fault whose reason is the kind `K`, which holds nothing and so has no bytes.
-    pub(crate) fn bare<K: Kind + Plain>() -> Self {
-        Self { kind: KindId::of::<K>(), bytes: Vec::new() }
+    #[must_use]
+    pub const fn bare<K: Kind>() -> Self {
+        Self { name: K::NAME, kind: KindId::of::<K>(), bytes: Vec::new() }
+    }
+
+    /// The name of the reason's kind, as whoever made the fault wrote it: for a person to read, where [`Self::kind`]
+    /// says which kind it is.
+    #[must_use]
+    pub const fn name(&self) -> &KindName {
+        &self.name
     }
 
     /// The id of the reason's kind.
@@ -90,6 +103,14 @@ impl Fault {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// The name of the reason's kind and how many bytes the reason is, `aether.actor.false_send (0 bytes)`: what a log says
+/// of a fault whose kind the program reading it may not know.
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({} bytes)", self.name, self.bytes.len())
     }
 }
 
@@ -128,7 +149,7 @@ impl From<Unreadable> for Fault {
         // A reason that holds no collection always encodes.
         let bytes = to_bytes(&reason).unwrap_or_default();
 
-        Self { kind: KindId::of::<Unreadable>(), bytes }
+        Self { name: Unreadable::NAME, kind: KindId::of::<Unreadable>(), bytes }
     }
 }
 
@@ -154,7 +175,9 @@ impl From<EncodeError> for Fault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FalseSend;
     use aethereal_data::{Str, text};
+    use alloc::string::ToString;
 
     #[derive(Debug, PartialEq, Plain)]
     #[kind(name = "aether.test.file_missing")]
@@ -179,6 +202,19 @@ mod tests {
 
         assert_eq!(fault.read(&mut budget), Ok(Some(FileMissing { name: text!("map.bin") })));
         assert_eq!(fault.read::<FileLocked>(&mut budget), Ok(None));
+    }
+
+    #[test]
+    fn a_fault_prints_its_kinds_name_however_it_is_made() {
+        // Catches a way of making a fault that names another kind than its id does, which the log would then print, and
+        // a fault printed by an id nobody can look up.
+        let Ok(missing) = Fault::new(&FileMissing { name: text!("map.bin") }) else {
+            panic!("a short name encodes");
+        };
+
+        assert_eq!(missing.to_string(), "aether.test.file_missing (11 bytes)");
+        assert_eq!(Fault::bare::<FalseSend>().to_string(), "aether.actor.false_send (0 bytes)");
+        assert_eq!(Fault::from(DecodeError::InvalidBoolean(2)).to_string(), "aether.actor.unreadable (4 bytes)");
     }
 
     #[test]

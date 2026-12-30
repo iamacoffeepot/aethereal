@@ -153,7 +153,7 @@ impl Job for Share {
     const RUNNER: Runner = Runner::Compute;
 
     async fn run(self, job: &mut Running) -> Result<Drew, Fault> {
-        let shared = job.read_shared(&self.blob).ok_or_else(|| Fault::of_parts(KindId::of::<Self>(), Vec::new()))?;
+        let shared = job.read_shared(&self.blob).ok_or_else(Fault::bare::<Self>)?;
 
         Ok(Drew { capacity: count(shared.capacity()) })
     }
@@ -214,7 +214,7 @@ impl Builder {
                     let (doing, pool) = turn.split();
                     let mut text = pool.utf8(size(room));
                     text.push_str("ink");
-                    let text = doing.put_utf8(text).map_err(|_| Fault::of_parts(KindId::of::<Lent>(), Vec::new()))?;
+                    let text = doing.put_utf8(text).map_err(|_| Fault::bare::<Lent>())?;
                     self.texts.push(text);
                 }
                 Order::Lend { room, to } => {
@@ -291,7 +291,7 @@ fn put(turn: &mut Turn<'_, Builder>, room: u64) -> Result<Bytes, Fault> {
     let mut buffer = pool.buffer(size(room));
     buffer.extend_from_slice(&[7; 3]);
 
-    turn.put(buffer).map_err(|_| Fault::of_parts(KindId::of::<Lent>(), Vec::new()))
+    turn.put(buffer).map_err(|_| Fault::bare::<Lent>())
 }
 
 /// `value` as a `usize`.

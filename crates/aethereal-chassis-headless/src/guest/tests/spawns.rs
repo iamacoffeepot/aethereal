@@ -899,6 +899,8 @@ fn a_guest_spawns_a_child_from_its_kind_s_head_through_its_host() {
     };
     let why = fault.read::<echo::Unhatched>(&mut Budget::new(64));
     assert_eq!(why.ok().flatten().map(|unhatched| unhatched.why), Some(9), "refused for having no head");
+    // The guest's own kind, which its host holds no table of: its name crossed with it.
+    assert_eq!(fault.to_string(), "aether.guest.unhatched (8 bytes)");
     let Ok(publisher) = engine.publisher() else {
         panic!("the engine hands out its publisher once");
     };

@@ -35,9 +35,9 @@ impl Logged {
     pub fn of(step: u64, actor: &ActorName, entry: &Entry) -> Self {
         let (level, text) = match entry {
             Entry::Line { level, text } => (*level, text.clone()),
-            Entry::Failed(fault) => (Level::Error, format!("ended on a fault of kind {:?}", fault.kind())),
-            Entry::EndFailed(fault) => (Level::Error, format!("its closing turn faulted, kind {:?}", fault.kind())),
-            Entry::JobFaulted(fault) => (Level::Error, format!("a job faulted, kind {:?}", fault.kind())),
+            Entry::Failed(fault) => (Level::Error, format!("ended on the fault {fault}")),
+            Entry::EndFailed(fault) => (Level::Error, format!("its closing turn faulted: {fault}")),
+            Entry::JobFaulted(fault) => (Level::Error, format!("a job faulted: {fault}")),
             Entry::Dropped(name) => (Level::Warn, format!("a {name} was dropped on its way")),
             Entry::Unbrought(name) => (Level::Warn, format!("a {name} could not be brought as mail")),
             Entry::Unread(reason) => (Level::Warn, format!("mail did not read: {reason:?}")),

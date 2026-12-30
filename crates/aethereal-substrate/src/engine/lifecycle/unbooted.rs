@@ -29,13 +29,9 @@ impl fmt::Display for Unbooted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Quit(actor) => write!(f, "{} quit before the program started", Shown(actor)),
-            Self::Failed(actor, fault) => write!(
-                f,
-                "{} failed before the program started, with a fault of kind {:?}, {} bytes",
-                Shown(actor),
-                fault.kind(),
-                fault.bytes().len()
-            ),
+            Self::Failed(actor, fault) => {
+                write!(f, "{} failed before the program started, with the fault {fault}", Shown(actor))
+            }
         }
     }
 }

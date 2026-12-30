@@ -12,7 +12,7 @@ use aethereal_actor::{
 };
 use aethereal_actor::{Entry, actor};
 use aethereal_data::PathSegment;
-use aethereal_data::{Bound, Digest, Plain};
+use aethereal_data::{Bound, Digest, Kind, Plain};
 use std::any;
 use std::future;
 use std::mem;
@@ -69,7 +69,7 @@ impl Job for Fails {
     const RUNNER: Runner = Runner::Compute;
 
     async fn run(self, _: &mut Running) -> Result<Doubled, Fault> {
-        Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()))
+        Err(Fault::bare::<Self>())
     }
 }
 
@@ -179,9 +179,9 @@ impl Job for Digests {
     const RUNNER: Runner = Runner::Compute;
 
     async fn run(self, job: &mut Running) -> Result<Digested, Fault> {
-        let shared = job.read_shared(&self.blob).ok_or_else(|| Fault::of_parts(KindId::of::<Self>(), Vec::new()))?;
+        let shared = job.read_shared(&self.blob).ok_or_else(Fault::bare::<Self>)?;
         if shared.bytes() != job.read(&self.blob) {
-            return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
+            return Err(Fault::bare::<Self>());
         }
 
         Ok(Digested { hash: job.hash(&self.blob) })
@@ -314,7 +314,7 @@ impl Job for Bump {
                 job.take(handed)?;
                 Ok(Bumped { counters: Vec::new() })
             }
-            How::Faults | How::Leaves => Err(Fault::of_parts(KindId::of::<Self>(), Vec::new())),
+            How::Faults | How::Leaves => Err(Fault::bare::<Self>()),
         }
     }
 }
@@ -457,7 +457,7 @@ fn bump(turn: &mut Turn<'_, Worker>, how: How, which: &Which) -> Result<JobId, F
 
 /// Puts a blob, hashes it when `hashed`, and runs a `Digests` of it.
 fn digest(turn: &mut Turn<'_, Worker>, hashed: bool, which: &Which) -> Result<JobId, Fault> {
-    let blob = turn.put(DIGESTED.to_vec()).map_err(|_| Fault::of_parts(KindId::of::<Digests>(), Vec::new()))?;
+    let blob = turn.put(DIGESTED.to_vec()).map_err(|_| Fault::bare::<Digests>())?;
     if hashed {
         turn.hash(&blob);
     }
@@ -506,7 +506,7 @@ impl Worker {
             }
             What::Measure => {
                 let (Ok(blob), Ok(other)) = (turn.put(vec![1, 2, 3, 4]), turn.put(vec![100])) else {
-                    return Err(Fault::of_parts(KindId::of::<Measure>(), Vec::new()));
+                    return Err(Fault::bare::<Measure>());
                 };
                 let id = turn.run(&Measure { again: blob.clone(), blob, other }, &which)?;
                 self.kept.push(id);
@@ -514,19 +514,19 @@ impl Worker {
             }
             What::Hang => {
                 let Ok(blob) = turn.put(vec![1]) else {
-                    return Err(Fault::of_parts(KindId::of::<Hangs>(), Vec::new()));
+                    return Err(Fault::bare::<Hangs>());
                 };
                 turn.run(&Hangs { blob }, &which)?
             }
             What::Shrink | What::ShrinkBig => {
                 let Ok(blob) = turn.put(vec![1, 2, 3, 4]) else {
-                    return Err(Fault::of_parts(KindId::of::<Shrink>(), Vec::new()));
+                    return Err(Fault::bare::<Shrink>());
                 };
                 turn.run(&Shrink { blob, big: go.what == What::ShrinkBig }, &which)?
             }
             What::Ask => {
                 let Ok(mute) = turn.spawn::<Mute>(&(), which) else {
-                    return Err(Fault::of_parts(KindId::of::<Mute>(), Vec::new()));
+                    return Err(Fault::bare::<Mute>());
                 };
                 turn.to(mute).ask(&Wait, &Which { at: go.at })?;
                 return Ok(());
@@ -545,7 +545,7 @@ impl Worker {
                 for id in self.kept.drain(..) {
                     turn.cancel(id);
                 }
-                return Err(Fault::of_parts(KindId::of::<Go>(), Vec::new()));
+                return Err(Fault::bare::<Go>());
             }
             What::Nest => {
                 let spawned = turn.spawn::<Failing>(&(), Which { at: go.at });
@@ -564,7 +564,7 @@ impl Worker {
             What::Unlinked => turn.run(&Unlinked, &which)?,
             What::FailTheTurn => {
                 turn.run(&Double { n: 0 }, &which)?;
-                return Err(Fault::of_parts(KindId::of::<Go>(), Vec::new()));
+                return Err(Fault::bare::<Go>());
             }
             What::Bump(how) => bump(turn, how, &which)?,
             What::BumpAndCancel => {
@@ -678,7 +678,7 @@ impl Failing {
     fn begin(which: Which, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.run(&Unlinked, &which)?;
 
-        Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()))
+        Err(Fault::bare::<Self>())
     }
 
     #[answer]
@@ -791,7 +791,7 @@ impl Holding {
         for (id, of, job) in held.drain(..) {
             let sleeps = of.kind() == KindId::of::<Sleeps>();
             if sleeps {
-                job.finish.done(Produced::of(&Doubled { n: 7 }).map_err(|_| fault::<Waits>()));
+                job.finish.done(Produced::of(&Doubled { n: 7 }).map_err(|_| Fault::bare::<Waits>()));
             } else {
                 self.inline.start(id, of, job);
             }

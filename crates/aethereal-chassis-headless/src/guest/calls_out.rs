@@ -4,7 +4,7 @@ use super::ELSEWHERE_BIT;
 use super::answering::Answering;
 use super::replay::lying;
 
-use aethereal_actor::records::{Naming, Span, Spawning, refusal};
+use aethereal_actor::records::{self, Naming, Span, Spawning, refusal};
 use aethereal_actor::{
     BlobId, Cancels, Check, HolderSet, Proof, ProtocolId, RecentWire, Refused, Relying, SeatNumber, Seated,
 };
@@ -480,8 +480,8 @@ pub(super) fn blobs_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
         let Some(fault) = fault else {
             return Ok(());
         };
-        let mut bytes = fault.kind().plain_bytes().to_vec();
-        bytes.extend_from_slice(fault.bytes());
+        let mut bytes = Vec::with_capacity(records::fault_len(&fault));
+        records::write_fault(&mut bytes, &fault);
 
         write_guest(&mut caller, at, &bytes)
     })?;
