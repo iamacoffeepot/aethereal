@@ -127,6 +127,8 @@ fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewe
     StageViewerSnapshot {
         revision,
         stages: Vec::new(),
+        open_stages: Vec::new(),
+        active_stage_tab: None,
         registered: vec![sample_sculpt_spec(), sample_character_spec()],
         defaults: vec![
             ViewerDefaultEntry {
@@ -676,6 +678,161 @@ fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety()
     let sanitized = ctx.sanitized();
     assert_eq!(sanitized.summary.as_str(), "torso · Clay (3)");
     assert_eq!(sanitized.fields, vec![(Str::from_static("bone"), Str::from_static("torso"))]);
+
+    Ok(())
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end Stages launcher, multi-instance tabs, and 4-theme 2-viewport audit"
+)]
+fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme_audits() -> Result<(), Unheard> {
+    // Catches missing or clipped `Stages ▾` launcher button in `LensStrip`, broken `OpenStage` / `SelectStageTab` /
+    // `ControlStageTab` / `CloseStageTab` command emission from Desk, broken multi-instance tab disambiguation
+    // (`"Pong"`, `"Pong 2"`, `"Particle Sandbox"`), or contrast/overflow regressions across all 4 themes at `1280x720`
+    // and `1024x700` (Bloomery ADR-0009 Phase 2B).
+    use aethereal_bloomery_desk::AppStageNode;
+    use aethereal_bloomery_stage::{OpenStageTab, StageControl, StageInputKind, StageManifest, StageTabId};
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    harness.add_root::<ViewerProbe>(&(), ViewerProbeConfig)?;
+    let probe = harness.root::<ViewerProbe>();
+    run(&mut harness, 4);
+
+    let pong_kind = KindName::new("bloomery.pong");
+    let sandbox_kind = KindName::new("bloomery.sandbox");
+    let deployed_stages = vec![
+        StageManifest {
+            actor_kind: pong_kind.clone(),
+            label: Str::from_static("Pong"),
+            input: StageInputKind::Standalone,
+            supports_probe_pin: false,
+        },
+        StageManifest {
+            actor_kind: sandbox_kind.clone(),
+            label: Str::from_static("Particle Sandbox"),
+            input: StageInputKind::Standalone,
+            supports_probe_pin: false,
+        },
+    ];
+
+    let mut viewer_snap =
+        StageViewerSnapshot { revision: 1, stages: deployed_stages, ..StageViewerSnapshot::default() };
+    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
+    run(&mut harness, 6);
+
+    // 1. Open `Stages ▾` launcher in `LensStrip` and click `Pong`, `Pong`, and `Particle Sandbox`.
+    //    Simulate host `ViewerBridge` responding with the newly opened `OpenStageTab` entries via `StageViewerSync`.
+    let launcher_menu_prefix = DeskNode::LensStrip(LensStripNode::StagesLauncherItems).path().format_str();
+    let expected_launches = [
+        ("Pong", pong_kind.clone(), StageTabId(1)),
+        ("Pong", pong_kind.clone(), StageTabId(2)),
+        ("Particle Sandbox", sandbox_kind.clone(), StageTabId(3)),
+    ];
+    for (choice, kind, tab_id) in expected_launches {
+        click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::StagesLauncherBtn))?;
+        run(&mut harness, 2);
+        click_button_containing(&mut harness, desk, launcher_menu_prefix.as_str(), choice)?;
+        run(&mut harness, 4);
+        assert_eq!(
+            harness.state(probe)?.actions.last(),
+            Some(&StageViewerAction::OpenStage { pane: PaneId::PRIMARY, actor_kind: kind.clone() }),
+            "clicking `{choice}` in Stages ▾ must emit OpenStage"
+        );
+        for existing in &mut viewer_snap.open_stages {
+            existing.active = false;
+        }
+        viewer_snap.open_stages.push(OpenStageTab {
+            tab_id,
+            pane: PaneId::PRIMARY,
+            actor_kind: kind,
+            pin_name: tab_id.pin_name(),
+            title: Str::copy_str(choice),
+            summary: Str::from_static("Running"),
+            actions: Vec::new(),
+            paused: false,
+            tick: 0,
+            active: true,
+            fault_notice: None,
+        });
+        viewer_snap.active_stage_tab = Some(tab_id);
+        viewer_snap.revision += 1;
+        harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
+        run(&mut harness, 6);
+    }
+
+    let tabs = harness.state(desk)?.open_stage_tab_items();
+    assert_eq!(tabs.len(), 3, "expected 3 open standalone stage tabs");
+    assert_eq!(tabs[0].label.as_str(), "Pong");
+    assert_eq!(tabs[1].label.as_str(), "Pong 2");
+    assert_eq!(tabs[2].label.as_str(), "Particle Sandbox");
+    assert!(tabs[2].active, "most recently launched stage tab must be active");
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(3)));
+    assert!(harness.state(desk)?.show_app_stage_header(), "standalone stage tab must display contextual 42px header");
+
+    // 2. Toggle pause via the contextual `AppStage` header bar -> emits ControlStageTab(SetPaused(true)).
+    click_desk_node(&mut harness, desk, DeskNode::app_stage(AppStageNode::PauseBtn))?;
+    run(&mut harness, 4);
+    assert!(harness.state(desk)?.active_stage_paused(), "Pause button must pause the active standalone stage tab");
+    assert_eq!(
+        harness.state(probe)?.actions.last(),
+        Some(&StageViewerAction::ControlStageTab {
+            pane: PaneId::PRIMARY,
+            tab_id: StageTabId(3),
+            control: StageControl::SetPaused(true),
+        }),
+    );
+
+    // 3. Strict 4-theme `Screen::inspect` audits at BOTH desktop `1280x720` and compact `1024x700` viewports!
+    let themes = [
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
+    ];
+    for (viewport_label, width, height) in [("1280x720", 1280_u32, 720_u32), ("1024x700", 1024_u32, 700_u32)] {
+        harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
+        run(&mut harness, 3);
+        for (theme_name, theme_btn) in themes {
+            click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+            run(&mut harness, 2);
+            click_desk_node(&mut harness, desk, DeskNode::SettingsModal(theme_btn))?;
+            run(&mut harness, 2);
+            click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
+            run(&mut harness, 2);
+            let report = inspect(&mut harness, desk)?;
+            assert_clean_audit(
+                &report,
+                &format!("Stages launcher + 3 standalone stage tabs ({theme_name}, {viewport_label})"),
+            );
+        }
+    }
+
+    // 4. Click `"Pong 2"` tab -> emits SelectStageTab(StageTabId(2)) and focuses tab 2.
+    let stage_tabs_prefix = DeskNode::LensStrip(LensStripNode::LensStageTabsRow).path().format_str();
+    click_button_containing(&mut harness, desk, stage_tabs_prefix.as_str(), "Pong 2")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(2)));
+    assert_eq!(
+        harness.state(probe)?.actions.last(),
+        Some(&StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: StageTabId(2) }),
+    );
+
+    // 5. Sync host close of tab 2 -> Desk cleanly falls back to tab 1 (`"Pong"`).
+    viewer_snap.open_stages.retain(|t| t.tab_id != StageTabId(2));
+    for tab in &mut viewer_snap.open_stages {
+        tab.active = tab.tab_id == StageTabId(1);
+    }
+    viewer_snap.active_stage_tab = Some(StageTabId(1));
+    viewer_snap.revision += 1;
+    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap })?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.open_stage_tab_items().len(), 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(1)));
 
     Ok(())
 }

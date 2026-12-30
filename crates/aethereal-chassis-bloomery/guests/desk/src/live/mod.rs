@@ -307,6 +307,19 @@ impl Desk {
 
     /// Sets the active stage's pause/input-gate state via [`StageBus`].
     pub fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let crate::items::StageLens::StageTab(tab_id) = self.active_lens {
+            if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
+                tab.paused = paused;
+            }
+            return self.send_stage_command(
+                &StageBusCommand::Viewer(aethereal_bloomery_stage::StageViewerAction::ControlStageTab {
+                    pane: aethereal_bloomery_stage::PaneId::PRIMARY,
+                    tab_id,
+                    control: aethereal_bloomery_stage::StageControl::SetPaused(paused),
+                }),
+                turn,
+            );
+        }
         let active = self.active_stage_id();
         if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
             state.paused = paused;
@@ -316,7 +329,7 @@ impl Desk {
 
     /// Notifies [`StageBus`] when an opaque center-stage overlay covers or reveals the back-layer void backdrop.
     pub fn sync_backdrop_visibility(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let visible = !self.has_stage_well_overlay();
+        let visible = !self.has_stage_well_overlay() && !self.is_standalone_stage_tab_active();
         if self.backdrop_visible == visible {
             return Ok(());
         }

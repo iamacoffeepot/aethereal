@@ -978,9 +978,11 @@ impl Desk {
                 self.drawer_cache.stage_upgrades.clear_porting(project);
             }
         }
+        let prev_active_stage_tab = self.stage_hub.viewer.active_stage_tab;
         self.apply_project_roster(&snapshot.project_roster);
         self.stage_hub = snapshot;
         self.reconcile_playable_app_tabs(prev_stage, turn)?;
+        self.reconcile_standalone_stage_tabs(prev_active_stage_tab, turn)?;
         let next_git_pull = self.active_git_remote().filter(|remote| {
             remote.last_direction == Some(aethereal_bloomery_stage::GitSyncDirection::Pull)
                 && remote.last_bloomery_commit != prev_git_commit

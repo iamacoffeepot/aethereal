@@ -11,8 +11,8 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    ProjectId, ProjectRosterState, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageId, StageRect,
-    StageState, WorkerPhase,
+    PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageControl,
+    StageId, StageRect, StageState, StageViewerAction, WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -46,7 +46,9 @@ impl Desk {
 
     #[must_use]
     pub fn listen_stage_click(&self) -> bool {
-        self.state.visibility() == Visibility::Open && !self.is_on_void() && !self.has_stage_well_overlay()
+        self.state.visibility() == Visibility::Open
+            && (!self.is_on_void() || self.is_standalone_stage_tab_active())
+            && !self.has_stage_well_overlay()
     }
 
     #[must_use]
@@ -82,11 +84,17 @@ impl Desk {
 
     #[must_use]
     pub fn active_stage_tick(&self) -> u64 {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return tab.tick;
+        }
         self.active_stage_state().map_or(0, |state| state.tick)
     }
 
     #[must_use]
     pub fn active_stage_summary(&self) -> &str {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return tab.summary.as_str();
+        }
         self.active_stage_state().map_or("", |state| state.summary.as_str())
     }
 
@@ -210,6 +218,9 @@ impl Desk {
 
     #[must_use]
     pub fn active_stage_paused(&self) -> bool {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return tab.paused;
+        }
         self.active_stage_state().is_some_and(|state| state.paused)
     }
 
@@ -233,6 +244,9 @@ impl Desk {
 
     #[must_use]
     pub fn active_stage_title(&self) -> Str {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return tab.title.clone();
+        }
         stage_display_name(self.active_stage_id(), &self.stage_hub.stages)
     }
 
@@ -250,11 +264,17 @@ impl Desk {
         self.active_lens == StageLens::App && self.has_open_app_tab()
     }
 
+    /// Whether a closable standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) is currently focused in the center well.
+    #[must_use]
+    pub fn is_standalone_stage_tab_active(&self) -> bool {
+        self.active_standalone_stage_tab().is_some()
+    }
+
     /// Whether the contextual 42px runnable App header bar (`Pause`, `Step`, `Record`, `Play`, stage actions) is
     /// visible above the live Board-layer app (hidden automatically in full-bleed `F1` Play Mode).
     #[must_use]
     pub fn show_app_stage_header(&self) -> bool {
-        self.is_app_lens_active() && self.show_stage_lens_strip()
+        (self.is_app_lens_active() || self.is_standalone_stage_tab_active()) && self.show_stage_lens_strip()
     }
 
     /// Whether the center well is wide enough to show the secondary status/summary readout beside the title.
@@ -284,6 +304,14 @@ impl Desk {
     /// Custom stage actions offered by the active runnable App for its 42px header bar.
     #[must_use]
     pub fn active_stage_action_items(&self) -> Vec<AppActionItem> {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return tab
+                .actions
+                .iter()
+                .enumerate()
+                .map(|(index, action)| AppActionItem { id: index as u64, label: action.label.clone() })
+                .collect();
+        }
         let Some(state) = self.active_stage_state() else {
             return Vec::new();
         };
@@ -298,6 +326,9 @@ impl Desk {
     /// Whether the active runnable App exposes any custom stage action buttons in its header bar.
     #[must_use]
     pub fn has_active_stage_actions(&self) -> bool {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return !tab.actions.is_empty();
+        }
         self.active_stage_state().is_some_and(|state| !state.actions.is_empty())
     }
 
@@ -318,6 +349,16 @@ impl Desk {
         match self.active_lens {
             StageLens::Empty => project_label,
             StageLens::App => text!("{} / App", project_label.as_str()),
+            StageLens::StageTab(tab_id) => {
+                let stage_label = self
+                    .stage_hub
+                    .viewer
+                    .open_stages
+                    .iter()
+                    .find(|tab| tab.tab_id == tab_id)
+                    .map_or("Stage", |tab| tab.title.as_str());
+                text!("{} / {}", project_label.as_str(), stage_label)
+            }
             StageLens::Swarm => text!("{} / Swarm", project_label.as_str()),
             StageLens::Review { .. } | StageLens::SwarmReview => text!("{} / Review", project_label.as_str()),
             StageLens::Agent { .. } => text!("{} / Agent", project_label.as_str()),
@@ -348,6 +389,7 @@ impl Desk {
     #[must_use]
     pub fn has_any_instanced_lens_tab(&self) -> bool {
         self.has_open_app_tab()
+            || self.has_open_stage_tabs()
             || self.has_open_swarm_tab()
             || self.has_open_review_tab()
             || self.has_open_agent_stage_tab()
@@ -482,6 +524,23 @@ impl Desk {
 
     /// Dispatches one custom `StageAction` clicked in the runnable App tab's 42px header bar.
     pub fn trigger_active_stage_action(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        if let StageLens::StageTab(tab_id) = self.active_lens {
+            let action_id = usize::try_from(index)
+                .ok()
+                .and_then(|idx| self.active_standalone_stage_tab()?.actions.get(idx))
+                .map(|action| action.id.clone());
+            let Some(action_id) = action_id else {
+                return Ok(());
+            };
+            return self.send_stage_command(
+                &StageBusCommand::Viewer(StageViewerAction::ControlStageTab {
+                    pane: PaneId::PRIMARY,
+                    tab_id,
+                    control: StageControl::TriggerAction(action_id),
+                }),
+                turn,
+            );
+        }
         let Some(project) = self.active_stage_id().project() else {
             return Ok(());
         };
@@ -495,8 +554,12 @@ impl Desk {
     /// Switches [`Desk::active_lens`], coordinating file-viewer activation/suspension and stage-rect synchronization.
     pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let was_file = self.active_lens == StageLens::File;
+        let was_stage_tab = matches!(self.active_lens, StageLens::StageTab(_));
+        let next_is_stage_tab = matches!(next, StageLens::StageTab(_));
         self.active_lens = next;
-        if was_file && next != StageLens::File {
+        if (was_file && next != StageLens::File && !next_is_stage_tab)
+            || (was_stage_tab && !next_is_stage_tab && next != StageLens::File)
+        {
             self.notify_viewer_deactivate(turn)?;
         } else if next == StageLens::File {
             self.notify_viewer_open_active_file(turn)?;
@@ -930,6 +993,21 @@ impl Desk {
     }
 
     pub fn step_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let StageLens::StageTab(tab_id) = self.active_lens {
+            self.set_stage_paused(true, turn)?;
+            self.send_stage_command(
+                &StageBusCommand::Viewer(StageViewerAction::ControlStageTab {
+                    pane: PaneId::PRIMARY,
+                    tab_id,
+                    control: StageControl::StepFrames(count),
+                }),
+                turn,
+            )?;
+            if self.recording.active {
+                self.record_step_frame(text!("step +{count}"), turn)?;
+            }
+            return Ok(());
+        }
         let StageId::Project(project) = self.active_stage_id() else {
             return Ok(());
         };

@@ -8,11 +8,11 @@ use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, BuiltinViewer,
-    CostEntrySummary, CostProofTier, CostSummary, FileExtension, HeadRef, MergeStatus, PatchDiffStats, ProjectId,
-    QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus, StageBusCommand,
-    StageHubSnapshot, StageId, StageState, StageViewerAction, SteeringCadence, TrajectoryPhase, ViewerCandidate,
-    ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob, WorkerPhase, apply_stage_agent_action,
-    apply_stage_git_action, apply_stage_swarm_action,
+    CostEntrySummary, CostProofTier, CostSummary, FileExtension, HeadRef, MergeStatus, OpenStageTab, PatchDiffStats,
+    ProjectId, QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus,
+    StageBusCommand, StageControl, StageHubSnapshot, StageId, StageState, StageTabId, StageViewerAction,
+    SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
+    WorkerPhase, apply_stage_agent_action, apply_stage_git_action, apply_stage_swarm_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -333,6 +333,82 @@ impl Desk {
             StageViewerAction::DeactivatePane { pane } => {
                 if self.stage_hub.viewer.active_target.as_ref().is_some_and(|active| active.pane == *pane) {
                     self.stage_hub.viewer.active_target = None;
+                }
+                for tab in &mut self.stage_hub.viewer.open_stages {
+                    if tab.pane == *pane {
+                        tab.active = false;
+                    }
+                }
+                self.stage_hub.viewer.active_stage_tab = None;
+            }
+            StageViewerAction::OpenStage { pane, actor_kind } => {
+                let Some(manifest) = self
+                    .stage_hub
+                    .viewer
+                    .stages
+                    .iter()
+                    .find(|stage| stage.actor_kind == *actor_kind && stage.is_standalone())
+                    .cloned()
+                else {
+                    return;
+                };
+                for tab in &mut self.stage_hub.viewer.open_stages {
+                    if tab.pane == *pane {
+                        tab.active = false;
+                    }
+                }
+                let next_id = self
+                    .stage_hub
+                    .viewer
+                    .open_stages
+                    .iter()
+                    .map(|tab| tab.tab_id.0)
+                    .max()
+                    .map_or(StageTabId::FIRST, |max_id| StageTabId(max_id.saturating_add(1)));
+                self.stage_hub.viewer.open_stages.push(OpenStageTab {
+                    tab_id: next_id,
+                    pane: *pane,
+                    actor_kind: actor_kind.clone(),
+                    pin_name: next_id.pin_name(),
+                    title: manifest.label,
+                    summary: Str::from_static("Running"),
+                    actions: Vec::new(),
+                    paused: false,
+                    tick: 0,
+                    active: true,
+                    fault_notice: None,
+                });
+                self.stage_hub.viewer.active_stage_tab = Some(next_id);
+                self.stage_hub.viewer.active_slot = None;
+            }
+            StageViewerAction::SelectStageTab { pane, tab_id } => {
+                if self.stage_hub.viewer.open_stages.iter().any(|tab| tab.tab_id == *tab_id) {
+                    for tab in &mut self.stage_hub.viewer.open_stages {
+                        if tab.pane == *pane {
+                            tab.active = tab.tab_id == *tab_id;
+                        }
+                    }
+                    self.stage_hub.viewer.active_stage_tab = Some(*tab_id);
+                    self.stage_hub.viewer.active_slot = None;
+                }
+            }
+            StageViewerAction::CloseStageTab { pane, tab_id } => {
+                self.stage_hub.viewer.open_stages.retain(|tab| !(tab.pane == *pane && tab.tab_id == *tab_id));
+                if self.stage_hub.viewer.active_stage_tab == Some(*tab_id) {
+                    self.stage_hub.viewer.active_stage_tab = None;
+                }
+            }
+            StageViewerAction::ControlStageTab { pane: _, tab_id, control } => {
+                if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+                    match control {
+                        StageControl::SetPaused(paused) => tab.paused = *paused,
+                        StageControl::StepFrames(count) => {
+                            tab.paused = true;
+                            tab.tick = tab.tick.saturating_add(u64::from(*count));
+                        }
+                        StageControl::SetActive(active) => tab.active = *active,
+                        StageControl::TriggerAction(_) | StageControl::SetThemeDark(_) => {}
+                    }
                 }
             }
             StageViewerAction::RegisterSpecs { specs } => {

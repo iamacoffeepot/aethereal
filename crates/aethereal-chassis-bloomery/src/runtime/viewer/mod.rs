@@ -33,11 +33,12 @@ use aethereal_bloomery_journal::{
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
 };
 use aethereal_bloomery_stage::{
-    ACTIVE_STAGES, BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbePin,
-    ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageManifest,
-    StageRect, StageSet, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
-    StageViewerSync, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher,
-    ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetRef, read_stage_manifest,
+    ACTIVE_STAGES, BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId,
+    ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
+    StageAction, StageActor, StageBus, StageControl, StageManifest, StageRect, StageSet, StageTabId, StageViewerAction,
+    StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge,
+    ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
+    ViewerTargetRef, read_stage_manifest,
 };
 use aethereal_bloomery_tree::{Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_data::{
@@ -158,11 +159,13 @@ pub struct ProbingViewerPin {
     pub request_id: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.board_op")]
 pub enum BoardOp {
-    Pin(ViewerSlotKey),
-    Unpin(ViewerSlotKey),
+    Pin(StageTabId),
+    Unpin(StageTabId),
+    PinStageTab(StageTabId),
+    UnpinStageTab(StageTabId),
 }
 
 /// Key identifying one open file tab inside a pane.
@@ -178,6 +181,7 @@ struct OpenFileKey {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.open_file_entry")]
 struct OpenFileEntry {
+    tab_id: StageTabId,
     head: HeadRef,
     inspected: InspectedTarget,
     selected: ViewerKind,
@@ -202,12 +206,21 @@ struct ActivePaneFile {
     key: OpenFileKey,
 }
 
-/// Currently active viewer actor slot in one pane.
+/// Currently active file viewer actor tab in one pane.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.active_pane_slot")]
 struct ActivePaneSlot {
     pane: PaneId,
-    slot: ViewerSlotKey,
+    tab_id: StageTabId,
+    kind: KindName,
+}
+
+/// Currently active standalone Stage tab in one pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.active_pane_stage_tab")]
+struct ActivePaneStageTab {
+    pane: PaneId,
+    tab_id: StageTabId,
 }
 
 /// Pending asynchronous target-inspection request.
@@ -221,7 +234,7 @@ struct InspectJob {
     activate: bool,
 }
 
-/// Lifecycle phase of one warm `CorkBoard` viewer actor slot.
+/// Lifecycle phase of one per-tab `CorkBoard` file viewer actor.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.warm_slot_phase")]
 enum WarmSlotPhase {
@@ -230,7 +243,7 @@ enum WarmSlotPhase {
     Ready { actor: ProtocolRef<ViewerActor>, actor_path: ActorPath },
 }
 
-/// Currently loaded target inside a warm viewer slot.
+/// Currently loaded target inside a per-tab file viewer actor.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.loaded_target")]
 struct LoadedTarget {
@@ -240,16 +253,45 @@ struct LoadedTarget {
     target: ViewerTargetRef,
 }
 
-/// State of one warm `CorkBoard` viewer actor keyed by [`ViewerSlotKey`].
+/// Per-tab `CorkBoard` file viewer actor instance keyed by [`StageTabId`] (Bloomery ADR-0009: 1 tab = 1 actor).
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.warm_slot")]
 struct WarmSlot {
-    key: ViewerSlotKey,
+    tab_id: StageTabId,
+    pane: PaneId,
+    kind: KindName,
     pin_name: PinName,
     phase: WarmSlotPhase,
     active: bool,
     loaded: Option<LoadedTarget>,
     desired: Option<LoadedTarget>,
+}
+
+/// Lifecycle phase of one standalone `CorkBoard` Stage tab actor (`type Input = ()`).
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.viewer_bridge.standalone_stage_phase")]
+enum StandaloneStagePhase {
+    Pinning,
+    WaitingAttach { actor_path: ActorPath },
+    Ready { actor: ProtocolRef<StageActor>, actor_path: ActorPath },
+}
+
+/// One open standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) owning its own `CorkBoard` actor instance.
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.viewer_bridge.standalone_stage_record")]
+struct StandaloneStageRecord {
+    tab_id: StageTabId,
+    pane: PaneId,
+    actor_kind: KindName,
+    pin_name: PinName,
+    phase: StandaloneStagePhase,
+    title: Str,
+    summary: Str,
+    actions: Vec<StageAction>,
+    paused: bool,
+    tick: u64,
+    active: bool,
+    fault_notice: Option<Str>,
 }
 
 /// Attached viewer actor received from `StageBus` before `BoardReply::Pinned` completed (or vice versa).
@@ -259,6 +301,22 @@ struct PendingAttach {
     pin_name: PinName,
     actor: ProtocolRef<ViewerActor>,
     path: ActorPath,
+}
+
+/// Attached standalone `StageActor` received from `StageBus` before `BoardReply::Pinned` completed.
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.viewer_bridge.pending_stage_attach")]
+struct PendingStageAttach {
+    actor: ProtocolRef<StageActor>,
+    path: ActorPath,
+}
+
+/// Live state report received from an unbound `StageActor` before `BoardReply::Pinned` matched its `ActorPath`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.pending_stage_report")]
+struct PendingStageReport {
+    path: ActorPath,
+    report: PublishStageState,
 }
 
 /// Viewport state stored inside [`ViewerBridgeState`].
@@ -307,15 +365,26 @@ struct ViewerBridgeState {
     deployed_stages: Vec<StageManifest>,
     queued_opens: Vec<InspectJob>,
     next_job_id: u64,
+    next_tab_id: StageTabId,
     inspect_jobs: BTreeMap<u64, InspectJob>,
     open_files: Vec<OpenFileRecord>,
     active_files: Vec<ActivePaneFile>,
     active_slots: Vec<ActivePaneSlot>,
     warm_slots: Vec<WarmSlot>,
+    stage_tabs: Vec<StandaloneStageRecord>,
+    active_stage_tabs: Vec<ActivePaneStageTab>,
     pending_attaches: Vec<PendingAttach>,
+    pending_stage_attaches: Vec<PendingStageAttach>,
+    pending_stage_reports: Vec<PendingStageReport>,
 }
 
 impl ViewerBridgeState {
+    fn alloc_tab_id(&mut self) -> StageTabId {
+        let id = self.next_tab_id;
+        self.next_tab_id = id.next();
+        id
+    }
+
     fn get_open_file(&self, key: &OpenFileKey) -> Option<&OpenFileEntry> {
         self.open_files.iter().find(|rec| &rec.key == key).map(|rec| &rec.entry)
     }
@@ -353,34 +422,65 @@ impl ViewerBridgeState {
         self.active_files.retain(|item| item.pane != pane);
     }
 
-    fn get_active_slot(&self, pane: PaneId) -> Option<&ViewerSlotKey> {
-        self.active_slots.iter().find(|item| item.pane == pane).map(|item| &item.slot)
+    fn get_active_slot(&self, pane: PaneId) -> Option<&ActivePaneSlot> {
+        self.active_slots.iter().find(|item| item.pane == pane)
     }
 
-    fn set_active_slot(&mut self, pane: PaneId, slot: ViewerSlotKey) {
+    fn set_active_slot(&mut self, pane: PaneId, tab_id: StageTabId, kind: KindName) {
         if let Some(existing) = self.active_slots.iter_mut().find(|item| item.pane == pane) {
-            existing.slot = slot;
+            existing.tab_id = tab_id;
+            existing.kind = kind;
         } else {
-            self.active_slots.push(ActivePaneSlot { pane, slot });
+            self.active_slots.push(ActivePaneSlot { pane, tab_id, kind });
         }
     }
 
-    fn remove_active_slot(&mut self, pane: PaneId) -> Option<ViewerSlotKey> {
+    fn remove_active_slot(&mut self, pane: PaneId) -> Option<StageTabId> {
         let idx = self.active_slots.iter().position(|item| item.pane == pane)?;
-        Some(self.active_slots.swap_remove(idx).slot)
+        Some(self.active_slots.swap_remove(idx).tab_id)
     }
 
-    fn get_warm_slot(&self, key: &ViewerSlotKey) -> Option<&WarmSlot> {
-        self.warm_slots.iter().find(|slot| &slot.key == key)
+    fn get_warm_slot(&self, tab_id: StageTabId) -> Option<&WarmSlot> {
+        self.warm_slots.iter().find(|slot| slot.tab_id == tab_id)
     }
 
-    fn get_warm_slot_mut(&mut self, key: &ViewerSlotKey) -> Option<&mut WarmSlot> {
-        self.warm_slots.iter_mut().find(|slot| &slot.key == key)
+    fn get_warm_slot_mut(&mut self, tab_id: StageTabId) -> Option<&mut WarmSlot> {
+        self.warm_slots.iter_mut().find(|slot| slot.tab_id == tab_id)
     }
 
-    fn remove_warm_slot(&mut self, key: &ViewerSlotKey) -> Option<WarmSlot> {
-        let idx = self.warm_slots.iter().position(|slot| &slot.key == key)?;
+    fn remove_warm_slot(&mut self, tab_id: StageTabId) -> Option<WarmSlot> {
+        let idx = self.warm_slots.iter().position(|slot| slot.tab_id == tab_id)?;
         Some(self.warm_slots.swap_remove(idx))
+    }
+
+    fn get_active_stage_tab(&self, pane: PaneId) -> Option<StageTabId> {
+        self.active_stage_tabs.iter().find(|item| item.pane == pane).map(|item| item.tab_id)
+    }
+
+    fn set_active_stage_tab(&mut self, pane: PaneId, tab_id: StageTabId) {
+        if let Some(existing) = self.active_stage_tabs.iter_mut().find(|item| item.pane == pane) {
+            existing.tab_id = tab_id;
+        } else {
+            self.active_stage_tabs.push(ActivePaneStageTab { pane, tab_id });
+        }
+    }
+
+    fn remove_active_stage_tab(&mut self, pane: PaneId) -> Option<StageTabId> {
+        let idx = self.active_stage_tabs.iter().position(|item| item.pane == pane)?;
+        Some(self.active_stage_tabs.swap_remove(idx).tab_id)
+    }
+
+    fn get_stage_tab(&self, tab_id: StageTabId) -> Option<&StandaloneStageRecord> {
+        self.stage_tabs.iter().find(|item| item.tab_id == tab_id)
+    }
+
+    fn get_stage_tab_mut(&mut self, tab_id: StageTabId) -> Option<&mut StandaloneStageRecord> {
+        self.stage_tabs.iter_mut().find(|item| item.tab_id == tab_id)
+    }
+
+    fn remove_stage_tab(&mut self, tab_id: StageTabId) -> Option<StandaloneStageRecord> {
+        let idx = self.stage_tabs.iter().position(|item| item.tab_id == tab_id)?;
+        Some(self.stage_tabs.remove(idx))
     }
 }
 
@@ -481,17 +581,26 @@ impl<D: DefaultPins> ViewerBridge<D> {
     ) -> Result<(), Fault> {
         let key = OpenFileKey { pane: job.pane, stage: job.stage, path: job.path.clone() };
         let resolution = self.state.registry.resolve(&self.state.prefs, job.stage, &job.path, &inspected);
-        let prev_selected = self.state.get_open_file(&key).map(|entry| entry.selected.clone());
-        let prev_target = self.state.get_open_file(&key).and_then(|entry| entry.target);
+        let prev_entry = self.state.get_open_file(&key).cloned();
+        let prev_target = prev_entry.as_ref().and_then(|entry| entry.target);
+        let prev_selected = prev_entry.as_ref().map(|entry| entry.selected.clone());
+        let prev_tab_id = prev_entry.as_ref().map(|entry| entry.tab_id);
         let fault_notice = if prev_target == target {
-            self.state.get_open_file(&key).and_then(|entry| entry.fault_notice.clone())
+            prev_entry.as_ref().and_then(|entry| entry.fault_notice.clone())
         } else {
             None
+        };
+
+        let switched_actor_kind = prev_selected.as_ref().is_some_and(|old| *old != resolution.selected);
+        let tab_id = match prev_tab_id {
+            Some(existing) if !switched_actor_kind => existing,
+            _ => self.state.alloc_tab_id(),
         };
 
         self.state.upsert_open_file(
             key.clone(),
             OpenFileEntry {
+                tab_id,
                 head: job.head,
                 inspected,
                 selected: resolution.selected,
@@ -501,22 +610,26 @@ impl<D: DefaultPins> ViewerBridge<D> {
             },
         );
 
+        if switched_actor_kind {
+            if let Some(old_tab_id) = prev_tab_id {
+                self.force_unpin_slot(old_tab_id, turn)?;
+            }
+        }
+
         let is_active_in_pane = self.state.get_active_file(job.pane) == Some(&key);
         if job.activate {
+            self.suspend_active_stage_tab(job.pane, turn)?;
             self.state.set_active_file(job.pane, key);
             self.activate_pane_target(job.pane, turn)?;
         } else if is_active_in_pane && prev_target != target {
             self.activate_pane_target(job.pane, turn)?;
         }
 
-        if let Some(ViewerKind::Actor(old_kind)) = prev_selected {
-            self.unpin_slot_if_unused(ViewerSlotKey::new(job.pane, old_kind), turn)?;
-        }
-
         self.publish_snapshot(turn)
     }
 
     fn activate_pane_target(&mut self, pane: PaneId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.suspend_active_stage_tab(pane, turn)?;
         let Some(active_key) = self.state.get_active_file(pane).cloned() else {
             self.suspend_active_slot(pane, turn)?;
             return Ok(());
@@ -531,10 +644,10 @@ impl<D: DefaultPins> ViewerBridge<D> {
             return Ok(());
         };
 
-        let slot_key = ViewerSlotKey::new(pane, actor_kind);
+        let tab_id = entry.tab_id;
         if let Some(prev_slot) = self.state.get_active_slot(pane).cloned() {
-            if prev_slot != slot_key {
-                self.set_slot_active(&prev_slot, false, turn)?;
+            if prev_slot.tab_id != tab_id {
+                self.set_slot_active(prev_slot.tab_id, false, turn)?;
             }
         }
 
@@ -545,16 +658,16 @@ impl<D: DefaultPins> ViewerBridge<D> {
             target,
         });
 
-        self.state.set_active_slot(pane, slot_key.clone());
+        self.state.set_active_slot(pane, tab_id, actor_kind.clone());
 
-        if let Some(existing) = self.state.get_warm_slot_mut(&slot_key) {
+        if let Some(existing) = self.state.get_warm_slot_mut(tab_id) {
             existing.active = true;
             existing.desired = desired;
-            self.sync_warm_slot(&slot_key, turn)?;
+            self.sync_warm_slot(tab_id, turn)?;
             return Ok(());
         }
 
-        let pin_name = slot_key.pin_name();
+        let pin_name = tab_id.pin_name();
         let initial_phase =
             if let Some(idx) = self.state.pending_attaches.iter().position(|item| item.pin_name == pin_name) {
                 let pending = self.state.pending_attaches.swap_remove(idx);
@@ -565,7 +678,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
         let needs_pin = matches!(initial_phase, WarmSlotPhase::Pinning);
         self.state.warm_slots.push(WarmSlot {
-            key: slot_key.clone(),
+            tab_id,
+            pane,
+            kind: actor_kind.clone(),
             pin_name: pin_name.clone(),
             phase: initial_phase,
             active: true,
@@ -574,29 +689,23 @@ impl<D: DefaultPins> ViewerBridge<D> {
         });
 
         if needs_pin {
-            let request =
-                PinScreen { name: pin_name, kind: slot_key.kind.clone(), layer: Some(PinLayer::Board), at: None };
-            turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::Pin(slot_key))?;
+            let request = PinScreen { name: pin_name, kind: actor_kind, layer: Some(PinLayer::Board), at: None };
+            turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::Pin(tab_id))?;
         } else {
-            self.sync_warm_slot(&slot_key, turn)?;
+            self.sync_warm_slot(tab_id, turn)?;
         }
         Ok(())
     }
 
     fn suspend_active_slot(&mut self, pane: PaneId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(slot_key) = self.state.remove_active_slot(pane) {
-            self.set_slot_active(&slot_key, false, turn)?;
+        if let Some(tab_id) = self.state.remove_active_slot(pane) {
+            self.set_slot_active(tab_id, false, turn)?;
         }
         Ok(())
     }
 
-    fn set_slot_active(
-        &mut self,
-        slot_key: &ViewerSlotKey,
-        active: bool,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if let Some(slot) = self.state.get_warm_slot_mut(slot_key) {
+    fn set_slot_active(&mut self, tab_id: StageTabId, active: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(slot) = self.state.get_warm_slot_mut(tab_id) {
             let changed = slot.active != active;
             slot.active = active;
             if changed {
@@ -608,9 +717,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    fn sync_warm_slot(&mut self, slot_key: &ViewerSlotKey, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn sync_warm_slot(&mut self, tab_id: StageTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let viewport = self.state.viewport.as_option();
-        let Some(slot) = self.state.get_warm_slot(slot_key) else {
+        let Some(slot) = self.state.get_warm_slot(tab_id) else {
             return Ok(());
         };
         let WarmSlotPhase::Ready { actor, .. } = &slot.phase else {
@@ -618,6 +727,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         };
         let actor = *actor;
         let active = slot.active;
+        let actor_kind = slot.kind.clone();
         let needs_open = slot.desired.is_some() && slot.desired != slot.loaded;
         let desired = slot.desired.clone();
 
@@ -629,7 +739,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 let saved_bytes = self
                     .state
                     .prefs
-                    .saved_state(target.stage, &target.path, &slot_key.kind)
+                    .saved_state(target.stage, &target.path, &actor_kind)
                     .and_then(|raw| turn.put(raw).ok());
                 turn.to(actor).send(&OpenTarget {
                     head: target.head.clone(),
@@ -637,7 +747,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     target: target.target,
                     saved_state: saved_bytes,
                 })?;
-                if let Some(slot_mut) = self.state.get_warm_slot_mut(slot_key) {
+                if let Some(slot_mut) = self.state.get_warm_slot_mut(tab_id) {
                     slot_mut.loaded = Some(target);
                 }
             }
@@ -645,40 +755,25 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    fn unpin_slot_if_unused(&mut self, slot_key: ViewerSlotKey, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let still_referenced =
-            self.state.open_files.iter().any(|rec| {
-                rec.key.pane == slot_key.pane && rec.entry.selected == ViewerKind::Actor(slot_key.kind.clone())
-            });
-        if still_referenced {
-            return Ok(());
-        }
-        self.force_unpin_slot(slot_key, turn)
-    }
-
-    fn force_unpin_slot(&mut self, slot_key: ViewerSlotKey, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.state.get_active_slot(slot_key.pane) == Some(&slot_key) {
-            self.state.remove_active_slot(slot_key.pane);
-        }
-        if let Some(removed) = self.state.remove_warm_slot(&slot_key) {
+    fn force_unpin_slot(&mut self, tab_id: StageTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.state.active_slots.retain(|item| item.tab_id != tab_id);
+        if let Some(removed) = self.state.remove_warm_slot(tab_id) {
             let unpin = UnpinScreen { name: removed.pin_name };
-            turn.to(path::<CorkBoard<D>>(())).ask(&unpin, &BoardOp::Unpin(slot_key))?;
+            turn.to(path::<CorkBoard<D>>(())).ask(&unpin, &BoardOp::Unpin(tab_id))?;
         }
         Ok(())
     }
 
     fn fallback_slot_to_builtin<S: aethereal_actor::Guard<Self>>(
         &mut self,
-        slot_key: &ViewerSlotKey,
+        tab_id: StageTabId,
         notice: &Str,
         turn: &mut Turn<'_, Self, S>,
     ) -> Result<(), Fault> {
-        self.state.remove_warm_slot(slot_key);
-        if self.state.get_active_slot(slot_key.pane) == Some(slot_key) {
-            self.state.remove_active_slot(slot_key.pane);
-        }
+        self.state.remove_warm_slot(tab_id);
+        self.state.active_slots.retain(|item| item.tab_id != tab_id);
         for rec in &mut self.state.open_files {
-            if rec.key.pane == slot_key.pane && rec.entry.selected == ViewerKind::Actor(slot_key.kind.clone()) {
+            if rec.entry.tab_id == tab_id {
                 rec.entry.selected = if rec.entry.inspected.is_utf8_text {
                     ViewerKind::Builtin(BuiltinViewer::Text)
                 } else {
@@ -688,6 +783,211 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
         }
         self.publish_snapshot(turn)
+    }
+
+    fn suspend_active_stage_tab(&mut self, pane: PaneId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(tab_id) = self.state.remove_active_stage_tab(pane) {
+            self.set_stage_tab_active(tab_id, false, turn)?;
+        }
+        Ok(())
+    }
+
+    fn set_stage_tab_active(
+        &mut self,
+        tab_id: StageTabId,
+        active: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+            let changed = record.active != active;
+            record.active = active;
+            if changed {
+                if let StandaloneStagePhase::Ready { actor, .. } = &record.phase {
+                    turn.to(*actor).send(&StageControl::SetActive(active))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_standalone_stage(
+        &mut self,
+        pane: PaneId,
+        actor_kind: KindName,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(manifest) = self
+            .state
+            .deployed_stages
+            .iter()
+            .find(|stage| stage.actor_kind == actor_kind && stage.is_standalone())
+            .cloned()
+        else {
+            return Ok(());
+        };
+
+        self.suspend_active_slot(pane, turn)?;
+        self.suspend_active_stage_tab(pane, turn)?;
+
+        let tab_id = self.state.alloc_tab_id();
+        let pin_name = tab_id.pin_name();
+        self.state.stage_tabs.push(StandaloneStageRecord {
+            tab_id,
+            pane,
+            actor_kind: actor_kind.clone(),
+            pin_name: pin_name.clone(),
+            phase: StandaloneStagePhase::Pinning,
+            title: manifest.label,
+            summary: Str::empty(),
+            actions: Vec::new(),
+            paused: false,
+            tick: 0,
+            active: true,
+            fault_notice: None,
+        });
+        self.state.set_active_stage_tab(pane, tab_id);
+
+        let request = PinScreen { name: pin_name, kind: actor_kind, layer: Some(PinLayer::Board), at: None };
+        turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
+        self.publish_snapshot(turn)
+    }
+
+    fn select_standalone_stage_tab(
+        &mut self,
+        pane: PaneId,
+        tab_id: StageTabId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.state.get_stage_tab(tab_id).is_none() {
+            return Ok(());
+        }
+        self.suspend_active_slot(pane, turn)?;
+        if let Some(prev) = self.state.get_active_stage_tab(pane) {
+            if prev != tab_id {
+                self.set_stage_tab_active(prev, false, turn)?;
+            }
+        }
+        self.state.set_active_stage_tab(pane, tab_id);
+        self.set_stage_tab_active(tab_id, true, turn)?;
+        self.publish_snapshot(turn)
+    }
+
+    fn close_standalone_stage_tab(
+        &mut self,
+        pane: PaneId,
+        tab_id: StageTabId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.state.get_active_stage_tab(pane) == Some(tab_id) {
+            self.state.remove_active_stage_tab(pane);
+        }
+        if let Some(removed) = self.state.remove_stage_tab(tab_id) {
+            let unpin = UnpinScreen { name: removed.pin_name };
+            turn.to(path::<CorkBoard<D>>(())).ask(&unpin, &BoardOp::UnpinStageTab(tab_id))?;
+            self.publish_snapshot(turn)?;
+        }
+        Ok(())
+    }
+
+    fn control_standalone_stage_tab(
+        &mut self,
+        tab_id: StageTabId,
+        control: StageControl,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(record) = self.state.get_stage_tab_mut(tab_id) else {
+            return Ok(());
+        };
+        if let StageControl::SetPaused(paused) = control {
+            record.paused = paused;
+        }
+        if let StandaloneStagePhase::Ready { actor, .. } = &record.phase {
+            turn.to(*actor).send(&control)?;
+        }
+        self.publish_snapshot(turn)
+    }
+
+    fn apply_stage_report_to_record(record: &mut StandaloneStageRecord, report: &PublishStageState) {
+        if !report.title.as_str().trim().is_empty() {
+            record.title = report.title.clone();
+        }
+        record.summary = report.summary.clone();
+        record.actions = report.actions.clone();
+        record.paused = report.paused;
+        record.tick = report.tick;
+    }
+
+    fn handle_standalone_stage_attached(
+        &mut self,
+        actor: ProtocolRef<StageActor>,
+        actor_path: ActorPath,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let matching_tab = self.state.stage_tabs.iter().find_map(|rec| match &rec.phase {
+            StandaloneStagePhase::WaitingAttach { actor_path: expected }
+            | StandaloneStagePhase::Ready { actor_path: expected, .. }
+                if expected == &actor_path =>
+            {
+                Some(rec.tab_id)
+            }
+            _ => None,
+        });
+
+        if let Some(tab_id) = matching_tab {
+            let mut active_now = false;
+            let mut paused_now = false;
+            let pending_report = self
+                .state
+                .pending_stage_reports
+                .iter()
+                .position(|item| item.path == actor_path)
+                .map(|idx| self.state.pending_stage_reports.swap_remove(idx).report);
+            if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+                record.phase = StandaloneStagePhase::Ready { actor, actor_path };
+                active_now = record.active;
+                paused_now = record.paused;
+                if let Some(report) = pending_report {
+                    Self::apply_stage_report_to_record(record, &report);
+                }
+            }
+            turn.to(actor).send(&StageControl::SetActive(active_now))?;
+            if paused_now {
+                turn.to(actor).send(&StageControl::SetPaused(true))?;
+            }
+            self.publish_snapshot(turn)?;
+        } else {
+            self.state.pending_stage_attaches.retain(|item| item.path != actor_path);
+            self.state.pending_stage_attaches.push(PendingStageAttach { actor, path: actor_path });
+        }
+        Ok(())
+    }
+
+    fn handle_standalone_stage_reported(
+        &mut self,
+        actor_path: ActorPath,
+        report: PublishStageState,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let matching_tab = self.state.stage_tabs.iter().find_map(|rec| match &rec.phase {
+            StandaloneStagePhase::WaitingAttach { actor_path: expected }
+            | StandaloneStagePhase::Ready { actor_path: expected, .. }
+                if expected == &actor_path =>
+            {
+                Some(rec.tab_id)
+            }
+            _ => None,
+        });
+
+        if let Some(tab_id) = matching_tab {
+            if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+                Self::apply_stage_report_to_record(record, &report);
+            }
+            self.publish_snapshot(turn)?;
+        } else {
+            self.state.pending_stage_reports.retain(|item| item.path != actor_path);
+            self.state.pending_stage_reports.push(PendingStageReport { path: actor_path, report });
+        }
+        Ok(())
     }
 
     fn handle_action(&mut self, action: StageViewerAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -700,19 +1000,31 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 if !self.state.registry.is_available(stage, &viewer) {
                     return Ok(());
                 }
-                let prev_kind = self.state.get_open_file(&key).map(|entry| entry.selected.clone());
+                let prev = self.state.get_open_file(&key).map(|entry| (entry.tab_id, entry.selected.clone()));
                 self.state.prefs.set_file_choice(stage, path, viewer.clone());
                 self.persist_prefs();
 
+                let switched = prev.as_ref().is_some_and(|(_, old)| *old != viewer);
+                let new_tab_id = if switched {
+                    Some(self.state.alloc_tab_id())
+                } else {
+                    None
+                };
+
                 if let Some(entry) = self.state.get_open_file_mut(&key) {
+                    if let Some(fresh_id) = new_tab_id {
+                        entry.tab_id = fresh_id;
+                    }
                     entry.selected = viewer;
                     entry.fault_notice = None;
                 }
+                if switched {
+                    if let Some((old_tab_id, ViewerKind::Actor(_))) = prev {
+                        self.force_unpin_slot(old_tab_id, turn)?;
+                    }
+                }
                 if self.state.get_active_file(pane) == Some(&key) {
                     self.activate_pane_target(pane, turn)?;
-                }
-                if let Some(ViewerKind::Actor(old_kind)) = prev_kind {
-                    self.unpin_slot_if_unused(ViewerSlotKey::new(pane, old_kind), turn)?;
                 }
                 self.publish_snapshot(turn)?;
             }
@@ -735,15 +1047,26 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     self.suspend_active_slot(pane, turn)?;
                 }
                 if let Some(entry) = removed {
-                    if let ViewerKind::Actor(kind) = entry.selected {
-                        self.unpin_slot_if_unused(ViewerSlotKey::new(pane, kind), turn)?;
-                    }
+                    self.force_unpin_slot(entry.tab_id, turn)?;
                 }
                 self.publish_snapshot(turn)?;
             }
             StageViewerAction::DeactivatePane { pane } => {
                 self.suspend_active_slot(pane, turn)?;
+                self.suspend_active_stage_tab(pane, turn)?;
                 self.publish_snapshot(turn)?;
+            }
+            StageViewerAction::OpenStage { pane, actor_kind } => {
+                self.open_standalone_stage(pane, actor_kind, turn)?;
+            }
+            StageViewerAction::SelectStageTab { pane, tab_id } => {
+                self.select_standalone_stage_tab(pane, tab_id, turn)?;
+            }
+            StageViewerAction::CloseStageTab { pane, tab_id } => {
+                self.close_standalone_stage_tab(pane, tab_id, turn)?;
+            }
+            StageViewerAction::ControlStageTab { pane: _, tab_id, control } => {
+                self.control_standalone_stage_tab(tab_id, control, turn)?;
             }
             StageViewerAction::RegisterSpecs { specs } => {
                 self.state.registry.register_all(specs);
@@ -760,12 +1083,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
         point: Vec2,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let target_actor = self.state.get_active_slot(pane).cloned().and_then(|slot_key| {
-            let spec = self.state.registry.find_visible(self.state.active_stage, &slot_key.kind)?;
+        let target_actor = self.state.get_active_slot(pane).cloned().and_then(|active_slot| {
+            let spec = self.state.registry.find_visible(self.state.active_stage, &active_slot.kind)?;
             if !spec.supports_probe_pin {
                 return None;
             }
-            let slot = self.state.get_warm_slot(&slot_key)?;
+            let slot = self.state.get_warm_slot(active_slot.tab_id)?;
             if !slot.active {
                 return None;
             }
@@ -789,17 +1112,17 @@ impl<D: DefaultPins> ViewerBridge<D> {
             return Ok(());
         }
         self.state.active_stage = next_stage;
-        let slots_to_unpin: Vec<ViewerSlotKey> = self
+        let tabs_to_unpin: Vec<StageTabId> = self
             .state
             .warm_slots
             .iter()
             .filter_map(|slot| {
                 let owner_stage = slot.loaded.as_ref().or(slot.desired.as_ref()).map(|target| target.stage);
-                (owner_stage != Some(next_stage)).then(|| slot.key.clone())
+                (owner_stage != Some(next_stage)).then_some(slot.tab_id)
             })
             .collect();
-        for slot_key in slots_to_unpin {
-            self.force_unpin_slot(slot_key, turn)?;
+        for tab_id in tabs_to_unpin {
+            self.force_unpin_slot(tab_id, turn)?;
         }
         self.publish_snapshot(turn)
     }
@@ -811,13 +1134,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
         actor_path: ActorPath,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let matching_key =
-            self.state.warm_slots.iter().find(|slot| slot.pin_name == pin_name).map(|slot| slot.key.clone());
-        if let Some(slot_key) = matching_key {
-            if let Some(slot) = self.state.get_warm_slot_mut(&slot_key) {
+        let matching_tab = self.state.warm_slots.iter().find(|slot| slot.pin_name == pin_name).map(|slot| slot.tab_id);
+        if let Some(tab_id) = matching_tab {
+            if let Some(slot) = self.state.get_warm_slot_mut(tab_id) {
                 slot.phase = WarmSlotPhase::Ready { actor, actor_path };
             }
-            self.sync_warm_slot(&slot_key, turn)?;
+            self.sync_warm_slot(tab_id, turn)?;
             self.publish_snapshot(turn)?;
         } else {
             self.state.pending_attaches.retain(|item| item.pin_name != pin_name);
@@ -844,7 +1166,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     .as_ref()
                     .or(slot.desired.as_ref())
                     .map_or(self.state.active_stage, |target| target.stage);
-                Some((stage, slot.key.kind.clone()))
+                Some((stage, slot.kind.clone()))
             } else {
                 None
             }
@@ -858,16 +1180,37 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 
     fn build_snapshot(&self) -> StageViewerSnapshot {
-        let active_slot = self.state.get_active_slot(PaneId::PRIMARY).and_then(|slot_key| {
-            let slot = self.state.get_warm_slot(slot_key)?;
+        let active_stage_tab = self.state.get_active_stage_tab(PaneId::PRIMARY);
+        let open_stages = self
+            .state
+            .stage_tabs
+            .iter()
+            .map(|rec| OpenStageTab {
+                tab_id: rec.tab_id,
+                pane: rec.pane,
+                actor_kind: rec.actor_kind.clone(),
+                pin_name: rec.pin_name.clone(),
+                title: rec.title.clone(),
+                summary: rec.summary.clone(),
+                actions: rec.actions.clone(),
+                paused: rec.paused,
+                tick: rec.tick,
+                active: rec.active,
+                fault_notice: rec.fault_notice.clone(),
+            })
+            .collect();
+
+        let active_slot = self.state.get_active_slot(PaneId::PRIMARY).and_then(|active| {
+            let slot = self.state.get_warm_slot(active.tab_id)?;
             let active_key = self.state.get_active_file(PaneId::PRIMARY)?;
             let supports_probe_pin = self
                 .state
                 .registry
-                .find_visible(active_key.stage, &slot_key.kind)
+                .find_visible(active_key.stage, &active.kind)
                 .is_some_and(|spec| spec.supports_probe_pin);
             Some(ViewerActiveSlot {
-                slot: slot_key.clone(),
+                tab_id: active.tab_id,
+                slot: ViewerSlotKey::new(active.pane, active.kind.clone()),
                 pin_name: slot.pin_name.clone(),
                 stage: active_key.stage,
                 path: active_key.path.clone(),
@@ -892,6 +1235,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
         StageViewerSnapshot {
             revision: self.state.revision,
             stages: self.state.deployed_stages.clone(),
+            open_stages,
+            active_stage_tab,
             registered: self.state.registry.specs(),
             defaults: self.state.prefs.defaults().to_vec(),
             active_slot,
@@ -906,7 +1251,6 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    /// Ends the inspection of a file whose place in its tree was not found, as its path alone tells.
     fn finish_unresolved(&mut self, job_id: u64, job: InspectJob, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.state.inspect_jobs.remove(&job_id);
         let inspected = fallback_inspected_for_path(&job.path);
@@ -1150,12 +1494,17 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 deployed_stages: Vec::new(),
                 queued_opens: Vec::new(),
                 next_job_id: 1,
+                next_tab_id: StageTabId::FIRST,
                 inspect_jobs: BTreeMap::new(),
                 open_files: Vec::new(),
                 active_files: Vec::new(),
                 active_slots: Vec::new(),
                 warm_slots: Vec::new(),
+                stage_tabs: Vec::new(),
+                active_stage_tabs: Vec::new(),
                 pending_attaches: Vec::new(),
+                pending_stage_attaches: Vec::new(),
+                pending_stage_reports: Vec::new(),
             },
             board: PhantomData,
         };
@@ -1175,6 +1524,15 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 self.state.pending_attaches.retain(|item| item.path != path);
                 Ok(())
             }
+            StageViewerEvent::StageAttached { actor, path } => self.handle_standalone_stage_attached(actor, path, turn),
+            StageViewerEvent::StageStateReported { path, report } => {
+                self.handle_standalone_stage_reported(path, report, turn)
+            }
+            StageViewerEvent::StageDetached { path } => {
+                self.state.pending_stage_attaches.retain(|item| item.path != path);
+                self.state.pending_stage_reports.retain(|item| item.path != path);
+                Ok(())
+            }
             StageViewerEvent::SaveState { actor_path, state } => {
                 self.handle_save_state(&actor_path, &state, turn);
                 Ok(())
@@ -1185,10 +1543,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             StageViewerEvent::ViewportChanged(rect) => {
                 self.state.viewport = ViewportState::from_option(rect);
-                let active_slots: Vec<ViewerSlotKey> =
-                    self.state.active_slots.iter().map(|item| item.slot.clone()).collect();
-                for slot_key in active_slots {
-                    if let Some(slot) = self.state.get_warm_slot(&slot_key) {
+                let active_tabs: Vec<StageTabId> = self.state.active_slots.iter().map(|item| item.tab_id).collect();
+                for tab_id in active_tabs {
+                    if let Some(slot) = self.state.get_warm_slot(tab_id) {
                         if let WarmSlotPhase::Ready { actor, .. } = &slot.phase {
                             turn.to(*actor).send(&SetViewerRect { rect })?;
                         }
@@ -1232,22 +1589,32 @@ impl<D: DefaultPins> ViewerBridge<D> {
         turn: &mut Turn<'_, Self, ActorRef<CorkBoard<D>>>,
     ) -> Result<(), Fault> {
         if let BoardEvent::ScreenEnded { name, faulted, .. } = event {
-            let ended_slot =
-                self.state.warm_slots.iter().find(|slot| slot.pin_name == name).map(|slot| slot.key.clone());
-            if let Some(slot_key) = ended_slot {
+            if let Some(tab_id) = self.state.warm_slots.iter().find(|slot| slot.pin_name == name).map(|s| s.tab_id) {
                 if faulted {
                     self.fallback_slot_to_builtin(
-                        &slot_key,
+                        tab_id,
                         &Str::from_static("Viewer faulted — fell back to raw view"),
                         turn,
                     )?;
                 } else {
-                    self.state.remove_warm_slot(&slot_key);
-                    if self.state.get_active_slot(slot_key.pane) == Some(&slot_key) {
-                        self.state.remove_active_slot(slot_key.pane);
-                    }
+                    self.state.remove_warm_slot(tab_id);
+                    self.state.active_slots.retain(|item| item.tab_id != tab_id);
                     self.publish_snapshot(turn)?;
                 }
+                return Ok(());
+            }
+            if let Some(tab_id) = self.state.stage_tabs.iter().find(|tab| tab.pin_name == name).map(|t| t.tab_id) {
+                if faulted {
+                    if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+                        record.fault_notice = Some(Str::from_static("Stage faulted and stopped"));
+                        record.active = false;
+                        record.phase = StandaloneStagePhase::Pinning;
+                    }
+                } else {
+                    self.state.remove_stage_tab(tab_id);
+                    self.state.active_stage_tabs.retain(|item| item.tab_id != tab_id);
+                }
+                self.publish_snapshot(turn)?;
             }
         }
         Ok(())
@@ -1387,21 +1754,73 @@ impl<D: DefaultPins> ViewerBridge<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match op {
-            BoardOp::Pin(slot) => match answered {
+            BoardOp::Pin(tab_id) => match answered {
                 Answered::Yes(BoardReply::Pinned(pinned)) => {
-                    if let Some(existing) = self.state.get_warm_slot_mut(&slot) {
+                    if let Some(existing) = self.state.get_warm_slot_mut(tab_id) {
                         if matches!(existing.phase, WarmSlotPhase::Pinning) {
                             existing.phase = WarmSlotPhase::WaitingAttach { actor_path: pinned.actor };
                         }
                     }
                     self.publish_snapshot(turn)
                 }
-                Answered::Yes(BoardReply::Refused(reason)) => self.fallback_slot_to_builtin(&slot, &reason, turn),
+                Answered::Yes(BoardReply::Refused(reason)) => self.fallback_slot_to_builtin(tab_id, &reason, turn),
                 Answered::Yes(BoardReply::Done) | Answered::No(_) => {
-                    self.fallback_slot_to_builtin(&slot, &Str::from_static("Failed to pin viewer screen"), turn)
+                    self.fallback_slot_to_builtin(tab_id, &Str::from_static("Failed to pin viewer screen"), turn)
                 }
             },
-            BoardOp::Unpin(_) => Ok(()),
+            BoardOp::PinStageTab(tab_id) => match answered {
+                Answered::Yes(BoardReply::Pinned(pinned)) => {
+                    let actor_path = pinned.actor;
+                    let pre_attached = self
+                        .state
+                        .pending_stage_attaches
+                        .iter()
+                        .position(|item| item.path == actor_path)
+                        .map(|idx| self.state.pending_stage_attaches.swap_remove(idx).actor);
+                    let pre_report = self
+                        .state
+                        .pending_stage_reports
+                        .iter()
+                        .position(|item| item.path == actor_path)
+                        .map(|idx| self.state.pending_stage_reports.swap_remove(idx).report);
+                    let mut notify_ready = None;
+                    if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+                        if let Some(report) = pre_report {
+                            Self::apply_stage_report_to_record(record, &report);
+                        }
+                        if let Some(actor) = pre_attached {
+                            record.phase = StandaloneStagePhase::Ready { actor, actor_path };
+                            notify_ready = Some((actor, record.active, record.paused));
+                        } else if matches!(record.phase, StandaloneStagePhase::Pinning) {
+                            record.phase = StandaloneStagePhase::WaitingAttach { actor_path };
+                        }
+                    }
+                    if let Some((actor, active, paused)) = notify_ready {
+                        turn.to(actor).send(&StageControl::SetActive(active))?;
+                        if paused {
+                            turn.to(actor).send(&StageControl::SetPaused(true))?;
+                        }
+                    }
+                    self.publish_snapshot(turn)
+                }
+                Answered::Yes(BoardReply::Refused(reason)) => {
+                    if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+                        record.fault_notice = Some(reason);
+                        record.active = false;
+                    }
+                    self.state.active_stage_tabs.retain(|item| item.tab_id != tab_id);
+                    self.publish_snapshot(turn)
+                }
+                Answered::Yes(BoardReply::Done) | Answered::No(_) => {
+                    if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+                        record.fault_notice = Some(Str::from_static("Failed to pin stage screen"));
+                        record.active = false;
+                    }
+                    self.state.active_stage_tabs.retain(|item| item.tab_id != tab_id);
+                    self.publish_snapshot(turn)
+                }
+            },
+            BoardOp::Unpin(_) | BoardOp::UnpinStageTab(_) => Ok(()),
         }
     }
 }

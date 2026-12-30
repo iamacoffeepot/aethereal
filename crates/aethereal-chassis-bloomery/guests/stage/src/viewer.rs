@@ -6,7 +6,7 @@
 //! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
 //! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
 
-use crate::{StageManifest, StageRect};
+use crate::{PublishStageState, StageAction, StageActor, StageControl, StageManifest, StageRect};
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_bloomery_journal::{Blob, HeadRef, ProjectId, Ref, StageId};
 use aethereal_bloomery_tree::{Tree, TreePath};
@@ -154,6 +154,36 @@ impl PaneId {
     #[must_use]
     pub const fn index(self) -> u32 {
         self.0
+    }
+}
+
+/// Unique host-allocated identifier for one open actor-backed tab (either a file-backed viewer tab or a standalone
+/// Stage tab; Bloomery ADR-0009).
+///
+/// Every open tab owns its own `CorkBoard` actor instance under [`Self::pin_name`], never sharing or sharding state
+/// across multiple open tabs of the same stage kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[kind(name = "bloomery.viewer.stage_tab_id")]
+pub struct StageTabId(pub u64);
+
+impl StageTabId {
+    /// First allocated tab ID.
+    pub const FIRST: Self = Self(1);
+
+    /// Returns the next monotonic tab ID.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
+    /// Derives the deterministic, collision-free `CorkBoard` [`PinName`] for this tab's actor instance.
+    #[must_use]
+    pub fn pin_name(self) -> PinName {
+        let raw = format!("stage-tab-{}", self.0);
+        if let Some(key) = KeyName::parse(&raw) {
+            return PinName::of(key);
+        }
+        PinName::new("stage-tab")
     }
 }
 
@@ -494,6 +524,7 @@ pub struct ResolvedFileViewer {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.active_slot")]
 pub struct ViewerActiveSlot {
+    pub tab_id: StageTabId,
     pub slot: ViewerSlotKey,
     pub pin_name: PinName,
     pub stage: StageId,
@@ -501,14 +532,39 @@ pub struct ViewerActiveSlot {
     pub supports_probe_pin: bool,
 }
 
-/// Read-only viewer registry, defaults, and active-slot projection pushed from host `ViewerBridge` through
-/// [`StageBus`](crate::StageBus) into [`StageHubSnapshot`](crate::StageHubSnapshot).
+/// One open standalone Stage tab (`type Input = ()`, e.g. `Pong`, `Particle Sandbox`) backed by its own `CorkBoard`
+/// actor instance (Bloomery ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.open_stage_tab")]
+pub struct OpenStageTab {
+    pub tab_id: StageTabId,
+    pub pane: PaneId,
+    pub actor_kind: KindName,
+    pub pin_name: PinName,
+    /// Static manifest label or live title reported by the running stage via [`PublishStageState`].
+    pub title: Str,
+    /// Live status summary reported via [`PublishStageState`].
+    pub summary: Str,
+    /// Custom actions reported via [`PublishStageState`].
+    pub actions: Vec<StageAction>,
+    pub paused: bool,
+    pub tick: u64,
+    pub active: bool,
+    pub fault_notice: Option<Str>,
+}
+
+/// Read-only viewer registry, defaults, open standalone stage tabs, and active-slot projection pushed from host
+/// `ViewerBridge` through [`StageBus`](crate::StageBus) into [`StageHubSnapshot`](crate::StageHubSnapshot).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.stage_snapshot")]
 pub struct StageViewerSnapshot {
     pub revision: u64,
     /// Deployed stages decoded from `StageSet` (`ACTIVE_STAGES`) `bloomery.stages` custom sections (ADR-0009).
     pub stages: Vec<StageManifest>,
+    /// Open standalone Stage tabs, each backed by its own `CorkBoard` actor instance (ADR-0009).
+    pub open_stages: Vec<OpenStageTab>,
+    /// Active foreground standalone Stage tab in the primary pane, if any.
+    pub active_stage_tab: Option<StageTabId>,
     pub registered: Vec<ViewerSpec>,
     pub defaults: Vec<ViewerDefaultEntry>,
     pub active_slot: Option<ViewerActiveSlot>,
@@ -516,10 +572,23 @@ pub struct StageViewerSnapshot {
 }
 
 impl StageViewerSnapshot {
-    /// Returns the `CorkBoard` [`PinName`] of the currently visible actor viewer, if any.
+    /// Returns the `CorkBoard` [`PinName`] of the currently visible actor (either the active standalone stage tab or
+    /// the active file viewer slot), if any.
     #[must_use]
     pub fn active_pin(&self) -> Option<&PinName> {
+        if let Some(tab_id) = self.active_stage_tab {
+            if let Some(tab) = self.open_stages.iter().find(|item| item.tab_id == tab_id) {
+                return Some(&tab.pin_name);
+            }
+        }
         self.active_slot.as_ref().map(|slot| &slot.pin_name)
+    }
+
+    /// Returns the currently active standalone Stage tab, if any.
+    #[must_use]
+    pub fn active_stage(&self) -> Option<&OpenStageTab> {
+        let tab_id = self.active_stage_tab?;
+        self.open_stages.iter().find(|item| item.tab_id == tab_id)
     }
 
     /// Returns all deployed standalone stages (`type Input = ()`) ready to launch from Desk's Stages menu.
@@ -545,6 +614,14 @@ pub enum StageViewerAction {
     /// Suspends the active file viewer in `pane` (for example when switching back to the `Stage` tab) while keeping the
     /// file tab open.
     DeactivatePane { pane: PaneId },
+    /// Launches a fresh independent instance of deployed standalone stage `actor_kind` in its own closable tab.
+    OpenStage { pane: PaneId, actor_kind: KindName },
+    /// Focuses an open standalone stage tab in `pane`, suspending any previously active tab with `SetActive(false)`.
+    SelectStageTab { pane: PaneId, tab_id: StageTabId },
+    /// Closes an open standalone stage tab in `pane`, unpinning its actor instance immediately.
+    CloseStageTab { pane: PaneId, tab_id: StageTabId },
+    /// Forwards a [`StageControl`] command (`SetPaused`, `StepFrames`, `TriggerAction`) to one standalone stage tab.
+    ControlStageTab { pane: PaneId, tab_id: StageTabId, control: StageControl },
     /// Registers or refreshes viewer specs from a manifest or bundle (host/test action).
     RegisterSpecs { specs: Vec<ViewerSpec> },
 }
@@ -564,6 +641,12 @@ pub enum StageViewerEvent {
     Attached { pin_name: PinName, actor: ProtocolRef<ViewerActor>, path: ActorPath },
     /// A previously attached viewer actor ended.
     Detached { path: ActorPath },
+    /// An unbound standalone [`StageActor`] subscribed to [`StageBus`](crate::StageBus) via `SubscribeStage`.
+    StageAttached { actor: ProtocolRef<StageActor>, path: ActorPath },
+    /// An unbound standalone [`StageActor`] reported updated live state via [`PublishStageState`].
+    StageStateReported { path: ActorPath, report: PublishStageState },
+    /// A previously attached standalone [`StageActor`] ended.
+    StageDetached { path: ActorPath },
     /// A viewer actor emitted [`SaveViewerState`], stamped with its authoritative [`ActorPath`].
     SaveState { actor_path: ActorPath, state: SaveViewerState },
     /// A guest dynamically offered [`ViewerSpec`] definitions via [`OfferViewers`].
@@ -704,5 +787,14 @@ mod tests {
         let decoded_reply: ProbePinReply =
             from_bytes(&encoded_reply, &mut Budget::new(4096)).expect("decode ProbePinReply");
         assert_eq!(decoded_reply, reply);
+    }
+
+    #[test]
+    fn stage_tab_id_pin_name_is_deterministic_unique_and_valid() {
+        let a = StageTabId::FIRST;
+        let b = a.next();
+        assert_eq!(a.pin_name().key().as_str(), "stage-tab-1");
+        assert_eq!(b.pin_name().key().as_str(), "stage-tab-2");
+        assert_ne!(a.pin_name(), b.pin_name());
     }
 }
