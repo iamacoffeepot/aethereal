@@ -1,0 +1,87 @@
+name: Hygiene
+
+# Daily full-workspace hygiene sweep: format + AST style gates, `cargo-deny`, pedantic/nursery clippy + rustdoc,
+# wasm32 browser host, and full-workspace tests. Equivalent locally to `cargo xtask check hygiene`.
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hygiene
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: hygiene-xtask
+      - run: cargo xtask check fmt
+
+  deny:
+    name: Deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: hygiene-xtask
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.2
+      - run: cargo xtask check deny
+
+  pedantic:
+    name: Pedantic & Rustdoc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm libasound2-dev pkg-config
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: hygiene-pedantic-nasm
+      - run: cargo xtask check pedantic
+
+  browser:
+    name: Browser host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: hygiene-wasm32
+      - run: cargo xtask check browser
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: hygiene-test-nasm
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.146
+      - run: cargo xtask check test
+        env:
+          NEXTEST_PROFILE: ci
+          AETHEREAL_REQUIRE_GPU: "1"
+          AETHEREAL_WASM_CACHE_DIR: ${{ github.workspace }}/target/wasm-test-cache

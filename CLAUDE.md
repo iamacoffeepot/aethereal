@@ -30,13 +30,14 @@ Every commit is public. No personal names, no absolute home paths, no host, moun
 
 ## Commands
 
-- Everything CI runs, in one list: `cargo xtask check` (one job: `cargo xtask check fmt | clippy | browser | test`; `check test -p <package>...` tests those packages alone)
-- The tests a change can fail: `cargo xtask affected` (diffed against `--base <ref>`, the merge base with `origin/main` by default); `--run` runs them as a pull request's CI does. A pull request tests only the packages its change selects; a push to `main` tests everything
+- Fast pre-push loop: `cargo fmt --all` and targeted `cargo nextest run -p <changed>` (one incremental pass; PR CI runs affected-only safety/correctness `clippy`, affected-only `test`, and `browser-host` only when browser, echo, or guest-named crates are affected)
+- Daily hygiene sweep: `cargo xtask check hygiene` (and `.github/workflows/hygiene.yml`) owns `fmt` (`rustfmt`, attribute width, and AST style gates), `deny`, `pedantic` (full-workspace `clippy::pedantic`, `clippy::nursery`, style lints, and `rustdoc -D warnings`), `browser`, and full-workspace `test`
+- Individual CI jobs: `cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...` (`-p` narrows `clippy` and `test`; a bare `cargo xtask check` runs `fmt`, `deny`, `clippy`, `browser`, and `test`)
+- Affected selection: `cargo xtask affected` (diffed against `--base <ref>`, the merge base with `origin/main` by default); `--run` runs the selected tests. Pull requests narrow `clippy` and `test` and skip `browser-host` when unaffected; pushes to `main` run everything
 - Browser example: `cargo xtask example <example>` builds its page into its `pkg/`; `--serve` also serves it on localhost (`--port <port>`, 0 for any)
 - Build: `cargo build`
-- Test: `cargo nextest run --workspace --all-features` (single test: `cargo nextest run <name>`), then `cargo test --workspace --all-features --doc` for the doctests, which nextest does not run
-- Lint: `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-- Browser-chassis lint: `cargo clippy --workspace --all-features --target wasm32-unknown-unknown -- -D warnings`
+- Test: `cargo nextest run -p <crate>` (or `--workspace --all-features`), plus `cargo test --workspace --all-features --doc` for doctests
+- Lint: `cargo xtask check clippy [-p <crate>...]` for fast PR lints; `cargo xtask check pedantic` for full pedantic/nursery + rustdoc; `cargo xtask check browser` for wasm32 browser-chassis lint
 - Format & AST style gates: `cargo xtask check fmt` (`rustfmt`, attribute width, and AST style gates against `xtask/style-baseline.toml`); `cargo xtask style-breath [<path>]` reports missing subject-lifecycle paragraph breaths
 
 ## Code rules

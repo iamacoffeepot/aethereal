@@ -52,7 +52,7 @@ mod simulation;
 mod test_targets;
 
 use crate::cargo;
-use crate::check::{self, Job, Tests};
+use crate::check::{self, Job, Scope};
 use crate::failure::Failure;
 use base::BaseTree;
 use select::{Every, Selection};
@@ -100,8 +100,8 @@ pub fn run(request: &Request) -> Result<(), Failure> {
         return Ok(());
     }
     match selection {
-        Selection::Every(_) => check::run(&[Job::Test], &Tests::Workspace),
-        Selection::Packages(packages) => check::run(&[Job::Test], &Tests::Packages(packages)),
+        Selection::Every(_) => check::run(&[Job::Test], &Scope::Workspace),
+        Selection::Packages(packages) => check::run(&[Job::Test], &Scope::Packages(packages)),
         Selection::Nothing => Ok(()),
     }
 }
@@ -138,8 +138,17 @@ fn report(selection: &Selection, changed: usize) -> String {
     }
 }
 
-/// Appends the selection to the step-output file CI reads as `steps.<id>.outputs.*`: `run_all`, `packages`, and
-/// `package_args`, the `-p <package>` flags `cargo xtask check test` takes.
+/// Whether CI should run the wasm32 `browser-host` job for `selection`.
+fn run_browser(selection: &Selection) -> bool {
+    match selection {
+        Selection::Every(_) => true,
+        Selection::Packages(packages) => check::browser_affected(packages),
+        Selection::Nothing => false,
+    }
+}
+
+/// Appends the selection to the step-output file CI reads as `steps.<id>.outputs.*`: `run_all`, `run_browser`,
+/// `packages`, and `package_args`, the `-p <package>` flags `cargo xtask check clippy` and `check test` take.
 fn write_github_output(selection: &Selection) -> Result<(), Failure> {
     let path = env::var_os("GITHUB_OUTPUT").ok_or_else(|| {
         Failure::new("refused --github-output: GitHub Actions names the step-output file in GITHUB_OUTPUT")
@@ -147,12 +156,14 @@ fn write_github_output(selection: &Selection) -> Result<(), Failure> {
 
     let mut lines = String::new();
     let run_all = matches!(selection, Selection::Every(_));
+    let browser = run_browser(selection);
     let packages: Vec<&str> = match selection {
         Selection::Packages(packages) => packages.iter().map(String::as_str).collect(),
         Selection::Every(_) | Selection::Nothing => Vec::new(),
     };
     let package_args: Vec<String> = packages.iter().map(|name| format!("-p {name}")).collect();
     let _ = writeln!(lines, "run_all={run_all}");
+    let _ = writeln!(lines, "run_browser={browser}");
     let _ = writeln!(lines, "packages={}", packages.join(" "));
     let _ = writeln!(lines, "package_args={}", package_args.join(" "));
 

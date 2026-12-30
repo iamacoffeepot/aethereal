@@ -1,7 +1,7 @@
 //! The command line, read into the command it asks for.
 
 use crate::affected;
-use crate::check::{Job, Tests};
+use crate::check::{Job, Scope};
 use crate::failure::Failure;
 use crate::release;
 use crate::sabi_base;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 const DEFAULT_PORT: u16 = 8000;
 
 const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port>]]
-       cargo xtask check [fmt | deny | clippy | browser | test]... [-p <package>]...
+       cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...
        cargo xtask affected [--base <ref>] [--github-output] [--run]
        cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
            [--rust <version>] [--tag <tag>]
@@ -30,8 +30,8 @@ const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port
 pub enum Command {
     /// One browser example's page built, and served when asked.
     Example { name: String, serving: Serving },
-    /// The checks named, in CI's order, every check when none is named; and whose tests the test check runs.
-    Check { jobs: Vec<Job>, tests: Tests },
+    /// The checks named, in CI's order, every core check when none is named; and which packages clippy/test run for.
+    Check { jobs: Vec<Job>, scope: Scope },
     /// The packages a change selects the tests of, printed, and written or run when asked.
     Affected(affected::Request),
     /// The image Claude sessions run in, made as asked.
@@ -111,19 +111,24 @@ fn check(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     let jobs: Vec<Job> = if named.is_empty() {
         Job::ALL.to_vec()
     } else {
-        Job::ALL.into_iter().filter(|job| named.contains(job)).collect()
+        Job::ALL_NAMED.into_iter().filter(|job| named.contains(job)).collect()
     };
-    let tests = if packages.is_empty() {
-        Tests::Workspace
+    let scope = if packages.is_empty() {
+        Scope::Workspace
     } else {
-        Tests::Packages(packages)
+        Scope::Packages(packages)
     };
-    // `-p` narrows the test check alone: with no test check to narrow, it is a mistake, not a no-op.
-    let narrows_nothing = matches!(tests, Tests::Packages(_)) && !jobs.contains(&Job::Test);
-    if narrows_nothing {
-        return Err(Failure::usage(format_args!("refused -p: it names whose tests the test check runs\n{USAGE}")));
+    // `-p` narrows `clippy` and `test`; combining it with `hygiene` or jobs that ignore it is an error, not a no-op.
+    let narrowed = matches!(scope, Scope::Packages(_));
+    let has_narrowable = jobs.contains(&Job::Test) || jobs.contains(&Job::Clippy);
+    let has_hygiene = jobs.contains(&Job::Hygiene);
+    let bad_scope = narrowed && (!has_narrowable || has_hygiene);
+    if bad_scope {
+        return Err(Failure::usage(format_args!(
+            "refused -p: it narrows clippy and test checks, and cannot be combined with hygiene\n{USAGE}"
+        )));
     }
-    Ok(Command::Check { jobs, tests })
+    Ok(Command::Check { jobs, scope })
 }
 
 fn affected(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
@@ -346,5 +351,30 @@ mod tests {
         for args in refused {
             assert!(parse(args.iter().map(|arg| (*arg).to_owned())).is_err(), "{args:?} is refused");
         }
+    }
+
+    #[test]
+    fn check_parses_scoped_clippy_pedantic_and_hygiene_and_refuses_invalid_package_flags() {
+        // Catches `-p` rejected on `check clippy` (breaking fast-lane PR clippy) or silently accepted on `fmt`/`hygiene`.
+        let Command::Check { jobs, scope } = parsed(&["check", "clippy", "-p", "xtask", "-p", "aethereal-ui"]) else {
+            panic!("check clippy -p parses");
+        };
+        assert_eq!(jobs, [Job::Clippy]);
+        assert_eq!(scope, Scope::Packages(BTreeSet::from([String::from("aethereal-ui"), String::from("xtask")])));
+
+        let Command::Check { jobs, scope } = parsed(&["check", "pedantic"]) else {
+            panic!("check pedantic parses");
+        };
+        assert_eq!(jobs, [Job::Pedantic]);
+        assert_eq!(scope, Scope::Workspace);
+
+        let Command::Check { jobs, scope } = parsed(&["check", "hygiene"]) else {
+            panic!("check hygiene parses");
+        };
+        assert_eq!(jobs, [Job::Hygiene]);
+        assert_eq!(scope, Scope::Workspace);
+
+        assert!(parse(["check", "fmt", "-p", "xtask"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse(["check", "hygiene", "-p", "xtask"].into_iter().map(str::to_owned)).is_err());
     }
 }

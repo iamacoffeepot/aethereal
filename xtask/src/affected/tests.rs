@@ -1,6 +1,6 @@
-use super::changed_paths;
 use super::graph::Workspace;
 use super::select::{Every, Selection};
+use super::{changed_paths, run_browser};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{self, Command};
@@ -146,4 +146,21 @@ fn a_file_read_from_another_package_selects_its_reader() {
     assert!(image.contains("xtask"), "{image:?}");
     assert!(page.contains("xtask"), "{page:?}");
     assert!(guide.contains("aethereal-chassis-headless"), "{guide:?}");
+}
+
+#[test]
+fn browser_host_runs_only_when_browser_echo_or_guest_named_crates_are_affected() {
+    // Catches running the slow wasm32 browser-host job on Bloomery/UI-only PRs, and catches skipping it when browser
+    // chassis, shared host crates, echo guest, or shaping files change.
+    let workspace = loaded();
+
+    assert!(!run_browser(&selected(&workspace, &["crates/aethereal-ui/src/lib.rs"])));
+    assert!(!run_browser(&selected(&workspace, &["crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs"])));
+    assert!(!run_browser(&selected(&workspace, &["docs/adr/0001-entry.md"])));
+
+    assert!(run_browser(&selected(&workspace, &["crates/aethereal-chassis-browser/src/lib.rs"])));
+    assert!(run_browser(&selected(&workspace, &["crates/aethereal-data/src/lib.rs"])));
+    assert!(run_browser(&selected(&workspace, &["crates/aethereal-chassis-headless/guests/echo/src/lib.rs"])));
+    assert!(run_browser(&selected(&workspace, &["crates/aethereal-ichor-mesh/src/lib.rs"])));
+    assert!(run_browser(&selected(&workspace, &[".github/workflows/ci.yml"])));
 }
