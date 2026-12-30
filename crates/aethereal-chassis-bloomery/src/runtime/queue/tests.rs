@@ -1379,9 +1379,8 @@ fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard
         thought_level: Some(Str::from_static("high")),
     };
     let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
-    let expected_session =
-        aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_journal::AgentId::new(1).session(1))
-            .map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let expected_session = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1))
+        .map_err(|why| Unheard::Program(format!("{why:?}")))?;
     assert_eq!(spawned.session.as_str(), expected_session.as_str());
     assert_eq!(spawned.branch.as_str(), "branch/desk-agent-1");
     assert_eq!(spawned.scope, aethereal_bloomery_views::AgentScope::Project(ProjectId::new(1)));
@@ -1534,8 +1533,7 @@ fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard
     };
     let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
 
-    let spawned_agent =
-        aethereal_bloomery_journal::AgentId::new(u32::try_from(spawned.agent_id).expect("u32 agent id"));
+    let spawned_agent = AgentId::new(u32::try_from(spawned.agent_id).expect("u32 agent id"));
     harness.tell(
         bus,
         &StageBusCommand::Agent(StageAgentAction::Rename {
@@ -1926,8 +1924,7 @@ fn read_transcript_for(
 fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
     use aethereal_bloomery_llm::{TurnCompleted, TurnStopReason, UserPrompted};
 
-    let g1 = aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_journal::AgentId::new(1).session(1))
-        .expect("valid g1 session");
+    let g1 = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1)).expect("valid g1 session");
     let mut seed = Batch::new();
     seed.event(
         &UserPrompted {
@@ -2018,7 +2015,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
 
     let recovered = harness.state(observer)?.latest.agents[0].clone();
     assert_eq!(recovered.session.generation, 2, "follow-up on stopped agent bumps generation");
-    assert_eq!(recovered.session, aethereal_bloomery_journal::AgentId::new(1).session(2));
+    assert_eq!(recovered.session, AgentId::new(1).session(2));
     assert_eq!(recovered.branch, created.branch, "same branch preserved across stop recovery");
     assert_eq!(recovered.model.as_str(), "gemini-2.5-pro");
     assert_eq!(recovered.thought_level, StageThoughtLevel::High);
@@ -2049,7 +2046,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
 
     let after_interrupt = harness.state(observer)?.latest.agents[0].clone();
     assert_eq!(after_interrupt.session.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
-    assert_eq!(after_interrupt.session, aethereal_bloomery_journal::AgentId::new(1).session(3));
+    assert_eq!(after_interrupt.session, AgentId::new(1).session(3));
 
     let interrupt_decoded = read_journal_entries_since(&mut harness, journal, before_interrupt)?;
     assert_eq!(interrupt_decoded.len(), 3);

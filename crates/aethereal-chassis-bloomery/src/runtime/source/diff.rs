@@ -70,7 +70,7 @@ impl DiffScope {
 
     /// Those of `changes`, in the canonical order [`diff`] tells them in, that the call answers.
     fn select(&self, mut changes: Vec<TreeChange>) -> Result<Selected, Str> {
-        let changed = count(changes.len());
+        let total = count(changes.len());
         match self {
             Self::Listed { after, limit } => {
                 if let Some(after) = after {
@@ -80,17 +80,17 @@ impl DiffScope {
                 let omitted = count(changes.len().saturating_sub(limit));
                 changes.truncate(limit);
 
-                Ok(Selected { changes, changed, omitted })
+                Ok(Selected { changes, changed: total, omitted })
             }
             Self::Whole(path) => {
                 changes.retain(|change| change.path() == path);
                 if changes.is_empty() {
                     return Err(text!(
-                        "`{path}` is not among the {changed} changed files: call without `path` to list them"
+                        "`{path}` is not among the {total} changed files: call without `path` to list them"
                     ));
                 }
 
-                Ok(Selected { changes, changed, omitted: 0 })
+                Ok(Selected { changes, changed: total, omitted: 0 })
             }
         }
     }
@@ -411,7 +411,7 @@ fn diff_file(change: &TreeChange, most_lines: usize, cache: &Cache) -> Result<Br
         return Ok(BranchDiffFile { path, status, added_lines: 0, removed_lines: 0, diff_lines, omitted_lines: 0 });
     };
 
-    let patch = unified_diff(base_text, branch_text, 3);
+    let unified = unified_diff(base_text, branch_text, 3);
     let base_header = if status == BranchDiffStatus::Added {
         text!("--- /dev/null")
     } else {
@@ -423,14 +423,14 @@ fn diff_file(change: &TreeChange, most_lines: usize, cache: &Cache) -> Result<Br
         text!("+++ b/{path}")
     };
     diff_lines.extend([base_header, branch_header]);
-    diff_lines.extend(patch.patch.lines().take(most_lines).map(Str::copy_str));
-    let omitted_lines = count(patch.patch.lines().count().saturating_sub(most_lines));
+    diff_lines.extend(unified.patch.lines().take(most_lines).map(Str::copy_str));
+    let omitted_lines = count(unified.patch.lines().count().saturating_sub(most_lines));
 
     Ok(BranchDiffFile {
         path,
         status,
-        added_lines: patch.added_lines,
-        removed_lines: patch.removed_lines,
+        added_lines: unified.added_lines,
+        removed_lines: unified.removed_lines,
         diff_lines,
         omitted_lines,
     })
@@ -556,8 +556,8 @@ mod tests {
     fn a_long_patch_says_how_many_lines_it_left_out_and_its_path_reads_it_whole() {
         // Catches the lines of a file past the first few hundred cut without a word, and no way to read them.
         let mut branches = Branches::default();
-        let long: String = (0..1000).map(|line| format!("line {line}\n")).collect();
-        let long = branches.file(long.as_bytes());
+        let long: Vec<u8> = (0..1000).flat_map(|line| format!("line {line}\n").into_bytes()).collect();
+        let long = branches.file(&long);
         let short = branches.file(b"short\n");
         branches.add("long.rs", long);
         branches.add("short.rs", short);
