@@ -50,27 +50,19 @@ struct TreeRowTarget {
     action_blob: Option<Ref<Blob>>,
 }
 
-/// Recognizes `bloom.toml` runnable apps (files or enclosing directories) and `asset.json` bundle directories
-/// inside the indexed `Files` tree (Bloomery ADR-0008 Phase C).
+/// Recognizes `asset.json` bundle directories inside the indexed `Files` tree (Bloomery ADR-0008, ADR-0009).
 fn detect_tree_row_action(
     full_path: &str,
     is_dir: bool,
-    blob: Option<Ref<Blob>>,
+    _blob: Option<Ref<Blob>>,
     dirs: &BTreeMap<Str, Vec<FileEntry>>,
 ) -> (FileTreeRowAction, Str, Option<Ref<Blob>>) {
     if is_dir {
         if let Some(children) = dirs.get(full_path) {
-            if let Some(bloom) = children.iter().find(|item| !item.is_dir && item.name.as_str() == "bloom.toml") {
-                return (FileTreeRowAction::RunApp, text!("{full_path}/bloom.toml"), bloom.blob);
-            }
             if let Some(asset) = children.iter().find(|item| !item.is_dir && item.name.as_str() == "asset.json") {
                 return (FileTreeRowAction::OpenBundle, Str::copy_str(full_path), asset.blob);
             }
         }
-        return (FileTreeRowAction::None, Str::empty(), None);
-    }
-    if full_path == "bloom.toml" || full_path.ends_with("/bloom.toml") {
-        return (FileTreeRowAction::RunApp, Str::copy_str(full_path), blob);
     }
     (FileTreeRowAction::None, Str::empty(), None)
 }
@@ -285,8 +277,8 @@ impl Desk {
         self.open_file_path_at_line(target.full_path, None, turn)
     }
 
-    /// Handles clicking the quiet inline `Run` / `Open` action on a `bloom.toml` runnable app or `asset.json` bundle
-    /// row without toggling its folder chevron (Bloomery ADR-0008 Phase C).
+    /// Handles clicking the quiet inline `Open` action on an `asset.json` bundle row without toggling its folder
+    /// chevron (Bloomery ADR-0008, ADR-0009).
     pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());

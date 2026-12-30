@@ -126,6 +126,7 @@ fn sample_character_spec() -> ViewerSpec {
 fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewer>) -> StageViewerSnapshot {
     StageViewerSnapshot {
         revision,
+        stages: Vec::new(),
         registered: vec![sample_sculpt_spec(), sample_character_spec()],
         defaults: vec![
             ViewerDefaultEntry {

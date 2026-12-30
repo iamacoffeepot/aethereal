@@ -3,13 +3,14 @@
 //! their modules, published as one group (ADR-0054, ADR-0071).
 
 use super::Plan;
+use crate::runtime::release::{PONG_STAGE_KEY, SANDBOX_STAGE_KEY};
 use aethereal_actor::{Answered, Bytes, Turn};
 use aethereal_bloomery_build::BuildStatus as Standing;
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BuildSnapshot, Release};
-use aethereal_data::{KindName, Str, text};
+use aethereal_data::{FixedStr, KindName, Str, text};
 use aethereal_library::{BytesPublished, Holder, MadeModule};
 use core::fmt::Write as _;
 
@@ -40,12 +41,21 @@ pub fn linked(snapshot: &BuildSnapshot, build: Seq) -> Result<(Ref<Blob>, Ref<Tr
 /// The tree every build of `builds` was compiled from, and each one's module in their order, as `snapshot` tells: or
 /// why they cannot go live together. A deploy is of one commit's tree, so builds of two trees would make the live
 /// code a hybrid no commit holds.
-pub fn coherent(snapshot: &BuildSnapshot, builds: &[Seq]) -> Result<(Ref<Tree>, Vec<Ref<Blob>>), Str> {
+/// Validated outputs of [`coherent`]: shared tree, module blobs, and parallel crate targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoherentBuilds {
+    pub tree: Ref<Tree>,
+    pub modules: Vec<Ref<Blob>>,
+    pub targets: Vec<FixedStr<64>>,
+}
+
+pub fn coherent(snapshot: &BuildSnapshot, builds: &[Seq]) -> Result<CoherentBuilds, Str> {
     let Some(&first) = builds.first() else {
         return Err(text!("a deploy names at least one completed build"));
     };
     let (_, tree) = linked(snapshot, first)?;
     let mut modules = Vec::with_capacity(builds.len());
+    let mut targets = Vec::with_capacity(builds.len());
     for &build in builds {
         let (wasm, built_from) = linked(snapshot, build)?;
         if built_from != tree {
@@ -58,10 +68,18 @@ pub fn coherent(snapshot: &BuildSnapshot, builds: &[Seq]) -> Result<(Ref<Tree>, 
                 built_from.digest()
             ));
         }
+        let target_str = snapshot
+            .ended
+            .iter()
+            .find(|entry| entry.build == build)
+            .map_or("", |entry| entry.record.request.target.as_str());
+        let target = FixedStr::<64>::try_from(target_str)
+            .map_err(|_| text!("build target `{target_str}` exceeds 64-byte StageSet key limit"))?;
         modules.push(wasm);
+        targets.push(target);
     }
 
-    Ok((tree, modules))
+    Ok(CoherentBuilds { tree, modules, targets })
 }
 
 /// The plan of a rollback to `release` at `commit`, naming no build: its modules are the release's screens', and the
@@ -77,12 +95,32 @@ pub fn shipped(
     let Some(source) = source else {
         return Err(text!("the release's source commit {} does not read", release.source.digest()));
     };
-    let modules: Vec<Ref<Blob>> = release.screens.values().copied().collect();
+    let mut modules = Vec::with_capacity(release.screens.len());
+    let mut targets = Vec::with_capacity(release.screens.len());
+    for (screen_key, &blob) in &release.screens {
+        modules.push(blob);
+        let stage_key = match screen_key.as_str() {
+            "pong" => PONG_STAGE_KEY,
+            "sandbox" => SANDBOX_STAGE_KEY,
+            other => other,
+        };
+        let target = FixedStr::<64>::try_from(stage_key).unwrap_or_default();
+        targets.push(target);
+    }
     if modules.is_empty() {
         return Err(text!("the release ships no screen modules to roll back to: name the builds to deploy"));
     }
 
-    Ok(Plan { commit, tree: source.tree, builds: Vec::new(), modules, promote, main })
+    Ok(Plan {
+        commit,
+        tree: source.tree,
+        builds: Vec::new(),
+        modules,
+        targets,
+        stage_bundles: Vec::new(),
+        promote,
+        main,
+    })
 }
 
 /// The builds `builds` names, each once, in the order first named.
@@ -214,7 +252,17 @@ mod tests {
         let deployed = |builds: &[u64]| coherent(&snapshot, &builds.iter().copied().map(Seq::new).collect::<Vec<_>>());
 
         let tree = snapshot.ended[0].tree();
-        assert_eq!(deployed(&[4, 3]), Ok((tree, vec![blob(b"four"), blob(b"three")])));
+        assert_eq!(
+            deployed(&[4, 3]),
+            Ok(CoherentBuilds {
+                tree,
+                modules: vec![blob(b"four"), blob(b"three")],
+                targets: vec![
+                    FixedStr::<64>::try_from("app").expect("target"),
+                    FixedStr::<64>::try_from("app").expect("target"),
+                ],
+            })
+        );
         let refusals = [
             (vec![1], "still running"),
             (vec![2], "queued"),

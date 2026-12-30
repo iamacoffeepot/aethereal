@@ -18,9 +18,8 @@ pub mod registry;
 mod tests;
 
 pub use inspect::{
-    InspectedTarget, MAX_ASSET_JSON_BYTES, MAX_BLOOM_MANIFEST_BYTES, RunnableAppSpec, UTF8_SNIFF_BYTES,
-    inspect_asset_json, inspect_blob_bytes, inspect_bloom_toml, inspect_tree_bloom_app, inspect_tree_bundle,
-    is_bloom_toml_path, specs_from_manifest,
+    InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES, inspect_asset_json, inspect_blob_bytes,
+    inspect_tree_bundle, specs_from_manifest,
 };
 pub use prefs::{
     FileViewerChoice, MAX_SAVED_STATE_ENTRIES, SavedViewerStateEntry, VIEWER_PREFS_FORMAT_VERSION, ViewerPrefsDocument,
@@ -34,16 +33,16 @@ use aethereal_bloomery_journal::{
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
 };
 use aethereal_bloomery_stage::{
-    BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbePin, ProbePinReply,
-    ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageRect, StageViewerAction,
-    StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge,
-    ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerSlotKey, ViewerSpec,
-    ViewerTargetRef,
+    ACTIVE_STAGES, BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbePin,
+    ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageManifest,
+    StageRect, StageSet, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
+    StageViewerSync, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher,
+    ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetRef, read_stage_manifest,
 };
 use aethereal_bloomery_tree::{Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_data::{
-    ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindName, Plain, Reader,
-    Schema, Shape, Str, Writer, from_bytes,
+    ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FixedStr, Kind, KindName, Plain,
+    Reader, Schema, Shape, Str, Writer, from_bytes,
 };
 use aethereal_math::Vec2;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -114,12 +113,42 @@ pub struct ScanningHeads;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.reading_target")]
 pub enum ReadingTarget {
-    Commit { job_id: u64 },
-    TreeStep { job_id: u64, segment_index: u32 },
-    Blob { job_id: u64, blob_ref: Ref<Blob> },
-    BundleDir { job_id: u64, tree_ref: Ref<Tree> },
-    AssetJson { job_id: u64, tree_ref: Ref<Tree> },
-    BloomManifest { job_id: u64, tree_ref: Ref<Tree> },
+    Commit {
+        job_id: u64,
+    },
+    TreeStep {
+        job_id: u64,
+        segment_index: u32,
+    },
+    Blob {
+        job_id: u64,
+        blob_ref: Ref<Blob>,
+    },
+    BundleDir {
+        job_id: u64,
+        tree_ref: Ref<Tree>,
+    },
+    AssetJson {
+        job_id: u64,
+        tree_ref: Ref<Tree>,
+    },
+    /// Reading the [`StageSet`] artifact referenced by [`ACTIVE_STAGES`] (Bloomery ADR-0009).
+    StageSet {
+        generation: u64,
+    },
+    /// Reading one `.wasm` bundle listed inside [`StageSet`] to decode its `bloomery.stages` section.
+    StageBundle {
+        generation: u64,
+        key: FixedStr<64>,
+    },
+}
+
+/// Decoded stages collected for one bundle during an in-flight `StageSet` reload.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.loaded_stage_bundle")]
+struct LoadedStageBundle {
+    key: FixedStr<64>,
+    stages: Vec<StageManifest>,
 }
 
 /// Ask context for `CorkBoard` pin/unpin operations.
@@ -270,6 +299,12 @@ struct ViewerBridgeState {
     initial_head_scan_done: bool,
     head_commits: BTreeMap<Symbol, Ref<Commit>>,
     moved_heads_in_scan: Vec<Symbol>,
+    latest_stage_set: Option<Ref<StageSet>>,
+    loaded_stage_set: Option<Ref<StageSet>>,
+    stage_set_generation: u64,
+    pending_stage_bundles_remaining: u32,
+    pending_stage_bundles: Vec<LoadedStageBundle>,
+    deployed_stages: Vec<StageManifest>,
     queued_opens: Vec<InspectJob>,
     next_job_id: u64,
     inspect_jobs: BTreeMap<u64, InspectJob>,
@@ -662,11 +697,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             StageViewerAction::SelectViewer { pane, stage, path, viewer } => {
                 let key = OpenFileKey { pane, stage, path: path.clone() };
-                let is_open_candidate = self
-                    .state
-                    .get_open_file(&key)
-                    .is_some_and(|entry| entry.candidates.iter().any(|cand| cand.kind == viewer));
-                if !is_open_candidate && !self.state.registry.is_available(stage, &viewer) {
+                if !self.state.registry.is_available(stage, &viewer) {
                     return Ok(());
                 }
                 let prev_kind = self.state.get_open_file(&key).map(|entry| entry.selected.clone());
@@ -860,7 +891,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
         StageViewerSnapshot {
             revision: self.state.revision,
-            registered: self.state.registry.specs().to_vec(),
+            stages: self.state.deployed_stages.clone(),
+            registered: self.state.registry.specs(),
             defaults: self.state.prefs.defaults().to_vec(),
             active_slot,
             active_target,
@@ -956,8 +988,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
             | ReadingTarget::TreeStep { job_id, .. }
             | ReadingTarget::Blob { job_id, .. }
             | ReadingTarget::BundleDir { job_id, .. }
-            | ReadingTarget::AssetJson { job_id, .. }
-            | ReadingTarget::BloomManifest { job_id, .. } => *job_id,
+            | ReadingTarget::AssetJson { job_id, .. } => *job_id,
+            ReadingTarget::StageSet { .. } | ReadingTarget::StageBundle { .. } => return Ok(()),
         };
         let Some(job) = self.state.inspect_jobs.get(&job_id).cloned() else {
             return Ok(());
@@ -1007,11 +1039,6 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         &ReadArtifact { digest: asset_blob.digest() },
                         &ReadingTarget::AssetJson { job_id, tree_ref },
                     )?;
-                } else if let Some(bloom_blob) = tree.get("bloom.toml").and_then(Node::blob) {
-                    turn.to(path::<Journal>(())).ask(
-                        &ReadArtifact { digest: bloom_blob.digest() },
-                        &ReadingTarget::BloomManifest { job_id, tree_ref },
-                    )?;
                 } else {
                     self.state.inspect_jobs.remove(&job_id);
                     let inspected = inspect_tree_bundle(None);
@@ -1027,15 +1054,60 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 let inspected = inspect_tree_bundle(Some(&raw_bytes));
                 self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn)?;
             }
-            ReadingTarget::BloomManifest { tree_ref, .. } => {
-                self.state.inspect_jobs.remove(&job_id);
-                let raw_bytes = match from_bytes::<Blob>(&payload_bytes, &mut budget) {
-                    Ok(Blob(bytes)) => bytes,
-                    Err(_) => payload_bytes,
-                };
-                let inspected = inspect_tree_bloom_app(&raw_bytes);
-                self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn)?;
+            ReadingTarget::StageSet { .. } | ReadingTarget::StageBundle { .. } => {}
+        }
+        Ok(())
+    }
+    fn maybe_load_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(target) = self.state.latest_stage_set else {
+            return Ok(());
+        };
+        if self.state.loaded_stage_set == Some(target) {
+            return Ok(());
+        }
+        self.state.loaded_stage_set = Some(target);
+        self.state.stage_set_generation = self.state.stage_set_generation.saturating_add(1);
+        let generation = self.state.stage_set_generation;
+        self.state.pending_stage_bundles_remaining = 0;
+        self.state.pending_stage_bundles.clear();
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: target.digest() }, &ReadingTarget::StageSet { generation })?;
+        Ok(())
+    }
+
+    fn finish_stage_set_load(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.state.pending_stage_bundles.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
+        let mut deployed_stages = Vec::new();
+        let mut viewer_specs = Vec::new();
+        let mut seen_kinds = std::collections::BTreeSet::new();
+        for bundle in self.state.pending_stage_bundles.drain(..) {
+            for stage in bundle.stages {
+                if !seen_kinds.insert(stage.actor_kind.clone()) {
+                    continue;
+                }
+                if let Some(spec) = stage.to_viewer_spec(ViewerOrigin::Studio) {
+                    viewer_specs.push(spec);
+                }
+                deployed_stages.push(stage);
             }
+        }
+        self.state.deployed_stages = deployed_stages;
+        self.state.registry.replace_stage_set_specs(viewer_specs);
+        self.publish_snapshot(turn)?;
+        let active_jobs: Vec<InspectJob> = self
+            .state
+            .open_files
+            .iter()
+            .map(|rec| InspectJob {
+                pane: rec.key.pane,
+                stage: rec.key.stage,
+                head: rec.entry.head.clone(),
+                path: rec.key.path.clone(),
+                activate: self.state.get_active_file(rec.key.pane) == Some(&rec.key),
+            })
+            .collect();
+        for job in active_jobs {
+            self.begin_inspect(job, turn)?;
         }
         Ok(())
     }
@@ -1070,6 +1142,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 initial_head_scan_done: false,
                 head_commits: BTreeMap::new(),
                 moved_heads_in_scan: Vec::new(),
+                latest_stage_set: None,
+                loaded_stage_set: None,
+                stage_set_generation: 0,
+                pending_stage_bundles_remaining: 0,
+                pending_stage_bundles: Vec::new(),
+                deployed_stages: Vec::new(),
                 queued_opens: Vec::new(),
                 next_job_id: 1,
                 inspect_jobs: BTreeMap::new(),
@@ -1197,7 +1275,11 @@ impl<D: DefaultPins> ViewerBridge<D> {
         for entry in &entries {
             self.state.scanned_seq = entry.seq;
             let _ = entry.dispatch(&empty).on(|moved: HeadMoved| {
-                if let Some(commit_ref) = moved.to.typed::<Commit>() {
+                if moved.symbol == ACTIVE_STAGES.symbol() {
+                    if let Some(stages_ref) = moved.to.typed::<StageSet>() {
+                        self.state.latest_stage_set = Some(stages_ref);
+                    }
+                } else if let Some(commit_ref) = moved.to.typed::<Commit>() {
                     self.state.head_commits.insert(moved.symbol, commit_ref);
                     if self.state.initial_head_scan_done && !self.state.moved_heads_in_scan.contains(&moved.symbol) {
                         self.state.moved_heads_in_scan.push(moved.symbol);
@@ -1211,6 +1293,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         }
 
         self.state.initial_head_scan_done = true;
+        self.maybe_load_stage_set(turn)?;
         let queued = mem::take(&mut self.state.queued_opens);
         for job in queued {
             self.begin_inspect(job, turn)?;
@@ -1246,7 +1329,55 @@ impl<D: DefaultPins> ViewerBridge<D> {
         (answered, context): (Answered<ArtifactRead>, ReadingTarget),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.on_target_artifact_read(context, answered, turn)
+        match context {
+            ReadingTarget::StageSet { generation } => {
+                if generation != self.state.stage_set_generation {
+                    return Ok(());
+                }
+                let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+                    return Ok(());
+                };
+                let mut budget = Budget::new(INSPECT_DECODE_BUDGET_BYTES);
+                let Ok(stage_set) = from_bytes::<StageSet>(turn.read(&payload), &mut budget) else {
+                    return Ok(());
+                };
+                if stage_set.bundles.is_empty() {
+                    return self.finish_stage_set_load(turn);
+                }
+                self.state.pending_stage_bundles_remaining = u32::try_from(stage_set.bundles.len()).unwrap_or(u32::MAX);
+                self.state.pending_stage_bundles.clear();
+                for (key, blob_ref) in stage_set.bundles {
+                    turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: blob_ref.digest() },
+                        &ReadingTarget::StageBundle { generation, key },
+                    )?;
+                }
+                Ok(())
+            }
+            ReadingTarget::StageBundle { generation, key } => {
+                if generation != self.state.stage_set_generation {
+                    return Ok(());
+                }
+                if let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered {
+                    let bytes = turn.read(&payload);
+                    let mut budget = Budget::new(bytes.len().saturating_mul(4).max(INSPECT_DECODE_BUDGET_BYTES));
+                    let wasm = match from_bytes::<Blob>(bytes, &mut budget) {
+                        Ok(Blob(raw)) => raw,
+                        Err(_) => bytes.to_vec(),
+                    };
+                    if let Ok(manifest) = read_stage_manifest(&wasm) {
+                        self.state.pending_stage_bundles.push(LoadedStageBundle { key, stages: manifest.stages });
+                    }
+                }
+                self.state.pending_stage_bundles_remaining =
+                    self.state.pending_stage_bundles_remaining.saturating_sub(1);
+                if self.state.pending_stage_bundles_remaining == 0 {
+                    return self.finish_stage_set_load(turn);
+                }
+                Ok(())
+            }
+            other => self.on_target_artifact_read(other, answered, turn),
+        }
     }
 
     #[answer]
@@ -1280,5 +1411,5 @@ fn fallback_inspected_for_path(path: &TreePath) -> InspectedTarget {
     if let Some(ext) = aethereal_bloomery_stage::FileExtension::from_path(path) {
         matchers.push(ViewerMatcher::Extension(ext));
     }
-    InspectedTarget { matchers, is_utf8_text: true, runnable_app: None }
+    InspectedTarget { matchers, is_utf8_text: true }
 }

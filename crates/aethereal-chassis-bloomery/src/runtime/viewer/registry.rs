@@ -1,4 +1,4 @@
-//! Pure, deterministic viewer registry and 4-tier OS-style default resolution cascade (Bloomery ADR-0007 §4.3).
+//! Pure, deterministic viewer registry and 4-tier OS-style default resolution cascade (Bloomery ADR-0007 / ADR-0009).
 //!
 //! No numeric priority heuristics:
 //! 1. Per-file choice (`(stage, path)`)
@@ -28,6 +28,9 @@ pub struct ViewerResolution {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.registry")]
 pub struct ViewerRegistry {
+    /// Viewers derived from deployed `StageSet` (`ACTIVE_STAGES`) `bloomery.stages` custom sections (ADR-0009).
+    stage_set_specs: Vec<ViewerSpec>,
+    /// Explicitly registered specs (test fixtures or dynamic stage offers).
     specs: Vec<ViewerSpec>,
 }
 
@@ -35,7 +38,13 @@ impl ViewerRegistry {
     /// Creates an empty registry (built-in `Text` and `Hex` viewers are always available implicitly).
     #[must_use]
     pub const fn new() -> Self {
-        Self { specs: Vec::new() }
+        Self { stage_set_specs: Vec::new(), specs: Vec::new() }
+    }
+
+    /// Replaces the viewer specs sourced from `ACTIVE_STAGES` (`StageSet`) without disturbing explicitly registered
+    /// specs (Bloomery ADR-0009).
+    pub fn replace_stage_set_specs(&mut self, specs: Vec<ViewerSpec>) {
+        self.stage_set_specs = specs;
     }
 
     /// Registers or updates one [`ViewerSpec`], deduplicating by `(origin, actor_kind)` while preserving registration
@@ -57,10 +66,25 @@ impl ViewerRegistry {
         }
     }
 
-    /// Returns all currently registered [`ViewerSpec`] entries in registration order.
+    /// Returns all currently registered [`ViewerSpec`] entries (`StageSet` followed by explicit registrations,
+    /// deduplicated by `(origin, actor_kind)`).
     #[must_use]
-    pub fn specs(&self) -> &[ViewerSpec] {
-        &self.specs
+    pub fn specs(&self) -> Vec<ViewerSpec> {
+        let mut out = self.stage_set_specs.clone();
+        for spec in &self.specs {
+            if let Some(existing) =
+                out.iter_mut().find(|item| item.origin == spec.origin && item.actor_kind == spec.actor_kind)
+            {
+                *existing = spec.clone();
+            } else {
+                out.push(spec.clone());
+            }
+        }
+        out
+    }
+
+    fn all_specs(&self) -> impl Iterator<Item = &ViewerSpec> {
+        self.stage_set_specs.iter().chain(self.specs.iter())
     }
 
     /// Looks up the visible [`ViewerSpec`] for `actor_kind` in `stage` (preferring a project-scoped registration over a
@@ -69,21 +93,20 @@ impl ViewerRegistry {
     pub fn find_visible(&self, stage: StageId, actor_kind: &KindName) -> Option<&ViewerSpec> {
         if let StageId::Project(project) = stage {
             if let Some(project_spec) = self
-                .specs
-                .iter()
+                .all_specs()
                 .find(|spec| spec.origin == ViewerOrigin::Project(project) && spec.actor_kind == *actor_kind)
             {
                 return Some(project_spec);
             }
         }
-        self.specs.iter().find(|spec| spec.origin == ViewerOrigin::Studio && spec.actor_kind == *actor_kind)
+        self.all_specs().find(|spec| spec.origin == ViewerOrigin::Studio && spec.actor_kind == *actor_kind)
     }
 
     /// Returns the set of all 64-bit [`KindKey`] values matched by any registered [`ViewerMatcher::Kind`].
     #[must_use]
     pub fn registered_kind_keys(&self) -> BTreeSet<KindKey> {
         let mut keys = BTreeSet::new();
-        for spec in &self.specs {
+        for spec in self.all_specs() {
             for matcher in &spec.matchers {
                 if let ViewerMatcher::Kind(key) = matcher {
                     keys.insert(*key);
@@ -115,8 +138,9 @@ impl ViewerRegistry {
         let mut ordered_matchers = inspected.matchers.clone();
         ordered_matchers.sort_by_key(ViewerMatcher::specificity_rank);
 
+        let all = self.specs();
         let mut matched_actors: Vec<(u8, usize, &ViewerSpec)> = Vec::new();
-        for (reg_index, spec) in self.specs.iter().enumerate() {
+        for (reg_index, spec) in all.iter().enumerate() {
             if !spec_visible_in_stage(spec.origin, stage) {
                 continue;
             }
@@ -133,15 +157,6 @@ impl ViewerRegistry {
 
         let mut seen_kinds = BTreeSet::new();
         let mut candidates = Vec::new();
-        if let Some(app) = &inspected.runnable_app {
-            if seen_kinds.insert(app.actor_kind.clone()) {
-                candidates.push(ViewerCandidate {
-                    kind: ViewerKind::Actor(app.actor_kind.clone()),
-                    label: app.label.clone(),
-                    supports_probe_pin: false,
-                });
-            }
-        }
         for (_, _, spec) in matched_actors {
             if seen_kinds.insert(spec.actor_kind.clone()) {
                 candidates.push(ViewerCandidate {
@@ -162,9 +177,9 @@ impl ViewerRegistry {
             supports_probe_pin: false,
         });
 
-        // Tier 1: Per-file explicit choice (including dynamic runnable `bloom.toml` apps).
+        // Tier 1: Per-file explicit choice.
         if let Some(choice) = prefs.file_choice(stage, path) {
-            if self.is_available(stage, choice) || candidates.iter().any(|candidate| &candidate.kind == choice) {
+            if self.is_available(stage, choice) {
                 return ViewerResolution { selected: choice.clone(), candidates };
             }
         }
