@@ -1,0 +1,589 @@
+//! [`JournalMount`]: Bloomery's branches as mounts of the file capability (ADR-0032, ADR-0068), so what reads and
+//! writes files by a mount and a path reads and writes the tree of a branch; and [`HostWriteTool`], the `write_file`
+//! tool that may write a file of the host into one.
+//!
+//! A [`BranchMount`] names a branch by its head's symbol, and its files are those of the tree of the commit the head
+//! points at. Every source head is read; only a `branch/<name>` is written, and each change is one commit onto it,
+//! appended with its blob, its trees, and the head's move in one batch.
+//!
+//! `BranchView` says where a head pointed as of the entry it had folded, which may be short of the log's head. A call
+//! therefore reads how far the view had reached before it is asked, and then the entries after that, so it knows where
+//! the head points at an exact position of the log. A change is appended against that position, so one that another
+//! writer overtook is refused by the journal, and made again on what that writer left:
+//!
+//! ```text
+//! Files ─ ReadFile, WriteFile, … ─> JournalMount
+//!   ─ InspectReactors ─> Reactors          how far `BranchView` has folded
+//!   ─ QueryView ─> BranchView              where the head points there, or later
+//!   ─ ReadEntries ─> Journal               the head's moves since: where it points at the log's head
+//!   ─ ReadArtifact ─> Journal              the commit, and the trees and blobs the call walks
+//!   ─ Append { blob, trees, commit, head } ─> Journal     ─ HeadMoved ─> from the top
+//! ```
+
+mod call;
+mod host;
+mod step;
+#[cfg(all(test, feature = "bundled"))]
+mod tests;
+
+pub use host::{HostWriteTool, HostWriteToolConfig};
+
+use super::MOST_ARTIFACT_BYTES;
+use super::asked::Asked;
+use aethereal_actor::{Answered, Beginning, Fault, Later, Level, Reply, Top, Turn, actor, path};
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Blob, DispatchOutcome, EntriesRead, Entry, HeadMoved, Journal, ReadArtifact,
+    ReadEntries, Ref, Seq, Symbol,
+};
+use aethereal_bloomery_reactor::{InspectReactors, QueryView, Reactors, ReactorsSnapshot, View, ViewQueried, to_bare};
+use aethereal_bloomery_tree::{Commit, Tree, TreePath};
+use aethereal_bloomery_views::{BRANCH_PREFIX, BranchQuery, BranchView};
+use aethereal_data::{Bound, Budget, FilePath, Plain, from_bytes};
+use aethereal_files::{
+    EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, Files, FilesListed, ListEntries, ListFiles,
+    MOUNT_PARAMS_BYTES, Mount, MountCapabilities, MountCommitStaged, MountDecodeError, MountDiscardStaged,
+    MountOpenStaged, MountRegistered, MountWriteStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile,
+    StatFile, WriteFile, Writes,
+};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use call::{Batched, Call, Failure, Stage, Tip, Work};
+use std::collections::BTreeMap;
+use step::{Next, Wanted};
+
+/// The most entries one read of the log asks for.
+const PAGE_ENTRIES: u32 = 256;
+/// The least a page of entries may allocate as it is read.
+const LEAST_PAGE_BYTES: usize = 1 << 20;
+
+/// The mount of one branch: the files of the tree its head points at (ADR-0068).
+///
+/// `engine/main`, `engine/upstream`, `engine/deployed`, and each `project/<id>` are read alone. A `branch/<name>` is
+/// written too, and the first write of one that is not set makes it.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.files.branch")]
+pub struct BranchMount {
+    /// The branch's head, such as `branch/assets`.
+    pub branch: Symbol,
+}
+
+/// Whether the files of `branch` are written: a named `branch/<name>`'s alone, as every other head moves by a merge, a
+/// deploy, or a release.
+fn is_writable(branch: Symbol) -> bool {
+    branch.as_str().strip_prefix(BRANCH_PREFIX).is_some_and(|name| !name.is_empty())
+}
+
+/// The branch `mount` names.
+fn branch_of(mount: &Mount) -> Result<Symbol, Failure> {
+    match mount.decode::<BranchMount>(&mut Budget::new(MOUNT_PARAMS_BYTES)) {
+        Ok(BranchMount { branch }) => Ok(branch),
+        Err(MountDecodeError::OtherKind { .. }) => Err(Failure::Unavailable),
+        Err(MountDecodeError::Decode(_)) => Err(Failure::Failed),
+    }
+}
+
+/// The branch `mount` names, one that is written.
+fn written_branch_of(mount: &Mount) -> Result<Symbol, Failure> {
+    let branch = branch_of(mount)?;
+    if !is_writable(branch) {
+        return Err(Failure::ReadOnly);
+    }
+
+    Ok(branch)
+}
+
+/// Where the file at `path` is in a tree. A tree holds none at a path that is no [`TreePath`], as one through `.git` is
+/// not.
+fn tree_path(path: &FilePath) -> Result<TreePath, Failure> {
+    TreePath::parse(path.as_str()).map_err(|_| Failure::Missing)
+}
+
+/// What the mount is made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal_mount.config")]
+pub struct JournalMountConfig {
+    /// The most bytes one file it writes holds, whole, appended to, or staged.
+    pub most_file_bytes: u64,
+}
+
+/// As many as Bloomery's journal keeps in one artifact.
+impl Default for JournalMountConfig {
+    fn default() -> Self {
+        Self { most_file_bytes: MOST_ARTIFACT_BYTES }
+    }
+}
+
+/// What the mount keeps for its registration: nothing, as any refusal ends the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal_mount.registering")]
+pub struct Registering;
+
+/// What the mount keeps for a step of a call that is asked alone: which call it is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal_mount.stepping")]
+pub struct Stepping {
+    call: u64,
+}
+
+/// What the mount keeps for a read of an artifact: which call it is of, and what was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal_mount.reading")]
+pub struct Reading {
+    call: u64,
+    wanted: Wanted,
+}
+
+/// A staged write open: the file it lands as, and the parts written, which are in no journal until they land.
+#[derive(Bound)]
+struct Staging {
+    branch: Symbol,
+    path: TreePath,
+    bytes: Vec<u8>,
+}
+
+/// Serves every [`BranchMount`], as an actor that speaks [`FileMount`](aethereal_files::FileMount) (ADR-0068): it reads
+/// the files of a branch's tree, through its read-only links, and lands each change of a `branch/<name>` as one commit.
+///
+/// Calls run beside one another, each a walk of its own; the journal's check of the position a change was made at is
+/// what keeps two changes of one branch from losing either. A staged write's parts are held here until it is committed,
+/// so one discarded, or open as the mount ends, leaves the journal as it was.
+///
+/// A file's path is a [`FilePath`], which spells less than a tree's names do, so a listing leaves out each file no
+/// `FilePath` names, as nothing could read it here.
+#[derive(Bound)]
+#[kind(name = "bloomery.journal_mount")]
+pub struct JournalMount {
+    most_file_bytes: u64,
+    /// Each call held, by number.
+    calls: BTreeMap<u64, Call>,
+    /// The number of the next call.
+    next: u64,
+    /// The staged writes open, each by the number `Files` gave it.
+    staged: BTreeMap<u64, Staging>,
+}
+
+#[actor(parent = Top, depends(Files, Journal, Reactors))]
+impl JournalMount {
+    fn begin(config: JournalMountConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let capabilities = MountCapabilities { listable: true, ..MountCapabilities::WRITTEN };
+        let register = RegisterMount::of::<BranchMount>(capabilities, turn.me().protocol());
+        turn.to(path::<Files>(())).ask(&register, &Registering)?;
+
+        Ok(Self { most_file_bytes: config.most_file_bytes, calls: BTreeMap::new(), next: 0, staged: BTreeMap::new() })
+    }
+
+    #[answer]
+    fn registered(
+        &mut self,
+        (answered, Registering): (Answered<MountRegistered>, Registering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if answered == Answered::Yes(MountRegistered::Registered) {
+            return Ok(());
+        }
+        // The kind is Bloomery's own, so another actor serving it is a program built wrong.
+        turn.log(Level::Error, format_args!("branches are not mounted, so the program stops: {answered:?}"));
+        turn.quit();
+
+        Ok(())
+    }
+
+    #[request]
+    fn read(&mut self, read: ReadFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRead>, Fault> {
+        let placed = branch_of(&read.mount).and_then(|branch| Ok((branch, tree_path(&read.path)?)));
+        let (branch, path) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::Read { held, path }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn read_range(&mut self, read: ReadRange, turn: &mut Turn<'_, Self>) -> Result<Reply<RangeRead>, Fault> {
+        let placed = branch_of(&read.mount).and_then(|branch| Ok((branch, tree_path(&read.path)?)));
+        let (branch, path) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::ReadRange { held, path, range: read.range() }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn stat(&mut self, stat: StatFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
+        let placed = branch_of(&stat.mount).and_then(|branch| Ok((branch, tree_path(&stat.path)?)));
+        let (branch, path) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::Stat { held, path }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn list(&mut self, list: ListFiles, turn: &mut Turn<'_, Self>) -> Result<Reply<FilesListed>, Fault> {
+        let branch = match branch_of(&list.mount) {
+            Ok(branch) => branch,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::List { held }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Reply<EntriesListed>, Fault> {
+        let placed =
+            branch_of(&list.mount).and_then(|branch| Ok((branch, list.prefix.as_ref().map(tree_path).transpose()?)));
+        let (branch, prefix) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::ListEntries { held, prefix }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn write(&mut self, write: WriteFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
+        let WriteFile { mount, path, bytes, how } = write;
+        let placed = written_branch_of(&mount).and_then(|branch| Ok((branch, tree_path(&path)?)));
+        let (branch, path) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let bytes = turn.read(&bytes).to_vec();
+        let (held, later) = turn.hold();
+        self.start(branch, Work::Write { held, path, bytes, how }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn remove(&mut self, remove: RemoveFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileRemoved>, Fault> {
+        let placed = written_branch_of(&remove.mount).and_then(|branch| Ok((branch, tree_path(&remove.path)?)));
+        let (branch, path) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(Reply::Now(failure.into())),
+        };
+        let (held, later) = turn.hold();
+        self.start(branch, Work::Remove { held, path }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn open_staged(&mut self, open: MountOpenStaged) -> Result<FileWritten, Fault> {
+        let MountOpenStaged { number, mount, path } = open;
+        let placed = written_branch_of(&mount).and_then(|branch| Ok((branch, tree_path(&path)?)));
+        let (branch, path) = match placed {
+            Ok(placed) => placed,
+            Err(failure) => return Ok(failure.into()),
+        };
+        self.staged.insert(number, Staging { branch, path, bytes: Vec::new() });
+
+        Ok(FileWritten::Written)
+    }
+
+    /// A part past the most a file holds lets go of every part before it, as the write can never land.
+    #[request]
+    fn write_staged(&mut self, part: MountWriteStaged, turn: &mut Turn<'_, Self>) -> Result<FileWritten, Fault> {
+        let Some(mut staging) = self.staged.remove(&part.number) else {
+            return Ok(FileWritten::Failed);
+        };
+        staging.bytes.extend_from_slice(turn.read(&part.bytes));
+        if !self.fits(staging.bytes.len()) {
+            return Ok(FileWritten::Failed);
+        }
+        self.staged.insert(part.number, staging);
+
+        Ok(FileWritten::Written)
+    }
+
+    #[request]
+    fn commit_staged(
+        &mut self,
+        commit: MountCommitStaged,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<FileWritten>, Fault> {
+        let Some(Staging { branch, path, bytes }) = self.staged.remove(&commit.number) else {
+            return Ok(Reply::Now(FileWritten::Failed));
+        };
+        let (held, later): (_, Later<FileWritten>) = turn.hold();
+        self.start(branch, Work::Write { held, path, bytes, how: Writes::Whole }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    /// A staged write that is not open, as one already ended, is discarded already.
+    #[request]
+    fn discard_staged(&mut self, discard: MountDiscardStaged) -> Result<FileWritten, Fault> {
+        self.staged.remove(&discard.number);
+
+        Ok(FileWritten::Written)
+    }
+
+    /// How far `BranchView` has folded: it is asked next, and answers as of there or later.
+    #[answer]
+    fn reached(
+        &mut self,
+        (answered, Stepping { call }): (Answered<ReactorsSnapshot>, Stepping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let Answered::Yes(ReactorsSnapshot { views, .. }) = answered else {
+            return pending.fail(Failure::Unavailable, turn);
+        };
+        let Some(view) = views.into_iter().find(|view| view.name == BranchView::NAME) else {
+            return pending.fail(Failure::Unavailable, turn);
+        };
+        let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
+            return pending.fail(Failure::Failed, turn);
+        };
+        turn.to(path::<Reactors>(())).ask(&QueryView { view: BranchView::NAME, query }, &Stepping { call })?;
+        pending.stage = Stage::Viewing { reached: view.reached_seq };
+        self.calls.insert(call, pending);
+
+        Ok(())
+    }
+
+    /// Where the branch's head pointed as of the view: its moves since are read next.
+    #[answer]
+    fn viewed(
+        &mut self,
+        (answered, Stepping { call }): (Answered<ViewQueried>, Stepping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let Stage::Viewing { reached } = pending.stage else {
+            return pending.fail(Failure::Failed, turn);
+        };
+        let heads = match turn.view_answer::<BranchView>(answered) {
+            Ok(heads) => heads,
+            Err(why) => {
+                turn.log(Level::Warn, format_args!("`{}` could not be placed: {why}", pending.branch));
+                return pending.fail(Failure::Unavailable, turn);
+            }
+        };
+        let tip = heads.get(pending.branch).map_or(Tip::Unset, |head| Tip::At(head.commit));
+
+        self.follow(call, pending, tip, reached, turn)
+    }
+
+    /// The head's moves past the view: once none is left, where it points is known at the log's head.
+    #[answer]
+    fn followed(
+        &mut self,
+        (answered, Stepping { call }): (Answered<EntriesRead>, Stepping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let Stage::Following { mut tip, mut since } = pending.stage else {
+            return pending.fail(Failure::Failed, turn);
+        };
+        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
+            return pending.fail(Failure::Failed, turn);
+        };
+        let bytes = turn.read(&entries);
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(LEAST_PAGE_BYTES));
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
+            return pending.fail(Failure::Failed, turn);
+        };
+
+        let is_last = page.last().is_none_or(|entry| entry.seq >= head);
+        for entry in &page {
+            since = entry.seq;
+            match moved_to(entry, pending.branch) {
+                Ok(Tip::At(commit)) => tip = Tip::At(commit),
+                Ok(Tip::Unset) => {}
+                Err(failure) => return pending.fail(failure, turn),
+            }
+        }
+        if !is_last {
+            return self.follow(call, pending, tip, since, turn);
+        }
+        pending.stage = Stage::Placed { tip, position: head };
+
+        self.advance(call, pending, turn)
+    }
+
+    /// The journal read an artifact a call walks: it goes on once every one it asked is answered.
+    #[answer]
+    fn fetched(
+        &mut self,
+        (answered, Reading { call, wanted }): (Answered<ArtifactRead>, Reading),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let kept = match wanted {
+            Wanted::Commit(commit) => {
+                turn.artifact::<Commit>(commit.digest(), answered).map(|read| pending.cache.keep_commit(commit, read))
+            }
+            Wanted::Tree(tree) => {
+                turn.artifact::<Tree>(tree.digest(), answered).map(|read| pending.cache.keep_tree(tree, read))
+            }
+            Wanted::Blob(blob) => {
+                turn.artifact::<Blob>(blob.digest(), answered).map(|read| pending.cache.keep_blob(blob, read))
+            }
+            Wanted::Size(blob) => turn.artifact::<Blob>(blob.digest(), answered).map(|Blob(read)| {
+                pending.sizes.insert(blob, u64::try_from(read.len()).unwrap_or(u64::MAX));
+            }),
+        };
+        if let Err(why) = kept {
+            turn.log(Level::Warn, format_args!("a file of `{}` does not read: {why}", pending.branch));
+            return pending.fail(Failure::Failed, turn);
+        }
+        if !pending.cache.answered() {
+            self.calls.insert(call, pending);
+            return Ok(());
+        }
+
+        self.advance(call, pending, turn)
+    }
+
+    /// What became of a change's batch: answered once committed, and made again from where the head points when another
+    /// writer moved the log on.
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, Stepping { call }): (Answered<Appended>, Stepping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(Appended::Committed { .. }) => pending.changed(turn),
+            Answered::Yes(Appended::HeadMoved { .. }) => self.place(call, pending, turn),
+            refused => {
+                turn.log(Level::Warn, format_args!("a change of `{}` did not land: {refused:?}", pending.branch));
+                pending.fail(Failure::Failed, turn)
+            }
+        }
+    }
+}
+
+impl JournalMount {
+    /// Whether a file of `count` bytes is within the most it writes.
+    fn fits(&self, count: usize) -> bool {
+        u64::try_from(count).is_ok_and(|count| count <= self.most_file_bytes)
+    }
+
+    /// Begins `work` on `branch`, by finding where its head points.
+    fn start(&mut self, branch: Symbol, work: Work, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let call = self.next;
+        self.next += 1;
+
+        self.place(call, Call::new(branch, work), turn)
+    }
+
+    /// Finds where the branch's head points, from how far `BranchView` has folded on.
+    fn place(&mut self, call: u64, mut pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Reactors>(())).ask(&InspectReactors, &Stepping { call })?;
+        pending.stage = Stage::Placing;
+        self.calls.insert(call, pending);
+
+        Ok(())
+    }
+
+    /// Reads the entries after `since`, as of which the branch's head pointed at `tip`.
+    fn follow(
+        &mut self,
+        call: u64,
+        mut pending: Call,
+        tip: Tip,
+        since: Seq,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: PAGE_ENTRIES }, &Stepping { call })?;
+        pending.stage = Stage::Following { tip, since };
+        self.calls.insert(call, pending);
+
+        Ok(())
+    }
+
+    /// Runs the call as far as what it has read goes: it asks for what it reads next, appends its change, or is
+    /// answered.
+    fn advance(&mut self, call: u64, mut pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Stage::Placed { tip, position } = pending.stage else {
+            return pending.fail(Failure::Failed, turn);
+        };
+        let batched = match pending.step(tip, self.most_file_bytes) {
+            Next::Read(wanted) => {
+                for wanted in wanted {
+                    let digest = wanted.digest();
+                    turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Reading { call, wanted })?;
+                    pending.cache.asked();
+                }
+                self.calls.insert(call, pending);
+                return Ok(());
+            }
+            Next::Answer(answer) => return pending.answer(answer, turn),
+            Next::Fail(failure) => return pending.fail(failure, turn),
+            Next::Append => match &pending.batched {
+                Batched::At { batch, .. } => batch.clone(),
+                Batched::Nothing => return pending.fail(Failure::Failed, turn),
+            },
+            Next::Batch(batch) => {
+                let Ok(batch) = turn.put(batch) else {
+                    return pending.fail(Failure::Failed, turn);
+                };
+                pending.batched = Batched::At { tip, batch: batch.clone() };
+                batch
+            }
+        };
+        turn.to(path::<Journal>(())).ask(&Append { expect_head: position, batch: batched }, &Stepping { call })?;
+        self.calls.insert(call, pending);
+
+        Ok(())
+    }
+}
+
+/// Where `entry` moved the head `branch` to: unset when it moved it nowhere, or to what is no commit, which
+/// `BranchView` passes over too.
+fn moved_to(entry: &Entry, branch: Symbol) -> Result<Tip, Failure> {
+    let schemas = BTreeMap::new();
+    let outcome = entry
+        .dispatch(&schemas)
+        .on(|moved: HeadMoved| {
+            let commit: Option<Ref<Commit>> = moved.to.typed::<Commit>().filter(|_| moved.symbol == branch);
+            commit.map_or(Tip::Unset, Tip::At)
+        })
+        .finish();
+
+    match outcome {
+        DispatchOutcome::Handled(tip) => Ok(tip),
+        DispatchOutcome::Unmatched => Ok(Tip::Unset),
+        DispatchOutcome::NeedsSchema(_) | DispatchOutcome::Fault(_) => Err(Failure::Failed),
+    }
+}
+
+/// It stands up on every host, with no settings of its own.
+impl<H: Host> Bootstrap<H> for JournalMount {
+    const SECTION: &'static str = "journal_mount";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), JournalMountConfig::default())?;
+
+        Ok(())
+    }
+}

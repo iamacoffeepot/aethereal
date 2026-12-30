@@ -19,7 +19,7 @@ impl LinksFollowed {
     ///
     /// # Errors
     ///
-    /// [`TreeError::TooManyLinks`] when `node` is a link past [`MOST_NESTED_LINKS`].
+    /// [`TreeError::TooManyLinks`] when `node` is a link past the most a walk follows.
     pub fn entering<E>(self, node: &Node, path: &TreePath) -> Result<Self, TreeError<E>> {
         if node.link().is_none() {
             return Ok(self);

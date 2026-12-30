@@ -62,7 +62,7 @@ pub use edit::{Removed, move_entry, put_link, remove, remove_link, write};
 pub use error::TreeError;
 pub use history::{commit_range, is_ancestor, merge_base};
 pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
-pub use link::{BranchLink, LinkTarget};
+pub use link::{BranchLink, LinkTarget, LinksFollowed};
 pub use merge::{ConflictKind, MergeConflict, MergeStep, TreeMerge, merge_trees};
 pub use navigate::{find_enclosing_link, list, list_links, lookup, lookup_raw, resolve_link_target};
 pub use node::Node;

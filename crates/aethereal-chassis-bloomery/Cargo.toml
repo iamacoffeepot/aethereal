@@ -59,7 +59,7 @@ aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 aethereal-data = { path = "../aethereal-data" }
-aethereal-files = { path = "../aethereal-files" }
+aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-http = { path = "../aethereal-http" }
 aethereal-lattice = { path = "../aethereal-lattice" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }

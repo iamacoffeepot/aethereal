@@ -46,9 +46,9 @@ mod native {
     use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, ReactorTools,
-        RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, SwarmDirector,
-        ViewerBridge, ViewerBridgeSettings,
+        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, HostWriteTool, JournalMount, MOST_BLOB_BYTES,
+        QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, StorageBridge,
+        StorageBridgeSettings, SwarmDirector, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -56,7 +56,7 @@ mod native {
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
     use aethereal_data::config::RootSettings;
     use aethereal_data::{Plain, Str};
-    use aethereal_files::Files;
+    use aethereal_files::{Files, ListMountsTool, ReadTool};
     use aethereal_http::Http;
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
@@ -253,6 +253,7 @@ mod native {
             .root_with::<SabiSeed>(runtime.sabi)
             .root_by::<NativeDriver>(runtime.driver)
             .root_by::<NativeReactors>(runtime.reactors)
+            .root::<JournalMount>()
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
@@ -271,10 +272,11 @@ mod native {
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
                     (BuildTools, SourceTools, QueueBridge, BundleTools<StudioPins>, EngineStatsTool),
-                    (RecentStallsTool, GitBridge, ReactorTools),
+                    (RecentStallsTool, GitBridge, ReactorTools, ReadTool, ListMountsTool),
                 ),
                 Tools,
             >>()
+            .root::<HostWriteTool>()
             .root::<SwarmDirector>()
             .root_with::<Boot<StudioPins>>(runtime.boot)
             .draws::<(StudioBoard, BootSplash)>()
