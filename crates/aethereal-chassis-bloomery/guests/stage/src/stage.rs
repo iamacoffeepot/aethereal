@@ -5,7 +5,7 @@
 //! - Outbound (`stage -> StageBus`): `path::<StageBus>(()).protocol::<StageGuest>()`
 //! - Inbound (`StageBus`/`CorkBoard` -> `stage`): [`StageActor`] (`StageControl`, `Unpin`)
 //!
-//! Stage guests implement [`Stage`], invoke [`stage!`](crate::stage!), declare
+//! Stage guests implement [`Stage`], invoke [`stages!`](crate::stages!), declare
 //! `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]`, and call
 //! [`begin`] from `fn begin`. Guests never see, store, or supply a [`ProjectId`](crate::ProjectId).
 
@@ -24,7 +24,7 @@ use aethereal_ui::Unpin;
 ///
 /// Every stage subscribing to [`StageBus`] must conform to `StageActor`: handling targeted and broadcast
 /// [`StageControl`] commands from [`StageBus`] and [`Unpin`] teardown from `CorkBoard`. [`StageBus`]'s [`SubscribeStage`] handler
-/// enforces this contract via `Speaks<StageActor>`, and [`crate::stage!`] checks conformance at compile time.
+/// enforces this contract via `Speaks<StageActor>`, and [`crate::stages!`] checks conformance at compile time.
 ///
 /// A stage that handles [`StageControl`] but omits [`Unpin`] fails to compile when subscribing to [`StageBus`]:
 ///
@@ -55,7 +55,7 @@ pub struct StageActor;
 
 /// Lifecycle and state-reporting contract implemented by every Bloomery stage actor.
 ///
-/// Implement this trait alongside [`crate::stage!`] and
+/// Implement this trait alongside [`crate::stages!`] and
 /// `#[actor(..., with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]` (or
 /// `#[actor(..., with(aethereal_bloomery_stage::stage))]` for headless stages) so [`StageControl`] dispatch,
 /// [`Unpin`] teardown, and the narrow `StageBus: StageGuest` dependency are wired automatically.
@@ -188,7 +188,7 @@ where
 }
 
 /// Dispatches one inbound [`StageControl`] command to `stage`'s [`Stage`] hooks and re-publishes state.
-/// Invoked by [`crate::stage!`].
+/// Invoked by [`crate::stages!`].
 #[doc(hidden)]
 pub fn __handle_control<A, I>(stage: &mut A, control: StageControl, turn: &mut Turn<'_, A>) -> Result<(), Fault>
 where
@@ -221,7 +221,7 @@ where
     Ok(())
 }
 
-/// Dispatches [`Unpin`] to [`Stage::on_unpin`] and closes the stage actor. Invoked by [`crate::stage!`].
+/// Dispatches [`Unpin`] to [`Stage::on_unpin`] and closes the stage actor. Invoked by [`crate::stages!`].
 #[doc(hidden)]
 pub fn __handle_unpin<A>(stage: &mut A, turn: &mut Turn<'_, A>) -> Result<(), Fault>
 where

@@ -2,7 +2,7 @@
 //! (Bloomery ADR-0009).
 //!
 //! Mirroring `bloomery.programs`, `bloomery.views`, and `bloomery.reactors`, every stage crate compiles its exported
-//! [`Stage`] declarations into the `bloomery.stages` custom section via [`crate::stage!`] without any external TOML
+//! [`Stage`] declarations into the `bloomery.stages` custom section via [`crate::stages!`] without any external TOML
 //! manifest. Hosts inspect [`StageBundleManifest`] directly from compiled `.wasm` bytes without instantiating the
 //! module, cross-checking every declared stage against `aethereal.declared`.
 
@@ -37,7 +37,7 @@ pub struct StageSet {
 
 /// Compile-time description of the typed input that launches a [`Stage`] (Bloomery ADR-0009).
 ///
-/// Written into the `bloomery.stages` custom section by [`crate::stage!`] and decoded back as [`StageInputKind`].
+/// Written into the `bloomery.stages` custom section by [`crate::stages!`] and decoded back as [`StageInputKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageInputSpec {
     /// Standalone stage (`type Input = ()`) launched directly from the Stages menu with no input target.
@@ -326,7 +326,7 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
     Ok(manifest)
 }
 
-/// Compile-time `const` writer for the `bloomery.stages` WebAssembly custom section (invoked by [`crate::stage!`]).
+/// Compile-time `const` writer for the `bloomery.stages` WebAssembly custom section (invoked by [`crate::stages!`]).
 #[doc(hidden)]
 pub mod section {
     use super::{MAX_STAGE_LABEL_BYTES, Stage, StageInputForm, StageInputSpec};
@@ -544,7 +544,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
-    crate::stage!(StandaloneStage);
+    crate::stages!(StandaloneStage);
 
     #[actor(with(crate::stage))]
     impl StandaloneStage {
@@ -570,7 +570,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
-    crate::stage!(SculptStage);
+    crate::stages!(SculptStage);
 
     #[actor(with(crate::stage))]
     impl SculptStage {
@@ -596,7 +596,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
-    crate::stage!(CharStage);
+    crate::stages!(CharStage);
 
     #[actor(with(crate::stage))]
     impl CharStage {
@@ -621,7 +621,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
-    crate::stage!(WgslStage);
+    crate::stages!(WgslStage);
 
     #[actor(with(crate::stage))]
     impl WgslStage {
@@ -772,5 +772,64 @@ mod tests {
             read_stage_manifest(&dup_wasm),
             Err(StageManifestError::RepeatedStage { actor_kind: StandaloneStage::NAME })
         );
+    }
+
+    #[derive(Debug, Clone, Plain)]
+    #[kind(name = "bloomery.stage.test.stacked_cfg")]
+    struct StackedCfg;
+
+    #[derive(Debug, Clone, Plain)]
+    #[kind(name = "bloomery.stage.test.stacked_stage")]
+    struct StackedStage {
+        active: bool,
+    }
+
+    #[crate::stage(crate = crate, label = "Stacked Sculpt", input = TestSculptBlob, probe_pin)]
+    #[actor]
+    impl StackedStage {
+        fn begin(_: StackedCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self { active: false })
+        }
+
+        #[stage]
+        fn active(&self) -> bool {
+            self.active
+        }
+
+        #[stage]
+        fn on_active(&mut self, active: bool) {
+            self.active = active;
+        }
+    }
+
+    #[test]
+    fn stacked_stage_attribute_unifies_actor_stage_trait_and_section_declaration() {
+        // Catches broken `#[stage(...)]` stacking over `#[actor]`, missing `with(stage)` injection,
+        // or dropped `input` / `probe_pin` / `label` propagation (Bloomery ADR-0009).
+        use crate::StageActor;
+        use aethereal_actor::Conforms;
+
+        fn assert_stage_actor<T: Conforms<StageActor>>() {}
+        assert_stage_actor::<StackedStage>();
+
+        const STAGES: &[&section::DeclaredStage] = &[&section::DeclaredStage::of::<StackedStage>()];
+        const STAGE_LEN: usize = section::len(STAGES);
+        const STAGE_BYTES: [u8; STAGE_LEN] = section::bytes::<STAGE_LEN>(STAGES);
+
+        const ACTORS: &[&Declared] = &[Declared::of::<StackedStage>()];
+        const ROOM: usize = aethereal_actor::section::room(ACTORS);
+        const DECL_LEN: usize = aethereal_actor::section::len::<ROOM>(ACTORS);
+        const DECL_BYTES: [u8; DECL_LEN] = aethereal_actor::section::bytes::<DECL_LEN, ROOM>(ACTORS);
+
+        let wasm = minimal_wasm_with_sections(&[
+            (aethereal_actor::section::NAME, &DECL_BYTES),
+            (STAGE_SECTION_NAME, &STAGE_BYTES),
+        ]);
+        let parsed = read_stage_manifest(&wasm).expect("stacked stage manifest decodes and validates");
+        assert_eq!(parsed.stages.len(), 1);
+        assert_eq!(parsed.stages[0].actor_kind, StackedStage::NAME);
+        assert_eq!(parsed.stages[0].label.as_str(), "Stacked Sculpt");
+        assert_eq!(parsed.stages[0].input, StageInputKind::BlobKind(TestSculptBlob::KEY));
+        assert!(parsed.stages[0].supports_probe_pin);
     }
 }
