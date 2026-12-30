@@ -17,21 +17,10 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-audio = { path = "../aethereal-audio", features = ["engine"] }
 aethereal-data = { path = "../aethereal-data" }
-# The effects' contracts alone: the bundle of programs the build script builds asks the HTTPS effect, so a change to
-# them rebuilds the chassis, its dependents' builds included (ADR-0064).
-aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects" }
 aethereal-files = { path = "../aethereal-files" }
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
-# The peer session driver, begun with the system's randomness its bridge's bearers are drawn from (ADR-0070).
-aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
 aethereal-link = { path = "../aethereal-link" }
 aethereal-pace = { path = "../aethereal-pace" }
 aethereal-process = { path = "../aethereal-process" }
-aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
-aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
-# The tree's programs, which the session guests the build script builds are made of: a change to them rebuilds the
-# chassis, as its nested guests do (ADR-0068).
-aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree" }
 aethereal-secrets = { path = "../aethereal-secrets" }
 aethereal-sessions = { path = "../aethereal-sessions" }
 aethereal-store = { path = "../aethereal-store" }
@@ -64,8 +53,6 @@ wasmtime = { version = "=48.0.12", default-features = false, features = ["cranel
 sabi-wasi = { workspace = true, features = ["wasmtime"] }
 # Sabi's artifact contracts: a run's macro host reads each proc-macro program from the framed module its store holds.
 sabi-contracts = { workspace = true }
-# The native journal's ledger (ADR-0063): SQLite, built from its bundled source so no system library is assumed.
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
 # The native TLS connector (ADR-0066): TLS 1.3, and 1.2 for older servers, over `aws-lc-rs`, which prefers the hybrid
 # post-quantum `X25519MLKEM768`; built only here, so no browser host or guest compiles `aws-lc-sys`.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -83,31 +70,13 @@ libc = "0.2.190"
 aethereal-acp = { path = "../aethereal-acp" }
 # The guest the tests run, for its types: its blob is built for wasm32 by the build script.
 aethereal-guest-echo = { path = "guests/echo" }
-# The bundle of programs the tests run, for its kinds: its module is built for wasm32 by the build script.
-aethereal-guest-program = { path = "guests/program" }
-# The bundles of views and reactors the tests run, for their kinds: their modules are built for wasm32 by the build
-# script.
-aethereal-guest-reactor = { path = "guests/reactor" }
-aethereal-guest-view = { path = "guests/view" }
-# The bundles the peer session driver's tests run beside it: the tree tools and a scripted provider, the session's view,
-# and the session's reactor with a workflow over it; their modules are built for wasm32 by the build script.
-aethereal-guest-session-program = { path = "guests/session-program" }
-aethereal-guest-session-reactor = { path = "guests/session-reactor" }
-aethereal-guest-session-view = { path = "guests/session-view" }
 aethereal-chassis-headless = { path = ".", features = ["harness"] }
-# The handler of programs' HTTPS effect runs beside the driver in the TLS tests (ADR-0064, ADR-0067).
-aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https"] }
 aethereal-files = { path = "../aethereal-files", features = ["tools"] }
 aethereal-git = { path = "../aethereal-git" }
 aethereal-http = { path = "../aethereal-http" }
 aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }
-# The sessions the peer driver runs, and the tree tools they offer, run as programs (ADR-0068, ADR-0069).
-# The Sabi build driver, exercised live over the journal and native WASI executor (ADR-0071).
-aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
-aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
-aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["programs"] }
 aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }
 aethereal-store = { path = "../aethereal-store", features = ["tools"] }
 aethereal-tools = { path = "../aethereal-tools" }
@@ -116,9 +85,6 @@ wat = "1"
 # The TLS tests' certificate authorities and servers' certificates, made fresh for each run.
 rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-# Validates the module a real Sabi link produces in the ignored smoke test (ADR-0071).
-wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
 
 [lints]
 workspace = true

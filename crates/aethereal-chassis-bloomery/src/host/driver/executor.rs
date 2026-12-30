@@ -4,10 +4,12 @@
 
 use super::bundle::compile;
 use super::run::{Entry, WasmRun};
-use crate::wasm::{Allocation, DiskCache, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
 use aethereal_actor::Cancels;
 use aethereal_bloomery_program::{
     CompiledProgramBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, ProgramBundleCode, StartRequest,
+};
+use aethereal_chassis_headless::wasm::{
+    Allocation, DiskCache, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
 };
 use aethereal_data::{Digest, Str};
 use std::num::NonZeroUsize;

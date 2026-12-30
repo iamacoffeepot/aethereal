@@ -14,12 +14,11 @@ use aethereal_acp::{
     RemoteEndpoint,
 };
 use aethereal_actor::Answered;
-use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings, AcpStack, PermissionPolicy};
+use aethereal_bloomery_acp::{AcpSessionsSettings, AcpStack, PermissionPolicy};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, HeadMoved, Journal, JournalSettings, ProjectId, Seq,
     StageId as WorkspaceStageId, SwarmRunId,
 };
-use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_stage::StageBus;
 use aethereal_bloomery_swarm::{Node, NodeKind, RunStatus, SlotTransport, SwarmGraph, offered_tools, parse_swarm_toml};
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -394,11 +393,11 @@ fn boot_headless_harness(opts: &RunnerOptions) -> Result<Harness<Headless>, Stri
             .root::<Secrets>()
             .root::<Http>()
             .root::<Processes>()
-            .root_with::<Journal>(journal_settings)
-            .root::<Driver>()
+            .root_by::<crate::host::NativeJournal>(journal_settings)
+            .root_by_default::<crate::host::NativeDriver>()
             .root::<Mcp>()
             .root_with::<Acp>(AcpSettings::default())
-            .root_with::<AcpSessions>(acp_sessions_settings)
+            .root_by::<crate::host::NativeAcpSessions>(acp_sessions_settings)
             .root::<AcpStack>()
             .root::<StageBus>()
             .root::<SwarmDirector>()
@@ -414,11 +413,11 @@ fn boot_headless_harness(opts: &RunnerOptions) -> Result<Harness<Headless>, Stri
             .root::<Secrets>()
             .root::<Http>()
             .root::<Processes>()
-            .root_with::<Journal>(journal_settings)
-            .root::<Driver>()
+            .root_by::<crate::host::NativeJournal>(journal_settings)
+            .root_by_default::<crate::host::NativeDriver>()
             .root::<Mcp>()
             .root_with::<Acp>(AcpSettings::default())
-            .root_with::<AcpSessions>(acp_sessions_settings)
+            .root_by::<crate::host::NativeAcpSessions>(acp_sessions_settings)
             .root::<AcpStack>()
             .root::<StageBus>()
             .root::<SwarmDirector>();

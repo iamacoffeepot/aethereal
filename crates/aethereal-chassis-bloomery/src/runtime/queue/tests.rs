@@ -5,19 +5,17 @@ use super::QueueBridge;
 use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
-use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
     ProjectId, ReadEntries, Ref, Seq, StageId,
 };
-use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{
     AttentionDischargeInput, BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow,
     PatchEnqueued, PublishBuild,
 };
 use aethereal_bloomery_reactor::{
-    ReactorFault, ReactorFaultReason, ReactorName, ReactorSettings, Reactors, ViewFault, ViewFaultReason, ViewName,
+    ReactorFault, ReactorFaultReason, ReactorName, ReactorSettings, ViewFault, ViewFaultReason, ViewName,
 };
 use aethereal_bloomery_stage::{
     AttentionResolution, AttentionVerdict, MergeStatus, StageAgentSummary, StageBus, StageBusCommand, StageHubSnapshot,
@@ -121,13 +119,13 @@ fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, TempJournalDir),
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
-            .root_with::<Reactors>(ReactorSettings::default())
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root::<Acp>()
             .root::<Mcp>()
-            .root::<AcpSessions>()
+            .root_by_default::<crate::host::NativeAcpSessions>()
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>()
             .root::<Observer>(),
@@ -522,13 +520,13 @@ fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, TempJourn
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
-            .root_with::<Reactors>(ReactorSettings::default())
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root::<Acp>()
             .root::<Mcp>()
-            .root::<AcpSessions>()
+            .root_by_default::<crate::host::NativeAcpSessions>()
             .root::<StageBus>()
             .root::<ReviewToolHost>()
             .root::<Toolbox<(QueueBridge,), Tools>>()

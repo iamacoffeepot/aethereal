@@ -89,7 +89,7 @@ impl Drop for Dir {
 
 /// A program holding the journal, kept in `dir`, built and started.
 fn journal(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
-    Harness::of(Headless::program().root_with::<Journal>(dir.settings()))
+    Harness::of(Headless::program().root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings()))
 }
 
 /// What the journal answers when asked its head: no answer when it did not open.
@@ -534,14 +534,16 @@ fn journal_sync_full_commits_small_and_large_artifacts_and_reopens() -> Result<(
     let (small_batch, small_report, small_blob) = reported(b"strict-small");
     let (large_batch, large_report, large_blob) = reported(&large);
 
-    let mut harness = Harness::of(Headless::program().root_with::<Journal>(settings.clone()))?;
+    let mut harness =
+        Harness::of(Headless::program().root_by::<aethereal_chassis_bloomery::host::NativeJournal>(settings.clone()))?;
     assert!(matches!(append(&mut harness, Seq::ZERO, &small_batch)?, Appended::Committed { .. }));
     assert!(matches!(append(&mut harness, Seq::new(1), &large_batch)?, Appended::Committed { .. }));
     assert!(!dir.blob(small_blob.digest()).exists(), "small blob stays inline under Full sync");
     assert!(dir.blob(large_blob.digest()).exists(), "large blob spills to blobs/ under Full sync");
     drop(harness);
 
-    let mut harness = Harness::of(Headless::program().root_with::<Journal>(settings))?;
+    let mut harness =
+        Harness::of(Headless::program().root_by::<aethereal_chassis_bloomery::host::NativeJournal>(settings))?;
     assert_eq!(head(&mut harness)?, Seq::new(2));
     assert_eq!(artifact(&mut harness, small_blob.digest())?, found(&Blob(b"strict-small".to_vec())));
     assert_eq!(artifact(&mut harness, large_blob.digest())?, found(&Blob(large)));

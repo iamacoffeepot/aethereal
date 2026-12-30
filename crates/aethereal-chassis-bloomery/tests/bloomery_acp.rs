@@ -28,7 +28,7 @@ use aethereal_bloomery_llm::{
     SessionFaulted, SessionId, SessionQuery, SessionState, SessionStatus, SessionView, SlotName, ToolCallSettled,
     ToolName, TurnCompleted, UserPrompted, field,
 };
-use aethereal_bloomery_program::{Driver, DriverSettings, Fault, Memoized, Program, ProgramRef, Requested, decode};
+use aethereal_bloomery_program::{DriverSettings, Fault, Memoized, Program, ProgramRef, Requested, decode};
 use aethereal_bloomery_reactor::{
     QueryView, Reactor, ReactorRef, ReactorSet, ReactorSettings, Reactors, View, ViewQueried, ViewRef,
 };
@@ -643,14 +643,14 @@ fn engine(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
-            .root_with::<Journal>(dir.settings())
-            .root_with::<Driver>(driver)
-            .root_with::<Reactors>(reactors)
+            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
+            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver)
+            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(reactors)
             .root::<Tcp>()
             .root_with::<Processes>(ProcessesSettings { kill_after_millis: 60_000 })
             .root_with::<Acp>(profiles)
             .root::<Mcp>()
-            .root_with::<AcpSessions>(AcpSessionsSettings::default())
+            .root_by::<aethereal_chassis_bloomery::host::NativeAcpSessions>(AcpSessionsSettings::default())
             .root_with::<AcpStack>(defaults()),
     )
 }

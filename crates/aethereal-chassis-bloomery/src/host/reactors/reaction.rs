@@ -3,13 +3,13 @@
 //! as a [`SuspendedReaction`] (ADR-0065, §6).
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
-use crate::wasm::{
-    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
-};
 use aethereal_actor::Cancels;
 use aethereal_bloomery_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
+};
+use aethereal_chassis_headless::wasm::{
+    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
 };
 use aethereal_data::{Digest, Plain, Str, text};
 use std::num::NonZeroUsize;

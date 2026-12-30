@@ -350,7 +350,7 @@ fn engine(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 28, blob_bytes: 1 << 30, ..EngineSettings::default() })
-            .root_with::<Journal>(dir.settings())
+            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
             .root_with::<Wasi>(wasi)
             .root_with::<BuildDriver>(driver),
     )

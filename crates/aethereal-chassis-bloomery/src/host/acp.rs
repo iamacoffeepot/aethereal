@@ -2,18 +2,22 @@
 //! randomness, which each session's bearer of the stack its tools are served on is drawn from, to the host for its
 //! runners.
 
-use crate::Headless;
-use crate::link::SystemRandomness;
 use aethereal_actor::{Randomness, Service};
 use aethereal_bloomery_acp::{AcpSessions, AcpSessionsSettings};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
+use aethereal_chassis_headless::SystemRandomness;
+use aethereal_substrate::{Boot, Bootstrapping, Serves, Unbuilt};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The peer session driver on the native host, as [`bootstrap_acp_sessions`] stands it up on every native host
-/// (ADR-0070).
-impl Bootstrap<Headless> for AcpSessions {
+/// Native bootstrapper for [`AcpSessions`] on any host serving [`Randomness`] (ADR-0029, ADR-0070).
+pub struct NativeAcpSessions;
+
+impl<H> Boot<H> for NativeAcpSessions
+where
+    H: Serves<Service<dyn Randomness>>,
+{
+    type Root = AcpSessions;
     const SECTION: &'static str = "bloomery_acp";
     type Settings = AcpSessionsSettings;
     type Needs = ();
@@ -22,7 +26,7 @@ impl Bootstrap<Headless> for AcpSessions {
     async fn bootstrap(
         settings: AcpSessionsSettings,
         (): (),
-        cx: &mut Bootstrapping<'_, Headless, Self>,
+        cx: &mut Bootstrapping<'_, H, AcpSessions>,
     ) -> Result<(), Unbuilt> {
         bootstrap_acp_sessions(settings, cx)
     }

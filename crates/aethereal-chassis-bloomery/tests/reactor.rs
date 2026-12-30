@@ -10,7 +10,7 @@ use aethereal_bloomery_journal::{
     Append, Appended, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal,
     JournalSettings, Journaled, ReadEntries, Ref, Seq, Symbol,
 };
-use aethereal_bloomery_program::{Driver, DriverSettings, Requested, Transition, decode};
+use aethereal_bloomery_program::{DriverSettings, Requested, Transition, decode};
 use aethereal_bloomery_reactor::section::{reactor, view};
 use aethereal_bloomery_reactor::{
     DeclaredReactor, DeclaredView, DescribeReactorBundle, DescribeViewBundle, QueryView, REACTOR_SECTION_NAME, Reactor,
@@ -82,9 +82,9 @@ fn engine(dir: &Dir, reactors: ReactorSettings) -> Result<Harness<Headless>, Unh
     let driver = DriverSettings { most_concurrent_runs: 2, memory_limit_bytes: 16 << 20, ..DriverSettings::default() };
     Harness::of(
         Headless::program()
-            .root_with::<Journal>(dir.settings())
-            .root_with::<Driver>(driver)
-            .root_with::<Reactors>(reactors),
+            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
+            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver)
+            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(reactors),
     )
 }
 

@@ -3,8 +3,6 @@
 
 use super::bundle::{compile_reactors, compile_views};
 use super::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
-use crate::wasm::handmade::{self, Function};
-use crate::wasm::{Origin, Scratch};
 use aethereal_actor::Uncancellable;
 use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Batch, Cause, Entry, Journaled, Seq};
 use aethereal_bloomery_program::decode;
@@ -15,6 +13,8 @@ use aethereal_bloomery_reactor::{
     ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewInstance, ViewLimits,
     ViewName, ViewQueryCall, ViewQueryReply,
 };
+use aethereal_chassis_headless::wasm::handmade::{self, Function};
+use aethereal_chassis_headless::wasm::{Origin, Scratch};
 use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
 use aethereal_guest_reactor::{Echo, Ping, Pong};
 use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, ScaledSum, Spinning, Total, Totalled};

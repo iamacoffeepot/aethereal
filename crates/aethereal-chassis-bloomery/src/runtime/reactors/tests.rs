@@ -15,7 +15,7 @@ use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, JournalSettings, Ref, Seq,
 };
 use aethereal_bloomery_reactor::{
-    ReactorRootPhase, ReactorSet, ReactorSettings, Reactors, ReactorsSnapshot, View, ViewDeploymentStatus, ViewRef,
+    ReactorRootPhase, ReactorSet, ReactorSettings, ReactorsSnapshot, View, ViewDeploymentStatus, ViewRef,
 };
 use aethereal_bloomery_tree::{Commit, Tree, TreePath};
 use aethereal_bloomery_views::{BuildView, GenesisView};
@@ -68,8 +68,8 @@ fn build_harness(dir: &TempDir) -> Result<Harness<Headless>, Unheard> {
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })
             .with_guests(Arc::new(Runtime::default()))
-            .root_with::<Journal>(journal)
-            .root_with::<Reactors>(reactors)
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by::<crate::host::NativeReactors>(reactors)
             .root::<Tools>()
             .root::<Toolbox<(ReactorTools,), Tools>>(),
     )

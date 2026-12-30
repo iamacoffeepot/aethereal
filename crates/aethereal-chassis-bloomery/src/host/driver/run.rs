@@ -2,11 +2,11 @@
 //! written into the module's inbox and its steps read back from where the module answers they lie (ADR-0064, §5).
 
 use super::bundle::{RESUME, START, WHAT};
-use crate::wasm::{Boundary, Halt, HaltReason};
 use aethereal_actor::Cancels;
 use aethereal_bloomery_program::{
     ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun,
 };
+use aethereal_chassis_headless::wasm::{Boundary, Halt, HaltReason};
 use aethereal_data::{Plain, Str};
 use wasmtime::{Engine, Module, TypedFunc};
 

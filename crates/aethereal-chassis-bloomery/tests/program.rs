@@ -63,7 +63,12 @@ fn engine(dir: &Dir, driver: DriverSettings) -> Result<Harness<Headless>, Unhear
 /// A program holding the journal in `dir` and the driver as `driver` says, on an engine sized as `sized` says, built
 /// and started.
 fn engine_on(dir: &Dir, driver: DriverSettings, sized: EngineSettings) -> Result<Harness<Headless>, Unheard> {
-    Harness::of(Headless::program().with_engine(sized).root_with::<Journal>(dir.settings()).root_with::<Driver>(driver))
+    Harness::of(
+        Headless::program()
+            .with_engine(sized)
+            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
+            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver),
+    )
 }
 
 /// The bundle the build script built, as its `.wasm` bytes.

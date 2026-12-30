@@ -86,7 +86,7 @@ fn storage_bridge_answers_refresh_command_and_publishes_snapshot_to_stage_bus() 
     let journal_settings = JournalSettings { root: journal_root, ..JournalSettings::default() };
 
     let program = Headless::program()
-        .root_with::<Journal>(journal_settings)
+        .root_by::<crate::host::NativeJournal>(journal_settings)
         .root::<StageBus>()
         .root_with::<StorageBridge>(settings);
     let mut harness = Harness::of(program)?;

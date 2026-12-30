@@ -4,11 +4,11 @@
 
 use super::blobs::Blobs;
 use super::tables::{DATABASE, LOCK, head, number, plain, sql};
-use crate::blocking::Deliver;
 use aethereal_bloomery_journal::{
     ArtifactKindStats, Cause, Entry, EntryPage, ErasedRef, Found, HeadMoved, KindSchema, Seq, Stored, Symbol, Unkept,
     VaultStats,
 };
+use aethereal_chassis_headless::Deliver;
 use aethereal_data::{Digest, Kind, KindId, KindKey, KindName, SchemaNodes, Str, to_bytes};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::{BTreeMap, HashSet};

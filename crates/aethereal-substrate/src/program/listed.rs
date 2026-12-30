@@ -2,8 +2,9 @@
 //! found among what those before it provide, and each one begun (ADR-0029).
 
 use super::provided::Provisions;
-use super::{Bootstrap, Bootstrapping, Drawn, Gathers, Host, ProgramError, Provision, Reader};
+use super::{Boot, Bootstrapping, Drawn, Gathers, Host, ProgramError, Provision, Reader};
 use crate::Engine;
+use aethereal_data::Kind as _;
 use aethereal_data::config::{Configuration, Parts, RootSettings};
 use core::pin::Pin;
 
@@ -169,7 +170,7 @@ impl<H: Host> Bootstraps<H, ()> for () {
 
 impl<H: Host, A, S, IA, IS> Bootstraps<H, (IA, IS)> for (A, S)
 where
-    A: Bootstrap<H>,
+    A: Boot<H>,
     S: Bootstraps<H, IS>,
     S::Provided: Gathers<A::Needs, IA>,
     A::Provides: Provision<S::Provided>,
@@ -189,7 +190,7 @@ where
 fn step<H, A, S, IA, IS>(mut stage: Stage<'_, H>, mut provisions: Provisions) -> Stepping<'_, H>
 where
     H: Host,
-    A: Bootstrap<H>,
+    A: Boot<H>,
     S: Bootstraps<H, IS>,
     S::Provided: Gathers<A::Needs, IA>,
     A::Provides: Provision<S::Provided>,
@@ -202,8 +203,9 @@ where
         let needs = <S::Provided as Gathers<A::Needs, IA>>::gather_from(&provisions);
 
         let mut cx = Bootstrapping::of(stage);
-        let provides =
-            A::bootstrap(settings, needs, &mut cx).await.map_err(|why| ProgramError::Root { root: A::NAME, why })?;
+        let provides = A::bootstrap(settings, needs, &mut cx)
+            .await
+            .map_err(|why| ProgramError::Root { root: A::Root::NAME, why })?;
         <A::Provides as Provision<S::Provided>>::store_into(provides, &mut provisions);
 
         Ok((cx.into_stage(), provisions))

@@ -12,8 +12,7 @@ use aethereal_bloomery_acp::{
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, JournalSettings, Seq};
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened};
-use aethereal_bloomery_program::Driver;
-use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
+use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_stage::{BindStageActor, OfferStageTools, StageBus, StageGuest, StageToolsOffered};
 use aethereal_bloomery_views::{
     AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRescoped, AgentRole, AgentScope, AgentThoughtLevel,
@@ -221,13 +220,13 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Isolated
             .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
             .root::<Tools>()
             .root::<Tcp>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
-            .root_with::<Reactors>(ReactorSettings::default())
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
-            .root_with::<AcpSessions>(acp_sessions)
+            .root_by::<crate::host::NativeAcpSessions>(acp_sessions)
             .root_with::<AcpStack>(acp_stack_defaults())
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>(),

@@ -3,8 +3,6 @@
 
 use super::WasmExecutor;
 use super::bundle::compile;
-use crate::wasm::handmade::{self, Function};
-use crate::wasm::{Origin, Scratch};
 use aethereal_actor::Uncancellable;
 use aethereal_bloomery_journal::{Batch, ErasedRef, Journaled, Ref};
 use aethereal_bloomery_program::section::{self, Declared};
@@ -12,6 +10,8 @@ use aethereal_bloomery_program::{
     DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason, Program, ResumeInput, SECTION_NAME,
     StartRequest,
 };
+use aethereal_chassis_headless::wasm::handmade::{self, Function};
+use aethereal_chassis_headless::wasm::{Origin, Scratch};
 use aethereal_data::{Budget, Digest, Encode, Kind, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{Double, Doubled, Number, Numbers, Report, Sum, SumRefs};
 use std::fs;

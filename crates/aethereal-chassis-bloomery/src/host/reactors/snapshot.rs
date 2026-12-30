@@ -7,9 +7,9 @@
 
 #![allow(clippy::disallowed_methods, reason = "host-local disk backing for ViewSnapshotStore (ADR-0034, ADR-0065)")]
 
-use crate::blocking::{BlockingPool, Errand};
 use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Seq};
 use aethereal_bloomery_reactor::{SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewRef, ViewSnapshotStore};
+use aethereal_chassis_headless::{BlockingPool, Errand};
 use aethereal_data::{Budget, Digest, Plain, Str, from_bytes, text, to_bytes};
 use std::cmp::Reverse;
 use std::fs::{self, File};

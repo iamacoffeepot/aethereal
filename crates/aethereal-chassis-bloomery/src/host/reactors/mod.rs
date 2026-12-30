@@ -13,15 +13,21 @@ pub use reaction::WasmReactorExecutor;
 pub use snapshot::ViewSnapshotDirectory;
 pub use view::WasmViewExecutor;
 
-use crate::wasm::worker_stack;
-use crate::{Headless, WorkerStack};
 use aethereal_actor::Service;
 use aethereal_bloomery_reactor::{ReactorCompiler, ReactorSettings, Reactors, ViewCompiler, ViewSnapshotStore};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
+use aethereal_chassis_headless::WorkerStack;
+use aethereal_chassis_headless::wasm::worker_stack;
+use aethereal_substrate::{Boot, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 
-/// The reactors on the headless host, as [`bootstrap_reactors`] stands them up on every native host (ADR-0065).
-impl Bootstrap<Headless> for Reactors {
+/// Native bootstrapper for [`Reactors`] on any host serving [`WorkerStack`] and [`ViewSnapshotStore`] (ADR-0029, ADR-0065).
+pub struct NativeReactors;
+
+impl<H> Boot<H> for NativeReactors
+where
+    H: Serves<WorkerStack> + Serves<Service<dyn ViewSnapshotStore>>,
+{
+    type Root = Reactors;
     const SECTION: &'static str = "reactors";
     type Settings = ReactorSettings;
     type Needs = ();
@@ -30,7 +36,7 @@ impl Bootstrap<Headless> for Reactors {
     async fn bootstrap(
         settings: ReactorSettings,
         (): (),
-        cx: &mut Bootstrapping<'_, Headless, Self>,
+        cx: &mut Bootstrapping<'_, H, Reactors>,
     ) -> Result<(), Unbuilt> {
         bootstrap_reactors(&settings, cx)
     }

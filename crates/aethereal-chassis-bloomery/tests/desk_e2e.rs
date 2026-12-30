@@ -22,7 +22,7 @@ use aethereal_bloomery_journal::{
     JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Stage, StagePayload, Staged,
 };
 use aethereal_bloomery_llm::{SessionFaulted, SessionOpened, TurnCompleted, UserPrompted};
-use aethereal_bloomery_program::{Driver, DriverSettings, decode};
+use aethereal_bloomery_program::{DriverSettings, decode};
 use aethereal_bloomery_reactor::{QueryView, ReactorSettings, Reactors, View, ViewQueried};
 use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
@@ -400,14 +400,14 @@ fn build_harness(dir: &TestDir, mode: FakeMode) -> Result<Harness<Headless>, Unh
     Ok(Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 20, blob_bytes: 1 << 28, ..EngineSettings::default() })
-            .root_with::<Journal>(dir.journal_settings())
-            .root_with::<Driver>(driver)
-            .root_with::<Reactors>(reactors)
+            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.journal_settings())
+            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver)
+            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(reactors)
             .root::<Tcp>()
             .root_with::<Processes>(ProcessesSettings { kill_after_millis: 30_000 })
             .root_with::<Acp>(acp_settings)
             .root::<Mcp>()
-            .root_with::<AcpSessions>(AcpSessionsSettings::default())
+            .root_by::<aethereal_chassis_bloomery::host::NativeAcpSessions>(AcpSessionsSettings::default())
             .root_with::<AcpStack>(defaults()),
     )?
     .with_budget(HarnessBudget::Real(Duration::from_secs(90))))

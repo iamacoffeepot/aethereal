@@ -205,10 +205,10 @@ impl Hasher for Blake3Hasher {
 }
 
 /// A directory of its own for a test, empty, removed as it drops: where a test's executors keep what they compile.
-#[cfg(test)]
+#[cfg(any(test, feature = "harness"))]
 pub struct Scratch(PathBuf);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "harness"))]
 impl Scratch {
     /// The directory of `test`, emptied.
     pub fn new(test: &str) -> Self {
@@ -234,7 +234,7 @@ impl Scratch {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "harness"))]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

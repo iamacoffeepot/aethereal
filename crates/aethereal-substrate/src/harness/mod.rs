@@ -314,9 +314,10 @@ impl<H: Steps + Builds> Harness<H> {
     /// # Errors
     ///
     /// Why the program did not start, or the engine refused to seat the outside.
-    pub fn of<R, I: 'static, O, W>(program: Program<H, R>) -> Result<Self, Unheard>
+    pub fn of<R, B, I: 'static, O, W>(program: Program<H, R, (), B>) -> Result<Self, Unheard>
     where
-        R: Bootstraps<H, I> + Ordered<O> + Fits<W> + 'static,
+        R: Ordered<O> + Fits<W> + 'static,
+        B: Bootstraps<H, I> + 'static,
     {
         program.build().map_err(|error: ProgramError| Unheard::Program(error.to_string())).and_then(Self::over)
     }

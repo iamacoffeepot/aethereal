@@ -4,9 +4,6 @@
 use super::bundle::{
     VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESTORE, VIEW_RESUME, VIEW_SNAPSHOT, Views, compile_views,
 };
-use crate::wasm::{
-    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
-};
 use aethereal_actor::Cancels;
 use aethereal_bloomery_journal::{Entry, Seq};
 use aethereal_bloomery_program::FaultError;
@@ -14,6 +11,9 @@ use aethereal_bloomery_reactor::{
     CompiledViewBundle, LiveFold, LiveQuery, LiveSnapshot, LiveView, OpenedView, ReactorSettings, ViewBundleCode,
     ViewExecutor, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewOpened,
     ViewRestoreReply, ViewSnapshotReply,
+};
+use aethereal_chassis_headless::wasm::{
+    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
 };
 use aethereal_data::{Digest, Str, text};
 use std::num::NonZeroUsize;
