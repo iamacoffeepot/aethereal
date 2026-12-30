@@ -6,7 +6,7 @@ use crate::{
     BakerSource, Direct, Enter, Entered, EntityId, Look, OutputTexture, SetTimeScale, Stage, StageConfig, StageTarget,
     StorybookMood,
 };
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Refused, Render, Tick, actor};
+use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Refused, Render, Tick, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_ichor_mesh::{BakerConfig, Pace};
 use aethereal_ichor_rig::Intent;
@@ -20,14 +20,14 @@ use aethereal_substrate::harness::Unheard;
 use aethereal_window::Windows;
 use core::time::Duration;
 
-const FRAME: Duration = Duration::from_micros(16_667);
+pub const FRAME: Duration = Duration::from_micros(16_667);
 
 /// The easel's own size, which a [`Picture`] is read at.
-const TARGET: StageTarget =
+pub const TARGET: StageTarget =
     StageTarget::Texture { size: Size { width: WIDTH, height: HEIGHT }, format: TextureFormat::Rgba8Srgb };
 
 /// A baker of the stage's own, whose slab a tick is a whole figure of these tests.
-const OWNED: BakerSource = BakerSource::Owned(BakerConfig { pace: Pace::EachTick, slab_cells: 1 << 22 });
+pub const OWNED: BakerSource = BakerSource::Owned(BakerConfig { pace: Pace::EachTick, slab_cells: 1 << 22 });
 
 /// The fault of a gallery or a room whose child was refused.
 #[derive(Plain)]
@@ -46,14 +46,14 @@ fn hang<T>(spawned: Result<T, Refused>) -> Result<T, Fault> {
 /// Stands up a room for each stage it is to show.
 #[derive(Bound)]
 #[kind(name = "ichor.render.test.gallery")]
-struct Gallery {
+pub struct Gallery {
     rooms: Vec<ActorRef<Room>>,
 }
 
 /// What a gallery begins with: what the stage of each room begins with.
 #[derive(Bound)]
 #[kind(name = "ichor.render.test.exhibits")]
-struct Exhibits {
+pub struct Exhibits {
     stages: Vec<StageConfig>,
 }
 
@@ -72,8 +72,16 @@ impl Gallery {
 /// The parent of one stage, which knows nothing else of the program it is in.
 #[derive(Bound)]
 #[kind(name = "ichor.render.test.room")]
-struct Room {
+pub struct Room {
     stage: ActorRef<Stage>,
+}
+
+/// Ends a room, which tells its stage nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.test.depart")]
+pub enum Depart {
+    Closing,
+    Failing,
 }
 
 #[actor(key = u64, parent = Gallery, spawns(Stage))]
@@ -81,10 +89,27 @@ impl Room {
     fn begin(config: StageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Ok(Self { stage: hang(turn.spawn::<Stage>(&(), config))? })
     }
+
+    #[tell]
+    fn depart(&mut self, depart: Depart, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match depart {
+            Depart::Closing => {
+                turn.close();
+                Ok(())
+            }
+            Depart::Failing => Err(Fault::new(&depart)?),
+        }
+    }
+}
+
+/// The rooms of a program that is [`hung`].
+pub fn rooms(studio: &mut Studio) -> Result<Vec<ActorRef<Room>>, Unheard> {
+    let gallery = studio.harness.root::<Gallery>();
+    Ok(studio.harness.state(gallery)?.rooms.clone())
 }
 
 /// A program of a window and a renderer, and a gallery of `stages` with the reference of each.
-fn hung(stages: Vec<StageConfig>) -> Result<(Studio, Vec<ActorRef<Stage>>), Unheard> {
+pub fn hung(stages: Vec<StageConfig>) -> Result<(Studio, Vec<ActorRef<Stage>>), Unheard> {
     let program = Easel::program()
         .with_cycle::<(Tick, Prepare, Render)>()
         .with_engine(Studio::engine())
@@ -94,19 +119,20 @@ fn hung(stages: Vec<StageConfig>) -> Result<(Studio, Vec<ActorRef<Stage>>), Unhe
     studio.harness.add_root::<Gallery>(&(), Exhibits { stages })?;
     studio.harness.settle_blocking();
 
-    let gallery = studio.harness.root::<Gallery>();
-    let rooms = studio.harness.state(gallery)?.rooms.clone();
-    let stages = rooms.into_iter().map(|room| Ok(studio.harness.state(room)?.stage)).collect::<Result<_, Unheard>>()?;
+    let stages = rooms(&mut studio)?
+        .into_iter()
+        .map(|room| Ok(studio.harness.state(room)?.stage))
+        .collect::<Result<_, Unheard>>()?;
 
     Ok((studio, stages))
 }
 
-fn exhibit(look: Look, baker: BakerSource) -> StageConfig {
+pub fn exhibit(look: Look, baker: BakerSource) -> StageConfig {
     StageConfig { target: TARGET, mood: StorybookMood::default(), look, baker }
 }
 
 /// Enters the walker of the tests at the origin of `stage`.
-fn enter(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<(), Unheard> {
+pub fn enter(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<(), Unheard> {
     let character = studio.character(&figure::woman(), &figure::walker(), &figure::materials())?;
     let asked = studio.harness.ask(stage, &Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character })?;
     assert_eq!(studio.hear(asked)?, Answered::Yes(Entered::Entered(EntityId(1))));
@@ -114,7 +140,7 @@ fn enter(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<(), Unheard> {
     Ok(())
 }
 
-fn texture(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<TextureId, Unheard> {
+pub fn texture(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<TextureId, Unheard> {
     let asked = studio.harness.ask(stage, &OutputTexture)?;
     match studio.hear(asked)? {
         Answered::Yes(output) => Ok(output.texture().unwrap_or_else(|| panic!("a texture is handed out: {output:?}"))),

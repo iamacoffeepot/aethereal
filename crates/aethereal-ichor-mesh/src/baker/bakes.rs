@@ -1,7 +1,7 @@
 //! How the baker answers what it is asked.
 
 use super::worker::{BakeSlab, BakeWorker, BakeWorkerConfig, Slabbed};
-use super::{Bake, BakeGround, Baker, BakerConfig, Baking, Document, Pace, Slab, Slabbing};
+use super::{Bake, BakeGround, Baker, BakerConfig, Baking, Document, Pace, Slab, Slabbing, WatchParent};
 use crate::{BakeRefused, Baked};
 use aethereal_actor::{Answered, Beginning, Ended, Fault, Reply, Spawn, Tick, Turn};
 use aethereal_data::Plain;
@@ -18,6 +18,11 @@ impl Baker {
         }
         if config.pace == Pace::EachTick {
             turn.subscribe::<Tick>();
+        }
+        // A root has none, and stands as long as its program does. One that is beginning too is not in the engine's table
+        // yet, and a watch asked now would show it as ended.
+        if turn.parent().is_some() {
+            turn.to(turn.me()).send(&WatchParent)?;
         }
 
         Ok(Self { config, baking: Vec::new(), next: 0 })
@@ -36,9 +41,7 @@ impl Baker {
         let is_last = |baking: &Baking| baking.asker.id() == asker.id() && baking.document.is_like(&document);
         let last = self.baking.iter().position(is_last);
         if let Some(last) = last {
-            let Baking { held, worker, .. } = self.baking.remove(last);
-            turn.interrupt(worker)?;
-            turn.answer(held, &Baked::Refused(BakeRefused::Interrupted))?;
+            self.baking.remove(last).stop(turn)?;
         }
 
         let number = self.next;
@@ -99,7 +102,8 @@ impl Baker {
                 return Ok(());
             }
             Answered::Yes(Slabbed::Done(baked)) => baked,
-            Answered::No(_) => Baked::Refused(BakeRefused::Interrupted),
+            // A worker that did not answer may stand yet, and nobody else would close it.
+            Answered::No(_) => return self.baking.remove(place).stop(turn),
         };
         let baking = self.baking.remove(place);
         turn.answer(baking.held, &baked)?;
@@ -107,11 +111,36 @@ impl Baker {
         Ok(())
     }
 
+    /// Stops every bake, and closes.
+    pub fn stand_down(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for baking in self.baking.drain(..) {
+            baking.stop(turn)?;
+        }
+        turn.close();
+
+        Ok(())
+    }
+
     pub fn handle_ended(&mut self, ended: &Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let gone = ended.actor().id();
+        let is_orphaned = turn.parent().is_some_and(|parent| parent.id() == gone);
+        if is_orphaned {
+            return self.stand_down(turn);
+        }
+
         for baking in self.baking.extract_if(.., |baking| baking.asker.id() == gone) {
             turn.interrupt(baking.worker)?;
         }
+
+        Ok(())
+    }
+}
+
+impl Baking {
+    /// Ends its worker, whatever it is at, and answers its asker `Interrupted`.
+    fn stop(self, turn: &mut Turn<'_, Baker>) -> Result<(), Fault> {
+        turn.interrupt(self.worker)?;
+        turn.answer(self.held, &Baked::Refused(BakeRefused::Interrupted))?;
 
         Ok(())
     }

@@ -76,6 +76,14 @@ impl Screen {
         }
     }
 
+    /// The frame that is the stage's own to pause and to release: a window's is drawn whenever the window is.
+    pub const fn offscreen(self) -> Option<FrameId> {
+        match self {
+            Self::Window(_) => None,
+            Self::Texture { frame, .. } => Some(frame),
+        }
+    }
+
     pub const fn output(self) -> Output {
         match self {
             Self::Window(window) => Output::Window(window),

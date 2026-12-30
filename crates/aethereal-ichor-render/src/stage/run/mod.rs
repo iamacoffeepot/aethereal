@@ -13,27 +13,30 @@ pub use making::{Effects, casts_frame, main_frame};
 #[cfg(test)]
 pub use scene::air_block;
 
-use super::state::{Act, Asker, Clock, Company, Laying, Made, Order, Owed, Resizing, Scene, Standing, Studio};
+use super::state::{
+    Act, Asker, Clock, Company, Laying, Made, Order, Owed, Resizing, Scene, Showing, Standing, Step, Studio,
+};
 use super::target::Screen;
-use super::{Awaiting, BakerSource, Fixture, Output, Stage, StageConfig, StageTarget};
+use super::{Awaiting, BakerSource, Fixture, Output, Stage, StageConfig, StageTarget, WatchParent};
 use crate::performer::{
     Advance, Costume, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed, PerformerConfig,
     Role, Vantage,
 };
 use crate::{
     CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
-    Replace, Replaced, SceneBindings, SetGround, SetMood, SetTimeScale, SetWind, Shared, StepStage, shaders,
+    Replace, Replaced, SceneBindings, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, Shared, StepStage,
+    shaders,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, Reply, Spawn, Tick, Turn, child, path,
 };
 use aethereal_data::{Plain, Str, text};
-use aethereal_ichor_mesh::Baker;
+use aethereal_ichor_mesh::{self as mesh, Baker};
 use aethereal_ichor_rig::{Gaze, Intent};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::effect::Effected;
-use aethereal_render::frame::{Framed, Shaped};
+use aethereal_render::frame::{Framed, SetFramePaused, Shaped};
 use aethereal_render::program::Programmed;
 use aethereal_render::storage::{Stored, WriteStorage};
 use aethereal_render::uniforms::{Uniformed, WriteUniforms};
@@ -278,6 +281,24 @@ impl Company {
         self.owed.iter().any(|owed| owed.number == number)
     }
 
+    /// Leaves its textures' frames out of each `Render`, or has them run again: that of the shadow, that of the picture,
+    /// and one of another size that is being made ready. The renderer runs a frame whether or not anything of it changed.
+    fn pause(&self, is_paused: bool, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        let next = match &self.resizing {
+            Resizing::Settled => None,
+            Resizing::Moving(rebuild) => match rebuild.step {
+                Step::Framing => None,
+                Step::Hanging { screen, .. } => screen.offscreen(),
+            },
+        };
+        let frames = [Some(self.studio.casts_frame), self.studio.screen.offscreen(), next];
+        for frame in frames.into_iter().flatten() {
+            turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused })?;
+        }
+
+        Ok(())
+    }
+
     const fn bindings(&self) -> SceneBindings {
         let Studio { screen, scene, lights, casts, air, .. } = self.studio;
         SceneBindings { frame: screen.frame(), scene, lights, casts, air }
@@ -302,6 +323,12 @@ impl Stage {
         }
         turn.subscribe::<Tick>();
         turn.subscribe::<Prepare>();
+        // A root has none, and stands as long as its program does. One that is beginning too is not in the engine's table
+        // yet, and a watch asked now would show it as ended.
+        if turn.parent().is_some() {
+            turn.to(turn.me()).send(&WatchParent)?;
+        }
+
         let mut scene = Scene::new(config.mood, config.look);
         match config.target {
             StageTarget::Window(window) => {
@@ -317,8 +344,48 @@ impl Stage {
             baker,
             scene,
             clock: Clock::RUNNING,
+            showing: Showing::Shown,
             act: Act::Making { rigging, orders: Vec::new() },
         })
+    }
+
+    /// Who bakes for it.
+    #[cfg(test)]
+    pub const fn baker(&self) -> ActorRef<Baker> {
+        self.baker
+    }
+
+    /// Closes, with all that it stood up beneath itself: an actor's end is its own, and none of them would hear of this
+    /// one's but by mail or by watching it (ADR-0009). They are told, so that all of it is over in one chain.
+    pub fn stand_down(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Act::Standing(company) = &self.act {
+            for (_, performer) in company.performers() {
+                turn.to(performer).send(&Exit)?;
+            }
+        }
+
+        // One that it was handed stands elsewhere, and is not its own to close.
+        let own = turn.child::<Baker>(turn.me(), &());
+        if let Some(baker) = own {
+            turn.to(baker).send(&mesh::Close)?;
+        }
+        turn.close();
+
+        Ok(())
+    }
+
+    /// Rests, or wakes. What is asked for meanwhile is paused as it is made.
+    pub fn handle_set_suspended(&mut self, set: SetSuspended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.showing = if set.suspended {
+            Showing::Suspended
+        } else {
+            Showing::Shown
+        };
+
+        match &self.act {
+            Act::Standing(company) => company.pause(set.suspended, turn),
+            Act::Making { .. } | Act::Dark => Ok(()),
+        }
     }
 
     pub fn handle_event(&mut self, event: &Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -347,8 +414,13 @@ impl Stage {
 
     /// Moves the stage's time on, and every performer with it, on the chain that `Prepare` waits for. They are told
     /// even when none passes: what is ready is swapped in, and is drawn as finely as it is now seen. A new main frame is
-    /// swapped in before they are told, paused or not, so that they pose for the size it is seen at.
+    /// swapped in before they are told, paused or not, so that they pose for the size it is seen at. On a stage that is
+    /// suspended nothing passes, and nobody is told.
     pub fn handle_tick(&mut self, tick: &Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.showing == Showing::Suspended {
+            return Ok(());
+        }
+
         let passed = self.clock.pass(tick.delta_nanos);
         let mut owed = self.clock.settle();
         self.scene.dim(tick.delta_nanos);
@@ -386,8 +458,13 @@ impl Stage {
     }
 
     /// Writes what the frame is seen and lit by. Everything `Tick` set off has run, so the lights and the soles are
-    /// those of the poses that are drawn.
+    /// those of the poses that are drawn. A stage that is suspended writes nothing, so that it gives the renderer no
+    /// cause to draw.
     pub fn handle_prepare(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.showing == Showing::Suspended {
+            return Ok(());
+        }
+
         let Act::Standing(company) = &self.act else {
             return Ok(());
         };
@@ -681,7 +758,7 @@ impl Stage {
             self.act = Act::Making { rigging, orders };
             return self.darken(Fixture::MainFrame, &"a fixture is missing", turn);
         };
-        self.act = Act::Standing(Box::new(Company {
+        let company = Company {
             studio,
             baker: self.baker,
             rigging,
@@ -692,7 +769,11 @@ impl Stage {
             owed: Vec::new(),
             next_key: GROUND + 1,
             next_number: 0,
-        }));
+        };
+        if self.showing == Showing::Suspended {
+            company.pause(true, turn)?;
+        }
+        self.act = Act::Standing(Box::new(company));
         for order in orders {
             self.order(order, turn)?;
         }

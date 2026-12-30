@@ -5,7 +5,10 @@
 //! inhabits a character sends its [`Intent`](aethereal_ichor_rig::Intent) in a [`Direct`]. Each entity is drawn by a
 //! [`Performer`] of its own.
 //!
-//! [`SetTimeScale`] slows or pauses one stage's time, and [`StepStage`] moves it on by a frame.
+//! [`SetTimeScale`] slows or pauses one stage's time, and [`StepStage`] moves it on by a frame. [`SetSuspended`] has a
+//! stage that nobody sees rest, and draw nothing.
+//!
+//! [`Close`] ends a stage, with its performers and a baker of its own, and so does the end of the actor it stands beneath.
 //!
 //! A guest that spawns a stage lists what runs beneath it in its `guest!`: [`Stage`], [`Performer`], and, unless it is
 //! handed a baker ([`BakerSource`]), the baker's crate's `Baker` and `BakeWorker`. Only the `Bootstrap` that lists a
@@ -38,7 +41,7 @@ mod stage;
 mod tests;
 mod wind;
 
-pub use clock::{SetTimeScale, StepStage};
+pub use clock::{SetSuspended, SetTimeScale, StepStage};
 pub use entity::{Character, CharacterRefused, Direct, Enter, Entered, EntityId, Leave, Left, Replace, Replaced};
 pub use ground::{GroundRefused, Grounded, SetGround};
 pub use light::{EntityLights, LocalLight, MOST_LIGHTS, MOST_SOLES};
@@ -53,5 +56,7 @@ pub use passes::{
 };
 pub use performer::Performer;
 pub use share::{SceneBindings, Share, Shared};
-pub use stage::{BakerSource, Opens, Output, OutputTexture, Resize, Stage, StageConfig, StageSettings, StageTarget};
+pub use stage::{
+    BakerSource, Close, Opens, Output, OutputTexture, Resize, Stage, StageConfig, StageSettings, StageTarget,
+};
 pub use wind::SetWind;

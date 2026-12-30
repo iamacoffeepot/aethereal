@@ -4,12 +4,12 @@
 use aethereal_actor::{ActorRef, Answered, Prepare, Render, Tick};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::text;
-use aethereal_guest_ichor_stage::{FindStage, Showman, StageFound};
+use aethereal_guest_ichor_stage::{Depart, FindStage, Showman, StageFound};
 use aethereal_ichor_mesh::{BakerConfig, Pace};
 use aethereal_ichor_render::desk::{Easel, HEIGHT, Picture, Studio, WIDTH, draws};
 use aethereal_ichor_render::{
-    BakerSource, Enter, Entered, EntityId, Look, Material, Medium, OutputTexture, Stage, StageConfig, StageTarget,
-    StorybookMood,
+    BakerSource, Close, Enter, Entered, EntityId, Look, Material, Medium, OutputTexture, Replace, Replaced, Stage,
+    StageConfig, StageTarget, StorybookMood,
 };
 use aethereal_ichor_rig::RigSpec;
 use aethereal_ichor_sdf::{
@@ -20,9 +20,10 @@ use aethereal_render::Renderer;
 use aethereal_render::frame::Size;
 use aethereal_render::texture::{TextureFormat, TextureId};
 use aethereal_substrate::Host;
-use aethereal_substrate::harness::{Steps, Unheard};
+use aethereal_substrate::harness::{Steps, Turned, Unheard};
 use aethereal_window::Windows;
 use core::time::Duration;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The guest the build script built.
@@ -151,6 +152,68 @@ fn a_guests_own_stage_and_baker_draw_what_native_ones_do() -> Result<(), Unheard
     let (_, native) = pictures(&mut rooted, stage)?;
     let apart = changed(&native, &guest);
     assert!(apart < 50, "{apart} pixels differ from a native stage's");
+
+    Ok(())
+}
+
+/// The paths of the actors at the stage or beneath it that took a turn of `turns` and are live yet.
+fn living(studio: &mut Studio, turns: &[Turned]) -> BTreeSet<String> {
+    let table = Steps::engine(studio.harness.host()).table();
+    let live = turns.iter().filter(|turned| table.is_live(turned.actor.id));
+
+    live.map(|turned| turned.path.to_string()).filter(|path| path.contains("ichor.render.stage")).collect()
+}
+
+/// A guest's stage on which an egg stands and was replaced once, with every turn that was taken. Each bake was made by a
+/// worker of its own, and none of them is left.
+fn baked_twice() -> Result<(Studio, ActorRef<Stage>, Vec<Turned>), Unheard> {
+    let (mut studio, stage) = shown()?;
+    let character = studio.character(&egg(), &still(), &[STONE])?;
+    let entered = Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character: character.clone() };
+    let asked = studio.harness.ask(stage, &entered)?;
+    (0..BAKING_FRAMES).for_each(|_| studio.pass(FRAME));
+    assert_eq!(studio.harness.answer(asked)?, Answered::Yes(Entered::Entered(EntityId(1))));
+    let asked = studio.harness.ask(stage, &Replace { entity: EntityId(1), character })?;
+    (0..BAKING_FRAMES).for_each(|_| studio.pass(FRAME));
+    assert_eq!(studio.harness.answer(asked)?, Answered::Yes(Replaced::Replaced(EntityId(1))));
+
+    let turns = studio.turned();
+    let paths = turns.iter().map(|turned| turned.path.to_string());
+    let workers: BTreeSet<_> = paths.filter(|path| path.contains("bake_worker")).collect();
+    assert_eq!(workers.len(), 2, "a worker for each bake: {workers:?}");
+    let stood = living(&mut studio, &turns);
+    assert_eq!(stood.len(), 3, "a stage, its baker, and the egg: {stood:?}");
+
+    Ok((studio, stage, turns))
+}
+
+#[test]
+fn a_guests_stage_told_to_close_leaves_nothing() -> Result<(), Unheard> {
+    // Catches a worker that does not close on wasm32, one more for each bake, and a close that a guest's turn does not
+    // hand on to the performers and the baker.
+    let (mut studio, stage, mut turns) = baked_twice()?;
+
+    studio.harness.tell(stage, &Close)?;
+    studio.harness.settle_blocking();
+    turns.extend(studio.turned());
+
+    assert_eq!(living(&mut studio, &turns), BTreeSet::new());
+
+    Ok(())
+}
+
+#[test]
+fn a_guests_stage_ends_with_the_actor_that_showed_it() -> Result<(), Unheard> {
+    // Catches a watch that a guest's turn does not hand to its host, whose stage, performers, and baker stand for ever
+    // once a screen is gone.
+    let (mut studio, _, mut turns) = baked_twice()?;
+
+    let showman = studio.harness.root::<Showman>();
+    studio.harness.tell(showman, &Depart)?;
+    studio.harness.settle_blocking();
+    turns.extend(studio.turned());
+
+    assert_eq!(living(&mut studio, &turns), BTreeSet::new());
 
     Ok(())
 }

@@ -72,10 +72,21 @@ pub struct BakeGround {
     pub terrain: Bytes,
 }
 
+/// Told to [`Baker`]: closes it. Each bake it still makes is stopped with its worker, and answered `Interrupted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.mesh.close")]
+pub struct Close;
+
+/// Told by a baker to itself as it begins beneath a parent: to watch it, once whatever began in the same step stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.mesh.watch_parent")]
+pub struct WatchParent;
+
 /// Bakes forms and grounds for whoever asks, each on a blocking child of its own, a slab a turn (ADR-0072).
 ///
 /// It is a root, or any actor's child, and is asked through a reference held, as it stands in no one place. A guest
-/// that spawns one lists it and [`BakeWorker`] in its `guest!`.
+/// that spawns one lists it and [`BakeWorker`] in its `guest!`. It stands until it is told to [`Close`], and a child
+/// closes as well once its parent has ended, however that came about.
 #[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.mesh.baker")]
 pub struct Baker {
@@ -139,6 +150,20 @@ impl Baker {
         self.handle_bake_ground(bake, turn)
     }
 
+    #[tell]
+    fn watch_parent(&mut self, _: WatchParent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(parent) = turn.parent() {
+            turn.watch(parent);
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn close(&mut self, _: Close, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stand_down(turn)
+    }
+
     #[on]
     fn tick(&mut self, _: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_tick(turn)
@@ -150,7 +175,7 @@ impl Baker {
         self.handle_slabbed(slab, turn)
     }
 
-    /// An asker ended.
+    /// An asker ended, or the parent did.
     #[ended]
     fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_ended(&ended, turn)

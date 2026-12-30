@@ -134,6 +134,14 @@ pub struct Clock {
     pub owed_nanos: u64,
 }
 
+/// Whether the stage is seen, as it was last told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Showing {
+    Shown,
+    /// Nothing passes on it and nothing is drawn.
+    Suspended,
+}
+
 /// The mood, the camera, and who stands where.
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Scene {

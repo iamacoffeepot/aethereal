@@ -11,7 +11,7 @@ use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::dispatch::{CreateDispatch, DispatchId, Dispatched};
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
-use crate::frame::{CreateFrame, FrameId, Framed, ShapeOf, Shaped};
+use crate::frame::{CreateFrame, FrameId, Framed, SetFramePaused, ShapeOf, Shaped};
 use crate::inspect::{InspectPixel, Inspected};
 use crate::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
 use crate::mark::{CreateMark, Marked};
@@ -72,6 +72,7 @@ pub struct Renderer {
 /// What an actor asks the renderer: to make a mesh, a texture, a program, a compute program, an effect, instances,
 /// uniforms, storage, or a frame, to write instances, uniforms, or storage it made, to place what is drawn or dispatch
 /// what is computed, until released or once, to list what it draws in order, the shape of a pass it joins,
+/// to pause a frame it made or have it run again,
 /// to release what it made, to read back what it draws or storage, to time what it draws, to make a font or read its
 /// metrics, to make, write, place, or move a text (ADR-0052), to make a mark of an SVG (ADR-0061), or to be sent each
 /// frame's statistics or the GPU's time over its passes, or told the adapter it draws on (ADR-0053).
@@ -98,6 +99,7 @@ pub struct Renderer {
 
     CreateEffect(answers = Effected),
     CreateFrame(answers = Framed),
+    SetFramePaused,
     CreateBundle(answers = Bundled),
 
     Release,
@@ -256,6 +258,11 @@ impl Renderer {
     #[request]
     fn create_frame(&mut self, create: CreateFrame, turn: &mut Turn<'_, Self>) -> Result<Framed, Fault> {
         self.handle_create_frame(create, turn)
+    }
+
+    #[tell]
+    fn set_frame_paused(&mut self, set: SetFramePaused, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_frame_paused(set, turn)
     }
 
     #[request]

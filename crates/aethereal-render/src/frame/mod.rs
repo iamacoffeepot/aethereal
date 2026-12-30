@@ -310,6 +310,22 @@ pub struct FrameId {
     pub(crate) id: u64,
 }
 
+/// Told to the renderer: whether the frame its teller made is left out of each `Render`, or runs again. A frame begins
+/// running (ADR-0025).
+///
+/// A paused frame keeps all it was made with, and its texture is shown as it was last drawn. No pass of it runs, nor a
+/// dispatch that joined one, which waits. It is drawn anew at the first `Render` after it runs again. One that follows a
+/// window and is resized while it is paused holds nothing until then.
+///
+/// Only a frame that ends on a texture or on compute alone is paused: a window's main frame is drawn whenever its window
+/// is. Pausing one of those, or a frame that another actor made, is logged and changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.set_frame_paused")]
+pub struct SetFramePaused {
+    pub frame: FrameId,
+    pub is_paused: bool,
+}
+
 #[cfg(feature = "testing")]
 impl FrameId {
     /// Constructs a synthetic identifier for unit tests outside `aethereal-render`.
