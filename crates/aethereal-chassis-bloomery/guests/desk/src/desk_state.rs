@@ -783,42 +783,263 @@ impl ProjectSwarmTabs {
     }
 }
 
-/// Saved open file viewer state scoped to a single project.
+/// Active view mode inside the Right Panel `Files` tab (`Tree | Search | Changed`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.files_panel_mode")]
+pub enum FilesPanelMode {
+    #[default]
+    Tree,
+    Search,
+    Changed,
+}
+
+impl FilesPanelMode {
+    /// Segment index used by the 3-mode `SegmentedControl` (`0 = Tree`, `1 = Search`, `2 = Changed`).
+    #[must_use]
+    pub const fn segment_index(self) -> u32 {
+        match self {
+            Self::Tree => 0,
+            Self::Search => 1,
+            Self::Changed => 2,
+        }
+    }
+
+    /// Resolves a segment index back into its typed [`FilesPanelMode`].
+    #[must_use]
+    pub const fn from_segment_index(index: u32) -> Self {
+        match index {
+            1 => Self::Search,
+            2 => Self::Changed,
+            _ => Self::Tree,
+        }
+    }
+}
+
+/// Stable typed identifier for one instanced open file tab in the Center Stage lens strip.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.desk.open_file_tab_id")]
+pub struct OpenFileTabId(pub u32);
+
+impl OpenFileTabId {
+    /// Constructs a typed open file tab identifier.
+    #[must_use]
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// Raw numeric identifier used for UI `ItemKey` projection.
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+/// Whether an open file tab shows raw file contents or a read-only branch diff against a base branch.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.open_file_diff_mode")]
+pub enum OpenFileDiffMode {
+    #[default]
+    File,
+    DiffVs {
+        base: Str,
+    },
+}
+
+impl OpenFileDiffMode {
+    /// Whether this tab is displaying a branch diff rather than a plain file.
+    #[must_use]
+    pub const fn is_diff(&self) -> bool {
+        matches!(self, Self::DiffVs { .. })
+    }
+
+    /// Base branch name when this tab displays a branch diff.
+    #[must_use]
+    pub fn base(&self) -> Option<&str> {
+        match self {
+            Self::File => None,
+            Self::DiffVs { base } => Some(base.as_str()),
+        }
+    }
+}
+
+/// One instanced closable file tab owned by a single project (`StageId`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectOpenFileEntry {
-    pub project: StageId,
+pub struct OpenFileTab {
+    pub id: OpenFileTabId,
     pub path: Str,
     pub branch: Str,
     pub lines: Vec<Str>,
     pub markdown_rendered: bool,
+    pub active_line: Option<u32>,
+    pub diff_mode: OpenFileDiffMode,
 }
 
-/// Per-project open file viewer tabs so switching projects never leaks open code tabs across projects.
+impl OpenFileTab {
+    /// Whether this tab displays a Markdown file in non-diff mode.
+    #[must_use]
+    pub fn is_markdown(&self) -> bool {
+        if self.diff_mode.is_diff() {
+            return false;
+        }
+        self.path
+            .as_str()
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+    }
+
+    /// Short display title for the center tab strip (basename, annotated with ` · diff` when in diff mode).
+    #[must_use]
+    pub fn tab_label(&self) -> Str {
+        let base = self.path.as_str().rsplit_once('/').map_or(self.path.as_str(), |(_, name)| name);
+        if self.diff_mode.is_diff() {
+            aethereal_data::text!("{base} · diff")
+        } else {
+            Str::copy_str(base)
+        }
+    }
+}
+
+/// Open file tabs and active tab selection scoped to one project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFileTabSet {
+    pub project: StageId,
+    pub tabs: Vec<OpenFileTab>,
+    pub active_tab: Option<OpenFileTabId>,
+}
+
+/// Per-project multi-file open tab store so switching projects preserves each project's exact open file tabs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ProjectOpenFiles {
-    entries: Vec<ProjectOpenFileEntry>,
+    next_id: u32,
+    projects: Vec<ProjectFileTabSet>,
 }
 
 impl ProjectOpenFiles {
-    /// Saves or replaces the open file state for `project`.
-    pub fn save(&mut self, entry: ProjectOpenFileEntry) {
-        if let Some(existing) = self.entries.iter_mut().find(|item| item.project == entry.project) {
-            *existing = entry;
-            return;
+    fn alloc_id(&mut self) -> OpenFileTabId {
+        let raw = self.next_id.max(1);
+        self.next_id = raw.saturating_add(1);
+        OpenFileTabId::new(raw)
+    }
+
+    fn set_for_mut(&mut self, project: StageId) -> &mut ProjectFileTabSet {
+        if let Some(pos) = self.projects.iter().position(|item| item.project == project) {
+            return &mut self.projects[pos];
+        }
+        self.projects.push(ProjectFileTabSet { project, tabs: Vec::new(), active_tab: None });
+        let last = self.projects.len() - 1;
+        &mut self.projects[last]
+    }
+
+    /// Looks up an existing open tab matching `(branch, path, is_diff)` for `project`.
+    #[must_use]
+    pub fn find_existing(&self, project: StageId, branch: &str, path: &str, is_diff: bool) -> Option<OpenFileTabId> {
+        let set = self.projects.iter().find(|item| item.project == project)?;
+        set.tabs
+            .iter()
+            .find(|tab| {
+                tab.branch.as_str() == branch && tab.path.as_str() == path && tab.diff_mode.is_diff() == is_diff
+            })
+            .map(|tab| tab.id)
+    }
+
+    /// Opens a new instanced file tab or focuses the existing tab for `(branch, path, diff_mode)`.
+    #[allow(clippy::too_many_arguments, reason = "explicit typed tab payload fields")]
+    pub fn open_or_focus(
+        &mut self,
+        project: StageId,
+        branch: Str,
+        path: Str,
+        lines: Vec<Str>,
+        markdown_rendered: bool,
+        active_line: Option<u32>,
+        diff_mode: OpenFileDiffMode,
+    ) -> OpenFileTabId {
+        let is_diff = diff_mode.is_diff();
+        if let Some(existing_id) = self.find_existing(project, branch.as_str(), path.as_str(), is_diff) {
+            let set = self.set_for_mut(project);
+            if let Some(tab) = set.tabs.iter_mut().find(|item| item.id == existing_id) {
+                if !lines.is_empty() {
+                    tab.lines = lines;
+                }
+                tab.diff_mode = diff_mode;
+                if let Some(line) = active_line {
+                    tab.active_line = Some(line);
+                }
+            }
+            set.active_tab = Some(existing_id);
+            return existing_id;
         }
 
-        self.entries.push(entry);
+        let id = self.alloc_id();
+        let set = self.set_for_mut(project);
+        set.tabs.push(OpenFileTab { id, path, branch, lines, markdown_rendered, active_line, diff_mode });
+        set.active_tab = Some(id);
+        id
     }
 
-    /// Clears any saved open file for `project`.
+    /// Focuses `id` within `project` if present, returning whether it existed.
+    pub fn select_tab(&mut self, project: StageId, id: OpenFileTabId) -> bool {
+        let Some(set) = self.projects.iter_mut().find(|item| item.project == project) else {
+            return false;
+        };
+        if set.tabs.iter().any(|tab| tab.id == id) {
+            set.active_tab = Some(id);
+            return true;
+        }
+        false
+    }
+
+    /// Closes ONLY `id` in `project`, focusing its adjacent neighbor when `id` was active, and returns the new active tab.
+    pub fn close_tab(&mut self, project: StageId, id: OpenFileTabId) -> Option<OpenFileTabId> {
+        let set = self.projects.iter_mut().find(|item| item.project == project)?;
+        let pos = set.tabs.iter().position(|tab| tab.id == id)?;
+        set.tabs.remove(pos);
+
+        if set.active_tab == Some(id) {
+            set.active_tab = if pos < set.tabs.len() {
+                Some(set.tabs[pos].id)
+            } else if pos > 0 {
+                Some(set.tabs[pos - 1].id)
+            } else {
+                None
+            };
+        }
+
+        set.active_tab
+    }
+
+    /// Clears all open file tabs for `project`.
     pub fn clear_for_project(&mut self, project: StageId) {
-        self.entries.retain(|item| item.project != project);
+        self.projects.retain(|item| item.project != project);
     }
 
-    /// Looks up the saved open file for `project`, if any.
+    /// Returns all open file tabs for `project` in tab-bar order.
     #[must_use]
-    pub fn get_for_project(&self, project: StageId) -> Option<&ProjectOpenFileEntry> {
-        self.entries.iter().find(|item| item.project == project)
+    pub fn tabs_for_project(&self, project: StageId) -> &[OpenFileTab] {
+        self.projects.iter().find(|item| item.project == project).map_or(&[], |set| set.tabs.as_slice())
+    }
+
+    /// Returns the active tab identifier for `project`, if any tab is open.
+    #[must_use]
+    pub fn active_tab_id(&self, project: StageId) -> Option<OpenFileTabId> {
+        let set = self.projects.iter().find(|item| item.project == project)?;
+        let active = set.active_tab?;
+        set.tabs.iter().any(|tab| tab.id == active).then_some(active).or_else(|| set.tabs.first().map(|tab| tab.id))
+    }
+
+    /// Returns the active open file tab for `project`, if any.
+    #[must_use]
+    pub fn active_tab(&self, project: StageId) -> Option<&OpenFileTab> {
+        let active = self.active_tab_id(project)?;
+        let set = self.projects.iter().find(|item| item.project == project)?;
+        set.tabs.iter().find(|tab| tab.id == active)
+    }
+
+    /// Returns a mutable reference to the active open file tab for `project`, if any.
+    pub fn active_tab_mut(&mut self, project: StageId) -> Option<&mut OpenFileTab> {
+        let active = self.active_tab_id(project)?;
+        let set = self.projects.iter_mut().find(|item| item.project == project)?;
+        set.tabs.iter_mut().find(|tab| tab.id == active)
     }
 }
 
@@ -953,7 +1174,7 @@ pub enum SettingsTab {
 #[cfg(test)]
 mod scoping_and_undo_tests {
     use super::{
-        ArchiveUndoToast, OpenSwarmTarget, ProjectClickTracker, ProjectOpenFileEntry, ProjectOpenFiles,
+        ArchiveUndoToast, FilesPanelMode, OpenFileDiffMode, OpenSwarmTarget, ProjectClickTracker, ProjectOpenFiles,
         ProjectRenameState, ProjectSwarmTabs,
     };
     use aethereal_bloomery_stage::{ProjectId, StageId, SwarmRunId};
@@ -982,24 +1203,77 @@ mod scoping_and_undo_tests {
     }
 
     #[test]
-    fn project_open_files_isolates_open_tabs_per_project() {
-        // Catches Void's open Cargo.toml tab leaking into a new Blank project.
+    fn project_open_files_supports_multi_tabs_dedup_neighbor_focus_and_project_isolation() {
+        // Catches multi-file tab replacement, duplicate tabs for identical (branch, path), wrong neighbor focus on close,
+        // or Void's open tabs leaking into a user project.
         let mut files = ProjectOpenFiles::default();
-        let blank_project = StageId::Project(ProjectId::new(1));
+        let project_a = StageId::Project(ProjectId::new(1));
 
-        files.save(ProjectOpenFileEntry {
-            project: StageId::Void,
-            path: Str::from_static("Cargo.toml"),
-            branch: Str::from_static("engine/deployed"),
-            lines: vec![Str::from_static("[workspace]")],
-            markdown_rendered: true,
-        });
+        let tab_cargo = files.open_or_focus(
+            StageId::Void,
+            Str::from_static("engine/deployed"),
+            Str::from_static("Cargo.toml"),
+            vec![Str::from_static("[workspace]")],
+            false,
+            None,
+            OpenFileDiffMode::File,
+        );
+        let tab_readme = files.open_or_focus(
+            StageId::Void,
+            Str::from_static("engine/deployed"),
+            Str::from_static("README.md"),
+            vec![Str::from_static("# Bloomery")],
+            true,
+            None,
+            OpenFileDiffMode::File,
+        );
+        let tab_lib = files.open_or_focus(
+            StageId::Void,
+            Str::from_static("engine/deployed"),
+            Str::from_static("src/slide_deck.rs"),
+            vec![Str::from_static("pub fn main() {}")],
+            false,
+            Some(1),
+            OpenFileDiffMode::File,
+        );
 
-        assert!(files.get_for_project(StageId::Void).is_some());
-        assert!(files.get_for_project(blank_project).is_none());
+        assert_eq!(files.tabs_for_project(StageId::Void).len(), 3);
+        assert_eq!(files.active_tab_id(StageId::Void), Some(tab_lib));
+        assert!(files.tabs_for_project(project_a).is_empty());
 
-        files.clear_for_project(StageId::Void);
-        assert!(files.get_for_project(StageId::Void).is_none());
+        // Re-opening Cargo.toml focuses existing tab without creating a 4th tab.
+        let focused = files.open_or_focus(
+            StageId::Void,
+            Str::from_static("engine/deployed"),
+            Str::from_static("Cargo.toml"),
+            Vec::new(),
+            false,
+            Some(4),
+            OpenFileDiffMode::File,
+        );
+        assert_eq!(focused, tab_cargo);
+        assert_eq!(files.tabs_for_project(StageId::Void).len(), 3);
+        assert_eq!(files.active_tab(StageId::Void).and_then(|tab| tab.active_line), Some(4));
+
+        // Closing the active middle tab focuses its right neighbor.
+        assert!(files.select_tab(StageId::Void, tab_readme));
+        assert_eq!(files.close_tab(StageId::Void, tab_readme), Some(tab_lib));
+        assert_eq!(files.tabs_for_project(StageId::Void).len(), 2);
+
+        // Closing the rightmost active tab focuses its left neighbor.
+        assert_eq!(files.close_tab(StageId::Void, tab_lib), Some(tab_cargo));
+        assert_eq!(files.tabs_for_project(StageId::Void).len(), 1);
+
+        // Closing the final tab leaves no active tab.
+        assert_eq!(files.close_tab(StageId::Void, tab_cargo), None);
+        assert!(files.tabs_for_project(StageId::Void).is_empty());
+
+        assert_eq!(FilesPanelMode::from_segment_index(FilesPanelMode::Tree.segment_index()), FilesPanelMode::Tree);
+        assert_eq!(FilesPanelMode::from_segment_index(FilesPanelMode::Search.segment_index()), FilesPanelMode::Search);
+        assert_eq!(
+            FilesPanelMode::from_segment_index(FilesPanelMode::Changed.segment_index()),
+            FilesPanelMode::Changed
+        );
     }
 
     #[test]

@@ -1,11 +1,11 @@
-//! Full-stage file viewer subview (read-only code lines and Rendered | Plain Markdown toggle).
+//! Full-stage file viewer subview (read-only code lines with `+` line-to-chat pinning and Rendered | Plain Markdown toggle).
 
 use crate::Desk;
 use crate::styles::{
     agent_dropdown_meta, agent_stage_shell, compact_glyph_slot, file_code_gutter, file_code_line, file_code_text,
     file_markdown_card, file_stage_header, file_stage_lines_scroll, file_stage_scroll, file_stage_title,
-    horizontal_rim, md_bubble_body, swarm_pill, swarm_pill_text, swarm_segment_bar, swarm_segment_btn,
-    swarm_segment_btn_text,
+    horizontal_rim, md_bubble_body, review_diff_pin_btn, review_diff_pin_text, swarm_pill, swarm_pill_text,
+    swarm_segment_bar, swarm_segment_btn, swarm_segment_btn_text,
 };
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_ui::markdown::Markdown;
@@ -83,6 +83,14 @@ aethereal_ui::subview! { FileStage for Desk, ui,
             selects: Selects::Texts,
             items: self.file_line_items() as fline key fline.number,
             Row { style: file_code_line(self.theme, fline.matched, fline.active_match),
+                Button {
+                    style: review_diff_pin_btn {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.pin_file_line(fline.number),
+                    Text { style: review_diff_pin_text(self.theme), "+" }
+                }
                 Text { style: file_code_gutter(self.theme, fline.matched, fline.active_match), text: fline.gutter }
                 Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
             }

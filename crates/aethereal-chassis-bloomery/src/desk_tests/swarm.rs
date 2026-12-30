@@ -642,8 +642,8 @@ fn verify_focused_inspectors_and_files_jump(harness: &mut Harness<Bench>, desk: 
         files_report
             .nodes
             .iter()
-            .any(|n| n.path == DeskNode::files(FilesPaneNode::FileDiffVsMainBtn).path().format_str()),
-        "Files header must render Diff vs. main toggle",
+            .any(|n| n.path == DeskNode::files(FilesPaneNode::FilesModeSegment).path().format_str()),
+        "Files header must render Tree | Search | Changed segmented control",
     );
     audit_all_four_themes(harness, desk, "Files tab pinned to swarm branch with Diff vs. main")?;
 

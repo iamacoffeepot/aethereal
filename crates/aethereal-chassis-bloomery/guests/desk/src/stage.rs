@@ -293,6 +293,16 @@ impl Desk {
         self.active_lens == StageLens::Game
     }
 
+    /// Whether any closable instanced lens tab (Swarm, Review, Agent, History, or File) is currently open.
+    #[must_use]
+    pub fn has_any_instanced_lens_tab(&self) -> bool {
+        self.has_open_swarm_tab()
+            || self.has_open_review_tab()
+            || self.has_open_agent_stage_tab()
+            || self.is_history_lens_active()
+            || self.has_open_file_tab()
+    }
+
     /// Switches [`Desk::active_lens`] and updates backdrop visibility accordingly.
     pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.active_lens = next;

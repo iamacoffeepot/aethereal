@@ -114,10 +114,12 @@ impl Desk {
     }
 
     pub fn close_file_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let active_stage = self.active_stage_id();
+        if let Some(active_id) = self.drawer_cache.project_open_files.active_tab_id(active_stage) {
+            return self.close_file_tab_impl(active_id, turn);
+        }
         self.file_open.close();
         self.file_open_lines.clear();
-        let active_stage = self.active_stage_id();
-        self.drawer_cache.project_open_files.clear_for_project(active_stage);
         self.refresh_file_view_cache();
         if self.active_lens == StageLens::File {
             self.set_active_lens(StageLens::Game, turn)?;
@@ -137,13 +139,16 @@ impl Desk {
         self.file_branch = name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.drawer_cache.file_tree.clear();
+        self.drawer_cache.project_search.clear_results();
         self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.swarm.file_branch_diff = None;
         if !self.file_can_diff_vs_main() {
             self.drawer_cache.swarm.file_diff_vs_main = false;
             self.drawer_cache.swarm.file_diff_status = Str::empty();
-        } else if self.drawer_cache.swarm.file_diff_vs_main {
+        } else if self.files_panel_mode == crate::FilesPanelMode::Changed {
+            self.drawer_cache.swarm.file_diff_vs_main = true;
             self.request_branch_diff(turn)?;
         }
         if let Some((_, tree)) = self.file_branches.iter().find(|(b, _)| b == &name).cloned() {
@@ -180,36 +185,7 @@ impl Desk {
     }
 
     pub fn file_browser_open_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        if let Some(indexed) = self.file_branch_index.iter().find(|item| item.index == index).cloned() {
-            if let Some(blob) = indexed.blob {
-                return self.request_file_artifact(indexed.name, blob, turn);
-            }
-        }
-        let Some(entry) = self.file_entries.iter().find(|item| item.index == index).cloned() else {
-            return Ok(());
-        };
-        if let Some(tree) = entry.tree {
-            self.file_search_query = Str::empty();
-            self.refresh_file_search_cache();
-            return self.request_tree_artifact(entry.name, tree, true, turn);
-        }
-        if let Some(blob) = entry.blob {
-            let mut full_path = String::new();
-            for (idx, (seg, _)) in self.file_dir_stack.iter().enumerate() {
-                if idx > 0 {
-                    if !full_path.is_empty() {
-                        full_path.push('/');
-                    }
-                    full_path.push_str(seg.as_str());
-                }
-            }
-            if !full_path.is_empty() {
-                full_path.push('/');
-            }
-            full_path.push_str(entry.name.as_str());
-            return self.request_file_artifact(Str::from_owned(full_path), blob, turn);
-        }
-        Ok(())
+        self.file_tree_row_clicked_impl(index, turn)
     }
 
     pub fn close_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

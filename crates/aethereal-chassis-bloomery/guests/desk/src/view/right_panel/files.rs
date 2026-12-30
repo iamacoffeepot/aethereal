@@ -1,26 +1,91 @@
-//! Right panel Files tab subview: branch selector, search box, breadcrumbs, and file tree list.
+//! Right panel Files tab subview: branch selector, quiet Git sync strip, `Tree | Search | Changed` modes,
+//! collapsible folder tree with basename-first filter, project-wide `search_tree`, and branch diffs.
 
 use crate::Desk;
 use crate::styles::{
-    agent_dropdown_label, agent_dropdown_row, compact_glyph_slot, dropdown_caption, dropdown_list, file_branch_btn,
-    file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text,
-    file_diff_entry_row, file_diff_toggle_btn, file_diff_toggle_text, file_entry_btn, file_entry_name, file_entry_row,
-    file_header_controls_row, file_link_action_btn, file_link_action_text, file_link_info, file_link_meta_text,
-    file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn, file_search_box,
-    file_search_error_text, file_search_field_wrap, file_search_input, file_search_match_btn,
-    file_search_match_line_badge, file_search_match_row, file_search_match_snippet, file_search_matches_header,
-    file_search_matches_section, file_search_nav_btn, file_search_nav_text, file_search_placeholder,
-    file_search_regex_btn, file_search_regex_label, files_body_scroll, files_drawer_pane, files_links_list,
-    files_links_section, files_sticky_header, git_action_btn, git_action_btn_text, git_action_row, git_config_form,
-    git_field_group, git_field_input, git_field_label, git_form_footer_row, git_policy_badge, git_policy_badge_text,
-    git_policy_segment_wrap, git_remote_header_row, git_remote_section, git_remote_status_text, git_remote_summary,
-    git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list, queue_section_label,
-    remove_x_text, spacer, swarm_action_btn, swarm_action_btn_text, swarm_body_text, swarm_muted_text, swarm_pill,
-    swarm_pill_text, swarm_section_card, swarm_wrap_row, tiny_glyph_slot, tip_box, tip_text, tool_chevron,
+    WorkbenchTheme, agent_dropdown_label, agent_dropdown_row, chrome, compact_glyph_slot, dropdown_caption,
+    dropdown_list, file_branch_btn, file_branch_label, file_branch_panel, file_branch_row, file_diff_entry_row,
+    file_entry_btn, file_entry_name, file_entry_row, file_header_controls_row, file_link_action_btn,
+    file_link_action_text, file_link_info, file_link_meta_text, file_link_path_text, file_link_row,
+    file_link_toggle_text, file_reload_btn, file_search_box, file_search_error_text, file_search_field_wrap,
+    file_search_input, file_search_match_btn, file_search_match_line_badge, file_search_match_row,
+    file_search_match_snippet, file_search_placeholder, file_search_regex_btn, file_search_regex_label,
+    files_body_scroll, files_drawer_pane, files_links_list, files_links_section, files_sticky_header, git_action_btn,
+    git_action_btn_text, git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list,
+    queue_section_label, remove_x_text, spacer, swarm_action_btn, swarm_action_btn_text, swarm_body_text,
+    swarm_muted_text, swarm_pill, swarm_pill_text, swarm_section_card, swarm_wrap_row, tiny_glyph_slot, tip_box,
+    tip_text, tool_chevron,
 };
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
 use aethereal_lattice::icons::Icon;
+use aethereal_lattice::styles::{gap, pad};
+use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
+
+aethereal_ui::style! {
+    /// Full-width wrapper around the 3-mode `Tree | Search | Changed` segmented strip.
+    files_mode_bar_wrap {
+        width: Length::Share(1.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Quiet 1-line Git sync strip shown only when the active branch has a configured remote.
+    files_git_sync_section {
+        width: Length::Share(1.0),
+        padding: pad(0.0, 0.0, 2.0, 6.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Single compact horizontal row holding `origin · main  [Pull] [Push]`.
+    files_git_sync_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Inner label + gear icon row inside the quiet `Git` hairline button in the Files header.
+    files_git_gear_row {
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Compact 12px chevron slot for collapsible tree folders.
+    tree_chevron_slot(tint: Colour) {
+        width: Length::Pixels(12.0),
+        height: Length::Pixels(12.0),
+        colour: tint,
+        shrink: 0.0,
+    }
+    /// 12px invisible spacer aligning file icons neatly underneath parent folder chevrons.
+    tree_file_chevron_spacer {
+        width: Length::Pixels(12.0),
+        height: Length::Pixels(12.0),
+        shrink: 0.0,
+    }
+    /// Compact status line below the Tree filter or project-wide Search box.
+    files_mode_status_row {
+        width: Length::Share(1.0),
+        padding: pad(2.0, 2.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Quiet muted empty-state hint inside `Changed` or `Search` mode.
+    files_empty_mode_text(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(4.0, 4.0, 6.0, 6.0),
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Wraps,
+    }
+    /// Wrapper column for grouped project search rows (each item renders either a file header or match row).
+    project_search_row_wrap {
+        width: Length::Share(1.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+}
 
 aethereal_ui::subview! { FilesPane for Desk, ui,
     Column {
@@ -101,32 +166,25 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         }
                     }
                 }
-                Button {
-                    name: file_diff_vs_main_btn,
-                    disabled: !self.file_can_diff_vs_main(),
-                    style: file_diff_toggle_btn(self.theme, self.file_diff_vs_main_active(), self.file_can_diff_vs_main()) {
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
-                    click => self.toggle_file_diff_vs_main(),
-                    Text {
-                        style: file_diff_toggle_text(self.theme, self.file_diff_vs_main_active(), self.file_can_diff_vs_main()),
-                        "Diff vs. main"
-                    }
-                }
-                Tooltip { show: self.file_can_go_up(), side: Side::Below, delay: self.tip_delay(),
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
                     Button {
-                        name: file_up_btn,
-                        style: file_reload_btn(self.theme),
-                        click => self.file_browser_up(),
-                        Svg { ..,
-                            style: compact_glyph_slot(self.chevron_colour()),
-                            source: self.icon(Icon::ChevronUp),
-                            fit: PictureFit::Contain,
+                        name: git_configure_btn,
+                        style: git_action_btn(self.theme, true) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_git_remote_editor(),
+                        Row { style: files_git_gear_row,
+                            Text { style: git_action_btn_text(self.theme, true), "Git" }
+                            Svg { ..,
+                                style: tiny_glyph_slot(self.chevron_colour()),
+                                source: self.icon(Icon::Settings),
+                                fit: PictureFit::Contain,
+                            }
                         }
                     }
                     Column { style: tip_box(self.theme),
-                        Text { style: tip_text(self.theme), "Parent directory" }
+                        Text { style: tip_text(self.theme), "Configure Git remotes" }
                     }
                 }
                 Tooltip { side: Side::Below, delay: self.tip_delay(),
@@ -145,7 +203,21 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     }
                 }
             }
-            Row { style: file_search_box(self.theme),
+            Column {
+                name: files_mode_bar,
+                style: files_mode_bar_wrap,
+                SegmentedControl {
+                    name: files_mode_segment,
+                    palette: self.lattice_palette(),
+                    options: self.files_mode_items(),
+                    selected: self.files_mode_selected(),
+                    disabled: false,
+                    choose => self.select_files_panel_mode(),
+                }
+            }
+            Row {
+                show: self.is_files_mode_tree(),
+                style: file_search_box(self.theme),
                 Svg { ..,
                     style: tiny_glyph_slot(self.chevron_colour()),
                     source: self.icon(Icon::Search),
@@ -165,13 +237,16 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Text {
                         show: self.file_search_is_empty(),
                         style: file_search_placeholder(self.theme),
-                        "Filter files…"
+                        "Filter filenames…"
                     }
                 }
                 Button {
                     name: file_search_clear_btn,
                     show: !self.file_search_is_empty(),
-                    style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    style: queue_inline_x_btn {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
                     click => self.clear_file_search(),
                     Text { style: remove_x_text(self.theme), "×" }
                 }
@@ -186,13 +261,78 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         Text { style: file_search_regex_label(self.theme, self.file_search_regex_enabled()), ".*" }
                     }
                     Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "Toggle regex filter" }
+                    }
+                }
+            }
+            Row {
+                show: self.is_files_mode_search(),
+                style: file_search_box(self.theme),
+                Svg { ..,
+                    style: tiny_glyph_slot(self.chevron_colour()),
+                    source: self.icon(Icon::Search),
+                    fit: PictureFit::Contain,
+                }
+                Stack { style: file_search_field_wrap,
+                    TextInput {
+                        name: project_search_input,
+                        style: file_search_input(self.theme),
+                        text: self.project_search_string(),
+                        most_lines: 1,
+                        enter: Enter::Submits,
+                        change => self.typed_project_search(),
+                        submit => self.run_project_search(),
+                        blur: Raises::Nothing,
+                    }
+                    Text {
+                        show: self.project_search_is_empty(),
+                        style: file_search_placeholder(self.theme),
+                        "Search across project…"
+                    }
+                }
+                Button {
+                    name: project_search_clear_btn,
+                    show: !self.project_search_is_empty(),
+                    style: queue_inline_x_btn {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.clear_project_search(),
+                    Text { style: remove_x_text(self.theme), "×" }
+                }
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: project_search_regex_btn,
+                        style: file_search_regex_btn(self.theme, self.project_search_regex_enabled()) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_project_search_regex(),
+                        Text { style: file_search_regex_label(self.theme, self.project_search_regex_enabled()), ".*" }
+                    }
+                    Column { style: tip_box(self.theme),
                         Text { style: tip_text(self.theme), "Toggle regex search" }
                     }
                 }
             }
-            Row { style: file_breadcrumb_row(self.theme),
-                Text { style: file_breadcrumb_text(self.theme), "{self.file_breadcrumb_label()}" }
+            Row {
+                show: self.is_files_mode_tree(),
+                style: files_mode_status_row,
                 Text { style: queue_section_label(self.theme), "{self.file_status_label()}" }
+            }
+            Row {
+                show: self.is_files_mode_search(),
+                style: files_mode_status_row,
+                Text {
+                    name: project_search_status_label,
+                    style: file_search_error_text(self.theme),
+                    "{self.project_search_status_label()}"
+                }
+            }
+            Row {
+                show: self.is_files_mode_changed(),
+                style: files_mode_status_row,
+                Text { style: queue_section_label(self.theme), "{self.file_diff_summary_label()}" }
             }
         }
         Column { show: !self.files_project_is_empty(), style: horizontal_rim(self.deck_rim()) }
@@ -202,36 +342,16 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
             Column {
                 name: git_remote_section,
                 show: self.show_git_remote_section(),
-                style: git_remote_section,
-                Row { style: git_remote_header_row,
-                    Text { show: self.show_git_remote_details(), style: queue_section_label(self.theme), "GIT REMOTE" }
-                    Text { show: !self.show_git_remote_details(), style: git_remote_target_text(self.theme, false), "Git remote: None" }
-                    Column {
-                        name: git_policy_badge,
-                        show: self.git_is_configured(),
-                        style: git_policy_badge(self.theme),
-                        Text { style: git_policy_badge_text(self.theme), "{self.git_policy_badge_label()}" }
-                    }
-                    Column { style: spacer }
-                    Button {
-                        name: git_configure_btn,
-                        style: git_action_btn(self.theme, true) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
-                        click => self.toggle_git_config(),
-                        Text { style: git_action_btn_text(self.theme, true), "{self.git_configure_toggle_label()}" }
-                    }
-                }
-                Column { show: self.show_git_remote_details(), style: git_remote_summary,
-                    Text { style: git_remote_target_text(self.theme, self.git_is_configured()), "{self.git_target_label()}" }
+                style: files_git_sync_section,
+                Row { style: files_git_sync_row,
                     Text {
-                        show: self.git_is_configured(),
-                        style: git_remote_status_text(self.theme),
-                        "{self.git_status_label()}"
+                        style: git_remote_target_text(self.theme, true) {
+                            grow: 1.0,
+                            shrink: 1.0,
+                            min_width: Length::Pixels(0.0),
+                        },
+                        "{self.git_target_label()}"
                     }
-                }
-                Row { show: self.show_git_remote_details(), style: git_action_row,
                     Button {
                         name: git_pull_btn,
                         disabled: !self.git_can_sync(),
@@ -252,16 +372,6 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         click => self.trigger_git_push(),
                         Text { style: git_action_btn_text(self.theme, self.git_can_sync()), "{self.git_push_label()}" }
                     }
-                    Button {
-                        name: git_remove_btn,
-                        disabled: !self.git_can_remove(),
-                        style: git_action_btn(self.theme, self.git_can_remove()) {
-                            hover_background: self.git_sync_hover_bg(),
-                            press_background: self.git_sync_press_bg(),
-                        },
-                        click => self.trigger_git_remove(),
-                        Text { style: git_action_btn_text(self.theme, self.git_can_remove()), "Remove" }
-                    }
                 }
                 InlineAlert {
                     name: git_error_alert,
@@ -273,114 +383,11 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     dismissible: true,
                     dismiss => self.dismiss_git_error(),
                 }
-                Column {
-                    name: git_config_form,
-                    show: self.git_config_open(),
-                    style: git_config_form(self.theme),
-                    Column { style: git_field_group,
-                        Text { style: git_field_label(self.theme), "REMOTE URL" }
-                        TextInput { ..,
-                            name: git_url_input,
-                            style: git_field_input(self.theme),
-                            text: self.git_url_draft(),
-                            placeholder: "https://github.com/owner/repo.git",
-                            most_lines: 1,
-                            enter: Enter::Submits,
-                            change => self.typed_git_url(),
-                            submit => self.save_git_config(),
-                        }
-                    }
-                    Column { style: git_field_group,
-                        Text { style: git_field_label(self.theme), "BRANCH" }
-                        TextInput { ..,
-                            name: git_branch_input,
-                            style: git_field_input(self.theme),
-                            text: self.git_branch_draft(),
-                            placeholder: "main",
-                            most_lines: 1,
-                            enter: Enter::Submits,
-                            change => self.typed_git_branch(),
-                            submit => self.save_git_config(),
-                        }
-                    }
-                    Column { style: git_field_group,
-                        Text { style: git_field_label(self.theme), "SECRET NAME" }
-                        TextInput { ..,
-                            name: git_secret_input,
-                            style: git_field_input(self.theme),
-                            text: self.git_secret_draft(),
-                            placeholder: "git/github (optional)",
-                            most_lines: 1,
-                            enter: Enter::Submits,
-                            change => self.typed_git_secret(),
-                            submit => self.save_git_config(),
-                        }
-                    }
-                    Column { style: git_field_group,
-                        Text { style: git_field_label(self.theme), "AUTHOR NAME" }
-                        TextInput { ..,
-                            name: git_author_name_input,
-                            style: git_field_input(self.theme),
-                            text: self.git_author_name_draft(),
-                            placeholder: "Ada Lovelace",
-                            most_lines: 1,
-                            enter: Enter::Submits,
-                            change => self.typed_git_author_name(),
-                            submit => self.save_git_config(),
-                        }
-                    }
-                    Column { style: git_field_group,
-                        Text { style: git_field_label(self.theme), "AUTHOR EMAIL" }
-                        TextInput { ..,
-                            name: git_author_email_input,
-                            style: git_field_input(self.theme),
-                            text: self.git_author_email_draft(),
-                            placeholder: "ada@example.com",
-                            most_lines: 1,
-                            enter: Enter::Submits,
-                            change => self.typed_git_author_email(),
-                            submit => self.save_git_config(),
-                        }
-                    }
-                    Column { style: git_field_group,
-                        Text { style: git_field_label(self.theme), "LINK POLICY" }
-                        Column { style: git_policy_segment_wrap,
-                            SegmentedControl {
-                                name: git_link_policy_segment,
-                                palette: self.lattice_palette(),
-                                options: self.git_link_policy_items(),
-                                selected: self.git_link_policy_selected(),
-                                disabled: false,
-                                choose => self.select_git_link_policy(),
-                            }
-                        }
-                    }
-                    Row { style: git_form_footer_row,
-                        Button {
-                            name: git_save_btn,
-                            style: git_action_btn(self.theme, true) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
-                            },
-                            click => self.save_git_config(),
-                            Text { style: git_action_btn_text(self.theme, true), "Save" }
-                        }
-                        Button {
-                            name: git_cancel_btn,
-                            style: git_action_btn(self.theme, true) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
-                            },
-                            click => self.close_git_config(),
-                            Text { style: git_action_btn_text(self.theme, true), "Cancel" }
-                        }
-                    }
-                }
             }
             Column { show: self.show_git_remote_section(), style: horizontal_rim(self.deck_rim()) }
             Column {
                 name: files_links_section,
-                show: self.has_file_branch_links(),
+                show: self.is_files_mode_tree() && self.has_file_branch_links(),
                 style: files_links_section,
                 Text { style: queue_section_label(self.theme), "{self.file_links_heading()}" }
                 Column {
@@ -413,12 +420,100 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                 }
             }
             Column {
+                name: files_tree_list,
+                show: self.is_files_mode_tree(),
+                style: queue_list,
+                items: self.file_tree_rows() as entry key entry.index,
+                Button {
+                    style: file_entry_btn(self.theme, entry.active) {
+                        padding: Edges {
+                            left: Space::Pixels(entry.indent_pixels),
+                            right: Space::Pixels(6.0),
+                            top: Space::Pixels(0.0),
+                            bottom: Space::Pixels(0.0),
+                        },
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.file_tree_row_clicked(entry.index),
+                    Row { style: file_entry_row { gap: gap(5.0, 0.0) },
+                        Svg { ..,
+                            show: entry.is_dir && !entry.expanded,
+                            style: tree_chevron_slot(self.chevron_colour()),
+                            source: self.icon(Icon::ChevronRight),
+                            fit: PictureFit::Contain,
+                        }
+                        Svg { ..,
+                            show: entry.is_dir && entry.expanded,
+                            style: tree_chevron_slot(self.chevron_colour()),
+                            source: self.icon(Icon::ChevronDown),
+                            fit: PictureFit::Contain,
+                        }
+                        Column { show: entry.show_file_spacer, style: tree_file_chevron_spacer }
+                        Svg { ..,
+                            style: compact_glyph_slot(entry.icon_colour),
+                            source: entry.icon,
+                            fit: PictureFit::Contain,
+                        }
+                        Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.label }
+                    }
+                }
+            }
+            Column {
+                name: project_search_results_list,
+                show: self.is_files_mode_search() && self.project_search_has_results(),
+                style: queue_list,
+                items: self.project_search_result_rows() as item key item.key,
+                Column { style: project_search_row_wrap,
+                    Button {
+                        show: item.is_file_header,
+                        style: file_entry_btn(self.theme, false) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.select_project_search_row(item.key),
+                        Row { style: file_entry_row,
+                            Svg { ..,
+                                style: compact_glyph_slot(item.icon_colour),
+                                source: item.icon,
+                                fit: PictureFit::Contain,
+                            }
+                            Text { style: file_entry_name(self.theme, true), text: item.file_label }
+                            Text { style: queue_section_label(self.theme), text: item.match_count_label }
+                        }
+                    }
+                    Button {
+                        show: !item.is_file_header,
+                        style: file_search_match_btn(self.theme, item.active) {
+                            padding: Edges {
+                                left: Space::Pixels(20.0),
+                                right: Space::Pixels(6.0),
+                                top: Space::Pixels(3.0),
+                                bottom: Space::Pixels(3.0),
+                            },
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.select_project_search_row(item.key),
+                        Row { style: file_search_match_row,
+                            Text { style: file_search_match_line_badge(self.theme, item.active), text: item.line_label }
+                            Text { style: file_search_match_snippet(self.theme, item.active), text: item.snippet }
+                        }
+                    }
+                }
+            }
+            Column {
                 name: files_diff_section,
-                show: self.file_diff_vs_main_active(),
+                show: self.is_files_mode_changed(),
                 style: files_links_section,
-                Text { style: queue_section_label(self.theme), "{self.file_diff_summary_label()}" }
+                Text {
+                    show: self.show_changed_empty_note(),
+                    style: files_empty_mode_text(self.theme),
+                    "{self.changed_empty_note()}"
+                }
                 Column {
                     name: files_diff_list,
+                    show: !self.show_changed_empty_note(),
                     style: queue_list,
                     items: self.file_diff_entries() as diff_entry key diff_entry.key,
                     Button {
@@ -435,97 +530,6 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                             Column { style: spacer }
                             Text { style: queue_section_label(self.theme), text: diff_entry.stats_label }
                         }
-                    }
-                }
-            }
-            Column {
-                name: files_matches_section,
-                show: self.show_file_search_matches_section(),
-                style: file_search_matches_section,
-                Row { style: file_search_matches_header,
-                    Text {
-                        name: file_search_matches_heading,
-                        style: queue_section_label(self.theme),
-                        "{self.file_search_matches_heading()}"
-                    }
-                    Column { style: spacer }
-                    Tooltip { side: Side::Below, delay: self.tip_delay(),
-                        Button {
-                            name: file_search_prev_btn,
-                            disabled: !self.file_search_has_matches(),
-                            style: file_search_nav_btn(self.theme, self.file_search_has_matches()) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
-                            },
-                            click => self.prev_file_search_match(),
-                            Text { style: file_search_nav_text(self.theme, self.file_search_has_matches()), "↑" }
-                        }
-                        Column { style: tip_box(self.theme),
-                            Text { style: tip_text(self.theme), "Previous match" }
-                        }
-                    }
-                    Tooltip { side: Side::Below, delay: self.tip_delay(),
-                        Button {
-                            name: file_search_next_btn,
-                            disabled: !self.file_search_has_matches(),
-                            style: file_search_nav_btn(self.theme, self.file_search_has_matches()) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
-                            },
-                            click => self.next_file_search_match(),
-                            Text { style: file_search_nav_text(self.theme, self.file_search_has_matches()), "↓" }
-                        }
-                        Column { style: tip_box(self.theme),
-                            Text { style: tip_text(self.theme), "Next match" }
-                        }
-                    }
-                }
-                Text {
-                    name: file_search_invalid_regex_label,
-                    show: self.file_search_invalid_regex(),
-                    style: file_search_error_text(self.theme),
-                    "Invalid regex"
-                }
-                Column {
-                    name: files_matches_list,
-                    show: self.file_search_has_matches(),
-                    style: queue_list,
-                    items: self.file_search_match_items() as matched key matched.index,
-                    Button {
-                        style: file_search_match_btn(self.theme, matched.active) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
-                        click => self.select_file_search_match(matched.index),
-                        Row { style: file_search_match_row,
-                            Text { style: file_search_match_line_badge(self.theme, matched.active), text: matched.line_label }
-                            Text { style: file_search_match_snippet(self.theme, matched.active), text: matched.snippet }
-                        }
-                    }
-                }
-            }
-            Column { show: self.show_file_search_matches_section(), style: horizontal_rim(self.deck_rim()) }
-            Row {
-                name: files_matching_header,
-                show: self.show_files_matching_header(),
-                style: file_search_matches_header,
-                Text { style: queue_section_label(self.theme), "{self.files_matching_heading()}" }
-            }
-            Column {
-                name: files_tree_list,
-                show: !self.file_diff_vs_main_active(),
-                style: queue_list,
-                items: self.file_entries_view() as entry key entry.index,
-                Button {
-                    style: file_entry_btn(self.theme, entry.active) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                    click => self.file_browser_open(entry.index),
-                    Row { style: file_entry_row,
-                        Svg { ..,
-                            style: compact_glyph_slot(entry.icon_colour),
-                            source: entry.icon,
-                            fit: PictureFit::Contain,
-                        }
-                        Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.name }
                     }
                 }
             }

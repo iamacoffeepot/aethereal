@@ -63,6 +63,7 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
 use aethereal_bloomery_stage::DiffBranch;
+use aethereal_bloomery_tree::programs::SearchTreeInput;
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
@@ -302,13 +303,16 @@ impl SourceTools {
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let input = turn.read(&call.input);
         if call.tool.as_str() == NativeSearchTree::NAME {
-            let parsed = match read::<NativeSearchTree>(input) {
-                Ok(parsed) => parsed,
-                Err(why) => return Ok(Reply::Now(Called::Refused(why))),
+            let search_input = match read::<NativeSearchTree>(input) {
+                Ok(parsed) => parsed.input,
+                Err(native_why) => match from_bytes::<SearchTreeInput>(input, &mut Budget::new(INPUT_BYTES)) {
+                    Ok(direct) => direct,
+                    Err(_) => return Ok(Reply::Now(Called::Refused(native_why))),
+                },
             };
             let call_id = self.next;
             self.next += 1;
-            turn.run(&SearchTreeJob { input: parsed.input }, &Searching { call: call_id })?;
+            turn.run(&SearchTreeJob { input: search_input }, &Searching { call: call_id })?;
             let (held, later) = turn.hold();
             self.calls.insert(call_id, Pending { held, work: Work::Searching });
 

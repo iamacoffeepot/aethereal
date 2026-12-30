@@ -1,7 +1,5 @@
-//! `UiSandbox` and `Screen::inspect` invariant tests for Desk's per-project `GIT REMOTE` section inside `FilesPane`
-//! across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`, `Washi`) and all 4 UI states:
-//! unconfigured, inline configuring (with `TextInput` placeholders + `SegmentedControl` link policy), configured/synced,
-//! and error (`InlineAlert` with clean dismiss).
+//! `UiSandbox` and `Screen::inspect` invariant tests for Desk's compact 1-line Git sync strip and header `Git`
+//! trigger button inside `FilesPane` across all 4 `WorkbenchTheme` palettes (`Sumi`, `Obsidian`, `Kuro`, `Washi`).
 
 use super::{key, program, report_demo_stages, run};
 use crate::Desk;
@@ -62,7 +60,12 @@ fn assert_clean_audit(report: &ScreenInspected, label: &str) {
     assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
 }
 
-fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, state_label: &str) -> Result<(), Unheard> {
+fn audit_all_four_themes(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    expect_sync_bar: bool,
+    state_label: &str,
+) -> Result<(), Unheard> {
     let themes = [
         ("Sumi", SettingsModalNode::ThemeSumiBtn),
         ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
@@ -79,12 +82,18 @@ fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, sta
         run(harness, 2);
 
         let report = inspect(harness, desk)?;
-        let section_path = DeskNode::files(FilesPaneNode::GitRemoteSection).path().format_str();
+        let configure_path = DeskNode::files(FilesPaneNode::GitConfigureBtn).path().format_str();
         assert!(
-            report.nodes.iter().any(|node| node.path == section_path),
-            "{theme_name} ({state_label}): git_remote_section must remain mounted",
+            report.nodes.iter().any(|node| node.path == configure_path),
+            "{theme_name} ({state_label}): header Git button must remain mounted",
         );
-        assert_clean_audit(&report, &format!("{theme_name} FilesPane GIT REMOTE ({state_label})"));
+        let section_path = DeskNode::files(FilesPaneNode::GitRemoteSection).path().format_str();
+        assert_eq!(
+            report.nodes.iter().any(|node| node.path == section_path),
+            expect_sync_bar,
+            "{theme_name} ({state_label}): git_remote_section visibility mismatch",
+        );
+        assert_clean_audit(&report, &format!("{theme_name} FilesPane Git strip ({state_label})"));
     }
     Ok(())
 }
@@ -125,51 +134,41 @@ fn verify_configure_jump_and_validation(harness: &mut Harness<Bench>, desk: Acto
 
 #[test]
 fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Result<(), Unheard> {
-    // Catches layout overflow, contrast regressions, hidden persistent controls, broken validation alerts, or
-    // SegmentedControl link-policy regressions in Desk's FilesPane GIT REMOTE section across all 4 themes.
+    // Catches layout overflow, contrast regressions, noisy form chrome re-entering FilesPane when unconfigured,
+    // broken `Git` gear trigger routing, or broken Pull/Push/InlineAlert rendering when configured across all 4 themes.
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
 
-    // Open the Files tab in the right panel.
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     let active_branch = Str::copy_str(harness.state(desk)?.file_branch());
 
-    // 1. Unconfigured state: compact single row `Git remote: None [Configure]` hides noisy Pull/Push/Remove controls.
+    // 1. Unconfigured state: header `Git` button is mounted, noisy form & Pull/Push sync bar remain hidden.
     let unconfigured = inspect(&mut harness, desk)?;
     let configure_path = DeskNode::files(FilesPaneNode::GitConfigureBtn).path().format_str();
     assert!(
         unconfigured.nodes.iter().any(|item| item.path == configure_path),
-        "compact unconfigured Git row must mount Configure button",
-    );
-    assert!(
-        unconfigured.nodes.iter().any(|item| item.text.contains("Git remote: None")),
-        "compact unconfigured Git row must display `Git remote: None`",
+        "Files header must mount quiet Git configure button",
     );
     for hidden_node in [
+        DeskNode::files(FilesPaneNode::GitRemoteSection),
         DeskNode::files(FilesPaneNode::GitPullBtn),
         DeskNode::files(FilesPaneNode::GitPushBtn),
-        DeskNode::files(FilesPaneNode::GitRemoveBtn),
     ] {
         let path = hidden_node.path().format_str();
         assert!(
             !unconfigured.nodes.iter().any(|item| item.path == path),
-            "unconfigured compact Git row should hide `{path}` until configured",
+            "unconfigured branch must hide `{path}` until a remote is configured",
         );
     }
     assert!(!harness.state(desk)?.git_can_sync(), "Pull/Push must be disabled when unconfigured");
-    audit_all_four_themes(&mut harness, desk, "unconfigured")?;
+    audit_all_four_themes(&mut harness, desk, false, "unconfigured")?;
 
-    // Typing into the file search box hides the Git remote section so search results get maximum vertical room.
-    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchInput), "cargo")?;
-    assert!(!harness.state(desk)?.show_git_remote_section(), "Git remote section must hide while searching");
-    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchClearBtn))?;
-    assert!(harness.state(desk)?.show_git_remote_section(), "Clearing search must restore Git remote section");
-
-    // 2. Configure inside Files jumps straight to Settings -> Git Remotes and validates bad URLs.
+    // 2. Header `Git` button inside Files jumps straight to Settings -> Git Remotes and validates bad URLs.
     verify_configure_jump_and_validation(&mut harness, desk)?;
 
+    // 2. Configured & synced state pushed from host StageGitSync -> quiet 1-line sync bar (`origin · main [Pull] [Push]`).
     let head = Symbol::parse(active_branch.as_str()).expect("active file branch is a valid symbol");
     let config = GitRemoteConfig {
         head,
@@ -191,26 +190,30 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
     assert!(harness.state(desk)?.git_can_sync(), "Pull/Push must enable when configured and idle");
     let configured = inspect(&mut harness, desk)?;
     for node in [
+        DeskNode::files(FilesPaneNode::GitRemoteSection),
         DeskNode::files(FilesPaneNode::GitPullBtn),
         DeskNode::files(FilesPaneNode::GitPushBtn),
-        DeskNode::files(FilesPaneNode::GitRemoveBtn),
         DeskNode::files(FilesPaneNode::GitConfigureBtn),
     ] {
         let path = node.path().format_str();
         assert!(configured.nodes.iter().any(|item| item.path == path), "configured Git remote must mount `{path}`");
     }
-    assert_eq!(harness.state(desk)?.git_policy_badge_label(), "Materialize");
-    assert!(harness.state(desk)?.git_status_label().as_str().contains("19be2e8"));
-    audit_all_four_themes(&mut harness, desk, "configured-synced")?;
+    audit_all_four_themes(&mut harness, desk, true, "configured-synced")?;
 
-    // 4. Remote error state: InlineAlert renders cleanly across all 4 themes and never leaks secret bytes.
+    // Typing into the Tree filename filter hides the 1-line Git sync strip so matches get full vertical room.
+    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchInput), "cargo")?;
+    assert!(!harness.state(desk)?.show_git_remote_section(), "Git sync strip must hide while filtering filenames");
+    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchClearBtn))?;
+    assert!(harness.state(desk)?.show_git_remote_section(), "Clearing filename filter must restore Git sync strip");
+
+    // 3. Remote error state: InlineAlert renders cleanly below the 1-line sync bar across all 4 themes.
     let mut errored = status;
     errored.phase = StageGitPhase::Idle;
     errored.last_error = Str::from_static("git push failed: non-fast-forward update on refs/heads/main");
     harness.tell(bus, &StageGitSync { remotes: vec![errored] })?;
     run(&mut harness, 3);
     assert!(harness.state(desk)?.git_has_error(), "remote last_error must surface in InlineAlert");
-    audit_all_four_themes(&mut harness, desk, "remote-error")?;
+    audit_all_four_themes(&mut harness, desk, true, "remote-error")?;
 
     Ok(())
 }

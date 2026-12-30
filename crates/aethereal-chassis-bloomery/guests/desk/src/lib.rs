@@ -39,9 +39,9 @@ pub use bloom::{
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
-    HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenSwarmTarget, PendingAgentConfig,
-    PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, ProjectSwarmTabs, SessionCapabilities,
-    SessionModelChoice, SettingsTab,
+    FilesPanelMode, HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab,
+    OpenFileTabId, OpenSwarmTarget, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState,
+    ProjectSwarmTabs, SessionCapabilities, SessionModelChoice, SettingsTab,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
@@ -51,10 +51,10 @@ use desk_state::{
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
-    ConfigOptionItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, HistoryPopoverItem,
-    ModelSubmenuItem, PatchItem, ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem,
-    RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem,
-    WorkerStepItem,
+    ConfigOptionItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem,
+    HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem, PatchItem, ProjectSearchResultRow, ProjectSidebarItem,
+    ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence,
+    RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskPatchFileDiff, DeskQuery, DeskStageMedia,
@@ -123,6 +123,8 @@ struct DrawerViewCache {
     file_search_matches: Vec<items::FileSearchMatchItem>,
     file_search_active_match: usize,
     file_search_invalid_regex: bool,
+    file_tree: drawer::FileTreeCache,
+    project_search: drawer::ProjectSearchCache,
     file_branch_links: Vec<ListedLink>,
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
@@ -213,9 +215,15 @@ pub struct Desk {
     #[upgrade(default = Str::from_static("engine/deployed"))]
     file_branch: Str,
     file_branches: Vec<(Str, Ref<Tree>)>,
+    #[upgrade(default = FilesPanelMode::Tree)]
+    pub files_panel_mode: FilesPanelMode,
     file_search_query: Str,
     #[upgrade(default = false)]
     file_search_regex: bool,
+    #[upgrade(default = Str::empty())]
+    project_search_query: Str,
+    #[upgrade(default = false)]
+    project_search_regex: bool,
     file_dir_stack: Vec<(Str, Ref<Tree>)>,
     file_entries: Vec<FileEntry>,
     file_branch_index: Vec<FileEntry>,
@@ -373,6 +381,21 @@ impl Desk {
     #[must_use]
     pub const fn file_search_regex_enabled(&self) -> bool {
         self.file_search_regex
+    }
+
+    #[must_use]
+    pub const fn files_panel_mode(&self) -> FilesPanelMode {
+        self.files_panel_mode
+    }
+
+    #[must_use]
+    pub fn project_search_query(&self) -> &str {
+        self.project_search_query.as_str()
+    }
+
+    #[must_use]
+    pub const fn project_search_regex_enabled(&self) -> bool {
+        self.project_search_regex
     }
 
     #[must_use]
@@ -770,8 +793,11 @@ impl Desk {
             step_pending: StepPending::Idle,
             file_branch: Str::from_static("engine/deployed"),
             file_branches: Vec::new(),
+            files_panel_mode: FilesPanelMode::Tree,
             file_search_query: Str::empty(),
             file_search_regex: false,
+            project_search_query: Str::empty(),
+            project_search_regex: false,
             file_dir_stack: Vec::new(),
             file_entries: Vec::new(),
             file_branch_index: Vec::new(),
@@ -1080,6 +1106,10 @@ impl Desk {
             DeskToolCall::SyncLink | DeskToolCall::ToggleLinkFollow => self.on_branch_link_mutated(answered, turn),
             DeskToolCall::DiffBranch => {
                 self.on_branch_diff_loaded(answered, turn);
+                Ok(())
+            }
+            DeskToolCall::SearchTree { generation } => {
+                self.on_project_search_completed(generation, answered, turn);
                 Ok(())
             }
         }

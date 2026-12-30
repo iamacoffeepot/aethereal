@@ -1,12 +1,14 @@
-//! Drawer File Viewer Merkle tree loading, file blob reads, and recursive branch indexing for [`Desk`].
+//! Drawer File Viewer Merkle tree loading, file blob reads, collapsible branch tree indexing,
+//! multi-file tab lifecycle, and host-accelerated project-wide `search_tree` for [`Desk`].
 
 use super::{DeskArtifactRead, DeskQuery, DeskToolCall};
-use crate::desk_state::{FileIndexRoot, OpenFile, ProjectOpenFileEntry};
-use crate::{Desk, FileEntry, StageLens};
+use crate::desk_state::{FileIndexRoot, OpenFile, OpenFileDiffMode};
+use crate::{Desk, DeskNode, FileEntry, FileStageNode, FilesPanelMode, StageLens};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
 use aethereal_bloomery_stage::{HeadRef, StageAgentScope, StageId};
+use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{LinkTarget, Node, Tree};
 use aethereal_bloomery_views::{
     BranchLinks, BranchQuery, BranchSnapshot, BranchView, DEPLOYED_SOURCE, LinkBranch, ListLinks, MAIN_SOURCE, SyncLink,
@@ -15,7 +17,23 @@ use aethereal_data::{Budget, Str, from_bytes, text};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 use core::str;
 
+const MAX_INDEXED_FILES: usize = 8192;
+const MAX_INDEXED_DIRS: u32 = 2048;
+const INDEX_BIT: u64 = 1_u64 << 63;
+const PROJECT_SEARCH_MAX_MATCHES: u32 = 200;
+const MAX_OPEN_FILE_LINES: usize = 400;
+
 impl Desk {
+    /// Returns the Merkle root [`Ref<Tree>`] for the currently selected branch in the Files panel, if known.
+    #[must_use]
+    pub fn active_file_branch_root(&self) -> Option<Ref<Tree>> {
+        self.file_branches
+            .iter()
+            .find(|(name, _)| name.as_str() == self.file_branch.as_str())
+            .map(|(_, tree)| *tree)
+            .or_else(|| self.file_dir_stack.first().map(|(_, tree)| *tree))
+    }
+
     /// Queries [`BranchView`] to load the root workspace tree into the Drawer File Viewer.
     pub fn request_file_browser_root(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_status = Str::from_static("Loading workspace tree…");
@@ -25,9 +43,11 @@ impl Desk {
         Ok(())
     }
 
-    /// Starts a bounded recursive Merkle walk of `branch_root` so branch-wide file search resolves nested paths.
+    /// Starts a bounded recursive Merkle walk of `branch_root` so collapsible Tree expansion and filename filtering
+    /// resolve nested directories and files across the active branch.
     pub fn request_branch_index(&mut self, branch_root: Ref<Tree>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_branch_index.clear();
+        self.drawer_cache.file_tree.reset_for_root(branch_root);
         self.file_index_root = FileIndexRoot::Indexing(branch_root);
         self.file_index_dirs_visited = 0;
         turn.to(path::<Journal>(())).ask(
@@ -51,18 +71,221 @@ impl Desk {
         Ok(())
     }
 
-    /// Reads one file [`Blob`] artifact from `Journal` for the Drawer File Viewer.
+    /// Reads one folder [`Tree`] artifact on demand when the user expands a folder in the collapsible `Tree` mode.
+    pub fn request_tree_dir_artifact(
+        &mut self,
+        branch_root: Ref<Tree>,
+        dir_path: Str,
+        tree: Ref<Tree>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: tree.digest() }, &DeskArtifactRead::TreeDir { branch_root, dir_path })?;
+        Ok(())
+    }
+
+    /// Reads one file [`Blob`] artifact from `Journal` into an instanced file tab (focusing any existing tab first).
     pub fn request_file_artifact(
         &mut self,
         file_path: Str,
         blob: Ref<Blob>,
+        target_line: Option<u32>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        let branch = self.file_branch.clone();
+        if let Some(existing_id) =
+            self.drawer_cache.project_open_files.find_existing(project, branch.as_str(), file_path.as_str(), false)
+        {
+            return self.focus_existing_file_tab(existing_id, target_line, turn);
+        }
+
         let short_name = file_path.rsplit_once('/').map_or(file_path.as_str(), |(_, name)| name);
         self.file_status = text!("Opening {short_name}…");
-        turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: blob.digest() }, &DeskArtifactRead::File { path: file_path })?;
+        turn.to(path::<Journal>(())).ask(
+            &ReadArtifact { digest: blob.digest() },
+            &DeskArtifactRead::File { path: file_path, branch, target_line },
+        )?;
         Ok(())
+    }
+
+    /// Opens or focuses `full_path` (optionally jumping to `target_line`), using cached blob refs or walking the active
+    /// branch's Merkle tree from its root when indexing has not yet reached `full_path`.
+    pub fn open_file_path_at_line(
+        &mut self,
+        full_path: Str,
+        target_line: Option<u32>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        let branch = self.file_branch.clone();
+        if let Some(existing_id) =
+            self.drawer_cache.project_open_files.find_existing(project, branch.as_str(), full_path.as_str(), false)
+        {
+            return self.focus_existing_file_tab(existing_id, target_line, turn);
+        }
+
+        if let Some(blob) = self.find_cached_blob_for_path(full_path.as_str()) {
+            return self.request_file_artifact(full_path, blob, target_line, turn);
+        }
+
+        let Some(branch_root) = self.active_file_branch_root() else {
+            return Ok(());
+        };
+        let remaining = full_path.clone();
+        let short_name = full_path.rsplit_once('/').map_or(full_path.as_str(), |(_, name)| name);
+        self.file_status = text!("Opening {short_name}…");
+        turn.to(path::<Journal>(())).ask(
+            &ReadArtifact { digest: branch_root.digest() },
+            &DeskArtifactRead::ResolveFilePath { full_path, remaining, branch, target_line },
+        )?;
+        Ok(())
+    }
+
+    /// Focuses an already-open instanced file tab, optionally highlighting and scrolling to `target_line`.
+    pub fn focus_existing_file_tab(
+        &mut self,
+        tab_id: crate::OpenFileTabId,
+        target_line: Option<u32>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        if !self.drawer_cache.project_open_files.select_tab(project, tab_id) {
+            return Ok(());
+        }
+        if let Some(line) = target_line {
+            if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
+                tab.active_line = Some(line);
+                if tab.is_markdown() {
+                    tab.markdown_rendered = false;
+                }
+            }
+        }
+        self.sync_active_file_tab_projection();
+        self.set_active_lens(StageLens::File, turn)?;
+        self.sync_stage_rect(turn)?;
+        if let Some(line) = target_line.or_else(|| self.active_open_file_tab().and_then(|tab| tab.active_line)) {
+            let line_idx = line.saturating_sub(1);
+            self.ui
+                .jump(&DeskNode::FileStage(FileStageNode::FileStageScroll).path(), aethereal_ui::Jump::Item(line_idx));
+        }
+        Ok(())
+    }
+
+    /// Opens a new instanced file tab (or focuses the matching existing tab) with already-loaded lines.
+    pub fn open_file_tab_with_lines(
+        &mut self,
+        branch: Str,
+        path: Str,
+        lines: Vec<Str>,
+        active_line: Option<u32>,
+        diff_mode: OpenFileDiffMode,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        let is_md = !diff_mode.is_diff()
+            && (path.as_str().to_ascii_lowercase().ends_with(".md")
+                || path.as_str().to_ascii_lowercase().ends_with(".markdown"));
+        let markdown_rendered = is_md && active_line.is_none();
+        let _tab_id = self.drawer_cache.project_open_files.open_or_focus(
+            project,
+            branch,
+            path,
+            lines,
+            markdown_rendered,
+            active_line,
+            diff_mode,
+        );
+        if active_line.is_some() {
+            if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
+                tab.markdown_rendered = false;
+            }
+        }
+        self.sync_active_file_tab_projection();
+        self.set_active_lens(StageLens::File, turn)?;
+        self.sync_stage_rect(turn)?;
+        if let Some(line) = active_line {
+            let line_idx = line.saturating_sub(1);
+            self.ui
+                .jump(&DeskNode::FileStage(FileStageNode::FileStageScroll).path(), aethereal_ui::Jump::Item(line_idx));
+        }
+        Ok(())
+    }
+
+    /// Calls host-accelerated `search_tree` on `SourceTools` over `Vault` scoped to the active project's branch tree.
+    pub fn request_project_search(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let query = Str::copy_str(self.project_search_query.as_str().trim());
+        if query.is_empty() {
+            self.drawer_cache.project_search.clear_results();
+            return Ok(());
+        }
+
+        let generation = self.drawer_cache.project_search.bump_generation();
+        let Some(tree) = self.active_file_branch_root() else {
+            self.search_open_tabs_locally(query.as_str());
+            return Ok(());
+        };
+
+        if self.is_sandbox() {
+            self.search_open_tabs_locally(query.as_str());
+            return Ok(());
+        }
+
+        let request = SearchTreeInput {
+            tree,
+            query,
+            path: None,
+            glob: None,
+            regex: Some(self.project_search_regex),
+            case_insensitive: Some(true),
+            context_lines: Some(0),
+            max_matches: Some(PROJECT_SEARCH_MAX_MATCHES),
+        };
+        let Some(input) = Self::put_encoded(&request, turn) else {
+            return Ok(());
+        };
+        self.drawer_cache.project_search.in_flight = true;
+        self.drawer_cache.project_search.error = Str::empty();
+        let call = CallTool {
+            tool: Str::from_static("search_tree"),
+            revision: self.link.tools_revision(),
+            input,
+            caller: Caller::Owner,
+        };
+        turn.to(path::<Tools>(())).ask(&call, &DeskToolCall::SearchTree { generation })?;
+        Ok(())
+    }
+
+    /// Stores the latest host-accelerated `search_tree` results into `drawer_cache.project_search`.
+    pub fn on_project_search_completed(
+        &mut self,
+        generation: u64,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        if generation != self.drawer_cache.project_search.generation {
+            return;
+        }
+        self.drawer_cache.project_search.in_flight = false;
+        match answered {
+            Answered::Yes(Called::Output(bytes)) => {
+                let raw = turn.read(&bytes);
+                if let Ok(output) = from_bytes::<SearchTreeOutput>(raw, &mut Budget::new(4 << 20)) {
+                    self.apply_project_search_output(output);
+                } else {
+                    self.drawer_cache.project_search.clear_results();
+                    self.drawer_cache.project_search.error = Str::from_static("Could not decode search results");
+                }
+            }
+            Answered::Yes(Called::Refused(why)) => {
+                self.drawer_cache.project_search.clear_results();
+                self.drawer_cache.project_search.error = why;
+            }
+            Answered::Yes(Called::Image { .. }) | Answered::No(_) => {
+                let query = Str::copy_str(self.project_search_query.as_str().trim());
+                self.search_open_tabs_locally(query.as_str());
+            }
+        }
     }
 
     /// Handles `Journal::ReadArtifact` responses for the Drawer File Viewer.
@@ -90,85 +313,186 @@ impl Desk {
                 if push_stack {
                     self.file_dir_stack.push((label, tree));
                 }
-                let mut dirs = Vec::new();
-                let mut files = Vec::new();
-                for (name, node) in dir.entries {
-                    let name_str = Str::copy_str(name.as_str());
-                    match node {
-                        Node::Directory(sub) => dirs.push((name_str, sub)),
-                        Node::File(blob) | Node::Executable(blob) => files.push((name_str, blob)),
-                        Node::Link(link) => match link.target {
-                            LinkTarget::Tree(sub) => dirs.push((name_str, sub)),
-                            LinkTarget::Blob(blob) => files.push((name_str, blob)),
-                        },
-                        Node::Symlink(_) => {}
-                    }
-                }
-                let mut entries = Vec::with_capacity(dirs.len() + files.len());
-                let mut idx = 0_u64;
-                for (name, sub) in dirs {
-                    entries.push(FileEntry {
-                        index: idx,
-                        name,
-                        kind_label: Str::from_static("DIR"),
-                        is_dir: true,
-                        tree: Some(sub),
-                        blob: None,
-                    });
-                    idx += 1;
-                }
-                for (name, blob) in files {
-                    let ext = file_kind_badge_label(name.as_str());
-                    entries.push(FileEntry {
-                        index: idx,
-                        name,
-                        kind_label: Str::from_static(ext),
-                        is_dir: false,
-                        tree: None,
-                        blob: Some(blob),
-                    });
-                    idx += 1;
-                }
+                let entries = sorted_tree_entries(&dir);
                 self.file_status = text!("{} items", entries.len());
-                self.file_entries = entries;
+                self.file_entries.clone_from(&entries);
+                if self.file_dir_stack.len() <= 1 {
+                    self.drawer_cache.file_tree.insert_dir(Str::empty(), entries);
+                    self.apply_tree_auto_expand_policy();
+                    self.refresh_file_tree_cache();
+                }
+            }
+            DeskArtifactRead::TreeDir { branch_root, dir_path } => {
+                if !self.drawer_cache.file_tree.matches_root(branch_root) {
+                    return;
+                }
+                let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) else {
+                    return;
+                };
+                let entries = sorted_tree_entries(&dir);
+                self.drawer_cache.file_tree.insert_dir(dir_path, entries);
+                self.refresh_file_tree_cache();
             }
             DeskArtifactRead::IndexTree { branch_root, prefix } => {
                 if let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) {
                     self.index_branch_tree_artifact(branch_root, &prefix, dir, turn);
                 }
             }
-            DeskArtifactRead::File { path: file_path } => {
+            DeskArtifactRead::ResolveFilePath { full_path, remaining, branch, target_line } => {
+                let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) else {
+                    self.file_status = Str::from_static("Could not decode directory");
+                    return;
+                };
+                self.resolve_file_path_step(dir, full_path, remaining.as_str(), branch, target_line, turn);
+            }
+            DeskArtifactRead::File { path: file_path, branch, target_line } => {
                 let Ok(blob) = from_bytes::<Blob>(bytes, &mut Budget::new(1 << 22)) else {
                     self.file_status = Str::from_static("Could not decode file blob");
                     return;
                 };
-                if let Ok(text_body) = str::from_utf8(&blob.0) {
-                    let max_lines = 400_usize;
+                let (lines, status) = if let Ok(text_body) = str::from_utf8(&blob.0) {
                     let total_lines = text_body.lines().count();
-                    let mut lines: Vec<Str> = text_body.lines().take(max_lines).map(Str::copy_str).collect();
-                    if total_lines > max_lines {
-                        lines.push(text!("… ({} more lines truncated)", total_lines - max_lines));
+                    let mut lines: Vec<Str> = text_body.lines().take(MAX_OPEN_FILE_LINES).map(Str::copy_str).collect();
+                    if total_lines > MAX_OPEN_FILE_LINES {
+                        lines.push(text!("… ({} more lines truncated)", total_lines - MAX_OPEN_FILE_LINES));
                     }
-                    self.file_open = OpenFile::Open(file_path);
-                    self.file_open_lines = lines;
-                    self.save_active_project_open_file();
-                    self.refresh_file_view_cache();
-                    self.file_status = text!("{total_lines} lines · {} B", blob.0.len());
+                    (lines, text!("{total_lines} lines · {} B", blob.0.len()))
                 } else {
-                    self.file_open = OpenFile::Open(file_path);
-                    self.file_open_lines = vec![text!("<binary file · {} bytes>", blob.0.len())];
-                    self.save_active_project_open_file();
-                    self.refresh_file_view_cache();
-                    self.file_status = text!("Binary · {} B", blob.0.len());
-                }
-                let _ = self.set_active_lens(StageLens::File, turn);
-                let _ = self.sync_stage_rect(turn);
+                    (vec![text!("<binary file · {} bytes>", blob.0.len())], text!("Binary · {} B", blob.0.len()))
+                };
+                self.file_status = status;
+                let _ =
+                    self.open_file_tab_with_lines(branch, file_path, lines, target_line, OpenFileDiffMode::File, turn);
             }
             DeskArtifactRead::ReviewImage { digest } => {
                 self.on_review_image_blob_loaded(digest, bytes);
             }
         }
     }
+
+    fn resolve_file_path_step(
+        &mut self,
+        dir: Tree,
+        full_path: Str,
+        remaining: &str,
+        branch: Str,
+        target_line: Option<u32>,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        let (head, tail) = match remaining.split_once('/') {
+            Some((seg, rest)) => (seg, Some(rest)),
+            None => (remaining, None),
+        };
+        let found = dir.entries.into_iter().find(|(name, _)| name.as_str() == head);
+        let Some((_, node)) = found else {
+            self.file_status = Str::from_static("File not found on branch");
+            return;
+        };
+        match (tail, node) {
+            (Some(rest), Node::Directory(sub)) => {
+                let _ = turn.to(path::<Journal>(())).ask(
+                    &ReadArtifact { digest: sub.digest() },
+                    &DeskArtifactRead::ResolveFilePath {
+                        full_path,
+                        remaining: Str::copy_str(rest),
+                        branch,
+                        target_line,
+                    },
+                );
+            }
+            (Some(rest), Node::Link(link)) => {
+                if let LinkTarget::Tree(sub) = link.target {
+                    let _ = turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: sub.digest() },
+                        &DeskArtifactRead::ResolveFilePath {
+                            full_path,
+                            remaining: Str::copy_str(rest),
+                            branch,
+                            target_line,
+                        },
+                    );
+                }
+            }
+            (None, Node::File(blob) | Node::Executable(blob)) => {
+                let _ = turn.to(path::<Journal>(())).ask(
+                    &ReadArtifact { digest: blob.digest() },
+                    &DeskArtifactRead::File { path: full_path, branch, target_line },
+                );
+            }
+            (None, Node::Link(link)) => {
+                if let LinkTarget::Blob(blob) = link.target {
+                    let _ = turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: blob.digest() },
+                        &DeskArtifactRead::File { path: full_path, branch, target_line },
+                    );
+                }
+            }
+            _ => {
+                self.file_status = Str::from_static("File unavailable");
+            }
+        }
+    }
+
+    fn find_cached_blob_for_path(&self, target_path: &str) -> Option<Ref<Blob>> {
+        if let Some(entry) = self.file_branch_index.iter().find(|item| item.name.as_str() == target_path) {
+            if let Some(blob) = entry.blob {
+                return Some(blob);
+            }
+        }
+        let (dir_key, base) = target_path.rsplit_once('/').map_or(("", target_path), |(d, f)| (d, f));
+        self.drawer_cache
+            .file_tree
+            .entries_for(dir_key)
+            .and_then(|entries| entries.iter().find(|entry| !entry.is_dir && entry.name.as_str() == base))
+            .and_then(|entry| entry.blob)
+    }
+}
+
+/// Converts a decoded Merkle [`Tree`] into deterministic directories-first alphabetical [`FileEntry`] rows.
+fn sorted_tree_entries(dir: &Tree) -> Vec<FileEntry> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for (name, node) in &dir.entries {
+        let name_str = Str::copy_str(name.as_str());
+        match node {
+            Node::Directory(sub) => dirs.push((name_str, *sub)),
+            Node::File(blob) | Node::Executable(blob) => files.push((name_str, *blob)),
+            Node::Link(link) => match link.target {
+                LinkTarget::Tree(sub) => dirs.push((name_str, sub)),
+                LinkTarget::Blob(blob) => files.push((name_str, blob)),
+            },
+            Node::Symlink(_) => {}
+        }
+    }
+    dirs.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    files.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+
+    let mut entries = Vec::with_capacity(dirs.len() + files.len());
+    let mut idx = 0_u64;
+    for (name, sub) in dirs {
+        entries.push(FileEntry {
+            index: idx,
+            name,
+            kind_label: Str::from_static("DIR"),
+            is_dir: true,
+            tree: Some(sub),
+            blob: None,
+        });
+        idx += 1;
+    }
+    for (name, blob) in files {
+        let ext = file_kind_badge_label(name.as_str());
+        entries.push(FileEntry {
+            index: idx,
+            name,
+            kind_label: Str::from_static(ext),
+            is_dir: false,
+            tree: None,
+            blob: Some(blob),
+        });
+        idx += 1;
+    }
+    entries
 }
 
 /// Short monospace file-kind badge shown beside each entry in the Drawer File Viewer.
@@ -187,10 +511,6 @@ fn file_kind_badge_label(name: &str) -> &'static str {
     }
 }
 
-const MAX_INDEXED_FILES: usize = 8192;
-const MAX_INDEXED_DIRS: u32 = 2048;
-const INDEX_BIT: u64 = 1_u64 << 63;
-
 impl Desk {
     fn index_branch_tree_artifact(
         &mut self,
@@ -202,6 +522,9 @@ impl Desk {
         if !self.file_index_root.matches(branch_root) {
             return;
         }
+        let entries = sorted_tree_entries(&dir);
+        self.drawer_cache.file_tree.insert_dir(prefix.clone(), entries);
+
         for (name, node) in dir.entries {
             let rel_path = if prefix.is_empty() {
                 Str::copy_str(name.as_str())
@@ -261,6 +584,8 @@ impl Desk {
                 Node::Symlink(_) => {}
             }
         }
+        self.apply_tree_auto_expand_policy();
+        self.refresh_file_tree_cache();
     }
 
     /// Calls `list_links` for `self.file_branch` so the Files pane surfaces live link freshness status.
@@ -367,23 +692,28 @@ impl Desk {
 }
 
 impl Desk {
-    /// Saves the active project's open file tab state so switching projects restores it cleanly.
+    /// Persists the active tab's markdown mode into `ProjectOpenFiles` (all tabs already live in `ProjectOpenFiles`).
     pub fn save_active_project_open_file(&mut self) {
         let project = self.active_stage_id();
-        match &self.file_open {
-            OpenFile::Open(path) => {
-                self.drawer_cache.project_open_files.save(ProjectOpenFileEntry {
-                    project,
-                    path: path.clone(),
-                    branch: self.file_branch.clone(),
-                    lines: self.file_open_lines.clone(),
-                    markdown_rendered: self.file_markdown_rendered,
-                });
-            }
-            OpenFile::Closed => {
-                self.drawer_cache.project_open_files.clear_for_project(project);
-            }
+        if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
+            tab.markdown_rendered = self.file_markdown_rendered;
         }
+    }
+
+    /// Mirrors the active project's active [`OpenFileTab`](crate::OpenFileTab) into `file_open` / `file_open_lines`
+    /// and refreshes syntax-highlighted lines, Markdown blocks, and tree active highlight.
+    pub fn sync_active_file_tab_projection(&mut self) {
+        let project = self.active_stage_id();
+        if let Some(tab) = self.drawer_cache.project_open_files.active_tab(project).cloned() {
+            self.file_open = OpenFile::Open(tab.path);
+            self.file_open_lines = tab.lines;
+            self.file_markdown_rendered = tab.markdown_rendered;
+        } else {
+            self.file_open.close();
+            self.file_open_lines.clear();
+        }
+        self.refresh_file_view_cache();
+        self.refresh_file_tree_cache();
     }
 
     /// Returns branch names scoped strictly to `stage` (`Void` owns host `engine/*` branches; user projects own only
@@ -516,7 +846,12 @@ impl Desk {
             self.file_dir_stack.clear();
             self.request_branch_index(head.tree, turn)?;
             self.request_branch_links(turn)?;
-            return self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn);
+            self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
+            if self.files_panel_mode == FilesPanelMode::Search && !self.project_search_query.as_str().trim().is_empty()
+            {
+                self.request_project_search(turn)?;
+            }
+            return Ok(());
         }
 
         let scoped = self.scoped_branch_names_for_stage(active);
@@ -532,6 +867,8 @@ impl Desk {
             self.file_dir_stack.clear();
             self.file_entries.clear();
             self.file_branch_index.clear();
+            self.drawer_cache.file_tree.clear();
+            self.drawer_cache.project_search.clear_results();
             self.file_index_root = FileIndexRoot::Idle;
             self.drawer_cache.file_branch_links.clear();
             self.file_status = Str::from_static("No files yet");
@@ -541,51 +878,42 @@ impl Desk {
         self.file_dir_stack.clear();
         self.request_branch_index(head.tree, turn)?;
         self.request_branch_links(turn)?;
-        self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)
+        self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
+        if self.files_panel_mode == FilesPanelMode::Search && !self.project_search_query.as_str().trim().is_empty() {
+            self.request_project_search(turn)?;
+        }
+        Ok(())
     }
 
-    /// Saves `prev_stage`'s open file tab, restores `target`'s open file tab, and scopes the Files browser to `target`.
+    /// Preserves `prev_stage`'s multi-file tab set, restores `target`'s exact open file tabs, and scopes the Files
+    /// browser tree & search caches to `target`.
     pub fn sync_files_for_stage_switch(
         &mut self,
         prev_stage: StageId,
         target: StageId,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        match &self.file_open {
-            OpenFile::Open(path) => {
-                self.drawer_cache.project_open_files.save(ProjectOpenFileEntry {
-                    project: prev_stage,
-                    path: path.clone(),
-                    branch: self.file_branch.clone(),
-                    lines: self.file_open_lines.clone(),
-                    markdown_rendered: self.file_markdown_rendered,
-                });
-            }
-            OpenFile::Closed => {
-                self.drawer_cache.project_open_files.clear_for_project(prev_stage);
-            }
+        if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(prev_stage) {
+            tab.markdown_rendered = self.file_markdown_rendered;
         }
 
-        if let Some(saved) = self.drawer_cache.project_open_files.get_for_project(target).cloned() {
-            self.file_open = OpenFile::Open(saved.path);
-            self.file_open_lines = saved.lines;
-            self.file_markdown_rendered = saved.markdown_rendered;
-        } else {
-            self.file_open.close();
-            self.file_open_lines.clear();
-        }
         self.file_search_query = Str::empty();
+        self.project_search_query = Str::empty();
+        self.files_panel_mode = FilesPanelMode::Tree;
         self.drawer_cache.file_search_active_match = 0;
-        self.refresh_file_view_cache();
+        self.drawer_cache.project_search.clear_results();
 
         self.file_dir_stack.clear();
         self.file_entries.clear();
         self.file_branch_index.clear();
+        self.drawer_cache.file_tree.clear();
         self.file_index_root = FileIndexRoot::Idle;
         self.drawer_cache.file_branch_links.clear();
         self.drawer_cache.swarm.file_diff_vs_main = false;
         self.drawer_cache.swarm.file_branch_diff = None;
         self.drawer_cache.swarm.file_diff_status = Str::empty();
+
+        self.sync_active_file_tab_projection();
 
         if target.is_void() {
             let void_head = self

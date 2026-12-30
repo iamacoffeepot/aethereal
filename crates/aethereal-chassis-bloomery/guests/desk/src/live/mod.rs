@@ -49,6 +49,8 @@ pub enum DeskToolCall {
     ToggleLinkFollow,
     /// Computing a read-only unified diff of the inspected Files branch against `engine/main`.
     DiffBranch,
+    /// Running host-accelerated project-wide `search_tree` against the active project branch root.
+    SearchTree { generation: u64 },
 }
 
 /// Context kept while staging a captured PNG blob into `Journal`.
@@ -106,10 +108,14 @@ pub struct DeskPatchFileDiff {
 pub enum DeskArtifactRead {
     /// Reading a directory [`Tree`] artifact.
     Tree { label: Str, tree: Ref<Tree>, push_stack: bool },
-    /// Recursively indexing a branch [`Tree`] artifact for branch-wide file search.
+    /// Reading one folder [`Tree`] artifact on demand when expanding a folder in the collapsible Tree view.
+    TreeDir { branch_root: Ref<Tree>, dir_path: Str },
+    /// Recursively indexing a branch [`Tree`] artifact for branch-wide file tree and filename search.
     IndexTree { branch_root: Ref<Tree>, prefix: Str },
-    /// Reading a file [`Blob`](aethereal_bloomery_journal::Blob) artifact.
-    File { path: Str },
+    /// Reading a file [`Blob`](aethereal_bloomery_journal::Blob) artifact into an instanced file tab.
+    File { path: Str, branch: Str, target_line: Option<u32> },
+    /// Walking a Merkle [`Tree`] path segment-by-segment to open a project search match before indexing finishes.
+    ResolveFilePath { full_path: Str, remaining: Str, branch: Str, target_line: Option<u32> },
     /// Reading a selected patch's Domain Review Card PNG/JPEG [`Blob`](aethereal_bloomery_journal::Blob) artifact.
     ReviewImage { digest: aethereal_data::Digest },
 }
