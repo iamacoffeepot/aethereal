@@ -9,7 +9,7 @@
 
 use crate::compute::{ComputeId, CreateCompute};
 use crate::dispatch::{CreateDispatch, Dispatch, DispatchId, DispatchRefused, Invocations, Runs};
-use crate::effect::{CreateEffect, EffectId, MadeEffect, Reads};
+use crate::effect::{CreateEffect, MadeEffect};
 use crate::frame::{
     Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, FrameRefused, PassPicking, PassSpec, Target,
     TargetSpec,
@@ -87,13 +87,6 @@ impl<K> Slot<K> {
 }
 
 impl Slot<FrameId> {
-    /// References the output 2D texture produced by an `Ends::Texture` or `Ends::Follows` frame step as a
-    /// [`BundleResource::Texture`].
-    #[must_use]
-    pub const fn texture_resource(self) -> BundleResource {
-        BundleResource::Texture(BundleRef::Slot(self.index))
-    }
-
     /// References this frame step as a [`BundleFrameRef::Texture`].
     #[must_use]
     pub const fn as_texture_frame(self) -> BundleFrameRef {
@@ -678,12 +671,6 @@ impl BundleHandles {
         }
     }
 
-    /// Typed [`EffectId`] created at `slot`, or `None` if mismatched, out of bounds, or its reads do not match `R`.
-    #[must_use]
-    pub fn effect_id<R: Reads>(&self, slot: Slot<MadeEffect>) -> Option<EffectId<R>> {
-        self.effect(slot).and_then(EffectId::of)
-    }
-
     /// Compute program handle created at `slot`, or `None` if mismatched or out of bounds.
     #[must_use]
     pub fn compute(&self, slot: Slot<ComputeId>) -> Option<ComputeId> {
@@ -865,11 +852,6 @@ impl BundleBuilder {
     /// Appends a [`CreateStorage`] step.
     pub fn storage(&mut self, create: CreateStorage) -> Slot<StorageId> {
         self.push(BundleStep::Storage(create))
-    }
-
-    /// Appends a [`CreateZeroedStorage`] step of `bytes` zero-initialised bytes.
-    pub fn zeroed_storage(&mut self, bytes: u64) -> Slot<StorageId> {
-        self.push(BundleStep::ZeroedStorage(CreateZeroedStorage { bytes }))
     }
 
     /// Appends a [`CreateMesh`] step.

@@ -48,24 +48,6 @@ pub enum AgentScope {
 }
 
 impl AgentScope {
-    /// Converts a workspace [`StageId`] into an [`AgentScope`] (`Void` -> `General`).
-    #[must_use]
-    pub const fn from_stage(stage: StageId) -> Self {
-        match stage {
-            StageId::Void => Self::General,
-            StageId::Project(project) => Self::Project(project),
-        }
-    }
-
-    /// Converts an optional positive numeric project id (for external tool boundaries) into an [`AgentScope`].
-    #[must_use]
-    pub const fn from_project_number(project: Option<u32>) -> Self {
-        match project {
-            Some(n) if n > 0 => Self::Project(ProjectId::new(n)),
-            _ => Self::General,
-        }
-    }
-
     /// Short display label for this scope.
     #[must_use]
     pub fn label(self) -> Str {

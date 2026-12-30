@@ -29,21 +29,6 @@ pub struct OfflineRender {
     pub duration_millis: u64,
 }
 
-/// Renders `total_frames` of stereo interleaved audio deterministically from `engine` in chunks of `block_frames`.
-#[must_use]
-pub fn render_offline(engine: &mut MixerEngine, total_frames: usize, block_frames: usize) -> Vec<f32> {
-    let chunk = block_frames.max(1);
-    let mut output = vec![0.0_f32; total_frames * 2];
-    let mut cursor = 0_usize;
-    while cursor < total_frames {
-        let count = (total_frames - cursor).min(chunk);
-        engine.render_block(&mut output[cursor * 2..(cursor + count) * 2]);
-        cursor += count;
-    }
-
-    output
-}
-
 #[derive(Debug, Clone, Copy)]
 enum OfflineEventKind {
     NoteOn { track: TrackId, pitch_midi: u8, velocity: f32 },

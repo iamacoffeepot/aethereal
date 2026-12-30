@@ -258,25 +258,3 @@ fn cooldown_suppresses_equal_stalls_but_freezes_strictly_worse_spike() {
     let steps: Vec<u64> = report.stalls.iter().map(|stall| stall.step).collect();
     assert_eq!(steps, vec![4, 3, 1]);
 }
-
-#[test]
-fn freeze_limit_caps_total_frozen_stalls_over_lifetime() {
-    let mut recorder = FlightRecorder::new();
-    recorder.set_threshold_nanos(50_000_000);
-    recorder.set_cooldown_nanos(0);
-    recorder.set_freeze_limit(Some(2));
-    let table = table();
-
-    let mut batch = Vec::new();
-    for step in 1..=5_u64 {
-        batch.push(record(2, 1, 1, step, 0, 80_000_000 + step * 1_000_000));
-        recorder.stage(&mut batch, step);
-        recorder.finish_step(step, Time::from_nanos(step * 1_000_000_000), &table);
-    }
-
-    let report = recorder.report();
-    assert_eq!(report.total_stalls, 5);
-    assert_eq!(report.frozen_stalls, 2);
-    assert_eq!(report.stalls.len(), 2);
-    assert_eq!(report.worst_stalls.len(), 2);
-}

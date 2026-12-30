@@ -265,12 +265,6 @@ impl PartitionedConvolver {
         }
     }
 
-    /// Fixed streaming latency in frames introduced by partition buffering.
-    #[must_use]
-    pub const fn latency_frames(&self) -> usize {
-        self.partition_frames
-    }
-
     /// Installs `next` and returns the previously installed `Arc<ConvolverIr>` so the caller can retire it off the
     /// audio thread without dropping it inside the real-time callback.
     pub fn swap_ir(&mut self, next: Option<Arc<ConvolverIr>>) -> Option<Arc<ConvolverIr>> {
@@ -304,8 +298,8 @@ impl PartitionedConvolver {
         self.predelay_write_index = 0;
     }
 
-    /// Processes an arbitrary-length stereo buffer in place with chunk-size-invariant `latency_frames()` delay and zero
-    /// heap allocations.
+    /// Processes an arbitrary-length stereo buffer in place, delayed by one partition whatever the chunk size, with
+    /// zero heap allocations.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], predelay_millis: f32) {
         let frames = left.len().min(right.len());
         if self.ir.is_none() {

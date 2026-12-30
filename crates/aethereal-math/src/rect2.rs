@@ -157,35 +157,6 @@ impl Rect2 {
         }
         Self { min: self.min + amount, max: self.max - amount }
     }
-
-    /// Returns what `other` does not cover, as four parts; a part with no area is `EMPTY`.
-    #[inline]
-    pub fn subtract(self, other: Self) -> [Self; 4] {
-        let cut = self.intersection(other);
-        let missing = cut.is_empty();
-        if missing {
-            return [self, Self::EMPTY, Self::EMPTY, Self::EMPTY];
-        }
-        [
-            Self::band(self.min, Vec2::new(self.max.x, cut.min.y)),
-            Self::band(Vec2::new(self.min.x, cut.max.y), self.max),
-            Self::band(Vec2::new(self.min.x, cut.min.y), Vec2::new(cut.min.x, cut.max.y)),
-            Self::band(Vec2::new(cut.max.x, cut.min.y), Vec2::new(self.max.x, cut.max.y)),
-        ]
-    }
-
-    /// Returns one `subtract` part, collapsing a part with no area to `EMPTY`.
-    #[inline]
-    fn band(low: Vec2, high: Vec2) -> Self {
-        let empty_x = low.x >= high.x;
-        let empty_y = low.y >= high.y;
-        let empty = empty_x || empty_y;
-        if empty {
-            Self::EMPTY
-        } else {
-            Self { min: low, max: high }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -256,70 +227,6 @@ mod tests {
     fn inset_past_centre_is_empty() {
         let plain = rect(0.0, 0.0, 4.0, 10.0);
         assert!(plain.inset(Vec2::splat(3.0)).is_empty());
-    }
-
-    // A hole leaves four bands that tile the remainder.
-    #[test]
-    fn subtract_hole_leaves_four_bands() {
-        let outer = rect(0.0, 0.0, 10.0, 10.0);
-        let hole = rect(4.0, 4.0, 6.0, 6.0);
-        let parts = outer.subtract(hole);
-        assert_eq!(parts[0], rect(0.0, 0.0, 10.0, 4.0));
-        assert_eq!(parts[1], rect(0.0, 6.0, 10.0, 10.0));
-        assert_eq!(parts[2], rect(0.0, 4.0, 4.0, 6.0));
-        assert_eq!(parts[3], rect(6.0, 4.0, 10.0, 6.0));
-        let pairs = [
-            (parts[0], parts[1]),
-            (parts[0], parts[2]),
-            (parts[0], parts[3]),
-            (parts[1], parts[2]),
-            (parts[1], parts[3]),
-            (parts[2], parts[3]),
-        ];
-        for (index, pair) in pairs.iter().enumerate() {
-            let shared = pair.0.intersection(pair.1);
-            let thin = shared.width() <= 0.0 || shared.height() <= 0.0;
-            assert!(thin, "pair {index} overlaps with area");
-        }
-        let area = parts[0].width() * parts[0].height()
-            + parts[1].width() * parts[1].height()
-            + parts[2].width() * parts[2].height()
-            + parts[3].width() * parts[3].height();
-        let outer_area = outer.width() * outer.height();
-        let hole_area = hole.width() * hole.height();
-        let tiles = area == outer_area - hole_area;
-        assert!(tiles);
-    }
-
-    // No overlap means nothing to remove.
-    #[test]
-    fn subtract_disjoint_keeps_self() {
-        let plain = rect(0.0, 0.0, 10.0, 10.0);
-        let parts = plain.subtract(rect(20.0, 20.0, 30.0, 30.0));
-        assert_eq!(parts[0], plain);
-        assert!(parts[1].is_empty());
-        assert!(parts[2].is_empty());
-        assert!(parts[3].is_empty());
-    }
-
-    // Covering everything leaves nothing.
-    #[test]
-    fn subtract_covering_leaves_nothing() {
-        let parts = rect(0.0, 0.0, 10.0, 10.0).subtract(rect(-1.0, -1.0, 11.0, 11.0));
-        assert!(parts[0].is_empty());
-        assert!(parts[1].is_empty());
-        assert!(parts[2].is_empty());
-        assert!(parts[3].is_empty());
-    }
-
-    // Covering the left half leaves only the right band.
-    #[test]
-    fn subtract_side_cut_leaves_one_band() {
-        let parts = rect(0.0, 0.0, 10.0, 10.0).subtract(rect(-5.0, -5.0, 5.0, 15.0));
-        assert!(parts[0].is_empty());
-        assert!(parts[1].is_empty());
-        assert!(parts[2].is_empty());
-        assert_eq!(parts[3], rect(5.0, 0.0, 10.0, 10.0));
     }
 
     // Catches `Rect2::EMPTY.center()` producing NaN and `size()`/`width()`/`height()` producing negative infinity.

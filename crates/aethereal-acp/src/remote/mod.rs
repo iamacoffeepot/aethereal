@@ -190,29 +190,6 @@ impl RemoteEndpoint {
     pub fn secret_auth(&self) -> Option<SecretAuth> {
         self.auth_secret.clone().map(SecretAuth::bearer)
     }
-
-    /// Redacted human-readable display string for logs and Desk Node Inspector (shows secret *name* only, never value).
-    #[must_use]
-    pub fn redacted_label(&self) -> Str {
-        let scheme_str = match self.scheme {
-            RemoteScheme::Http => "http",
-            RemoteScheme::Https => "https",
-            RemoteScheme::Ws => "ws",
-            RemoteScheme::Wss => "wss",
-        };
-        self.auth_secret.as_ref().map_or_else(
-            || text!("{scheme_str}://{}:{}{}", self.host.as_str(), self.port, self.path.as_str()),
-            |secret| {
-                text!(
-                    "{scheme_str}://{}:{}{} (secret: {})",
-                    self.host.as_str(),
-                    self.port,
-                    self.path.as_str(),
-                    secret.as_str()
-                )
-            },
-        )
-    }
 }
 
 /// Trusted remote ACP worker profile registered in [`crate::AcpSettings`].

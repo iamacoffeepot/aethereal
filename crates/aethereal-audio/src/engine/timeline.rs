@@ -170,25 +170,6 @@ impl CompiledScore {
         self.events.partition_point(|event| event.beat_micros < beat_micros)
     }
 
-    /// Advances `start_beat_micros` across `frames` stereo samples using piecewise tempo-map integration (or `120.0`
-    /// BPM when `tempo_map` is empty).
-    #[must_use]
-    pub fn advance_beat_micros(
-        &self,
-        start_beat_micros: u64,
-        frames: usize,
-        sample_rate_hertz: u32,
-        tempo_scale: f32,
-    ) -> u64 {
-        let (beat_micros, beat_frac) =
-            self.advance_beat_exact(start_beat_micros, 0.0, frames, sample_rate_hertz, tempo_scale);
-        if beat_frac >= 0.5 {
-            beat_micros.saturating_add(1)
-        } else {
-            beat_micros
-        }
-    }
-
     /// Advances `(start_beat_micros, start_beat_frac)` across `frames` stereo samples without per-block rounding drift.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]

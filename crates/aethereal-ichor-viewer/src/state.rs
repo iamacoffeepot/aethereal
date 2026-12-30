@@ -426,11 +426,6 @@ impl ViewerState {
         Some(StageCommand::Step(StepStage { delta_nanos: self.step_delta_nanos }))
     }
 
-    /// Has a step be `delta_nanos` long.
-    pub const fn set_step(&mut self, delta_nanos: u64) {
-        self.step_delta_nanos = delta_nanos;
-    }
-
     /// Sends the character ahead at `meters_per_second`.
     #[must_use]
     pub fn set_locomotion_speed(&mut self, meters_per_second: f32) -> StageCommand {
@@ -649,14 +644,12 @@ mod tests {
 
     #[test]
     fn only_a_paused_stage_is_stepped() {
-        // Catches a step added to a stage that runs, where it is a jump, and a step of another length than was set.
+        // Catches a step added to a stage that runs, where it is a jump.
         let mut state = ViewerState::new(ENTITY);
         assert_eq!(state.step(), None);
 
         let _ = state.toggle_pause();
         assert_eq!(state.step(), Some(StageCommand::Step(StepStage { delta_nanos: FRAME_NANOS })));
-        state.set_step(5_000_000);
-        assert_eq!(state.step(), Some(StageCommand::Step(StepStage { delta_nanos: 5_000_000 })));
     }
 
     #[test]

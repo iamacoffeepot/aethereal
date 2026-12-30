@@ -234,24 +234,6 @@ impl<S> Setup<S> {
         Ok(Setup { engine: self.engine, made: PhantomData })
     }
 
-    /// Makes a root of type `C` from the blob `code` under each key, from its config, in order, after the roots made
-    /// so far: one place among them for them all.
-    ///
-    /// # Errors
-    ///
-    /// Why the first root refused was, as `Engine::add_root_from` says; those before it were made.
-    pub fn add_roots_from<C: Root + Actor>(
-        mut self,
-        code: &Bytes,
-        roots: impl IntoIterator<Item = (C::Key, C::Config)>,
-    ) -> Result<Setup<(C, S)>, Refused> {
-        for (key, config) in roots {
-            self.engine.add_root_from::<C>(code, &key, &config)?;
-        }
-
-        Ok(Setup { engine: self.engine, made: PhantomData })
-    }
-
     /// Hands `value` in, for a root's config to carry, as [`Engine::hand`] does.
     pub fn hand<R: Resource>(&mut self, value: R) -> Given<R> {
         self.engine.hand(value)

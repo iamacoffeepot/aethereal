@@ -73,12 +73,6 @@ pub struct VisualComparison {
 }
 
 impl VisualComparison {
-    /// Whether both a before and an after frame are present for side-by-side comparison.
-    #[must_use]
-    pub const fn is_side_by_side(&self) -> bool {
-        self.before_blob.is_some()
-    }
-
     /// Compact resolution caption (`"1024x512"`), or empty when dimensions were not recorded.
     #[must_use]
     pub fn dimensions_label(&self) -> Str {

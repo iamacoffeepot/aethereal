@@ -147,12 +147,6 @@ impl HttpsRequest {
         Self { port, ..self }
     }
 
-    /// The same request, its target's query `query`.
-    #[must_use]
-    pub fn with_query(self, query: Str) -> Self {
-        Self { query, ..self }
-    }
-
     /// The same request, with the header `header` after those it has.
     #[must_use]
     pub fn with_header(mut self, header: HttpsHeader) -> Self {

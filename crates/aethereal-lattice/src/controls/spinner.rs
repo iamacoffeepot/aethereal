@@ -104,12 +104,6 @@ impl Spinner {
         Self { size: SpinnerSize::Sm, colour: palette.ink(ink), period_millis: SPINNER_PERIOD_MILLIS }
     }
 
-    /// A spinner tinted with an explicit RGBA `colour` at [`SpinnerSize::Sm`] (`12px`).
-    #[must_use]
-    pub const fn with_colour(colour: Colour) -> Self {
-        Self { size: SpinnerSize::Sm, colour, period_millis: SPINNER_PERIOD_MILLIS }
-    }
-
     /// Sets this spinner's visual size.
     #[must_use]
     pub const fn size(self, size: SpinnerSize) -> Self {
@@ -268,7 +262,7 @@ mod tests {
         assert_eq!(accent.period_millis, 600);
 
         let custom = Colour { red: 0.4, green: 0.6, blue: 0.8, alpha: 1.0 };
-        let with_custom = Spinner::with_colour(custom).size(SpinnerSize::Xs);
+        let with_custom = Spinner::default().colour(custom).size(SpinnerSize::Xs);
         assert_eq!(with_custom.colour, custom);
         assert_eq!(with_custom.default_style().width, Length::Pixels(11.0));
 

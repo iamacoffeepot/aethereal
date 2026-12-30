@@ -119,22 +119,10 @@ impl Capabilities {
         self.has("ofs-delta")
     }
 
-    /// Whether the remote reports each ref's status after a push.
-    #[must_use]
-    pub fn report_status(&self) -> bool {
-        self.has("report-status")
-    }
-
     /// Whether the remote moves a push's refs all or none.
     #[must_use]
     pub fn atomic(&self) -> bool {
         self.has("atomic")
-    }
-
-    /// Whether the remote deletes refs a push updates to the zero name.
-    #[must_use]
-    pub fn delete_refs(&self) -> bool {
-        self.has("delete-refs")
     }
 }
 
@@ -271,7 +259,7 @@ mod tests {
         let capabilities = &advertised.capabilities;
         assert!(capabilities.side_band_64k() && capabilities.ofs_delta() && capabilities.shallow());
         assert!(capabilities.has("agent") && capabilities.has("multi_ack"));
-        assert!(!capabilities.side_band() && !capabilities.report_status() && !capabilities.atomic());
+        assert!(!capabilities.side_band() && !capabilities.atomic());
     }
 
     #[test]
@@ -284,7 +272,6 @@ mod tests {
             panic!("the advertisement parses");
         };
         assert_eq!(advertised.refs, vec![]);
-        assert!(advertised.capabilities.report_status() && advertised.capabilities.delete_refs());
         assert!(advertised.capabilities.atomic());
         assert_eq!(advertised.head_target(), None);
     }

@@ -209,12 +209,6 @@ impl Utf8Buffer<'_> {
         Str::copy_str(&self.text)
     }
 
-    /// Its text as a retained chunked [`Rope`] (ADR-0062), returning this buffer to the actor's spares pool on drop.
-    #[must_use]
-    pub fn into_rope(self) -> Rope {
-        Rope::copy_str(&self.text)
-    }
-
     /// Puts its text in `puts` as a blob of text made by `maker`: its buffer is moved into the blob. Refused, the
     /// buffer stays in it, so it goes back to the actor as it drops (ADR-0042, ADR-0062).
     #[cfg(feature = "std")]

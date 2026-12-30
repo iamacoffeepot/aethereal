@@ -188,12 +188,6 @@ impl<E> TextInput<E> {
         Self { placeholder, ..self }
     }
 
-    /// It, read-only or editable, as `read_only` says: read-only allows selection and copy while blocking edits.
-    #[must_use]
-    pub fn with_read_only(self, read_only: bool) -> Self {
-        Self { read_only, ..self }
-    }
-
     /// It, raising `submit` as its `enter` says.
     #[must_use]
     pub fn submit(self, submit: E) -> Self {

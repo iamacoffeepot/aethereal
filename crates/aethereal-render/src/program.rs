@@ -57,13 +57,6 @@ impl CreateProgram {
         }
     }
 
-    /// Sets per-instance vertex records with `layout`.
-    #[must_use]
-    pub fn with_instances(mut self, layout: VertexLayout) -> Self {
-        self.instances = PerInstance::Records(layout);
-        self
-    }
-
     /// Replaces the declared resource bindings with `bindings`.
     #[must_use]
     pub fn with_bindings(mut self, bindings: Vec<Binding>) -> Self {
@@ -112,20 +105,6 @@ impl CreateProgram {
         self.state.depth = depth;
         self
     }
-
-    /// Sets triangle face culling mode.
-    #[must_use]
-    pub const fn with_cull(mut self, cull: Cull) -> Self {
-        self.state.cull = cull;
-        self
-    }
-
-    /// Sets alpha-to-coverage mode.
-    #[must_use]
-    pub const fn with_coverage(mut self, coverage: Coverage) -> Self {
-        self.state.coverage = coverage;
-        self
-    }
 }
 
 /// What a program's vertex stage reads once per instance (ADR-0023).
@@ -167,12 +146,6 @@ impl Binding {
         Self { group, binding, kind: BindingKind::Storage { bytes, access: Access::Read } }
     }
 
-    /// Declares a read-write storage buffer binding of at least `bytes` bytes.
-    #[must_use]
-    pub const fn storage_write(group: u32, binding: u32, bytes: u32) -> Self {
-        Self { group, binding, kind: BindingKind::Storage { bytes, access: Access::Write } }
-    }
-
     /// Declares a 2D sampled float texture binding.
     #[must_use]
     pub const fn texture(group: u32, binding: u32) -> Self {
@@ -183,12 +156,6 @@ impl Binding {
     #[must_use]
     pub const fn texture_3d(group: u32, binding: u32) -> Self {
         Self { group, binding, kind: BindingKind::Texture3d }
-    }
-
-    /// Declares a compute-writable 3D storage texture binding.
-    #[must_use]
-    pub const fn storage_texture_3d(group: u32, binding: u32, format: StorageTexture3dFormat) -> Self {
-        Self { group, binding, kind: BindingKind::StorageTexture3d { format } }
     }
 
     /// Declares a filtering sampler binding.
@@ -297,9 +264,6 @@ impl TargetState {
 
     /// Additive blending (`One + One` for colour and alpha) writing all four colour channels.
     pub const ADDITIVE: Self = Self::blend(Blend::Additive);
-
-    /// Multiplicative blending writing all four colour channels.
-    pub const MULTIPLY: Self = Self::blend(Blend::Multiply);
 
     /// Weighted-blended OIT revealage (`rgb: One + One`, `a: Zero + OneMinusSrcAlpha`) writing all four channels.
     pub const REVEAL: Self = Self::blend(Blend::Reveal);
@@ -462,15 +426,6 @@ pub enum Depth {
 impl Depth {
     /// Draws only fragments matching the pre-pass depth (`Equal`), writing nothing.
     pub const EQUAL: Self = Self::Custom { compare: DepthCompare::Equal, write: false };
-
-    /// Draws fragments nearer or equal (`LessEqual`), writing nothing.
-    pub const LESS_EQUAL: Self = Self::Custom { compare: DepthCompare::LessEqual, write: false };
-
-    /// Draws fragments nearer or equal (`LessEqual`), writing depth.
-    pub const LESS_EQUAL_WRITE: Self = Self::Custom { compare: DepthCompare::LessEqual, write: true };
-
-    /// Draws all fragments (`Always`), writing depth.
-    pub const ALWAYS_WRITE: Self = Self::Custom { compare: DepthCompare::Always, write: true };
 
     /// The depth comparison function for this state.
     #[must_use]

@@ -9,19 +9,6 @@ use core::fmt;
 /// Why bytes are not a Git object this edge reads, or entries are not a tree it writes (ADR-0068).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitObjectError {
-    /// A framed object has no NUL after its header, or no space between its kind and length.
-    MalformedFrame,
-    /// A framed object's kind word is not `blob`, `tree`, `commit`, or `tag`.
-    UnknownKind,
-    /// A framed object's length is not a canonical decimal number: empty, padded with a zero, signed, or overflowing.
-    MalformedLength,
-    /// A framed object's body is not the length its header declares.
-    LengthMismatch {
-        /// The bytes the header declares.
-        declared_bytes: usize,
-        /// The bytes of the body.
-        actual_bytes: usize,
-    },
     /// A tree ends inside an entry: before its mode's space, its name's NUL, or the 20 bytes of its object name.
     TruncatedTree,
     /// A tree entry's name is not UTF-8.
@@ -78,12 +65,6 @@ pub enum GitObjectError {
 impl fmt::Display for GitObjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MalformedFrame => f.write_str("a framed object has no `<kind> <length>\\0` header"),
-            Self::UnknownKind => f.write_str("a framed object's kind is not blob, tree, commit, or tag"),
-            Self::MalformedLength => f.write_str("a framed object's length is not a canonical decimal number"),
-            Self::LengthMismatch { declared_bytes, actual_bytes } => {
-                write!(f, "a framed object declares {declared_bytes} bytes but holds {actual_bytes}")
-            }
             Self::TruncatedTree => f.write_str("a tree ends inside an entry"),
             Self::NonUtf8Name => f.write_str("a tree entry's name is not UTF-8"),
             Self::Submodule { name } => write!(f, "the tree entry {name:?} is a submodule, which is refused"),

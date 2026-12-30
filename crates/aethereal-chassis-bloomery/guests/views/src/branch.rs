@@ -66,15 +66,6 @@ impl BranchSnapshot {
     pub fn get(&self, head: Symbol) -> Option<&BranchHead> {
         self.heads.iter().find(|branch| branch.head == head)
     }
-
-    /// Whether `engine/deployed` points at the commit `engine/main` does: the code live is the canonical source.
-    #[must_use]
-    pub fn deployed_is_main(&self) -> bool {
-        let main = self.get(MAIN_SOURCE.symbol()).map(|head| head.commit);
-        let deployed = self.get(DEPLOYED_SOURCE.symbol()).map(|head| head.commit);
-
-        main.is_some() && main == deployed
-    }
 }
 
 /// Pure view folded from each [`HeadMoved`] of a source head ([`is_source_head`]), reading the commit it moved to for

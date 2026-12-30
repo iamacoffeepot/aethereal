@@ -2,7 +2,7 @@
 
 use crate::Token;
 use aethereal_actor::ProtocolRef;
-use aethereal_bloomery_journal::{ErasedRef, ProjectId, Seq, StageId};
+use aethereal_bloomery_journal::{ErasedRef, ProjectId, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
 use aethereal_data::{Bound, FixedStr, Key, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
@@ -134,13 +134,6 @@ pub struct SetThoughtLevel {
     pub level: Str,
 }
 
-/// Applies an explicit `thought_level` to one session worker.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.set_session_thought_level")]
-pub struct SetSessionThoughtLevel {
-    pub level: Str,
-}
-
 /// Closed set of ACP reasoning/thought levels exposed by Bloomery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.thought_level")]
@@ -250,15 +243,6 @@ pub enum SessionStage {
 }
 
 impl SessionStage {
-    /// Maps a workspace [`StageId`] to its tool-visibility scope (`Void` -> [`Self::Unscoped`]).
-    #[must_use]
-    pub const fn from_stage(stage: StageId) -> Self {
-        match stage {
-            StageId::Void => Self::Unscoped,
-            StageId::Project(project) => Self::Project(project),
-        }
-    }
-
     /// Whether this session is bound to an interactive project stage.
     #[must_use]
     pub const fn is_project(self) -> bool {

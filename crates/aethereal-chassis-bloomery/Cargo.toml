@@ -115,8 +115,6 @@ aethereal-guest-view = { path = "guests/view" }
 aethereal-guest-session-program = { path = "guests/session-program" }
 aethereal-guest-session-reactor = { path = "guests/session-reactor" }
 aethereal-guest-session-view = { path = "guests/session-view" }
-aethereal-git = { path = "../aethereal-git" }
-aethereal-store = { path = "../aethereal-store" }
 wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }

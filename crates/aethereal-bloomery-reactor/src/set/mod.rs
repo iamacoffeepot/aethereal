@@ -39,44 +39,6 @@ pub struct ResolvedSet {
 }
 
 impl ResolvedSet {
-    /// Parses a view bundle's `bloomery.views` manifest and records it under `bundle.digest()`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ManifestError`] when `wasm` is not a valid view bundle.
-    pub fn insert_view_bundle(&mut self, bundle: Ref<Blob>, wasm: &[u8]) -> Result<&ViewBundleManifest, ManifestError> {
-        let manifest = read_view_manifest(wasm)?;
-        Ok(self.view_bundles.entry(bundle.digest()).insert_entry(manifest).into_mut())
-    }
-
-    /// Parses a reactor bundle's `bloomery.reactors` manifest and records it under `bundle.digest()`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ManifestError`] when `wasm` is not a valid reactor bundle.
-    pub fn insert_reactor_bundle(
-        &mut self,
-        bundle: Ref<Blob>,
-        wasm: &[u8],
-    ) -> Result<&ReactorBundleManifest, ManifestError> {
-        let manifest = read_reactor_manifest(wasm)?;
-        Ok(self.reactor_bundles.entry(bundle.digest()).insert_entry(manifest).into_mut())
-    }
-
-    /// Parses a program bundle's `bloomery.programs` manifest and records it under `bundle.digest()`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProgramManifestError`] when `wasm` is not a valid program bundle.
-    pub fn insert_program_bundle(
-        &mut self,
-        bundle: Ref<Blob>,
-        wasm: &[u8],
-    ) -> Result<&ProgramBundleManifest, ProgramManifestError> {
-        let manifest = read_manifest(wasm)?;
-        Ok(self.program_bundles.entry(bundle.digest()).insert_entry(manifest).into_mut())
-    }
-
     /// Records the kind metadata for a staged static config artifact reference.
     pub fn insert_config(&mut self, reference: ErasedRef) {
         self.config_kinds.insert(reference.digest(), (reference.kind_key(), reference.kind_id()));
@@ -700,12 +662,6 @@ impl ReactorSetPlan {
         Self::default()
     }
 
-    /// Starts an incremental plan from an existing deployed [`ReactorSet`] and its already-resolved manifests/configs.
-    #[must_use]
-    pub fn from_existing(set: ReactorSet, resolved: ResolvedSet) -> Self {
-        Self { set, resolved, staged: Batch::new() }
-    }
-
     /// Validates a view bundle's `bloomery.views` manifest, stages its `.wasm` [`Blob`], and records it in the plan.
     ///
     /// # Errors
@@ -761,34 +717,15 @@ impl ReactorSetPlan {
         self
     }
 
-    /// Removes view `name` from the proposed [`ReactorSet`].
-    pub fn remove_view(&mut self, name: ViewName) -> &mut Self {
-        self.set.views.remove(&name);
-        self
-    }
-
     /// Deploys or upgrades reactor `name` to `reference`.
     pub fn reactor(&mut self, name: ReactorName, reference: ReactorRef) -> &mut Self {
         self.set.reactors.insert(name, reference);
         self
     }
 
-    /// Removes reactor `name` (and any loop budget for it) from the proposed [`ReactorSet`].
-    pub fn remove_reactor(&mut self, name: ReactorName) -> &mut Self {
-        self.set.reactors.remove(&name);
-        self.set.loop_budgets.remove(&name);
-        self
-    }
-
     /// Sets an explicit loop re-entry budget for `reactor`.
     pub fn loop_budget(&mut self, reactor: ReactorName, iterations: u32) -> &mut Self {
         self.set.loop_budgets.insert(reactor, iterations);
-        self
-    }
-
-    /// Clears any explicit loop re-entry budget for `reactor`.
-    pub fn clear_loop_budget(&mut self, reactor: ReactorName) -> &mut Self {
-        self.set.loop_budgets.remove(&reactor);
         self
     }
 

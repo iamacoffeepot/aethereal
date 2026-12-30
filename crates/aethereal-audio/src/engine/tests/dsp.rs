@@ -376,7 +376,7 @@ fn partitioned_convolution_matches_direct_time_domain_oracle_and_is_chunk_invari
         size_idx += 1;
     }
 
-    let latency = conv_single.latency_frames();
+    let latency = partition_frames;
     for i in 0..(total_len - latency) {
         let diff_l = (single_left[i + latency] - oracle_left[i]).abs();
         let diff_r = (single_right[i + latency] - oracle_right[i]).abs();

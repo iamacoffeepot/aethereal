@@ -20,7 +20,6 @@ bundle = []
 
 [dependencies]
 aethereal-data = { path = "../../../aethereal-data", features = ["json"] }
-aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
 # The provider's turns, written in the session's vocabulary (ADR-0069).
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false, features = ["guest"] }

@@ -37,7 +37,6 @@ fn compiled_score_sanitizes_tempo_map_and_orders_same_beat_events() {
     let empty = CompiledScore::default();
     assert!(!empty.has_heap_allocations(), "CompiledScore::default must perform zero heap allocations");
     assert!(empty.is_empty());
-    assert_eq!(empty.advance_beat_micros(0, 24_000, TEST_RATE_HERTZ, 1.0), 1_000_000);
     assert!((empty.frames_between_beats(0, 1_000_000, TEST_RATE_HERTZ, 1.0) - 24_000.0).abs() < 1e-6);
 
     let track = TrackId::new(1);
@@ -118,8 +117,6 @@ fn multi_tempo_map_advances_beats_and_places_onsets_sample_accurately() {
     assert!((compiled.frames_between_beats(0, 1_000_000, TEST_RATE_HERTZ, 1.0) - 48_000.0).abs() < 1e-6);
     assert!((compiled.frames_between_beats(1_000_000, 2_000_000, TEST_RATE_HERTZ, 1.0) - 16_000.0).abs() < 1e-6);
     assert!((compiled.frames_between_beats(500_000, 1_500_000, TEST_RATE_HERTZ, 1.0) - 32_000.0).abs() < 1e-6);
-    assert_eq!(compiled.advance_beat_micros(0, 48_000, TEST_RATE_HERTZ, 1.0), 1_000_000);
-    assert_eq!(compiled.advance_beat_micros(0, 64_000, TEST_RATE_HERTZ, 1.0), 2_000_000);
 
     let mut engine = MixerEngine::new(MixerConfig { sample_rate_hertz: TEST_RATE_HERTZ, ..MixerConfig::default() });
     let mut discard = |_| {};

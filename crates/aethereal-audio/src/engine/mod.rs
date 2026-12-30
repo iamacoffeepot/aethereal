@@ -32,9 +32,7 @@ pub use mixer_engine::{
     MixerEngine, RetiredAsset,
 };
 pub use mp3::{Mp3EncodeError, encode_mp3};
-pub use offline::{
-    OfflineRender, encode_wav_f32, encode_wav_pcm16, render_offline, render_score_offline, render_score_tracks_offline,
-};
+pub use offline::{OfflineRender, encode_wav_f32, encode_wav_pcm16, render_score_offline, render_score_tracks_offline};
 pub use reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
 pub use sfz::{
     SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec,

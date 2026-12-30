@@ -542,8 +542,8 @@ impl NodeAnim {
         removed
     }
 
-    fn settle_all(&mut self) -> (usize, usize) {
-        let removed_total = self.active_tracks;
+    /// Ends every track of the node, and answers how many custom ones it ended.
+    fn settle_all(&mut self) -> usize {
         let removed_custom = self.active_custom;
         let _ = self.background.clear_active();
         let _ = self.border_colour.clear_active();
@@ -561,7 +561,7 @@ impl NodeAnim {
             self.just_settled_custom = true;
         }
 
-        (removed_total, removed_custom)
+        removed_custom
     }
 
     fn step_active(&mut self, chunks: u32, chunk_seconds: f32, now_nanos: u64) -> (usize, usize) {
@@ -601,7 +601,6 @@ pub struct Animator {
     active_paths: Vec<KeyPath>,
     cycling_paths: Vec<KeyPath>,
     active_track_count: usize,
-    active_custom_count: usize,
     settled_custom_paths: Vec<KeyPath>,
     dirty_indices: Vec<usize>,
     dirty_unmapped: bool,
@@ -683,7 +682,6 @@ impl Animator {
             node.active_tracks = node.active_tracks.saturating_sub(1);
             node.active_custom = node.active_custom.saturating_sub(1);
             self.active_track_count = self.active_track_count.saturating_sub(1);
-            self.active_custom_count = self.active_custom_count.saturating_sub(1);
         }
         if node.custom.is_empty() {
             node.just_settled_custom = false;
@@ -726,7 +724,6 @@ impl Animator {
             node.active_tracks = node.active_tracks.saturating_sub(removed_active);
             node.active_custom = node.active_custom.saturating_sub(removed_active);
             self.active_track_count = self.active_track_count.saturating_sub(removed_active);
-            self.active_custom_count = self.active_custom_count.saturating_sub(removed_active);
         }
         if node.custom.is_empty() {
             node.just_settled_custom = false;
@@ -786,19 +783,6 @@ impl Animator {
         Some(self.dirty_indices.as_slice())
     }
 
-    /// Whether `path` has an active or just-settled [`AnimChannel::Custom`] track or active periodic cycle requiring
-    /// a redraw this frame.
-    #[must_use]
-    pub fn has_custom_activity(&self, path: &KeyPath) -> bool {
-        if self.active_custom_count == 0 && self.settled_custom_paths.is_empty() && self.cycling_paths.is_empty() {
-            return false;
-        }
-
-        self.nodes
-            .get(path)
-            .is_some_and(|node| node.active_custom > 0 || node.just_settled_custom || node.cycle.is_active())
-    }
-
     /// Sets this screen's [`MotionPolicy`], immediately snapping any tracks disallowed under the new policy and
     /// returning whether a repaint is required.
     pub fn set_policy(&mut self, policy: MotionPolicy) -> bool {
@@ -847,14 +831,12 @@ impl Animator {
         }
         for path in self.active_paths.drain(..) {
             if let Some(node) = self.nodes.get_mut(&path) {
-                let (_, settled_custom) = node.settle_all();
-                if settled_custom > 0 {
+                if node.settle_all() > 0 {
                     self.settled_custom_paths.push(path);
                 }
             }
         }
         self.active_track_count = 0;
-        self.active_custom_count = 0;
         self.just_settled = true;
 
         true
@@ -899,7 +881,6 @@ impl Animator {
                 self.active_track_count = self.active_track_count.saturating_sub(1);
                 if channel.is_custom() {
                     node.active_custom = node.active_custom.saturating_sub(1);
-                    self.active_custom_count = self.active_custom_count.saturating_sub(1);
                 }
                 node.active_tracks == 0
             } else {
@@ -985,7 +966,6 @@ impl Animator {
 
         let (chunks, chunk_seconds) = spring_chunks(dt_seconds);
         let mut total_settled = 0_usize;
-        let mut custom_settled = 0_usize;
         let nodes = &mut self.nodes;
         let settled_custom_paths = &mut self.settled_custom_paths;
         let dirty_indices = &mut self.dirty_indices;
@@ -1002,7 +982,6 @@ impl Animator {
             }
             let (settled, custom) = node.step_active(chunks, chunk_seconds, now_nanos);
             total_settled += settled;
-            custom_settled += custom;
             if custom > 0 {
                 settled_custom_paths.push(path.clone());
             }
@@ -1023,7 +1002,6 @@ impl Animator {
         dirty_indices.dedup();
         self.dirty_unmapped = dirty_unmapped || had_external_settle;
         self.active_track_count = self.active_track_count.saturating_sub(total_settled);
-        self.active_custom_count = self.active_custom_count.saturating_sub(custom_settled);
         self.just_settled = true;
 
         true
@@ -1048,18 +1026,15 @@ impl Animator {
         }
         let generation = self.generation;
         let mut dropped_tracks = 0_usize;
-        let mut dropped_custom = 0_usize;
         self.nodes.retain(|_, node| {
             let keep = node.seen_generation == generation;
             if !keep {
                 dropped_tracks += node.active_tracks;
-                dropped_custom += node.active_custom;
             }
             keep
         });
         if dropped_tracks > 0 {
             self.active_track_count = self.active_track_count.saturating_sub(dropped_tracks);
-            self.active_custom_count = self.active_custom_count.saturating_sub(dropped_custom);
             let nodes = &self.nodes;
             self.active_paths.retain(|path| nodes.contains_key(path));
         }
@@ -1271,56 +1246,6 @@ impl Animator {
         let Some(out) = outcome else {
             return target;
         };
-        if channel.is_custom() {
-            apply_delta(&mut self.active_custom_count, out.delta);
-        }
-        apply_delta(&mut self.active_track_count, out.delta);
-        if out.empty {
-            self.nodes.remove(path);
-        }
-        if !out.was_active && out.is_active {
-            self.active_paths.push(path.clone());
-        } else if out.was_active && !out.is_active {
-            self.active_paths.retain(|active| active != path);
-        }
-
-        out.value
-    }
-
-    /// Samples or starts/retargets a single colour animation channel for `path` at `now`.
-    pub fn sample_colour(
-        &mut self,
-        path: &KeyPath,
-        channel: AnimChannel,
-        target: Colour,
-        motion: Motion,
-        now: Time,
-    ) -> Colour {
-        let instant = self.is_instant_for(channel, motion);
-        if instant && self.nodes.is_empty() {
-            return target;
-        }
-        let now_nanos = now.nanos();
-        if self.last_nanos.is_none() {
-            self.last_nanos = Some(now_nanos);
-            self.last_time = now;
-        }
-        let generation = self.generation;
-        let outcome = if let Some(node) = self.nodes.get_mut(path) {
-            Some(sample_colour_in_node(node, channel, target, motion, instant, generation, now_nanos))
-        } else if instant {
-            None
-        } else {
-            let mut fresh = NodeAnim { seen_generation: generation, ..NodeAnim::default() };
-            let out = sample_colour_in_node(&mut fresh, channel, target, motion, instant, generation, now_nanos);
-            if !out.empty {
-                self.nodes.insert(path.clone(), fresh);
-            }
-            Some(out)
-        };
-        let Some(out) = outcome else {
-            return target;
-        };
         apply_delta(&mut self.active_track_count, out.delta);
         if out.empty {
             self.nodes.remove(path);
@@ -1347,9 +1272,9 @@ impl Animator {
     }
 }
 
-/// Result of sampling one scalar or colour slot inside a `NodeAnim`.
-struct SlotOutcome<T> {
-    value: T,
+/// Result of sampling one scalar slot inside a `NodeAnim`.
+struct SlotOutcome {
+    value: f32,
     delta: isize,
     was_active: bool,
     is_active: bool,
@@ -1422,7 +1347,7 @@ fn sample_scalar_in_node(
     instant: bool,
     generation: u64,
     now_nanos: u64,
-) -> SlotOutcome<f32> {
+) -> SlotOutcome {
     node.seen_generation = generation;
     let was_active = node.active_tracks > 0;
     let slot = match channel {
@@ -1440,36 +1365,6 @@ fn sample_scalar_in_node(
     if channel.is_custom() {
         apply_delta(&mut node.active_custom, delta);
     }
-
-    SlotOutcome { value, delta, was_active, is_active: node.active_tracks > 0, empty: node.is_empty() }
-}
-
-/// Samples one colour channel slot inside `node`.
-fn sample_colour_in_node(
-    node: &mut NodeAnim,
-    channel: AnimChannel,
-    target: Colour,
-    motion: Motion,
-    instant: bool,
-    generation: u64,
-    now_nanos: u64,
-) -> SlotOutcome<Colour> {
-    node.seen_generation = generation;
-    let was_active = node.active_tracks > 0;
-    let slot = match channel {
-        AnimChannel::Background => &mut node.background,
-        AnimChannel::BorderColour => &mut node.border_colour,
-        AnimChannel::Foreground => &mut node.foreground,
-        AnimChannel::Opacity
-        | AnimChannel::TranslateX
-        | AnimChannel::TranslateY
-        | AnimChannel::Scale
-        | AnimChannel::Custom(_) => {
-            return SlotOutcome { value: target, delta: 0, was_active, is_active: was_active, empty: node.is_empty() };
-        }
-    };
-    let (value, delta) = slot.sample(target, motion, instant, now_nanos);
-    apply_delta(&mut node.active_tracks, delta);
 
     SlotOutcome { value, delta, was_active, is_active: node.active_tracks > 0, empty: node.is_empty() }
 }

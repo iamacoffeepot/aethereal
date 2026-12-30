@@ -69,15 +69,6 @@ pub struct FileDiffLoader {
     pending: BTreeMap<u64, PendingFileDiffLoad>,
 }
 
-impl FileDiffLoader {
-    /// Returns the number of currently in-flight on-demand file diff loads.
-    #[cfg(test)]
-    #[must_use]
-    pub fn in_flight_count(&self) -> usize {
-        self.pending.len()
-    }
-}
-
 /// Starts loading the full single-file unified diff for `(patch_id, file_path)` and replies to [`StageBus`].
 pub fn start_load_patch_file_diff(
     bridge: &mut QueueBridge,

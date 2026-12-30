@@ -172,11 +172,6 @@ impl Headless {
         self.audio.as_mut()
     }
 
-    /// Takes ownership of the [`AudioSink`] served by `Audio`, if the program listed it.
-    pub fn take_audio_sink(&mut self) -> Option<AudioSink> {
-        self.audio.take()
-    }
-
     /// Reads each later step's wall time from `wall_clock`: a test fixes it to state the wall time it reasons about.
     pub const fn set_wall_clock(&mut self, wall_clock: WallClock) {
         self.wall_clock = wall_clock;

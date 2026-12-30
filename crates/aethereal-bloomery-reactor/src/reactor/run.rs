@@ -5,8 +5,8 @@ use super::env::ReactorAsk;
 use crate::exchange::{Exchange, Shared, shared, take};
 use crate::wire::{ReactorResume, ReactorStep};
 use crate::{ConfigForm, Reactor, ReactorEnv, SubscriptionSet, matches_subscriptions};
-use aethereal_bloomery_journal::{Entry, Journaled};
-use aethereal_data::{Decode, IntoKinds, Kind, text};
+use aethereal_bloomery_journal::Entry;
+use aethereal_data::{IntoKinds, text};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::future::Future;
@@ -94,15 +94,6 @@ impl ReactorRun {
     /// it yields its first step. An entry that does not match `R::Subscribes` is refused before it runs.
     pub fn start<R: Reactor<Config = ()> + 'static>(&mut self, entry: Entry) -> ReactorStep {
         self.start_inner::<R>(entry, ())
-    }
-
-    /// Starts a configured reactor `R` reacting to `entry` with `config`, in place of any reaction suspended, and polls
-    /// it once: it yields its first step. An entry that does not match `R::Subscribes` is refused before it runs.
-    pub fn start_with_config<R: Reactor + 'static>(&mut self, entry: Entry, config: R::Config) -> ReactorStep
-    where
-        R::Config: Kind + Decode<Journaled> + IntoKinds<Kinds = (R::Config,)>,
-    {
-        self.start_inner::<R>(entry, config)
     }
 
     /// Starts `R` with no static config bytes through a type-erased [`DeclaredReactor`](crate::DeclaredReactor).

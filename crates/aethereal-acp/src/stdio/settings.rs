@@ -76,14 +76,6 @@ impl AcpSettings {
         self
     }
 
-    /// These settings, with remote `profile` listed under `name` after those already listed.
-    #[must_use]
-    pub fn with_remote_profile(mut self, name: AgentProfileName, profile: RemoteAgentProfile) -> Self {
-        self.remote_profiles.push(NamedRemoteProfile { name, profile });
-
-        self
-    }
-
     /// The local stdio profile listed under `name`: none when no profile is.
     #[must_use]
     pub fn profile(&self, name: &AgentProfileName) -> Option<&AgentProfile> {

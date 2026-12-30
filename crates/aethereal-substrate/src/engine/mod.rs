@@ -743,11 +743,6 @@ impl Engine {
         self.flight.set_cooldown_nanos(cooldown_nanos);
     }
 
-    /// Sets an optional lifetime cap on the total number of stall snapshots frozen (`None` for unlimited).
-    pub const fn set_stall_freeze_limit(&mut self, limit: Option<u64>) {
-        self.flight.set_freeze_limit(limit);
-    }
-
     /// Recent slow turns and steps recorded by the causal flight recorder, as of the last step.
     #[must_use]
     pub fn recent_stalls(&self) -> StallReport {

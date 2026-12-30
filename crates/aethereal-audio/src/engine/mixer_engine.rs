@@ -355,18 +355,6 @@ impl MixerEngine {
         self.sample_rate_hertz
     }
 
-    /// Fixed streaming latency in frames of the master convolution reverb.
-    #[must_use]
-    pub const fn reverb_latency_frames(&self) -> usize {
-        self.convolver.latency_frames()
-    }
-
-    /// Maximum simultaneous voice capacity.
-    #[must_use]
-    pub const fn max_voices(&self) -> usize {
-        self.voices.capacity()
-    }
-
     /// Number of currently sounding voices.
     #[must_use]
     pub fn active_voices(&self) -> usize {
