@@ -7,7 +7,8 @@ use super::{key, report_demo_stages};
 use crate::tests::{Bench, desk_of, program, run};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    Desk, DeskNode, DrawerTab, FilesPaneNode, RightPanelNode, StageLens, SwarmPaneNode, SwarmStageNode, TitlebarNode,
+    Desk, DeskNode, DrawerTab, FilesPaneNode, RightPanelNode, SettingsModalNode, StageLens, SwarmPaneNode,
+    SwarmStageNode, TitlebarNode,
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Ref};
 use aethereal_bloomery_stage::{
@@ -90,14 +91,14 @@ fn assert_clean_audit(report: &ScreenInspected, label: &str) {
 
 fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, label: &str) -> Result<(), Unheard> {
     let themes = [
-        ("Sumi", TitlebarNode::ThemeSumiBtn),
-        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
-        ("Kuro", TitlebarNode::ThemeKuroBtn),
-        ("Washi", TitlebarNode::ThemeWashiBtn),
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
     ];
     for (theme_name, theme_btn) in themes {
         click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::Titlebar(theme_btn))?;
+        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
         key(
             harness,
             KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
@@ -107,7 +108,7 @@ fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, lab
         assert_clean_audit(&report, &format!("{label} ({theme_name})"));
     }
     click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::ThemeSumiBtn))?;
+    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::ThemeSumiBtn))?;
     key(
         harness,
         KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
@@ -1524,14 +1525,14 @@ fn desk_swarm_tab_strip_four_tabs_zero_findings_and_disjoint_rects_across_four_t
     run(&mut harness, 3);
 
     let themes = [
-        ("Sumi", TitlebarNode::ThemeSumiBtn),
-        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
-        ("Kuro", TitlebarNode::ThemeKuroBtn),
-        ("Washi", TitlebarNode::ThemeWashiBtn),
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
     ];
     for (theme_name, theme_btn) in themes {
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(&mut harness, desk, DeskNode::Titlebar(theme_btn))?;
+        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
         key(
             &mut harness,
             KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },

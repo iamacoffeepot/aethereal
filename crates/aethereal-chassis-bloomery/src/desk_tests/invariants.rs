@@ -9,7 +9,8 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of, program_with_controls};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ProjectsSidebarNode, RightPanelNode, TitlebarNode,
+    BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ProjectsSidebarNode, RightPanelNode, SettingsModalNode,
+    TitlebarNode,
 };
 use aethereal_bloomery_stage::{ProjectId, StageHubSnapshot, StageId, StageState, void_stage_state};
 use aethereal_data::Str;
@@ -71,35 +72,27 @@ fn verify_popovers_and_tabs_for_theme(
     // 1. Docked Chat + Projects Sidebar open.
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} docked chat"));
 
-    // 2. Preferences popover: opens with clean elevation/contrast, dismisses on stage click AND on Escape.
+    // 2. Centered Settings modal: opens with clean elevation/contrast, stays open on card click, dismisses on scrim AND Escape.
     click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    assert!(
-        harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()),
-        "{theme_label}: prefs popover must open"
-    );
-    assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} prefs popover open"));
+    assert!(harness.state(desk)?.settings_modal_open(), "{theme_label}: Settings modal must open");
+    assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} Settings modal open"));
 
-    // Transparent stage click dismisses popover via Slot::Dismiss.
-    let stage = harness.state(desk)?.computed_stage_rect().expect("stage rect");
-    let stage_center = Vec2::new(stage.width.mul_add(0.5, stage.x), stage.height.mul_add(0.5, stage.y));
-    send_sandbox(harness, desk, SandboxAction::ClickAt { at: stage_center })?;
+    // Clicking outside the centered card on the dimmed backdrop scrim dismisses the Settings modal.
+    send_sandbox(harness, desk, SandboxAction::ClickAt { at: Vec2::new(24.0, 24.0) })?;
     assert!(
-        !harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()),
-        "{theme_label}: clicking open stage must dismiss prefs popover",
+        !harness.state(desk)?.settings_modal_open(),
+        "{theme_label}: clicking outside Settings modal on scrim must dismiss it",
     );
 
-    // Re-open prefs popover and dismiss via Escape.
+    // Re-open Settings modal and dismiss via Escape.
     click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    assert!(harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()));
+    assert!(harness.state(desk)?.settings_modal_open());
     key(
         harness,
         KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
     )?;
     run(harness, 2);
-    assert!(
-        !harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()),
-        "{theme_label}: Escape must dismiss prefs popover",
-    );
+    assert!(!harness.state(desk)?.settings_modal_open(), "{theme_label}: Escape must dismiss Settings modal");
 
     // 3. `+ New Project` popover inside Projects Sidebar opens cleanly and dismisses on Escape.
     click_desk_node(harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
@@ -148,7 +141,7 @@ fn desk_passes_universal_audit_and_popup_dismissal_invariants_across_dark_and_li
 
     // Switch live to Washi light theme via Preferences popover and re-verify every invariant.
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ThemeWashiBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ThemeWashiBtn))?;
     send_sandbox(
         &mut harness,
         desk,
@@ -360,13 +353,13 @@ fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes
     let max_path = DeskNode::Titlebar(TitlebarNode::WinMaxBtn).path().format_str();
 
     for (theme_label, theme_btn) in [
-        ("Sumi", TitlebarNode::ThemeSumiBtn),
-        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
-        ("Kuro", TitlebarNode::ThemeKuroBtn),
-        ("Washi", TitlebarNode::ThemeWashiBtn),
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
     ] {
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(&mut harness, desk, DeskNode::Titlebar(theme_btn))?;
+        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
         send_sandbox(
             &mut harness,
             desk,

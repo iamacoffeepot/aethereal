@@ -41,13 +41,14 @@ pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
     HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenSwarmTarget, PendingAgentConfig,
     PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, ProjectSwarmTabs, SessionCapabilities,
-    SessionModelChoice,
+    SessionModelChoice, SettingsTab,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
     OpenFile, OpenReview, PenPreview, PendingDraftBind, ProjectClickTracker, ReviewSabiPanel, StageRectSync,
     StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
+pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
     ConfigOptionItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, HistoryPopoverItem,
@@ -72,7 +73,7 @@ pub use upgrade::{
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
-    ReviewStageNode, RightPanelNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
+    ReviewStageNode, RightPanelNode, SettingsModalNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
 };
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
@@ -316,6 +317,10 @@ pub struct Desk {
     pending_draft_bind: PendingDraftBind,
     #[upgrade(reset)]
     pub review_lightbox: LightboxState,
+    #[upgrade(reset = false)]
+    pub settings_open: bool,
+    #[upgrade(reset = SettingsTab::Appearance)]
+    pub settings_tab: SettingsTab,
 }
 
 impl Desk {
@@ -419,10 +424,88 @@ impl Desk {
         &self.deleted_stages
     }
 
-    /// Whether the Workspace Preferences popup (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
+    /// Whether the centered Studio Settings modal (`Appearance | Agents | Git Remotes`) is open.
     #[must_use]
-    pub fn prefs_menu_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())
+    pub const fn settings_modal_open(&self) -> bool {
+        self.settings_open
+    }
+
+    /// Active tab inside the centered Studio Settings modal.
+    #[must_use]
+    pub const fn settings_tab(&self) -> SettingsTab {
+        self.settings_tab
+    }
+
+    /// Whether the Settings modal is showing the `Appearance` tab.
+    #[must_use]
+    pub const fn is_settings_tab_appearance(&self) -> bool {
+        matches!(self.settings_tab, SettingsTab::Appearance)
+    }
+
+    /// Whether the Settings modal is showing the `Agents` tab.
+    #[must_use]
+    pub const fn is_settings_tab_agents(&self) -> bool {
+        matches!(self.settings_tab, SettingsTab::Agents)
+    }
+
+    /// Whether the Settings modal is showing the `Git Remotes` tab.
+    #[must_use]
+    pub const fn is_settings_tab_git_remotes(&self) -> bool {
+        matches!(self.settings_tab, SettingsTab::GitRemotes)
+    }
+
+    /// Logical width of the centered Settings modal, clamped cleanly to fit narrower or scaled viewports.
+    #[must_use]
+    pub fn settings_modal_width_pixels(&self) -> f32 {
+        let max_width = (self.viewport_width_pixels() - 48.0).max(460.0);
+        styles::SETTINGS_MODAL_WIDTH_PIXELS.min(max_width)
+    }
+
+    /// Logical height of the centered Settings modal, clamped cleanly to fit shorter or scaled viewports.
+    #[must_use]
+    pub fn settings_modal_height_pixels(&self) -> f32 {
+        let max_height = (self.viewport_height_pixels() - 48.0).max(360.0);
+        styles::SETTINGS_MODAL_HEIGHT_PIXELS.min(max_height)
+    }
+
+    /// Whether idle agent hibernation is set to 30 minutes (`1800` seconds).
+    #[must_use]
+    pub fn is_hibernation_30m(&self) -> bool {
+        self.stage_hub.runtime_settings.idle_hibernation
+            == aethereal_bloomery_stage::StageHibernationPolicy::AfterSeconds(1800)
+    }
+
+    /// Whether idle agent hibernation is set to 1 hour (`3600` seconds).
+    #[must_use]
+    pub fn is_hibernation_1h(&self) -> bool {
+        self.stage_hub.runtime_settings.idle_hibernation
+            == aethereal_bloomery_stage::StageHibernationPolicy::AfterSeconds(3600)
+    }
+
+    /// Toggles the centered Studio Settings modal from the titlebar gear icon.
+    pub fn toggle_settings_modal_impl(&mut self) {
+        if self.settings_open {
+            self.close_settings_modal_impl();
+        } else {
+            self.close_popovers();
+            self.settings_open = true;
+            self.settings_tab = SettingsTab::Appearance;
+            self.drawer_cache.git_editor.reset_to_list();
+            self.settle_focus();
+        }
+    }
+
+    /// Closes the centered Studio Settings modal and resets any open Git remote form.
+    pub fn close_settings_modal_impl(&mut self) {
+        self.settings_open = false;
+        self.drawer_cache.git_editor.reset_to_list();
+        self.settle_focus();
+    }
+
+    /// Whether the Studio Settings modal (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
+    #[must_use]
+    pub const fn prefs_menu_open(&self) -> bool {
+        self.settings_open
     }
 
     /// Whether the lightweight Chat History (`⏱`) popup is open.
@@ -588,6 +671,8 @@ impl Controls for Desk {
                 if self.review_lightbox.is_open() {
                     self.review_lightbox.close();
                     self.settle_focus();
+                } else if self.settings_open {
+                    self.close_settings_modal_impl();
                 } else if self.bloom_modal_open() {
                     self.dismiss_bloom_modal();
                     self.settle_focus();
@@ -626,7 +711,9 @@ impl Desk {
     /// Toggles true full-bleed `F1` Play Mode (collapsing and restoring both sidebars) or dismisses popovers/tools.
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
-        if self.any_popover_open() {
+        if self.settings_open {
+            self.close_settings_modal_impl();
+        } else if self.any_popover_open() {
             self.close_popovers();
             self.settle_focus();
         } else if self.tool.captures() {
@@ -757,6 +844,8 @@ impl Desk {
             last_used_agent_config: LastUsedAgentConfig::default(),
             pending_draft_bind: PendingDraftBind::None,
             review_lightbox: LightboxState::default(),
+            settings_open: false,
+            settings_tab: SettingsTab::Appearance,
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);

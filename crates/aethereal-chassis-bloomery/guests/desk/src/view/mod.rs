@@ -4,6 +4,7 @@ pub mod bloom_modal;
 pub mod lens_strip;
 pub mod projects_sidebar;
 pub mod right_panel;
+pub mod settings_modal;
 pub mod stage;
 pub mod titlebar;
 
@@ -17,6 +18,7 @@ pub use right_panel::export::ExportPaneNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::queue::QueuePaneNode;
 pub use right_panel::swarm::SwarmPaneNode;
+pub use settings_modal::SettingsModalNode;
 pub use stage::{
     AgentStageNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
     SwarmStageNode,
@@ -179,6 +181,13 @@ aethereal_ui::view! { Desk, ui,
             click => self.close_bloom_modal(),
         }
         subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
+        Button {
+            name: settings_modal_scrim,
+            show: self.settings_modal_open(),
+            style: bloom_modal_scrim(self.theme),
+            click => self.close_settings_modal(),
+        }
+        subview settings_modal::SettingsModal { show: self.settings_modal_open() }
         Lightbox {
             palette: self.lattice_palette(),
             state: self.review_lightbox_state(),
@@ -272,5 +281,11 @@ impl DeskNode {
     #[must_use]
     pub const fn export(node: ExportPaneNode) -> Self {
         Self::RightPanel(RightPanelNode::ExportPane(node))
+    }
+
+    /// Constructs a [`DeskNode`] inside the centered Settings modal.
+    #[must_use]
+    pub const fn settings(node: SettingsModalNode) -> Self {
+        Self::SettingsModal(node)
     }
 }

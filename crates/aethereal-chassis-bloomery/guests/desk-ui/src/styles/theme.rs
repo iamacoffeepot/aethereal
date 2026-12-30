@@ -976,8 +976,9 @@ mod tests {
     #[test]
     fn all_desk_popovers_and_modals_share_lattice_radii_and_popup_shadow() {
         use crate::styles::{
-            agent_dropdown_panel, agent_history_popover_panel, bloom_modal_card, effort_popover_panel,
-            effort_submenu_panel, file_branch_panel, prefs_popover_panel,
+            SETTINGS_MODAL_HEIGHT_PIXELS, SETTINGS_MODAL_WIDTH_PIXELS, agent_dropdown_panel,
+            agent_history_popover_panel, bloom_modal_card, effort_popover_panel, effort_submenu_panel,
+            file_branch_panel, prefs_popover_panel, settings_modal_card,
         };
         use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS};
         use aethereal_ui::Shadow;
@@ -996,10 +997,17 @@ mod tests {
                 assert_eq!(style.radius, RADIUS_POPOVER_PIXELS, "{theme:?} {name}: must use RADIUS_POPOVER_PIXELS");
                 assert_eq!(style.shadow, Some(Shadow::POPUP), "{theme:?} {name}: must carry Shadow::POPUP");
             }
-            let modal = bloom_modal_card(theme);
-            assert_eq!(modal.background, p.popup_bg, "{theme:?} bloom_modal_card: must use popup_bg");
-            assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} bloom_modal_card: must use RADIUS_MODAL_PIXELS");
-            assert_eq!(modal.shadow, Some(Shadow::POPUP), "{theme:?} bloom_modal_card: must carry Shadow::POPUP");
+            for (name, modal) in [
+                ("bloom_modal_card", bloom_modal_card(theme)),
+                (
+                    "settings_modal_card",
+                    settings_modal_card(theme, SETTINGS_MODAL_WIDTH_PIXELS, SETTINGS_MODAL_HEIGHT_PIXELS),
+                ),
+            ] {
+                assert_eq!(modal.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
+                assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} {name}: must use RADIUS_MODAL_PIXELS");
+                assert_eq!(modal.shadow, Some(Shadow::POPUP), "{theme:?} {name}: must carry Shadow::POPUP");
+            }
         }
     }
 }

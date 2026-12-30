@@ -9,7 +9,7 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
-    DeskNode, QueuePaneNode, ReviewDomainCardsNode, ReviewStageNode, RightPanelNode, TitlebarNode,
+    DeskNode, QueuePaneNode, ReviewDomainCardsNode, ReviewStageNode, RightPanelNode, SettingsModalNode, TitlebarNode,
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Ref};
 use aethereal_bloomery_stage::{
@@ -297,14 +297,14 @@ fn verify_all_workbench_themes_audit_cleanly(
     desk: ActorRef<Desk>,
 ) -> Result<(), Unheard> {
     let themes = [
-        ("Sumi", TitlebarNode::ThemeSumiBtn),
-        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
-        ("Kuro", TitlebarNode::ThemeKuroBtn),
-        ("Washi", TitlebarNode::ThemeWashiBtn),
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
     ];
     for (label, theme_btn) in themes {
         click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::Titlebar(theme_btn))?;
+        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
         key(
             harness,
             KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
