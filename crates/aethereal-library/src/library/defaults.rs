@@ -107,7 +107,7 @@ impl Library {
 
                 return self.enqueue_defaults(queued, turn);
             }
-            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why}"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
         let Defaulting::Compiling { active, queued } = mem::replace(&mut self.defaulting, Defaulting::Idle) else {
@@ -143,7 +143,7 @@ impl Library {
                     Self::discard_all(compiled, turn)?;
                     turn.log(
                         Level::Error,
-                        format_args!("default {module_number} is no module this engine runs: {unfit:?}"),
+                        format_args!("default {module_number} is no module this engine runs: {unfit}"),
                     );
                     return Ok(Defaulted::Unfit { module: module_number });
                 }

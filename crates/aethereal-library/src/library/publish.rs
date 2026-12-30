@@ -183,7 +183,7 @@ impl Library {
                 let grouped = self.publish_group(&answering, modules, compiled, turn)?;
                 return Self::answer_group(answering, grouped, turn);
             }
-            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why}"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
         let Some(Publishing { answering, phase: PublishPhase::Compiling { compilers, compiled, .. } }) =
@@ -222,7 +222,7 @@ impl Library {
                 Err(unfit) => {
                     Self::discard_all(compiled, turn)?;
                     let module = answering.module(place);
-                    turn.log(Level::Error, format_args!("{module} is no module this engine runs: {unfit:?}"));
+                    turn.log(Level::Error, format_args!("{module} is no module this engine runs: {unfit}"));
                     return Ok(Grouped::Unfit { place });
                 }
             };

@@ -23,12 +23,18 @@
 //!
 //! Every number is little-endian, and every address is one in the guest's
 //! 32-bit memory.
+//!
+//! [`GUEST_ABI_HASH`] is one number for all of it, which a guest's module
+//! carries in its section [`ABI_SECTION`] and its host checks before it runs
+//! the module, so a guest built against other records is refused and never
+//! misread.
 
+use crate::section::Made;
 use crate::{
-    BlobId, Chain, Claim, Claimed, Due, Fault, JobId, Level, MailId, Owed, Refused, SeatNumber, Seated, Time,
-    Unreadable, Why,
+    BlobId, Chain, Claim, Claimed, Due, EngineStats, Fault, JobId, Level, MailId, Owed, Proof, RecentWire, Refused,
+    Relying, SeatNumber, Seated, Time, Unanswered, Unreadable, Upgrade, Why,
 };
-use aethereal_data::{ActorId, ActorPath, Budget, KeyName, KindId, KindName, PathSegment, Plain, from_bytes};
+use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KeyName, KindId, KindName, PathSegment, Plain, from_bytes};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -1303,10 +1309,246 @@ pub const fn why_of(code: u32) -> Option<Why> {
     }
 }
 
+/// The name of the custom section a guest's module carries its [`GUEST_ABI_HASH`] in, as eight bytes little-endian.
+pub const ABI_SECTION: &str = "aethereal.abi";
+
+/// Every export a host calls in a guest's module, or reads it through: a module that lacks one is refused.
+pub const GUEST_EXPORTS: &[&str] = &[
+    "memory",
+    "aethereal_inbox",
+    "aethereal_out",
+    "aethereal_begin",
+    "aethereal_take_in",
+    "aethereal_take_out",
+    "aethereal_turns",
+    "aethereal_pins",
+    "aethereal_end",
+    "aethereal_drop",
+    "aethereal_read_limit",
+    "aethereal_holders",
+    "aethereal_upgrade",
+    "aethereal_take_over",
+    "aethereal_reread",
+];
+
+/// What a guest and its host must agree on to read each other, as one number made when each is built: how wide each
+/// record is and what it holds, the layout of each plain type that crosses, and the exports a host calls (ADR-0015).
+pub const GUEST_ABI_HASH: u64 = ABI.hash();
+
+/// The hash the contents of a module's [`ABI_SECTION`] hold: nothing when the module has no such section, or one of
+/// another length than a hash's.
+#[must_use]
+pub fn guest_abi_hash(section: Option<&[u8]>) -> Option<u64> {
+    let bytes = section?.try_into().ok()?;
+
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// The FNV-1a hash of the bytes each record, and each code that crosses as a number, is written in, for the samples the
+/// tests below hold: what no list of names says, where each field lies and which number each case takes. A test holds
+/// it to what is written, so a field that moves within a record changes [`GUEST_ABI_HASH`] too.
+const ENCODED: u64 = 0x21c2_e688_80c2_2d8a;
+
+/// All that [`GUEST_ABI_HASH`] is made from.
+#[derive(Clone, Copy)]
+struct Abi<'a> {
+    layouts: &'a [Layout<'a>],
+    kinds: &'a [KindId],
+    exports: &'a [&'a str],
+    fault_head_bytes: usize,
+    encoded: u64,
+}
+
+/// A type written by hand as it crosses: its name, the bytes it takes, and its fields or cases in order.
+#[derive(Clone, Copy)]
+struct Layout<'a> {
+    name: &'a str,
+    /// How many bytes a record is: nought for a type that is written only as a part of one.
+    bytes: usize,
+    parts: &'a [&'a str],
+}
+
+impl Abi<'_> {
+    /// Each part folded in order, every list after its length and every text after its own, so no two lists fold alike.
+    const fn hash(&self) -> u64 {
+        let mut hash = fold_size(Fnv::new(), self.layouts.len());
+        let mut index = 0;
+        while index < self.layouts.len() {
+            let Layout { name, bytes, parts } = self.layouts[index];
+            hash = fold_texts(fold_size(fold_text(hash, name), bytes), parts);
+            index += 1;
+        }
+        hash = fold_size(hash, self.kinds.len());
+        let mut index = 0;
+        while index < self.kinds.len() {
+            hash = hash.bytes(&self.kinds[index].plain_bytes());
+            index += 1;
+        }
+        hash = fold_size(fold_texts(hash, self.exports), self.fault_head_bytes);
+
+        hash.bytes(&self.encoded.to_le_bytes()).finish()
+    }
+}
+
+/// A size folded as eight bytes, so a guest's 32-bit build and its host's fold it alike.
+const fn fold_size(hash: Fnv, size: usize) -> Fnv {
+    hash.bytes(&(size as u64).to_le_bytes())
+}
+
+const fn fold_text(hash: Fnv, text: &str) -> Fnv {
+    fold_size(hash, text.len()).bytes(text.as_bytes())
+}
+
+const fn fold_texts(hash: Fnv, texts: &[&str]) -> Fnv {
+    let mut hash = fold_size(hash, texts.len());
+    let mut index = 0;
+    while index < texts.len() {
+        hash = fold_text(hash, texts[index]);
+        index += 1;
+    }
+
+    hash
+}
+
+/// The [`Layout`] of a struct, each of its fields listed: a field added, taken away or renamed stops the build here,
+/// until it is listed, and written in a sample of [`ENCODED`].
+macro_rules! fields {
+    ($name:ident { $($field:tt),+ $(,)? }, $bytes:expr) => {{
+        const _: fn(&$name) = |listed| {
+            let $name { $($field: _),+ } = listed;
+        };
+
+        Layout { name: stringify!($name), bytes: $bytes, parts: &[$(stringify!($field)),+] }
+    }};
+}
+
+/// The [`Layout`] of an enum, each of its cases listed, as [`fields!`] lists a struct's fields.
+macro_rules! cases {
+    ($name:ident { $($case:ident),+ $(,)? }) => {{
+        const _: fn(&$name) = |listed| match listed {
+            $($name::$case { .. })|+ => (),
+        };
+
+        Layout { name: stringify!($name), bytes: 0, parts: &[$(stringify!($case)),+] }
+    }};
+}
+
+/// The plain types that cross and have no name of their own, as the one kind that holds them all: its id is made from
+/// the layout of each, and of all they hold.
+#[derive(Plain)]
+#[kind(name = "aether.actor.crossing")]
+struct Crossing {
+    made: Vec<Made>,
+    naming: Naming,
+    born: Born,
+    taken_over: TakenOver,
+    waited: Vec<Waited>,
+    reread: Reread,
+    spawning: Spawning,
+}
+
+/// The ABI as this build has it.
+const ABI: Abi<'static> = Abi {
+    layouts: &[
+        fields!(ItemHead { handed, source, chain, len }, ItemHead::BYTES),
+        fields!(
+            OutHead {
+                ran,
+                stopped,
+                turns_at,
+                sends_at,
+                lines_at,
+                spawns_at,
+                stood_at,
+                watches_at,
+                pins_at,
+                pins,
+                refs_at,
+                refs,
+                holders_at,
+                holders,
+                unread_at,
+                unread,
+            },
+            OutHead::BYTES
+        ),
+        fields!(
+            TurnEnds { sends, lines, spawns, stood, watches, claims, holds, stages, jobs, cancels },
+            TurnEnds::BYTES
+        ),
+        fields!(SendRecord { by, to, kind, bytes, request }, SendRecord::BYTES),
+        fields!(LineRecord { by, level, text }, LineRecord::BYTES),
+        fields!(SpawnRecord { by, kind, key, seat }, SpawnRecord::BYTES),
+        fields!(StoodRecord { me, above, held }, StoodRecord::BYTES),
+        fields!(WatchRecord { by, of }, WatchRecord::BYTES),
+        fields!(ClaimRecord { 0 }, ClaimRecord::BYTES),
+        fields!(HoldRecord { answer }, HoldRecord::BYTES),
+        fields!(StageRecord { by, asked }, StageRecord::BYTES),
+        fields!(JobRecord { by, count, kind, answer, job, context }, JobRecord::BYTES),
+        fields!(CancelRecord { job }, CancelRecord::BYTES),
+        fields!(PinRecord { blob, by }, PinRecord::BYTES),
+        fields!(RefRecord { send, at }, RefRecord::BYTES),
+        fields!(HolderRecord { owed, by }, HolderRecord::BYTES),
+        fields!(UnreadRecord { turn, reason }, UnreadRecord::BYTES),
+        fields!(Relying { kind, answer }, Relying::BYTES),
+        fields!(Span { at, len }, 0),
+        fields!(Seated { id, seat }, 0),
+        fields!(Chain { root, depth }, 0),
+        fields!(MailId { sender, count }, 0),
+        fields!(Claim { by, ticket, what }, 0),
+        fields!(Owed { holder, asker, request }, 0),
+        cases!(Handed { Mail, Asks, Answer, Unanswered, Ended }),
+        cases!(Gone { Closed, Failed, Earlier }),
+        cases!(Stopped { No, Failed, Closed }),
+        cases!(Requesting { Not, Replies, Asks, Answers }),
+        cases!(Keying { Singleton, Keyed }),
+        cases!(Staging { Subscribe, Unsubscribe, Quit, Unsent }),
+        cases!(Kept { Here, Out, Elsewhere }),
+        cases!(Due { Never, Before }),
+        cases!(Claimed { Took, TookConfig, Gave, Carried, Configured }),
+        cases!(Level { Debug, Info, Warn, Error }),
+        cases!(Unreadable { Malformed, Limit, Refused }),
+        cases!(Why { Closed, Faulted }),
+        cases!(Proof { Kept, Unkept, Ended }),
+        cases!(Upgrade { Now, Later }),
+        cases!(Refused {
+            KeyTaken,
+            TooDeep,
+            Began,
+            NoRoom,
+            NotMade,
+            Waiting,
+            Unstaged,
+            Missing,
+            Incompatible,
+            NoHead,
+            Nonconforming,
+            Config,
+            Unplaced,
+            NotPublisher,
+            Twice,
+            Dependents,
+        }),
+    ],
+    kinds: &[
+        KindId::of::<Fault>(),
+        KindId::of::<Unreadable>(),
+        KindId::of::<Unanswered>(),
+        KindId::of::<Level>(),
+        KindId::of::<EngineStats>(),
+        KindId::of::<RecentWire>(),
+        KindId::of::<Crossing>(),
+    ],
+    exports: GUEST_EXPORTS,
+    fault_head_bytes: FAULT_HEAD_BYTES,
+    encoded: ENCODED,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aethereal_data::Kind;
+    use alloc::collections::BTreeSet;
 
     /// A reason that holds bytes, so where its name ends and they begin is read.
     #[derive(Debug, PartialEq, Plain)]
@@ -1342,5 +1584,215 @@ mod tests {
         long[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
 
         assert_eq!((fault_at(&forged), fault_at(&long)), (None, None));
+    }
+
+    /// The id of an actor no other of the samples names.
+    const fn seated(number: u64) -> Seated {
+        Seated { id: ActorId::new(number), seat: SeatNumber::new(number + 1) }
+    }
+
+    /// Every case of each record, and of each code that crosses as a number, as it is written, one after another: no
+    /// two fields of a record hold the same number, so two that change places are written otherwise.
+    fn encoded() -> Vec<u8> {
+        let (kind, answer) = (KindId::of::<Fault>(), KindId::of::<Unreadable>());
+        let (by, of) = (seated(11), seated(21));
+        let due = Due::Before(Time::from_nanos(31));
+        let (span, other) = (Span { at: 41, len: 42 }, Span { at: 43, len: 44 });
+        let mail = MailId { sender: ActorId::new(51), count: 52 };
+        let mut out = Vec::new();
+
+        let handed = [
+            Handed::Mail { kind },
+            Handed::Asks { kind, request: 61, due },
+            Handed::Answer { kind, request: 61, context: 62, due },
+            Handed::Unanswered { answer, request: 61, context: 62, due: Due::Never },
+            Handed::Ended(Gone::Closed),
+            Handed::Ended(Gone::Failed),
+            Handed::Ended(Gone::Earlier),
+        ];
+        for handed in handed {
+            let head = ItemHead { handed, source: by, chain: Chain { root: mail, depth: 71 }, len: 72 };
+            out.extend(head.to_bytes());
+        }
+
+        for stopped in [Stopped::No, Stopped::Failed { fault: span }, Stopped::Closed] {
+            let head = OutHead {
+                ran: 81,
+                stopped,
+                turns_at: 82,
+                sends_at: 83,
+                lines_at: 84,
+                spawns_at: 85,
+                stood_at: 86,
+                watches_at: 87,
+                pins_at: 88,
+                pins: 89,
+                refs_at: 90,
+                refs: 91,
+                holders_at: 92,
+                holders: 93,
+                unread_at: 94,
+                unread: 95,
+            };
+            let mut written = [0; OutHead::BYTES];
+            head.write_over(&mut written);
+            out.extend(written);
+        }
+
+        let ends = TurnEnds {
+            sends: 101,
+            lines: 102,
+            spawns: 103,
+            stood: 104,
+            watches: 105,
+            claims: 106,
+            holds: 107,
+            stages: 108,
+            jobs: 109,
+            cancels: 110,
+        };
+        out.extend(ends.to_bytes());
+
+        let requests = [
+            Requesting::Not,
+            Requesting::Replies,
+            Requesting::Asks { answer, context: other, due },
+            Requesting::Answers { request: 111 },
+        ];
+        for request in requests {
+            out.extend(SendRecord { by, to: of, kind, bytes: span, request }.to_bytes());
+        }
+
+        for level in [Level::Debug, Level::Info, Level::Warn, Level::Error] {
+            out.extend(LineRecord { by, level, text: span }.to_bytes());
+        }
+        for key in [Keying::Singleton, Keying::Keyed(span)] {
+            out.extend(SpawnRecord { by, kind, key, seat: SeatNumber::new(121) }.to_bytes());
+        }
+        for held in [Kept::Here { handle: 122 }, Kept::Out { state: span }, Kept::Elsewhere] {
+            out.extend(StoodRecord { me: by, above: of, held }.to_bytes());
+        }
+        out.extend(WatchRecord { by, of }.to_bytes());
+
+        let claims =
+            [Claimed::Took, Claimed::TookConfig, Claimed::Gave, Claimed::Carried { send: 131 }, Claimed::Configured];
+        for what in claims {
+            out.extend(ClaimRecord(Claim { by, ticket: 132, what }).to_bytes());
+        }
+        out.extend(HoldRecord { answer }.to_bytes());
+        out.extend(HolderRecord { owed: Owed { holder: by, asker: of, request: 133 }, by: -134 }.to_bytes());
+
+        let asks = [
+            Staging::Subscribe(kind),
+            Staging::Unsubscribe(kind),
+            Staging::Quit,
+            Staging::Unsent { bytes: 141, most: 142 },
+        ];
+        for asked in asks {
+            out.extend(StageRecord { by, asked }.to_bytes());
+        }
+        out.extend(JobRecord { by, count: 143, kind, answer, job: span, context: other }.to_bytes());
+        out.extend(CancelRecord { job: JobId::new(mail) }.to_bytes());
+
+        let blob = BlobId::new(151, 152);
+        out.extend(PinRecord { blob, by: -153 }.to_bytes());
+        out.extend(RefRecord { send: 154, at: 155 }.to_bytes());
+        write_carried(&mut out, &[156, 157], [blob]);
+
+        let unread = [Unreadable::Malformed, Unreadable::Limit { requested: 161, remaining: 162 }, Unreadable::Refused];
+        for reason in unread {
+            out.extend(UnreadRecord { turn: 163, reason }.to_bytes());
+        }
+        out.extend(Relying::told(kind).to_bytes());
+        out.extend(Relying::answered(kind, &[answer]).to_bytes());
+
+        let fault = Fault::bare::<Overdrawn>();
+        write_fault(&mut out, &fault);
+        let name = Overdrawn::NAME;
+        let refusals = [
+            Refused::KeyTaken,
+            Refused::TooDeep,
+            Refused::Began(fault),
+            Refused::NoRoom,
+            Refused::NotMade,
+            Refused::Waiting,
+            Refused::Unstaged(kind),
+            Refused::Missing(name.clone()),
+            Refused::Incompatible(name.clone()),
+            Refused::NoHead,
+            Refused::Nonconforming,
+            Refused::Config,
+            Refused::Unplaced,
+            Refused::NotPublisher,
+            Refused::Twice(name),
+            Refused::Dependents(Vec::new()),
+        ];
+        out.extend(refusals.iter().flat_map(|refused| refusal(refused).to_le_bytes()));
+        out.extend([Why::Closed, Why::Faulted].into_iter().flat_map(|why| why_code(why).to_le_bytes()));
+        out.extend([Proof::Kept, Proof::Unkept, Proof::Ended].into_iter().flat_map(|proof| proof.code().to_le_bytes()));
+
+        out
+    }
+
+    #[test]
+    fn the_abi_hash_holds_how_every_record_is_written() {
+        // Catches a field moved within a record of the same size, or a case given another number, that leaves the hash
+        // as it was, so a host takes a guest whose records it misreads.
+        // Tripwire: the hash of what the records are written as. When it fails, write the hash it read in `ENCODED`:
+        // every guest built before is then refused, and built again.
+        let written = Fnv::new().bytes(&encoded()).finish();
+
+        assert_eq!(written, ENCODED, "the records are written otherwise: ENCODED is {written:#018x}");
+    }
+
+    #[test]
+    fn the_abi_hash_changes_with_each_thing_it_is_made_from() {
+        // Catches a part of the ABI left out of the fold, or folded so that two ABIs share a hash: a guest built before
+        // that part changed would run.
+        let mut hashes = BTreeSet::from([0, GUEST_ABI_HASH]);
+        let mut changed = 0;
+        let mut change = |abi: Abi<'_>| {
+            changed += 1;
+            assert!(hashes.insert(abi.hash()), "the {changed}th change leaves the hash as another ABI's");
+        };
+
+        for (index, layout) in ABI.layouts.iter().enumerate() {
+            let others = [
+                Layout { name: "Other", ..*layout },
+                Layout { bytes: layout.bytes + 8, ..*layout },
+                Layout { parts: &layout.parts[1..], ..*layout },
+            ];
+            for other in others {
+                let mut layouts = ABI.layouts.to_vec();
+                layouts[index] = other;
+                change(Abi { layouts: &layouts, ..ABI });
+            }
+        }
+        for index in 0..ABI.kinds.len() {
+            let mut kinds = ABI.kinds.to_vec();
+            kinds[index] = KindId::of::<Overdrawn>();
+            change(Abi { kinds: &kinds, ..ABI });
+        }
+        for index in 0..ABI.exports.len() {
+            let mut exports = ABI.exports.to_vec();
+            exports.remove(index);
+            change(Abi { exports: &exports, ..ABI });
+        }
+        change(Abi { fault_head_bytes: ABI.fault_head_bytes + 4, ..ABI });
+        change(Abi { encoded: !ABI.encoded, ..ABI });
+
+        assert_eq!(ABI.hash(), GUEST_ABI_HASH, "a running program folds what the build did");
+    }
+
+    #[test]
+    fn a_section_of_another_length_holds_no_abi_hash() {
+        // Catches a hash read from the front of a longer section, two modules' linked into one, or a short one padded.
+        let hash = GUEST_ABI_HASH.to_le_bytes();
+        let doubled = [hash, hash].concat();
+
+        assert_eq!(guest_abi_hash(Some(&hash)), Some(GUEST_ABI_HASH));
+        assert_eq!(guest_abi_hash(Some(&doubled)), None);
+        assert_eq!(guest_abi_hash(Some(&hash[..7])), None);
+        assert_eq!(guest_abi_hash(None), None);
     }
 }

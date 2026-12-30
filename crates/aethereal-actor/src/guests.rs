@@ -15,6 +15,8 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
+use core::error::Error;
+use core::fmt;
 
 /// A guest module compiled by a [`Guests`] host, ready to be committed under a blob's id without compiling again
 /// (ADR-0015, ADR-0018).
@@ -349,4 +351,35 @@ pub enum Unfit {
     Unexported(Str),
     /// It imports what the host does not give.
     Unlinked(Str),
+    /// It was built against another guest ABI than its host's, so each would misread the other's records: `guest` is
+    /// the hash its [`ABI_SECTION`](crate::ABI_SECTION) holds, none when it has no such section or one that holds no
+    /// hash, and `host` its host's [`GUEST_ABI_HASH`](crate::GUEST_ABI_HASH) (ADR-0015).
+    AbiMismatch { guest: Option<u64>, host: u64 },
 }
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRuntime => f.write_str("the engine runs no guests"),
+            Self::Uncompiled(why) => write!(f, "the module does not compile: {why}"),
+            Self::Undeclared => f.write_str("the module has no section 'aethereal.declared' that reads back"),
+            Self::Misstated(name) => {
+                write!(f, "the module states {} with a state of another layout than its id's", name.as_str())
+            }
+            Self::Unexported(name) => write!(f, "the module lacks the export '{name}'"),
+            Self::Unlinked(why) => write!(f, "the module imports what the host does not give: {why}"),
+            Self::AbiMismatch { guest: Some(guest), host } => write!(
+                f,
+                "the module was built against guest ABI 0x{guest:016x}, and its host runs 0x{host:016x}: rebuild the \
+                 guest against the current aethereal-actor"
+            ),
+            Self::AbiMismatch { guest: None, host } => write!(
+                f,
+                "the module holds no guest ABI hash in a section 'aethereal.abi', and its host runs 0x{host:016x}: \
+                 rebuild the guest against the current aethereal-actor"
+            ),
+        }
+    }
+}
+
+impl Error for Unfit {}

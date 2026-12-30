@@ -2025,9 +2025,9 @@ pub(crate) fn sent_proves(calls: &Calls, item: u32, source: ActorId, relying: &[
 }
 
 /// Exports the calls a guest's host makes, for the actor types listed, imports the calls out it makes of its host,
-/// and writes the section that declares them (ADR-0015). A guest's crate calls it once, at its root. Built for
-/// anything but WebAssembly, it emits nothing, so a native program can name the guest's types and spawn them from
-/// its blob.
+/// and writes the section that declares them and the one that says which ABI they were built against (ADR-0015). A
+/// guest's crate calls it once, at its root. Built for anything but WebAssembly, it emits nothing, so a native program
+/// can name the guest's types and spawn them from its blob.
 #[macro_export]
 macro_rules! guest {
     ($($actor:ty),+ $(,)?) => {
@@ -2044,6 +2044,10 @@ macro_rules! guest {
             #[unsafe(link_section = "aethereal.declared")]
             #[used]
             static SECTION: [u8; LEN] = $crate::section::bytes::<LEN, ROOM>(TYPES);
+            // The name is `ABI_SECTION`'s, written out as the attribute takes only a literal.
+            #[unsafe(link_section = "aethereal.abi")]
+            #[used]
+            static ABI: [u8; 8] = $crate::GUEST_ABI_HASH.to_le_bytes();
             static MADE: &[$crate::guest::Type] = &[$($crate::guest::Type::of::<$actor>()),+];
 
             #[link(wasm_import_module = "aethereal")]

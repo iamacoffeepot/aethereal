@@ -1,4 +1,5 @@
 use super::*;
+use crate::wasm::{Origin as LoadedFrom, Scratch};
 
 /// The path of the librarian root.
 fn librarian() -> ActorPath {
@@ -565,7 +566,7 @@ fn code_whose_section_misstates_a_state_is_refused_where_it_is_put() {
         panic!("one is not zero");
     };
     let mut engine = Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::new(Runtime::default())).ready();
-    let Some(declared) = declared_section(ECHO) else {
+    let Some(declared) = custom_section(ECHO, section::NAME) else {
         panic!("the echo guest declares what it makes");
     };
     let Ok(mut made) = section::read(declared, &mut Budget::new(1 << 20)) else {
@@ -580,14 +581,73 @@ fn code_whose_section_misstates_a_state_is_refused_where_it_is_put() {
         panic!("a section encodes");
     };
 
-    let refused = engine.put_code(redeclared(ECHO, &section)).err();
+    let refused = engine.put_code(prefixed(ECHO, section::NAME, &section)).err();
 
     assert_eq!(refused, Some(CodeRefused::Unfit(Unfit::Misstated(misstated))));
 }
 
-/// `code`, with a section `aethereal.declared` of `section` before its own, which its host reads in its place.
-fn redeclared(code: &[u8], section: &[u8]) -> Vec<u8> {
-    let name = section::NAME.as_bytes();
+/// Why `runtime` refuses the code `bytes`: nothing when it takes it.
+fn unfit(runtime: &Runtime, bytes: &[u8]) -> Option<Unfit> {
+    Guests::compile(runtime, bytes).err()
+}
+
+/// The echo guest without its section `aethereal.abi`: its name is written over with another's of the same length.
+fn unhashed() -> Vec<u8> {
+    let named = wasmparser::Parser::new(0).parse_all(ECHO).find_map(|payload| match payload {
+        Ok(wasmparser::Payload::CustomSection(custom)) if custom.name() == ABI_SECTION => Some(custom.data_offset()),
+        _ => None,
+    });
+    let Some(data_at) = named else {
+        panic!("the echo guest carries its ABI's hash");
+    };
+    let name_at = data_at - ABI_SECTION.len();
+    let mut code = ECHO.to_vec();
+    code[name_at] = b'_';
+
+    code
+}
+
+#[test]
+fn code_of_another_abi_is_refused_and_says_which() {
+    // Catches a host that runs a guest whose records it would misread: one built before the hash was carried, one of
+    // another hash, and one whose section is no hash, read as if it were.
+    let runtime = Runtime::default();
+    let host = GUEST_ABI_HASH;
+    let stale = prefixed(ECHO, ABI_SECTION, &(!host).to_le_bytes());
+    let short = prefixed(ECHO, ABI_SECTION, &host.to_le_bytes()[..7]);
+    let long = prefixed(ECHO, ABI_SECTION, &[host.to_le_bytes(), host.to_le_bytes()].concat());
+
+    assert_eq!(unfit(&runtime, ECHO), None);
+    assert_eq!(unfit(&runtime, &unhashed()), Some(Unfit::AbiMismatch { guest: None, host }));
+    assert_eq!(unfit(&runtime, &stale), Some(Unfit::AbiMismatch { guest: Some(!host), host }));
+    assert_eq!(unfit(&runtime, &short), Some(Unfit::AbiMismatch { guest: None, host }));
+    assert_eq!(unfit(&runtime, &long), Some(Unfit::AbiMismatch { guest: None, host }));
+}
+
+#[test]
+fn code_of_another_abi_kept_compiled_on_disk_is_refused() {
+    // Catches the check made only of code compiled now: a stale guest an earlier launch left compiled in the cache
+    // would load from there and run.
+    let host = GUEST_ABI_HASH;
+    let stale = prefixed(ECHO, ABI_SECTION, &(!host).to_le_bytes());
+
+    let scratch = Scratch::new("stale-guests");
+    let launch = || Runtime::with_cache_dir(PathBuf::from(scratch.setting()));
+    let earlier = launch();
+    let (engine, disk) = earlier.compiler();
+    assert!(compile(engine, disk, &stale).is_ok(), "the stale guest compiles");
+
+    let fresh = launch();
+    let (engine, disk) = fresh.compiler();
+    let loaded = compile(engine, disk, &stale).map(|(_, origin)| origin);
+    assert!(matches!(loaded, Ok(LoadedFrom::Loaded)), "the stale guest is in the cache: {loaded:?}");
+
+    assert_eq!(unfit(&fresh, &stale), Some(Unfit::AbiMismatch { guest: Some(!host), host }));
+}
+
+/// `code`, with a section `name` of `section` before its own, which its host reads in its place.
+fn prefixed(code: &[u8], name: &str, section: &[u8]) -> Vec<u8> {
+    let name = name.as_bytes();
     let payload: Vec<u8> =
         leb(name.len()).into_iter().chain(name.iter().copied()).chain(section.iter().copied()).collect();
     let (header, sections) = code.split_at(8);

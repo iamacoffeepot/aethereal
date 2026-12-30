@@ -134,6 +134,7 @@ pub use portable::{
 pub use publisher::Publisher;
 #[cfg(feature = "std")]
 pub use randomness::{DRAWN_BYTES, Draw, Drawn, Randomness, Unfilled};
+pub use records::{ABI_SECTION, GUEST_ABI_HASH, GUEST_EXPORTS, guest_abi_hash};
 pub use reference::{ActorRef, ErasedActorRef, Findable, ProtocolRef, Proven, Reachable, Reaches, Watchable};
 pub use relied::{
     AnsweredWith, HeldBy, HolderSet, LiveGuest, Proof, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied,

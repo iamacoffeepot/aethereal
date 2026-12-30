@@ -102,8 +102,9 @@ fn manifest_slug_version_and_crate_dir_validation_rejects_unsafe_values() {
 #[cfg(feature = "inspect")]
 mod inspect_tests {
     use super::*;
-    use crate::{CapabilityTier, InspectError, REQUIRED_GUEST_EXPORTS, inspect_bloom, inspect_wasm};
+    use crate::{CapabilityTier, InspectError, inspect_bloom, inspect_wasm};
     use aethereal_actor::section::{self, Depended, Key, Made, Segment, Spawned, Turns};
+    use aethereal_actor::{ABI_SECTION, GUEST_ABI_HASH, GUEST_EXPORTS};
     use aethereal_data::{KindId, Schema, SchemaNodes, to_bytes};
     use alloc::vec::Vec;
 
@@ -129,8 +130,27 @@ mod inspect_tests {
         out.extend_from_slice(payload);
     }
 
-    /// Builds a minimal valid WebAssembly binary exposing every required guest export and carrying `declared_section`.
+    /// Appends the custom section (id=0) `name` holding `data` to `out`.
+    fn push_custom(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+        let mut custom = Vec::new();
+        push_leb(&mut custom, name.len());
+        custom.extend_from_slice(name.as_bytes());
+        custom.extend_from_slice(data);
+        push_section(out, 0, &custom);
+    }
+
+    /// Builds a minimal valid WebAssembly binary of this build's guest ABI, exposing every required guest export and
+    /// carrying `declared_section`.
     fn build_synthetic_guest_wasm(declared_section: Option<&[u8]>, omit_export: Option<&str>) -> Vec<u8> {
+        build_guest_wasm_of_abi(Some(&GUEST_ABI_HASH.to_le_bytes()), declared_section, omit_export)
+    }
+
+    /// Builds what [`build_synthetic_guest_wasm`] does, carrying `abi_section` as its ABI's hash.
+    fn build_guest_wasm_of_abi(
+        abi_section: Option<&[u8]>,
+        declared_section: Option<&[u8]>,
+        omit_export: Option<&str>,
+    ) -> Vec<u8> {
         let mut wasm = b"\0asm\x01\0\0\0".to_vec();
 
         // Type section (id=1): 1 func type `() -> ()`.
@@ -141,8 +161,7 @@ mod inspect_tests {
         push_section(&mut wasm, 5, &[1, 0x00, 1]);
 
         // Export section (id=7): memory + every required guest function export.
-        let exports: Vec<&str> =
-            REQUIRED_GUEST_EXPORTS.iter().copied().filter(|&name| Some(name) != omit_export).collect();
+        let exports: Vec<&str> = GUEST_EXPORTS.iter().copied().filter(|&name| Some(name) != omit_export).collect();
         let mut export_payload = Vec::new();
         push_leb(&mut export_payload, exports.len());
         for name in exports {
@@ -161,14 +180,11 @@ mod inspect_tests {
         // Code section (id=10): 1 empty function body (`0 locals, end`).
         push_section(&mut wasm, 10, &[1, 2, 0, 0x0b]);
 
-        // Custom section (id=0): `aethereal.declared`.
+        if let Some(data) = abi_section {
+            push_custom(&mut wasm, ABI_SECTION, data);
+        }
         if let Some(data) = declared_section {
-            let mut custom = Vec::new();
-            let name = section::NAME.as_bytes();
-            push_leb(&mut custom, name.len());
-            custom.extend_from_slice(name);
-            custom.extend_from_slice(data);
-            push_section(&mut wasm, 0, &custom);
+            push_custom(&mut wasm, section::NAME, data);
         }
 
         wasm
@@ -306,6 +322,26 @@ mod inspect_tests {
 
         let no_section = build_synthetic_guest_wasm(None, None);
         assert_eq!(inspect_wasm(&no_section), Err(InspectError::MissingDeclaredSection));
+    }
+
+    #[test]
+    fn static_inspector_refuses_a_guest_of_another_abi() {
+        // Catches a stale bundle passing review and failing only as its host runs it, and a module that also lacks an
+        // export the ABI has since gained reported by that export and not by its age.
+        let section = declared_bytes("bloomery.neon_pong", &["aether.render"]);
+        let host = GUEST_ABI_HASH;
+        let inspected = |abi: Option<&[u8]>, omit_export| {
+            inspect_wasm(&build_guest_wasm_of_abi(abi, Some(&section), omit_export)).err()
+        };
+
+        let stale = (!host).to_le_bytes();
+        assert_eq!(inspected(None, None), Some(InspectError::AbiMismatch { guest: None, host }));
+        assert_eq!(inspected(Some(&stale), None), Some(InspectError::AbiMismatch { guest: Some(!host), host }));
+        assert_eq!(inspected(Some(&stale[..7]), None), Some(InspectError::AbiMismatch { guest: None, host }));
+        assert_eq!(
+            inspected(Some(&stale), Some("aethereal_reread")),
+            Some(InspectError::AbiMismatch { guest: Some(!host), host })
+        );
     }
 }
 
