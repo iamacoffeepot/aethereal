@@ -26,7 +26,7 @@ const VALID_STAGE_METHODS: &[&str] = &[
     "on_unpin",
 ];
 
-pub(crate) struct StageArgs {
+pub struct StageArgs {
     label: LitStr,
     input: Option<Type>,
     probe_pin: bool,
@@ -130,7 +130,7 @@ impl Parse for StageArgs {
     }
 }
 
-pub(crate) fn expand(args: StageArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
+pub fn expand(args: StageArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
     if item.trait_.is_some() {
         return Err(syn::Error::new(
             item.impl_token.span(),
@@ -237,21 +237,24 @@ fn inject_with_stage(attr: &mut Attribute, stage_module_path: &Path) -> syn::Res
             let mut entries = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
             let mut found_with = false;
             for entry in &mut entries {
-                if let Meta::List(with_list) = entry
-                    && with_list.path.is_ident("with")
-                {
-                    found_with = true;
-                    let mut paths = with_list.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
-                    let already_present = paths.iter().any(|existing| {
-                        let norm = normalize_path(existing);
-                        norm == target_str || existing.segments.last().is_some_and(|seg| seg.ident == "stage")
-                    });
-                    if !already_present {
-                        paths.push(stage_module_path.clone());
-                        with_list.tokens = quote!(#paths);
-                    }
-                    break;
+                let Meta::List(with_list) = entry else {
+                    continue;
+                };
+                if !with_list.path.is_ident("with") {
+                    continue;
                 }
+
+                found_with = true;
+                let mut paths = with_list.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
+                let already_present = paths.iter().any(|existing| {
+                    let norm = normalize_path(existing);
+                    norm == target_str || existing.segments.last().is_some_and(|seg| seg.ident == "stage")
+                });
+                if !already_present {
+                    paths.push(stage_module_path.clone());
+                    with_list.tokens = quote!(#paths);
+                }
+                break;
             }
             if !found_with {
                 entries.push(syn::parse_quote!(with(#stage_module_path)));

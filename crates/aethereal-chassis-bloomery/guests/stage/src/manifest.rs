@@ -7,6 +7,7 @@
 //! module, cross-checking every declared stage against `aethereal.declared`.
 
 use crate::{AssetBundleKind, FileExtension, Stage, ViewerMatcher, ViewerOrigin, ViewerSpec};
+use aethereal_actor::section as declared;
 use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Blob, Head, Ref, Symbol};
 use aethereal_bloomery_program::{WasmError, read_wasm_section};
 use aethereal_data::{Budget, DecodeError, FixedStr, IntoKinds, Kind, KindKey, KindName, Plain, Str, from_bytes};
@@ -91,17 +92,20 @@ mod sealed {
     pub trait StageInputFormSealed {}
 
     impl StageInputFormSealed for () {}
+
     impl<K: Kind> StageInputFormSealed for (K,) {}
+
     impl<T: AssetBundleInput> StageInputFormSealed for AssetBundle<T> {}
+
     impl<T: ExtensionInput> StageInputFormSealed for Extension<T> {}
 }
 
 /// Maps `<T as IntoKinds>::Kinds` onto its compile-time [`StageInputSpec`] (mirroring
 /// `aethereal_bloomery_reactor::ConfigForm`):
 /// - `type Input = ();` -> [`StageInputSpec::Standalone`]
-/// - `type Input = MyBlob;` (any `Kind`) -> [`StageInputSpec::BlobKind(MyBlob::KEY)`]
-/// - `type Input = AssetBundle<MyBundle>;` -> [`StageInputSpec::AssetBundle(MyBundle::BUNDLE_KIND)`]
-/// - `type Input = Extension<MyExt>;` -> [`StageInputSpec::Extension(MyExt::EXTENSION)`]
+/// - `type Input = MyBlob;` (any `Kind`) -> `StageInputSpec::BlobKind(MyBlob::KEY)`
+/// - `type Input = AssetBundle<MyBundle>;` -> `StageInputSpec::AssetBundle(MyBundle::BUNDLE_KIND)`
+/// - `type Input = Extension<MyExt>;` -> `StageInputSpec::Extension(MyExt::EXTENSION)`
 pub trait StageInputForm: sealed::StageInputFormSealed {
     /// Compile-time input trigger written into `bloomery.stages`.
     const SPEC: StageInputSpec;
@@ -251,17 +255,13 @@ impl fmt::Display for StageManifestError {
                 write!(f, "`{STAGE_SECTION_NAME}` declares stage `{actor_kind}` more than once")
             }
             Self::MissingDeclaredSection => {
-                write!(f, "stage wasm module is missing `{}` section", aethereal_actor::section::NAME)
+                write!(f, "stage wasm module is missing `{}` section", declared::NAME)
             }
             Self::InvalidDeclaredSection => {
-                write!(f, "stage wasm module has an invalid `{}` section", aethereal_actor::section::NAME)
+                write!(f, "stage wasm module has an invalid `{}` section", declared::NAME)
             }
             Self::UndeclaredActor { actor_kind } => {
-                write!(
-                    f,
-                    "stage `{actor_kind}` in `{STAGE_SECTION_NAME}` is not exported in `{}`",
-                    aethereal_actor::section::NAME
-                )
+                write!(f, "stage `{actor_kind}` in `{STAGE_SECTION_NAME}` is not exported in `{}`", declared::NAME)
             }
         }
     }
@@ -288,12 +288,12 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
         return Err(StageManifestError::EmptyBundle);
     }
 
-    let declared_bytes = read_wasm_section(wasm, aethereal_actor::section::NAME)
+    let declared_bytes = read_wasm_section(wasm, declared::NAME)
         .map_err(StageManifestError::Wasm)?
         .ok_or(StageManifestError::MissingDeclaredSection)?;
     let mut declared_budget = Budget::new(declared_bytes.len().saturating_mul(BYTES_PER_WRITTEN).max(4096));
-    let declared_actors = aethereal_actor::section::read(declared_bytes, &mut declared_budget)
-        .map_err(|_| StageManifestError::InvalidDeclaredSection)?;
+    let declared_actors =
+        declared::read(declared_bytes, &mut declared_budget).map_err(|_| StageManifestError::InvalidDeclaredSection)?;
     let declared_names: BTreeSet<&str> = declared_actors.iter().map(|made| made.name.as_str()).collect();
 
     let mut seen = BTreeSet::new();
@@ -544,6 +544,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
+
     crate::stages!(StandaloneStage);
 
     #[actor(with(crate::stage))]
@@ -570,6 +571,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
+
     crate::stages!(SculptStage);
 
     #[actor(with(crate::stage))]
@@ -596,6 +598,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
+
     crate::stages!(CharStage);
 
     #[actor(with(crate::stage))]
@@ -621,6 +624,7 @@ mod tests {
             Str::from_static(Self::LABEL)
         }
     }
+
     crate::stages!(WgslStage);
 
     #[actor(with(crate::stage))]
@@ -632,7 +636,7 @@ mod tests {
 
     fn write_leb128(mut value: usize, out: &mut Vec<u8>) {
         loop {
-            let mut byte = (value & 0x7f) as u8;
+            let mut byte = (value & 0x7f).to_le_bytes()[0];
             value >>= 7;
             if value != 0 {
                 byte |= 0x80;
@@ -672,8 +676,6 @@ mod tests {
             &section::DeclaredStage::of::<CharStage>(),
             &section::DeclaredStage::of::<WgslStage>(),
         ];
-        assert!(section::distinct(STAGES));
-        assert!(section::valid(STAGES));
         const STAGE_LEN: usize = section::len(STAGES);
         const STAGE_BYTES: [u8; STAGE_LEN] = section::bytes::<STAGE_LEN>(STAGES);
 
@@ -683,14 +685,13 @@ mod tests {
             Declared::of::<CharStage>(),
             Declared::of::<WgslStage>(),
         ];
-        const ROOM: usize = aethereal_actor::section::room(ACTORS);
-        const DECL_LEN: usize = aethereal_actor::section::len::<ROOM>(ACTORS);
-        const DECL_BYTES: [u8; DECL_LEN] = aethereal_actor::section::bytes::<DECL_LEN, ROOM>(ACTORS);
+        const ROOM: usize = declared::room(ACTORS);
+        const DECL_LEN: usize = declared::len::<ROOM>(ACTORS);
+        const DECL_BYTES: [u8; DECL_LEN] = declared::bytes::<DECL_LEN, ROOM>(ACTORS);
 
-        let wasm = minimal_wasm_with_sections(&[
-            (aethereal_actor::section::NAME, &DECL_BYTES),
-            (STAGE_SECTION_NAME, &STAGE_BYTES),
-        ]);
+        assert!(section::distinct(STAGES));
+        assert!(section::valid(STAGES));
+        let wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &STAGE_BYTES)]);
         let parsed = read_stage_manifest(&wasm).expect("valid stage bundle manifest");
         assert_eq!(parsed.stages.len(), 4);
 
@@ -724,6 +725,11 @@ mod tests {
         const STAGE_LEN: usize = section::len(STAGES);
         const STAGE_BYTES: [u8; STAGE_LEN] = section::bytes::<STAGE_LEN>(STAGES);
 
+        const ONLY_ONE: &[&Declared] = &[Declared::of::<StandaloneStage>()];
+        const ROOM: usize = declared::room(ONLY_ONE);
+        const DECL_LEN: usize = declared::len::<ROOM>(ONLY_ONE);
+        const DECL_BYTES: [u8; DECL_LEN] = declared::bytes::<DECL_LEN, ROOM>(ONLY_ONE);
+
         // Missing bloomery.stages section.
         let empty_wasm = minimal_wasm_with_sections(&[]);
         assert_eq!(read_stage_manifest(&empty_wasm), Err(StageManifestError::MissingSection));
@@ -733,14 +739,8 @@ mod tests {
         assert_eq!(read_stage_manifest(&no_declared), Err(StageManifestError::MissingDeclaredSection));
 
         // Only StandaloneStage declared in aethereal.declared -> SculptStage must be rejected as UndeclaredActor.
-        const ONLY_ONE: &[&Declared] = &[Declared::of::<StandaloneStage>()];
-        const ROOM: usize = aethereal_actor::section::room(ONLY_ONE);
-        const DECL_LEN: usize = aethereal_actor::section::len::<ROOM>(ONLY_ONE);
-        const DECL_BYTES: [u8; DECL_LEN] = aethereal_actor::section::bytes::<DECL_LEN, ROOM>(ONLY_ONE);
-        let partial_wasm = minimal_wasm_with_sections(&[
-            (aethereal_actor::section::NAME, &DECL_BYTES),
-            (STAGE_SECTION_NAME, &STAGE_BYTES),
-        ]);
+        let partial_wasm =
+            minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &STAGE_BYTES)]);
         assert_eq!(
             read_stage_manifest(&partial_wasm),
             Err(StageManifestError::UndeclaredActor { actor_kind: SculptStage::NAME })
@@ -764,10 +764,7 @@ mod tests {
             ],
         };
         let dup_bytes = to_bytes(&dup_manifest).expect("encode dup manifest");
-        let dup_wasm = minimal_wasm_with_sections(&[
-            (aethereal_actor::section::NAME, &DECL_BYTES),
-            (STAGE_SECTION_NAME, &dup_bytes),
-        ]);
+        let dup_wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &dup_bytes)]);
         assert_eq!(
             read_stage_manifest(&dup_wasm),
             Err(StageManifestError::RepeatedStage { actor_kind: StandaloneStage::NAME })
@@ -810,21 +807,17 @@ mod tests {
         use aethereal_actor::Conforms;
 
         fn assert_stage_actor<T: Conforms<StageActor>>() {}
-        assert_stage_actor::<StackedStage>();
-
         const STAGES: &[&section::DeclaredStage] = &[&section::DeclaredStage::of::<StackedStage>()];
         const STAGE_LEN: usize = section::len(STAGES);
         const STAGE_BYTES: [u8; STAGE_LEN] = section::bytes::<STAGE_LEN>(STAGES);
 
         const ACTORS: &[&Declared] = &[Declared::of::<StackedStage>()];
-        const ROOM: usize = aethereal_actor::section::room(ACTORS);
-        const DECL_LEN: usize = aethereal_actor::section::len::<ROOM>(ACTORS);
-        const DECL_BYTES: [u8; DECL_LEN] = aethereal_actor::section::bytes::<DECL_LEN, ROOM>(ACTORS);
+        const ROOM: usize = declared::room(ACTORS);
+        const DECL_LEN: usize = declared::len::<ROOM>(ACTORS);
+        const DECL_BYTES: [u8; DECL_LEN] = declared::bytes::<DECL_LEN, ROOM>(ACTORS);
 
-        let wasm = minimal_wasm_with_sections(&[
-            (aethereal_actor::section::NAME, &DECL_BYTES),
-            (STAGE_SECTION_NAME, &STAGE_BYTES),
-        ]);
+        assert_stage_actor::<StackedStage>();
+        let wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &STAGE_BYTES)]);
         let parsed = read_stage_manifest(&wasm).expect("stacked stage manifest decodes and validates");
         assert_eq!(parsed.stages.len(), 1);
         assert_eq!(parsed.stages[0].actor_kind, StackedStage::NAME);
