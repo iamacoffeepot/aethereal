@@ -694,7 +694,9 @@ fn flat_provisions_bag_skips_unit_roots_and_preserves_shadowing_order() -> Outco
     let stage: Stage<'_, Bench> =
         Stage::new(EngineSettings::default().setup().ready(), &mut hosted, configuration, Vec::new());
     let mut steps = Vec::new();
-    SixteenStepRoots::collect_steps(&mut steps);
+    // The host is named rather than inferred: with it unknown as the call is resolved, the time the compiler takes to
+    // check this one call grows exponentially with the number of roots.
+    <SixteenStepRoots as Bootstraps<Bench, _>>::collect_steps(&mut steps);
     let (_, provisions) = pollster::block_on(listed::run_steps(steps, stage))?;
     assert_eq!(
         provisions.len(),
