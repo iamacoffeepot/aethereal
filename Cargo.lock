@@ -331,7 +331,6 @@ dependencies = [
  "aethereal-bloomery-stage",
  "aethereal-data",
  "aethereal-guest-build",
- "aethereal-math",
  "aethereal-render",
  "aethereal-ui",
 ]
@@ -425,7 +424,6 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
- "aethereal-git",
  "aethereal-guest-build",
  "aethereal-guest-program",
  "aethereal-guest-reactor",
@@ -443,7 +441,6 @@ dependencies = [
  "aethereal-process",
  "aethereal-render",
  "aethereal-secrets",
- "aethereal-store",
  "aethereal-substrate",
  "aethereal-tcp",
  "aethereal-tls",
@@ -496,7 +493,6 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
- "aethereal-http",
  "aethereal-link",
  "aethereal-math",
  "aethereal-pace",
@@ -662,7 +658,6 @@ dependencies = [
 name = "aethereal-guest-session-program"
 version = "0.0.0"
 dependencies = [
- "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-tree",
