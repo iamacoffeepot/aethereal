@@ -20,6 +20,7 @@ use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
     PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
 };
+use super::source::made_kinds;
 use crate::splash::{self, UpdateBootSplash};
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Turn, actor, path};
 use aethereal_bloomery_effects::https::HttpsEffects;
@@ -32,7 +33,10 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{StageBus, StageRuntimeFault};
+use aethereal_bloomery_stage::{
+    ProjectId, ProjectRosterChanged, ProjectRosterState, StageBus, StageRuntimeFault, SubscribeProjectRoster,
+    SyncProjectRoster,
+};
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
 use aethereal_data::{
@@ -45,7 +49,7 @@ use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
 use aethereal_ui::{BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinnedScreen};
 use core::marker::PhantomData;
 use core::mem;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many entries each `ReadEntries` page checks while scanning the journal at boot.
 const SCAN_PAGE_ENTRIES: u32 = 128;
@@ -212,7 +216,8 @@ pub enum Stage {
     OpeningBloom,
     /// Rebuilding incompatible restored user stages in the background against the current `BASE_LAYER`.
     RebuildingStages,
-    /// Boot finished (or gave up, logging why): nothing more is done this launch.
+    /// Boot finished (or gave up, logging why): nothing more is done this launch unless a project put away before it is
+    /// brought back.
     Done,
 }
 
@@ -256,6 +261,10 @@ pub struct Boot<D = ()> {
     pending_blobs: Vec<Bytes>,
     genesis_batch: GenesisBatch,
     pending_restores: Vec<RestoredStageGroup>,
+    /// The stages of projects put away before this launch, each restored once its project is brought back.
+    shelved_restores: BTreeMap<ProjectId, RestoredStageGroup>,
+    /// Every kind made by the module group last restored or rebuilt.
+    published_kinds: BTreeSet<KindName>,
     active_restore: ActiveRestore,
     restore_generation: u32,
     pending_rebuilds: Vec<PendingStageRebuild>,
@@ -287,6 +296,8 @@ impl<D> Schema for Boot<D> {
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
             Field { name: "genesis_batch", shape: GenesisBatch::SHAPE },
             Field { name: "pending_restores", shape: Vec::<RestoredStageGroup>::SHAPE },
+            Field { name: "shelved_restores", shape: BTreeMap::<ProjectId, RestoredStageGroup>::SHAPE },
+            Field { name: "published_kinds", shape: BTreeSet::<KindName>::SHAPE },
             Field { name: "active_restore", shape: ActiveRestore::SHAPE },
             Field { name: "restore_generation", shape: u32::SHAPE },
             Field { name: "pending_rebuilds", shape: Vec::<PendingStageRebuild>::SHAPE },
@@ -312,6 +323,8 @@ where
     Vec<Bytes>: Encode<B>,
     GenesisBatch: Encode<B>,
     Vec<RestoredStageGroup>: Encode<B>,
+    BTreeMap<ProjectId, RestoredStageGroup>: Encode<B>,
+    BTreeSet<KindName>: Encode<B>,
     ActiveRestore: Encode<B>,
     Vec<PendingStageRebuild>: Encode<B>,
     BTreeSet<Str>: Encode<B>,
@@ -328,6 +341,8 @@ where
         self.pending_blobs.encode(out)?;
         self.genesis_batch.encode(out)?;
         self.pending_restores.encode(out)?;
+        self.shelved_restores.encode(out)?;
+        self.published_kinds.encode(out)?;
         self.active_restore.encode(out)?;
         self.restore_generation.encode(out)?;
         self.pending_rebuilds.encode(out)?;
@@ -347,6 +362,8 @@ where
     Vec<Bytes>: Decode<B>,
     GenesisBatch: Decode<B>,
     Vec<RestoredStageGroup>: Decode<B>,
+    BTreeMap<ProjectId, RestoredStageGroup>: Decode<B>,
+    BTreeSet<KindName>: Decode<B>,
     ActiveRestore: Decode<B>,
     Vec<PendingStageRebuild>: Decode<B>,
     BTreeSet<Str>: Decode<B>,
@@ -364,6 +381,8 @@ where
             pending_blobs: Vec::<Bytes>::decode(input)?,
             genesis_batch: GenesisBatch::decode(input)?,
             pending_restores: Vec::<RestoredStageGroup>::decode(input)?,
+            shelved_restores: BTreeMap::<ProjectId, RestoredStageGroup>::decode(input)?,
+            published_kinds: BTreeSet::<KindName>::decode(input)?,
             active_restore: ActiveRestore::decode(input)?,
             restore_generation: u32::decode(input)?,
             pending_rebuilds: Vec::<PendingStageRebuild>::decode(input)?,
@@ -413,6 +432,7 @@ impl<D: DefaultPins> Boot<D> {
     /// Asks the board to say where it stands.
     fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeProjectRoster)?;
         if let Some(GenesisSource::Directory(source_dir)) = &config.genesis {
             turn.to(path::<SabiSeed>(())).send(&CheckBaseFreshness { source_dir: source_dir.clone() })?;
         }
@@ -428,6 +448,8 @@ impl<D: DefaultPins> Boot<D> {
             pending_blobs: Vec::new(),
             genesis_batch: GenesisBatch::Empty,
             pending_restores: Vec::new(),
+            shelved_restores: BTreeMap::new(),
+            published_kinds: BTreeSet::new(),
             active_restore: ActiveRestore::Idle,
             restore_generation: 0,
             pending_rebuilds: Vec::new(),
@@ -468,6 +490,28 @@ impl<D: DefaultPins> Boot<D> {
         self.default_screens = screens;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
         self.stage = Stage::SyncingTools;
+
+        Ok(())
+    }
+
+    /// A project moved on the roster: restores the stage of one put away before this launch once it is brought back.
+    #[tell]
+    fn project_roster_changed(
+        &mut self,
+        changed: ProjectRosterChanged,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if changed.state != ProjectRosterState::Active {
+            return Ok(());
+        }
+        let Some(group) = self.shelved_restores.remove(&changed.project) else {
+            return Ok(());
+        };
+
+        self.pending_restores.push(group);
+        if self.stage == Stage::Done {
+            return self.start_restore_or_finish(turn);
+        }
 
         Ok(())
     }
@@ -542,7 +586,14 @@ impl<D: DefaultPins> Boot<D> {
         }
 
         let _ = since;
-        self.pending_restores = self.scan.build_restore_plan(&self.default_screens);
+        let plan = self.scan.build_restore_plan(&self.default_screens);
+        self.pending_restores = plan.groups;
+        self.shelved_restores = plan.shelved;
+
+        let put_away = self.scan.put_away_projects();
+        if !put_away.is_empty() {
+            turn.to(path::<StageBus>(())).send(&SyncProjectRoster { entries: put_away })?;
+        }
 
         if let ReleaseHead::At(release_ref) = self.scan.release_head {
             self.pending_blobs.clear();
@@ -902,6 +953,32 @@ impl<D: DefaultPins> Boot<D> {
         splash::dismiss(turn)?;
 
         self.start_rebuilds_or_finish(turn)
+    }
+
+    /// Restores any stage brought back while others rebuilt, or marks boot complete.
+    pub fn restore_brought_back_or_finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.active_rebuild = ActiveRebuild::Idle;
+        if !self.pending_restores.is_empty() {
+            return self.start_restore_or_finish(turn);
+        }
+        self.stage = Stage::Done;
+
+        Ok(())
+    }
+
+    /// Keeps which kinds the module group just published makes, so a refused pin can be told from a helper actor.
+    pub fn note_published_kinds(&mut self, made: &Bytes, turn: &Turn<'_, Self>) {
+        self.published_kinds = made_kinds(made, turn).unwrap_or_default().into_iter().collect();
+    }
+
+    /// Whether the board refused `kind` for being no screen while the bundle that makes it also makes a pinned one: a
+    /// helper actor an old journal recorded as a project, not an out-of-date stage.
+    #[must_use]
+    pub fn is_helper_refusal(&self, kind: &KindName, why: &str) -> bool {
+        let no_screen =
+            why.contains("does not stand beneath `CorkBoard`") || why.contains("does not handle the `Pinned` protocol");
+
+        no_screen && self.scan.pins_another_of(&self.published_kinds, kind)
     }
 
     /// Announces stage restoration on the boot splash when persisted stages are queued, then starts restore.

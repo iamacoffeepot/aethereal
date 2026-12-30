@@ -17,7 +17,7 @@ use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
 use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole};
-use aethereal_bloomery_stage::{ProjectId, StageBusCommand, StageId};
+use aethereal_bloomery_stage::{ProjectId, ProjectRosterState, StageBusCommand, StageId};
 use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge, format_markup_prompt};
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
@@ -719,7 +719,8 @@ impl Desk {
     }
 
     /// Handles lightweight local slash commands (`/rename`, `/state`, `/action`) directly from Main's prompt.
-    fn restore_project_slash_command(&mut self, arg: &str, now_secs: u64) {
+    fn restore_project_slash_command(&mut self, arg: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_secs = turn.wall_time().secs();
         let parsed_project = arg.parse::<u32>().ok().filter(|&n| n > 0).map(ProjectId::new);
         self.state.type_line(String::new());
         self.draft_doc = Document::default();
@@ -728,8 +729,7 @@ impl Desk {
         if let Some(project) = parsed_project {
             let stage_id = StageId::Project(project);
             if self.is_stage_deleted(stage_id) || self.is_stage_archived(stage_id) {
-                self.deleted_stages.retain(|id| *id != project);
-                self.archived_stages.retain(|id| *id != project);
+                self.set_project_roster(project, ProjectRosterState::Active, turn)?;
                 self.ensure_project_expanded(stage_id);
                 self.thread.notice(text!("Restored project **{project}**."), now_secs);
             } else {
@@ -738,6 +738,7 @@ impl Desk {
         } else {
             self.thread.notice(text!("Pass a numeric project id (for example `/restore-project 3`)."), now_secs);
         }
+        Ok(())
     }
 
     pub fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
@@ -773,7 +774,7 @@ impl Desk {
         }
         if let Some(arg) = trimmed.strip_prefix("/restore-project ").map(str::trim).filter(|s| !s.is_empty()) {
             let arg = arg.to_owned();
-            self.restore_project_slash_command(&arg, turn.wall_time().secs());
+            self.restore_project_slash_command(&arg, turn)?;
             return Ok(true);
         }
         if let Some(rest) = trimmed.strip_prefix("/rename ") {

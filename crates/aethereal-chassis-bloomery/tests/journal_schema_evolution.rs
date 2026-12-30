@@ -27,7 +27,10 @@ use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryReply, ViewRun,
 };
-use aethereal_bloomery_stage::{GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced};
+use aethereal_bloomery_stage::{
+    GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced, ProjectRosterChanged,
+    ProjectRosterState,
+};
 use aethereal_bloomery_swarm::{
     NodeId, NodePhase, OracleRef, PanelVerdict, PauseReason as SwarmPauseReason, SuggestionCategory,
     SuggestionResolution, SwarmArtifactRequested, SwarmBoardPosted, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced,
@@ -671,6 +674,14 @@ fn verify_swarm_execution_kinds(ledger: &SchemaLedger) {
                 author_email: text!("ada@example.com"),
                 link_policy: GitLinkPolicy::Refuse,
             },
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &ProjectRosterChanged {
+            project: aethereal_bloomery_journal::ProjectId::new(1),
+            state: ProjectRosterState::Archived,
         },
         &[],
     );

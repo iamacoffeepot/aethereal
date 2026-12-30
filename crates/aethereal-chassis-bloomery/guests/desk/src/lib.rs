@@ -1009,6 +1009,7 @@ impl Desk {
                 self.drawer_cache.stage_upgrades.clear_porting(project);
             }
         }
+        self.apply_project_roster(&snapshot.project_roster);
         self.stage_hub = snapshot;
         let next_git_pull = self.active_git_remote().filter(|remote| {
             remote.last_direction == Some(aethereal_bloomery_stage::GitSyncDirection::Pull)

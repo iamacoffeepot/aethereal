@@ -225,6 +225,10 @@ impl Desk {
             StageBusCommand::Swarm(swarm_action) => {
                 let _ = apply_stage_swarm_action(&mut self.stage_hub.swarm, swarm_action);
             }
+            StageBusCommand::SetProjectRoster(changed) => {
+                self.stage_hub.project_roster.retain(|entry| entry.project != changed.project);
+                self.stage_hub.project_roster.push(*changed);
+            }
             StageBusCommand::UpsertStageState(state) => {
                 if let Some(existing) = self.stage_hub.stages.iter_mut().find(|item| item.id == state.id) {
                     *existing = state.clone();

@@ -11,8 +11,8 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    ProjectId, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageId, StageRect, StageState,
-    WorkerPhase,
+    ProjectId, ProjectRosterState, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageId, StageRect,
+    StageState, WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -379,6 +379,16 @@ impl Desk {
                 entries.push((stage, active_project.codename(), false));
             }
         }
+
+        // A project put away in an earlier launch is not restored, so only the roster knows of it.
+        let rostered = self.stage_hub.project_roster.iter().map(|entry| entry.project);
+        for project in self.archived_stages.iter().copied().chain(rostered) {
+            let stage = StageId::Project(project);
+            if entries.iter().any(|(existing_id, _, _)| *existing_id == stage) {
+                continue;
+            }
+            entries.push((stage, project.codename(), false));
+        }
         entries
     }
 
@@ -490,7 +500,7 @@ impl Desk {
                 } else {
                     self.project_dot_colour(active, has_activity)
                 };
-                let can_archive = !id.is_void() && !is_rebuilding && !is_upgrade_failed;
+                let can_archive = !id.is_void() && !is_rebuilding;
                 let renaming = id.project().is_some_and(|p| self.drawer_cache.project_rename.is_editing_project(p));
                 let show_divider_after = id.is_void();
                 ProjectSidebarItem {
@@ -634,7 +644,9 @@ impl Desk {
     pub fn select_stage(&mut self, target: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         if let Some(project) = target.project() {
-            self.archived_stages.retain(|archived| *archived != project);
+            if self.is_stage_archived(target) {
+                self.set_project_roster(project, ProjectRosterState::Active, turn)?;
+            }
             if self.is_stage_upgrade_failed(project) {
                 let _ = self.drawer_cache.stage_upgrades.select_failed(project);
             }

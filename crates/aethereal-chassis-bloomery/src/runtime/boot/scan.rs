@@ -5,6 +5,7 @@ use super::super::release::{ACTIVE_REACTORS, DEPLOYED_SOURCE, RELEASE_HEAD, Rele
 use aethereal_bloomery_build::{BuildCompleted, BuildGraph, BuildRequested};
 use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, HeadRef, ProjectId, Ref, Seq};
 use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled};
+use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{AgentCreated, AgentRescoped, AgentScope, BuildDeployed, StagePinLayer, StagePinned};
 use aethereal_data::{Budget, Digest, JsonTree, JsonValue, KeyName, KindName, Plain, Str, read_json};
@@ -116,6 +117,15 @@ pub struct RestoredStageGroup {
     pub crate_dir: Str,
 }
 
+/// What boot does with the journal's deployed user stages.
+#[derive(Debug, Default)]
+pub struct RestorePlan {
+    /// Published into `Library` and pinned onto `CorkBoard` now, in order.
+    pub groups: Vec<RestoredStageGroup>,
+    /// Those of archived and soft-deleted projects, left alone until their owner brings the project back.
+    pub shelved: BTreeMap<ProjectId, RestoredStageGroup>,
+}
+
 /// Folded journal state collected by [`Boot`](super::Boot) in one sequential scan before seeding, refreshing, or
 /// restoring deployed user stages.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
@@ -126,6 +136,7 @@ pub struct JournalScanState {
     pub deployed_head: DeployedHead,
     pub deploys_by_commit: BTreeMap<Ref<Commit>, BuildDeployed>,
     pub stage_pins: BTreeMap<ProjectId, StagePinned>,
+    pub project_roster: BTreeMap<ProjectId, ProjectRosterState>,
     pub project_stages: Vec<ProjectId>,
     pub legacy_pin_hints: Vec<LegacyPinHint>,
     pub legacy_crate_dirs: Vec<LegacyCrateDirHint>,
@@ -147,16 +158,50 @@ impl JournalScanState {
                 .on(|completed: BuildCompleted| self.on_build_completed(&completed))
                 .on(|deployed: BuildDeployed| self.on_build_deployed(deployed))
                 .on(|pinned: StagePinned| self.on_stage_pinned(pinned))
+                .on(|changed: ProjectRosterChanged| self.on_project_roster_changed(changed))
                 .on(|created: AgentCreated| self.record_project_scope(created.scope))
                 .on(|rescoped: AgentRescoped| self.record_project_scope(rescoped.scope))
                 .on(|settled: ToolCallSettled| self.on_tool_settled(&settled));
         }
     }
 
-    /// Computes the ordered list of deployed user-stage module groups to publish into `Library` and pin onto
-    /// `CorkBoard` on cold restart. Returns an empty list on freshly seeded genesis journals.
+    /// Computes the deployed user-stage module groups to publish into `Library` and pin onto `CorkBoard` on cold
+    /// restart, with the projects put away set apart. Empty on freshly seeded genesis journals.
     #[must_use]
-    pub fn build_restore_plan(&self, default_screens: &[PinnedScreen]) -> Vec<RestoredStageGroup> {
+    pub fn build_restore_plan(&self, default_screens: &[PinnedScreen]) -> RestorePlan {
+        let mut plan = RestorePlan::default();
+        for group in self.restorable_groups(default_screens) {
+            let (shelved, kept): (Vec<RestoredPin>, Vec<RestoredPin>) =
+                group.pins.iter().cloned().partition(|pin| self.is_put_away(pin.stage));
+            if shelved.is_empty() || !kept.is_empty() {
+                plan.groups.push(RestoredStageGroup { pins: kept, ..group.clone() });
+            }
+            for pin in shelved {
+                plan.shelved.insert(pin.stage, RestoredStageGroup { pins: vec![pin], ..group.clone() });
+            }
+        }
+
+        plan
+    }
+
+    /// Each project archived or soft-deleted when the journal was scanned.
+    #[must_use]
+    pub fn put_away_projects(&self) -> Vec<ProjectRosterChanged> {
+        self.project_roster
+            .iter()
+            .filter(|(_, state)| **state != ProjectRosterState::Active)
+            .map(|(&project, &state)| ProjectRosterChanged { project, state })
+            .collect()
+    }
+
+    /// Whether one of `kinds` other than `kind` is the screen another project is pinned by.
+    #[must_use]
+    pub fn pins_another_of(&self, kinds: &BTreeSet<KindName>, kind: &KindName) -> bool {
+        self.stage_pins.values().any(|pinned| pinned.kind != *kind && kinds.contains(&pinned.kind))
+    }
+
+    /// Every deployed module group with the pins it supplies, whichever projects are put away.
+    fn restorable_groups(&self, default_screens: &[PinnedScreen]) -> Vec<RestoredStageGroup> {
         let mut groups: Vec<RestoredStageGroup> = Vec::new();
         let mut covered_kinds: BTreeSet<KindName> = BTreeSet::new();
         let mut used_names: BTreeSet<Str> =
@@ -210,18 +255,17 @@ impl JournalScanState {
             return groups;
         }
 
-        let uncovered_kinds: Vec<KindName> =
-            deployed.kinds.iter().filter(|kind| !covered_kinds.contains(*kind)).cloned().collect();
-        if uncovered_kinds.is_empty() {
+        // A pinned kind is its bundle's entry screen, so the kinds deployed beside it are its helper actors.
+        if deployed.kinds.iter().any(|kind| covered_kinds.contains(kind)) {
             return groups;
         }
 
         let mut pins = Vec::new();
-        for kind in &uncovered_kinds {
+        for kind in self.legacy_entry_kinds(&deployed.kinds) {
             if default_screens.iter().any(|screen| &screen.kind == kind) {
                 continue;
             }
-            let pin = self.recover_legacy_pin(kind, uncovered_kinds.len() == 1, &mut used_names, &mut used_projects);
+            let pin = self.recover_legacy_pin(kind, deployed.kinds.len() == 1, &mut used_names, &mut used_projects);
             pins.push(pin);
         }
 
@@ -268,6 +312,24 @@ impl JournalScanState {
 
     fn on_stage_pinned(&mut self, pinned: StagePinned) {
         self.stage_pins.insert(pinned.stage, pinned);
+    }
+
+    fn on_project_roster_changed(&mut self, changed: ProjectRosterChanged) {
+        self.project_roster.insert(changed.project, changed.state);
+    }
+
+    fn is_put_away(&self, project: ProjectId) -> bool {
+        self.project_roster.get(&project).is_some_and(|state| *state != ProjectRosterState::Active)
+    }
+
+    /// The entry screens among the `kinds` of a deploy that predates [`StagePinned`]: its only kind, or those a
+    /// recorded pin names. The journal does not say which of several unnamed kinds is a screen, so none is pinned.
+    fn legacy_entry_kinds<'a>(&self, kinds: &'a [KindName]) -> Vec<&'a KindName> {
+        if let [only] = kinds {
+            return vec![only];
+        }
+
+        kinds.iter().filter(|kind| self.legacy_pin_hints.iter().any(|hint| hint.kind.as_ref() == Some(*kind))).collect()
     }
 
     fn record_project_scope(&mut self, scope: AgentScope) {
@@ -491,5 +553,76 @@ fn parse_head_ref_from_json(raw: &str) -> Option<HeadRef> {
         "engine/deployed" => Some(HeadRef::EngineDeployed),
         "engine/upstream" => Some(HeadRef::EngineUpstream),
         other => Some(HeadRef::Branch(Str::copy_str(other.strip_prefix("branch/").unwrap_or(other)))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_bloomery_journal::ErasedRef;
+    use aethereal_data::{Kind, KindId};
+
+    fn reference<K: Kind>(tag: &str) -> Ref<K> {
+        ErasedRef::from_parts(K::KEY, KindId::of::<K>(), Digest::of(tag.as_bytes())).typed::<K>().expect("typed ref")
+    }
+
+    /// The scan of a journal that deployed `kinds` as one module before [`StagePinned`] was recorded.
+    fn legacy_deploy(kinds: &[&'static str]) -> JournalScanState {
+        let commit = reference::<Commit>("commit");
+        let deployed = BuildDeployed {
+            commit,
+            tree: reference::<Tree>("tree"),
+            builds: vec![Seq::new(4)],
+            modules: vec![reference::<Blob>("module")],
+            publish: 1,
+            kinds: kinds.iter().copied().map(KindName::new).collect(),
+            promoted: true,
+        };
+
+        JournalScanState {
+            deployed_head: DeployedHead::At(commit),
+            deploys_by_commit: BTreeMap::from([(commit, deployed)]),
+            ..JournalScanState::default()
+        }
+    }
+
+    fn pinned_kinds(plan: &RestorePlan) -> Vec<&str> {
+        plan.groups.iter().flat_map(|group| &group.pins).map(|pin| pin.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn a_legacy_bundle_pins_only_the_kind_a_recorded_pin_names() {
+        // Catches the fallback for journals that predate `StagePinned` guessing a project for every kind of a
+        // multi-actor bundle, or losing the one its deploy named.
+        let mut scan = legacy_deploy(&["bloomery.viewer", "ichor.mesh.baker", "ichor.render.stage"]);
+        assert!(pinned_kinds(&scan.build_restore_plan(&[])).is_empty(), "nothing says which kind is the screen");
+
+        scan.legacy_pin_hints.push(LegacyPinHint {
+            name: PinName::new("project-1"),
+            kind: Some(KindName::new("bloomery.viewer")),
+            layer: None,
+            at: None,
+        });
+        assert_eq!(pinned_kinds(&scan.build_restore_plan(&[])), ["bloomery.viewer"]);
+    }
+
+    #[test]
+    fn a_group_shared_by_projects_shelves_only_the_one_put_away() {
+        // Catches an archived project taking its bundle's other project down with it, or being pinned alongside it.
+        let mut scan = legacy_deploy(&["bloomery.left", "bloomery.right"]);
+        for (name, kind) in [("project-1", "bloomery.left"), ("project-2", "bloomery.right")] {
+            scan.legacy_pin_hints.push(LegacyPinHint {
+                name: PinName::new(name),
+                kind: Some(KindName::new(kind)),
+                layer: None,
+                at: None,
+            });
+        }
+        scan.project_roster.insert(ProjectId::new(1), ProjectRosterState::Archived);
+
+        let plan = scan.build_restore_plan(&[]);
+        assert_eq!(pinned_kinds(&plan), ["bloomery.right"]);
+        assert_eq!(plan.shelved.keys().copied().collect::<Vec<_>>(), [ProjectId::new(1)]);
+        assert_eq!(plan.shelved[&ProjectId::new(1)].pins[0].kind.as_str(), "bloomery.left");
     }
 }

@@ -459,6 +459,17 @@
       ]
     },
     {
+      "kind_name": "bloomery.stage.project_roster_changed",
+      "layouts": [
+        {
+          "kind_id_hex": "e1e07586b3f51c37",
+          "note": "current",
+          "schema_base64": "BAAAAAEAAAACAAAACQAAAAkAAABQcm9qZWN0SWQBAAAAAQAAADAAAAAACwAAABIAAABQcm9qZWN0Um9zdGVyU3RhdGUDAAAABgAAAEFjdGl2ZQAAAAABAAAAAAAAAAgAAABBcmNoaXZlZAEAAAABAAAAAAAAAAcAAABEZWxldGVkAgAAAAEAAAAAAAAACQAAABQAAABQcm9qZWN0Um9zdGVyQ2hhbmdlZAIAAAAHAAAAcHJvamVjdAEAAAAFAAAAc3RhdGUCAAAA",
+          "sample_payload_base64": "AQAAAAEAAAA="
+        }
+      ]
+    },
+    {
       "kind_name": "bloomery.stage_pinned",
       "layouts": [
         {

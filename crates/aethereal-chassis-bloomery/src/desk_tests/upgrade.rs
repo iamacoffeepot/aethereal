@@ -9,7 +9,8 @@ use aethereal_bloomery_desk::{
     STAGE_UPGRADE_FAILED_PROMPT, SettingsModalNode, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
-    HeadRef, ProjectId, StageAgentScope, StageBus, StageId, StageUpgradeNotice, StageUpgradeState,
+    HeadRef, ProjectId, ProjectRosterChanged, ProjectRosterState, StageAgentScope, StageBus, StageId,
+    StageUpgradeNotice, StageUpgradeState, SyncProjectRoster,
 };
 use aethereal_data::Str;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -399,6 +400,99 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
         back_on_void.thread.messages().is_empty(),
         "Void's Main chat must not receive the failed stage's port prompt"
     );
+
+    Ok(())
+}
+
+fn assert_no_upgrade_shown(desk: &Desk, label: &str) {
+    assert!(!desk.show_stage_upgrade_card(), "{label}: no Out of date card");
+    assert!(!desk.has_stage_upgrades(), "{label}: no tracked upgrade");
+    let badged = desk.active_project_items().into_iter().any(|item| item.meta.as_str() == "Out of date");
+    assert!(!badged, "{label}: no Out of date badge");
+}
+
+#[test]
+fn archiving_or_deleting_a_project_clears_its_failed_upgrade_for_good() -> Result<(), Unheard> {
+    // Catches the Out of date card outliving its project's archiving, a late notice bringing it back, and the archived
+    // row vanishing with the upgrade entry that listed it.
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 3);
+
+    let failed = StageUpgradeNotice {
+        state: StageUpgradeState::Failed {
+            stage: ARCADE_PROJECT,
+            kind: Str::from_static("bloomery.arcade"),
+            branch: HeadRef::EngineMain,
+            crate_dir: Str::from_static("crates/arcade"),
+            diagnostics: Str::from_static("error[E0433]: failed to resolve"),
+        },
+    };
+    harness.tell(bus, &failed)?;
+    run(&mut harness, 4);
+    assert!(harness.state(desk)?.show_stage_upgrade_card());
+
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
+    let items = harness.state(desk)?.active_project_items();
+    let row = items.iter().find(|item| item.id == StageId::Project(ARCADE_PROJECT)).expect("failed project is listed");
+    assert!(row.can_archive, "a project that will not rebuild can be put away");
+    let archive = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(row.index)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1))
+        .child(Segment::Place(0));
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: archive.format_str() })?;
+    assert_eq!(harness.state(desk)?.archived_stages(), &[ARCADE_PROJECT]);
+    assert_no_upgrade_shown(harness.state(desk)?, "archived");
+
+    harness.tell(bus, &failed)?;
+    harness.tell(desk, &failed)?;
+    run(&mut harness, 4);
+    assert_no_upgrade_shown(harness.state(desk)?, "a notice after archiving");
+    let archived = harness.state(desk)?.archived_project_items();
+    assert_eq!(archived.len(), 1, "the archived project stays listed, to be restored");
+
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle))?;
+    let delete = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
+        .path()
+        .child(Segment::Item(ItemKey::new(archived[0].index)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(3))
+        .child(Segment::Place(0));
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: delete.format_str() })?;
+    assert_eq!(harness.state(desk)?.deleted_stages(), &[ARCADE_PROJECT]);
+    harness.tell(bus, &failed)?;
+    run(&mut harness, 4);
+    assert_no_upgrade_shown(harness.state(desk)?, "a notice after deleting");
+
+    Ok(())
+}
+
+#[test]
+fn desk_lists_the_projects_an_earlier_launch_archived() -> Result<(), Unheard> {
+    // Catches a project boot leaves unrestored listed nowhere, with no way to bring it back.
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 3);
+
+    let archived = ProjectRosterChanged { project: ARCADE_PROJECT, state: ProjectRosterState::Archived };
+    let deleted = ProjectRosterChanged { project: RUNNER_PROJECT, state: ProjectRosterState::Deleted };
+    harness.tell(bus, &SyncProjectRoster { entries: vec![archived, deleted] })?;
+    run(&mut harness, 4);
+
+    let state = harness.state(desk)?;
+    let listed: Vec<StageId> = state.archived_project_items().into_iter().map(|item| item.id).collect();
+    assert_eq!(listed, vec![StageId::Project(ARCADE_PROJECT)]);
+    assert_eq!(state.deleted_stages(), &[RUNNER_PROJECT]);
+    let active: Vec<StageId> = state.active_project_items().into_iter().map(|item| item.id).collect();
+    assert_eq!(active, vec![StageId::Void]);
 
     Ok(())
 }

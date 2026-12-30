@@ -2517,6 +2517,206 @@ pub mod booting {
         Ok(())
     }
 
+    /// The screens pinned on the launch's board, by name.
+    fn pinned_names(harness: &mut Harness<Bench>) -> Result<Vec<PinName>, Unheard> {
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &aethereal_ui::ListScreens)?;
+        let Answered::Yes(aethereal_ui::ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+
+        Ok(screens.into_iter().map(|screen| screen.name).collect())
+    }
+
+    /// The projects `StageBus` lists, Void aside.
+    fn listed_projects(harness: &mut Harness<Bench>) -> Result<Vec<aethereal_bloomery_journal::ProjectId>, Unheard> {
+        let bus = harness.root::<crate::StageBus>();
+        let asked = harness.ask(bus, &aethereal_bloomery_stage::ReadStageSnapshot)?;
+        let Answered::Yes(snapshot) = harness.answer(asked)? else {
+            panic!("StageBus answers ReadStageSnapshot");
+        };
+
+        Ok(snapshot.stages.iter().filter_map(|state| state.id.project()).collect())
+    }
+
+    /// Rebuild tools that would build `seeded`'s stage afresh.
+    fn rebuilds_fresh(seeded: &SeededStaleStage) -> StubRebuildMode {
+        StubRebuildMode::Succeed {
+            wasm: seeded.fresh_pong_ref,
+            tree: seeded.tree,
+            toolchain: seeded.toolchain,
+            base: seeded.base,
+            graph: seeded.graph,
+        }
+    }
+
+    #[test]
+    fn boot_restores_only_the_entry_screen_of_a_multi_actor_bundle() -> Result<(), Unheard> {
+        // Catches boot pinning each helper actor a guest deploys beside its pinned screen as a project of its own,
+        // then showing every one of them as out of date once the board refuses it.
+        use super::super::release::DEPLOYED_SOURCE;
+        use aethereal_bloomery_journal::{Batch, Cause, ProjectId};
+        use aethereal_bloomery_tree::Commit;
+        use aethereal_bloomery_views::BuildDeployed;
+        use aethereal_data::{KindName, text};
+        use aethereal_ui::DefaultPin as _;
+
+        let vault = Arc::new(Memory::default());
+        let seeded = seed_journal_with_stale_stage(&vault, crate::Pong::WASM.to_vec(), true)?;
+
+        let mut harness = launch(Arc::clone(&vault), 1_500)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let mut batch = Batch::new();
+        let commit = batch.stage(&Commit {
+            tree: seeded.tree,
+            parents: Vec::new(),
+            message: text!("deploy a screen with its helpers"),
+            author: Some(text!("bloomery")),
+        })?;
+        batch.event(
+            &BuildDeployed {
+                commit,
+                tree: seeded.tree,
+                builds: vec![Seq::new(42)],
+                modules: vec![seeded.fresh_pong_ref],
+                publish: 1,
+                kinds: vec![
+                    KindName::new("bloomery.pong"),
+                    KindName::new("ichor.mesh.bake_worker"),
+                    KindName::new("ichor.mesh.baker"),
+                    KindName::new("ichor.render.performer"),
+                    KindName::new("ichor.render.stage"),
+                ],
+                promoted: true,
+            },
+            Cause::Seed,
+        )?;
+        batch.event(&DEPLOYED_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
+        append(&mut harness, &batch)?;
+        drop(harness);
+
+        let mode = rebuilds_fresh(&seeded);
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+        let stages = booted(&mut harness);
+        assert_eq!(stages.last(), Some(&Stage::Done));
+        assert!(!stages.contains(&Stage::RebuildingStages), "no helper is rebuilt as a stage: {stages:?}");
+
+        let probe = harness.root::<BootProbe>();
+        assert!(harness.state(probe)?.upgrades.is_empty(), "{:?}", harness.state(probe)?.upgrades);
+        assert!(harness.state(probe)?.faults.is_empty(), "{:?}", harness.state(probe)?.faults);
+        assert_eq!(listed_projects(&mut harness)?, vec![ProjectId::new(1)]);
+        assert_eq!(pinned_names(&mut harness)?.len(), 3, "the backdrop, the desk, and the one entry screen");
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_makes_no_project_of_a_helper_actor_an_old_journal_pinned() -> Result<(), Unheard> {
+        // Catches a recorded pin of an actor that is no screen shown as a failed or out-of-date project, when another
+        // project is pinned by its bundle's real screen.
+        use aethereal_bloomery_journal::{Batch, Cause, ProjectId, Stage as StageArtifact, StagePayload, Staged};
+        use aethereal_bloomery_views::{StagePinLayer, StagePinned};
+        use aethereal_data::KindName;
+        use aethereal_ui::DefaultPin as _;
+
+        let vault = Arc::new(Memory::default());
+        let pong = crate::Pong::WASM.to_vec();
+        let greeter = include_bytes!(env!("AETHEREAL_BLOOMERY_RELOAD_WASM")).to_vec();
+
+        let mut harness = launch(Arc::clone(&vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let journal = harness.root::<Journal>();
+        let mut batch = Batch::new();
+        let mut modules = Vec::new();
+        for wasm in [pong, greeter] {
+            let blob = harness.put(wasm.clone())?;
+            let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(blob) })?;
+            assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+            modules.push(batch.stage(&Blob(wasm))?);
+        }
+        for (project, kind) in [(1, "bloomery.pong"), (2, "bloomery.reload.greeter")] {
+            let pinned = StagePinned {
+                stage: ProjectId::new(project),
+                kind: KindName::new(kind),
+                layer: StagePinLayer::Board,
+                at: None,
+                modules: modules.clone(),
+            };
+            batch.event(&pinned, Cause::Seed)?;
+        }
+        append(&mut harness, &batch)?;
+        drop(harness);
+
+        let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), None)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let probe = harness.root::<BootProbe>();
+        assert!(harness.state(probe)?.upgrades.is_empty(), "{:?}", harness.state(probe)?.upgrades);
+        assert!(harness.state(probe)?.faults.is_empty(), "{:?}", harness.state(probe)?.faults);
+        assert_eq!(listed_projects(&mut harness)?, vec![ProjectId::new(1)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_leaves_a_project_put_away_alone_until_its_owner_brings_it_back() -> Result<(), Unheard> {
+        // Catches boot rebuilding, pinning, or failing the stale stage of an archived or deleted project, handing its
+        // id to a new project, and a project brought back staying unmounted until the next launch.
+        use aethereal_bloomery_journal::{Batch, Cause, ProjectId};
+        use aethereal_bloomery_stage::{
+            AllocateProjectId, ProjectRosterChanged, ProjectRosterState, ReadStageSnapshot, StageBusCommand,
+            StageUpgradeState,
+        };
+
+        let project = ProjectId::new(1);
+        for state in [ProjectRosterState::Archived, ProjectRosterState::Deleted] {
+            let vault = Arc::new(Memory::default());
+            let seeded = seed_journal_with_stale_stage(&vault, b"stale-pre-upgrade-wasm".to_vec(), true)?;
+            let mut harness = launch(Arc::clone(&vault), 1_500)?;
+            assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+            let put_away = ProjectRosterChanged { project, state };
+            let mut batch = Batch::new();
+            batch.event(&put_away, Cause::Seed)?;
+            append(&mut harness, &batch)?;
+            drop(harness);
+
+            let mode = rebuilds_fresh(&seeded);
+            let mut harness = launch_with_rebuild_stub(Arc::clone(&vault), 2_000, BootSettings::default(), Some(mode))?;
+            let stages = booted(&mut harness);
+            assert_eq!(stages.last(), Some(&Stage::Done));
+            assert!(!stages.contains(&Stage::RebuildingStages), "{state:?}: {stages:?}");
+            assert!(!stages.contains(&Stage::RestoringStages), "{state:?}: {stages:?}");
+
+            let probe = harness.root::<BootProbe>();
+            assert!(harness.state(probe)?.hits.is_empty(), "{state:?} runs no build tool");
+            assert!(harness.state(probe)?.upgrades.is_empty(), "{state:?}: {:?}", harness.state(probe)?.upgrades);
+            assert!(harness.state(probe)?.faults.is_empty(), "{state:?}: {:?}", harness.state(probe)?.faults);
+            assert!(listed_projects(&mut harness)?.is_empty(), "{state:?} is not registered as a live stage");
+
+            let bus = harness.root::<crate::StageBus>();
+            let asked = harness.ask(bus, &ReadStageSnapshot)?;
+            let Answered::Yes(snapshot) = harness.answer(asked)? else {
+                panic!("StageBus answers ReadStageSnapshot");
+            };
+            assert_eq!(snapshot.project_roster, vec![put_away], "Desk is told where the project stands");
+            let asked = harness.ask(bus, &AllocateProjectId { min_project: project })?;
+            assert_eq!(harness.answer(asked)?, Answered::Yes(ProjectId::new(2)), "{state:?} keeps its id");
+
+            let back = ProjectRosterChanged { project, state: ProjectRosterState::Active };
+            harness.tell(bus, &StageBusCommand::SetProjectRoster(back))?;
+            harness.wait_until(|harness| {
+                run(harness, 1);
+                let upgrades = &harness.state(probe)?.upgrades;
+                let ready =
+                    upgrades.last().is_some_and(|last| last.state == StageUpgradeState::Ready { stage: project });
+                Ok(ready.then_some(()))
+            })?;
+            assert!(pinned_names(&mut harness)?.contains(&PinName::new("project-1")), "{state:?} mounts once back");
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn boot_drives_native_splash_through_startup_phases_and_dismisses_once_desk_is_pinned() -> Result<(), Unheard> {
         // Catches Boot failing to update BootSplash while bundled defaults compile and workspace opens, failing to

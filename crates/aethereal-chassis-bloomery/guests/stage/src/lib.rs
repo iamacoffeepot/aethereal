@@ -9,6 +9,7 @@ mod branch;
 mod diff;
 mod git;
 mod review;
+mod roster;
 mod sabi;
 pub mod stage;
 mod storage;
@@ -36,6 +37,7 @@ pub use review::{
     MetricStatus, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
     VisualComparisonInput, blob_ref_from_digest, build_swarm_visual_review_card,
 };
+pub use roster::{ProjectRosterChanged, ProjectRosterState, SubscribeProjectRoster, SyncProjectRoster};
 pub use sabi::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
@@ -315,6 +317,8 @@ pub struct StageHubSnapshot {
     pub git_remotes: Vec<StageGitRemoteStatus>,
     pub swarm: StageSwarmSnapshot,
     pub storage: StageStorageSnapshot,
+    /// Each project moved between active, archived, and deleted, as it stands now.
+    pub project_roster: Vec<ProjectRosterChanged>,
 }
 
 impl Default for StageHubSnapshot {
@@ -331,6 +335,7 @@ impl Default for StageHubSnapshot {
             git_remotes: Vec::new(),
             swarm: StageSwarmSnapshot::default(),
             storage: StageStorageSnapshot::default(),
+            project_roster: Vec::new(),
         }
     }
 }
@@ -443,6 +448,8 @@ pub enum StageBusCommand {
     RefreshStorageStats,
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
+    /// Moves a project between active, archived, and deleted, journaled so it stays there across launches.
+    SetProjectRoster(ProjectRosterChanged),
     /// Host/test-only state upsert for synthetic stage snapshots (not part of [`StageGuest`]).
     UpsertStageState(StageState),
 }
@@ -487,6 +494,7 @@ pub enum StageQueueAction {
     ReviewAudioPreview(ReviewAudioCommand),
     LoadPatchFileDiff { request_id: u64, patch_id: u64, path: Str },
     Agent(StageAgentAction),
+    SetProjectRoster(ProjectRosterChanged),
 }
 
 /// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
@@ -568,6 +576,7 @@ type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
 type SwarmBridgeHearing = (StageSwarmAction,);
 type StorageBridgeHearing = (StageStorageAction,);
+type RosterHearing = (ProjectRosterChanged,);
 
 /// Current stage viewport rectangle tracked by [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -645,6 +654,7 @@ pub struct StageBus {
     git_bridges: Subscribers<GitBridgeHearing>,
     swarm_bridges: Subscribers<SwarmBridgeHearing>,
     storage_bridges: Subscribers<StorageBridgeHearing>,
+    roster_listeners: Subscribers<RosterHearing>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: StageId,
     stage_rect: StageRectState,
@@ -665,6 +675,7 @@ pub struct StageBus {
     next_file_diff_request: u64,
     pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
     stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
+    project_roster: BTreeMap<ProjectId, ProjectRosterState>,
 }
 
 impl StageBus {
@@ -693,6 +704,24 @@ impl StageBus {
             git_remotes: self.git_remotes.clone(),
             swarm: self.swarm.clone(),
             storage: self.storage.clone(),
+            project_roster: self
+                .project_roster
+                .iter()
+                .map(|(&project, &state)| ProjectRosterChanged { project, state })
+                .collect(),
+        }
+    }
+
+    /// Whether `project` was archived or soft-deleted, so nothing about its upgrades is shown.
+    fn is_project_put_away(&self, project: ProjectId) -> bool {
+        self.project_roster.get(&project).is_some_and(|state| *state != ProjectRosterState::Active)
+    }
+
+    /// Moves `changed.project` on the roster, forgetting its upgrade notice once it is put away.
+    fn place_on_roster(&mut self, changed: ProjectRosterChanged) {
+        self.project_roster.insert(changed.project, changed.state);
+        if changed.state != ProjectRosterState::Active {
+            self.stage_upgrades.remove(&changed.project);
         }
     }
 
@@ -763,7 +792,9 @@ impl StageBus {
                 }
                 updated
             }
-            StageQueueAction::ReviewAudioPreview(_) | StageQueueAction::LoadPatchFileDiff { .. } => false,
+            StageQueueAction::ReviewAudioPreview(_)
+            | StageQueueAction::LoadPatchFileDiff { .. }
+            | StageQueueAction::SetProjectRoster(_) => false,
             StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
         };
         if changed {
@@ -817,6 +848,9 @@ impl StageBus {
             bump(project, &mut next);
         }
         for &project in &self.reserved_projects {
+            bump(project, &mut next);
+        }
+        for &project in self.project_roster.keys() {
             bump(project, &mut next);
         }
         next
@@ -1073,6 +1107,7 @@ impl StageBus {
             git_bridges: Subscribers::new(),
             swarm_bridges: Subscribers::new(),
             storage_bridges: Subscribers::new(),
+            roster_listeners: Subscribers::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: StageId::Void,
             stage_rect: StageRectState::Unlaid,
@@ -1093,6 +1128,7 @@ impl StageBus {
             next_file_diff_request: 1,
             pending_file_diffs: BTreeMap::new(),
             stage_upgrades: BTreeMap::new(),
+            project_roster: BTreeMap::new(),
         })
     }
 
@@ -1358,6 +1394,9 @@ impl StageBus {
 
     #[tell]
     fn report_stage_upgrade(&mut self, notice: StageUpgradeNotice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_project_put_away(notice.state.stage()) {
+            return Ok(());
+        }
         match &notice.state {
             StageUpgradeState::Rebuilding { stage, .. } | StageUpgradeState::Failed { stage, .. } => {
                 self.stage_upgrades.insert(*stage, notice.clone());
@@ -1368,6 +1407,25 @@ impl StageBus {
         }
         turn.to(&self.observers).send(&notice)?;
         Ok(())
+    }
+
+    #[tell]
+    fn subscribe_project_roster(
+        &mut self,
+        _: SubscribeProjectRoster,
+        turn: &mut Turn<'_, Self, Speaks<RosterHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.roster_listeners.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_project_roster(&mut self, sync: SyncProjectRoster, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for entry in sync.entries {
+            self.place_on_roster(entry);
+        }
+        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -1482,6 +1540,12 @@ impl StageBus {
             }
             StageBusCommand::DismissStageUpgrade(stage) => {
                 self.stage_upgrades.remove(&stage);
+            }
+            StageBusCommand::SetProjectRoster(changed) => {
+                self.place_on_roster(changed);
+                turn.to(&self.roster_listeners).send(&changed)?;
+                self.dispatch_queue_action(StageQueueAction::SetProjectRoster(changed), turn)?;
+                self.broadcast_snapshot(turn)?;
             }
             StageBusCommand::UpsertStageState(state) => {
                 self.upsert_stage_state(state, turn)?;
@@ -1627,6 +1691,7 @@ impl StageBus {
         self.git_bridges.ended(&ended);
         self.swarm_bridges.ended(&ended);
         self.storage_bridges.ended(&ended);
+        self.roster_listeners.ended(&ended);
         self.stage_tools.ended(&ended, turn)
     }
 }

@@ -207,9 +207,7 @@ impl<D: DefaultPins> Boot<D> {
     /// Starts background Sabi rebuilds for any stale restored user stages, or finishes boot when none were queued.
     pub fn start_rebuilds_or_finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.pending_rebuilds.is_empty() {
-            self.active_rebuild = ActiveRebuild::Idle;
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.restore_brought_back_or_finish(turn);
         }
         self.stage = Stage::RebuildingStages;
         self.active_rebuild = ActiveRebuild::WaitingSabiSeed;
@@ -230,13 +228,11 @@ impl<D: DefaultPins> Boot<D> {
         let ready = match answered {
             Answered::Yes(ready) => ready,
             Answered::No(why) => {
-                self.abort_all_rebuilds(&text!("SabiSeed did not answer ({why:?})"), turn);
-                return Ok(());
+                return self.abort_all_rebuilds(&text!("SabiSeed did not answer ({why:?})"), turn);
             }
         };
         if let SeedOutcome::Failed { detail } = ready.outcome {
-            self.abort_all_rebuilds(&text!("Sabi seed failed ({detail})"), turn);
-            return Ok(());
+            return self.abort_all_rebuilds(&text!("Sabi seed failed ({detail})"), turn);
         }
 
         self.query_build_view(ready.toolchain, ready.base, 0, turn)
@@ -268,11 +264,9 @@ impl<D: DefaultPins> Boot<D> {
             Ok(snapshot) => Some(snapshot),
             Err(why) => {
                 if (expected_toolchain.is_some() || expected_base.is_some()) && attempt < MAX_BUILD_VIEW_RECHECKS {
-                    self.schedule_build_view_recheck(expected_toolchain, expected_base, attempt, turn);
-                    return Ok(());
+                    return self.schedule_build_view_recheck(expected_toolchain, expected_base, attempt, turn);
                 }
-                self.abort_all_rebuilds(&text!("BuildView unavailable ({why})"), turn);
-                return Ok(());
+                return self.abort_all_rebuilds(&text!("BuildView unavailable ({why})"), turn);
             }
         };
 
@@ -286,12 +280,10 @@ impl<D: DefaultPins> Boot<D> {
         }
 
         if (expected_toolchain.is_some() || expected_base.is_some()) && attempt < MAX_BUILD_VIEW_RECHECKS {
-            self.schedule_build_view_recheck(expected_toolchain, expected_base, attempt, turn);
-            return Ok(());
+            return self.schedule_build_view_recheck(expected_toolchain, expected_base, attempt, turn);
         }
 
-        self.abort_all_rebuilds(&Str::from_static("Sabi toolchain and BASE_LAYER are not seeded"), turn);
-        Ok(())
+        self.abort_all_rebuilds(&Str::from_static("Sabi toolchain and BASE_LAYER are not seeded"), turn)
     }
 
     /// Re-queries `BuildView` once the short settle timer expires.
@@ -332,12 +324,10 @@ impl<D: DefaultPins> Boot<D> {
             return Ok(());
         }
         let Answered::Yes(sheets) = answered else {
-            self.abort_all_rebuilds(&Str::from_static("Tools did not list sheets"), turn);
-            return Ok(());
+            return self.abort_all_rebuilds(&Str::from_static("Tools did not list sheets"), turn);
         };
         if !has_sabi_build_tools(&sheets) {
-            self.abort_all_rebuilds(&Str::from_static("Sabi build tools are unavailable"), turn);
-            return Ok(());
+            return self.abort_all_rebuilds(&Str::from_static("Sabi build tools are unavailable"), turn);
         }
 
         self.start_next_rebuild(sheets.revision, turn)
@@ -503,7 +493,8 @@ impl<D: DefaultPins> Boot<D> {
         }
 
         match answered {
-            Answered::Yes(BytesPublished::Published { publish, .. }) => {
+            Answered::Yes(BytesPublished::Published { publish, made }) => {
+                self.note_published_kinds(&made, turn);
                 turn.log(
                     Level::Info,
                     format_args!(
@@ -575,6 +566,14 @@ impl<D: DefaultPins> Boot<D> {
                 let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
                 Self::register_restored_board_stage(current.stage, layer, turn);
                 true
+            }
+            Answered::Yes(BoardReply::Refused(why)) if self.is_helper_refusal(&current.kind, why.as_str()) => {
+                turn.log(
+                    Level::Info,
+                    format_args!("`{}` is a helper actor of its bundle, not a stage: {why}", current.kind),
+                );
+                Self::send_upgrade_notice(StageUpgradeState::Ready { stage: current.stage }, turn);
+                false
             }
             other => {
                 let detail =
@@ -703,8 +702,7 @@ impl<D: DefaultPins> Boot<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Ok(query) = turn.put(to_bare(&BuildQuery::Overview { recent: 0 })?) else {
-            self.abort_all_rebuilds(&Str::from_static("engine blob store full for BuildView query"), turn);
-            return Ok(());
+            return self.abort_all_rebuilds(&Str::from_static("engine blob store full for BuildView query"), turn);
         };
         turn.to(path::<Reactors>(()))
             .ask(&QueryView { view: BuildView::NAME, query }, &CheckingBuildView { attempt })?;
@@ -719,22 +717,21 @@ impl<D: DefaultPins> Boot<D> {
         expected_base: Option<Ref<BaseLayer>>,
         attempt: u32,
         turn: &mut Turn<'_, Self>,
-    ) {
+    ) -> Result<(), Fault> {
         let next_attempt = attempt.saturating_add(1);
         let until = turn.now() + Duration::from_millis(BUILD_VIEW_SETTLE_MILLIS);
         if turn.run(&Sleep { until }, &RebuildTimer { attempt: next_attempt }).is_err() {
-            self.abort_all_rebuilds(&Str::from_static("could not schedule BuildView settle timer"), turn);
-            return;
+            return self.abort_all_rebuilds(&Str::from_static("could not schedule BuildView settle timer"), turn);
         }
         self.active_rebuild =
             ActiveRebuild::WaitingBuildView { expected_toolchain, expected_base, attempt: next_attempt };
+
+        Ok(())
     }
 
     fn request_tools_for_next_rebuild(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.pending_rebuilds.is_empty() {
-            self.active_rebuild = ActiveRebuild::Idle;
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.restore_brought_back_or_finish(turn);
         }
         self.active_rebuild = ActiveRebuild::ListingTools;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
@@ -744,9 +741,7 @@ impl<D: DefaultPins> Boot<D> {
 
     fn start_next_rebuild(&mut self, tools_revision: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.pending_rebuilds.is_empty() {
-            self.active_rebuild = ActiveRebuild::Idle;
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.restore_brought_back_or_finish(turn);
         }
         let rebuild = self.pending_rebuilds.remove(0);
         self.rebuild_generation = self.rebuild_generation.saturating_add(1);
@@ -1077,7 +1072,7 @@ impl<D: DefaultPins> Boot<D> {
         self.request_tools_for_next_rebuild(turn)
     }
 
-    fn abort_all_rebuilds(&mut self, reason: &Str, turn: &mut Turn<'_, Self>) {
+    fn abort_all_rebuilds(&mut self, reason: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let pending = mem::take(&mut self.pending_rebuilds);
         for rebuild in pending {
             turn.log(
@@ -1089,8 +1084,8 @@ impl<D: DefaultPins> Boot<D> {
             );
             Self::emit_stage_upgrade_failed(&rebuild, reason, turn);
         }
-        self.active_rebuild = ActiveRebuild::Idle;
-        self.stage = Stage::Done;
+
+        self.restore_brought_back_or_finish(turn)
     }
 
     fn emit_stage_upgrade_rebuilding(rebuild: &PendingStageRebuild, turn: &mut Turn<'_, Self>) {
