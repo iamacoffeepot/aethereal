@@ -21,7 +21,7 @@ use aethereal_render::Renderer;
 use aethereal_render::pass::Interface;
 use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, InlineBlocking, Jobs, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, FlagsFault, ListTools, ToolSheet, Tools};
+use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, ListTools, ToolSheet, Tools, unfit_sheets};
 use aethereal_window::{Surface, Windows};
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -683,15 +683,13 @@ fn pin_name_round_trips_as_a_bare_json_string_and_rejects_invalid_keys() {
 }
 
 #[test]
-fn every_sheet_s_flags_fit_its_input_and_reads_cli_words() {
-    // Catches a `#[flag]` mismatch (`Offered::BadFlags`) or a CLI form that fails to read `PinName`, `KindName`,
-    // `--layer`, or `--at` on `CorkBoardTools`.
+fn every_sheet_is_fit_to_offer_and_reads_cli_words() {
+    // Catches a flag that fits no field of its input, a list no limit bounds (ADR-0037), or a CLI form that fails to
+    // read `PinName`, `KindName`, `--layer`, or `--at` on `CorkBoardTools`.
     let sheets: Vec<ToolSheet> = CorkBoardTools::sheets();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-    assert!(refused.is_empty(), "{refused:?}");
+    // `list_screens` is bounded by the screens pinned to the board; `inspect_screen` is bounded by the widgets
+    // laid out on the single inspected screen (and optionally scoped by `focus_path`).
+    assert_eq!(unfit_sheets(&sheets, &["list_screens", "inspect_screen"]), []);
 
     let pin_sheet = sheets.iter().find(|sheet| sheet.name == "pin_screen").expect("pin_screen sheet");
     let cli = CommandLine::of(pin_sheet).expect("pin_screen CLI");
@@ -993,21 +991,6 @@ fn code_override_wins_over_bundled_default_pin_on_startup() -> Result<(), Unhear
     assert_eq!(spawned.as_slice(), &[(TopDefault::NAME, OVERRIDE_WASM.to_vec())]);
 
     Ok(())
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = CorkBoardTools::sheets();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        // `list_screens` is bounded by the screens pinned to the board; `inspect_screen` is bounded by the widgets
-        // laid out on the single inspected screen (and optionally scoped by `focus_path`).
-        .filter(|sheet| !&["list_screens", "inspect_screen"].contains(&sheet.name.as_str()))
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
 }
 
 /// Where the board stands in every test: a root, its path its kind alone.

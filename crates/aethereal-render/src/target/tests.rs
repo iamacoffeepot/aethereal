@@ -1,7 +1,7 @@
 //! `read_target`'s own arithmetic: the region around a pixel, and the values a target's bytes hold.
 
 use super::*;
-use aethereal_tools::{CommandLine, FlagsFault, Tool};
+use aethereal_tools::{Tool, unfit_sheets};
 
 #[test]
 fn a_half_is_read_as_the_float_it_holds() {
@@ -47,26 +47,7 @@ fn a_target_s_bytes_are_read_as_its_kind_lays_them_out() {
 }
 
 #[test]
-fn every_sheet_s_flags_fit_its_input() {
-    // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the tool would be missing from a running engine,
-    // and nothing would answer when it is called.
-    let sheets = TargetTool::sheets();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = TargetTool::sheets();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+    assert_eq!(unfit_sheets(&TargetTool::sheets(), &[]), []);
 }

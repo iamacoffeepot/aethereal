@@ -2,19 +2,12 @@
 
 use super::*;
 use crate::stats::FrameDrawn;
-use aethereal_tools::{CommandLine, FlagsFault, Tool};
+use aethereal_tools::{Tool, unfit_sheets};
 
 #[test]
-fn every_sheet_s_flags_fit_its_input() {
-    // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the tool would be missing from a running engine,
-    // and nothing would answer when it is called.
-    let sheets = StatsTool::sheets();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+    assert_eq!(unfit_sheets(&StatsTool::sheets(), &[]), []);
 }
 
 #[test]
@@ -39,16 +32,4 @@ fn a_call_that_read_an_undrawn_cycle_is_answered_without_waiting_for_pass_times(
     // no pass runs, so no time would ever come to answer it with.
     assert_eq!(answered(true, FrameDrawing::Undrawn, &TimesHeard::Awaited), Some(PassTimes::Undrawn));
     assert_eq!(answered(false, FrameDrawing::Undrawn, &TimesHeard::Awaited), Some(PassTimes::Unasked));
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = StatsTool::sheets();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
 }

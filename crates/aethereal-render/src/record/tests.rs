@@ -2,7 +2,7 @@
 //! before any frame is drawn, and each frame's size rounded down to even.
 
 use super::*;
-use aethereal_tools::{CommandLine, FlagsFault, Tool};
+use aethereal_tools::{Tool, unfit_sheets};
 
 #[test]
 fn the_deltas_of_a_clip_s_frames_sum_to_its_length_exactly() {
@@ -29,16 +29,9 @@ fn a_clip_of_no_frames_too_many_or_at_no_rate_is_refused_before_it_is_drawn() {
 }
 
 #[test]
-fn every_sheet_s_flags_fit_its_input() {
-    // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the tool would be missing from a running engine,
-    // and nothing would answer when it is called.
-    let sheets = RecordTool::sheets();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+    assert_eq!(unfit_sheets(&RecordTool::sheets(), &[]), []);
 }
 
 #[test]
@@ -58,16 +51,4 @@ fn each_side_of_a_clip_s_frame_is_rounded_down_to_even_trimmed_when_unshrunk() {
 
     let thin = Region { x: 0, y: 0, width: 1, height: 400 };
     assert!(clip_cut(thin, u32::MAX).is_err());
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = RecordTool::sheets();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
 }

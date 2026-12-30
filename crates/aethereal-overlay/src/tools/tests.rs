@@ -1,19 +1,15 @@
 use super::*;
 use crate::console::{Command, Console};
 use aethereal_lattice::palette::{Opacity, Palette, Theme};
-use aethereal_tools::{CommandLine, FlagsFault, Sheets};
+use aethereal_tools::{Sheets, unfit_sheets};
 
 #[test]
-fn every_sheet_s_flags_fit_its_input() {
-    // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the overlay's tools, or the chat's words, would be
-    // missing from a running engine, and nothing would answer when they are called.
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
     let sheets: Vec<ToolSheet> = OverlayTools::sheets().into_iter().chain(chat_sheets()).collect();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
 
-    assert!(refused.is_empty(), "{refused:?}");
+    // `memory` already bounds its top-N meters with `most`; `set_theme` and `set_opacity` return fixed built-in lists.
+    assert_eq!(unfit_sheets(&sheets, &["memory", "set_theme", "set_opacity"]), []);
 }
 
 /// Bytes are shown in the largest power of 1,024 they reach and against their most as a share, so a figure a
@@ -84,18 +80,4 @@ fn set_opacity_reads_its_word_and_preserves_theme_across_switches() {
     let (kept, listed) = chosen_opacity(&rethemed, OpacityChoice::List);
     assert_eq!(kept, rethemed);
     assert_eq!(listed.current, "solid");
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = OverlayTools::sheets().into_iter().chain(chat_sheets()).collect::<Vec<_>>();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        // `memory` already bounds its top-N meters with `most`; `set_theme` and `set_opacity` return fixed built-in lists.
-        .filter(|sheet| !&["memory", "set_theme", "set_opacity"].contains(&sheet.name.as_str()))
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
 }

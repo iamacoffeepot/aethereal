@@ -4,7 +4,7 @@ use super::LibraryTool;
 use crate::{BehindGuest, GuestStanding, GuestWaits, HeadRecord, Upgrading};
 use aethereal_actor::{ActorName, Behind, HeadMoves, Standing, Standings, WaitsOn};
 use aethereal_data::{ActorPath, KindName, PathSegment, Str, text};
-use aethereal_tools::{CommandLine, FlagsFault, Tool};
+use aethereal_tools::{Tool, unfit_sheets};
 
 const HUD: KindName = KindName::new("aether.test.hud");
 const MAP: KindName = KindName::new("aether.test.map");
@@ -66,28 +66,8 @@ fn upgrades_reads_every_head_s_moves_and_every_group_behind_with_where_it_stands
 }
 
 #[test]
-fn every_sheet_s_flags_fit_its_input() {
-    // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the tool would be missing from a running engine,
-    // and nothing would answer when it is called.
-    let sheets = LibraryTool::sheets();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = LibraryTool::sheets();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        // `upgrades` returns one entry per published kind head and waiting guest group.
-        .filter(|sheet| !&["upgrades"].contains(&sheet.name.as_str()))
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+    // `upgrades` returns one entry per published kind head and waiting guest group.
+    assert_eq!(unfit_sheets(&LibraryTool::sheets(), &["upgrades"]), []);
 }
