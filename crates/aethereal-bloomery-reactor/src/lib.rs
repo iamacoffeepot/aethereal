@@ -43,6 +43,7 @@ mod fold;
 pub mod guest;
 #[cfg(feature = "host")]
 mod host;
+mod inspect;
 #[cfg(feature = "mail")]
 mod mail;
 mod manifest;
@@ -86,6 +87,10 @@ pub use host::{
     ViewReached, ViewRunner, ViewRunnerConfig, ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSwapped,
     ViewWarmed, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome,
     WorkerSnapshot, entry_fingerprint,
+};
+pub use inspect::{
+    ActiveReactionPhase, ActiveReactionStatus, InspectReactors, ReactorRootPhase, ReactorRootStep,
+    ReactorRuntimeStatus, ReactorsSnapshot, ViewDeploymentStatus, ViewRuntimeStatus, ViewWarmStatus,
 };
 #[cfg(feature = "mail")]
 pub use mail::{

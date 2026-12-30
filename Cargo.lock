@@ -255,6 +255,7 @@ dependencies = [
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
  "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",

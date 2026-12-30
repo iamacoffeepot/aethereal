@@ -46,8 +46,8 @@ mod native {
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings,
-        SabiSeed, SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, SwarmDirector,
+        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, ReactorTools,
+        RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, SwarmDirector,
     };
     use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -266,7 +266,7 @@ mod native {
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
                     (BuildTools, SourceTools, QueueBridge, BundleTools<StudioPins>, EngineStatsTool),
-                    (RecentStallsTool, GitBridge),
+                    (RecentStallsTool, GitBridge, ReactorTools),
                 ),
                 Tools,
             >>()

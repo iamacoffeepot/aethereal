@@ -19,6 +19,7 @@ mod deploy;
 mod history;
 mod inspect;
 mod links;
+mod reactors;
 mod sandbox;
 mod search;
 mod steer;
@@ -49,6 +50,7 @@ pub use inspect::{
     ReadDiagnosticsInput, ReadDiagnosticsProgram,
 };
 pub use links::{GitLinkAction, GitLinkOutput, ManageGitLinksInput, ManageGitLinksProgram};
+pub use reactors::{DeployReactors, InspectReactorsTool, ReactorsDeployed};
 pub use sandbox::{
     CaptureUiSandboxProgram, ControlStageActorTool, InspectUiSandboxProgram, OpenBuildUiSandbox,
     OpenBuildUiSandboxProgram, PointerTarget, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome,

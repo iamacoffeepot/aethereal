@@ -66,6 +66,7 @@ mod data;
 mod desk_reactor;
 pub mod git;
 pub mod queue;
+pub mod reactors;
 pub mod release;
 pub mod sandbox;
 pub mod source;
@@ -82,6 +83,7 @@ pub use bundle::{
 pub use data::Platform;
 pub use git::{GitBridge, GitBridgeConfig};
 pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};
+pub use reactors::{DeployReactors, InspectReactorsTool, ReactorTools, ReactorToolsConfig, ReactorsDeployed};
 pub use release::{
     ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisPreparer,
     GenesisPreparerConfig, GenesisQuery, GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis,
