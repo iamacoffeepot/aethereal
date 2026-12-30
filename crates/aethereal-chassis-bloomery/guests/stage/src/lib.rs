@@ -8,6 +8,7 @@ mod agent;
 mod branch;
 mod diff;
 mod git;
+pub mod manifest;
 mod review;
 mod roster;
 mod sabi;
@@ -32,6 +33,11 @@ pub use git::{
     ParsedGitUrl, PullGitRemote, PushGitRemote, RemoveGitRemote, StageGitAction, StageGitPhase, StageGitRemoteStatus,
     StageGitSync, SubscribeGitBridge, apply_stage_git_action, normalize_remote_branch, parse_remote_url,
     validate_author_identity, validate_remote_config, validate_secret_name,
+};
+pub use manifest::{
+    ACTIVE_STAGES, AssetBundle, AssetBundleInput, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
+    StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
+    read_stage_manifest,
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
@@ -84,7 +90,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Items named by [`stage!`], [`stage::handles!`], and [`stage::depends!`] so stage crates need not import them.
 #[doc(hidden)]
 pub mod __private {
-    pub use aethereal_actor::{Anyone, Carries, Conforms, Fault, Handles, ProtocolPath, Takes, Turn};
+    pub use crate::manifest::section;
+    pub use aethereal_actor::{Anyone, Carries, Conforms, Fault, Handles, ProtocolPath, Takes, Turn, guest};
     pub use aethereal_ui::Unpin;
 }
 
@@ -117,46 +124,76 @@ macro_rules! stage_depends {
 /// `#[actor(..., with(aethereal_bloomery_stage::stage))]` for headless stages) and call [`stage::begin`] in `fn begin`.
 #[macro_export]
 macro_rules! stage {
-    ($stage:ty) => {
-        impl $crate::__private::Takes<$crate::StageControl> for $stage {
-            type From = $crate::__private::Anyone;
-        }
-
-        impl $crate::__private::Carries<$crate::StageControl> for $stage {
-            type Answers = ();
-        }
-
-        impl $crate::__private::Handles<$crate::StageControl> for $stage {
-            type Returns = ();
-
-            fn handle(
-                &mut self,
-                control: $crate::StageControl,
-                turn: &mut $crate::__private::Turn<'_, Self>,
-            ) -> ::core::result::Result<(), $crate::__private::Fault> {
-                $crate::stage::__handle_control(self, control, turn)
+    ($($stage:ty),+ $(; helpers: $($helper:ty),+)? $(,)?) => {
+        $(
+            impl $crate::__private::Takes<$crate::StageControl> for $stage {
+                type From = $crate::__private::Anyone;
             }
-        }
 
-        impl $crate::__private::Takes<$crate::__private::Unpin> for $stage {
-            type From = $crate::__private::Anyone;
-        }
-
-        impl $crate::__private::Carries<$crate::__private::Unpin> for $stage {
-            type Answers = ();
-        }
-
-        impl $crate::__private::Handles<$crate::__private::Unpin> for $stage {
-            type Returns = ();
-
-            fn handle(
-                &mut self,
-                _: $crate::__private::Unpin,
-                turn: &mut $crate::__private::Turn<'_, Self>,
-            ) -> ::core::result::Result<(), $crate::__private::Fault> {
-                $crate::stage::__handle_unpin(self, turn)
+            impl $crate::__private::Carries<$crate::StageControl> for $stage {
+                type Answers = ();
             }
-        }
+
+            impl $crate::__private::Handles<$crate::StageControl> for $stage {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    control: $crate::StageControl,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::stage::__handle_control(self, control, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::__private::Unpin> for $stage {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::__private::Unpin> for $stage {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::__private::Unpin> for $stage {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    _: $crate::__private::Unpin,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::stage::__handle_unpin(self, turn)
+                }
+            }
+        )+
+
+        const _: () = {
+            const STAGES: &[&$crate::__private::section::DeclaredStage] = &[
+                $(&$crate::__private::section::DeclaredStage::of::<$stage>()),+
+            ];
+            assert!(
+                $crate::__private::section::distinct(STAGES),
+                "a stage module's stages must have distinct actor kinds"
+            );
+            assert!(
+                $crate::__private::section::valid(STAGES),
+                "a stage module's stages must declare non-empty labels and normalized lowercase inputs"
+            );
+        };
+
+        #[cfg(aethereal_guest)]
+        $crate::__private::guest!($($stage),+ $(, $($helper),+)?);
+
+        #[cfg(all(aethereal_guest, target_family = "wasm"))]
+        const _: () = {
+            const STAGES: &[&$crate::__private::section::DeclaredStage] = &[
+                $(&$crate::__private::section::DeclaredStage::of::<$stage>()),+
+            ];
+            const LEN: usize = $crate::__private::section::len(STAGES);
+            #[unsafe(link_section = "bloomery.stages")]
+            #[used]
+            static SECTION: [u8; LEN] = $crate::__private::section::bytes::<LEN>(STAGES);
+        };
     };
 }
 
@@ -1966,6 +2003,9 @@ mod tests {
     }
 
     impl Stage for StageProbe {
+        type Input = ();
+        const LABEL: &'static str = "Stage Probe";
+
         fn title(&self) -> Str {
             Str::from_static("Stage Probe")
         }
@@ -2017,6 +2057,9 @@ mod tests {
     }
 
     impl Stage for MultiStageProbe {
+        type Input = ();
+        const LABEL: &'static str = "Multi Stage Probe";
+
         fn title(&self) -> Str {
             self.title.clone()
         }
@@ -2189,6 +2232,9 @@ mod tests {
     }
 
     impl Stage for NarrowStage {
+        type Input = ();
+        const LABEL: &'static str = "Narrow Demo";
+
         fn title(&self) -> Str {
             Str::from_static("Narrow Demo")
         }
@@ -2550,6 +2596,9 @@ mod tests {
     }
 
     impl Stage for LifecycleStage {
+        type Input = ();
+        const LABEL: &'static str = "Lifecycle Demo";
+
         fn title(&self) -> Str {
             Str::from_static("Lifecycle Demo")
         }
