@@ -1,6 +1,6 @@
 //! Pure Journal folding, head policy checks, and Smart HTTP `RemoteTarget` construction for [`GitBridge`](super::GitBridge).
 
-use aethereal_bloomery_journal::{Entry, HeadMoved, Ref, Symbol};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_stage::{
     GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced, StageGitPhase,
     StageGitRemoteStatus, parse_remote_url, validate_remote_config,
@@ -86,14 +86,14 @@ impl GitRemoteRecord {
     }
 }
 
-/// Folds one Journal [`Entry`] into `remotes` and `heads`, returning `(changed, missing_schema)`.
+/// Folds one Journal [`Entry`] into `remotes` and `heads`: handled with whether a remote's status changed.
 pub fn apply_entry(
     remotes: &mut BTreeMap<Symbol, GitRemoteRecord>,
     heads: &mut BTreeMap<Symbol, Ref<Commit>>,
     entry: &Entry,
     schemas: &BTreeMap<KindId, SchemaNodes>,
-) -> (bool, Option<KindId>) {
-    let outcome = entry
+) -> DispatchOutcome<bool> {
+    entry
         .dispatch(schemas)
         .on(|configured: GitRemoteConfigured| {
             let head = configured.config.head;
@@ -117,10 +117,7 @@ pub fn apply_entry(
             }
             false
         })
-        .finish();
-    let missing = outcome.needs_schema();
-    let changed = outcome.into_handled().unwrap_or(false);
-    (changed, missing)
+        .finish()
 }
 
 /// Validates that `head` is an eligible source head for Git remote synchronization (`engine/main`, `branch/*`, or
