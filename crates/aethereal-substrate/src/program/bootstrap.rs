@@ -1,4 +1,4 @@
-//! How a root stands itself up on a host: its settings, what it needs and provides, and the one actor it begins
+//! How a root stands itself up on a host: its settings, what it needs and provides, and the actor it begins
 //! (ADR-0029).
 
 use super::{Host, Serves, Stage, Unbuilt};
@@ -92,9 +92,9 @@ impl<H: Host, A: Bootstrap<H>> Boot<H> for A {
     }
 }
 
-/// What one root's bootstrap reaches: the engine, to begin that root alone and make what its config carries, and the
-/// host's hosting, to give it ends (ADR-0029). It holds the stage the roots bootstrap on while this root does, and
-/// gives it back once it has.
+/// What one root's bootstrap reaches: the engine, to begin that root, with what serves it beside it, and make what its
+/// config carries, and the host's hosting, to give it ends (ADR-0029). It holds the stage the roots bootstrap on while
+/// this root does, and gives it back once it has.
 pub struct Bootstrapping<'host, H: Host, A> {
     stage: Stage<'host, H>,
     root: PhantomData<fn() -> A>,
@@ -155,6 +155,20 @@ impl<'host, H: Host, A: Root> Bootstrapping<'host, H, A> {
         A: Actor,
     {
         Ok(self.stage.engine.begin_root_from::<A>(code, key, config)?)
+    }
+
+    /// Begins `B`, a root that stands beside this one, under `key`, from `config`, and answers with its reference, for
+    /// this root's config to carry: the actor a host serves `A` through, begun before `A` so that `A` has it from its
+    /// first turn (ADR-0029).
+    ///
+    /// `B` belongs to this bootstrap alone. The program does not list it, so no root the program lists builds with it
+    /// among what it depends on, and what `B` itself depends on is checked as it begins and not as the program builds.
+    ///
+    /// # Errors
+    ///
+    /// [`Unbuilt::Refused`] as [`Self::begin`] is.
+    pub fn begin_beside<B: Root + Actor>(&mut self, key: &B::Key, config: B::Config) -> Result<ActorRef<B>, Unbuilt> {
+        Ok(self.stage.engine.begin_root::<B>(key, config)?)
     }
 
     /// A reference to the live actor the typed path `path` names, proven of its type, as a turn's `found` answers: none

@@ -1,13 +1,11 @@
-//! The browser's storage: the program's assets and guest modules fetched relative to the page, whole or a range at a
-//! time, or stated by a `HEAD` request, the modules listed from a manifest beside them, and its saves in the origin
-//! private file system, listed by walking it (ADR-0032, ADR-0039, ADR-0054).
+//! What the browser reads and writes files with: the program's assets and guest modules fetched relative to the page,
+//! whole or a range at a time, or stated by a `HEAD` request, the modules listed from a manifest beside them, and its
+//! saves in the origin private file system, listed by walking it (ADR-0032, ADR-0039, ADR-0054).
 
-use aethereal_actor::{ServiceFuture, Spares, WallTime};
-use aethereal_data::{FilePath, Plain};
-use aethereal_files::{
-    ByteRange, FileEntry, Listing, ListingEntries, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart,
-    Removing, Stat, Stating, Storage, Unlisted, Unread, Unremoved, Unwritten, Writing,
-};
+use super::FileUrls;
+use aethereal_actor::WallTime;
+use aethereal_data::FilePath;
+use aethereal_files::{ByteRange, FileEntry, FileStat, Manifest, Namespace};
 use js_sys::{AsyncIterator, Date, IteratorNext, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -30,36 +28,15 @@ const SAVES: &str = "save";
 /// evicted or cleared without touching a save.
 const CACHE: &str = "cache";
 
-/// Where the browser reads each namespace from: the file capability's section, `files` (ADR-0028, ADR-0032, ADR-0054).
-/// Its saves and its cache are the origin's, so they have nothing to set (ADR-0039).
-#[derive(Plain, Debug, Clone, PartialEq, Eq)]
-#[kind(name = "aether.files.urls")]
-#[settings]
-pub struct FileUrls {
-    /// The URL the program's assets are fetched beneath: relative to the page, or absolute.
-    #[flag]
-    pub assets: String,
-    /// The URL the program's guest modules, and the manifest that lists them, are fetched beneath: relative to the
-    /// page, or absolute.
-    #[flag]
-    pub code: String,
-}
-
-impl Default for FileUrls {
-    fn default() -> Self {
-        Self { assets: String::from("assets"), code: String::from("code") }
-    }
-}
-
-/// The number of the next storage made, which keys its staged writes apart from another's. An atomic, as it is a
+/// The number of the next `Fetching` made, which keys its staged writes apart from another's. An atomic, as it is a
 /// static, which a page with threads could reach from any of them; it only numbers.
-static NEXT_STORAGE: AtomicU64 = AtomicU64::new(0);
+static NEXT_FETCHING: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
-    /// Each staged write open, by the number of the storage that opened it and the number `Files` gave it. A writable
-    /// stream is a value of the page's thread and cannot cross to another, so it is kept on the thread that opened
-    /// it, which polls every job of the page's runner, rather than in the storage, which a host may share between
-    /// threads.
+    /// Each staged write open, by the number of the `Fetching` that opened it and the number `Files` gave it. A
+    /// writable stream is a value of the page's thread and cannot cross to another, so it is kept on the thread that
+    /// opened it, which polls every job of the page's runner, rather than in the `Fetching`, which is a service, and so
+    /// may be shared between threads.
     static STAGED: RefCell<HashMap<(u64, u64), StagedStream>> = RefCell::default();
 }
 
@@ -76,14 +53,14 @@ struct StagedStream {
 
 impl StagedStream {
     /// Aborts the stream, which leaves its file as it was, and removes the file when the staged write made it.
-    async fn discard(self) -> Result<(), Unwritten> {
+    async fn discard(self) -> Result<(), Refused> {
         // What the abort answers changes nothing of the file.
         let _ = JsFuture::from(self.stream.abort()).await;
         self.unmake().await
     }
 
     /// Removes the file when the staged write made it, as it was missing before.
-    async fn unmake(&self) -> Result<(), Unwritten> {
+    async fn unmake(&self) -> Result<(), Refused> {
         if self.made {
             JsFuture::from(self.directory.remove_entry(&self.name)).await.map_err(|error| refused(&error))?;
         }
@@ -92,14 +69,15 @@ impl StagedStream {
     }
 }
 
-/// The browser's storage (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its URL, the
-/// modules listed from the [`Manifest`] beneath theirs, and each save and each file of the cache read, written, and
-/// removed in the origin private file system, in a directory for each, whose writable stream replaces a file whole as it is closed, or, keeping its data, appends to it, and
-/// whose directory removes an entry by its name. A staged write is one writable stream, written part by part and closed
-/// as it is committed. Each is a promise the page's event loop drives. A range of an asset or a module is fetched with a
-/// `Range` header, and one of a save is a slice of its file. An asset or a module is stated by a `HEAD` request, and a
-/// save by its file's size and time of change. A page served beside its assets and its code, an artifact
-/// among them, reads them with no setting. Dropping it aborts each staged write it holds open.
+/// The namespaces as a page reaches them (ADR-0032, ADR-0039, ADR-0054): each asset and module fetched from beneath its
+/// URL, the modules listed from the [`Manifest`] beneath theirs, and each save and each file of the cache read,
+/// written, and removed in the origin private file system, in a directory for each. A writable stream there replaces a
+/// file whole as it is closed, or, keeping its data, appends to it. A staged write is one writable stream, written part
+/// by part and closed as it is committed.
+///
+/// It is the service the [`BrowserMount`](super::BrowserMount)'s jobs reach the page through, and private to the mount:
+/// each of its futures is a promise the page's event loop drives, so a job holds it and no turn does. The mount has
+/// refused what a namespace does not allow before a job asks it. Dropping it aborts each staged write it holds open.
 pub struct Fetching {
     /// The URL of the program's assets, with no `/` at its end.
     assets: String,
@@ -112,28 +90,19 @@ pub struct Fetching {
 }
 
 impl Fetching {
-    /// The storage fetching from beneath the URLs `urls` names, refusing a range asking more than `most_bytes`.
-    #[must_use]
+    /// Fetches from beneath the URLs `urls` names, refusing a range asking more than `most_bytes`.
     pub fn new(urls: &FileUrls, most_bytes: usize) -> Self {
         Self {
             assets: String::from(urls.assets.trim_end_matches('/')),
             code: String::from(urls.code.trim_end_matches('/')),
             most_bytes,
-            staging: NEXT_STORAGE.fetch_add(1, Ordering::Relaxed),
+            staging: NEXT_FETCHING.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     /// The staged write `number` it holds open, taken out: none when it holds none.
     fn take_staged(&self, number: u64) -> Option<StagedStream> {
         STAGED.with_borrow_mut(|staged| staged.remove(&(self.staging, number)))
-    }
-
-    /// Opens the staged write `number` of the file at `path` of the namespace written in `root`, and holds it open.
-    async fn open_staged_in(&self, root: &str, number: u64, path: &FilePath) -> Result<(), Unwritten> {
-        let opened = open_staged(root, path).await?;
-        STAGED.with_borrow_mut(|staged| staged.insert((self.staging, number), opened));
-
-        Ok(())
     }
 
     /// The stream of the staged write `number` it holds open: none when it holds none.
@@ -146,7 +115,7 @@ impl Fetching {
 impl Drop for Fetching {
     fn drop(&mut self) {
         let open: Vec<StagedStream> = STAGED.with_borrow_mut(|staged| {
-            staged.extract_if(|(storage, _), _| *storage == self.staging).map(|(_, open)| open).collect()
+            staged.extract_if(|(staging, _), _| *staging == self.staging).map(|(_, open)| open).collect()
         });
         for staged in open {
             // The page's event loop drives each abort on, though no one waits on it.
@@ -157,189 +126,151 @@ impl Drop for Fetching {
     }
 }
 
-impl Storage for Fetching {
-    fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
-        ServiceFuture::pending(async move {
-            let array = match namespace {
-                Namespace::Assets => fetch(format!("{}/{path}", self.assets)).await,
-                Namespace::Code => fetch(format!("{}/{path}", self.code)).await,
-                Namespace::Save => read_saved(SAVES, path).await,
-                Namespace::Cache => read_saved(CACHE, path).await,
-            };
+/// Where the files of a namespace are.
+enum Place<'a> {
+    /// Beneath a URL the page fetches from.
+    Page(&'a str),
+    /// In a directory of the origin private file system.
+    Origin(&'static str),
+}
 
-            filled(array, lent)
-        })
+/// The directory of the origin private file system `namespace` is written in: failed for one that is fetched, which the
+/// mount refuses before it is asked of the page.
+const fn written_in(namespace: Namespace) -> Result<&'static str, Refused> {
+    match namespace {
+        Namespace::Save => Ok(SAVES),
+        Namespace::Cache => Ok(CACHE),
+        Namespace::Assets | Namespace::Code => Err(Refused::Failed),
+    }
+}
+
+impl Fetching {
+    /// Where the files of `namespace` are.
+    fn place(&self, namespace: Namespace) -> Place<'_> {
+        match namespace {
+            Namespace::Assets => Place::Page(&self.assets),
+            Namespace::Code => Place::Page(&self.code),
+            Namespace::Save => Place::Origin(SAVES),
+            Namespace::Cache => Place::Origin(CACHE),
+        }
     }
 
-    fn read_range<'a>(
-        &'a self,
+    /// The whole of the file at `path` in `namespace`.
+    pub async fn read(&self, namespace: Namespace, path: &FilePath) -> Result<Uint8Array, Refused> {
+        match self.place(namespace) {
+            Place::Page(url) => fetch(format!("{url}/{path}")).await,
+            Place::Origin(root) => read_saved(root, path).await,
+        }
+    }
+
+    /// The bytes of `range` of the file at `path` in `namespace`, and how many the whole file holds: failed, and
+    /// nothing fetched, for a range asking more than the engine's budget for blobs.
+    pub async fn read_range(
+        &self,
         namespace: Namespace,
-        path: &'a FilePath,
+        path: &FilePath,
         range: ByteRange,
-        lent: Spares,
-    ) -> ReadingPart<'a> {
+    ) -> Result<(Uint8Array, u64), Refused> {
         if range.is_over(self.most_bytes) {
-            return ServiceFuture::ready(ReadPart { part: Err(Unread::Failed), lent });
+            return Err(Refused::Failed);
         }
 
-        ServiceFuture::pending(async move {
-            let part = match namespace {
-                Namespace::Assets => fetch_range(format!("{}/{path}", self.assets), range).await,
-                Namespace::Code => fetch_range(format!("{}/{path}", self.code), range).await,
-                Namespace::Save => read_saved_range(SAVES, path, range).await,
-                Namespace::Cache => read_saved_range(CACHE, path, range).await,
-            };
-
-            filled_part(part, lent)
-        })
+        match self.place(namespace) {
+            Place::Page(url) => fetch_range(format!("{url}/{path}"), range).await,
+            Place::Origin(root) => read_saved_range(root, path, range).await,
+        }
     }
 
-    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
-        ServiceFuture::pending(async move {
-            match namespace {
-                Namespace::Assets => stat_fetched(format!("{}/{path}", self.assets)).await,
-                Namespace::Code => stat_fetched(format!("{}/{path}", self.code)).await,
-                Namespace::Save => stat_saved(SAVES, path).await,
-                Namespace::Cache => stat_saved(CACHE, path).await,
+    /// What the file at `path` in `namespace` is, without reading it.
+    pub async fn stat(&self, namespace: Namespace, path: &FilePath) -> Result<FileStat, Refused> {
+        match self.place(namespace) {
+            Place::Page(url) => stat_fetched(format!("{url}/{path}")).await,
+            Place::Origin(root) => stat_saved(root, path).await,
+        }
+    }
+
+    /// Writes `bytes` as the whole of the file at `path` in `namespace`.
+    pub async fn write(&self, namespace: Namespace, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
+        write_saved(written_in(namespace)?, path, bytes).await
+    }
+
+    /// Writes `bytes` after what the file at `path` in `namespace` holds.
+    pub async fn append(&self, namespace: Namespace, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
+        append_saved(written_in(namespace)?, path, bytes).await
+    }
+
+    /// Removes the file at `path` in `namespace`.
+    pub async fn remove(&self, namespace: Namespace, path: &FilePath) -> Result<(), Refused> {
+        remove_saved(written_in(namespace)?, path).await
+    }
+
+    /// Opens the staged write `number` of the file at `path` in `namespace`, and holds it open.
+    pub async fn open_staged(&self, number: u64, namespace: Namespace, path: &FilePath) -> Result<(), Refused> {
+        let opened = open_staged(written_in(namespace)?, path).await?;
+        STAGED.with_borrow_mut(|staged| staged.insert((self.staging, number), opened));
+
+        Ok(())
+    }
+
+    /// Writes `bytes` after what the staged write `number` holds: one that failed is aborted, and holds nothing more.
+    pub async fn write_staged(&self, number: u64, bytes: &[u8]) -> Result<(), Refused> {
+        let stream = self.stream(number).ok_or(Refused::Failed)?;
+        let written = match stream.write_with_u8_array(bytes) {
+            Ok(writing) => JsFuture::from(writing).await.map(drop),
+            Err(error) => Err(error),
+        };
+        // A part that failed may have left some of its bytes in the stream, so the staged write is aborted.
+        if written.is_err() {
+            if let Some(open) = self.take_staged(number) {
+                let _ = open.discard().await;
             }
-        })
-    }
-
-    fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        match namespace {
-            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unwritten::ReadOnly)),
-            Namespace::Save => ServiceFuture::pending(write_saved(SAVES, path, bytes)),
-            Namespace::Cache => ServiceFuture::pending(write_saved(CACHE, path, bytes)),
+            return Err(Refused::Failed);
         }
+
+        Ok(())
     }
 
-    fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        match namespace {
-            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unwritten::ReadOnly)),
-            Namespace::Save => ServiceFuture::pending(append_saved(SAVES, path, bytes)),
-            Namespace::Cache => ServiceFuture::pending(append_saved(CACHE, path, bytes)),
+    /// Lands what the staged write `number` holds as the whole file.
+    pub async fn commit_staged(&self, number: u64) -> Result<(), Refused> {
+        let open = self.take_staged(number).ok_or(Refused::Failed)?;
+        let closed = JsFuture::from(open.stream.close()).await;
+        if let Err(error) = closed {
+            // A stream that did not close left its file as it was.
+            let _ = open.unmake().await;
+            return Err(refused(&error));
         }
+
+        Ok(())
     }
 
-    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
-        match namespace {
-            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unremoved::ReadOnly)),
-            Namespace::Save => ServiceFuture::pending(remove_saved(SAVES, path)),
-            Namespace::Cache => ServiceFuture::pending(remove_saved(CACHE, path)),
-        }
+    /// Lets go of what the staged write `number` holds: done already when it is not open.
+    pub async fn discard_staged(&self, number: u64) -> Result<(), Refused> {
+        let Some(open) = self.take_staged(number) else {
+            return Ok(());
+        };
+
+        open.discard().await
     }
 
-    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
-        match namespace {
-            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unwritten::ReadOnly)),
-            Namespace::Save => ServiceFuture::pending(self.open_staged_in(SAVES, number, path)),
-            Namespace::Cache => ServiceFuture::pending(self.open_staged_in(CACHE, number, path)),
-        }
+    /// The paths of the files of `namespace`, as the manifest beneath its URL lists them: missing when the server
+    /// answers it is not found, as a page built with no code has none, and failed for a namespace that is not fetched.
+    pub async fn list(&self, namespace: Namespace) -> Result<Vec<FilePath>, Refused> {
+        let Place::Page(url) = self.place(namespace) else {
+            return Err(Refused::Failed);
+        };
+        let array = fetch(format!("{url}/{}", Manifest::PATH)).await?;
+
+        Manifest::read(namespace, &array.to_vec()).map(Manifest::into_paths).map_err(|_| Refused::Failed)
     }
 
-    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
-        ServiceFuture::pending(async move {
-            let stream = self.stream(number).ok_or(Unwritten::Failed)?;
-            let written = match stream.write_with_u8_array(&bytes) {
-                Ok(writing) => JsFuture::from(writing).await.map(drop),
-                Err(error) => Err(error),
-            };
-            // A part that failed may have left some of its bytes in the stream, so the staged write is aborted.
-            if written.is_err() {
-                if let Some(open) = self.take_staged(number) {
-                    let _ = open.discard().await;
-                }
-                return Err(Unwritten::Failed);
-            }
-
-            Ok(())
-        })
+    /// Every file of `namespace` beneath `prefix`, or all of them with none.
+    pub async fn list_entries(
+        &self,
+        namespace: Namespace,
+        prefix: Option<&FilePath>,
+    ) -> Result<Vec<FileEntry>, Refused> {
+        list_saved(written_in(namespace)?, prefix).await
     }
-
-    fn commit_staged(&self, number: u64) -> Writing<'_> {
-        ServiceFuture::pending(async move {
-            let open = self.take_staged(number).ok_or(Unwritten::Failed)?;
-            let closed = JsFuture::from(open.stream.close()).await;
-            if let Err(error) = closed {
-                // A stream that did not close left its file as it was.
-                let _ = open.unmake().await;
-                return Err(Unwritten::from(refused(&error)));
-            }
-
-            Ok(())
-        })
-    }
-
-    fn discard_staged(&self, number: u64) -> Writing<'_> {
-        ServiceFuture::pending(async move {
-            let Some(open) = self.take_staged(number) else {
-                return Ok(());
-            };
-
-            open.discard().await
-        })
-    }
-
-    fn list(&self, namespace: Namespace) -> Listing<'_> {
-        match namespace {
-            Namespace::Code => ServiceFuture::pending(listed(format!("{}/{}", self.code, Manifest::PATH), namespace)),
-            Namespace::Assets | Namespace::Save | Namespace::Cache => ServiceFuture::ready(Err(Unlisted::NotListed)),
-        }
-    }
-
-    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
-        match namespace {
-            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unlisted::NotListed)),
-            Namespace::Save => {
-                ServiceFuture::pending(async move { list_saved(SAVES, prefix).await.map_err(Unlisted::from) })
-            }
-            Namespace::Cache => {
-                ServiceFuture::pending(async move { list_saved(CACHE, prefix).await.map_err(Unlisted::from) })
-            }
-        }
-    }
-}
-
-/// What `namespace` lists from the manifest at `url`: missing when the server answers it is not found, as a page
-/// built with no code has none.
-async fn listed(url: String, namespace: Namespace) -> Result<Vec<FilePath>, Unlisted> {
-    let array = fetch(url).await.map_err(unlisted)?;
-
-    Manifest::read(namespace, &array.to_vec()).map(Manifest::into_paths)
-}
-
-/// Why a namespace was not listed, as the fetch of its manifest was not read.
-const fn unlisted(unread: Unread) -> Unlisted {
-    match unread {
-        Unread::Missing => Unlisted::Missing,
-        Unread::Unavailable => Unlisted::Unavailable,
-        Unread::Failed => Unlisted::Failed,
-    }
-}
-
-/// What a read that came to `array` comes to: its bytes copied into a buffer taken from `lent` for their size, which
-/// is one `lent` holds when it fits them, and what is left of `lent` (ADR-0042).
-fn filled(array: Result<Uint8Array, Unread>, mut lent: Spares) -> Read {
-    let bytes = array.and_then(|array| copied(&array, &mut lent));
-
-    Read { bytes, lent }
-}
-
-/// What a ranged read that came to `part`, its bytes and the file's total, comes to, as [`filled`] fills a whole one.
-fn filled_part(part: Result<(Uint8Array, u64), Unread>, mut lent: Spares) -> ReadPart {
-    let part = part.and_then(|(array, total_bytes)| Ok(Part { bytes: copied(&array, &mut lent)?, total_bytes }));
-
-    ReadPart { part, lent }
-}
-
-/// The bytes of `array`, copied into a buffer taken from `lent` for their size.
-fn copied(array: &Uint8Array, lent: &mut Spares) -> Result<Vec<u8>, Unread> {
-    let size = usize::try_from(array.length()).map_err(|_| Unread::Failed)?;
-    let mut bytes = lent.take(size);
-    bytes.resize(size, 0);
-    array.copy_to(&mut bytes);
-
-    Ok(bytes)
 }
 
 /// Aborts an in-flight `fetch` if its future is dropped before completing, as when the job running it is stopped
@@ -365,9 +296,9 @@ struct Fetched {
 
 impl Fetched {
     /// The fetch of `url` by `method` with `headers`, once the server has answered it: failed when it cannot be made.
-    async fn of(url: &str, method: &str, headers: Option<&Headers>) -> Result<Self, Unread> {
-        let window = web_sys::window().ok_or(Unread::Unavailable)?;
-        let controller = AbortController::new().map_err(|_| Unread::Failed)?;
+    async fn of(url: &str, method: &str, headers: Option<&Headers>) -> Result<Self, Refused> {
+        let window = web_sys::window().ok_or(Refused::Unavailable)?;
+        let controller = AbortController::new().map_err(|_| Refused::Failed)?;
         let init = RequestInit::new();
         init.set_method(method);
         init.set_signal(Some(&controller.signal()));
@@ -375,8 +306,8 @@ impl Fetched {
             init.set_headers(headers);
         }
         let guard = FetchGuard { controller, completed: false };
-        let answered = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await.map_err(|_| Unread::Failed)?;
-        let response: Response = answered.dyn_into().map_err(|_| Unread::Failed)?;
+        let answered = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await.map_err(|_| Refused::Failed)?;
+        let response: Response = answered.dyn_into().map_err(|_| Refused::Failed)?;
 
         Ok(Self { response, guard })
     }
@@ -397,9 +328,9 @@ impl Fetched {
     }
 
     /// Its body, read whole.
-    async fn body(mut self) -> Result<Uint8Array, Unread> {
-        let body = self.response.array_buffer().map_err(|_| Unread::Failed)?;
-        let buffer = JsFuture::from(body).await.map_err(|_| Unread::Failed)?;
+    async fn body(mut self) -> Result<Uint8Array, Refused> {
+        let body = self.response.array_buffer().map_err(|_| Refused::Failed)?;
+        let buffer = JsFuture::from(body).await.map_err(|_| Refused::Failed)?;
         self.guard.completed = true;
 
         Ok(Uint8Array::new(&buffer))
@@ -408,13 +339,13 @@ impl Fetched {
 
 /// The bytes at `url`: missing when the server answers it is not found, and failed when the fetch cannot be made or
 /// the server answers anything else but success. Dropping the future aborts the in-flight fetch.
-async fn fetch(url: String) -> Result<Uint8Array, Unread> {
+async fn fetch(url: String) -> Result<Uint8Array, Refused> {
     let fetched = Fetched::of(&url, "GET", None).await?;
     if fetched.status() == 404 {
-        return Err(Unread::Missing);
+        return Err(Refused::Missing);
     }
     if !fetched.is_success() {
-        return Err(Unread::Failed);
+        return Err(Refused::Failed);
     }
 
     fetched.body().await
@@ -425,19 +356,20 @@ async fn fetch(url: String) -> Result<Uint8Array, Unread> {
 /// the server answers anything else but success, or its answer has no `Content-Length` to say the file's size. Its
 /// time of change is the `Last-Modified` it answers, none when it answers none or one that is no date. Dropping the
 /// future aborts the fetch.
-async fn stat_fetched(url: String) -> Result<Stat, Unread> {
+async fn stat_fetched(url: String) -> Result<FileStat, Refused> {
     let fetched = Fetched::of(&url, "HEAD", None).await?;
     if fetched.status() == 404 {
-        return Err(Unread::Missing);
+        return Err(Refused::Missing);
     }
     if !fetched.is_success() {
-        return Err(Unread::Failed);
+        return Err(Refused::Failed);
     }
-    let bytes = fetched.header("Content-Length").and_then(|length| length.trim().parse().ok()).ok_or(Unread::Failed)?;
+    let bytes =
+        fetched.header("Content-Length").and_then(|length| length.trim().parse().ok()).ok_or(Refused::Failed)?;
     let modified = fetched.header("Last-Modified").as_deref().and_then(http_date);
     // A `HEAD` answer has no body to read, so the fetch is done, and dropping it aborts nothing.
 
-    Ok(Stat { bytes, modified })
+    Ok(FileStat::Found { bytes, modified })
 }
 
 /// The wall time `date`, an HTTP date such as a `Last-Modified` header holds, says: none when it is no date, or one
@@ -466,22 +398,22 @@ fn wall_time_from_millis(millis: f64) -> WallTime {
 /// total; one that begins past the file's end `416 Range Not Satisfiable`, its `Content-Range` saying the total, which
 /// reads no bytes; and, when it serves no ranges, `200 OK` with the whole file, whose range is cut from it. A range of
 /// no bytes cannot be spelled in a header, so it asks for one and reads none. Dropping the future aborts the fetch.
-async fn fetch_range(url: String, range: ByteRange) -> Result<(Uint8Array, u64), Unread> {
+async fn fetch_range(url: String, range: ByteRange) -> Result<(Uint8Array, u64), Refused> {
     let last = range.offset.saturating_add(range.bytes.max(1) - 1);
-    let headers = Headers::new().map_err(|_| Unread::Failed)?;
-    headers.set("Range", &format!("bytes={}-{last}", range.offset)).map_err(|_| Unread::Failed)?;
+    let headers = Headers::new().map_err(|_| Refused::Failed)?;
+    headers.set("Range", &format!("bytes={}-{last}", range.offset)).map_err(|_| Refused::Failed)?;
     let fetched = Fetched::of(&url, "GET", Some(&headers)).await?;
     match fetched.status() {
-        404 => Err(Unread::Missing),
+        404 => Err(Refused::Missing),
         416 => {
             let total_bytes = fetched.header("Content-Range").as_deref().and_then(unsatisfied_total);
-            total_bytes.map(|total_bytes| (Uint8Array::new_with_length(0), total_bytes)).ok_or(Unread::Failed)
+            total_bytes.map(|total_bytes| (Uint8Array::new_with_length(0), total_bytes)).ok_or(Refused::Failed)
         }
         206 => {
-            let served = fetched.header("Content-Range").as_deref().and_then(served_range).ok_or(Unread::Failed)?;
+            let served = fetched.header("Content-Range").as_deref().and_then(served_range).ok_or(Refused::Failed)?;
             // A server may serve less than was asked, never another place.
             if served.start != range.offset {
-                return Err(Unread::Failed);
+                return Err(Refused::Failed);
             }
             let within = range.within(served.total_bytes);
             let array = fetched.body().await?;
@@ -492,7 +424,7 @@ async fn fetch_range(url: String, range: ByteRange) -> Result<(Uint8Array, u64),
             let total_bytes = u64::from(array.length());
             Ok((cut(&array, range.within(total_bytes))?, total_bytes))
         }
-        _ => Err(Unread::Failed),
+        _ => Err(Refused::Failed),
     }
 }
 
@@ -518,65 +450,23 @@ fn unsatisfied_total(header: &str) -> Option<u64> {
 }
 
 /// The bytes of `array` `within` names, cut back to its end: a view of the same buffer, copied out once it is filled.
-fn cut(array: &Uint8Array, within: Range<u64>) -> Result<Uint8Array, Unread> {
+fn cut(array: &Uint8Array, within: Range<u64>) -> Result<Uint8Array, Refused> {
     let length = u64::from(array.length());
-    let start = u32::try_from(within.start.min(length)).map_err(|_| Unread::Failed)?;
-    let end = u32::try_from(within.end.min(length)).map_err(|_| Unread::Failed)?;
+    let start = u32::try_from(within.start.min(length)).map_err(|_| Refused::Failed)?;
+    let end = u32::try_from(within.end.min(length)).map_err(|_| Refused::Failed)?;
 
     Ok(array.subarray(start, end))
 }
 
-/// Why the origin private file system did not do what was asked, as the exception it rejected with names it.
+/// Why the page did not do what was asked, as what the server answered, or the exception a promise rejected with, says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refused {
+pub enum Refused {
     /// Nothing is at a path, or a file is where a directory was asked for, or a directory where a file was.
     Missing,
     /// The browser gives this page no storage, as a private window or a sandboxed frame may.
     Unavailable,
     /// Anything else.
     Failed,
-}
-
-impl From<Refused> for Unread {
-    fn from(refused: Refused) -> Self {
-        match refused {
-            Refused::Missing => Self::Missing,
-            Refused::Unavailable => Self::Unavailable,
-            Refused::Failed => Self::Failed,
-        }
-    }
-}
-
-/// A listing that found nothing at its prefix, or a file there, had nothing to list.
-impl From<Refused> for Unlisted {
-    fn from(refused: Refused) -> Self {
-        match refused {
-            Refused::Missing => Self::Missing,
-            Refused::Unavailable => Self::Unavailable,
-            Refused::Failed => Self::Failed,
-        }
-    }
-}
-
-/// A write that found a file where a directory was asked for, or a directory where its file was, could not be done.
-impl From<Refused> for Unwritten {
-    fn from(refused: Refused) -> Self {
-        match refused {
-            Refused::Unavailable => Self::Unavailable,
-            Refused::Missing | Refused::Failed => Self::Failed,
-        }
-    }
-}
-
-/// A removal that found nothing at its path, or a directory where its file was, had nothing to remove.
-impl From<Refused> for Unremoved {
-    fn from(refused: Refused) -> Self {
-        match refused {
-            Refused::Missing => Self::Missing,
-            Refused::Unavailable => Self::Unavailable,
-            Refused::Failed => Self::Failed,
-        }
-    }
 }
 
 /// Why `error`, a promise's rejection, refused.
@@ -645,18 +535,18 @@ async fn directory_of<'a>(
 }
 
 /// The whole of the file at `path` of the namespace written in `root`.
-async fn read_saved(root: &str, path: &FilePath) -> Result<Uint8Array, Unread> {
+async fn read_saved(root: &str, path: &FilePath) -> Result<Uint8Array, Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     let file: File = resolved(handle.get_file()).await?;
-    let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| Unread::Failed)?;
+    let buffer = JsFuture::from(file.array_buffer()).await.map_err(|_| Refused::Failed)?;
 
     Ok(Uint8Array::new(&buffer))
 }
 
 /// How many bytes the file at `path` of the namespace written in `root` holds, and when it last changed, as its file
 /// says, without reading it. A directory of that name is missing, as a read of it is.
-async fn stat_saved(root: &str, path: &FilePath) -> Result<Stat, Unread> {
+async fn stat_saved(root: &str, path: &FilePath) -> Result<FileStat, Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     let file: File = resolved(handle.get_file()).await?;
@@ -666,12 +556,12 @@ async fn stat_saved(root: &str, path: &FilePath) -> Result<Stat, Unread> {
     // A file's time of change is a page's date, which is finite; one before the epoch is the epoch.
     let modified = wall_time_from_millis(file.last_modified().max(0.0));
 
-    Ok(Stat { bytes, modified: Some(modified) })
+    Ok(FileStat::Found { bytes, modified: Some(modified) })
 }
 
 /// The bytes of `range` of the file at `path` of the namespace written in `root`, a slice of its file, and how many the
 /// whole file holds.
-async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Result<(Uint8Array, u64), Unread> {
+async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Result<(Uint8Array, u64), Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
     let file: File = resolved(handle.get_file()).await?;
@@ -682,8 +572,8 @@ async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Resu
     // Its ends are at most the file's size, which an `f64` holds exactly.
     #[expect(clippy::cast_precision_loss, reason = "each end is at most a file's size")]
     let slice: Blob =
-        file.slice_with_f64_and_f64(within.start as f64, within.end as f64).map_err(|_| Unread::Failed)?;
-    let buffer = JsFuture::from(slice.array_buffer()).await.map_err(|_| Unread::Failed)?;
+        file.slice_with_f64_and_f64(within.start as f64, within.end as f64).map_err(|_| Refused::Failed)?;
+    let buffer = JsFuture::from(slice.array_buffer()).await.map_err(|_| Refused::Failed)?;
 
     Ok((Uint8Array::new(&buffer), total_bytes))
 }
@@ -691,28 +581,28 @@ async fn read_saved_range(root: &str, path: &FilePath, range: ByteRange) -> Resu
 /// Writes `bytes` as the whole of the file at `path` of the namespace written in `root`, making the directories it
 /// names. The writable stream writes beside the file and replaces it as it is closed, so a reader never sees half of
 /// it; one that could not be written is aborted, and the file is left as it was.
-async fn write_saved(root: &str, path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
+async fn write_saved(root: &str, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
     let (directory, name) = directory_of(root, path, true).await?;
     let options = FileSystemGetFileOptions::new();
     options.set_create(true);
     let handle: FileSystemFileHandle = resolved(directory.get_file_handle_with_options(name, &options)).await?;
     check_writable(&handle)?;
     let stream: FileSystemWritableFileStream = resolved(handle.create_writable()).await?;
-    let writing = stream.write_with_u8_array(&bytes).map_err(|error| refused(&error))?;
+    let writing = stream.write_with_u8_array(bytes).map_err(|error| refused(&error))?;
     let written = JsFuture::from(writing).await;
     if written.is_err() {
         // The stream's file is left as it was; what the abort answers changes nothing of it.
         let _ = JsFuture::from(stream.abort()).await;
-        return Err(Unwritten::Failed);
+        return Err(Refused::Failed);
     }
-    JsFuture::from(stream.close()).await.map_err(|error| Unwritten::from(refused(&error)))?;
+    JsFuture::from(stream.close()).await.map_err(|error| refused(&error))?;
 
     Ok(())
 }
 
 /// Opens a writable stream on the file at `path` of the namespace written in `root`, making the directories it names,
 /// and the file when it is missing.
-async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Unwritten> {
+async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Refused> {
     let (directory, name) = directory_of(root, path, true).await?;
     let found: Result<FileSystemFileHandle, Refused> = resolved(directory.get_file_handle(name)).await;
     let (handle, made) = match found {
@@ -722,7 +612,7 @@ async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Unwrit
             options.set_create(true);
             (resolved(directory.get_file_handle_with_options(name, &options)).await?, true)
         }
-        Err(refused) => return Err(Unwritten::from(refused)),
+        Err(refused) => return Err(refused),
     };
     let name = String::from(name);
     let writable = match check_writable(&handle) {
@@ -736,7 +626,7 @@ async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Unwrit
             if made {
                 let _ = JsFuture::from(directory.remove_entry(&name)).await;
             }
-            return Err(Unwritten::from(refused));
+            return Err(refused);
         }
     };
 
@@ -746,7 +636,7 @@ async fn open_staged(root: &str, path: &FilePath) -> Result<StagedStream, Unwrit
 /// Appends `bytes` after what the file at `path` of the namespace written in `root` holds, making it and the
 /// directories it names when they are missing. The writable stream keeps the file's data, is moved to its end, and
 /// lands what it wrote as it is closed; one that could not be written is aborted, and the file is left as it was.
-async fn append_saved(root: &str, path: &FilePath, bytes: Vec<u8>) -> Result<(), Unwritten> {
+async fn append_saved(root: &str, path: &FilePath, bytes: &[u8]) -> Result<(), Refused> {
     let (directory, name) = directory_of(root, path, true).await?;
     let options = FileSystemGetFileOptions::new();
     options.set_create(true);
@@ -758,19 +648,19 @@ async fn append_saved(root: &str, path: &FilePath, bytes: Vec<u8>) -> Result<(),
     let stream: FileSystemWritableFileStream = resolved(handle.create_writable_with_options(&keeping)).await?;
     let seeking = stream.seek_with_f64(file.size()).map_err(|error| refused(&error))?;
     landed(&stream, seeking).await?;
-    let writing = stream.write_with_u8_array(&bytes).map_err(|error| refused(&error))?;
+    let writing = stream.write_with_u8_array(bytes).map_err(|error| refused(&error))?;
     landed(&stream, writing).await?;
-    JsFuture::from(stream.close()).await.map_err(|error| Unwritten::from(refused(&error)))?;
+    JsFuture::from(stream.close()).await.map_err(|error| refused(&error))?;
 
     Ok(())
 }
 
 /// Removes the file at `path` of the namespace written in `root`. Its handle is found first, so a directory of that
 /// name is missing, as a read of it is, and never removed; the directories its path names are left as they are.
-async fn remove_saved(root: &str, path: &FilePath) -> Result<(), Unremoved> {
+async fn remove_saved(root: &str, path: &FilePath) -> Result<(), Refused> {
     let (directory, name) = directory_of(root, path, false).await?;
     let _: FileSystemFileHandle = resolved(directory.get_file_handle(name)).await?;
-    JsFuture::from(directory.remove_entry(name)).await.map_err(|error| Unremoved::from(refused(&error)))?;
+    JsFuture::from(directory.remove_entry(name)).await.map_err(|error| refused(&error))?;
 
     Ok(())
 }
@@ -845,12 +735,12 @@ async fn entry_of(handle: &FileSystemFileHandle, path: FilePath) -> Result<FileE
 }
 
 /// Waits for `step`, a promise of `stream`'s; one that fails aborts the stream, which leaves its file as it was.
-async fn landed(stream: &FileSystemWritableFileStream, step: Promise) -> Result<(), Unwritten> {
+async fn landed(stream: &FileSystemWritableFileStream, step: Promise) -> Result<(), Refused> {
     let done = JsFuture::from(step).await;
     if done.is_err() {
         // What the abort answers changes nothing of the file.
         let _ = JsFuture::from(stream.abort()).await;
-        return Err(Unwritten::Failed);
+        return Err(Refused::Failed);
     }
 
     Ok(())

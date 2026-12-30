@@ -1,14 +1,14 @@
 //! What an actor that serves a mount speaks, and how it is registered with the file capability (ADR-0032).
 
 use crate::{
-    ByteRange, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount, MountCapabilities,
-    MountInfo, RangeRead, Writes,
+    Assets, ByteRange, Cache, Code, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, Mount,
+    MountCapabilities, MountInfo, Namespace, RangeRead, Save, Writes,
 };
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_data::{Bound, FilePath, Kind, KindKey, KindName, Plain, SchemaNodes};
 
 /// What an actor that serves a kind of mount speaks: [`Files`](crate::Files) asks it each request of a mount of a kind
-/// it is registered for, and it answers as the host's storage would (ADR-0032).
+/// it is registered for, and it answers with what became of the file (ADR-0032).
 ///
 /// `Files` checks what the mount allows and asks one change of a file at a time, so the actor does neither. A change it
 /// never answers holds back the changes of its file asked after it.
@@ -173,6 +173,18 @@ impl RegisterMount {
 
         Self { kind, name, schema, capabilities, handler }
     }
+
+    /// Serve the mount of every namespace through `handler`, each allowing what its namespace does: what a host gives
+    /// the capability as it begins it ([`FilesConfig::mounting`](crate::FilesConfig::mounting)).
+    #[must_use]
+    pub fn namespaces(handler: ProtocolRef<FileMount>) -> Vec<Self> {
+        vec![
+            Self::of::<Assets>(MountCapabilities::of(Namespace::Assets), handler),
+            Self::of::<Save>(MountCapabilities::of(Namespace::Save), handler),
+            Self::of::<Code>(MountCapabilities::of(Namespace::Code), handler),
+            Self::of::<Cache>(MountCapabilities::of(Namespace::Cache), handler),
+        ]
+    }
 }
 
 /// What became of a [`RegisterMount`].
@@ -214,7 +226,8 @@ pub enum MountUnregistered {
 #[kind(name = "aether.files.list_mounts")]
 pub struct ListMounts;
 
-/// Each kind of mount registered, in the order of their names. A namespace the host's storage serves is not among them.
+/// Each kind of mount registered, in the order of their names. A namespace a [`Storage`](crate::Storage) serves is not
+/// among them.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.mounts_listed")]
 pub struct MountsListed {
