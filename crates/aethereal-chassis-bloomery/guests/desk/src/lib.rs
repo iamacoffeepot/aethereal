@@ -23,6 +23,7 @@ mod review;
 mod sabi_view;
 mod sandbox;
 mod stage;
+mod storage;
 mod swarm;
 mod upgrade;
 mod view;
@@ -41,7 +42,7 @@ pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
     FilesPanelMode, HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab,
     OpenFileTabId, OpenSwarmTarget, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState,
-    ProjectSwarmTabs, SessionCapabilities, SessionModelChoice, SettingsTab,
+    ProjectSwarmTabs, SessionCapabilities, SessionModelChoice, SettingsTab, StorageRefreshState,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
@@ -73,7 +74,8 @@ pub use upgrade::{
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
-    ReviewStageNode, RightPanelNode, SettingsModalNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
+    ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SwarmPaneNode, SwarmStageNode,
+    TitlebarNode,
 };
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
@@ -329,6 +331,8 @@ pub struct Desk {
     pub settings_open: bool,
     #[upgrade(reset = SettingsTab::Appearance)]
     pub settings_tab: SettingsTab,
+    #[upgrade(reset)]
+    pub storage_refresh: StorageRefreshState,
 }
 
 impl Desk {
@@ -872,6 +876,7 @@ impl Desk {
             review_lightbox: LightboxState::default(),
             settings_open: false,
             settings_tab: SettingsTab::Appearance,
+            storage_refresh: StorageRefreshState::Idle,
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -994,6 +999,7 @@ impl Desk {
                 self.merging_patch.clear();
             }
         }
+        let prev_storage_loaded = self.stage_hub.storage.loaded;
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
@@ -1032,6 +1038,7 @@ impl Desk {
             self.request_open_review_images(turn);
             self.auto_load_open_review_diffs(turn)?;
         }
+        self.reconcile_storage_refresh(prev_storage_loaded);
         self.on_swarm_stage_synced(turn);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {

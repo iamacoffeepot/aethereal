@@ -53,11 +53,12 @@ mod samples;
 pub use actor::memory;
 #[cfg(feature = "actor")]
 pub use actor::{
-    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, Decision, EntriesRead, EntryPage,
-    Found, GetHead, HeadIs, Journal, JournalConfig, JournalSettings, JournalSync, Kept, Landed, Lane, Listen,
-    ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, SchemaRead, Stage, StagePayload,
-    Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany,
-    VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactKindStats, ArtifactRead, ArtifactsRead, Decision,
+    EntriesRead, EntryPage, Found, GetHead, HeadIs, Journal, JournalConfig, JournalSettings, JournalSync, Kept, Landed,
+    Lane, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, ReadStats, SchemaRead,
+    Stage, StagePayload, Staged, StatsRead, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing,
+    VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats,
+    VaultStats, VaultTracing,
 };
 pub use batch::{BYTES_PER_WRITTEN, Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};

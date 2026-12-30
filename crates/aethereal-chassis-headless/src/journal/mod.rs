@@ -14,7 +14,7 @@ use aethereal_actor::Service;
 use aethereal_bloomery_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging,
-    VaultTracing,
+    VaultReadingStats, VaultTracing,
 };
 use aethereal_data::{Digest, KindId};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
@@ -141,6 +141,12 @@ impl Vault for JournalDirectory {
     fn read_schema(&self, kind_id: KindId) -> VaultDescribing<'_> {
         let (done, asked) = Oneshot::pair();
         self.readers.submit(ReadWork::Schema { kind_id, done });
+        answered(asked)
+    }
+
+    fn read_stats(&self) -> VaultReadingStats<'_> {
+        let (done, asked) = Oneshot::pair();
+        self.readers.submit(ReadWork::Stats { done });
         answered(asked)
     }
 }

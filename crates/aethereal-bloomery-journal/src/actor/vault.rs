@@ -3,7 +3,7 @@
 
 use crate::{Entry, ErasedRef, KindSchema, Seq, StagedArtifact, StagedEvent};
 use aethereal_actor::SendServiceFuture;
-use aethereal_data::{Digest, KindId, KindKey};
+use aethereal_data::{Digest, KindId, KindKey, Plain, Str};
 use alloc::vec::Vec;
 
 /// The host could not do what was asked of the vault: its storage failed, or is not there.
@@ -101,8 +101,50 @@ pub type VaultFetching<'a> = VaultFuture<'a, Result<Found<Stored>, Unkept>>;
 pub type VaultFetchingMany<'a> = VaultFuture<'a, Result<Vec<Found<Stored>>, Unkept>>;
 /// A read of what one artifact cites, as the vault does it.
 pub type VaultTracing<'a> = VaultFuture<'a, Result<Found<Vec<ErasedRef>>, Unkept>>;
+/// One artifact kind's aggregate footprint inside the journal vault.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.artifact_kind_stats")]
+pub struct ArtifactKindStats {
+    /// Recorded kind name (or the citing owner kind's name for raw [`Blob`](crate::Blob) artifacts).
+    pub kind_name: Str,
+    /// Number of stored artifacts attributed to this kind.
+    pub count: u64,
+    /// Total framed bytes across artifacts attributed to this kind.
+    pub bytes: u64,
+}
+
+/// Read-only storage and content summary reported by a [`Vault`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.vault_stats")]
+pub struct VaultStats {
+    /// Total number of entries recorded in the journal log.
+    pub entry_count: u64,
+    /// Latest committed sequence number (`0` when empty).
+    pub head_seq: u64,
+    /// Distinct mutable heads (`(symbol, target kind_key)`) observed across `HeadMoved` entries.
+    pub head_count: u32,
+    /// Number of recorded kind schemas.
+    pub schema_count: u32,
+    /// Total number of content-addressed artifacts stored.
+    pub artifact_count: u64,
+    /// Total framed bytes across all stored artifacts.
+    pub artifact_bytes: u64,
+    /// Framed bytes stored inline inside the database (or in-memory store).
+    pub inline_artifact_bytes: u64,
+    /// On-disk size of `journal.sqlite`, WAL, SHM, and lock files in bytes (`0` for in-memory vaults).
+    pub database_bytes: u64,
+    /// On-disk size of out-of-line files under `blobs/` in bytes (`0` for in-memory vaults).
+    pub blob_dir_bytes: u64,
+    /// On-disk file count under `blobs/` (`0` for in-memory vaults).
+    pub blob_dir_file_count: u64,
+    /// Per-kind artifact counts and total bytes, sorted descending by bytes.
+    pub artifact_kinds: Vec<ArtifactKindStats>,
+}
+
 /// A read of one kind's schema, as the vault does it.
 pub type VaultDescribing<'a> = VaultFuture<'a, Result<Found<KindSchema>, Unkept>>;
+/// A read of the vault's storage and content statistics.
+pub type VaultReadingStats<'a> = VaultFuture<'a, Result<VaultStats, Unkept>>;
 
 /// The host's vault, where the journal keeps its log of entries, its artifacts and what each cites, and the schema of every kind either is
 /// written as (ADR-0063): a database beside a directory of artifacts natively. A host serves it into the services its
@@ -161,6 +203,11 @@ pub trait Vault: Send + Sync + 'static {
 
     /// Reads the schema of the kind `kind_id`.
     fn read_schema(&self, kind_id: KindId) -> VaultDescribing<'_>;
+
+    /// Reads aggregate storage and content statistics for this vault.
+    fn read_stats(&self) -> VaultReadingStats<'_> {
+        VaultFuture::ready(Err(Unkept))
+    }
 }
 
 #[cfg(test)]

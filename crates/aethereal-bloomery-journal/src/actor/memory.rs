@@ -1,14 +1,14 @@
 //! A vault that keeps everything in memory, as the native one keeps it on disk: the seam tests serve their jobs, in
 //! this crate and in those that run the journal (the `memory` feature).
 
-use crate::Cause;
 use crate::{
-    Decision, Entry, EntryPage, ErasedRef, Found, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Stored, Unkept,
-    Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
-    VaultPaging, VaultTracing,
+    ArtifactKindStats, Blob, Cause, Decision, Entry, EntryPage, ErasedRef, Found, HeadMoved, Kept, KindSchema, Seq,
+    StagedArtifact, StagedEvent, Stored, Symbol, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
+    VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats, VaultStats,
+    VaultTracing,
 };
-use aethereal_data::{Digest, KindId, frame_bytes};
-use std::collections::BTreeMap;
+use aethereal_data::{Budget, Digest, Kind, KindId, KindKey, Str, frame_bytes, from_bytes};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::vec::Vec;
 
@@ -194,6 +194,101 @@ impl Vault for Memory {
         let found = self.kept().schemas.get(&kind_id).cloned().map_or(Found::Missing, Found::Found);
 
         VaultFuture::ready(Ok(found))
+    }
+
+    fn read_stats(&self) -> VaultReadingStats<'_> {
+        let kept = self.kept();
+        let entry_count = u64::try_from(kept.entries.len()).unwrap_or(u64::MAX);
+        let head_seq = kept.entries.last().map_or(0, |entry| entry.seq.value());
+        let schema_count = u32::try_from(kept.schemas.len()).unwrap_or(u32::MAX);
+
+        let mut heads: BTreeSet<(Symbol, KindKey)> = BTreeSet::new();
+        let mut entry_owners: BTreeMap<Digest, Str> = BTreeMap::new();
+        for entry in &kept.entries {
+            if entry.kind_key == HeadMoved::KEY {
+                let mut budget = Budget::new(entry.payload.len().saturating_mul(16).max(64));
+                if let Ok(moved) = from_bytes::<HeadMoved>(&entry.payload, &mut budget) {
+                    heads.insert((moved.symbol, moved.to.kind_key()));
+                }
+            }
+            if !entry.citations.is_empty() {
+                if let Some(schema) = kept.schemas.get(&entry.kind_id) {
+                    let owner = Str::copy_str(schema.name.as_str());
+                    for cited in &entry.citations {
+                        entry_owners
+                            .entry(cited.digest())
+                            .and_modify(|existing| {
+                                if owner.as_str() < existing.as_str() {
+                                    *existing = owner.clone();
+                                }
+                            })
+                            .or_insert_with(|| owner.clone());
+                    }
+                }
+            }
+        }
+
+        let mut artifact_owners: BTreeMap<Digest, Str> = BTreeMap::new();
+        for (parent_digest, cited_list) in &kept.citations {
+            if let Some(parent) = kept.artifacts.get(parent_digest) {
+                if let Some(schema) = kept.schemas.get(&parent.kind_id) {
+                    let owner = Str::copy_str(schema.name.as_str());
+                    for cited in cited_list {
+                        artifact_owners
+                            .entry(cited.digest())
+                            .and_modify(|existing| {
+                                if owner.as_str() < existing.as_str() {
+                                    *existing = owner.clone();
+                                }
+                            })
+                            .or_insert_with(|| owner.clone());
+                    }
+                }
+            }
+        }
+
+        let mut artifact_count: u64 = 0;
+        let mut artifact_bytes: u64 = 0;
+        let mut by_kind: BTreeMap<Str, (u64, u64)> = BTreeMap::new();
+        for (digest, stored) in &kept.artifacts {
+            let size = u64::try_from(stored.framed.len()).unwrap_or(u64::MAX);
+            artifact_count = artifact_count.saturating_add(1);
+            artifact_bytes = artifact_bytes.saturating_add(size);
+            let raw_name =
+                kept.schemas.get(&stored.kind_id).map_or_else(Str::empty, |schema| Str::copy_str(schema.name.as_str()));
+            let effective_kind = if raw_name.as_str() == Blob::NAME.as_str() {
+                artifact_owners.get(digest).or_else(|| entry_owners.get(digest)).cloned().unwrap_or(raw_name)
+            } else {
+                raw_name
+            };
+            let bucket = by_kind.entry(effective_kind).or_insert((0, 0));
+            bucket.0 = bucket.0.saturating_add(1);
+            bucket.1 = bucket.1.saturating_add(size);
+        }
+
+        let mut artifact_kinds: Vec<ArtifactKindStats> = by_kind
+            .into_iter()
+            .map(|(kind_name, (count, bytes))| ArtifactKindStats { kind_name, count, bytes })
+            .collect();
+        artifact_kinds
+            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.kind_name.as_str().cmp(b.kind_name.as_str())));
+
+        let stats = VaultStats {
+            entry_count,
+            head_seq,
+            head_count: u32::try_from(heads.len()).unwrap_or(u32::MAX),
+            schema_count,
+            artifact_count,
+            artifact_bytes,
+            inline_artifact_bytes: artifact_bytes,
+            database_bytes: 0,
+            blob_dir_bytes: 0,
+            blob_dir_file_count: 0,
+            artifact_kinds,
+        };
+        drop(kept);
+
+        VaultFuture::ready(Ok(stats))
     }
 }
 

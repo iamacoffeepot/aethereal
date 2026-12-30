@@ -16,11 +16,12 @@ pub use journal::{Journal, Unopened};
 pub use lane::{Landed, Lane};
 pub use mail::{
     Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, EntriesRead, GetHead, HeadIs,
-    Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, SchemaRead, Stage,
-    StagePayload, Staged,
+    Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, ReadStats, SchemaRead, Stage,
+    StagePayload, Staged, StatsRead,
 };
 pub use settings::{JournalConfig, JournalSettings, JournalSync};
 pub use vault::{
-    Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    ArtifactKindStats, Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing,
+    VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats,
+    VaultStats, VaultTracing,
 };

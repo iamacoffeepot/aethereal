@@ -1169,6 +1169,40 @@ pub enum SettingsTab {
     Appearance,
     Agents,
     GitRemotes,
+    Storage,
+}
+
+/// Asynchronous refresh state for `Settings -> Storage` telemetry.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.storage_refresh_state")]
+pub enum StorageRefreshState {
+    #[default]
+    Idle,
+    Refreshing {
+        since_revision: u64,
+    },
+}
+
+impl StorageRefreshState {
+    /// Whether a storage stats refresh request is currently in flight.
+    #[must_use]
+    pub const fn is_refreshing(self) -> bool {
+        matches!(self, Self::Refreshing { .. })
+    }
+
+    /// Marks a refresh request in flight starting after `current_revision`.
+    pub fn begin(&mut self, current_revision: u64) {
+        *self = Self::Refreshing { since_revision: current_revision };
+    }
+
+    /// Clears the refreshing state once a newer loaded storage snapshot arrives from `StageBus`.
+    pub fn reconcile(&mut self, prev_loaded: bool, next_loaded: bool, next_revision: u64) {
+        if let Self::Refreshing { since_revision } = *self {
+            if next_loaded && (!prev_loaded || next_revision > since_revision) {
+                *self = Self::Idle;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

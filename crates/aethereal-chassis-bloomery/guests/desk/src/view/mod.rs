@@ -5,6 +5,7 @@ pub mod lens_strip;
 pub mod projects_sidebar;
 pub mod right_panel;
 pub mod settings_modal;
+mod settings_storage;
 pub mod stage;
 pub mod titlebar;
 
@@ -19,6 +20,7 @@ pub use right_panel::files::FilesPaneNode;
 pub use right_panel::queue::QueuePaneNode;
 pub use right_panel::swarm::SwarmPaneNode;
 pub use settings_modal::SettingsModalNode;
+pub use settings_storage::SettingsStoragePaneNode;
 pub use stage::{
     AgentStageNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
     SwarmStageNode,
@@ -287,5 +289,10 @@ impl DeskNode {
     #[must_use]
     pub const fn settings(node: SettingsModalNode) -> Self {
         Self::SettingsModal(node)
+    }
+
+    #[must_use]
+    pub const fn settings_storage(node: SettingsStoragePaneNode) -> Self {
+        Self::SettingsModal(SettingsModalNode::SettingsStoragePane(node))
     }
 }

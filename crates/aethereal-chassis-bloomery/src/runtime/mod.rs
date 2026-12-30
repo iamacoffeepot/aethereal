@@ -69,6 +69,7 @@ pub mod queue;
 pub mod release;
 pub mod sandbox;
 pub mod source;
+pub mod storage;
 pub mod swarm;
 #[cfg(test)]
 mod tests;
@@ -88,6 +89,7 @@ pub use release::{
 };
 pub use sandbox::{BuildSandboxTool, BuildSandboxToolConfig, OpenBuildUiSandbox};
 pub use source::{SourceTools, SourceToolsConfig};
+pub use storage::{StorageBridge, StorageBridgeSettings};
 pub use swarm::{
     AnswerSwarmTasteFork, MutateSwarmGraph, PauseSwarmRun, QuerySwarmDirector, ResolveSwarmSuggestion, ResumeSwarmRun,
     StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorConfig, SwarmDirectorSnapshot,

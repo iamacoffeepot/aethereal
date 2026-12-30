@@ -11,6 +11,7 @@ mod git;
 mod review;
 mod sabi;
 pub mod stage;
+mod storage;
 mod swarm;
 mod tools;
 mod upgrade;
@@ -40,6 +41,11 @@ pub use sabi::{
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
 pub use stage::{Stage, StageActor};
+pub use storage::{
+    BlobCategory, BlobCategoryStat, JournalStorageStats, StageStorageAction, StageStorageSnapshot, StageStorageSync,
+    StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeStorageBridge, classify_blob_category,
+    summarize_blob_categories,
+};
 pub use swarm::{
     StageArtifactRequest, StageArtifactRequestStatus, StageSwarmAction, StageSwarmBoardPost, StageSwarmEdge,
     StageSwarmFork, StageSwarmNode, StageSwarmNodeKind, StageSwarmSnapshot, StageSwarmStage, StageSwarmStatus,
@@ -308,6 +314,7 @@ pub struct StageHubSnapshot {
     pub runtime_settings: StageAgentRuntimeSettings,
     pub git_remotes: Vec<StageGitRemoteStatus>,
     pub swarm: StageSwarmSnapshot,
+    pub storage: StageStorageSnapshot,
 }
 
 impl Default for StageHubSnapshot {
@@ -323,6 +330,7 @@ impl Default for StageHubSnapshot {
             runtime_settings: StageAgentRuntimeSettings::default(),
             git_remotes: Vec::new(),
             swarm: StageSwarmSnapshot::default(),
+            storage: StageStorageSnapshot::default(),
         }
     }
 }
@@ -431,6 +439,8 @@ pub enum StageBusCommand {
     Agent(StageAgentAction),
     Git(StageGitAction),
     Swarm(StageSwarmAction),
+    /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
+    RefreshStorageStats,
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
     DismissStageUpgrade(ProjectId),
     /// Host/test-only state upsert for synthetic stage snapshots (not part of [`StageGuest`]).
@@ -557,6 +567,7 @@ type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
 type SwarmBridgeHearing = (StageSwarmAction,);
+type StorageBridgeHearing = (StageStorageAction,);
 
 /// Current stage viewport rectangle tracked by [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -633,6 +644,7 @@ pub struct StageBus {
     queue_bridges: Subscribers<QueueBridgeHearing>,
     git_bridges: Subscribers<GitBridgeHearing>,
     swarm_bridges: Subscribers<SwarmBridgeHearing>,
+    storage_bridges: Subscribers<StorageBridgeHearing>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: StageId,
     stage_rect: StageRectState,
@@ -645,6 +657,7 @@ pub struct StageBus {
     runtime_settings: StageAgentRuntimeSettings,
     git_remotes: Vec<StageGitRemoteStatus>,
     swarm: StageSwarmSnapshot,
+    storage: StageStorageSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
@@ -679,6 +692,7 @@ impl StageBus {
             runtime_settings: self.runtime_settings,
             git_remotes: self.git_remotes.clone(),
             swarm: self.swarm.clone(),
+            storage: self.storage.clone(),
         }
     }
 
@@ -1058,6 +1072,7 @@ impl StageBus {
             queue_bridges: Subscribers::new(),
             git_bridges: Subscribers::new(),
             swarm_bridges: Subscribers::new(),
+            storage_bridges: Subscribers::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: StageId::Void,
             stage_rect: StageRectState::Unlaid,
@@ -1070,6 +1085,7 @@ impl StageBus {
             runtime_settings: StageAgentRuntimeSettings::default(),
             git_remotes: Vec::new(),
             swarm: StageSwarmSnapshot::default(),
+            storage: StageStorageSnapshot::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
@@ -1318,6 +1334,23 @@ impl StageBus {
     }
 
     #[tell]
+    fn subscribe_storage_bridge(
+        &mut self,
+        _: SubscribeStorageBridge,
+        turn: &mut Turn<'_, Self, Speaks<StorageBridgeHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.storage_bridges.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_storage(&mut self, sync: StageStorageSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.storage = sync.snapshot;
+        self.broadcast_snapshot(turn)
+    }
+
+    #[tell]
     fn report_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(&self.observers).send(&fault)?;
         Ok(())
@@ -1441,6 +1474,11 @@ impl StageBus {
             }
             StageBusCommand::Swarm(action) => {
                 self.dispatch_swarm_action(&action, turn)?;
+            }
+            StageBusCommand::RefreshStorageStats => {
+                if !self.storage_bridges.references().is_empty() {
+                    turn.to(&self.storage_bridges).send(&StageStorageAction::Refresh)?;
+                }
             }
             StageBusCommand::DismissStageUpgrade(stage) => {
                 self.stage_upgrades.remove(&stage);
@@ -1588,6 +1626,7 @@ impl StageBus {
         }
         self.git_bridges.ended(&ended);
         self.swarm_bridges.ended(&ended);
+        self.storage_bridges.ended(&ended);
         self.stage_tools.ended(&ended, turn)
     }
 }
