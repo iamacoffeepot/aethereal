@@ -4,7 +4,7 @@ use crate::{Called, tools};
 use crate::{LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 use aethereal_actor::{ActorName, Anywhere, Entry, Fault, Level, Recent, Turn, actor};
 use aethereal_data::{Bare, Encode, EncodeError, Plain, Str, Writer, text};
-use core::fmt::{self, Write as _};
+use core::fmt::Write as _;
 use std::borrow::Cow;
 
 /// The most bytes one answer is written in, its entries' own fields with their text: past it, the answer stops early,
@@ -123,21 +123,11 @@ impl<'e> Spoken<'e> {
     }
 }
 
-/// A fault as the agent reads it, written into `scratch`: its reason's kind and size, as no table names a kind by its
-/// id here.
+/// A fault as the agent reads it, written into `scratch`: its reason's kind's name and its size.
 fn spelled<'s>(fault: &Fault, scratch: &'s mut String) -> &'s str {
-    let _ = write!(scratch, "{}", Spelled(fault));
+    let _ = write!(scratch, "{fault}");
 
     scratch
-}
-
-/// A fault as the agent reads it: its reason's kind and size, as no table names a kind by its id here.
-struct Spelled<'f>(&'f Fault);
-
-impl fmt::Display for Spelled<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "a fault of kind {:?}, {} bytes", self.0.kind(), self.0.bytes().len())
-    }
 }
 
 impl ReadRecent {
@@ -152,14 +142,14 @@ impl LoggedEntry {
     fn of(entry: &Entry) -> Self {
         match entry {
             Entry::Line { level, text } => Self::Line { level: LogLevel::of(*level), text: Str::copy_str(text) },
-            Entry::Failed(fault) => Self::Failed(text!("{}", Spelled(fault))),
-            Entry::EndFailed(fault) => Self::EndFailed(text!("{}", Spelled(fault))),
+            Entry::Failed(fault) => Self::Failed(text!("{fault}")),
+            Entry::EndFailed(fault) => Self::EndFailed(text!("{fault}")),
             // A name logged as a literal is borrowed, and any other copied.
             Entry::Dropped(Cow::Borrowed(name)) => Self::Dropped(Str::from_static(name)),
             Entry::Dropped(Cow::Owned(name)) => Self::Dropped(Str::copy_str(name)),
             Entry::Unbrought(Cow::Borrowed(name)) => Self::Unbrought(Str::from_static(name)),
             Entry::Unbrought(Cow::Owned(name)) => Self::Unbrought(Str::copy_str(name)),
-            Entry::JobFaulted(fault) => Self::JobFaulted(text!("{}", Spelled(fault))),
+            Entry::JobFaulted(fault) => Self::JobFaulted(text!("{fault}")),
             Entry::Unread(reason) => Self::Unread(text!("{reason:?}")),
         }
     }

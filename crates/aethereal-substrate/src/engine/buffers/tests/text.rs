@@ -101,7 +101,7 @@ impl Scrawler {
 
 /// The fault of a put refused.
 fn unput() -> Fault {
-    Fault::of_parts(KindId::of::<Scrawl>(), Vec::new())
+    Fault::bare::<Scrawl>()
 }
 
 /// Writes [`ROOM`] bytes of an SVG document's paths into `text`.

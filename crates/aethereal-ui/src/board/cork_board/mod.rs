@@ -794,7 +794,7 @@ fn refusal_text(kind: &KindName, refused: &Refused) -> Str {
         Refused::Incompatible(root) => {
             text!("`{kind}` relies on a protocol that live root `{root}` does not keep")
         }
-        Refused::Began(fault) => text!("`{kind}` failed in `begin`: {fault:?}"),
+        Refused::Began(fault) => text!("`{kind}` failed in `begin`: {fault}"),
         other => text!("`{kind}` could not be pinned: {other:?}"),
     }
 }

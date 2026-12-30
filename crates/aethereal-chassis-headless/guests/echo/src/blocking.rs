@@ -224,9 +224,8 @@ impl Vault {
 
     #[request]
     fn stash(&mut self, msg: VaultStash, turn: &mut BlockingTurn<'_, Self>) -> Result<VaultContents, Fault> {
-        let put_blob = turn
-            .put(vec![msg.put_byte; usize::from(msg.put_len)])
-            .map_err(|_| Fault::of_parts(aethereal_data::KindId::of::<VaultPutRefused>(), Vec::new()))?;
+        let put_blob =
+            turn.put(vec![msg.put_byte; usize::from(msg.put_len)]).map_err(|_| Fault::bare::<VaultPutRefused>())?;
         self.incoming = Some(msg.incoming);
         self.put_blob = Some(put_blob);
 

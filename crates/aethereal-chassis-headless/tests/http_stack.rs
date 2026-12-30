@@ -6,7 +6,7 @@ use aethereal_actor::{
     StreamKey, Streams, Taken, Turn, Unsent, actor, path,
 };
 use aethereal_chassis_headless::Headless;
-use aethereal_data::{Bound, KindId, Plain, Str, bounded, text};
+use aethereal_data::{Bound, Plain, Str, bounded, text};
 use aethereal_http::stack::{
     BodyHandle, BodyPart, BodyRead, Credentials, FromStack, Gathered, Head, Inbound, InboundBody, InboundPart, Inward,
     Layer, LayerForm, Leaving, Outbound, OutboundBody, OutboundPart, Outward, PartStep, Refused, Request, Response,
@@ -219,7 +219,7 @@ impl Fickle {
     #[request]
     fn request(&mut self, _: Request<(), ()>, turn: &mut Turn<'_, Self, FromStack>) -> Result<Later<Response>, Fault> {
         match self.fails {
-            Fails::Faults => Err(Fault::of_parts(KindId::of::<Self>(), Vec::new())),
+            Fails::Faults => Err(Fault::bare::<Self>()),
             Fails::Drops => {
                 let (_, later) = turn.hold();
 
@@ -522,7 +522,7 @@ impl Items {
         // A child that is not stood up fails the begin, so the program does not start.
         for number in [1, 2] {
             let Ok(_) = turn.spawn::<Item>(&number, ItemSettings { number }) else {
-                return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
+                return Err(Fault::bare::<Self>());
             };
         }
 
@@ -1497,7 +1497,7 @@ impl Drain {
     ) -> Result<(), Fault> {
         self.bodies.answered(turn, &read, number)?;
         let Answered::Yes(read) = read else {
-            return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
+            return Err(Fault::bare::<Self>());
         };
         self.read.push(read);
         if !self.bodies.is_empty() {
@@ -1664,7 +1664,7 @@ impl Serve {
         while let Some(part) = self.plan.parts.get(usize::try_from(next).unwrap_or(usize::MAX)) {
             self.most_credit = self.most_credit.max(streaming.credit());
             let Ok(bytes) = turn.put(part.as_bytes()) else {
-                return Err(Fault::of_parts(KindId::of::<Self>(), Vec::new()));
+                return Err(Fault::bare::<Self>());
             };
             match streaming.send(turn, ResponseBytes { bytes }) {
                 Ok(()) => next += 1,

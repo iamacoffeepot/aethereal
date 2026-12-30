@@ -208,7 +208,8 @@ fn an_ended_actors_log_is_read_by_its_path_with_why_it_ended() -> Result<(), Unh
 
     let log = logged(&mut harness, worker, &every(talker(), 0))?;
 
-    let failed = log.entries.iter().any(|entry| matches!(entry.entry, LoggedEntry::Failed(_)));
+    let gave_up = LoggedEntry::Failed(text!("aether.test.logs.give_up (0 bytes)"));
+    let failed = log.entries.iter().any(|entry| entry.entry == gave_up);
     assert_eq!(log.entries.first(), Some(&line(0, LogLevel::Info, "starting")));
     assert_eq!(log.entries.get(1), Some(&line(1, LogLevel::Error, "giving up")));
     assert!(failed, "the fault that ended it is read: {:?}", log.entries);
@@ -263,7 +264,8 @@ fn an_ended_actors_fault_is_read_by_its_path_with_the_rest() -> Result<(), Unhea
     let log = recent(&mut harness, worker, 0, LogLevel::Debug)?;
 
     let entries = talkers(&log);
-    let failed = matches!(entries.last(), Some((LogLevel::Error, LoggedEntry::Failed(_))));
+    let gave_up = LoggedEntry::Failed(text!("aether.test.logs.give_up (0 bytes)"));
+    let failed = entries.last() == Some(&(LogLevel::Error, gave_up));
     assert_eq!(entries.get(..2), Some(&[said(LogLevel::Info, "starting"), said(LogLevel::Error, "giving up")][..]));
     assert!(failed, "the fault that ended it is read last: {entries:?}");
 

@@ -4,7 +4,6 @@
 use super::poller::{Poller, Sleep};
 use crate::Monotonic;
 use aethereal_actor::{Driven, Fault, JobId, JobType, Services, Time, Timer};
-use aethereal_data::{Kind, KindId};
 use aethereal_substrate::{Clock, Finish, Panicked, Taken};
 use crossbeam_queue::SegQueue;
 use std::collections::{BTreeMap, HashMap};
@@ -206,14 +205,9 @@ fn poll(held: &mut HashMap<Key, Held>, key: Key) {
     let outcome = match polled {
         Ok(Poll::Pending) => return,
         Ok(Poll::Ready(outcome)) => outcome,
-        Err(_) => Err(fault::<Panicked>()),
+        Err(_) => Err(Fault::bare::<Panicked>()),
     };
     if let Some(job) = held.remove(&key) {
         job.finish.done(outcome);
     }
-}
-
-/// The fault whose reason is `K`, which holds nothing.
-fn fault<K: Kind>() -> Fault {
-    Fault::of_parts(KindId::of::<K>(), Vec::new())
 }

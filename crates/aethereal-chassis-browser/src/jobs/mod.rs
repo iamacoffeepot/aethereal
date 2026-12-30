@@ -7,7 +7,6 @@ mod tests;
 mod timeouts;
 
 use aethereal_actor::{Driven, Fault, JobId, JobType, Outcome, Runner, Services, Timer};
-use aethereal_data::{Kind, KindId};
 use aethereal_substrate::{Inline, Jobs, Panicked, Taken};
 use std::collections::HashMap;
 use std::future::{self, Future};
@@ -140,7 +139,7 @@ fn poll(stage: &Mutex<Stage>, running: &mut Driven, context: &mut Context<'_>) -
     match polled {
         Ok(Poll::Pending) => Poll::Pending,
         Ok(Poll::Ready(outcome)) => Poll::Ready(Ended::Ran(outcome)),
-        Err(_) => Poll::Ready(Ended::Ran(Err(fault::<Panicked>()))),
+        Err(_) => Poll::Ready(Ended::Ran(Err(Fault::bare::<Panicked>()))),
     }
 }
 
@@ -178,9 +177,4 @@ const fn key(id: JobId) -> Key {
     let mail = id.mail();
 
     (mail.sender.bits(), mail.count)
-}
-
-/// The fault whose reason is `K`, which holds nothing.
-fn fault<K: Kind>() -> Fault {
-    Fault::of_parts(KindId::of::<K>(), Vec::new())
 }

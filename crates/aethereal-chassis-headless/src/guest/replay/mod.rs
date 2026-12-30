@@ -19,9 +19,9 @@ use aethereal_actor::records::{
     WatchRecord,
 };
 use aethereal_actor::{
-    Broke, Due, FalseRely, FalseSend, FalseWatch, Fault, Hosted, NotOwed, Request, Seated, Tie, Tied, Written,
+    Broke, Due, FalseRely, FalseSend, FalseWatch, Fault, Hosted, Level, NotOwed, Request, Seated, Tie, Tied, Written,
 };
-use aethereal_data::KindId;
+use aethereal_data::{KindId, Str, text};
 
 /// Hands the `next` turn of those `head` says the guest ran into `hosted`, read from the guest's memory `data` where
 /// it wrote them, the turns before it ending where `before` says: the children it spawned, their seats taken from
@@ -118,10 +118,12 @@ pub(super) fn replay_records(
         } else {
             send_pins(data, head, index, bytes, holdings, given)
         };
-        let is_refused =
-            pins.is_none_or(|pins| hosted.send(send.by, send.to, send.kind, bytes, request, &pins).is_err());
+        let Some(pins) = pins else {
+            return Ok((Err(false_send(&send, "it refers to a blob its sender does not hold", hosted)), ends));
+        };
+        let is_refused = hosted.send(send.by, send.to, send.kind, bytes, request, &pins).is_err();
         if is_refused {
-            return Ok((Err(Fault::new(&FalseSend).unwrap_or_else(|_| Broke::Garbled.fault())), ends));
+            return Ok((Err(false_send(&send, "its sender or its receiver does not declare it", hosted)), ends));
         }
     }
     let honest = jobs.file_rest(data, holdings, given, hosted)?;
@@ -173,11 +175,26 @@ pub(super) fn replay_records(
             hosted.close();
             Ok(())
         }
-        Stopped::Failed { kind, bytes } => {
-            Err(Fault::of_parts(kind, lying(data, bytes).ok_or(Broke::Garbled)?.to_vec()))
-        }
+        Stopped::Failed { fault } => Err(lying(data, fault).and_then(records::fault_at).ok_or(Broke::Garbled)?),
     };
     Ok((ended, ends))
+}
+
+/// The fault of a turn whose `send` its host refused for `why`, which it logs first as the turn's actor, naming the
+/// mail's kind and its receiver: the fault says only that a send was false (ADR-0015). The kind is named as its
+/// receiver or its sender declares it, and by its id when neither does. Kept out of line, as an honest guest's mail is
+/// never refused.
+#[cold]
+#[inline(never)]
+fn false_send(send: &SendRecord, why: &str, hosted: &mut Hosted<'_>) -> Fault {
+    let (table, _, _) = hosted.lent();
+    let named = |actor: Seated| table.declared(actor.id)?.kind_name(send.kind).map(Str::copy_str);
+    let kind = named(send.to).or_else(|| named(send.by)).unwrap_or_else(|| text!("{:?}", send.kind));
+    let to = table.path_of(send.to.id).map_or_else(|| text!("{:#018x}", send.to.id.bits()), |path| text!("{path}"));
+
+    let _ = hosted.log(hosted.me(), Level::Error, &text!("refused its send of {kind} to {to}: {why}"));
+
+    Fault::bare::<FalseSend>()
 }
 
 /// Asks `hosted`'s engine to answer or drop the mail of the call's `turn`th turn, when the guest's library found it did

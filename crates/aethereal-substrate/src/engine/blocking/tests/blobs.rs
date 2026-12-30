@@ -5,7 +5,7 @@ use super::ENGINES;
 use crate::Engine;
 use crate::harness::{Bench, Harness, Steps, Unheard};
 use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, Later, Turn, Utf8, actor};
-use aethereal_data::{Bound, Digest, KindId, Plain};
+use aethereal_data::{Bound, Digest, Plain};
 use std::num::NonZeroUsize;
 
 /// Deterministic payload bytes built from `(byte, len)` so messages cross `Actors` without raw `Vec<u8>`.
@@ -163,9 +163,7 @@ struct Keeper {
 impl Keeper {
     fn begin(config: KeeperConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let from_begin_put = match config.put_in_begin {
-            Some((byte, len)) => Some(
-                turn.put(pattern(byte, len)).map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?,
-            ),
+            Some((byte, len)) => Some(turn.put(pattern(byte, len)).map_err(|_| Fault::bare::<PutRefused>())?),
             None => None,
         };
 
@@ -190,9 +188,7 @@ impl Keeper {
 
     #[request]
     fn put_and_keep(&mut self, msg: PutAndKeep, turn: &mut BlockingTurn<'_, Self>) -> Result<Ack, Fault> {
-        let blob = turn
-            .put(pattern(msg.byte, msg.len))
-            .map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
+        let blob = turn.put(pattern(msg.byte, msg.len)).map_err(|_| Fault::bare::<PutRefused>())?;
         if msg.hash_now {
             let _ = turn.hash(&blob);
         }
@@ -225,9 +221,8 @@ impl Keeper {
 
     #[request]
     fn forward_and_ask(&mut self, msg: ForwardAndAsk, turn: &mut BlockingTurn<'_, Self>) -> Result<Ack, Fault> {
-        let ephemeral = turn
-            .put(pattern(msg.ephemeral_byte, msg.ephemeral_len))
-            .map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
+        let ephemeral =
+            turn.put(pattern(msg.ephemeral_byte, msg.ephemeral_len)).map_err(|_| Fault::bare::<PutRefused>())?;
         let ctx_blob = msg.incoming.clone();
         turn.to(self.peer).send(&Forwarded { kept: msg.incoming.clone(), ephemeral })?;
         turn.to(self.peer).ask(&PingPeer, &AskBlobCtx { ctx_blob })?;
@@ -518,8 +513,7 @@ struct BlobSupervisor {
 #[actor(spawns(BlobChild))]
 impl BlobSupervisor {
     fn begin(config: BlobChildConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let child =
-            turn.spawn::<BlobChild>(&0, config).map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
+        let child = turn.spawn::<BlobChild>(&0, config).map_err(|_| Fault::bare::<PutRefused>())?;
 
         Ok(Self { child })
     }
@@ -544,8 +538,7 @@ struct BlobChild {
 #[actor(blocking, key = u64, parent = BlobSupervisor)]
 impl BlobChild {
     fn begin(config: BlobChildConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let put_in_begin =
-            turn.put(pattern(0x55, 32)).map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
+        let put_in_begin = turn.put(pattern(0x55, 32)).map_err(|_| Fault::bare::<PutRefused>())?;
 
         Ok(Self { born_with: config.born_with, put_in_begin, stashed: None })
     }
