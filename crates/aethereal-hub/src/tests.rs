@@ -1,5 +1,6 @@
-use super::{NAME, hub};
+use super::{DescribeHubTool, NAME, hub};
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
+use aethereal_tools::{Tool, unfit_sheets};
 
 #[test]
 fn the_hub_reads_its_sections_and_flags_with_no_two_of_one_name() {
@@ -11,6 +12,12 @@ fn the_hub_reads_its_sections_and_flags_with_no_two_of_one_name() {
 
     let runs = matches!(read, Ok(Invoked::Run(_)));
     assert!(runs, "the hub reads an invocation of no arguments: {:?}", read.err());
+}
+
+#[test]
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+    assert_eq!(unfit_sheets(&DescribeHubTool::sheets(), &[]), []);
 }
 
 /// The hub's unit, as it is deployed.

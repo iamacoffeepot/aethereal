@@ -153,28 +153,12 @@ impl RecentStallsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CommandLine, FlagsFault, Tool};
+    use crate::{Tool, unfit_sheets};
 
     #[test]
-    fn every_sheet_s_flags_fit_its_input() {
-        let sheets = RecentStallsTool::sheets();
-        let refused: Vec<(&str, FlagsFault)> = sheets
-            .iter()
-            .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-            .collect();
-
-        assert!(refused.is_empty(), "{refused:?}");
-    }
-
-    #[test]
-    fn every_list_sheet_is_bounded() {
-        let sheets = RecentStallsTool::sheets();
-        let refused: Vec<(&str, crate::ListBoundFault)> = sheets
-            .iter()
-            .filter_map(|sheet| crate::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-            .collect();
-
-        assert!(refused.is_empty(), "{refused:?}");
+    fn every_sheet_is_fit_to_offer() {
+        // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+        assert_eq!(unfit_sheets(&RecentStallsTool::sheets(), &[]), []);
     }
 
     #[test]

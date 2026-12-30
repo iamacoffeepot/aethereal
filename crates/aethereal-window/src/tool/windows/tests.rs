@@ -9,7 +9,7 @@ use crate::windows::{Heard, Listed, Logical, Place, Unplaced, Windowing};
 use aethereal_data::{Str, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
-use aethereal_tools::{Call, Caller, CommandLine, FlagsFault, Tool};
+use aethereal_tools::{Call, Caller, Tool, unfit_sheets};
 use std::num::NonZeroUsize;
 
 /// The surface the window is opened at.
@@ -65,28 +65,8 @@ fn each_call_is_asked_of_the_window_root_as_named_and_answered_with_its_answer()
 }
 
 #[test]
-fn every_sheet_s_flags_fit_its_input() {
-    // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the tool would be missing from a running engine,
-    // and nothing would answer when it is called.
-    let sheets = WindowTool::sheets();
-    let refused: Vec<(&str, FlagsFault)> = sheets
-        .iter()
-        .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
-}
-
-#[test]
-fn every_list_sheet_is_bounded() {
-    // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-    let sheets = WindowTool::sheets();
-    let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
-        .iter()
-        // `list_windows` is bounded by the open OS windows.
-        .filter(|sheet| !&["list_windows"].contains(&sheet.name.as_str()))
-        .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-        .collect();
-
-    assert!(refused.is_empty(), "{refused:?}");
+fn every_sheet_is_fit_to_offer() {
+    // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+    // `list_windows` is bounded by the open OS windows.
+    assert_eq!(unfit_sheets(&WindowTool::sheets(), &["list_windows"]), []);
 }

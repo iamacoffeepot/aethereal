@@ -359,7 +359,7 @@ fn written<'e>(
 mod tests {
     use super::*;
     use crate::{ActorLog, LogEntry};
-    use crate::{CommandLine, FlagsFault, Tool, ToolSpec};
+    use crate::{Tool, ToolSpec, unfit_sheets};
     use aethereal_actor::{Named, Recorded, Unreadable};
     use aethereal_data::{ActorId, ActorPath};
     use aethereal_data::{Budget, from_bytes, to_bytes};
@@ -539,28 +539,9 @@ mod tests {
     }
 
     #[test]
-    fn every_sheet_s_flags_fit_its_input() {
-        // Catches a `#[flag]` an `Offer` refuses (`Offered::BadFlags`): the tool would be missing from a running
-        // engine, and nothing would answer when it is called.
-        let sheets = LogsTool::sheets();
-        let refused: Vec<(&str, FlagsFault)> = sheets
-            .iter()
-            .filter_map(|sheet| CommandLine::of(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-            .collect();
-
-        assert!(refused.is_empty(), "{refused:?}");
-    }
-
-    #[test]
-    fn every_list_sheet_is_bounded() {
-        // Catches a tool whose output carries an unbounded sequence without a limit and omitted count (ADR-0037).
-        let sheets = LogsTool::sheets();
-        let refused: Vec<(&str, crate::ListBoundFault)> = sheets
-            .iter()
-            .filter_map(|sheet| crate::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
-            .collect();
-
-        assert!(refused.is_empty(), "{refused:?}");
+    fn every_sheet_is_fit_to_offer() {
+        // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
+        assert_eq!(unfit_sheets(&LogsTool::sheets(), &[]), []);
     }
 
     #[test]
