@@ -11,12 +11,25 @@ pub struct McpHeader {
     pub value: Str,
 }
 
+/// When an agent is shown the tools of an MCP server, each with the schema of its arguments. An agent that knows no such
+/// choice does as it always does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.acp.tool_loading")]
+pub enum ToolLoading {
+    /// As the agent chooses, which may be by name alone, each schema read only once the agent looks for it.
+    AgentChoice,
+    /// As the session opens, so the agent calls a tool without looking its schema up first: for a few tools used often,
+    /// as every schema takes its part of the agent's context.
+    Upfront,
+}
+
 /// An MCP server the agent connects to for a session.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.acp.mcp_server")]
 pub enum McpServer {
-    /// One the agent reaches over HTTP, sending it `headers`; only an agent whose capabilities say `mcp_http` takes it.
-    Http { name: Str, url: Str, headers: Vec<McpHeader> },
+    /// One the agent reaches over HTTP, sending it `headers`, its tools shown as `loading` says; only an agent whose
+    /// capabilities say `mcp_http` takes it.
+    Http { name: Str, url: Str, headers: Vec<McpHeader>, loading: ToolLoading },
     /// One the agent starts itself, as a program it speaks to over its stdio.
     Stdio { name: Str, command: Str, args: Vec<Str>, env: Vec<EnvVar> },
 }

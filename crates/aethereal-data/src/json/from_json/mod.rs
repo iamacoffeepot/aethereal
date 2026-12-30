@@ -118,19 +118,16 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Reads an integer from a number or a string of digits.
+    /// Reads an integer from a number, or, when it is wide, from a string of digits or a number small enough to be
+    /// exact.
     fn integer(kind: Integer, value: &Value<'_>, out: &mut Vec<u8>) -> Result<(), JsonError> {
         let wide = integer::is_wide(kind);
-        let parsed = if wide {
-            let Value::String(text) = value else {
-                return Err(JsonFault::Expected(JsonForm::Digits).into());
-            };
-            integer::from_digits(text)?
-        } else {
-            let Value::Number(text) = value else {
-                return Err(JsonFault::Expected(JsonForm::Number).into());
-            };
-            integer::from_number(text)?
+        let parsed = match value {
+            Value::String(text) if wide => integer::from_digits(text)?,
+            Value::Number(text) if wide => integer::from_wide_number(text)?,
+            Value::Number(text) => integer::from_number(text)?,
+            _ if wide => return Err(JsonFault::Expected(JsonForm::Digits).into()),
+            _ => return Err(JsonFault::Expected(JsonForm::Number).into()),
         };
         integer::append(kind, parsed, out)?;
         Ok(())

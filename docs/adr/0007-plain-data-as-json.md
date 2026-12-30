@@ -30,7 +30,7 @@ Both live in `aethereal-data`, in a `json` module behind the `json` feature, so 
 |---|---|---|
 | Boolean | `true` or `false` | |
 | Integer of 8, 16, or 32 bits | a number | a fraction, an exponent, a value out of range |
-| Integer of 64 bits | a string of decimal digits, with a leading `-` when negative | a number; a leading `+`, a leading zero, a value out of range |
+| Integer of 64 bits | a string of decimal digits, with a leading `-` when negative; a number is read too | a number past 2^53 - 1 either way, a fraction, an exponent; a leading `+`, a leading zero, a value out of range |
 | Float | a number; or the string `"NaN"`, `"Infinity"`, or `"-Infinity"` | any other string |
 | String | a string | |
 | Bytes | a string of lowercase hexadecimal, two digits to a byte | an odd length, an uppercase digit |
@@ -44,7 +44,9 @@ Both live in `aethereal-data`, in a `json` module behind the `json` feature, so 
 
 `Json` was added by ADR-0038: any JSON value, kept as its text with no whitespace and its members in name order, and written as that text; it could itself be `null`, so an option of it takes the one-element array form below.
 
-**A 64-bit integer is always a string.** It is a string whatever its value, so a field does not change its JSON type when it grows past 2^53, and a reader that received a number has a parser that may already have changed it. A JavaScript reader passes the string to `BigInt`, or hands it back untouched.
+**A 64-bit integer is always written as a string.** It is a string whatever its value, so a field does not change its JSON type when it grows past 2^53, and a reader that received a number has a parser that may already have changed it. A JavaScript reader passes the string to `BigInt`, or hands it back untouched.
+
+**A 64-bit integer is read from a number too, up to 2^53 - 1 either way.** A person or a language model writing JSON by hand writes a small id as `1370`, and refusing it guards nothing: every parser that reads numbers as floats keeps the integers in that range apart. Past it a number may have been rounded before it was written here, so it is refused, saying to give the digits as a string. A map's key is a string in any case.
 
 ```rust
 #[derive(Plain)]
@@ -72,7 +74,7 @@ A struct with no fields is `{}`.
 
 **An option whose value could itself be written `null` is written as `null` or a one-element array.** `null` would otherwise stand for both "no value" and "a value that is none". This covers an option of an option, and an option of a struct that is written as its single field when that field is an option. No other option takes this form.
 
-**A missing field is read as none when its shape is an option,** and is refused otherwise. This is the one leniency: a person writing JSON by hand leaves out what they do not set.
+**A missing field is read as none when its shape is an option,** and is refused otherwise: a person writing JSON by hand leaves out what they do not set. This and a 64-bit integer read from a number are the two leniencies.
 
 **`to_json` refuses bytes that are not a value of the schema,** by every rule a decoder of ADR-0002 has: a boolean byte that is neither `0` nor `1`, a selector that names no variant, map keys out of order, bytes left over. What it writes is therefore always text its own reader accepts.
 

@@ -2,7 +2,7 @@ use super::*;
 use crate::protocol::{
     AcpStopReason, AcpUsage, AgentCapabilities, AuthMethod, AuthMethodKind, ClientCapabilities, EnvVar,
     InitializeResult, McpHeader, McpServer, PermissionOption, PlanEntry, PromptContent, PromptOutcome, RequestFailure,
-    SessionCreated,
+    SessionCreated, ToolLoading,
 };
 use aethereal_data::{Json, JsonTree};
 
@@ -247,6 +247,7 @@ fn a_new_session_writes_its_mcp_servers_as_acp_does_and_reads_its_modes_and_mode
             name: text!("engine"),
             url: text!("http://127.0.0.1:9/mcp"),
             headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer t") }],
+            loading: ToolLoading::AgentChoice,
         },
         McpServer::Stdio {
             name: text!("tool"),
@@ -283,6 +284,26 @@ fn a_new_session_writes_its_mcp_servers_as_acp_does_and_reads_its_modes_and_mode
         available_models: vec![text!("m1")],
     };
     assert_eq!(answer, Answer::NewSession(SessionOpened::Ready(expected)));
+}
+
+#[test]
+fn a_server_whose_tools_load_upfront_is_named_to_the_agent_as_its_session_opens_or_loads() {
+    // Catches the loading dropped on the way out, written for `session/new` alone so a resumed session goes back to
+    // looking its schemas up, or naming a server that left the choice to the agent.
+    let server =
+        |name: Str, loading| McpServer::Http { name, url: text!("http://h/mcp"), headers: Vec::new(), loading };
+    let mcp_servers =
+        vec![server(text!("core"), ToolLoading::Upfront), server(text!("extra"), ToolLoading::AgentChoice)];
+    let mut machine = AcpMachine::new();
+
+    machine.new_session(&NewSessionParams { cwd: text!("/w"), mcp_servers: mcp_servers.clone() });
+    let opened = sole_frame(&mut machine);
+    machine.load_session(&LoadSessionParams { session_id: text!("s1"), cwd: text!("/w"), mcp_servers });
+    let loaded = sole_frame(&mut machine);
+
+    let expected = Some(r#"{"antigravity":{"eagerMcpServers":["core"]}}"#);
+    assert_eq!(at(&opened, &["params", "_meta"]).as_deref(), expected);
+    assert_eq!(at(&loaded, &["params", "_meta"]).as_deref(), expected);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use super::RequestId;
 use crate::protocol::{
     EnvVar, InitializeParams, LoadSessionParams, McpServer, NewSessionParams, PermissionDecision, PromptContent,
-    PromptParams, RpcId, SetSessionConfigOptionParams,
+    PromptParams, RpcId, SetSessionConfigOptionParams, ToolLoading,
 };
 use aethereal_data::{JsonObject, Str};
 
@@ -103,12 +103,13 @@ pub fn set_session_config_option(object: &mut JsonObject<'_>, params: &SetSessio
     object.text("sessionId", &params.session_id).text("configId", &params.config_id).text("value", &params.value);
 }
 
-/// The member `mcpServers`: a server over HTTP typed `http`, and one over stdio untyped, as ACP writes it.
+/// The member `mcpServers`: a server over HTTP typed `http`, and one over stdio untyped, as ACP writes it; and, when any
+/// loads its tools up front, `_meta`, where ACP has an agent's extensions, naming each as `agy acp` reads them.
 fn mcp_servers(object: &mut JsonObject<'_>, servers: &[McpServer]) {
     object.array("mcpServers", |list| {
         for each in servers {
             list.object(|server| match each {
-                McpServer::Http { name, url, headers } => {
+                McpServer::Http { name, url, headers, .. } => {
                     server.text("type", "http").text("name", name).text("url", url).array("headers", |list| {
                         for header in headers {
                             list.object(|object| {
@@ -128,6 +129,28 @@ fn mcp_servers(object: &mut JsonObject<'_>, servers: &[McpServer]) {
             });
         }
     });
+
+    let upfront: Vec<&Str> = servers.iter().filter_map(loaded_upfront).collect();
+    if upfront.is_empty() {
+        return;
+    }
+    object.object("_meta", |meta| {
+        meta.object("antigravity", |antigravity| {
+            antigravity.array("eagerMcpServers", |list| {
+                for name in upfront {
+                    list.text(name);
+                }
+            });
+        });
+    });
+}
+
+/// The name of `server` when it loads its tools up front.
+fn loaded_upfront(server: &McpServer) -> Option<&Str> {
+    match server {
+        McpServer::Http { name, loading: ToolLoading::Upfront, .. } => Some(name),
+        McpServer::Http { loading: ToolLoading::AgentChoice, .. } | McpServer::Stdio { .. } => None,
+    }
 }
 
 /// The member `name`: each of `env` as an object of its name and its value.

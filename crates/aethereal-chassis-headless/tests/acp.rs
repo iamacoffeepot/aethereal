@@ -13,7 +13,7 @@ use aethereal_acp::protocol::{
     AcpStopReason, AgentCapabilities, AgentProfileName, AuthMethod, AuthMethodKind, AuthenticateParams, Authenticated,
     CancelParams, ClientCapabilities, EnvVar, InitializeParams, InitializeResult, Initialized, McpHeader, McpServer,
     NewSessionParams, PermissionDecision, PermissionOption, PermissionRequest, PromptContent, PromptOutcome,
-    PromptParams, Prompted, RequestFailure, RpcId, SessionOpened, SessionUpdate,
+    PromptParams, Prompted, RequestFailure, RpcId, SessionOpened, SessionUpdate, ToolLoading,
 };
 use aethereal_acp::{
     Acp, AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AnswerPermission,
@@ -578,6 +578,7 @@ fn a_session_is_refused_until_its_agent_is_logged_in_and_then_runs_turns_with_pe
         name: text!("engine"),
         url: text!("http://127.0.0.1:9/mcp"),
         headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer secret") }],
+        loading: ToolLoading::AgentChoice,
     };
     let opened = new_session(&mut harness, connection, vec![engine_server])?;
     let reached = next_update(&mut harness)?;

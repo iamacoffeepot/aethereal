@@ -138,8 +138,11 @@ pub enum JsonFault {
     Text { offset: usize, fault: TextFault },
     /// The JSON value is not the form the shape is written in.
     Expected(JsonForm),
-    /// A number with a fraction or an exponent where an integer of 8, 16, or 32 bits is read.
+    /// A number with a fraction or an exponent where an integer is read.
     NotAnInteger,
+    /// A number past 2^53 - 1 where an integer of 64 bits is read, which a parser that reads numbers as floats may have
+    /// changed: only a string of digits states one that large.
+    InexactNumber,
     /// An integer outside its width, or a number too large for its float.
     OutOfRange,
     /// A string that is not a decimal integer as the writer writes it.
@@ -178,6 +181,7 @@ impl fmt::Display for JsonFault {
                 write!(f, "expected {form}")
             }
             Self::NotAnInteger => f.write_str("not an integer"),
+            Self::InexactNumber => f.write_str("a number past 2^53 - 1 is not exact: give a string of its digits"),
             Self::OutOfRange => f.write_str("out of range"),
             Self::NotDecimal => f.write_str("not decimal digits"),
             Self::OddHexLength => f.write_str("odd hexadecimal length"),
@@ -239,7 +243,7 @@ pub enum JsonForm {
     Boolean,
     /// A JSON number (an integer of 8, 16, or 32 bits).
     Number,
-    /// A string of decimal digits (an integer of 64 bits).
+    /// A string of decimal digits, or a number up to 2^53 - 1 (an integer of 64 bits).
     Digits,
     /// A number, or the string `"NaN"`, `"Infinity"`, or `"-Infinity"`.
     Float,
@@ -260,7 +264,7 @@ impl fmt::Display for JsonForm {
         match self {
             Self::Boolean => f.write_str("boolean"),
             Self::Number => f.write_str("number"),
-            Self::Digits => f.write_str("digits"),
+            Self::Digits => f.write_str("an integer, or a string of its digits"),
             Self::Float => f.write_str("float"),
             Self::String => f.write_str("string"),
             Self::Hex => f.write_str("hexadecimal string"),

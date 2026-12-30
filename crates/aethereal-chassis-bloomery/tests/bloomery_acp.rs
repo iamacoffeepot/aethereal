@@ -272,6 +272,9 @@ fn server(params: JsonView<'_, '_>) -> Server {
     let (Some("Authorization"), Some(authorization)) = (name, value) else {
         panic!("the server is called with a bearer");
     };
+    let eager = params.field("_meta").and_then(|meta| meta.field("antigravity")?.field("eagerMcpServers"));
+    let eager = eager.and_then(|names| names.elements()?.next()?.text());
+    assert_eq!(eager, Some("bloomery"), "the session's tools are loaded as it opens");
 
     Server { port, authorization: String::from(authorization) }
 }

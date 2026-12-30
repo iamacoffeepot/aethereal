@@ -5,6 +5,10 @@ use crate::plain::read_array;
 use crate::{DecodeError, Integer};
 use alloc::vec::Vec;
 
+/// The largest magnitude a JSON number may state for a 64-bit integer, 2^53 - 1: a parser that reads numbers as 64-bit
+/// floats keeps every integer up to it apart, so one past it may have been changed before it was written here.
+pub const MOST_EXACT: u64 = (1 << 53) - 1;
+
 /// Whether the integer is written as a string of digits: the two 64-bit kinds.
 pub(super) fn is_wide(kind: Integer) -> bool {
     match kind {
@@ -116,6 +120,17 @@ pub(super) fn from_number(text: &str) -> Result<i128, JsonFault> {
     }
 
     let parsed = text.parse::<i128>().map_err(|_| JsonFault::OutOfRange)?;
+    Ok(parsed)
+}
+
+/// The value of a JSON number's text for a 64-bit integer; `InexactNumber` past [`MOST_EXACT`] either way, and otherwise
+/// as [`from_number`].
+pub fn from_wide_number(text: &str) -> Result<i128, JsonFault> {
+    let parsed = from_number(text)?;
+    if parsed.unsigned_abs() > u128::from(MOST_EXACT) {
+        return Err(JsonFault::InexactNumber);
+    }
+
     Ok(parsed)
 }
 

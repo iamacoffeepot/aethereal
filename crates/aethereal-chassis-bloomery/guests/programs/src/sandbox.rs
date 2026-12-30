@@ -200,7 +200,16 @@ pub struct TestScreenProgram;
 
 impl Program for TestScreenProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.sandbox.test_screen");
-    const DOC: &'static str = "Run a declarative multi-step offscreen sandbox test in ONE call against a Sabi `Build`,                                `Live` screen kind/pin, or existing `Sandbox { sandbox_id }`. Supports sequential `steps`:                                `Inspect`, `Capture` (native multimodal PNG), `Click`, `Hover`, `Drag`, `Scroll`, `Type`,                                `Key`, `StageAction`, and `StepFrames`. Returns per-step findings/outcomes plus any                                sandbox actor warning/error logs, and auto-closes the sandbox unless `keep_open: true`.";
+    const DOC: &'static str = "Run a multi-step offscreen sandbox test in ONE call. `target` is a JSON object of one \
+                               member, `Build` (a Sabi build), `Live` (a screen kind or pin), or `Sandbox` (one kept \
+                               open); ids are integers. `steps` is a JSON array run in order: `Inspect`, `Capture` \
+                               (PNG), `Click`, `Hover`, `Drag`, `Scroll`, `Type`, `Key`, `StageAction`, `StepFrames`. \
+                               A click or hover `target` is `Label`, `Path`, or `At`. Returns each step's outcome and \
+                               the sandbox's warning and error logs, and closes the sandbox unless `keep_open: true`. \
+                               Examples: \
+                               `{\"target\":{\"Build\":{\"build\":1370,\"kind\":\"bloomery.pong\"}},\"steps\":[{\"Inspect\":{}},{\"Capture\":{}}]}`; \
+                               `{\"target\":{\"Live\":{\"screen\":\"desk\"}},\"steps\":[{\"Click\":{\"target\":{\"Label\":{\"text\":\"Start\"}}}}],\"keep_open\":true}`; \
+                               `{\"target\":{\"Sandbox\":{\"sandbox_id\":10}},\"steps\":[{\"Type\":{\"text\":\"hi\"}},{\"Key\":{\"code\":\"Enter\",\"key\":\"Enter\"}}]}`.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = TestScreenInput;

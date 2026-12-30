@@ -250,7 +250,7 @@ pub enum DiagnosticsQuery {
         actor: ActorPath,
         /// Optional starting sequence number from a prior response's `next`.
         since: Option<u64>,
-        /// Minimum log level (`info` when omitted).
+        /// Minimum log level (`Info` when omitted).
         level: Option<LogLevel>,
         /// Optional substring filter.
         contains: Option<Str>,
@@ -261,7 +261,7 @@ pub enum DiagnosticsQuery {
     RecentEvents {
         /// Optional starting step number from a prior response's `next`.
         since: Option<u64>,
-        /// Minimum log level (`info` when omitted).
+        /// Minimum log level (`Info` when omitted).
         level: Option<LogLevel>,
         /// Optional substring filter.
         contains: Option<Str>,
@@ -280,9 +280,9 @@ pub enum DiagnosticsQuery {
     },
     /// Read recent stalled turns and causal mail chains (`recent_stalls`).
     RecentStalls {
-        /// Which bucket to return (`recent` when omitted, or `slowest`).
+        /// Which bucket to return (`Recent` when omitted, or `Slowest`).
         order: Option<StallOrder>,
-        /// Detail level (`summary` when omitted, or `full`).
+        /// Detail level (`Summary` when omitted, or `Full`).
         detail: Option<StallDetail>,
         /// Maximum stalled steps to return (`3` when omitted, max `8`).
         most: Option<u32>,
@@ -322,7 +322,16 @@ pub struct ReadDiagnosticsProgram;
 
 impl Program for ReadDiagnosticsProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.inspect.read_diagnostics");
-    const DOC: &'static str = "Read engine logs, memory, render timings, or stalls via `query`:                                `ActorLogs { actor, since, level, contains, most }`,                                `RecentEvents { since, level, contains, most }`,                                `EngineStats { most }`, `RenderStats { gpu_times }`, or                                `RecentStalls { order, detail, most, min_millis }`. Read only.";
+    const DOC: &'static str = "Read engine logs, memory, render timings, or stalls. Read only. `query` is a JSON \
+                               object of one member: `ActorLogs` (`actor`, `since`, `level`, `contains`, `most`), \
+                               `RecentEvents` (`since`, `level`, `contains`, `most`), `EngineStats` (`most`), \
+                               `RenderStats` (`gpu_times`), or `RecentStalls` (`order`, `detail`, `most`, \
+                               `min_millis`). Only `actor` is required; pass `{}` for the defaults. `level` is \
+                               `Debug`, `Info`, `Warn`, or `Error`; `order` is `Recent` or `Slowest`; `detail` is \
+                               `Summary` or `Full`. Examples: \
+                               `{\"query\":{\"RecentEvents\":{\"level\":\"Warn\",\"most\":20}}}`; \
+                               `{\"query\":{\"EngineStats\":{}}}`; \
+                               `{\"query\":{\"RecentStalls\":{\"order\":\"Slowest\",\"detail\":\"Full\"}}}`.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = ReadDiagnosticsInput;

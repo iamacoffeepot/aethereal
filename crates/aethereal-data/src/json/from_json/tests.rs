@@ -74,12 +74,33 @@ fn narrow_integers_refuse_fractions_and_overflow() {
 }
 
 #[test]
-fn wide_integers_refuse_numbers_and_bad_digits() {
-    // Catches a 64-bit read that accepts a number or a leading plus.
+fn wide_integers_read_a_number_only_while_it_is_exact() {
+    // Catches a 64-bit read that refuses the number an agent writes, reads it to other bytes than its digits, goes
+    // through a float, wraps a negative, or trusts a number a float parser may have rounded.
+    let unsigned = SchemaNodes::of(&<u64 as Schema>::SHAPE);
+    let signed = SchemaNodes::of(&<i64 as Schema>::SHAPE);
+    let read = |schema: &SchemaNodes, json: &str| {
+        from_json(schema, json, &mut Budget::new(1024)).map_err(|error| error.fault())
+    };
+
+    assert_eq!(read(&unsigned, "1370"), Ok(1370_u64.to_le_bytes().to_vec()));
+    assert_eq!(read(&unsigned, "1370"), read(&unsigned, "\"1370\""));
+    assert_eq!(read(&unsigned, "9007199254740991"), Ok(9_007_199_254_740_991_u64.to_le_bytes().to_vec()));
+    assert_eq!(read(&signed, "-9007199254740991"), Ok((-9_007_199_254_740_991_i64).to_le_bytes().to_vec()));
+
+    assert_eq!(read(&unsigned, "9007199254740992"), Err(JsonFault::InexactNumber));
+    assert_eq!(read(&unsigned, "18446744073709551616"), Err(JsonFault::InexactNumber));
+    assert_eq!(read(&signed, "-9007199254740992"), Err(JsonFault::InexactNumber));
+    assert_eq!(read(&unsigned, "-1"), Err(JsonFault::OutOfRange));
+    assert_eq!(read(&unsigned, "1.0"), Err(JsonFault::NotAnInteger));
+    assert_eq!(read(&unsigned, "1e3"), Err(JsonFault::NotAnInteger));
+    assert_eq!(read(&unsigned, "true"), Err(JsonFault::Expected(JsonForm::Digits)));
+}
+
+#[test]
+fn wide_integers_refuse_bad_digits() {
+    // Catches a 64-bit read of a string that leans on `parse`, which accepts a leading plus, or that wraps.
     let schema = SchemaNodes::of(&<u64 as Schema>::SHAPE);
-    let mut budget = Budget::new(1024);
-    let number = from_json(&schema, "1", &mut budget).map(|_| ()).map_err(|error| error.fault());
-    assert_eq!(number, Err(JsonFault::Expected(JsonForm::Digits)));
     let mut budget = Budget::new(1024);
     let plus = from_json(&schema, "\"+1\"", &mut budget).map(|_| ()).map_err(|error| error.fault());
     assert_eq!(plus, Err(JsonFault::NotDecimal));
@@ -288,11 +309,11 @@ fn nan_string_reads_quiet_f32() {
 fn deep_paths_name_players_keys_and_variants() {
     // Catches a walk that loses the path on its way back out.
     let world = SchemaNodes::of(&<World as Schema>::SHAPE);
-    let text = "{\"players\":[{\"id\":\"1\",\"name\":null},{\"id\":\"2\",\"name\":null},{\"id\":\"3\",\"name\":null},{\"id\":7,\"name\":null}]}";
+    let text = "{\"players\":[{\"id\":\"1\",\"name\":null},{\"id\":\"2\",\"name\":null},{\"id\":\"3\",\"name\":null},{\"id\":true,\"name\":null}]}";
     let mut budget = Budget::new(1 << 20);
     let bad = from_json(&world, text, &mut budget);
     let Err(error) = bad else {
-        panic!("fourth id is a number");
+        panic!("fourth id is a boolean");
     };
     assert_eq!(error.fault(), JsonFault::Expected(JsonForm::Digits));
     assert_eq!(error.path().to_string(), "players[3].id");

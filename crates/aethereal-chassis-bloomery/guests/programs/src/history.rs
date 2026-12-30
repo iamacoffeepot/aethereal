@@ -82,7 +82,15 @@ pub struct ReadHistoryProgram;
 
 impl Program for ReadHistoryProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.history.read_history");
-    const DOC: &'static str = "Inspect Merkle commit history via `query`: `Log { revision, limit, path }`,                                `ShowCommit { revision, path, include_patch, context_lines, max_patch_bytes }`, or                                `ReadFileAt { revision, path, start_line, end_line }`. `revision` accepts a branch head                                (`engine/main`, `engine/deployed`, `branch/<name>`) or 64-char hex commit digest. Read only.";
+    const DOC: &'static str = "Inspect Merkle commit history. Read only. `query` is a JSON object of one member: \
+                               `Log` (`revision`, `limit`, `path`), `ShowCommit` (`revision`, `path`, \
+                               `include_patch`, `context_lines`, `max_patch_bytes`), or `ReadFileAt` (`revision`, \
+                               `path`, `start_line`, `end_line`). `revision` is a branch head (`engine/main`, \
+                               `engine/deployed`, `branch/<name>`) or a 64-character hex commit digest, and only \
+                               `Log` may omit it. Examples: \
+                               `{\"query\":{\"Log\":{\"limit\":5}}}`; \
+                               `{\"query\":{\"ShowCommit\":{\"revision\":\"engine/main\"}}}`; \
+                               `{\"query\":{\"ReadFileAt\":{\"revision\":\"engine/main\",\"path\":\"src/lib.rs\",\"start_line\":1,\"end_line\":80}}}`.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = ReadHistoryInput;
