@@ -18,9 +18,9 @@ mod tests;
 mod tools;
 
 pub use seed::{
-    Appending as SeedAppending, BaseFreshness, BaseSource, Bundle, CheckBaseFreshness, Keeping, Laid,
-    MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed, Preparing, Programs, ProgramsFile, SabiSeed, SabiSeedConfig,
-    SabiSeedPrepared, SabiSeedReady, SabiSeedSettings, SeedOutcome, SeedSource, SeedStage, Seeded, SetSource,
-    ToolchainSource, WaitSabiSeed, gunzip, load, seeded,
+    AbiStamp, Appending as SeedAppending, BaseFreshness, BaseSource, Bundle, CheckBaseFreshness, FreshnessSource,
+    Keeping, Laid, MOST_UNPACKED_BYTES, Paging, PrepareSabiSeed, Preparing, Programs, ProgramsFile, SabiSeed,
+    SabiSeedConfig, SabiSeedPrepared, SabiSeedReady, SabiSeedSettings, SeedOutcome, SeedSource, SeedStage, Seeded,
+    SetSource, ToolchainSource, WaitSabiSeed, gunzip, load, seeded,
 };
 pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying, Reading};

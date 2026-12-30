@@ -1,32 +1,71 @@
-//! Lightweight startup freshness check for a `WRB1` prebuilt libraries bundle relative to a local workspace source
-//! directory (`--boot.source-dir`, ADR-0071).
+//! Lightweight startup freshness check of a `WRB1` prebuilt libraries bundle (ADR-0071).
 //!
-//! When `cargo xtask pack-sabi-base` wrote a `<bundle>.sources.toml` sidecar beside the bundle, each listed workspace
-//! crate directory is snapshotted via [`snapshot_directory`] with [`default_workspace_filter`] and compared by BLAKE3
-//! digest. When no sidecar exists (such as an older prebuilt bundle), file modification times of workspace `Cargo.toml`
-//! and `.rs` files under `crates/` are compared against the bundle's own modification time.
+//! The guest ABI `cargo xtask pack-sabi-base` recorded in the `<bundle>.sources.toml` sidecar is compared with this
+//! binary's on every launch, as a guest built over a bundle of another ABI does not run here.
+//!
+//! With a local workspace source directory (`--boot.source-dir`), each workspace crate directory the sidecar lists is
+//! then snapshotted via [`snapshot_directory`] with [`default_workspace_filter`] and compared by BLAKE3 digest. When no
+//! sidecar lists any (such as an older prebuilt bundle), file modification times of workspace `Cargo.toml` and `.rs`
+//! files under `crates/` are compared against the bundle's own modification time.
 
 #![allow(
     clippy::disallowed_methods,
     reason = "base-bundle freshness reads run on a blocking worker outside actor turns, as SabiSeed does"
 )]
 
+use super::abi::AbiStamp;
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::{default_workspace_filter, import_archive, snapshot_directory};
+use aethereal_data::{Plain, Str};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Suffix appended to a bundle path by `cargo xtask pack-sabi-base` for its per-crate source-digest sidecar.
+/// Suffix appended to a bundle path by `cargo xtask pack-sabi-base` for its guest ABI and source-digest sidecar.
 const SOURCES_SIDECAR_SUFFIX: &str = ".sources.toml";
 
-/// Result of checking a prebuilt base bundle against a local workspace source directory.
+/// What a prebuilt base bundle is checked against besides this binary's guest ABI.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.freshness_source")]
+pub enum FreshnessSource {
+    /// Nothing: this launch names no workspace source directory.
+    Standalone,
+    /// The local workspace source directory (`--boot.source-dir`).
+    Directory(Str),
+}
+
+impl FreshnessSource {
+    /// The workspace source directory, when there is one.
+    #[must_use]
+    pub fn directory(&self) -> Option<&Path> {
+        match self {
+            Self::Standalone => None,
+            Self::Directory(dir) => Some(Path::new(dir.as_str())),
+        }
+    }
+}
+
+impl fmt::Display for FreshnessSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Standalone => f.write_str("no source directory"),
+            Self::Directory(dir) => f.write_str(dir.as_str()),
+        }
+    }
+}
+
+/// Result of checking a prebuilt base bundle against this binary and a local workspace source directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BaseFreshness {
-    /// Every checked workspace crate matches the bundle.
+    /// Everything checked matches the bundle.
     Fresh,
+    /// The bundle was built with another guest ABI than this binary's: guests built over it do not run here.
+    AbiMismatch { bundle: AbiStamp, host: AbiStamp },
+    /// The bundle's sidecar is missing or records no complete `[abi]`, and there is no source directory to compare.
+    MissingAbiMetadata,
     /// One or more workspace crates differ from (or are newer than) the bundle.
     Stale {
         /// Workspace-relative crate directories that appear stale.
@@ -45,29 +84,48 @@ pub fn sidecar_path(bundle_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Checks whether `bundle_path` matches the workspace sources under `source_dir`.
+/// Checks whether `bundle_path` matches this binary's guest ABI, and then the workspace sources under `source_dir`.
 ///
-/// Returns `None` when the bundle or source directory cannot be inspected (non-blocking, best-effort guard).
+/// The ABI is checked first, with or without a source directory. A `source_dir` that is not a directory counts as none.
+/// Returns `None` when the bundle cannot be inspected (non-blocking, best-effort guard).
 #[must_use]
-pub fn check_base_freshness(bundle_path: &Path, source_dir: &Path) -> Option<BaseFreshness> {
-    if !bundle_path.is_file() || !source_dir.is_dir() {
+pub fn check_base_freshness(bundle_path: &Path, source_dir: Option<&Path>) -> Option<BaseFreshness> {
+    if !bundle_path.is_file() {
         return None;
     }
 
-    let sidecar = sidecar_path(bundle_path);
-    if let Ok(text) = fs::read_to_string(&sidecar) {
-        if let Some(expected) = parse_sidecar(&text) {
-            return Some(check_against_sidecar(&expected, source_dir));
-        }
+    let sidecar = read_sidecar(bundle_path);
+    let host = AbiStamp::HOST;
+    let recorded = AbiStamp::read(&sidecar);
+    if let Some(bundle) = recorded.filter(|bundle| *bundle != host) {
+        return Some(BaseFreshness::AbiMismatch { bundle, host });
     }
 
-    check_against_mtime(bundle_path, source_dir)
+    match (source_dir.filter(|dir| dir.is_dir()), recorded) {
+        (Some(dir), _) => check_against_source(&sidecar, bundle_path, dir),
+        (None, Some(_)) => Some(BaseFreshness::Fresh),
+        (None, None) => Some(BaseFreshness::MissingAbiMetadata),
+    }
 }
 
-/// Parses `[crates]` entries mapping workspace-relative crate paths to hex digests from a sidecar TOML document.
-fn parse_sidecar(text: &str) -> Option<BTreeMap<String, String>> {
-    let table: toml::Table = text.parse().ok()?;
-    let crates = table.get("crates")?.as_table()?;
+/// The sidecar beside `bundle_path`: empty when it is missing or does not read, as neither records anything.
+fn read_sidecar(bundle_path: &Path) -> toml::Table {
+    let text = fs::read_to_string(sidecar_path(bundle_path)).unwrap_or_default();
+
+    text.parse().unwrap_or_default()
+}
+
+/// Compares the workspace sources under `source_dir` by the digests `sidecar` lists, or by age when it lists none.
+fn check_against_source(sidecar: &toml::Table, bundle_path: &Path, source_dir: &Path) -> Option<BaseFreshness> {
+    match crate_digests(sidecar) {
+        Some(expected) => Some(check_against_sidecar(&expected, source_dir)),
+        None => check_against_mtime(bundle_path, source_dir),
+    }
+}
+
+/// The `[crates]` entries of `sidecar`, mapping workspace-relative crate paths to hex digests.
+fn crate_digests(sidecar: &toml::Table) -> Option<BTreeMap<String, String>> {
+    let crates = sidecar.get("crates")?.as_table()?;
     let mut map = BTreeMap::new();
     for (path, digest) in crates {
         if let Some(hex) = digest.as_str() {
@@ -200,11 +258,11 @@ mod tests {
         let sidecar_text = format!("[crates]\n\"crates/sample\" = \"{digest}\"\n");
         fs::write(&sidecar, sidecar_text).unwrap_or_else(|e| panic!("{e}"));
 
-        assert_eq!(check_base_freshness(&bundle, &root), Some(BaseFreshness::Fresh));
+        assert_eq!(check_base_freshness(&bundle, Some(&root)), Some(BaseFreshness::Fresh));
 
         fs::write(crate_dir.join("src").join("lib.rs"), b"pub fn a() -> u32 { 2 }").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            check_base_freshness(&bundle, &root),
+            check_base_freshness(&bundle, Some(&root)),
             Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: true })
         );
 
@@ -238,7 +296,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
 
         assert_eq!(
-            check_base_freshness(&bundle, &root),
+            check_base_freshness(&bundle, Some(&root)),
             Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: false })
         );
 
