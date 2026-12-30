@@ -621,44 +621,6 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
 
-    /// Quiet `Diff vs. main` toggle button placed inside `FilesPane`'s existing header controls row.
-    pub file_diff_toggle_btn(theme: WorkbenchTheme, active: bool, enabled: bool) {
-        let palette = chrome(theme);
-        height: px(24),
-        padding: xy(7, 0),
-        radius: 5.0,
-        background: if active { palette.drawer_card_bg } else { Colour::CLEAR },
-        border: border(
-            1,
-            if !enabled {
-                palette.disabled_border
-            } else if active {
-                palette.accent_border
-            } else {
-                palette.btn_border
-            },
-        ),
-        hover_border: border(1, if enabled { palette.btn_hover_border } else { palette.disabled_border }),
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-
-    /// Label inside [`file_diff_toggle_btn`], clearly quieter when disabled on `engine/main`.
-    pub file_diff_toggle_text(theme: WorkbenchTheme, active: bool, enabled: bool) {
-        let palette = chrome(theme);
-        font: Font::Mono,
-        font_size: 10.5,
-        colour: if !enabled {
-            palette.disabled_ink
-        } else if active {
-            palette.ink_primary
-        } else {
-            palette.ink_secondary
-        },
-        text_flow: Flow::Unbroken,
-    }
-
     /// Compact diff-file row inside `FilesPane` when `Diff vs. main` is active.
     pub file_diff_entry_row {
         width: fill,

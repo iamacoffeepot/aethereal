@@ -222,7 +222,6 @@ fn settings_multi_remote_git_manager_manages_remotes_across_projects_and_files_j
     // 1. Open Files tab and click Configure -> jumps straight into Settings -> Git Remotes Add form for active branch.
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
-    assert!(!harness.state(desk)?.git_config_open(), "legacy inline Files Git form must stay closed");
     assert!(harness.state(desk)?.settings_modal_open());
     assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::GitRemotes);
     assert!(harness.state(desk)?.settings_git_editor_is_adding());

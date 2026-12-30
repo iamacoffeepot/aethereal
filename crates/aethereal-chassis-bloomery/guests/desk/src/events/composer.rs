@@ -15,8 +15,9 @@ use aethereal_data::{Str, text};
 use aethereal_ui::markdown::Document;
 use core::mem;
 
+#[aethereal_ui::events]
 impl Desk {
-    pub fn send_queued_message_now_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn send_queued_message_now(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         let Some(pos) = self.queued_messages.iter().position(|item| item.id == id) else {
             return Ok(());
         };
@@ -29,7 +30,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn remove_attachment_chip_impl(&mut self, encoded_id: u64) {
+    pub fn remove_attachment_chip(&mut self, encoded_id: u64) {
         let tag = encoded_id & !CHIP_PAYLOAD_MASK;
         let payload = encoded_id & CHIP_PAYLOAD_MASK;
         if tag == PIN_CHIP_TAG {
@@ -59,7 +60,7 @@ impl Desk {
     }
 
     /// Clears all markup strokes, recordings, and pins while stripping every pin `:token:` cleanly from the draft.
-    pub fn clear_markup_impl(&mut self) {
+    pub fn clear_markup(&mut self) {
         let mut cleaned = String::from(self.state.draft());
         for held in self.pins.drain(..) {
             cleaned = strip_token_from_draft(&cleaned, held.pin.label.as_str());
@@ -74,7 +75,7 @@ impl Desk {
     }
 
     /// Stops the active agent turn from the always-visible Stop button without discarding drafted composer text.
-    pub fn stop_active_turn_clicked_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn stop_active_turn_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_active_chat_running() {
             self.stop_active_turn(turn)?;
         }
@@ -83,19 +84,19 @@ impl Desk {
     }
 
     /// Opens a queued patch directly into Live Preview from an inline Chat card CTA.
-    pub fn preview_chat_patch_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.open_patch_review_impl(turn, id)?;
-        self.set_review_mode_live_impl(turn)
+    pub fn preview_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.open_patch_review(turn, id)?;
+        self.set_review_mode_live(turn)
     }
 
     /// Opens a queued patch in full-stage Review and highlights the Queue drawer from an inline Chat card CTA.
-    pub fn review_chat_patch_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn review_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Queue;
         self.queue_open = true;
-        self.open_patch_review_impl(turn, id)
+        self.open_patch_review(turn, id)
     }
 
-    pub fn submitted_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_active_chat_running() {
             if !self.ready_to_send() {
                 self.stop_active_turn(turn)?;

@@ -2546,16 +2546,6 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
         "switching to Pong selects its existing project agent rather than Void Main"
     );
     assert!(state.show_agent_bar());
-    assert_eq!(state.agent_switcher_items().len(), 1, "only active/recent non-Main agents appear in switcher");
-    assert_eq!(
-        state
-            .project_sidebar_agents(aethereal_bloomery_stage::StageId::Project(
-                aethereal_bloomery_stage::ProjectId::new(1)
-            ))
-            .len(),
-        1
-    );
-    assert_eq!(state.history_sidebar_agents().len(), 1);
 
     // Pure Agent Tab Bar: click tab 1 directly (no dropdown!).
     let first_agent_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
@@ -2568,8 +2558,6 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
 
     let switched = harness.state(desk)?;
     assert_eq!(switched.active_agent(), ActiveAgent::Agent(aethereal_bloomery_stage::AgentId::new(1)));
-    assert!(switched.show_active_agent_behind_chip());
-    assert!(switched.active_agent_pinned());
 
     let agent_session =
         aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_stage::AgentId::new(1).session(1))
@@ -2763,12 +2751,10 @@ fn files_toggle_main_stage_viewer_branch_picker_search_and_theme_seal() -> Resul
     let desk = desk_of(&mut harness)?;
 
     // 2. Unified Right Panel Files tab switches directly to Files (with git_branch glyph + search).
-    assert!(!harness.state(desk)?.is_files_drawer_open());
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
     let opened = harness.state(desk)?;
     assert!(opened.queue_open(), "PanelTabFiles selects Files tab inside Right Panel");
     assert_eq!(opened.drawer_tab, DrawerTab::Files, "PanelTabFiles selects Files tab");
-    assert!(opened.is_files_drawer_open());
     assert!(
         opened.ui.laid(&DeskNode::files(FilesPaneNode::FileBranchBtn).path()).is_some(),
         "branch picker button laid out"
@@ -3385,7 +3371,7 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // 1. Flat Projects Sidebar: zero child sub-rows, Void pinned with divider, and Stage lens on user projects.
+    // 1. Projects Sidebar: Void pinned with divider, and Stage lens on user projects.
     let initial = harness.state(desk)?;
     assert_eq!(initial.active_lens(), StageLens::App);
     assert!(initial.titlebar_breadcrumb_label().as_str().ends_with(" / App"));
@@ -3395,7 +3381,6 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
         "Center lens strip must not show a permanent dead-end Swarm tab",
     );
     for project in initial.active_project_items() {
-        assert!(project.subtabs.is_empty(), "Projects sidebar must be flat with no duplicated sub-rows");
         assert_eq!(project.show_divider_after, project.id.is_void(), "Void gets hairline divider below it");
     }
 

@@ -162,13 +162,6 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
     }
-    /// Primary prose summary of an Attention finding.
-    pub review_sabi_summary(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 12.0,
-        colour: chrome(theme).ink_primary,
-        text_flow: Flow::Wraps,
-    }
     /// Highlighted callout box showing the agent override reason on a discharged Attention frame.
     pub review_sabi_override_callout(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
@@ -178,20 +171,6 @@ aethereal_ui::style! {
         border: Border { width: 1.0, colour: Colour { alpha: 0.45, ..chrome(theme).dot_working } },
         align_items: Alignment::Stretch,
         shrink: 0.0,
-    }
-    /// Text inside `review_sabi_override_callout`.
-    pub review_sabi_override_reason(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 11.5,
-        colour: chrome(theme).dot_working,
-        text_flow: Flow::Wraps,
-    }
-    /// Muted monospace provenance trail (`why:` / budget breach detail) inside an Attention row.
-    pub review_sabi_why_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.0,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Wraps,
     }
     /// Left-aligned row of quiet human feedback buttons (`Helpful` / `Noise` / `Taste`) inside an Attention row.
     pub review_verdict_row {
@@ -243,12 +222,5 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Wraps,
         shrink: 1.0,
-    }
-    /// Quiet explanatory caption beneath segmented toggles inside `prefs_popover_panel`.
-    pub prefs_caption_note(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 11.0,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Wraps,
     }
 }

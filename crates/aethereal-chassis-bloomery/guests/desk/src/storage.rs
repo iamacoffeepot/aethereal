@@ -158,6 +158,7 @@ fn format_folder_stats(loc: &StorageLocationStat) -> (Str, Str, bool) {
     }
 }
 
+#[aethereal_ui::events]
 impl Desk {
     /// Whether `Settings -> Storage` is the active Settings modal tab.
     #[must_use]
@@ -215,12 +216,6 @@ impl Desk {
         } else {
             text!("{active} active · {disabled} disabled")
         }
-    }
-
-    /// Whether any non-zero storage bucket exists for the proportional stacked bar.
-    #[must_use]
-    pub fn has_storage_bar_segments(&self) -> bool {
-        breakdown_buckets(&self.stage_hub.storage).iter().any(|(_, _, _, bytes)| *bytes > 0)
     }
 
     /// Non-zero proportional segments for the horizontal stacked disk-usage bar.
@@ -355,13 +350,13 @@ impl Desk {
     }
 
     /// Switches to `Settings -> Storage` and requests fresh live stats from `StorageBridge`.
-    pub fn select_settings_tab_storage_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_settings_tab_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.settings_tab = SettingsTab::Storage;
-        self.refresh_storage_stats_impl(turn)
+        self.refresh_storage_stats(turn)
     }
 
     /// Triggers an asynchronous storage stats refresh via `StageBusCommand::RefreshStorageStats`.
-    pub fn refresh_storage_stats_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn refresh_storage_stats(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.storage_refresh.is_refreshing() {
             return Ok(());
         }

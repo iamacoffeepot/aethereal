@@ -234,6 +234,7 @@ fn split_diagnostic_lines(raw: &str) -> Vec<Str> {
     trimmed.lines().map(Str::copy_str).collect()
 }
 
+#[aethereal_ui::events]
 impl Desk {
     /// Applies one incoming [`StageUpgradeNotice`] without stealing focus from Void/Desk or raising a red fault banner.
     /// One about an archived or deleted project is dropped.
@@ -444,7 +445,7 @@ impl Desk {
     }
 
     /// Toggles the collapsible compiler diagnostics box on the open failed stage-upgrade card.
-    pub fn toggle_stage_upgrade_diagnostics_impl(&mut self) {
+    pub fn toggle_stage_upgrade_diagnostics(&mut self) {
         let Some(entry) = self.drawer_cache.stage_upgrades.selected_failed_mut() else {
             return;
         };
@@ -454,7 +455,7 @@ impl Desk {
     }
 
     /// Dismisses the currently open failed stage-upgrade notice cleanly, returning to Void if viewing that unmounted stage.
-    pub fn dismiss_failed_stage_upgrade_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn dismiss_failed_stage_upgrade(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage);
         let Some(stage) = selected else {
             return Ok(());
@@ -472,7 +473,7 @@ impl Desk {
 
     /// Opens the failed-upgrade project directly and dispatches a pre-seeded migration prompt into a chat scoped to
     /// that project (never Void's `Main` chat).
-    pub fn port_failed_stage_with_agent_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn port_failed_stage_with_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let selected = self.drawer_cache.stage_upgrades.selected_failed().map(|entry| entry.stage);
         let Some(stage) = selected else {
             return Ok(());

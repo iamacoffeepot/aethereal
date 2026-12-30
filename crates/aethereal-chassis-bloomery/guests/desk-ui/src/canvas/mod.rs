@@ -9,7 +9,7 @@ mod inspect;
 mod markup;
 
 pub use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
-pub use chrome::{DrawerDragHandle, GripHandle, GripState, NoState, ResizeHandle, TitlebarDrag, WindowResizeEdge};
+pub use chrome::{GripHandle, GripState, NoState, ResizeHandle, TitlebarDrag, WindowResizeEdge};
 pub use inspect::{HoveredInspect, InspectOverlay};
 pub use markup::MarkupCanvas;
 
@@ -46,7 +46,7 @@ pub enum StageCanvasAction {
     StrokeUp(Vec2),
 }
 
-/// Typed 2D drag events raised by [`GripHandle`] and [`DrawerDragHandle`].
+/// Typed 2D drag events raised by [`GripHandle`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.desk.drag_action")]
 pub enum DragAction {
@@ -152,12 +152,6 @@ impl DockAnchor {
             Self::LeftCenter => "Left Rail",
             Self::RightCenter => "Right Rail",
         }
-    }
-
-    /// Whether chat messages should flow BELOW the composer bar instead of rising above it.
-    #[must_use]
-    pub const fn chat_below(self) -> bool {
-        matches!(self, Self::TopCenter)
     }
 
     /// Computes the nearest flex-grid anchor for logical pointer coordinate `pt` within viewport `(vw, vh)`.

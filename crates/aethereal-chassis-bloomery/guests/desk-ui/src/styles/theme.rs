@@ -3,7 +3,6 @@
 use crate::canvas::DockAnchor;
 use crate::state::Placement;
 use crate::tool_group::ToolStatus;
-use aethereal_bloomery_stage::WorkerPhase;
 use aethereal_data::Plain;
 use aethereal_lattice::palette::{Opacity, Palette, Theme};
 use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS, gap, pad, prose as lattice_prose};
@@ -22,9 +21,6 @@ pub const PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS: f32 = 360.0;
 pub const SIDEBAR_WIDTH_PIXELS: f32 = 368.0;
 /// Logical pixel width of the compact outward-expanding right-side Studio Drawer.
 pub const QUEUE_PANE_WIDTH_PIXELS: f32 = 320.0;
-/// Logical pixel width of the expanded Studio Drawer when reviewing patches or inspecting files.
-pub const QUEUE_PANE_EXPANDED_WIDTH_PIXELS: f32 = 560.0;
-pub const EXPANDED_DOCK_WIDTH_PIXELS: f32 = SIDEBAR_WIDTH_PIXELS + QUEUE_PANE_WIDTH_PIXELS;
 /// Logical pixel width of the iconic floating Bloomery composer card and chat column on Void.
 pub const VOID_CARD_WIDTH_PIXELS: f32 = 580.0;
 /// Logical pixel width of the compact anchored Workspace Preferences popover panel.
@@ -91,26 +87,6 @@ impl WorkbenchTheme {
     #[must_use]
     pub const fn is_dark(self) -> bool {
         !matches!(self, Self::Washi)
-    }
-
-    /// Cycles between dark and light themes.
-    #[must_use]
-    pub const fn toggled(self) -> Self {
-        match self {
-            Self::Sumi | Self::Obsidian | Self::Kuro => Self::Washi,
-            Self::Washi => Self::Sumi,
-        }
-    }
-
-    /// Short display label for the theme.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Sumi => "Sumi",
-            Self::Obsidian => "Obsidian",
-            Self::Kuro => "Kuro",
-            Self::Washi => "Washi",
-        }
     }
 
     /// Resolves the matching opaque `aethereal-lattice` [`Palette`] for shared widgets (`SegmentedControl`, `Disclosure`, `Lightbox`).
@@ -196,8 +172,6 @@ pub struct ChromePalette {
     pub popup_border: Colour,
     pub drawer_card_bg: Colour,
     pub drawer_card_border: Colour,
-    pub xray_bg: Colour,
-    pub xray_border: Colour,
     pub dot_active: Colour,
     pub dot_working: Colour,
     pub dot_ready: Colour,
@@ -219,7 +193,6 @@ pub struct ChromePalette {
     pub diff_del_ink: Colour,
     pub diff_hunk_bg: Colour,
     pub diff_hunk_ink: Colour,
-    pub blank_hint_bg: Colour,
     pub close_hover_bg: Colour,
     pub close_press_bg: Colour,
 }
@@ -352,8 +325,6 @@ fn sumi_chrome() -> ChromePalette {
         popup_border: rgb(64, 72, 92),
         drawer_card_bg: rgb(24, 27, 34),
         drawer_card_border: rgb(38, 42, 52),
-        xray_bg: rgb(17, 18, 22),
-        xray_border: rim,
         dot_active: rgb(139, 164, 245),
         dot_working: rgb(229, 181, 92),
         dot_ready: rgb(92, 201, 153),
@@ -375,7 +346,6 @@ fn sumi_chrome() -> ChromePalette {
         diff_del_ink: rgb(244, 162, 176),
         diff_hunk_bg: rgb(24, 30, 46),
         diff_hunk_ink: rgb(164, 186, 244),
-        blank_hint_bg: Colour { alpha: 0.88, ..rgb(17, 18, 22) },
         close_hover_bg: rgb(148, 27, 34),
         close_press_bg: rgb(118, 20, 26),
     }
@@ -454,8 +424,6 @@ fn obsidian_chrome() -> ChromePalette {
         popup_border: rgb(58, 63, 78),
         drawer_card_bg: rgb(21, 23, 28),
         drawer_card_border: rgb(34, 37, 45),
-        xray_bg: rgb(13, 14, 17),
-        xray_border: rim,
         dot_active: rgb(96, 168, 255),
         dot_working: rgb(232, 185, 90),
         dot_ready: rgb(86, 199, 133),
@@ -477,7 +445,6 @@ fn obsidian_chrome() -> ChromePalette {
         diff_del_ink: rgb(246, 156, 164),
         diff_hunk_bg: rgb(18, 28, 44),
         diff_hunk_ink: rgb(144, 198, 252),
-        blank_hint_bg: Colour { alpha: 0.88, ..rgb(13, 14, 17) },
         close_hover_bg: rgb(148, 27, 34),
         close_press_bg: rgb(118, 20, 26),
     }
@@ -556,8 +523,6 @@ fn kuro_chrome() -> ChromePalette {
         popup_border: rgb(78, 68, 60),
         drawer_card_bg: rgb(30, 26, 23),
         drawer_card_border: rgb(47, 41, 36),
-        xray_bg: rgb(21, 19, 17),
-        xray_border: rim,
         dot_active: rgb(223, 140, 98),
         dot_working: rgb(230, 184, 100),
         dot_ready: rgb(114, 196, 148),
@@ -579,7 +544,6 @@ fn kuro_chrome() -> ChromePalette {
         diff_del_ink: rgb(244, 164, 168),
         diff_hunk_bg: rgb(36, 30, 26),
         diff_hunk_ink: rgb(232, 176, 132),
-        blank_hint_bg: Colour { alpha: 0.88, ..rgb(21, 19, 17) },
         close_hover_bg: rgb(148, 27, 34),
         close_press_bg: rgb(118, 20, 26),
     }
@@ -660,8 +624,6 @@ fn washi_chrome() -> ChromePalette {
         popup_border: rgb(166, 155, 144),
         drawer_card_bg: rgb(252, 248, 243),
         drawer_card_border: rgb(212, 204, 194),
-        xray_bg: rgb(237, 231, 222),
-        xray_border: rgb(212, 204, 194),
         dot_active: plum,
         dot_working: rgb(122, 83, 20),
         dot_ready: rgb(30, 102, 65),
@@ -683,20 +645,8 @@ fn washi_chrome() -> ChromePalette {
         diff_del_ink: rgb(143, 36, 56),
         diff_hunk_bg: rgb(234, 230, 242),
         diff_hunk_ink: rgb(88, 62, 122),
-        blank_hint_bg: Colour { alpha: 0.88, ..rgb(247, 243, 237) },
         close_hover_bg: rgb(148, 27, 34),
         close_press_bg: rgb(118, 20, 26),
-    }
-}
-
-/// Colour of the 6px status dot for one background worker phase.
-#[must_use]
-pub fn worker_phase_dot_colour(phase: WorkerPhase, theme: WorkbenchTheme) -> Colour {
-    let palette = chrome(theme);
-    match phase {
-        WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying => palette.dot_working,
-        WorkerPhase::Done => palette.dot_ready,
-        WorkerPhase::Failed => palette.dot_danger,
     }
 }
 

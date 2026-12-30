@@ -423,7 +423,7 @@ impl Desk {
     }
 
     /// Manually requests (or retries) the full single-file unified diff for `file_index` in the open Review patch.
-    pub fn load_review_file_diff_impl(&mut self, turn: &mut Turn<'_, Self>, file_index: usize) -> Result<(), Fault> {
+    pub fn load_review_file_diff(&mut self, turn: &mut Turn<'_, Self>, file_index: usize) -> Result<(), Fault> {
         let Some(patch) = self.open_review_patch().cloned() else {
             return Ok(());
         };

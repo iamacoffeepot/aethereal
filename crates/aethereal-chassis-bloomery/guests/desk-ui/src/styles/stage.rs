@@ -24,22 +24,6 @@ aethereal_ui::style! {
         justify_self: SelfAlign::Own(Alignment::Start),
         background: Colour::CLEAR,
     }
-    /// Subtle quiet corner hint pill rendered inside an empty blank stage over the live themed GPU Void.
-    pub blank_stage_hint_pill(theme: WorkbenchTheme) {
-        radius: 7.0,
-        padding: pad(10.0, 10.0, 5.0, 5.0),
-        background: chrome(theme).blank_hint_bg,
-        border: Border { width: 1.0, colour: chrome(theme).sidebar_rim },
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// Quiet corner hint label inside a blank stage.
-    pub blank_stage_hint_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
-    }
     /// Contextual 32px Stage Well Lens Strip shown ONLY when a project has an open Code Review or Ephemeral Demo Lens.
     pub stage_lens_strip(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32) {
         width: Length::Pixels(width_pixels),
@@ -63,12 +47,6 @@ aethereal_ui::style! {
         padding: pad(0.0, 0.0, 0.0, 0.0),
         gap: gap(0.0, 0.0),
         align_items: Alignment::Stretch,
-    }
-    /// Horizontal container for ephemeral demo lens tabs inside the Lens Strip.
-    pub lens_tabs_row {
-        gap: gap(0.0, 0.0),
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
     }
     /// Full-height flush tab cell inside `stage_lens_strip` with a 2px top accent bar on the active tab.
     pub lens_tab_shell(theme: WorkbenchTheme, active: bool) {
@@ -132,38 +110,6 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Segmented `Diff | Live Preview` toggle container inside the Lens Strip and Review header.
-    pub lens_mode_cluster(theme: WorkbenchTheme) {
-        height: Length::Pixels(24.0),
-        radius: 6.0,
-        padding: pad(2.0, 2.0, 0.0, 0.0),
-        gap: gap(2.0, 0.0),
-        background: chrome(theme).sidebar_bg,
-        border: Border { width: 1.0, colour: chrome(theme).btn_border },
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// One segment (`Diff` or `Live Preview`) inside `lens_mode_cluster`.
-    pub lens_mode_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(20.0),
-        radius: 4.5,
-        padding: pad(8.0, 8.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
-        border: Border {
-            width: if active { 1.0 } else { 0.0 },
-            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Label inside `lens_mode_btn`.
-    pub lens_mode_text(theme: WorkbenchTheme, active: bool) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_secondary },
-        text_flow: Flow::Unbroken,
-    }
     /// Full-width Stage Well surface hosting either the Code Review Diff Viewer or an Ephemeral Project Demo Lens.
     pub stage_well_overlay(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32, height_pixels: f32) {
         width: Length::Pixels(width_pixels),
@@ -219,16 +165,6 @@ aethereal_ui::style! {
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
-    }
-    /// Body wrapper holding the unified Rust Diff card inside the Stage Well Code Review surface.
-    pub review_body_wrap {
-        width: Length::Share(1.0),
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_height: Length::Pixels(0.0),
-        padding: pad(16.0, 16.0, 12.0, 12.0),
-        align_items: Alignment::Stretch,
     }
     /// Framed diff panel containing file metadata header and scrollable unified Rust diff lines.
     pub review_diff_card(theme: WorkbenchTheme) {
@@ -300,15 +236,6 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Wraps,
     }
-    /// Footer action bar inside the Code Review surface (`Ask Main to Merge` / `Discard`).
-    pub review_footer(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(16.0, 16.0, 10.0, 10.0),
-        gap: gap(8.0, 0.0),
-        background: chrome(theme).header_bg,
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
     /// Verification strip (`Cost · Attention`) directly below the Full-Stage Review header.
     pub review_sabi_bar(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
@@ -318,13 +245,6 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         wrap: true,
         shrink: 0.0,
-    }
-    /// Muted title label (`Cost · Attention`) inside the disabled verification strip.
-    pub review_sabi_title(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
     }
     /// Muted status caption (`pending integration`) inside the disabled verification strip.
     pub review_sabi_note(theme: WorkbenchTheme) {

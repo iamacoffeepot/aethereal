@@ -193,15 +193,6 @@ impl Desk {
         self.stage_hub.steering_cadence == SteeringCadence::PrePr
     }
 
-    #[must_use]
-    pub fn steering_cadence_hint(&self) -> &'static str {
-        match self.stage_hub.steering_cadence {
-            SteeringCadence::PerEdit => "Steers after individual file edits.",
-            SteeringCadence::PerCompile => "Steers at compile & patch submit checkpoints.",
-            SteeringCadence::PrePr => "Checks only before review / merge.",
-        }
-    }
-
     pub fn apply_steering_cadence(&mut self, cadence: SteeringCadence, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_hub.steering_cadence = cadence;
         self.send_stage_command(&StageBusCommand::SetSteeringCadence(cadence), turn)
@@ -298,12 +289,11 @@ fn build_attention_row(id: u64, item: &AttentionItem) -> ReviewAttentionRow {
         ),
     };
 
-    let detail_trail = format_attention_detail(&item.why_trail, &item.budget_note);
     let detail_markdown = format_attention_detail_markdown(&item.why_trail, &item.budget_note);
     let score_label = text!("obj {} · taste {}", item.objective_score, item.taste_score);
     let has_location = !item.location.is_empty();
     let has_override_reason = !override_reason.is_empty();
-    let has_detail_trail = !detail_trail.is_empty();
+    let has_detail_trail = !detail_markdown.is_empty();
 
     let summary_blocks = parse_markdown_blocks(item.summary.as_str());
     let override_blocks = parse_markdown_blocks(override_markdown.as_str());
@@ -323,7 +313,6 @@ fn build_attention_row(id: u64, item: &AttentionItem) -> ReviewAttentionRow {
         override_reason,
         override_blocks,
         has_override_reason,
-        detail_trail,
         detail_blocks,
         has_detail_trail,
         verdict_helpful: item.verdict == AttentionVerdict::RealCatch,
@@ -348,22 +337,6 @@ fn format_attention_detail_markdown(why_trail: &Str, budget_note: &Str) -> Str {
 
     if !why_trail.is_empty() {
         return text!("**Why:** {}", why_trail.as_str());
-    }
-
-    if !budget_note.is_empty() {
-        return budget_note.clone();
-    }
-
-    Str::empty()
-}
-
-fn format_attention_detail(why_trail: &Str, budget_note: &Str) -> Str {
-    if !why_trail.is_empty() && !budget_note.is_empty() {
-        return text!("why: {} · {}", why_trail.as_str(), budget_note.as_str());
-    }
-
-    if !why_trail.is_empty() {
-        return text!("why: {}", why_trail.as_str());
     }
 
     if !budget_note.is_empty() {

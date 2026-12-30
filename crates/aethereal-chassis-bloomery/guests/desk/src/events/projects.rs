@@ -1,6 +1,6 @@
 //! Project sidebar archive/restore/delete, undo toast, starter ideas, and in-place rename handlers for [`Desk`].
 
-use crate::desk_state::{ArchiveUndoToast, OpenAgentTab, OpenReview, ProjectRenameState};
+use crate::desk_state::{ArchiveUndoToast, OpenAgentTab, ProjectRenameState};
 use crate::items::{DrawerTab, StageLens};
 use crate::{Desk, DeskNode, ProjectsSidebarNode};
 use aethereal_actor::{Fault, Turn};
@@ -28,7 +28,7 @@ impl Desk {
         let now_millis = turn.wall_time().millis();
         let is_double = self.drawer_cache.project_clicks.record_and_is_double_click(project, now_millis);
         if already_active && !blocked && is_double {
-            self.start_project_rename_impl(index);
+            self.start_project_rename(index);
             return Ok(());
         }
 
@@ -54,9 +54,10 @@ impl Desk {
     }
 }
 
+#[aethereal_ui::events]
 impl Desk {
     /// Creates a new blank project and immediately switches the Right panel to `Chat` so the user lands on the composer.
-    pub fn create_blank_stage_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.drawer_tab = DrawerTab::Chat;
         self.queue_open = false;
@@ -110,7 +111,7 @@ impl Desk {
         self.drawer_cache.stage_upgrades.clear_porting(project);
     }
 
-    pub fn archive_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let entries = self.all_project_entries();
         let Some((stage_id, title, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
             return Ok(());
@@ -160,7 +161,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn restore_archived_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn restore_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(stage_id) = self.project_entry_id(index) else {
             return Ok(());
         };
@@ -177,7 +178,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn soft_delete_archived_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn soft_delete_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(stage_id) = self.project_entry_id(index) else {
             return Ok(());
         };
@@ -195,35 +196,8 @@ impl Desk {
         Ok(())
     }
 
-    pub fn select_project_subtab_impl(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        let stage_index = key >> 32;
-        let patch_id = key & 0xffff_ffff;
-        let Some(stage_id) = self.project_entry_id(stage_index) else {
-            return Ok(());
-        };
-        if patch_id == 0 {
-            self.select_stage(stage_id, turn)?;
-            if self.is_on_playable_stage() {
-                self.open_app_tab_impl(turn)?;
-            } else {
-                let next = self.default_lens_for_active_stage();
-                self.set_active_lens(next, turn)?;
-                self.sync_stage_rect(turn)?;
-                self.settle_focus();
-            }
-            return Ok(());
-        }
-        self.select_stage(stage_id, turn)?;
-        self.open_review = OpenReview::Patch(patch_id);
-        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
-        self.refresh_review_view_cache();
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
-    }
-
     /// Starts in-place renaming directly on the project row with a clean empty draft showing the old title as placeholder.
-    pub fn start_project_rename_impl(&mut self, index: u64) {
+    pub fn start_project_rename(&mut self, index: u64) {
         let Ok(idx) = usize::try_from(index) else {
             return;
         };
@@ -239,7 +213,7 @@ impl Desk {
         self.ui.focus(&input_path);
     }
 
-    pub fn submit_project_rename_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn submit_project_rename(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let state = mem::take(&mut self.drawer_cache.project_rename);
         let (project, draft) = match state {
             ProjectRenameState::Editing { stage, draft, .. } => (stage, draft),
@@ -260,11 +234,6 @@ impl Desk {
     pub fn project_entry_id(&self, index: u64) -> Option<StageId> {
         let idx = usize::try_from(index).unwrap_or(usize::MAX);
         self.all_project_entries().into_iter().nth(idx).map(|(stage_id, _, _)| stage_id)
-    }
-
-    #[must_use]
-    pub fn is_renaming_project(&self) -> bool {
-        self.drawer_cache.project_rename.is_editing()
     }
 
     #[must_use]

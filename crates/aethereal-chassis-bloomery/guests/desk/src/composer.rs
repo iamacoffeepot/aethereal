@@ -6,9 +6,9 @@ use crate::code::{
 };
 use crate::desk_state::{ActiveAgent, ComposerDraft, ComposerDraftKey};
 use crate::items::{
-    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatSegmentItem, EffortLevel, PIN_CHIP_TAG, QueuedMessage,
-    QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago,
-    pin_chip_preview, recording_chip_preview, stroke_chip_preview, tool_call_items,
+    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatSegmentItem, PIN_CHIP_TAG, QueuedMessage, QueuedMessageItem,
+    REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago, pin_chip_preview,
+    recording_chip_preview, stroke_chip_preview, tool_call_items,
 };
 use crate::tool_group::PillTone;
 use crate::{ComposerNode, CopiedCodeBlock, Desk, DeskNode};
@@ -34,21 +34,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn effort_is_high(&self) -> bool {
-        self.effort == EffortLevel::High
-    }
-
-    #[must_use]
-    pub fn effort_is_med(&self) -> bool {
-        self.effort == EffortLevel::Med
-    }
-
-    #[must_use]
-    pub fn effort_is_low(&self) -> bool {
-        self.effort == EffortLevel::Low
-    }
-
-    #[must_use]
     pub fn show_inline_undo_btn(&self) -> bool {
         self.can_undo_stroke()
     }
@@ -61,12 +46,6 @@ impl Desk {
     #[must_use]
     pub fn show_composer_step_buttons(&self) -> bool {
         !self.paint_open() || self.sidebar_width_pixels() >= 460.0
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
-    pub const fn void_has_chat(&self) -> bool {
-        false
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
@@ -88,11 +67,6 @@ impl Desk {
         } else {
             "Send queued message now"
         }
-    }
-
-    #[must_use]
-    pub fn effort_label(&self) -> &'static str {
-        self.effort.chip_label()
     }
 
     #[must_use]

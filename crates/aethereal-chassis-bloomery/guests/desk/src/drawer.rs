@@ -3,9 +3,9 @@
 use crate::Desk;
 use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
 use crate::items::{
-    DrawerTab, FileBranchItem, FileEntry, FileEntryRow, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
-    FileTreeRowAction, OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens, WorkerItem,
-    format_search_file_path, stage_display_name, worker_phase_label, worker_step_items,
+    DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
+    FileTreeRowAction, OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens,
+    format_search_file_path, stage_display_name,
 };
 use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
@@ -16,7 +16,7 @@ use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerPhase};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{SearchTreeOutput, TextMatcher};
 use aethereal_bloomery_views::LinkStatus;
@@ -26,9 +26,6 @@ use aethereal_render::text::Colour;
 use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 use std::collections::BTreeMap;
-
-/// Maximum preview match rows rendered in the legacy open-file Matches list.
-const MAX_FILE_SEARCH_PREVIEW_MATCHES: usize = 8;
 /// Target maximum character width of each clickable match preview snippet.
 const MAX_FILE_SEARCH_SNIPPET_CHARS: usize = 68;
 /// Maximum total tree entries for which a user project auto-expands its folder tree on load.
@@ -237,20 +234,10 @@ impl Desk {
         self.set_files_panel_mode_impl(FilesPanelMode::from_segment_index(selected), turn)
     }
 
-    /// Opens a file or expands/collapses a folder in the collapsible `Tree` view.
-    pub fn file_tree_row_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_tree_row_clicked_impl(index, turn)
-    }
-
-    /// Runs a `bloom.toml` app or opens an `asset.json` bundle from its quiet inline tree action button.
-    pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_tree_row_action_clicked_impl(index, turn)
-    }
-
     /// Updates the project-wide `Search` query and triggers host-accelerated `search_tree`.
     pub fn typed_project_search(&mut self, turn: &mut Turn<'_, Self>, value: String) -> Result<(), Fault> {
         self.project_search_query = Str::from_owned(value);
-        self.run_project_search_impl(turn)
+        self.run_project_search(turn)
     }
 
     /// Clears the project-wide `Search` query and its grouped matches.
@@ -263,17 +250,113 @@ impl Desk {
     /// Toggles regex (`.*`) mode in project-wide `Search` and re-runs the active query.
     pub fn toggle_project_search_regex(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.project_search_regex = !self.project_search_regex;
-        self.run_project_search_impl(turn)
+        self.run_project_search(turn)
     }
 
-    /// Submits the current project-wide `Search` query immediately.
+    /// Handles clicking one row in `Tree`: toggles folder expansion or opens/focuses the file's instanced tab.
+    pub fn file_tree_row_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
+            return Ok(());
+        };
+        if target.row.is_dir {
+            self.drawer_cache.file_tree.user_toggled = true;
+            if let Some(pos) =
+                self.drawer_cache.file_tree.expanded_dirs.iter().position(|item| item == &target.full_path)
+            {
+                self.drawer_cache.file_tree.expanded_dirs.remove(pos);
+            } else {
+                self.drawer_cache.file_tree.expanded_dirs.push(target.full_path.clone());
+                if !self.drawer_cache.file_tree.dirs.contains_key(&target.full_path) {
+                    if let (Some(branch_root), Some(sub_tree)) = (self.active_file_branch_root(), target.tree) {
+                        self.request_tree_dir_artifact(branch_root, target.full_path, sub_tree, turn)?;
+                    }
+                }
+            }
+            self.refresh_file_tree_cache();
+            return Ok(());
+        }
+
+        if let Some(blob) = target.blob {
+            return self.request_file_artifact(target.full_path, blob, None, turn);
+        }
+        self.open_file_path_at_line(target.full_path, None, turn)
+    }
+
+    /// Handles clicking the quiet inline `Run` / `Open` action on a `bloom.toml` runnable app or `asset.json` bundle
+    /// row without toggling its folder chevron (Bloomery ADR-0008 Phase C).
+    pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
+            return Ok(());
+        };
+        if target.inline_action == FileTreeRowAction::None || target.action_path.is_empty() {
+            return Ok(());
+        }
+        if let Some(blob) = target.action_blob {
+            return self.request_file_artifact(target.action_path, blob, None, turn);
+        }
+        if target.inline_action == FileTreeRowAction::OpenBundle {
+            let fallback_lines = vec![text!("// Bundle directory: {}", target.action_path)];
+            return self.open_file_tab_with_lines(
+                target.action_path,
+                self.file_branch.clone(),
+                fallback_lines,
+                None,
+                crate::desk_state::OpenFileDiffMode::File,
+                turn,
+            );
+        }
+        self.open_file_path_at_line(target.action_path, None, turn)
+    }
+
+    /// Validates `project_search_query` and dispatches host-accelerated `search_tree`.
     pub fn run_project_search(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.run_project_search_impl(turn)
+        let trimmed = self.project_search_query.as_str().trim();
+        if trimmed.is_empty() {
+            self.drawer_cache.project_search.bump_generation();
+            self.drawer_cache.project_search.clear_results();
+            return Ok(());
+        }
+        match FileSearchMatcher::compile(trimmed, self.project_search_regex) {
+            FileSearchCompile::Empty => {
+                self.drawer_cache.project_search.clear_results();
+                return Ok(());
+            }
+            FileSearchCompile::InvalidRegex => {
+                self.drawer_cache.project_search.bump_generation();
+                self.drawer_cache.project_search.clear_results();
+                self.drawer_cache.project_search.invalid_regex = true;
+                return Ok(());
+            }
+            FileSearchCompile::Ready(_) => {
+                self.drawer_cache.project_search.invalid_regex = false;
+            }
+        }
+        self.request_project_search(turn)
     }
 
-    /// Opens or focuses the file tab for a clicked `Search` file header or match row and jumps to its line.
+    /// Handles clicking a grouped `Search` file header or match row: opens/focuses its file tab and jumps to its line.
     pub fn select_project_search_row(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.select_project_search_row_impl(key, turn)
+        let found = self
+            .drawer_cache
+            .project_search
+            .rows
+            .iter()
+            .find(|entry| entry.row.key == key)
+            .map(|entry| (entry.file_path.clone(), entry.line_number));
+        let Some((file_path, line_number)) = found else {
+            return Ok(());
+        };
+        self.drawer_cache.project_search.selected_key = Some(key);
+        for entry in &mut self.drawer_cache.project_search.rows {
+            entry.row.active = entry.row.key == key;
+        }
+        self.open_file_path_at_line(file_path, line_number, turn)
     }
 
     /// Pins `line_number` from the open file tab into the active project's Chat composer and reveals Chat.
@@ -284,11 +367,6 @@ impl Desk {
             self.sync_stage_rect(turn)?;
         }
         Ok(())
-    }
-
-    /// Opens the Git remote editor (delegates to `toggle_git_config_impl`, wired into Settings -> Git Remotes).
-    pub fn toggle_git_remote_editor(&mut self) {
-        self.toggle_git_config_impl();
     }
 }
 
@@ -322,15 +400,6 @@ impl Desk {
             && !self.is_actor_file_viewer_active()
             && !self.is_hex_file_viewer_active()
             && !(self.file_is_markdown() && self.file_markdown_rendered)
-    }
-
-    #[must_use]
-    pub fn file_markdown_toggle_label(&self) -> &'static str {
-        if self.file_markdown_rendered {
-            "Rendered"
-        } else {
-            "Plain"
-        }
     }
 
     /// Plain-English 1-line guidance checkpoint description shown in Settings.
@@ -375,30 +444,6 @@ impl Desk {
     #[must_use]
     pub fn show_git_remote_section(&self) -> bool {
         !self.files_project_is_empty() && self.git_is_configured() && self.file_search_is_empty()
-    }
-
-    /// Whether the expanded `GIT REMOTE` target summary and sync actions should appear.
-    #[must_use]
-    pub fn show_git_remote_details(&self) -> bool {
-        self.git_is_configured() || self.git_config_open()
-    }
-
-    /// Whether the `MATCHING FILES` section header should appear above filtered tree results.
-    #[must_use]
-    pub fn show_files_matching_header(&self) -> bool {
-        !self.files_project_is_empty() && !self.file_search_is_empty() && !self.file_diff_vs_main_active()
-    }
-
-    /// Section header labeling filename/path search results separately from in-file text matches.
-    #[must_use]
-    pub fn files_matching_heading(&self) -> Str {
-        let shown = self.file_entries_view().len();
-        let total = if self.file_branch_index.is_empty() {
-            self.file_entries.len()
-        } else {
-            self.file_branch_index.len()
-        };
-        text!("MATCHING FILES · {shown} of {total}")
     }
 
     #[must_use]
@@ -500,61 +545,6 @@ impl Desk {
         self.drawer_cache.file_search_matches = found;
     }
 
-    /// Jumps to the `match_index`-th open-file search match, updating highlights and scrolling `FileStage` straight to
-    /// the matched line.
-    pub fn jump_to_file_search_match(&mut self, match_index: usize, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.drawer_cache.file_search_matches.is_empty() {
-            return Ok(());
-        }
-        let clamped = match_index.min(self.drawer_cache.file_search_matches.len() - 1);
-        let line_number = self.drawer_cache.file_search_matches[clamped].line_number;
-        self.drawer_cache.file_search_active_match = clamped;
-        self.apply_active_file_search_highlight();
-        if self.file_is_markdown() && self.file_markdown_rendered {
-            self.file_markdown_rendered = false;
-        }
-        if self.active_lens != StageLens::File {
-            self.set_active_lens(StageLens::File, turn)?;
-            self.sync_stage_rect(turn)?;
-        }
-        let line_idx = u32::try_from(line_number.saturating_sub(1)).unwrap_or(0);
-        self.ui.jump(&DeskNode::FileStage(FileStageNode::FileStageScroll).path(), aethereal_ui::Jump::Item(line_idx));
-        Ok(())
-    }
-
-    /// Steps backward (`-1`) or forward (`+1`) through open-file search matches with wraparound.
-    pub fn step_file_search_match(&mut self, delta: isize, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let count = self.drawer_cache.file_search_matches.len();
-        if count == 0 {
-            return Ok(());
-        }
-        let current = self.drawer_cache.file_search_active_match.min(count - 1);
-        let next = if delta < 0 {
-            if current == 0 {
-                count - 1
-            } else {
-                current - 1
-            }
-        } else {
-            (current + 1) % count
-        };
-        self.jump_to_file_search_match(next, turn)
-    }
-
-    fn apply_active_file_search_highlight(&mut self) {
-        let active_idx = self.drawer_cache.file_search_active_match;
-        let mut active_line_number = None;
-        for (idx, item) in self.drawer_cache.file_search_matches.iter_mut().enumerate() {
-            item.active = idx == active_idx;
-            if item.active {
-                active_line_number = Some(item.line_number);
-            }
-        }
-        for line in &mut self.drawer_cache.file_line_items {
-            line.active_match = active_line_number == Some(line.number);
-        }
-    }
-
     /// Recomputes cached Review-tab summary Markdown blocks, Sabi Attention Markdown rows, and collapsible diff rows
     /// whenever the active patch, collapsed file set, or stage hub snapshot changes.
     pub fn refresh_review_view_cache(&mut self) {
@@ -610,11 +600,6 @@ impl Desk {
         self.is_queue_filter_all()
     }
 
-    fn filtered_workers(&self) -> Vec<&WorkerJob> {
-        let active = self.active_stage_id();
-        self.stage_hub.workers.iter().filter(|job| self.is_queue_filter_all() || active == job.stage).collect()
-    }
-
     fn filtered_patches(&self) -> Vec<&QueuedPatch> {
         let active = self.active_stage_id();
         self.stage_hub.patches.iter().filter(|patch| self.is_queue_filter_all() || active == patch.stage).collect()
@@ -626,23 +611,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn has_filtered_workers(&self) -> bool {
-        !self.filtered_workers().is_empty()
-    }
-
-    #[must_use]
     pub fn has_filtered_patches(&self) -> bool {
         !self.filtered_patches().is_empty()
-    }
-
-    #[must_use]
-    pub fn workers_section_expanded(&self) -> bool {
-        self.workers_section_open && self.has_filtered_workers()
-    }
-
-    #[must_use]
-    pub fn workers_fold_chevron(&self) -> SvgSource {
-        self.fold_chevron(self.workers_section_expanded())
     }
 
     #[must_use]
@@ -653,24 +623,6 @@ impl Desk {
     #[must_use]
     pub fn patches_section_expanded(&self) -> bool {
         self.patches_section_open && self.has_filtered_patches()
-    }
-
-    #[must_use]
-    pub fn queue_workers_hover_bg(&self) -> Colour {
-        if self.has_filtered_workers() {
-            self.sidebar_hover_bg()
-        } else {
-            Colour::CLEAR
-        }
-    }
-
-    #[must_use]
-    pub fn queue_workers_press_bg(&self) -> Colour {
-        if self.has_filtered_workers() {
-            self.sidebar_press_bg()
-        } else {
-            Colour::CLEAR
-        }
     }
 
     #[must_use]
@@ -700,12 +652,6 @@ impl Desk {
     #[must_use]
     pub fn open_file_tab_count(&self) -> usize {
         self.drawer_cache.project_open_files.tabs_for_project(self.active_stage_id()).len()
-    }
-
-    /// Active open file tab identifier for the active project, if any.
-    #[must_use]
-    pub fn active_file_tab_id(&self) -> Option<OpenFileTabId> {
-        self.drawer_cache.project_open_files.active_tab_id(self.active_stage_id())
     }
 
     /// All open instanced file tabs projected for the scrollable Center Stage lens strip.
@@ -876,7 +822,7 @@ impl Desk {
                     && !self.drawer_cache.project_search.in_flight
                     && self.drawer_cache.project_search.rows.is_empty()
                 {
-                    self.run_project_search_impl(turn)?;
+                    self.run_project_search(turn)?;
                 }
             }
             FilesPanelMode::Changed => {
@@ -910,16 +856,6 @@ impl Desk {
     #[must_use]
     pub fn is_tree_dir_expanded(&self, dir_path: &str) -> bool {
         self.drawer_cache.file_tree.is_expanded(dir_path)
-    }
-
-    /// Seeds a branch directory map directly (used when synthesizing tree rows from `file_branch_index` or tests).
-    pub fn seed_file_tree_entries(&mut self, dirs: BTreeMap<Str, Vec<FileEntry>>) {
-        self.drawer_cache.file_tree.clear();
-        for (dir_path, entries) in dirs {
-            self.drawer_cache.file_tree.insert_dir(dir_path, entries);
-        }
-        self.apply_tree_auto_expand_policy();
-        self.refresh_file_tree_cache();
     }
 
     /// Recomputes flattened visible rows for the `Tree` mode (either collapsible folder hierarchy or basename-first
@@ -1085,67 +1021,6 @@ impl Desk {
         self.drawer_cache.file_tree.visible_rows.iter().map(|entry| entry.row.clone()).collect()
     }
 
-    /// Handles clicking one row in `Tree`: toggles folder expansion or opens/focuses the file's instanced tab.
-    pub fn file_tree_row_clicked_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
-            return Ok(());
-        };
-        if target.row.is_dir {
-            self.drawer_cache.file_tree.user_toggled = true;
-            if let Some(pos) =
-                self.drawer_cache.file_tree.expanded_dirs.iter().position(|item| item == &target.full_path)
-            {
-                self.drawer_cache.file_tree.expanded_dirs.remove(pos);
-            } else {
-                self.drawer_cache.file_tree.expanded_dirs.push(target.full_path.clone());
-                if !self.drawer_cache.file_tree.dirs.contains_key(&target.full_path) {
-                    if let (Some(branch_root), Some(sub_tree)) = (self.active_file_branch_root(), target.tree) {
-                        self.request_tree_dir_artifact(branch_root, target.full_path, sub_tree, turn)?;
-                    }
-                }
-            }
-            self.refresh_file_tree_cache();
-            return Ok(());
-        }
-
-        if let Some(blob) = target.blob {
-            return self.request_file_artifact(target.full_path, blob, None, turn);
-        }
-        self.open_file_path_at_line(target.full_path, None, turn)
-    }
-
-    /// Handles clicking the quiet inline `Run` / `Open` action on a `bloom.toml` runnable app or `asset.json` bundle
-    /// row without toggling its folder chevron (Bloomery ADR-0008 Phase C).
-    pub fn file_tree_row_action_clicked_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
-            return Ok(());
-        };
-        if target.inline_action == FileTreeRowAction::None || target.action_path.is_empty() {
-            return Ok(());
-        }
-        if let Some(blob) = target.action_blob {
-            return self.request_file_artifact(target.action_path, blob, None, turn);
-        }
-        if target.inline_action == FileTreeRowAction::OpenBundle {
-            let fallback_lines = vec![text!("// Bundle directory: {}", target.action_path)];
-            return self.open_file_tab_with_lines(
-                target.action_path,
-                self.file_branch.clone(),
-                fallback_lines,
-                None,
-                crate::desk_state::OpenFileDiffMode::File,
-                turn,
-            );
-        }
-        self.open_file_path_at_line(target.action_path, None, turn)
-    }
-
     #[must_use]
     pub fn project_search_string(&self) -> String {
         String::from(self.project_search_query.as_str())
@@ -1154,16 +1029,6 @@ impl Desk {
     #[must_use]
     pub fn project_search_is_empty(&self) -> bool {
         self.project_search_query.is_empty()
-    }
-
-    #[must_use]
-    pub fn project_search_invalid_regex(&self) -> bool {
-        self.drawer_cache.project_search.invalid_regex
-    }
-
-    #[must_use]
-    pub fn project_search_in_flight(&self) -> bool {
-        self.drawer_cache.project_search.in_flight
     }
 
     #[must_use]
@@ -1216,32 +1081,6 @@ impl Desk {
         } else {
             text!("{matches} {match_word} in {files} {file_word}")
         }
-    }
-
-    /// Validates `project_search_query` and dispatches host-accelerated `search_tree`.
-    pub fn run_project_search_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let trimmed = self.project_search_query.as_str().trim();
-        if trimmed.is_empty() {
-            self.drawer_cache.project_search.bump_generation();
-            self.drawer_cache.project_search.clear_results();
-            return Ok(());
-        }
-        match FileSearchMatcher::compile(trimmed, self.project_search_regex) {
-            FileSearchCompile::Empty => {
-                self.drawer_cache.project_search.clear_results();
-                return Ok(());
-            }
-            FileSearchCompile::InvalidRegex => {
-                self.drawer_cache.project_search.bump_generation();
-                self.drawer_cache.project_search.clear_results();
-                self.drawer_cache.project_search.invalid_regex = true;
-                return Ok(());
-            }
-            FileSearchCompile::Ready(_) => {
-                self.drawer_cache.project_search.invalid_regex = false;
-            }
-        }
-        self.request_project_search(turn)
     }
 
     /// Converts a [`SearchTreeOutput`] into grouped file-header + clickable match rows.
@@ -1408,25 +1247,6 @@ impl Desk {
         cache.rows = rows;
     }
 
-    /// Handles clicking a grouped `Search` file header or match row: opens/focuses its file tab and jumps to its line.
-    pub fn select_project_search_row_impl(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let found = self
-            .drawer_cache
-            .project_search
-            .rows
-            .iter()
-            .find(|entry| entry.row.key == key)
-            .map(|entry| (entry.file_path.clone(), entry.line_number));
-        let Some((file_path, line_number)) = found else {
-            return Ok(());
-        };
-        self.drawer_cache.project_search.selected_key = Some(key);
-        for entry in &mut self.drawer_cache.project_search.rows {
-            entry.row.active = entry.row.key == key;
-        }
-        self.open_file_path_at_line(file_path, line_number, turn)
-    }
-
     /// Whether the `Changed` mode currently has a quiet empty-state message to display.
     #[must_use]
     pub fn show_changed_empty_note(&self) -> bool {
@@ -1459,16 +1279,6 @@ impl Desk {
     pub fn open_file_icon_colour(&self) -> Colour {
         let path = self.file_open.as_deref().unwrap_or("");
         self.entry_icon_colour(path, false)
-    }
-
-    #[must_use]
-    pub fn is_files_drawer_open(&self) -> bool {
-        self.queue_open() && self.drawer_tab == DrawerTab::Files
-    }
-
-    #[must_use]
-    pub fn is_queue_drawer_active(&self) -> bool {
-        self.queue_open() && self.drawer_tab == DrawerTab::Queue
     }
 
     #[must_use]
@@ -1506,89 +1316,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn file_can_go_up(&self) -> bool {
-        self.file_dir_stack.len() > 1
-    }
-
-    #[must_use]
-    pub fn file_entry_is_open(&self, name: &str, is_dir: bool) -> bool {
-        if is_dir {
-            return false;
-        }
-        let Some(open_path) = self.file_open.as_deref() else {
-            return false;
-        };
-        let mut full = String::new();
-        for (idx, (seg, _)) in self.file_dir_stack.iter().enumerate() {
-            if idx > 0 {
-                if !full.is_empty() {
-                    full.push('/');
-                }
-                full.push_str(seg.as_str());
-            }
-        }
-        if !full.is_empty() {
-            full.push('/');
-        }
-        full.push_str(name);
-        open_path == full
-    }
-
-    #[must_use]
-    pub fn file_breadcrumb_label(&self) -> Str {
-        if self.file_dir_stack.len() <= 1 {
-            return Str::from_static("/");
-        }
-        let parts: Vec<&str> = self.file_dir_stack.iter().skip(1).map(|(label, _)| label.as_str()).collect();
-        text!("/{}", parts.join("/"))
-    }
-
-    #[must_use]
     pub fn file_search_invalid_regex(&self) -> bool {
         self.drawer_cache.file_search_invalid_regex
-    }
-
-    #[must_use]
-    pub fn show_file_search_matches_section(&self) -> bool {
-        self.file_has_open_file() && !self.file_search_query.as_str().trim().is_empty()
-    }
-
-    #[must_use]
-    pub fn file_search_has_matches(&self) -> bool {
-        !self.drawer_cache.file_search_matches.is_empty()
-    }
-
-    #[must_use]
-    pub fn file_search_match_count(&self) -> usize {
-        self.drawer_cache.file_search_matches.len()
-    }
-
-    #[must_use]
-    pub fn file_search_active_match_index(&self) -> usize {
-        self.drawer_cache.file_search_active_match
-    }
-
-    #[must_use]
-    pub fn file_search_matches_heading(&self) -> Str {
-        if self.drawer_cache.file_search_invalid_regex {
-            return Str::from_static("IN-FILE MATCHES · Invalid regex");
-        }
-        let file_name = self.file_tab_label();
-        let count = self.drawer_cache.file_search_matches.len();
-        if count == 0 {
-            return text!("IN-FILE MATCHES · {} · 0", file_name.as_str());
-        }
-        let active = self.drawer_cache.file_search_active_match.min(count - 1) + 1;
-        if count == 1 {
-            text!("IN-FILE MATCHES · {} · 1", file_name.as_str())
-        } else {
-            text!("IN-FILE MATCHES · {} · {active} / {count}", file_name.as_str())
-        }
-    }
-
-    #[must_use]
-    pub fn file_search_match_items(&self) -> Vec<FileSearchMatchItem> {
-        self.drawer_cache.file_search_matches.iter().take(MAX_FILE_SEARCH_PREVIEW_MATCHES).cloned().collect()
     }
 
     #[must_use]
@@ -1598,7 +1327,7 @@ impl Desk {
         }
         let needle = self.file_search_query.as_str().trim();
         if !needle.is_empty() {
-            let shown = self.file_entries_view().len();
+            let shown = self.shown_file_count();
             let total = if self.file_branch_index.is_empty() {
                 self.file_entries.len()
             } else {
@@ -1609,42 +1338,19 @@ impl Desk {
         self.file_status.clone()
     }
 
-    #[must_use]
-    pub fn file_entries_view(&self) -> Vec<FileEntryRow> {
+    /// How many entries the filename filter leaves: of the whole branch once it is indexed, else of the open directory.
+    fn shown_file_count(&self) -> usize {
         let mut matcher = match FileSearchMatcher::compile(self.file_search_query.as_str(), self.file_search_regex) {
-            FileSearchCompile::Ready(matcher) => Some(matcher),
-            FileSearchCompile::Empty | FileSearchCompile::InvalidRegex => None,
+            FileSearchCompile::Ready(matcher) => matcher,
+            FileSearchCompile::Empty | FileSearchCompile::InvalidRegex => return self.file_entries.len(),
         };
-        if let Some(active_matcher) = &mut matcher {
-            if !self.file_branch_index.is_empty() {
-                let open_path = self.file_open.as_deref();
-                return self
-                    .file_branch_index
-                    .iter()
-                    .filter(|entry| active_matcher.is_match(entry.name.as_str()))
-                    .map(|entry| FileEntryRow {
-                        index: entry.index,
-                        name: format_search_file_path(entry.name.as_str()),
-                        is_dir: false,
-                        active: open_path == Some(entry.name.as_str()),
-                        icon: self.mark_entry_icon(entry.name.as_str(), false),
-                        icon_colour: self.entry_icon_colour(entry.name.as_str(), false),
-                    })
-                    .collect();
-            }
-        }
-        self.file_entries
-            .iter()
-            .filter(|entry| matcher.as_mut().is_none_or(|active| active.is_match(entry.name.as_str())))
-            .map(|entry| FileEntryRow {
-                index: entry.index,
-                name: entry.name.clone(),
-                is_dir: entry.is_dir,
-                active: self.file_entry_is_open(entry.name.as_str(), entry.is_dir),
-                icon: self.mark_entry_icon(entry.name.as_str(), entry.is_dir),
-                icon_colour: self.entry_icon_colour(entry.name.as_str(), entry.is_dir),
-            })
-            .collect()
+        let entries = if self.file_branch_index.is_empty() {
+            &self.file_entries
+        } else {
+            &self.file_branch_index
+        };
+
+        entries.iter().filter(|entry| matcher.is_match(entry.name.as_str())).count()
     }
 
     #[must_use]
@@ -1950,50 +1656,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn worker_section_title(&self) -> Str {
-        text!("Workers ({})", self.filtered_workers().len())
-    }
-
-    #[must_use]
     pub fn patch_section_title(&self) -> Str {
         text!("Ready to Review ({})", self.filtered_patches().len())
-    }
-
-    #[must_use]
-    pub fn worker_items(&self) -> Vec<WorkerItem> {
-        self.filtered_workers()
-            .into_iter()
-            .map(|job: &WorkerJob| {
-                let steps = worker_step_items(job);
-                let step_count = steps.len();
-                let phase = worker_phase_label(job.phase);
-                let noun = if step_count == 1 {
-                    "step"
-                } else {
-                    "steps"
-                };
-                let steps_title = text!("{step_count} {noun} · {phase}");
-                let stream_preview = if job.stream_preview.is_empty() {
-                    job.detail.clone()
-                } else {
-                    job.stream_preview.clone()
-                };
-                let has_stream_preview = !stream_preview.is_empty();
-                WorkerItem {
-                    id: job.id,
-                    stage_label: stage_display_name(job.stage, &self.stage_hub.stages),
-                    intent: job.intent.clone(),
-                    phase: job.phase,
-                    failed: job.phase == WorkerPhase::Failed,
-                    steps_title,
-                    steps,
-                    stream_preview,
-                    has_stream_preview,
-                    elapsed_label: text!("{}s", job.elapsed_seconds),
-                    expanded: self.expanded_worker.is_expanded(job.id),
-                }
-            })
-            .collect()
     }
 
     #[must_use]

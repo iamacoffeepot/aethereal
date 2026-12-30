@@ -5,12 +5,12 @@ use crate::desk_state::{MergingPatch, OpenReview};
 use crate::items::{DrawerTab, StageLens, stage_display_name};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::review;
-use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_data::Str;
 
+#[aethereal_ui::events]
 impl Desk {
-    pub fn toggle_review_file_section_impl(&mut self, file_index: usize) {
+    pub fn toggle_review_file_section(&mut self, file_index: usize) {
         let Some(patch) = self.open_review_patch() else {
             return;
         };
@@ -26,7 +26,7 @@ impl Desk {
         self.refresh_review_view_cache();
     }
 
-    pub fn select_review_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.drawer_cache.domain_review.swarm_review.is_some() && self.open_review.patch_id().is_none() {
             self.set_active_lens(StageLens::SwarmReview, turn)?;
             self.sync_stage_rect(turn)?;
@@ -45,7 +45,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn open_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn open_patch_review(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
             return Ok(());
         };
@@ -70,7 +70,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn set_review_mode_diff_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -85,7 +85,7 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn set_review_mode_live_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_review_mode_live(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -102,33 +102,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn file_browser_up_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.file_dir_stack.len() <= 1 {
-            return Ok(());
-        }
-        self.file_dir_stack.pop();
-        if let Some((label, tree)) = self.file_dir_stack.last().cloned() {
-            self.request_tree_artifact(label, tree, false, turn)?;
-        }
-        Ok(())
-    }
-
-    pub fn close_file_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let active_stage = self.active_stage_id();
-        if let Some(active_id) = self.drawer_cache.project_open_files.active_tab_id(active_stage) {
-            return self.close_file_tab_impl(active_id, turn);
-        }
-        self.file_open.close();
-        self.file_open_lines.clear();
-        self.refresh_file_view_cache();
-        if self.active_lens == StageLens::File {
-            let next = self.fallback_lens_after_close();
-            self.set_active_lens(next, turn)?;
-        }
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn select_file_branch_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
@@ -163,33 +137,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn toggle_files_drawer_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_popovers();
-        if self.state.visibility() == Visibility::Minimized {
-            self.queue_open = true;
-            self.drawer_tab = DrawerTab::Files;
-            if self.file_dir_stack.is_empty() {
-                self.request_file_browser_root(turn)?;
-            }
-            return self.enter_direct_mode(turn);
-        }
-        if self.queue_open && self.drawer_tab == DrawerTab::Files {
-            self.queue_open = false;
-        } else {
-            self.queue_open = true;
-            self.drawer_tab = DrawerTab::Files;
-            if self.file_dir_stack.is_empty() {
-                self.request_file_browser_root(turn)?;
-            }
-        }
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn file_browser_open_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_tree_row_clicked_impl(index, turn)
-    }
-
-    pub fn close_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_swarm_review_active() {
             self.review_lightbox.close();
             self.drawer_cache.domain_review.swarm_review = None;
@@ -219,7 +167,7 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn merge_open_review_patch_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -234,7 +182,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn discard_patch_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         if self.open_review.is_patch(id) {
             let _ = self.open_review.close();
             self.review_lightbox.close();

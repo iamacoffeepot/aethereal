@@ -18,6 +18,7 @@ use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::SvgSource;
 
+#[aethereal_ui::events]
 impl Desk {
     /// 32px Manila Folder Stage Lens Strip shown whenever any Desk panel or stage overlay is active, and hidden in
     /// full-bleed Play Mode so the tab strip never occludes the unobstructed stage canvas.
@@ -420,7 +421,7 @@ impl Desk {
     }
 
     /// Opens (or focuses) the closable runnable App tab for the active playable project.
-    pub fn open_app_tab_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_app_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(project) = self.active_stage_id().project() else {
             return Ok(());
         };
@@ -441,7 +442,7 @@ impl Desk {
 
     /// Closes the active project's runnable App tab, pausing the hidden app and falling back cleanly to another open
     /// tab or Empty Workspace.
-    pub fn close_app_tab_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn close_app_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(project) = self.active_stage_id().project() else {
             return Ok(());
         };
@@ -459,7 +460,7 @@ impl Desk {
     }
 
     /// Opens the right-side `Files` drawer from the Empty Workspace quick-action button.
-    pub fn open_files_from_empty_workspace_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn open_files_from_empty_workspace(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Files;
         self.queue_open = false;
         if !self.right_panel_open() {
@@ -470,7 +471,7 @@ impl Desk {
     }
 
     /// Dispatches one custom `StageAction` clicked in the runnable App tab's 42px header bar.
-    pub fn trigger_active_stage_action_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn trigger_active_stage_action(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(project) = self.active_stage_id().project() else {
             return Ok(());
         };
@@ -694,7 +695,6 @@ impl Desk {
                     title,
                     active,
                     disabled: is_rebuilding,
-                    expanded: false,
                     renaming,
                     show_divider_after,
                     can_archive,
@@ -703,8 +703,6 @@ impl Desk {
                     has_meta,
                     swarm_badge,
                     has_swarm_badge,
-                    subtabs: Vec::new(),
-                    agents: Vec::new(),
                 }
             })
             .collect()
