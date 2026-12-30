@@ -17,6 +17,7 @@ use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::Reactors;
 use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_files::Files;
@@ -37,7 +38,7 @@ use aethereal_wasi::Wasi;
 use aethereal_window::{Mode, Windows};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::{env, fs, iter, process};
+use std::{fs, iter};
 
 /// An environment of `vars` alone, as [`Platform::data_directory`] reads one.
 fn environment<'vars>(vars: &'vars [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'vars {
@@ -156,25 +157,6 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
     }
 }
 
-/// A directory for one test, named for it, removed when dropped.
-struct Dir(PathBuf);
-
-impl Dir {
-    /// An empty directory for `test`.
-    fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// An event a person's request might leave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "test.bloomery.asked")]
@@ -203,11 +185,11 @@ fn engine() -> EngineSettings {
 
 /// Bloomery's embedded roots over its files, its library, its tools, and the TCP capability, on the headless host, keeping everything in `dir`,
 /// with no hub: built and started.
-fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
-    let runtime = RuntimeSettings::kept_in(&dir.0);
+fn embedded(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
+    let runtime = RuntimeSettings::kept_in(dir.root());
     let program = Headless::program()
         .with_engine(engine())
-        .root_with::<Files>(files(&dir.0))
+        .root_with::<Files>(files(dir.root()))
         .root::<Library>()
         .root::<Tools>()
         .root::<Tcp>()
@@ -232,14 +214,14 @@ fn embedded(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
 /// Bloomery's roots that run with no window, in its order: its files, its library, its tools, the TCP capability, the embedded roots keeping
 /// everything in `dir`, and its optional link, given no token, as Bloomery started by hand with no hub flags is: built
 /// and started, on an engine that reads a whole frame of the link, as Bloomery's does.
-fn standalone(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
+fn standalone(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
     let link = LinkSettings { optional: true, ..LinkSettings::default() };
     let engine = engine();
     let engine = EngineSettings { read_limit: engine.read_limit.max(link.most_bytes), ..engine };
-    let runtime = RuntimeSettings::kept_in(&dir.0);
+    let runtime = RuntimeSettings::kept_in(dir.root());
     let program = Headless::program()
         .with_engine(engine)
-        .root_with::<Files>(files(&dir.0))
+        .root_with::<Files>(files(dir.root()))
         .root::<Library>()
         .root::<Tools>()
         .root::<Tcp>()
@@ -294,7 +276,7 @@ fn bloomery_s_embedded_runtime_starts_with_no_hub_and_keeps_its_journal_across_a
     // Catches an embedded root that cannot bootstrap on its own (one needing a hub, a root listed before what it
     // depends on, or an engine too small for HTTP), the driver, the reactors, the HTTPS, tools, or library effects left
     // unseated, and a journal that does not keep what it committed in the directory its settings name.
-    let dir = Dir::new("restart");
+    let dir = Scratch::new("restart");
     let mut harness = embedded(&dir)?;
     let _ = (
         harness.root::<Driver>(),
@@ -314,7 +296,7 @@ fn bloomery_s_embedded_runtime_starts_with_no_hub_and_keeps_its_journal_across_a
 
     let mut harness = embedded(&dir)?;
     assert_eq!(head(&mut harness)?, Seq::new(1), "the committed event is read back after the restart");
-    assert!(dir.0.join("journal").is_dir(), "the journal is kept beneath the data directory");
+    assert!(dir.path("journal").is_dir(), "the journal is kept beneath the data directory");
 
     Ok(())
 }
@@ -324,7 +306,7 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
     // Catches Bloomery's stack refusing to start with no `--link.hub-token`, as a link that is not optional does, and
     // an unlinked link that ends the program anyway, before the journal is asked or once it has committed; and a
     // program that, so linked, does not stop when its host asks it to, as a window closing does.
-    let dir = Dir::new("standalone");
+    let dir = Scratch::new("standalone");
     let mut harness = standalone(&dir)?;
     let committed = Answered::Yes(Appended::Committed { first: Seq::new(1), head: Seq::new(1) });
 
@@ -1125,10 +1107,9 @@ pub mod booting {
             }
         }
 
-        let dir = super::Dir::new("genesis");
-        fs::create_dir_all(&dir.0).expect("create temp dir");
-        let pack_path = dir.0.join("genesis.pack");
-        let export_dir = dir.0.join("exported");
+        let dir = super::Scratch::new("genesis");
+        let pack_path = dir.path("genesis.pack");
+        let export_dir = dir.path("exported");
 
         let mut sample = TreeArchive::new();
         sample.entries.insert(
@@ -3222,11 +3203,10 @@ fn resolve_agent_program_falls_back_to_user_local_and_cargo_bin_and_preserves_ex
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
-    let scratch = env::temp_dir().join(format!("bloomery-resolve-agent-{}", process::id()));
-    let _ = fs::remove_dir_all(&scratch);
-    let local_bin = scratch.join(".local").join("bin");
-    let cargo_bin = scratch.join(".cargo").join("bin");
-    let path_bin = scratch.join("sys-bin");
+    let scratch = Scratch::new("resolve-agent");
+    let local_bin = scratch.path(".local").join("bin");
+    let cargo_bin = scratch.path(".cargo").join("bin");
+    let path_bin = scratch.path("sys-bin");
     fs::create_dir_all(&local_bin).expect("create .local/bin");
     fs::create_dir_all(&cargo_bin).expect("create .cargo/bin");
     fs::create_dir_all(&path_bin).expect("create sys-bin");
@@ -3258,30 +3238,28 @@ fn resolve_agent_program_falls_back_to_user_local_and_cargo_bin_and_preserves_ex
     let sys_path = OsString::from(path_bin.as_os_str());
 
     assert_eq!(
-        resolve_agent_program("agy", Some(&empty_path), Some(&scratch)).as_str(),
+        resolve_agent_program("agy", Some(&empty_path), Some(scratch.root())).as_str(),
         local_agy.to_str().expect("utf8 path"),
         "absent from PATH resolves to $HOME/.local/bin/<cmd>"
     );
     assert_eq!(
-        resolve_agent_program("codex", Some(&empty_path), Some(&scratch)).as_str(),
+        resolve_agent_program("codex", Some(&empty_path), Some(scratch.root())).as_str(),
         cargo_codex.to_str().expect("utf8 path"),
         "falls back to $HOME/.cargo/bin/<cmd> and skips non-executable entries"
     );
     assert_eq!(
-        resolve_agent_program("claude", Some(&sys_path), Some(&scratch)).as_str(),
+        resolve_agent_program("claude", Some(&sys_path), Some(scratch.root())).as_str(),
         "claude",
         "command already executable on PATH stays untouched"
     );
     assert_eq!(
-        resolve_agent_program("/opt/custom/agy", Some(&empty_path), Some(&scratch)).as_str(),
+        resolve_agent_program("/opt/custom/agy", Some(&empty_path), Some(scratch.root())).as_str(),
         "/opt/custom/agy",
         "explicit absolute paths are never rewritten"
     );
     assert_eq!(
-        resolve_agent_program("./bin/agy", Some(&empty_path), Some(&scratch)).as_str(),
+        resolve_agent_program("./bin/agy", Some(&empty_path), Some(scratch.root())).as_str(),
         "./bin/agy",
         "explicit relative paths are never rewritten"
     );
-
-    let _ = fs::remove_dir_all(&scratch);
 }

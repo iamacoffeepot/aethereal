@@ -24,6 +24,7 @@ use aethereal_bloomery_swarm::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
@@ -31,10 +32,6 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec, Toolbox, Tools};
 use std::collections::BTreeMap;
-use std::env::temp_dir;
-use std::fs;
-use std::path::PathBuf;
-use std::process;
 
 #[derive(Debug, Default, Plain)]
 #[kind(name = "bloomery.queue_review_test.observer_config")]
@@ -85,29 +82,6 @@ impl<H: Host> Bootstrap<H> for ReviewObserver {
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), ReviewObserverConfig)?;
         Ok(())
-    }
-}
-
-struct TempReviewJournalDir(PathBuf);
-
-impl TempReviewJournalDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture creates an isolated temp journal directory")]
-    fn new(name: &str) -> Self {
-        let dir = temp_dir().join(format!("bloomery-queue-review-test-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        Self(dir)
-    }
-
-    fn journal_root(&self) -> String {
-        self.0.join("journal").display().to_string()
-    }
-}
-
-impl Drop for TempReviewJournalDir {
-    #[allow(clippy::disallowed_methods, reason = "test fixture removes its isolated temp journal directory")]
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -396,8 +370,8 @@ fn build_sample_attach_request(patch_id: u64, before_png: Vec<u8>, after_png: Ve
 
 #[test]
 fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> Result<(), Unheard> {
-    let dir = TempReviewJournalDir::new("attach_and_restart");
-    let mut harness = boot_harness_on_journal(dir.journal_root())?;
+    let dir = Scratch::new("attach_and_restart");
+    let mut harness = boot_harness_on_journal(dir.named("journal"))?;
     let observer = harness.root::<ReviewObserver>();
     let journal = harness.root::<Journal>();
     let bus = harness.root::<StageBus>();
@@ -463,7 +437,7 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
 
     // Restart on the same Journal directory and verify DomainReviewCard restores across fold/restart.
     drop(harness);
-    let mut restarted = boot_harness_on_journal(dir.journal_root())?;
+    let mut restarted = boot_harness_on_journal(dir.named("journal"))?;
     let restarted_observer = restarted.root::<ReviewObserver>();
     let _requeued_id = enqueue_sample_patch(&mut restarted, "branch/desk-turntable", commit, tree)?;
     let restarted_snap = restarted.state(restarted_observer)?.latest.clone();
@@ -481,8 +455,8 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
 
 #[test]
 fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Result<(), Unheard> {
-    let dir = TempReviewJournalDir::new("swarm_auto_attach");
-    let mut harness = boot_harness_on_journal(dir.journal_root())?;
+    let dir = Scratch::new("swarm_auto_attach");
+    let mut harness = boot_harness_on_journal(dir.named("journal"))?;
     let observer = harness.root::<ReviewObserver>();
 
     let (head, commit, tree) = seed_patch_artifacts(&mut harness, Seq::ZERO)?;
@@ -573,8 +547,8 @@ fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Resul
 
 #[test]
 fn attach_review_card_refuses_invalid_inputs() -> Result<(), Unheard> {
-    let dir = TempReviewJournalDir::new("refuses_invalid");
-    let mut harness = boot_harness_on_journal(dir.journal_root())?;
+    let dir = Scratch::new("refuses_invalid");
+    let mut harness = boot_harness_on_journal(dir.named("journal"))?;
 
     let missing_title = AttachReviewCard {
         patch_id: None,
@@ -833,8 +807,8 @@ fn queue_bridge_loads_full_single_file_diff_on_demand_and_enforces_binary_and_si
     use aethereal_bloomery_stage::{LoadPatchFileDiff, PatchFileDiffLoaded};
     use core::str;
 
-    let temp = TempReviewJournalDir::new("on-demand-diff");
-    let mut harness = boot_harness_on_journal(temp.journal_root())?;
+    let temp = Scratch::new("on-demand-diff");
+    let mut harness = boot_harness_on_journal(temp.named("journal"))?;
     let bus = harness.root::<StageBus>();
     let (patch_commit, patch_tree) = seed_large_diff_fixture(&mut harness)?;
     let patch_id = enqueue_sample_patch(&mut harness, "branch/large-diff", patch_commit, patch_tree)?;

@@ -5,6 +5,7 @@
 
 use aethereal_actor::{ActorRef, Answered, Fault, Held, Later, Turn, Unanswered, actor, path};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_link::{
@@ -20,10 +21,8 @@ use aethereal_tcp::{Tcp, TcpSettings};
 use aethereal_tools::{Call, Called, Caller, Offer, Offered, Output, ToolInput, ToolSheet, Tooling, Tools, Withdraw};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::{env, fs, process};
 
 /// The most bytes of a frame, each way, at both ends.
 const MOST_BYTES: u32 = 64 * 1024;
@@ -154,29 +153,19 @@ fn frames<T: Plain + Send + 'static>(
 }
 
 /// A directory for one test, named for it, removed when dropped: the store a hub keeps beneath `store/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-link-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        assert!(fs::create_dir_all(&root).is_ok(), "the test's directory is made");
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The store's settings for a hub, kept here, which the store counts as it begins and no test here checks anything
     /// into. The hub holds the store and the process capability because the engines it spawns depend on them
     /// (ADR-0059).
     fn store(&self) -> StoreSettings {
-        StoreSettings { root: self.0.join("store").display().to_string(), ..StoreSettings::default() }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        StoreSettings { root: self.0.named("store"), ..StoreSettings::default() }
     }
 }
 

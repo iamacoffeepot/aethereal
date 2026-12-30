@@ -204,46 +204,22 @@ impl Hasher for Blake3Hasher {
     }
 }
 
-/// A directory of its own for a test, empty, removed as it drops: where a test's executors keep what they compile.
+/// How many modules a cache keeps in `directory`.
 #[cfg(any(test, feature = "harness"))]
-pub struct Scratch(PathBuf);
-
-#[cfg(any(test, feature = "harness"))]
-impl Scratch {
-    /// The directory of `test`, emptied.
-    pub fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-wasm-cache-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-
-        Self(dir)
-    }
-
-    /// Where it lies, as a root's `cache_dir` setting names it.
-    pub fn setting(&self) -> String {
-        self.0.display().to_string()
-    }
-
-    /// How many `.cwasm` files it holds.
-    pub fn cached(&self) -> usize {
-        fs::read_dir(&self.0).map_or(0, |entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|entry| entry.path().extension().is_some_and(|extension| extension == EXTENSION))
-                .count()
-        })
-    }
-}
-
-#[cfg(any(test, feature = "harness"))]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+#[must_use]
+pub fn cached(directory: &Path) -> usize {
+    fs::read_dir(directory).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|extension| extension == EXTENSION))
+            .count()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
     use crate::wasm::{
         Allocation, Epochs, engine as deterministic_engine, guest_engine, ride_epochs, throughput_engine,
     };
@@ -294,9 +270,9 @@ mod tests {
         let engine = engine(true);
         let wasm = answering(7);
 
-        assert_eq!(fetched(&DiskCache::new(scratch.0.clone()), &engine, &wasm), (Origin::Compiled, 7));
-        assert!(DiskCache::new(scratch.0.clone()).path(&engine, &wasm).is_file());
-        assert_eq!(fetched(&DiskCache::new(scratch.0.clone()), &engine, &wasm), (Origin::Loaded, 7));
+        assert_eq!(fetched(&DiskCache::new(scratch.root().to_path_buf()), &engine, &wasm), (Origin::Compiled, 7));
+        assert!(DiskCache::new(scratch.root().to_path_buf()).path(&engine, &wasm).is_file());
+        assert_eq!(fetched(&DiskCache::new(scratch.root().to_path_buf()), &engine, &wasm), (Origin::Loaded, 7));
     }
 
     #[test]
@@ -304,10 +280,10 @@ mod tests {
         // Catches a file that does not load failing the module, or being left for every later miss to trip on.
         let scratch = Scratch::new("corrupt");
         let engine = engine(true);
-        let cache = DiskCache::new(scratch.0.clone());
+        let cache = DiskCache::new(scratch.root().to_path_buf());
         let wasm = answering(9);
         let path = cache.path(&engine, &wasm);
-        let laid = fs::create_dir_all(&scratch.0).and_then(|()| fs::write(&path, b"not a module Wasmtime wrote"));
+        let laid = fs::write(&path, b"not a module Wasmtime wrote");
         assert!(laid.is_ok(), "the corrupt file is laid: {laid:?}");
 
         assert_eq!(fetched(&cache, &engine, &wasm), (Origin::Compiled, 9));
@@ -323,7 +299,7 @@ mod tests {
         // deterministic engine's pooled and on-demand instances run the same code, so those two share their key.
         let scratch = Scratch::new("profiles");
         let wasm = answering(3);
-        let cache = DiskCache::new(scratch.0.clone());
+        let cache = DiskCache::new(scratch.root().to_path_buf());
         let deterministic = |allocation| {
             deterministic_engine("test", 1 << 20, 512 << 10, allocation).unwrap_or_else(|error| panic!("{error}"))
         };
@@ -350,17 +326,15 @@ mod tests {
         // Catches a cache that grows without bound, prunes the newest, or prunes what is not a `.cwasm` file.
         let scratch = Scratch::new("prune");
         let engine = engine(true);
-        let cache = DiskCache::new(scratch.0.clone());
-        let laid = fs::create_dir_all(&scratch.0);
-        assert!(laid.is_ok(), "the directory is made: {laid:?}");
+        let cache = DiskCache::new(scratch.root().to_path_buf());
         let olds: Vec<PathBuf> =
-            (0..MOST_CACHED_MODULES).map(|index| scratch.0.join(format!("old-{index}.{EXTENSION}"))).collect();
+            (0..MOST_CACHED_MODULES).map(|index| scratch.path(&format!("old-{index}.{EXTENSION}"))).collect();
         for (seconds, path) in (1..).zip(&olds) {
             let written =
                 File::create_new(path).and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)));
             assert!(written.is_ok(), "{} is laid: {written:?}", path.display());
         }
-        let other = scratch.0.join("other.tmp");
+        let other = scratch.path("other.tmp");
         let written = File::create_new(&other).and_then(|file| file.set_modified(UNIX_EPOCH));
         assert!(written.is_ok(), "the other file is laid: {written:?}");
         let wasm = answering(5);
@@ -380,14 +354,14 @@ mod tests {
         // every build loads as soon as enough others were compiled after it.
         let scratch = Scratch::new("recency");
         let engine = engine(true);
-        let cache = DiskCache::new(scratch.0.clone());
+        let cache = DiskCache::new(scratch.root().to_path_buf());
         let used = answering(1);
         assert_eq!(fetched(&cache, &engine, &used), (Origin::Compiled, 1));
         let aged =
             File::options().write(true).open(cache.path(&engine, &used)).and_then(|file| file.set_modified(UNIX_EPOCH));
         assert!(aged.is_ok(), "the used module's file is aged: {aged:?}");
         let newer: Vec<PathBuf> =
-            (1..MOST_CACHED_MODULES).map(|index| scratch.0.join(format!("newer-{index}.{EXTENSION}"))).collect();
+            (1..MOST_CACHED_MODULES).map(|index| scratch.path(&format!("newer-{index}.{EXTENSION}"))).collect();
         for (seconds, path) in (1..).zip(&newer) {
             let written =
                 File::create_new(path).and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)));

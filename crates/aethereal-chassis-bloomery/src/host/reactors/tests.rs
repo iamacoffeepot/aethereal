@@ -13,8 +13,9 @@ use aethereal_bloomery_reactor::{
     ReactorSettings, ReactorStart, VIEW_SECTION_NAME, View, ViewExecutor, ViewFaultReason, ViewInstance, ViewLimits,
     ViewName, ViewQueryCall, ViewQueryReply,
 };
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::wasm::handmade::{self, Function};
-use aethereal_chassis_headless::wasm::{Origin, Scratch};
+use aethereal_chassis_headless::wasm::{Origin, cached};
 use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Reader, Writer};
 use aethereal_guest_reactor::{Echo, Ping, Pong};
 use aethereal_guest_view::{Bump, Hoarding, LEDGER, Ledger, Panicking, Poke, ScaledSum, Spinning, Total, Totalled};
@@ -137,7 +138,7 @@ fn view_and_reactor_bundles_kept_compiled_load_in_fresh_executors_and_run_after_
     let (views, reactors) = (views(), reactors());
     assert!(views_made().compile(Digest::of(&views), &views).is_ok(), "the view bundle compiles");
     assert!(reactor_executor(&settings).compile(Digest::of(&reactors), &reactors).is_ok(), "the reactors compile");
-    assert_eq!(scratch.cached(), 2);
+    assert_eq!(cached(scratch.root()), 2);
     let fresh_views = views_made();
     let fresh_reactors = reactor_executor(&settings);
     let (view_engine, view_disk) = fresh_views.compiler();
@@ -156,7 +157,7 @@ fn view_and_reactor_bundles_kept_compiled_load_in_fresh_executors_and_run_after_
     };
     let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS, &Uncancellable);
     assert!(matches!(step, ReactorExecutionStep::Suspended { .. }), "the echo runs to its query, not {step:?}");
-    assert_eq!(scratch.cached(), 2);
+    assert_eq!(cached(scratch.root()), 2);
 }
 
 /// Whether a ledger opened with `fuel` for each call opens and folds `batch`.
@@ -366,11 +367,9 @@ fn wasm_view_snapshots_and_restores_across_fresh_instances() {
 fn view_snapshot_directory_persists_prunes_older_and_ignores_corrupt_files() {
     use aethereal_bloomery_journal::Blob;
     use aethereal_bloomery_reactor::{StoredViewSnapshot, ViewRef, ViewSnapshotStore};
-    use std::{env, process};
 
-    let root = env::temp_dir().join(format!("aethereal-view-snap-dir-{}", process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let store = ViewSnapshotDirectory::new(&root);
+    let scratch = Scratch::new("view-snapshots");
+    let store = ViewSnapshotDirectory::new(scratch.root());
     let mut batch = Batch::new();
     let bundle = batch.stage(&Blob(b"bundle-v1".to_vec())).unwrap_or_else(|e| panic!("stage blob: {e}"));
     let view = ViewRef { bundle, name: LEDGER };
@@ -407,8 +406,6 @@ fn view_snapshot_directory_persists_prunes_older_and_ignores_corrupt_files() {
         futures_lite_block(store.load(view, Seq::new(10), 1024)).unwrap_or_else(|e| panic!("load corrupt: {e}")),
         None
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// Polls a future backed by a background thread until completion without pulling in an async runtime.

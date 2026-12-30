@@ -1,5 +1,6 @@
 use super::*;
-use crate::wasm::{Origin as LoadedFrom, Scratch};
+use crate::scratch::Scratch;
+use crate::wasm::{Origin as LoadedFrom, cached};
 
 #[test]
 fn a_native_actor_and_a_guest_answer_each_other() {
@@ -99,10 +100,10 @@ fn guest_code_kept_compiled_by_one_runtime_loads_in_a_fresh_one_and_answers_afte
     // runtime's, so every launch compiles its bundled guests again; and a guest's instance left unarmed on its engine,
     // which checks its epoch, so the guest traps at its first check once anything has moved the epoch.
     let scratch = Scratch::new("guests");
-    let compiled = Runtime::with_cache_dir(PathBuf::from(scratch.setting()));
+    let compiled = Runtime::with_cache_dir(scratch.root().to_path_buf());
     assert!(Guests::compile(&compiled, ECHO).is_ok(), "the echo guest is fit to run");
-    assert_eq!(scratch.cached(), 1);
-    let fresh = Arc::new(Runtime::with_cache_dir(PathBuf::from(scratch.setting())));
+    assert_eq!(cached(scratch.root()), 1);
+    let fresh = Arc::new(Runtime::with_cache_dir(scratch.root().to_path_buf()));
     let (engine_of_fresh, disk) = fresh.compiler();
     let loaded = compile(engine_of_fresh, disk, ECHO).map(|(_, origin)| origin);
     assert!(matches!(loaded, Ok(LoadedFrom::Loaded)), "the fresh runtime loads the echo guest: {loaded:?}");
@@ -118,7 +119,7 @@ fn guest_code_kept_compiled_by_one_runtime_loads_in_a_fresh_one_and_answers_afte
     }
 
     assert_eq!(state::<Questioner>(&engine, questioner).questioned, [(0, 0), (10, 1)]);
-    assert_eq!(scratch.cached(), 1);
+    assert_eq!(cached(scratch.root()), 1);
 }
 
 /// What a petitioner was answered: which request it was, and its answer's number or why it had none.

@@ -5,6 +5,7 @@ use aethereal_actor::{Entry as LogEntry, Seated};
 use aethereal_bloomery_build::lay_base;
 use aethereal_bloomery_journal::JournalSettings;
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::Digest;
 use aethereal_data::Kind as _;
 use aethereal_substrate::InlineBlocking;
@@ -13,10 +14,10 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use sabi_contracts::{CrateMetadata, Library, LibraryCode, LibrarySet, Module, frame, reference};
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::{env, fs, process};
 
 /// A library `name` whose metadata is `metadata`, with no objects, and the framed metadata it cites.
 pub fn library(name: &str, metadata: &[u8]) -> (Library, Vec<u8>) {
@@ -189,12 +190,11 @@ fn a_sysroot_and_a_libraries_bundle_lay_one_base_layer_the_same_on_every_load() 
     // Catches a libraries bundle not read, read as the sysroot, or read only raw, two versions of one crate folded into
     // one prebuilt crate, a procedural macro's program not kept, and a second load of the same files naming another
     // base layer, which a launch would take for a new seed.
-    let dir = env::temp_dir().join(format!("aethereal-bloomery-seed-{}-libraries", process::id()));
-    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the directory is made: {error}"));
+    let dir = Scratch::new("libraries");
     let (sysroot_set, sysroot_artifacts) = sysroot();
     let (libraries_set, libraries_artifacts) = prebuilt();
-    let sysroot_path = dir.join("sysroot.bundle");
-    let libraries_path = dir.join("libraries.bundle.gz");
+    let sysroot_path = dir.path("sysroot.bundle");
+    let libraries_path = dir.path("libraries.bundle.gz");
     fs::write(&sysroot_path, bundle(sysroot_set, &sysroot_artifacts))
         .unwrap_or_else(|error| panic!("the sysroot bundle is written: {error}"));
     fs::write(&libraries_path, gzip(&bundle(libraries_set, &libraries_artifacts)))
@@ -208,7 +208,6 @@ fn a_sysroot_and_a_libraries_bundle_lay_one_base_layer_the_same_on_every_load() 
 
     let first = load(&source).unwrap_or_else(|error| panic!("it loads: {error}"));
     let again = load(&source).unwrap_or_else(|error| panic!("it loads: {error}"));
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(first.base, again.base, "the same files lay the same base layer");
     assert!(first.toolchain.is_none());
     let program = libraries_artifacts.keys().copied().filter(|digest| !sysroot_artifacts.contains_key(digest));
@@ -232,28 +231,25 @@ fn a_sysroot_and_a_libraries_bundle_lay_one_base_layer_the_same_on_every_load() 
 }
 
 /// A prebuilt libraries bundle on the disk for one test, in a directory named for it, removed when dropped.
-struct PackedBase(PathBuf);
+struct PackedBase(Scratch);
 
 #[allow(clippy::disallowed_methods, reason = "the tests lay a bundle, its sidecar, and workspace sources on the disk")]
 impl PackedBase {
     fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-bloomery-freshness-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the directory is made: {error}"));
         let (set, artifacts) = prebuilt();
-        let base = Self(dir);
+        let base = Self(Scratch::new(test));
         fs::write(base.bundle(), gzip(&bundle(set, &artifacts))).unwrap_or_else(|error| panic!("it writes: {error}"));
 
         base
     }
 
     fn bundle(&self) -> PathBuf {
-        self.0.join("base.bundle.gz")
+        self.0.path("base.bundle.gz")
     }
 
     /// Lays `sidecar` beside the bundle, as `cargo xtask pack-sabi-base` does.
     fn with_sidecar(self, sidecar: &str) -> Self {
-        fs::write(self.0.join("base.bundle.gz.sources.toml"), sidecar)
+        fs::write(self.0.path("base.bundle.gz.sources.toml"), sidecar)
             .unwrap_or_else(|error| panic!("the sidecar is written: {error}"));
 
         self
@@ -262,7 +258,7 @@ impl PackedBase {
     /// The settings that seed the bundle over a sysroot.
     fn settings(&self) -> SabiSeedSettings {
         let (set, artifacts) = sysroot();
-        let sysroot_path = self.0.join("sysroot.bundle");
+        let sysroot_path = self.0.path("sysroot.bundle");
         fs::write(&sysroot_path, bundle(set, &artifacts)).unwrap_or_else(|error| panic!("it writes: {error}"));
 
         SabiSeedSettings {
@@ -270,13 +266,6 @@ impl PackedBase {
             libraries_bundle: self.bundle().display().to_string(),
             ..SabiSeedSettings::default()
         }
-    }
-}
-
-impl Drop for PackedBase {
-    #[allow(clippy::disallowed_methods, reason = "the test removes the directory it made")]
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -334,7 +323,7 @@ fn standalone_freshness_reports_a_bundle_whose_sidecar_is_missing_or_records_no_
         assert_eq!(check_base_freshness(&base.bundle(), None), missing, "{sidecar}");
     }
 
-    let absent = base.0.join("absent.bundle.gz");
+    let absent = base.0.path("absent.bundle.gz");
     assert_eq!(check_base_freshness(&absent, None), None, "a bundle that is not there is the seed's to report");
 }
 
@@ -346,25 +335,29 @@ fn freshness_with_a_source_directory_checks_the_abi_before_the_crates() {
     let host = AbiStamp::HOST;
     let stale = Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: true });
     let mut base = PackedBase::new("dev-mode").with_sidecar(&(abi_table(&host) + crates));
-    assert_eq!(check_base_freshness(&base.bundle(), Some(&base.0)), stale);
+    assert_eq!(check_base_freshness(&base.bundle(), Some(base.0.root())), stale);
 
     for abi in other_abis() {
         base = base.with_sidecar(&(abi_table(&abi) + crates));
-        let checked = check_base_freshness(&base.bundle(), Some(&base.0));
+        let checked = check_base_freshness(&base.bundle(), Some(base.0.root()));
         assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }));
     }
 
     base = base.with_sidecar(crates);
-    assert_eq!(check_base_freshness(&base.bundle(), Some(&base.0)), stale, "an older sidecar's crates still compare");
+    assert_eq!(
+        check_base_freshness(&base.bundle(), Some(base.0.root())),
+        stale,
+        "an older sidecar's crates still compare"
+    );
 
-    let absent = base.0.join("absent");
+    let absent = base.0.path("absent");
     let checked = check_base_freshness(&base.bundle(), Some(&absent));
     assert_eq!(checked, Some(BaseFreshness::MissingAbiMetadata), "no source directory to compare");
 }
 
 /// What the freshness checker logs of `base` when [`SabiSeed`] is asked to check it against `source`.
 fn checker_log(base: &PackedBase, source: FreshnessSource) -> Result<Vec<(Level, String)>, Unheard> {
-    let journal = JournalSettings { root: base.0.join("journal").display().to_string(), ..JournalSettings::default() };
+    let journal = JournalSettings { root: base.0.named("journal"), ..JournalSettings::default() };
     let program =
         Headless::program().root_by::<crate::host::NativeJournal>(journal).root_with::<SabiSeed>(base.settings());
     let mut harness = Harness::of(program)?;
@@ -412,7 +405,7 @@ fn sabi_seed_logs_another_abi_as_an_error_and_an_unrecorded_or_stale_base_as_a_w
 
     let stale = abi_table(&AbiStamp::HOST) + "\n[crates]\n\"crates/sample\" = \"00\"\n";
     let base = PackedBase::new("logged-stale").with_sidecar(&stale);
-    let directory = FreshnessSource::Directory(Str::copy_str(&base.0.display().to_string()));
+    let directory = FreshnessSource::Directory(Str::copy_str(&base.0.setting()));
     let logged = checker_log(&base, directory)?;
     assert!(matches!(logged.as_slice(), [(Level::Warn, _)]), "{logged:?}");
     assert_eq!(checker_log(&base, FreshnessSource::Standalone)?, [], "its ABI matches, and no sources are compared");

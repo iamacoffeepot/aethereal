@@ -7,30 +7,27 @@
 
 use super::*;
 use crate::Headless;
+use crate::scratch::Scratch;
 use aethereal_actor::{Answered, Tick, Unanswered};
 use aethereal_data::Str;
 use aethereal_secrets::{DeleteSecret, DescribeSecret, ListSecrets, SecretDescribed, Secrets, SecretsListed};
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use std::fs;
 use std::path::PathBuf;
-use std::{env, fs, process};
 
 /// A directory named for `test`, removed when dropped: where a test keeps its vault, its keys, and its credentials.
-pub(in crate::secrets) struct Dir(PathBuf);
+pub(in crate::secrets) struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     pub(in crate::secrets) fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-secrets-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        assert!(fs::create_dir_all(&root).is_ok(), "the test's directory is made");
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The path of `name` within it.
     pub(in crate::secrets) fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path(name)
     }
 
     /// The path of `name` within it, as settings name a path.
@@ -59,12 +56,6 @@ impl Dir {
             kek_file: Some(keyfile.to_owned()),
             ..SecretsBootSettings::default()
         }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -484,7 +475,7 @@ fn a_store_without_a_master_key_keeps_secrets_in_memory_and_refuses_persistent_o
     let dir = Dir::new("keyless");
     dir.file("token", b"external-token-0001", 0o400);
     let settings = SecretsBootSettings {
-        credentials_dir: Some(dir.0.display().to_string()),
+        credentials_dir: Some(dir.0.setting()),
         external: vec![ExternalSecretSettings {
             name: String::from("example/external"),
             credential: Some(String::from("token")),

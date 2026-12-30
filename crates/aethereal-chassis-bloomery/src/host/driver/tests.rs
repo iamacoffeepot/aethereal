@@ -10,8 +10,9 @@ use aethereal_bloomery_program::{
     DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason, Program, ResumeInput, SECTION_NAME,
     StartRequest,
 };
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::wasm::handmade::{self, Function};
-use aethereal_chassis_headless::wasm::{Origin, Scratch};
+use aethereal_chassis_headless::wasm::{Origin, cached};
 use aethereal_data::{Budget, Digest, Encode, Kind, Plain, from_bytes, to_bytes};
 use aethereal_guest_program::{Double, Doubled, Number, Numbers, Report, Sum, SumRefs};
 use std::fs;
@@ -107,7 +108,7 @@ fn a_bundle_kept_compiled_by_one_executor_loads_in_a_fresh_one_and_runs_after_it
     let wasm = wasm();
     let digest = Digest::of(&wasm);
     assert!(made().compile(digest, &wasm).is_ok(), "the guest bundle compiles");
-    assert_eq!(scratch.cached(), 1);
+    assert_eq!(cached(scratch.root()), 1);
     let fresh = made();
     let (engine, disk) = fresh.compiler();
     let loaded = compile(engine, disk, &wasm).map(|(_, origin)| origin);
@@ -120,7 +121,7 @@ fn a_bundle_kept_compiled_by_one_executor_loads_in_a_fresh_one_and_runs_after_it
     let ran = bundle.start(request::<Double>(&Number { value: 4 }), LIMITS, &Uncancellable);
 
     assert_eq!(result::<Doubled>(&ran), Doubled { value: 8 });
-    assert_eq!(scratch.cached(), 1);
+    assert_eq!(cached(scratch.root()), 1);
 }
 
 #[test]

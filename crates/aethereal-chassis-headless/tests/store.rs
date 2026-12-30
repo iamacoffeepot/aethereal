@@ -5,6 +5,7 @@
 use aethereal_actor::Held as Debt;
 use aethereal_actor::{Answered, Fault, Later, Turn, actor, path};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{
     Bound, Budget, DecodeError, Digest, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, from_json,
 };
@@ -15,19 +16,18 @@ use aethereal_store::{
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
-use std::{env, fs, process};
 
 /// A directory for one test, named for it, removed when dropped: the files a test checks in beneath `files/`, and the
 /// store kept beneath `store/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-store-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let made = fs::create_dir_all(root.join("files"));
+        let root = Scratch::new(test);
+        let made = fs::create_dir_all(root.path("files"));
         assert!(made.is_ok(), "the test's directory is made");
 
         Self(root)
@@ -35,7 +35,7 @@ impl Dir {
 
     /// Writes `bytes` as the file `name` beneath `files/`, and answers with its path.
     fn file(&self, name: &str, bytes: &[u8]) -> String {
-        let file = self.0.join("files").join(name);
+        let file = self.0.path("files").join(name);
         assert!(fs::write(&file, bytes).is_ok(), "the test's file `{name}` is written");
 
         file.display().to_string()
@@ -43,17 +43,17 @@ impl Dir {
 
     /// The path of `name` beneath `files/`, which the test may not have written.
     fn path(&self, name: &str) -> String {
-        self.0.join("files").join(name).display().to_string()
+        self.0.path("files").join(name).display().to_string()
     }
 
     /// The store's `entries/` directory.
     fn entries(&self) -> PathBuf {
-        self.0.join("store").join("entries")
+        self.0.path("store").join("entries")
     }
 
     /// The store's `running/` directory, of launch copies.
     fn running(&self) -> PathBuf {
-        self.0.join("store").join("running")
+        self.0.path("store").join("running")
     }
 
     /// The names of the launch copies in `running/`, in order.
@@ -82,13 +82,7 @@ impl Dir {
 
     /// The store's settings, kept here, within `most_bytes`, each file at most `most_file_bytes`.
     fn settings(&self, most_bytes: u64, most_file_bytes: u64) -> StoreSettings {
-        StoreSettings { root: self.0.join("store").display().to_string(), most_bytes, most_file_bytes }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        StoreSettings { root: self.0.named("store"), most_bytes, most_file_bytes }
     }
 }
 
@@ -253,7 +247,7 @@ fn what_is_not_a_small_regular_file_is_refused() -> Result<(), Unheard> {
     let mut harness = store(dir.settings(1 << 30, 8))?;
     let (kept, _) = stored(&mut harness, &dir.file("fits", b"8 bytes!"), "tool")?;
 
-    let directory = dir.0.join("files").display().to_string();
+    let directory = dir.0.named("files");
     assert_eq!(check_in(&mut harness, &directory, "tool")?, CheckedIn::NotAFile);
     assert_eq!(check_in(&mut harness, &dir.path("absent"), "tool")?, CheckedIn::Missing);
     assert_eq!(check_in(&mut harness, &dir.file("large", b"9 bytes!!"), "tool")?, CheckedIn::TooLarge);
@@ -492,7 +486,7 @@ fn many_names_are_written_and_back_after_a_restart(test: &str, engine: &EngineSe
         builds
     };
 
-    let names_file = fs::read(dir.0.join("store").join("names")).unwrap_or_default();
+    let names_file = fs::read(dir.0.path("store").join("names")).unwrap_or_default();
     let on_disk = from_bytes::<BTreeMap<StoreName, Digest>>(&names_file, &mut Budget::new(1 << 20)).ok();
     assert_eq!(on_disk, Some(builds.iter().cloned().collect()), "the names file holds every name");
     let listed = dir.listed();

@@ -34,6 +34,7 @@ use aethereal_chassis_bloomery::runtime::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
 };
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, Decode, Encode, FixedStr, JsonView, Kind, Str, from_bytes, read_json, text, to_bytes};
 use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
@@ -45,9 +46,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Read as _, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::time::Duration;
-use std::{env, fs, process};
+use std::{env, process};
 
 const MODE_PREFIX: &str = "bloomery-desk-e2e-agent=";
 const AGENT_SESSION: &str = "agy-fake-1";
@@ -356,31 +356,21 @@ fn handle_edit_prompt(
     send_frame(out, &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"stopReason":"end_turn"}}}}"#));
 }
 
-struct TestDir(PathBuf);
+struct TestDir(Scratch);
 
 impl TestDir {
     fn new(name: &str) -> Self {
-        let root = env::temp_dir().join(format!("bloomery-desk-e2e-{}-{name}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create test temp dir");
-
-        Self(root)
+        Self(Scratch::new(name))
     }
 
     fn journal_settings(&self) -> JournalSettings {
         JournalSettings {
-            root: self.0.join("journal").display().to_string(),
+            root: self.0.named("journal"),
             most_artifact_bytes: 16 << 20,
             most_batch_events: 64,
             most_read_entries: 64,
             ..JournalSettings::default()
         }
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

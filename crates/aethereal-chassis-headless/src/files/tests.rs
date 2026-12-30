@@ -4,6 +4,7 @@
 
 use super::disk::{self, Refused};
 use super::*;
+use crate::scratch::Scratch;
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Tick, Turn, WallTime, actor, path};
 use aethereal_data::{Bound, FilePath};
 use aethereal_files::{
@@ -15,25 +16,22 @@ use aethereal_files::{
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Engine, EngineSettings, Host, Unbuilt};
 use std::fs::{self, File};
+use std::io;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{env, io};
 
 /// A directory of files, named for `test`, removed when dropped: the assets' directory, and the saves' and the code's
 /// beside it.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// A directory whose assets are `files`, each a path beneath the assets' directory and its bytes, and with no
     /// saves and no code.
     fn new(test: &str, files: &[(&str, &[u8])]) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-files-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let dir = Self(root);
+        let dir = Self(Scratch::new(test));
         dir.make(Namespace::Assets, files);
 
         dir
@@ -53,10 +51,10 @@ impl Dir {
 
     /// Settings naming its assets', saves', code's, and cache's directories, read and written by `readers` workers.
     fn roots(&self, readers: u32) -> FileRoots {
-        let assets = self.0.join("assets").display().to_string();
-        let save = self.0.join("save").display().to_string();
-        let code = self.0.join("code").display().to_string();
-        let cache = self.0.join("cache").display().to_string();
+        let assets = self.0.named("assets");
+        let save = self.0.named("save");
+        let code = self.0.named("code");
+        let cache = self.0.named("cache");
 
         FileRoots { assets, save, code, cache, readers }
     }
@@ -70,7 +68,7 @@ impl Dir {
             Namespace::Cache => "cache",
         };
 
-        self.0.join(directory).join(path)
+        self.0.path(directory).join(path)
     }
 
     /// Stamps the file at `path` in `namespace` as last changed at `at`, so a test states the time it reasons about.
@@ -94,12 +92,6 @@ impl Dir {
         names.sort();
 
         names
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1074,7 +1066,7 @@ fn a_link_in_the_saves_is_neither_listed_nor_followed() -> Result<(), Unheard> {
     let dir = Dir::new("entries-links", &[("outside", b"an asset")]);
     dir.make(Namespace::Save, &[("kept", b"kept")]);
     let save = dir.file(Namespace::Save, "");
-    let linked = symlink(&dir.0, save.join("out"))
+    let linked = symlink(dir.0.root(), save.join("out"))
         .and_then(|()| symlink(&save, save.join("loop")))
         .and_then(|()| symlink(save.join("kept"), save.join("again")));
     assert!(linked.is_ok(), "the test's links are made");

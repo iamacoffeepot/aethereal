@@ -7,6 +7,7 @@
 
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, ProtocolRef, Streams, Turn, actor};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::{
@@ -18,7 +19,7 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuil
 use aethereal_tcp::{Finish, HungUp, Read, Reading, Write, Writing, Wrote};
 use std::io::{self, Write as _};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
@@ -104,31 +105,6 @@ fn program() {
 fn linger() -> ! {
     loop {
         thread::park();
-    }
-}
-
-/// A directory for one test, named for it, removed when dropped.
-struct Dir(PathBuf);
-
-impl Dir {
-    /// An empty directory for `test`.
-    fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-processes-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        assert!(fs::create_dir_all(&root).is_ok(), "the test's directory is made");
-
-        Self(root)
-    }
-
-    /// The path of `name` within it.
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -260,7 +236,7 @@ fn stop_ends_a_program_with_sigterm() -> Result<(), Unheard> {
 fn a_program_that_ignores_sigterm_is_killed_once_its_time_has_passed() -> Result<(), Unheard> {
     // Catches a stop that never kills a program SIGTERM does not end, the kill sent before the time given has passed,
     // and a kill passed over as though the program had exited.
-    let dir = Dir::new("ignores");
+    let dir = Scratch::new("ignores");
     let ready = dir.path("ready");
     let kill_after = Duration::from_millis(200);
     let mut harness = processes(settings(200))?;
@@ -337,14 +313,11 @@ fn a_starter_that_ends_stops_its_program() -> Result<(), Unheard> {
 #[test]
 fn a_missing_program_is_refused() -> Result<(), Unheard> {
     // Catches a start answered running before the host has started anything, and a failed start never answered.
-    let dir = Dir::new("missing");
+    let dir = Scratch::new("missing");
     let mut harness = processes(settings(60_000))?;
     let outside = harness.protocol::<Exits>();
 
-    let started = start(
-        &mut harness,
-        &closed(Str::from_owned(dir.path("no-such-program").display().to_string()), Vec::new(), outside),
-    )?;
+    let started = start(&mut harness, &closed(Str::from_owned(dir.named("no-such-program")), Vec::new(), outside))?;
 
     assert!(matches!(started, Started::Refused(StartError::NotFound)), "a missing program is not found: {started:?}");
 
@@ -647,7 +620,7 @@ fn a_pipe_of_stdout_alone_refuses_writes_and_ends_with_its_output() -> Result<()
 fn a_pipe_of_stdin_alone_writes_its_program_and_ends_once_finished() -> Result<(), Unheard> {
     // Catches a stdin-only pipe whose reading ends it before it is written, one that never ends once finished, and a
     // stream opened on it that waits for an output it does not have.
-    let dir = Dir::new("stdin-only");
+    let dir = Scratch::new("stdin-only");
     let file = dir.path("written");
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
@@ -709,14 +682,14 @@ fn a_connected_stderr_streams_while_its_program_runs_and_its_exit_keeps_none() -
 fn a_program_runs_in_the_directory_it_is_given_and_one_not_there_is_refused() -> Result<(), Unheard> {
     // Catches a working directory that is never set, so the program runs in the engine's, and one that is not a
     // directory started all the same, or refused as though the program were missing.
-    let dir = Dir::new("working-dir");
-    let Ok(canonical) = dir.0.canonicalize() else {
+    let dir = Scratch::new("working-dir");
+    let Ok(canonical) = dir.root().canonicalize() else {
         panic!("the test's directory is there");
     };
     let mut harness = piping()?;
     let starter = harness.protocol::<Exits>();
     let in_dir = Start {
-        working_dir: Some(Str::from_owned(dir.0.display().to_string())),
+        working_dir: Some(Str::from_owned(dir.setting())),
         ..shell("pwd -P", Stdio::Closed, Stdio::Connected, starter)
     };
     let (_, pipe) = piped(&mut harness, &in_dir)?;
@@ -725,7 +698,7 @@ fn a_program_runs_in_the_directory_it_is_given_and_one_not_there_is_refused() ->
     let (printed, _) = read_to_the_end(&mut harness)?;
 
     let missing = Start {
-        working_dir: Some(Str::from_owned(dir.path("not-there").display().to_string())),
+        working_dir: Some(Str::from_owned(dir.named("not-there"))),
         ..shell("pwd", Stdio::Closed, Stdio::Closed, starter)
     };
     let refused = start(&mut harness, &missing)?;

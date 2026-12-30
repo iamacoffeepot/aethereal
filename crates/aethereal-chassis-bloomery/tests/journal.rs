@@ -9,14 +9,15 @@ use aethereal_bloomery_journal::{
     SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text,
 };
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{
     Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, framed_digest,
     from_bytes, text, to_bytes,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
+use std::fs;
 use std::path::PathBuf;
-use std::{env, fs, process};
 
 /// A kind of one `u32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -52,21 +53,18 @@ struct Report {
 const LATEST: Symbol = Symbol::new("latest");
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The journal's settings, kept here, within bounds no test reaches.
     fn settings(&self) -> JournalSettings {
         JournalSettings {
-            root: self.0.join("journal").display().to_string(),
+            root: self.0.named("journal"),
             most_artifact_bytes: 1 << 16,
             most_batch_events: 64,
             most_read_entries: 64,
@@ -77,13 +75,7 @@ impl Dir {
     /// The file of the artifact `digest` names.
     fn blob(&self, digest: Digest) -> PathBuf {
         let hex = digest.to_string();
-        self.0.join("journal").join("blobs").join(&hex[..2]).join(hex)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path("journal").join("blobs").join(&hex[..2]).join(hex)
     }
 }
 
@@ -497,7 +489,7 @@ fn an_inline_artifact_changed_or_deleted_in_sqlite_is_read_corrupt() -> Result<(
     assert!(!dir.blob(report.digest()).exists(), "small report is kept inline");
     drop(harness);
 
-    let connection = rusqlite::Connection::open(dir.0.join("journal").join("journal.sqlite"))
+    let connection = rusqlite::Connection::open(dir.0.path("journal").join("journal.sqlite"))
         .expect("journal sqlite opens for tamper check");
     let mut bytes: Vec<u8> = connection
         .query_row("SELECT data FROM artifact_blobs WHERE digest = ?1", [&blob.digest().bytes()[..]], |row| row.get(0))

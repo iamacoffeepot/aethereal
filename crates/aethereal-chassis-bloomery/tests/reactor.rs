@@ -19,6 +19,7 @@ use aethereal_bloomery_reactor::{
     ViewBundleManifest, ViewFault, ViewFaultReason, ViewManifest, ViewName, ViewQueried, ViewRef, ViewRunner,
 };
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Bare, Budget, Decode, Encode, Kind, KindId, KindKey, Reader, Writer, from_bytes, to_bytes};
 use aethereal_guest_reactor::{
     Bonus, BonusEcho, Doubler, Echo, Greeted, Greeter, Hog, Loop, Looper, Nosy, Order, Orphan, Panicker, Ping, Pong,
@@ -33,35 +34,26 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::slice;
-use std::{env, fs, process};
+use std::{env, fs};
 
 /// A directory for one test, named for it, removed when dropped: the journal is kept beneath `journal/`.
-struct Dir(PathBuf);
+struct Dir(Scratch);
 
 impl Dir {
     /// An empty directory for `test`.
     fn new(test: &str) -> Self {
-        let root = env::temp_dir().join(format!("aethereal-bloomery-reactor-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-
-        Self(root)
+        Self(Scratch::new(test))
     }
 
     /// The journal's settings, kept here, within bounds no test reaches but the bundles fit.
     fn settings(&self) -> JournalSettings {
         JournalSettings {
-            root: self.0.join("journal").display().to_string(),
+            root: self.0.named("journal"),
             most_artifact_bytes: 1 << 24,
             most_batch_events: 64,
             most_read_entries: 64,
             ..JournalSettings::default()
         }
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1074,7 +1066,7 @@ fn view_snapshots_persist_across_engine_restarts_and_recover_from_disk_corruptio
     // failure to restore cleanly across full Headless engine restarts, or failure to fall back to full replay when
     // the on-disk snapshot file is corrupted.
     let dir = Dir::new("view-snapshots-restart");
-    let snap_dir = dir.0.join("view_snapshots");
+    let snap_dir = dir.0.path("view_snapshots");
     let snap_settings = || ReactorSettings {
         view_snapshot_dir: snap_dir.display().to_string(),
         view_snapshot_every_entries: 4,

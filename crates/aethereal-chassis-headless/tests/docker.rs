@@ -5,6 +5,7 @@
 
 use aethereal_actor::{ActorRef, Answered, Fault, Number, Part, ProtocolRef, Streams, Turn, actor};
 use aethereal_chassis_headless::Headless;
+use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_http::{Http, HttpSettings, Unreached};
@@ -283,16 +284,14 @@ fn heard(harness: &mut Harness<Headless>, mut done: impl FnMut(&Session) -> bool
 
 /// A daemon faked on a Unix socket in a directory named for the test, removed when dropped.
 struct Daemon {
-    dir: PathBuf,
+    dir: Scratch,
     listener: UnixListener,
 }
 
 impl Daemon {
     fn new(test: &str) -> Self {
-        let dir = env::temp_dir().join(format!("aethereal-docker-{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok(), "the test makes its directory");
-        let Ok(listener) = UnixListener::bind(dir.join("docker.sock")) else {
+        let dir = Scratch::new(test);
+        let Ok(listener) = UnixListener::bind(dir.path("docker.sock")) else {
             panic!("the test binds its socket");
         };
         assert!(listener.set_nonblocking(true).is_ok(), "the listener's accepts return at once");
@@ -302,7 +301,7 @@ impl Daemon {
 
     /// The Docker client's settings, naming the socket.
     fn settings(&self) -> DockerSettings {
-        DockerSettings { socket: self.dir.join("docker.sock").display().to_string(), ..DockerSettings::default() }
+        DockerSettings { socket: self.dir.named("docker.sock"), ..DockerSettings::default() }
     }
 
     /// The connection the client dials next, the harness stepping the host until it comes, its reads and writes
@@ -321,12 +320,6 @@ impl Daemon {
         assert!(peer.set_nonblocking(true).is_ok(), "the peer's calls return at once");
 
         peer
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
