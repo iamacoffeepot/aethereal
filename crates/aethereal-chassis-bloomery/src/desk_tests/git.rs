@@ -7,7 +7,7 @@ use super::{key, program, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, TitlebarNode};
+use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsTab, TitlebarNode};
 use aethereal_bloomery_journal::Symbol;
 use aethereal_bloomery_stage::{
     GitRemoteConfig, GitSyncDirection, StageBus, StageGitPhase, StageGitRemoteStatus, StageGitSync,
@@ -64,14 +64,14 @@ fn assert_clean_audit(report: &ScreenInspected, label: &str) {
 
 fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, state_label: &str) -> Result<(), Unheard> {
     let themes = [
-        ("Sumi", TitlebarNode::ThemeSumiBtn),
-        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
-        ("Kuro", TitlebarNode::ThemeKuroBtn),
-        ("Washi", TitlebarNode::ThemeWashiBtn),
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
     ];
     for (theme_name, theme_btn) in themes {
         click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::Titlebar(theme_btn))?;
+        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
         key(
             harness,
             KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
@@ -86,6 +86,40 @@ fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, sta
         );
         assert_clean_audit(&report, &format!("{theme_name} FilesPane GIT REMOTE ({state_label})"));
     }
+    Ok(())
+}
+
+fn verify_configure_jump_and_validation(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
+    click_desk_node(harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
+    assert!(!harness.state(desk)?.git_config_open(), "legacy cramped inline form must remain closed");
+    assert!(harness.state(desk)?.settings_modal_open(), "Configure must open centered Settings modal");
+    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::GitRemotes);
+    assert!(harness.state(desk)?.settings_git_editor_open(), "Configure must open Git remote editor for active branch");
+
+    type_into_node(
+        harness,
+        desk,
+        DeskNode::settings(SettingsModalNode::SettingsGitUrlInput),
+        "https://user:ghp_bad@github.com/org/repo.git",
+    )?;
+    type_into_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitAuthorNameInput), "Ada Lovelace")?;
+    type_into_node(
+        harness,
+        desk,
+        DeskNode::settings(SettingsModalNode::SettingsGitAuthorEmailInput),
+        "ada@example.com",
+    )?;
+    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitSaveBtn))?;
+    assert!(
+        harness.state(desk)?.settings_git_has_form_error(),
+        "embedded credentials must trigger inline validation alert in Settings modal",
+    );
+    assert!(!harness.state(desk)?.git_is_configured(), "invalid remote must not be saved");
+
+    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
+    assert!(!harness.state(desk)?.settings_git_editor_open(), "Cancel must return to remotes list");
+    click_desk_node(harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+    assert!(!harness.state(desk)?.settings_modal_open(), "Close button must dismiss Settings modal");
     Ok(())
 }
 
@@ -133,28 +167,8 @@ fn desk_git_remote_section_audits_cleanly_across_all_themes_and_states() -> Resu
     click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::FileSearchClearBtn))?;
     assert!(harness.state(desk)?.show_git_remote_section(), "Clearing search must restore Git remote section");
 
-    // 2. Configuring state: open inline form, test embedded-credential validation error, then save clean config.
-    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
-    assert!(harness.state(desk)?.git_config_open(), "Configure toggle must open inline form");
-    audit_all_four_themes(&mut harness, desk, "configuring")?;
-
-    // Enter a URL with embedded credentials and click Save -> must show InlineAlert without saving.
-    type_into_node(
-        &mut harness,
-        desk,
-        DeskNode::files(FilesPaneNode::GitUrlInput),
-        "https://user:ghp_bad@github.com/org/repo.git",
-    )?;
-    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitAuthorNameInput), "Ada Lovelace")?;
-    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitAuthorEmailInput), "ada@example.com")?;
-    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitSaveBtn))?;
-    assert!(harness.state(desk)?.git_has_error(), "embedded credentials must trigger inline validation alert");
-    assert!(!harness.state(desk)?.git_is_configured(), "invalid remote must not be saved");
-    audit_all_four_themes(&mut harness, desk, "validation-error")?;
-
-    // 3. Configured & synced state pushed from host StageGitSync.
-    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::GitCancelBtn))?;
-    assert!(!harness.state(desk)?.git_config_open(), "Cancel must close inline form");
+    // 2. Configure inside Files jumps straight to Settings -> Git Remotes and validates bad URLs.
+    verify_configure_jump_and_validation(&mut harness, desk)?;
 
     let head = Symbol::parse(active_branch.as_str()).expect("active file branch is a valid symbol");
     let config = GitRemoteConfig {

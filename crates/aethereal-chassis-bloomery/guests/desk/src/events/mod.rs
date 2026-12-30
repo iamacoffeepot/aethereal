@@ -7,7 +7,7 @@ mod review;
 
 use crate::CopiedCodeBlock;
 use crate::code::unpack_code_block_key;
-use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails};
+use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails, SettingsTab};
 use crate::items::{DrawerTab, EffortLevel, QueueFilter, RailSide, StageLens};
 use crate::{BloomModalNode, Desk, DeskNode, ReviewStageNode};
 use aethereal_actor::{Fault, Turn};
@@ -400,6 +400,18 @@ impl Desk {
     pub fn set_hibernation_15m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut next = self.runtime_settings();
         next.idle_hibernation = StageHibernationPolicy::AfterSeconds(900);
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_hibernation_30m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.idle_hibernation = StageHibernationPolicy::AfterSeconds(1800);
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_hibernation_1h(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.idle_hibernation = StageHibernationPolicy::AfterSeconds(3600);
         self.update_runtime_settings(next, turn)
     }
 
@@ -1075,6 +1087,62 @@ impl Desk {
 
     pub fn trigger_git_remove(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.trigger_git_remove_impl(turn)
+    }
+
+    pub fn toggle_settings_modal(&mut self) {
+        self.toggle_settings_modal_impl();
+    }
+
+    pub fn close_settings_modal(&mut self) {
+        self.close_settings_modal_impl();
+    }
+
+    pub fn select_settings_tab_appearance(&mut self) {
+        self.settings_tab = SettingsTab::Appearance;
+    }
+
+    pub fn select_settings_tab_agents(&mut self) {
+        self.settings_tab = SettingsTab::Agents;
+    }
+
+    pub fn select_settings_tab_git_remotes(&mut self) {
+        self.settings_tab = SettingsTab::GitRemotes;
+    }
+
+    pub fn open_add_git_remote(&mut self) {
+        self.open_add_git_remote_impl();
+    }
+
+    pub fn edit_git_remote(&mut self, index: u64) {
+        self.edit_git_remote_by_index(index);
+    }
+
+    pub fn select_git_target_head(&mut self, index: u64) {
+        self.select_git_target_head_by_index(index);
+    }
+
+    pub fn typed_git_custom_head(&mut self, value: String) {
+        self.typed_git_custom_head_impl(value);
+    }
+
+    pub fn dismiss_git_form_error(&mut self) {
+        self.dismiss_git_form_error_impl();
+    }
+
+    pub fn dismiss_git_remote_error(&mut self, index: u64) {
+        self.dismiss_git_remote_error_by_index(index);
+    }
+
+    pub fn pull_git_remote(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.pull_git_remote_by_index(index, turn)
+    }
+
+    pub fn push_git_remote(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.push_git_remote_by_index(index, turn)
+    }
+
+    pub fn remove_git_remote(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.remove_git_remote_by_index(index, turn)
     }
 }
 

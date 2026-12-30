@@ -6,7 +6,7 @@ use crate::tests::{Bench, desk_of, program_with_guests};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_desk::{
     ActiveAgent, AgentConnectionNotice, ChatPaneNode, ChatRole, DeskNode, LensStripNode, ProjectsSidebarNode,
-    STAGE_UPGRADE_FAILED_PROMPT, TitlebarNode,
+    STAGE_UPGRADE_FAILED_PROMPT, SettingsModalNode, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
     HeadRef, ProjectId, StageAgentScope, StageBus, StageId, StageUpgradeNotice, StageUpgradeState,
@@ -178,7 +178,7 @@ fn stage_upgrade_rebuilding_stays_out_of_lens_strip_shows_quiet_titlebar_status_
     }
 
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ThemeWashiBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ThemeWashiBtn))?;
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     let washi_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&washi_report, "Washi Titlebar + ProjectsSidebar with 2 rebuilding stages");
@@ -271,7 +271,7 @@ fn stage_upgrade_failed_renders_out_of_date_card_without_lens_strip_tab_and_disp
     assert_clean_audit(&inspect(&mut harness, desk)?, "Sumi Failed stage upgrade card (expanded diagnostics)");
 
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ThemeWashiBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::ThemeWashiBtn))?;
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     let washi_failed_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&washi_failed_report, "Washi Failed stage upgrade card (expanded diagnostics)");

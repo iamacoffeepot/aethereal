@@ -9,6 +9,7 @@ mod marks;
 mod pins;
 mod review;
 mod sandbox;
+mod settings;
 mod stress;
 mod swarm;
 mod upgrade;
@@ -20,7 +21,7 @@ use aethereal_bloomery_desk::styles::HERO_STAMP;
 use aethereal_bloomery_desk::tool_group::ToolCall;
 use aethereal_bloomery_desk::{
     Activity, ChatPaneNode, ComposerNode, DeskNode, FilesPaneNode, LensStripNode, Placement, ProjectsSidebarNode,
-    QueuePaneNode, ReviewStageNode, RightPanelNode, TitlebarNode, Visibility,
+    QueuePaneNode, ReviewStageNode, RightPanelNode, SettingsModalNode, TitlebarNode, Visibility,
 };
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
@@ -1048,24 +1049,24 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.prefs_menu_open());
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::Titlebar(TitlebarNode::PrefsPopover).path()).is_some());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::settings(SettingsModalNode::SettingsModalCard).path()).is_some());
 
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeWashiBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeWashiBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Washi);
     assert!(!harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously to Washi Light");
 
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeSumiBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeSumiBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Sumi);
     assert!(harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously back to Sumi Dark");
 
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::DockLeftBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::DockLeftBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
 
-    // Clicking any outside widget dismisses PrefsPopover automatically via aethereal_ui::Popup.
-    click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
+    // Clicking the dimmed backdrop scrim dismisses the centered Settings modal cleanly.
+    click(&mut harness, &DeskNode::SettingsModalScrim.path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.prefs_menu_open());
 
@@ -1273,9 +1274,11 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
     // Flip Dock Side Left via PrefsPopover and switch back to Chat tab -> 912px Stage Well on Left rail.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::DockLeftBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::DockLeftBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path())?;
+    run(&mut harness, 2);
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.queue_open());
@@ -2049,20 +2052,20 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     // 1. Themes (Sumi / Obsidian / Kuro / Washi) + UI Scale (100% / 115% / 130%)
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeObsidianBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeObsidianBtn).path())?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Obsidian);
     assert!(harness.state(desk)?.theme().is_dark());
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeKuroBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::ThemeKuroBtn).path())?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Kuro);
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::Scale115Btn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale115Btn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
     assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
     let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
     assert!((scaled_rect.y - 78.2).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::Scale100Btn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale100Btn).path())?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 1);
@@ -2418,18 +2421,20 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     assert_eq!(harness.state(desk)?.review_cost_rows().len(), 1);
     assert_eq!(harness.state(desk)?.review_cost_rows()[0].tier_label.as_str(), "MIR Proof");
 
-    // 5. Workspace Preferences Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
+    // 5. Settings -> Agents Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::CadencePerEditBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn).path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePerEditBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerEdit);
 
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::CadencePrePrBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePrePrBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PrePr);
 
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::CadencePerCompileBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::CadencePerCompileBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerCompile);
 
@@ -2706,18 +2711,19 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
         text.contains("Compacted context")
     }));
 
-    // Preferences runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.
+    // Settings -> Agents runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::Hibernate15mBtn).path())?;
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::AutoCompactBtn).path())?;
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::LruCap12Btn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsTabAgentsBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::Hibernate15mBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::AutoCompactBtn).path())?;
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::LruCap12Btn).path())?;
     let prefs = harness.state(desk)?.runtime_settings();
     assert_eq!(prefs.idle_hibernation, StageHibernationPolicy::AfterSeconds(900));
     assert!(prefs.auto_compact_on_hibernate);
     assert_eq!(prefs.active_lru_cap, 12);
 
-    // Dismiss prefs popover and open lightweight `⏱` History popover inside Chat (never hijacks Stage!).
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
+    // Dismiss Settings modal and open lightweight `⏱` History popover inside Chat (never hijacks Stage!).
+    click(&mut harness, &DeskNode::settings(SettingsModalNode::SettingsCloseBtn).path())?;
     click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentHistoryBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.agent_history_popover_open());

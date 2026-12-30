@@ -9,6 +9,7 @@ mod drawer;
 mod git;
 mod review;
 mod sabi;
+mod settings;
 mod stage;
 mod swarm;
 mod theme;
@@ -22,6 +23,7 @@ pub use drawer::*;
 pub use git::*;
 pub use review::*;
 pub use sabi::*;
+pub use settings::*;
 pub use stage::*;
 pub use swarm::*;
 pub use theme::{

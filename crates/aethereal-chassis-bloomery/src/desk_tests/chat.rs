@@ -8,7 +8,7 @@ use aethereal_acp::protocol::SessionUpdate;
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_acp::StreamEvent;
 use aethereal_bloomery_desk::code::{CODE_BLOCK_MAX_HEIGHT_PIXELS, unpack_code_block_key};
-use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, TitlebarNode};
+use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, SettingsModalNode, TitlebarNode};
 use aethereal_bloomery_llm::{ExternalSessionId, SessionId};
 use aethereal_data::{Budget, Json, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -43,14 +43,14 @@ fn assert_zero_findings(report: &ScreenInspected, label: &str) {
 
 fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, state_label: &str) -> Result<(), Unheard> {
     let themes = [
-        ("Sumi", TitlebarNode::ThemeSumiBtn),
-        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
-        ("Kuro", TitlebarNode::ThemeKuroBtn),
-        ("Washi", TitlebarNode::ThemeWashiBtn),
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
     ];
     for (theme_name, theme_btn) in themes {
         click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
-        click_desk_node(harness, desk, DeskNode::Titlebar(theme_btn))?;
+        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
         key(
             harness,
             KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
