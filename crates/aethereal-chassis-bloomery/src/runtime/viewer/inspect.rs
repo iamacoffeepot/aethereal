@@ -5,10 +5,11 @@
 //! - a bounded `asset.json` `"kind"` / `"asset_kind"` field for bundle directories, and
 //! - the normalized file extension from `TreePath`.
 
+use aethereal_bloomery_bundle::fs::parse_bloom_toml;
 use aethereal_bloomery_bundle::{BloomManifest, BloomViewerMatcher};
 use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher, ViewerOrigin, ViewerSpec};
 use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{Budget, JsonView, KIND_PREFIX_BYTES, KindKey, Plain, peek_kind, read_json};
+use aethereal_data::{Budget, JsonView, KIND_PREFIX_BYTES, KindKey, KindName, Plain, Str, peek_kind, read_json, text};
 use std::collections::BTreeSet;
 
 /// Maximum prefix bytes inspected when sniffing whether a file blob is valid UTF-8 text vs binary.
@@ -17,8 +18,21 @@ pub const UTF8_SNIFF_BYTES: usize = 4096;
 /// Maximum byte size of an `asset.json` bundle descriptor inspected for `ViewerMatcher::AssetBundle`.
 pub const MAX_ASSET_JSON_BYTES: usize = 64 * 1024;
 
+/// Maximum byte size of a `bloom.toml` manifest inspected for a runnable app target (Bloomery ADR-0008).
+pub const MAX_BLOOM_MANIFEST_BYTES: usize = 64 * 1024;
+
 /// Maximum JSON decode budget when reading `asset.json`.
 const ASSET_JSON_BUDGET_BYTES: usize = 128 * 1024;
+
+/// Runnable Bloomery app declared by a `bloom.toml` manifest (Bloomery ADR-0008).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.runnable_app")]
+pub struct RunnableAppSpec {
+    /// Entry screen actor kind declared in `bloom.toml` (`[entry] actor_kind`).
+    pub actor_kind: KindName,
+    /// Human-readable `"View as"` label (for example `"App (Pong)"` or `"App"`).
+    pub label: Str,
+}
 
 /// Result of inspecting one file blob or bundle directory target.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
@@ -28,6 +42,8 @@ pub struct InspectedTarget {
     pub matchers: Vec<ViewerMatcher>,
     /// Whether the inspected bytes appear to be valid UTF-8 text (determines `BuiltinViewer::Text` vs `Hex` fallback).
     pub is_utf8_text: bool,
+    /// Runnable app entry point when the target is a `bloom.toml` file or a directory containing `bloom.toml`.
+    pub runnable_app: Option<RunnableAppSpec>,
 }
 
 /// Inspects a single file blob's bytes and path using bounded reads only.
@@ -49,8 +65,13 @@ pub fn inspect_blob_bytes(path: &TreePath, bytes: &[u8], known_kind_keys: &BTree
         matchers.push(ViewerMatcher::Extension(ext));
     }
     let is_utf8_text = sniff_utf8_text(bytes);
+    let runnable_app = if is_bloom_toml_path(path) {
+        inspect_bloom_toml(bytes)
+    } else {
+        None
+    };
 
-    InspectedTarget { matchers, is_utf8_text }
+    InspectedTarget { matchers, is_utf8_text, runnable_app }
 }
 
 /// Inspects an `asset.json` payload inside a bundle directory `Tree` and extracts its validated [`AssetBundleKind`].
@@ -67,6 +88,29 @@ pub fn inspect_asset_json(bytes: &[u8]) -> Option<AssetBundleKind> {
     AssetBundleKind::parse(raw)
 }
 
+/// Returns whether `path` names a `bloom.toml` manifest at the root or inside any subdirectory.
+#[must_use]
+pub fn is_bloom_toml_path(path: &TreePath) -> bool {
+    let raw = path.as_str();
+    raw == "bloom.toml" || raw.ends_with("/bloom.toml")
+}
+
+/// Inspects a bounded `bloom.toml` manifest and extracts its runnable entry screen actor (Bloomery ADR-0008).
+#[must_use]
+pub fn inspect_bloom_toml(bytes: &[u8]) -> Option<RunnableAppSpec> {
+    if bytes.is_empty() || bytes.len() > MAX_BLOOM_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = core::str::from_utf8(bytes).ok()?;
+    let manifest = parse_bloom_toml(raw).ok()?;
+    let label = if manifest.title.is_empty() {
+        Str::from_static("App")
+    } else {
+        text!("App ({})", manifest.title)
+    };
+    Some(RunnableAppSpec { actor_kind: manifest.entry.actor_kind, label })
+}
+
 /// Builds an [`InspectedTarget`] for a directory `Tree` containing an optional `asset.json` payload.
 #[must_use]
 pub fn inspect_tree_bundle(asset_json_bytes: Option<&[u8]>) -> InspectedTarget {
@@ -76,7 +120,13 @@ pub fn inspect_tree_bundle(asset_json_bytes: Option<&[u8]>) -> InspectedTarget {
             matchers.push(ViewerMatcher::AssetBundle(bundle_kind));
         }
     }
-    InspectedTarget { matchers, is_utf8_text: true }
+    InspectedTarget { matchers, is_utf8_text: true, runnable_app: None }
+}
+
+/// Builds an [`InspectedTarget`] for a directory `Tree` containing a `bloom.toml` runnable app manifest.
+#[must_use]
+pub fn inspect_tree_bloom_app(bloom_toml_bytes: &[u8]) -> InspectedTarget {
+    InspectedTarget { matchers: Vec::new(), is_utf8_text: true, runnable_app: inspect_bloom_toml(bloom_toml_bytes) }
 }
 
 /// Converts a `.bloom` manifest's `[[viewers]]` entries into typed [`ViewerSpec`] registrations for `origin`.

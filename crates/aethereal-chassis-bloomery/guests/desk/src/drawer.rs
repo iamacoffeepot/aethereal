@@ -4,8 +4,8 @@ use crate::Desk;
 use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntry, FileEntryRow, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
-    OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens, WorkerItem, format_search_file_path,
-    stage_display_name, worker_phase_label, worker_step_items,
+    FileTreeRowAction, OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens, WorkerItem,
+    format_search_file_path, stage_display_name, worker_phase_label, worker_step_items,
 };
 use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
@@ -48,6 +48,34 @@ struct TreeRowTarget {
     full_path: Str,
     tree: Option<Ref<Tree>>,
     blob: Option<Ref<Blob>>,
+    inline_action: FileTreeRowAction,
+    action_path: Str,
+    action_blob: Option<Ref<Blob>>,
+}
+
+/// Recognizes `bloom.toml` runnable apps (files or enclosing directories) and `asset.json` bundle directories
+/// inside the indexed `Files` tree (Bloomery ADR-0008 Phase C).
+fn detect_tree_row_action(
+    full_path: &str,
+    is_dir: bool,
+    blob: Option<Ref<Blob>>,
+    dirs: &BTreeMap<Str, Vec<FileEntry>>,
+) -> (FileTreeRowAction, Str, Option<Ref<Blob>>) {
+    if is_dir {
+        if let Some(children) = dirs.get(full_path) {
+            if let Some(bloom) = children.iter().find(|item| !item.is_dir && item.name.as_str() == "bloom.toml") {
+                return (FileTreeRowAction::RunApp, text!("{full_path}/bloom.toml"), bloom.blob);
+            }
+            if let Some(asset) = children.iter().find(|item| !item.is_dir && item.name.as_str() == "asset.json") {
+                return (FileTreeRowAction::OpenBundle, Str::copy_str(full_path), asset.blob);
+            }
+        }
+        return (FileTreeRowAction::None, Str::empty(), None);
+    }
+    if full_path == "bloom.toml" || full_path.ends_with("/bloom.toml") {
+        return (FileTreeRowAction::RunApp, Str::copy_str(full_path), blob);
+    }
+    (FileTreeRowAction::None, Str::empty(), None)
 }
 
 /// Cached collapsible directory tree and visible row projection for the active Files branch.
@@ -212,6 +240,11 @@ impl Desk {
     /// Opens a file or expands/collapses a folder in the collapsible `Tree` view.
     pub fn file_tree_row_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         self.file_tree_row_clicked_impl(index, turn)
+    }
+
+    /// Runs a `bloom.toml` app or opens an `asset.json` bundle from its quiet inline tree action button.
+    pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.file_tree_row_action_clicked_impl(index, turn)
     }
 
     /// Updates the project-wide `Search` query and triggers host-accelerated `search_tree`.
@@ -949,6 +982,8 @@ impl Desk {
 
                 for (idx, (_, full_path, blob)) in candidates.into_iter().enumerate() {
                     let active = open_path.as_deref() == Some(full_path.as_str());
+                    let (inline_action, action_path, action_blob) =
+                        detect_tree_row_action(full_path.as_str(), false, blob, &self.drawer_cache.file_tree.dirs);
                     let row = FileTreeRow {
                         index: idx as u64,
                         label: format_search_file_path(full_path.as_str()),
@@ -959,8 +994,18 @@ impl Desk {
                         active,
                         icon: self.mark_entry_icon(full_path.as_str(), false),
                         icon_colour: self.entry_icon_colour(full_path.as_str(), false),
+                        show_inline_action: inline_action != FileTreeRowAction::None,
+                        inline_action_label: Str::from_static(inline_action.label()),
                     };
-                    out.push(TreeRowTarget { row, full_path, tree: None, blob });
+                    out.push(TreeRowTarget {
+                        row,
+                        full_path,
+                        tree: None,
+                        blob,
+                        inline_action,
+                        action_path,
+                        action_blob,
+                    });
                 }
             }
             FileSearchCompile::Empty => {
@@ -1001,7 +1046,10 @@ impl Desk {
                 text!("{dir_path}/{}", entry.name.as_str())
             };
             let is_expanded = entry.is_dir && expanded.iter().any(|item| item.as_str() == full_path.as_str());
-            let active = !entry.is_dir && open_path == Some(full_path.as_str());
+            let (inline_action, action_path, action_blob) =
+                detect_tree_row_action(full_path.as_str(), entry.is_dir, entry.blob, dirs);
+            let active = open_path == Some(full_path.as_str())
+                || (inline_action != FileTreeRowAction::None && open_path == Some(action_path.as_str()));
             let idx = out.len() as u64;
             let row = FileTreeRow {
                 index: idx,
@@ -1013,8 +1061,18 @@ impl Desk {
                 active,
                 icon: self.mark_entry_icon(full_path.as_str(), entry.is_dir),
                 icon_colour: self.entry_icon_colour(full_path.as_str(), entry.is_dir),
+                show_inline_action: inline_action != FileTreeRowAction::None,
+                inline_action_label: Str::from_static(inline_action.label()),
             };
-            out.push(TreeRowTarget { row, full_path: full_path.clone(), tree: entry.tree, blob: entry.blob });
+            out.push(TreeRowTarget {
+                row,
+                full_path: full_path.clone(),
+                tree: entry.tree,
+                blob: entry.blob,
+                inline_action,
+                action_path,
+                action_blob,
+            });
             if is_expanded {
                 self.collect_visible_tree_rows(full_path.as_str(), depth + 1, dirs, expanded, open_path, out);
             }
@@ -1057,6 +1115,35 @@ impl Desk {
             return self.request_file_artifact(target.full_path, blob, None, turn);
         }
         self.open_file_path_at_line(target.full_path, None, turn)
+    }
+
+    /// Handles clicking the quiet inline `Run` / `Open` action on a `bloom.toml` runnable app or `asset.json` bundle
+    /// row without toggling its folder chevron (Bloomery ADR-0008 Phase C).
+    pub fn file_tree_row_action_clicked_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
+            return Ok(());
+        };
+        if target.inline_action == FileTreeRowAction::None || target.action_path.is_empty() {
+            return Ok(());
+        }
+        if let Some(blob) = target.action_blob {
+            return self.request_file_artifact(target.action_path, blob, None, turn);
+        }
+        if target.inline_action == FileTreeRowAction::OpenBundle {
+            let fallback_lines = vec![text!("// Bundle directory: {}", target.action_path)];
+            return self.open_file_tab_with_lines(
+                target.action_path,
+                self.file_branch.clone(),
+                fallback_lines,
+                None,
+                crate::desk_state::OpenFileDiffMode::File,
+                turn,
+            );
+        }
+        self.open_file_path_at_line(target.action_path, None, turn)
     }
 
     #[must_use]

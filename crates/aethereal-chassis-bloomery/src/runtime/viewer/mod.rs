@@ -18,8 +18,9 @@ pub mod registry;
 mod tests;
 
 pub use inspect::{
-    InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES, inspect_asset_json, inspect_blob_bytes,
-    inspect_tree_bundle, specs_from_manifest,
+    InspectedTarget, MAX_ASSET_JSON_BYTES, MAX_BLOOM_MANIFEST_BYTES, RunnableAppSpec, UTF8_SNIFF_BYTES,
+    inspect_asset_json, inspect_blob_bytes, inspect_bloom_toml, inspect_tree_bloom_app, inspect_tree_bundle,
+    is_bloom_toml_path, specs_from_manifest,
 };
 pub use prefs::{
     FileViewerChoice, MAX_SAVED_STATE_ENTRIES, SavedViewerStateEntry, VIEWER_PREFS_FORMAT_VERSION, ViewerPrefsDocument,
@@ -117,6 +118,7 @@ pub enum ReadingTarget {
     Blob { job_id: u64, blob_ref: Ref<Blob> },
     BundleDir { job_id: u64, tree_ref: Ref<Tree> },
     AssetJson { job_id: u64, tree_ref: Ref<Tree> },
+    BloomManifest { job_id: u64, tree_ref: Ref<Tree> },
 }
 
 /// Ask context for `CorkBoard` pin/unpin operations.
@@ -658,10 +660,14 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 self.begin_inspect(InspectJob { pane, stage, head, path, activate: true }, turn)?;
             }
             StageViewerAction::SelectViewer { pane, stage, path, viewer } => {
-                if !self.state.registry.is_available(stage, &viewer) {
+                let key = OpenFileKey { pane, stage, path: path.clone() };
+                let is_open_candidate = self
+                    .state
+                    .get_open_file(&key)
+                    .is_some_and(|entry| entry.candidates.iter().any(|cand| cand.kind == viewer));
+                if !is_open_candidate && !self.state.registry.is_available(stage, &viewer) {
                     return Ok(());
                 }
-                let key = OpenFileKey { pane, stage, path: path.clone() };
                 let prev_kind = self.state.get_open_file(&key).map(|entry| entry.selected.clone());
                 self.state.prefs.set_file_choice(stage, path, viewer.clone());
                 self.persist_prefs();
@@ -879,7 +885,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
             | ReadingTarget::TreeStep { job_id, .. }
             | ReadingTarget::Blob { job_id, .. }
             | ReadingTarget::BundleDir { job_id, .. }
-            | ReadingTarget::AssetJson { job_id, .. } => *job_id,
+            | ReadingTarget::AssetJson { job_id, .. }
+            | ReadingTarget::BloomManifest { job_id, .. } => *job_id,
         };
         let Some(job) = self.state.inspect_jobs.get(&job_id).cloned() else {
             return Ok(());
@@ -995,6 +1002,11 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         &ReadArtifact { digest: asset_blob.digest() },
                         &ReadingTarget::AssetJson { job_id, tree_ref },
                     )?;
+                } else if let Some(bloom_blob) = tree.get("bloom.toml").and_then(Node::blob) {
+                    turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: bloom_blob.digest() },
+                        &ReadingTarget::BloomManifest { job_id, tree_ref },
+                    )?;
                 } else {
                     self.state.inspect_jobs.remove(&job_id);
                     let inspected = inspect_tree_bundle(None);
@@ -1008,6 +1020,15 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     Err(_) => payload_bytes,
                 };
                 let inspected = inspect_tree_bundle(Some(&raw_bytes));
+                self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn)?;
+            }
+            ReadingTarget::BloomManifest { tree_ref, .. } => {
+                self.state.inspect_jobs.remove(&job_id);
+                let raw_bytes = match from_bytes::<Blob>(&payload_bytes, &mut budget) {
+                    Ok(Blob(bytes)) => bytes,
+                    Err(_) => payload_bytes,
+                };
+                let inspected = inspect_tree_bloom_app(&raw_bytes);
                 self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn)?;
             }
         }
@@ -1254,5 +1275,5 @@ fn fallback_inspected_for_path(path: &TreePath) -> InspectedTarget {
     if let Some(ext) = aethereal_bloomery_stage::FileExtension::from_path(path) {
         matchers.push(ViewerMatcher::Extension(ext));
     }
-    InspectedTarget { matchers, is_utf8_text: true }
+    InspectedTarget { matchers, is_utf8_text: true, runnable_app: None }
 }
