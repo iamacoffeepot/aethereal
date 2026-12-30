@@ -95,7 +95,8 @@ impl Desk {
         self.open_agent_stage.close();
         self.stage_agent_timeline.clear();
         if matches!(self.active_lens, StageLens::Agent { .. }) {
-            self.set_active_lens(StageLens::Game, turn)?;
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
         }
         self.sync_stage_rect(turn)
     }

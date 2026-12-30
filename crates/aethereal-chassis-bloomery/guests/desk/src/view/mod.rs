@@ -24,8 +24,8 @@ pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
 pub use stage::{
-    AgentStageNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
-    SwarmStageNode,
+    AgentStageNode, AppStageNode, EmptyWorkspaceCardNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode,
+    ReviewPreviewBarNode, ReviewStageNode, SwarmStageNode,
 };
 pub use titlebar::TitlebarNode;
 
@@ -94,19 +94,19 @@ aethereal_ui::view! { Desk, ui,
     Stack { style: whole,
         Stack { style: whole,
             Column {
-                name: blank_stage_canvas,
-                show: self.show_stage_placeholder_canvas(),
+                name: empty_workspace_canvas,
+                show: self.show_empty_workspace_canvas(),
                 style: blank_stage_canvas(
                     self.blank_stage_left_pixels(),
                     self.blank_stage_top_pixels(),
                     self.blank_stage_width_pixels(),
                     self.blank_stage_height_pixels(),
                 ) {
-                    background: self.blank_stage_backdrop_colour(),
+                    background: self.empty_workspace_backdrop_colour(),
                     align_items: Alignment::Center,
                     justify_content: Distribute::Center,
                 },
-                subview stage::BlankStageCard { show: self.show_blank_stage_hint() }
+                subview stage::EmptyWorkspaceCard { show: self.show_empty_workspace_card() }
             }
         }
         MarkupCanvas {
@@ -125,6 +125,7 @@ aethereal_ui::view! { Desk, ui,
                 Stack {
                     style: workspace_frame,
             subview lens_strip::LensStrip { show: self.show_stage_lens_strip() }
+            subview stage::AppStage { show: self.show_app_stage_header() }
             subview stage::FileStage { show: self.show_file_stage_surface() }
             subview stage::HistoryStage { show: self.show_history_stage_surface() }
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
@@ -255,6 +256,12 @@ impl DeskNode {
     #[must_use]
     pub const fn composer(node: ComposerNode) -> Self {
         Self::RightPanel(RightPanelNode::ChatPane(ChatPaneNode::Composer(node)))
+    }
+
+    /// Constructs a [`DeskNode`] inside the contextual 42px runnable [`AppStage`](stage::AppStage) header bar.
+    #[must_use]
+    pub const fn app_stage(node: AppStageNode) -> Self {
+        Self::AppStage(node)
     }
 
     /// Constructs a [`DeskNode`] inside the Right Panel's Queue pane.

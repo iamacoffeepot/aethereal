@@ -843,7 +843,8 @@ impl Desk {
     /// Closes the full-stage agent history browser and returns to the live stage lens.
     pub fn close_history_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.active_lens == StageLens::History {
-            self.set_active_lens(StageLens::Game, turn)?;
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
             self.sync_stage_rect(turn)?;
         }
         Ok(())

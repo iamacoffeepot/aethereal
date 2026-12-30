@@ -90,13 +90,16 @@ impl EffortLevel {
     }
 }
 
-/// Active Stage Well lens: the live stage (default) or an instanced Swarm, Review, Agent, History, or File surface.
+/// Active Center Well lens: Empty Workspace (0 tabs open) or a closable instanced App, Swarm, Review, Agent,
+/// History, or File tab (Bloomery ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.stage_lens")]
 pub enum StageLens {
-    /// Live game / stage fills 100% of the Stage Well.
+    /// No center tab is open: reveals Void's ocean on Void or the calm Empty Workspace surface on projects.
     #[default]
-    Game,
+    Empty,
+    /// Closable instanced runnable App tab showing the live Board-layer stage beneath its 42px contextual header bar.
+    App,
     /// Interactive Center Stage Swarm Topology Map (`SwarmStage`).
     Swarm,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
@@ -109,6 +112,15 @@ pub enum StageLens {
     History,
     /// Full-width Stage Well source and Markdown viewer for the active workspace file.
     File,
+}
+
+/// One custom stage action projected into the runnable [`AppStage`](crate::view::stage::AppStage) 42px header bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppActionItem {
+    /// Zero-based index into the active stage's `actions` list.
+    pub id: u64,
+    /// Short human-readable label rendered inside the quiet hairline action button.
+    pub label: Str,
 }
 
 /// Active content tab inside the generalized right-side Studio Drawer (`:desk/queue_drawer:`).

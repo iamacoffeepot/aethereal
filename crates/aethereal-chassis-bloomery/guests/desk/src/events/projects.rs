@@ -52,34 +52,6 @@ impl Desk {
     pub fn dismiss_archive_undo(&mut self) {
         self.drawer_cache.archive_undo.clear();
     }
-
-    /// Prefills the Chat composer with a clickable starter idea on a blank project and focuses Chat.
-    pub fn pick_blank_stage_starter(&mut self, turn: &mut Turn<'_, Self>, idea_index: u64) -> Result<(), Fault> {
-        let prompt = starter_idea_prompt(idea_index);
-        self.drawer_tab = DrawerTab::Chat;
-        self.queue_open = false;
-        if !self.right_panel_open() {
-            self.enter_direct_mode(turn)?;
-        }
-        self.state.type_line(String::from(prompt));
-        self.sync_draft_doc();
-        self.focus_line();
-        self.sync_stage_rect(turn)
-    }
-}
-
-fn starter_idea_prompt(idea_index: u64) -> &'static str {
-    match idea_index {
-        0 => {
-            "Build a 4-pad Simon Says color memory mini-game with click counter, streak tracking, and crisp animations."
-        }
-        1 => {
-            "Build an interactive particle canvas where clicking and dragging spawns drifting glowing particles with gravity and color controls."
-        }
-        _ => {
-            "Build an interactive live status dashboard with metric cards, filter controls, and a clean responsive layout."
-        }
-    }
 }
 
 impl Desk {
@@ -91,7 +63,7 @@ impl Desk {
         if !self.right_panel_open() {
             self.enter_direct_mode(turn)?;
         }
-        self.set_active_lens(StageLens::Game, turn)?;
+        self.set_active_lens(StageLens::Empty, turn)?;
         let _ = self.open_review.close();
         self.refresh_review_view_cache();
         let min_project = self.next_fresh_project_id();
@@ -231,9 +203,14 @@ impl Desk {
         };
         if patch_id == 0 {
             self.select_stage(stage_id, turn)?;
-            self.set_active_lens(StageLens::Game, turn)?;
-            self.sync_stage_rect(turn)?;
-            self.settle_focus();
+            if self.is_on_playable_stage() {
+                self.open_app_tab_impl(turn)?;
+            } else {
+                let next = self.default_lens_for_active_stage();
+                self.set_active_lens(next, turn)?;
+                self.sync_stage_rect(turn)?;
+                self.settle_focus();
+            }
             return Ok(());
         }
         self.select_stage(stage_id, turn)?;

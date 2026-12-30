@@ -4,16 +4,15 @@ use crate::Desk;
 use crate::canvas::GripHandle;
 use crate::styles::{
     card_halo, card_rim, chip_glyph_slot, compact_glyph_slot, composer_bar, composer_card, composer_config_cluster,
-    composer_dock, composer_dock_inner, composer_markup_row, composer_rec_dot_btn, composer_step_btn,
-    composer_transport_row, composer_utility_bar, drawer_sep, drawer_tool_style, dropdown_caption, dropdown_list,
-    effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel, full_width_popup, glyph_slot,
-    grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row,
-    md_body, md_label, md_preview, md_preview_scroll, md_style, model_effort_btn, model_loading_row,
-    model_loading_text, model_primary_text, paint_drawer, pending_config_badge_text, placeholder, prefs_option_text,
-    project_row_inner, prompt_input, provider_chip_btn, provider_chip_text, provider_option_row,
-    provider_option_subtitle, remove_x_text, spacer, stage_picker_row, status_dot, stop_square_icon, submit_style,
-    swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, transport_icon_btn,
-    transport_text, well_body,
+    composer_dock, composer_dock_inner, composer_markup_row, composer_utility_bar, drawer_sep, drawer_tool_style,
+    dropdown_caption, dropdown_list, effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel,
+    full_width_popup, glyph_slot, grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label,
+    markup_chip_remove_btn, markup_chips_row, md_body, md_label, md_preview, md_preview_scroll, md_style,
+    model_effort_btn, model_loading_row, model_loading_text, model_primary_text, paint_drawer,
+    pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input, provider_chip_btn,
+    provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text, spacer, stage_picker_row,
+    status_dot, stop_square_icon, submit_style, swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text,
+    tool_chevron, tool_style, tool_tip, well_body,
 };
 use aethereal_lattice::controls::{Spinner, SpinnerSize};
 use aethereal_lattice::icons::Icon;
@@ -163,71 +162,6 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                 tooltip_text_style: tip_text(self.theme),
                                 click => self.clear_markup(),
                                 Svg { .., style: glyph_slot(self.clear_icon_colour()), source: self.icon(Icon::Clear), fit: PictureFit::Contain }
-                            }
-                        }
-                        Column { style: spacer }
-                        Row {
-                            name: stage_transport,
-                            show: self.is_on_playable_stage(),
-                            style: composer_transport_row,
-                            Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: pause_btn,
-                                    style: transport_icon_btn(self.theme, self.active_stage_paused()),
-                                    click => self.toggle_stage_paused(),
-                                    Svg { ..,
-                                        style: compact_glyph_slot(self.play_pause_icon_colour()),
-                                        source: self.play_pause_icon(),
-                                        fit: PictureFit::Contain,
-                                    }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "{self.pause_tooltip()}" }
-                                }
-                            }
-                            Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: rec_btn,
-                                    style: composer_rec_dot_btn(self.theme, self.is_recording()),
-                                    click => self.toggle_step_recording(),
-                                    Column { style: status_dot(self.rec_dot_colour()) }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "{self.rec_tooltip()}" }
-                                }
-                            }
-                            Tooltip { show: self.show_composer_step_buttons(), side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: step_btn,
-                                    style: composer_step_btn(self.theme),
-                                    click => self.step_stage_once(),
-                                    Text { style: transport_text(self.theme, false), "+1" }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Step 1 fixed 16ms frame" }
-                                }
-                            }
-                            Tooltip { show: self.show_composer_step_buttons(), side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: step_five_btn,
-                                    style: composer_step_btn(self.theme),
-                                    click => self.step_stage_five(),
-                                    Text { style: transport_text(self.theme, false), "+5" }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Step 5 fixed 16ms frames" }
-                                }
-                            }
-                            Tooltip { show: self.show_composer_step_buttons(), side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: step_thirty_btn,
-                                    style: composer_step_btn(self.theme),
-                                    click => self.step_stage_thirty(),
-                                    Text { style: transport_text(self.theme, false), "+30" }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Step 30 fixed frames (0.5s)" }
-                                }
                             }
                         }
                     }

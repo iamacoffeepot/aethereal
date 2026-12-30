@@ -36,7 +36,7 @@ fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: Des
     send_sandbox(harness, desk, SandboxAction::ClickPath { path: node.path().format_str() })
 }
 
-fn assert_clean_audit(report: &ScreenInspected, label: &str) {
+pub(super) fn assert_clean_audit(report: &ScreenInspected, label: &str) {
     let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
     assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
     let blends: Vec<_> =

@@ -74,10 +74,10 @@ pub use upgrade::{
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
-    HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
-    ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode,
-    SwarmPaneNode, SwarmStageNode, TitlebarNode,
+    AgentStageNode, AppStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode,
+    ExportPaneNode, FileStageNode, FilesPaneNode, HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode,
+    ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode,
+    SettingsStoragePaneNode, SettingsViewersPaneNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -154,6 +154,8 @@ struct DrawerViewCache {
     swarm: swarm::SwarmWorkbenchState,
     stage_upgrades: upgrade::StageUpgradeWorkbench,
     boot_stage_synced: bool,
+    open_app_tabs: Vec<ProjectId>,
+    known_playable_stages: Vec<ProjectId>,
 }
 
 /// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
@@ -246,6 +248,7 @@ pub struct Desk {
     #[upgrade(reset = MergingPatch::Idle)]
     merging_patch: MergingPatch,
     pub review_sabi_panel: ReviewSabiPanel,
+    #[upgrade(reset = StageLens::Empty)]
     pub active_lens: StageLens,
     expanded_worker: ExpandedWorker,
     #[upgrade(reset = StageRectSync::Unsynced)]
@@ -819,7 +822,7 @@ impl Desk {
             open_review: OpenReview::None,
             merging_patch: MergingPatch::Idle,
             review_sabi_panel: ReviewSabiPanel::Closed,
-            active_lens: StageLens::Game,
+            active_lens: StageLens::Empty,
             expanded_worker: ExpandedWorker::None,
             stage_rect_sync: StageRectSync::Unsynced,
             backdrop_visible: true,
@@ -993,7 +996,7 @@ impl Desk {
                 self.drawer_cache.domain_review.reset_for_patch();
                 self.review_sabi_panel.close();
                 if matches!(self.active_lens, StageLens::Review { .. }) {
-                    self.active_lens = StageLens::Game;
+                    self.active_lens = self.fallback_lens_after_close();
                 }
             }
         }
@@ -1019,6 +1022,7 @@ impl Desk {
         }
         self.apply_project_roster(&snapshot.project_roster);
         self.stage_hub = snapshot;
+        self.reconcile_playable_app_tabs(prev_stage, turn)?;
         let next_git_pull = self.active_git_remote().filter(|remote| {
             remote.last_direction == Some(aethereal_bloomery_stage::GitSyncDirection::Pull)
                 && remote.last_bloomery_commit != prev_git_commit

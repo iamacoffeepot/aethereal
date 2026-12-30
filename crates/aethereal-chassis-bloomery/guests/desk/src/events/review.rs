@@ -122,7 +122,8 @@ impl Desk {
         self.file_open_lines.clear();
         self.refresh_file_view_cache();
         if self.active_lens == StageLens::File {
-            self.set_active_lens(StageLens::Game, turn)?;
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
         }
         self.sync_stage_rect(turn)
     }
@@ -206,7 +207,7 @@ impl Desk {
                 self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
             }
             if matches!(self.active_lens, StageLens::Review { .. }) {
-                self.active_lens = StageLens::Game;
+                self.active_lens = self.fallback_lens_after_close();
             }
         } else if self.drawer_cache.domain_review.swarm_review.take().is_some() {
             self.review_lightbox.close();
@@ -241,7 +242,7 @@ impl Desk {
             self.drawer_cache.domain_review.reset_for_patch();
             self.review_sabi_panel.close();
             if matches!(self.active_lens, StageLens::Review { .. }) {
-                self.active_lens = StageLens::Game;
+                self.active_lens = self.fallback_lens_after_close();
             }
             self.refresh_review_view_cache();
         }
