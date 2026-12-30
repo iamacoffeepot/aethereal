@@ -173,6 +173,11 @@ syn = { version = "2", features = ["full"] }
 [profile.dev]
 debug = "line-tables-only"
 
+# Strip debuginfo from third-party dependencies to cut `.rlib` I/O and link time while keeping line tables for
+# workspace crates so stack traces stay clear.
+[profile.dev.package."*"]
+debug = false
+
 # A guest compiles its wasm with Cranelift as it is loaded, in tests too: unoptimized, the echo guest takes seconds to
 # compile, and a loaded test run spends a test's whole wait budget on it. Optimized, it takes a fraction of a second.
 [profile.dev.package.cranelift-assembler-x64]
@@ -244,34 +249,23 @@ lto = "off"
 codegen-units = 16
 
 [workspace.lints.rust]
-# A path the compiler can shorten is written short.
-unused_qualifications = "warn"
-
-[workspace.lints.rustdoc]
-redundant_explicit_links = "warn"
-broken_intra_doc_links = "warn"
-private_intra_doc_links = "warn"
+# Pedantic and nursery lints run in daily hygiene (`cargo xtask check hygiene`), so `#[expect(clippy::...)]`
+# annotations for those lints are intentionally unfulfilled during fast PR clippy; hygiene re-enables
+# `-W unfulfilled_lint_expectations`.
+unfulfilled_lint_expectations = "allow"
 
 [workspace.lints.clippy]
-# Every level here is a merge gate: CI runs clippy with `-D warnings`, so a
-# `warn` fails a pull request as a `deny` does.
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
-
+# Safety and correctness gates enforced on every pull request (`cargo xtask check clippy` runs with `-D warnings`).
+# Style, pedantic, nursery, and rustdoc lints run in the daily hygiene sweep (`cargo xtask check hygiene`).
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
 unwrap_used = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
-# `crate::a::b::Thing` written inline where a `use` would shorten it.
-absolute_paths = "warn"
 undocumented_unsafe_blocks = "deny"
-cloned_instead_of_copied = "deny"
 large_stack_arrays = "deny"
 match_wildcard_for_single_variants = "deny"
-uninlined_format_args = "deny"
-unreadable_literal = "deny"
 # A module with child modules is `foo/mod.rs`; `foo.rs` is a leaf.
 self_named_module_files = "deny"
 

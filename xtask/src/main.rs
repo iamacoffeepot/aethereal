@@ -2,9 +2,9 @@
 //!
 //! ```text
 //! cargo xtask example <example> [--serve [--port <port>]]   one browser example's page, built and served
-//! cargo xtask check [fmt | deny | clippy | browser | test]... [-p <package>]...
-//!                                                           what CI runs; every check when none is named, and the
-//!                                                           tests of the packages named, or of every package
+//! cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...
+//!                                                           what CI runs; core checks when none is named, `-p` narrows
+//!                                                           `clippy` and `test`, and `hygiene` runs the daily sweep
 //! cargo xtask affected [--base <ref>] [--github-output] [--run]
 //!                                                           the packages whose tests a change can fail
 //! cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
@@ -62,7 +62,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let ran = args::parse(env::args().skip(1)).and_then(|command| match command {
         args::Command::Example { name, serving } => example::run(&name, serving),
-        args::Command::Check { jobs, tests } => check::run(&jobs, &tests),
+        args::Command::Check { jobs, scope } => check::run(&jobs, &scope),
         args::Command::Affected(request) => affected::run(&request),
         args::Command::CreateSessionImage(request) => session_image::run(&request),
         args::Command::Secrets(args) => secrets::run(&args),

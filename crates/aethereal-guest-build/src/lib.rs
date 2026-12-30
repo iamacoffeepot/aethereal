@@ -272,11 +272,20 @@ fn should_build_bundled() -> bool {
     env::var_os("CARGO_FEATURE_BUNDLED").is_some() && is_native_target()
 }
 
-/// Writes and returns a valid minimal stub `.wasm` when `AETHEREAL_STUB_BUNDLED_WASM=1` is set for lint-only passes.
+/// Whether `AETHEREAL_STUB_BUNDLED_WASM` value `setting` requests stubbing `package`: `"1"` stubs every package, and a
+/// comma-separated list stubs only the named packages.
+fn should_stub_package(setting: &str, package: &str) -> bool {
+    setting == "1" || setting.split(',').any(|entry| entry.trim() == package)
+}
+
+/// Writes and returns a valid minimal stub `.wasm` when `AETHEREAL_STUB_BUNDLED_WASM` matches this package (`"1"` for
+/// lint-only passes, or a comma-separated list of crate names whose test-only guests are not exercised).
 #[allow(clippy::disallowed_methods, reason = "a build script writes its stub artifact into OUT_DIR")]
 fn stub_wasm_if_requested(label: &str) -> Option<PathBuf> {
     println!("cargo::rerun-if-env-changed=AETHEREAL_STUB_BUNDLED_WASM");
-    if env::var("AETHEREAL_STUB_BUNDLED_WASM").as_deref() != Ok("1") {
+    let setting = env::var("AETHEREAL_STUB_BUNDLED_WASM").ok()?;
+    let package = env::var("CARGO_PKG_NAME").unwrap_or_default();
+    if !should_stub_package(&setting, &package) {
         return None;
     }
 
@@ -351,4 +360,19 @@ fn guest_target_dir(manifest_dir: &Path, subdir: &str) -> PathBuf {
     }
 
     manifest_dir.join("target").join(subdir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_stub_package;
+
+    #[test]
+    fn stub_setting_matches_wildcard_or_named_packages_only() {
+        // Catches a broken list parser that either stubs every crate or misses named test-only guest crates.
+        assert!(should_stub_package("1", "aethereal-chassis-headless"));
+        assert!(should_stub_package("aethereal-chassis-headless,aethereal-ichor-mesh", "aethereal-chassis-headless"));
+        assert!(should_stub_package("aethereal-chassis-headless, aethereal-ichor-mesh", "aethereal-ichor-mesh"));
+        assert!(!should_stub_package("aethereal-chassis-headless", "aethereal-chassis-bloomery"));
+        assert!(!should_stub_package("", "aethereal-chassis-headless"));
+    }
 }

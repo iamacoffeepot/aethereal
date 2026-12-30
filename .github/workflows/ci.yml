@@ -12,10 +12,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request supersedes the run judging the old head.
+# A newer push to the same pull request or branch supersedes the run judging the old head, preventing stacked `main`
+# merges from clogging runners.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,8 +29,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runner: ${{ steps.runner.outputs.label }}
+      run_all: ${{ steps.selection.outputs.run_all }}
+      package_args: ${{ steps.selection.outputs.package_args }}
+      run_browser: ${{ steps.selection.outputs.run_browser }}
     steps:
+      # A pull request's checkout is its merge commit; its first parent, the tip of the branch it merges into, is what
+      # `cargo xtask affected` diffs against, so the checkout holds one commit more.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       # The compiling jobs of a pull request run on a RunsOn spot runner with `sccache: s3`, sharing content-addressed
       # compiler outputs across pull requests in the stack's S3 bucket (`extras=s3-cache` grants the bucket). That
       # runner is paid for, so it serves only a pull request the repository owner pushed from a branch of this
@@ -47,37 +55,33 @@ jobs:
             label="runs-on=${GITHUB_RUN_ID}/runner=8cpu-linux-x64/volume=100gb/extras=s3-cache"
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
-
-  # Each job runs its part of `cargo xtask check` (`xtask/src/check/mod.rs`), the one list of what CI runs, which a bare
-  # `cargo xtask check` runs locally in full.
-  #
-  # The toolchain comes from `rust-toolchain.toml`, never from a channel named
-  # here: `rustup toolchain install` with no argument reads the file, with its
-  # components and targets, so CI and a local run use the same compiler.
-  fmt:
-    name: Format
-    needs: plan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
-      - run: cargo xtask check fmt
-
-  deny:
-    name: Deny
-    needs: plan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          tool: cargo-deny@0.22.2
-      - run: cargo xtask check deny
+          key: xtask-plan
+      # Select affected packages once for Clippy, Test, and conditional Browser host on pull requests. On `push: main`,
+      # run everything and keep the `xtask-plan` cache warm for incoming pull requests.
+      - name: Select affected packages
+        id: selection
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            cargo xtask affected --base HEAD^1 --github-output
+          else
+            cargo build -p xtask
+            echo "run_all=true" >> "$GITHUB_OUTPUT"
+            echo "package_args=" >> "$GITHUB_OUTPUT"
+            echo "run_browser=true" >> "$GITHUB_OUTPUT"
+          fi
 
+  # Each job runs its part of `cargo xtask check` (`xtask/src/check/mod.rs`). Format, `cargo-deny`, pedantic/nursery
+  # lints, and rustdoc run in the daily hygiene workflow (`.github/workflows/hygiene.yml`).
+  #
+  # The toolchain comes from `rust-toolchain.toml`, never from a channel named here: `rustup toolchain install` with no
+  # argument reads the file, with its components and targets, so CI and a local run use the same compiler.
   clippy:
     name: Clippy
     needs: plan
+    if: github.event_name != 'pull_request' || needs.plan.outputs.run_all == 'true' || needs.plan.outputs.package_args != ''
     runs-on: ${{ needs.plan.outputs.runner }}
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
@@ -98,36 +102,26 @@ jobs:
         if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
           key: nasm
-      - run: cargo xtask check clippy
+      - run: cargo xtask check clippy ${{ needs.plan.outputs.package_args }}
       - name: sccache stats
         if: always() && needs.plan.outputs.runner != 'ubuntu-latest'
         run: command -v sccache >/dev/null && sccache --show-stats || true
 
-  # A pull request runs the tests of the packages its change can fail, which `cargo xtask affected` selects
-  # (`xtask/src/affected/`): the packages its changed paths sit in, and every package building on one of them; and,
-  # where it changes a manifest or the lockfile, every member whose build the change to the package graph reaches,
-  # found by comparing the graph at `HEAD^1`, loaded from a temporary worktree of it, with the graph at the head. The
-  # selection is conservative: a path that shapes every build or test (the toolchain, `.cargo/`, `.config/`,
-  # `clippy.toml`, this file, and xtask's files that select or run the suite) runs everything, as do a root manifest
-  # section other than its dependency and member lists, a base graph that cannot be loaded, and a path no package and
-  # no rule claims. Only the tests narrow: Clippy and Browser host compile every package on every pull request.
-  #
-  # A push to `main` runs every test, whatever changed. `main` squash-merges, so it tests the exact tree that landed,
-  # and a package a selection missed fails there: a miss delays a red signal to the merge, never loses it.
+  # A pull request runs the tests of the packages its change can fail, selected in `plan` (`xtask/src/affected/`). A
+  # narrowed selection always holds xtask, whose suite holds the invariants that keep the selection sound. `package_args`
+  # holds only `-p` and package names from the workspace's own list, so its expansion is shell-safe; it is empty when
+  # every test runs and on a push to `main`.
   test:
     name: Test
     needs: plan
+    if: github.event_name != 'pull_request' || needs.plan.outputs.run_all == 'true' || needs.plan.outputs.package_args != ''
     runs-on: ${{ needs.plan.outputs.runner }}
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
         if: needs.plan.outputs.runner != 'ubuntu-latest'
         with:
           sccache: s3
-      # A pull request's checkout is its merge commit; its first parent, the tip of the branch it merges into, is what
-      # the selection diffs against, so the checkout holds one commit more.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - run: rustup toolchain install
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: needs.plan.outputs.runner != 'ubuntu-latest'
@@ -144,20 +138,8 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.146
-      # Its log names the selection, and why: `selected tests=none` is a change that reaches no package, whose tests
-      # the next step then skips.
-      - name: Select affected packages (pull request only)
-        id: affected
-        if: github.event_name == 'pull_request'
-        run: cargo xtask affected --base HEAD^1 --github-output
-      # nextest, then the doctests, which it does not run; nextest reads its profile from `NEXTEST_PROFILE`. A narrowed
-      # selection always holds xtask, whose suite holds the invariants that keep the selection sound: they scan every
-      # package for what the graph cannot see, so a change to any package can break one. `package_args` holds only
-      # `-p` and package names from the workspace's own list, so its expansion is shell-safe; it is empty when every
-      # test runs, and on a push, where the selection step does not run.
       - name: Test
-        if: github.event_name != 'pull_request' || steps.affected.outputs.run_all == 'true' || steps.affected.outputs.package_args != ''
-        run: cargo xtask check test ${{ steps.affected.outputs.package_args }}
+        run: cargo xtask check test ${{ needs.plan.outputs.package_args }}
         env:
           NEXTEST_PROFILE: ci
           # Forbid GPU tests from silently skipping if lavapipe breaks or goes missing on the runner.
@@ -168,12 +150,12 @@ jobs:
         if: always() && needs.plan.outputs.runner != 'ubuntu-latest'
         run: command -v sccache >/dev/null && sccache --show-stats || true
 
-  # ADR-0001: every piece builds for a browser host. In a browser the host
-  # itself is wasm32, so the whole workspace is checked and linted for that
-  # target, not only the guest crates.
+  # ADR-0001: every piece builds for a browser host. Runs on pull requests only when browser chassis, echo guest, or
+  # wasm32 guest-named capability crates are affected; always runs on `push: main` and daily hygiene.
   browser-host:
     name: Browser host
     needs: plan
+    if: github.event_name != 'pull_request' || needs.plan.outputs.run_browser == 'true'
     runs-on: ${{ needs.plan.outputs.runner }}
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
@@ -195,11 +177,11 @@ jobs:
         if: always() && needs.plan.outputs.runner != 'ubuntu-latest'
         run: command -v sccache >/dev/null && sccache --show-stats || true
 
-  # The one verdict to wait on.
+  # The one verdict to wait on. `browser-host` (and all compiling jobs on non-code changes) may be skipped by `plan`.
   ci-pass:
     name: CI pass
     if: always()
-    needs: [plan, fmt, deny, clippy, test, browser-host]
+    needs: [plan, clippy, test, browser-host]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs
@@ -207,4 +189,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          echo "$RESULTS" | jq -e '.plan.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
