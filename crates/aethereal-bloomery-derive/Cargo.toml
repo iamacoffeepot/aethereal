@@ -1,10 +1,10 @@
 [package]
-name = "aethereal-bloomery-reactor-derive"
+name = "aethereal-bloomery-derive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Typed handler macros for aethereal-bloomery-reactor: #[view] and #[reactor] with #[on] dispatch (ADR-0065)"
+description = "Procedural attribute macros for Bloomery guests: #[view], #[reactor] (ADR-0065), and #[stage] (Bloomery ADR-0009)"
 
 [lib]
 proc-macro = true

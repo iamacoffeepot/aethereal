@@ -19,8 +19,8 @@ mod tools;
 mod upgrade;
 mod viewer;
 
+pub use aethereal_bloomery_derive::stage;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
-pub use aethereal_bloomery_stage_derive::stage;
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
