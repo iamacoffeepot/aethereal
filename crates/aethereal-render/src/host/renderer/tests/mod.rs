@@ -3,6 +3,7 @@
 
 mod areas;
 mod bundle;
+mod cache;
 mod compute_headless;
 mod compute_reads;
 mod idle;

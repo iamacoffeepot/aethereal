@@ -66,7 +66,7 @@ pub enum TextureFormat {
 
 /// The texel format of a compute-writable 3D storage texture (`texture_storage_3d<..., write>`). Only formats
 /// guaranteed writable on every WebGPU device are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.storage_texture_3d_format")]
 pub enum StorageTexture3dFormat {
     /// Four 8-bit normalized channels (`rgba8unorm`).

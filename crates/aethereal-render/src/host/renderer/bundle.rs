@@ -1,7 +1,7 @@
 //! Atomic [`CreateBundle`] execution and rollback inside the host [`Renderer`] (ADR-0021, ADR-0025).
 
 use super::frames::ReplacedMain;
-use super::pipelines::{STORAGE_USAGE, compute_pipeline, effect_pipeline, pipeline, upload, validated};
+use super::pipelines::{STORAGE_USAGE, upload};
 use super::render::Told;
 use super::resources::{Instances, Mesh, Uniforms, uploaded, uploaded_3d};
 use super::{Release, Renderer};
@@ -14,16 +14,16 @@ use crate::compute::{ComputeId, CreateCompute};
 use crate::dispatch::{CreateDispatch, Dispatch, DispatchId, DispatchRan, DispatchRefused, Invocations, Runs};
 use crate::effect::{CreateEffect, MadeEffect};
 use crate::frame::{CreateFrame, Does, Frame, FrameId, Framed, PassSpec};
-use crate::host::check::{compute, effect, frame, instances, mesh, placement, program, storage, uniforms};
+use crate::host::check::{frame, instances, mesh, placement, storage, uniforms};
 use crate::instances::{CreateInstances, InstancesId};
 use crate::mesh::{CreateMesh, MeshId};
 use crate::placement::{Bind, Drawn, Join, Place, PlacementId, Resource};
-use crate::program::{CreateProgram, ProgramId, ProgramRefused};
+use crate::program::{CreateProgram, ProgramId};
 use crate::storage::{CreateStorage, CreateZeroedStorage, StorageId};
 use crate::texture::{self, CreateTexture, CreateTexture3d, Texture3dId, TextureId};
 use crate::uniforms::{CreateUniforms, UniformsId};
 use aethereal_actor::{Fault, Level, Turn};
-use aethereal_data::{ActorId, Str};
+use aethereal_data::ActorId;
 
 /// One rollback action recorded as each bundle step succeeds.
 enum UndoStep {
@@ -408,29 +408,16 @@ impl Renderer {
         turn: &mut Turn<'_, Self>,
         execution: &mut Execution,
     ) -> Result<Result<(), BundleRefused>, Fault> {
-        let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.gpu)?.device().limits();
-        let checked = program::source(&bytes).and_then(|wgsl| program::check(create, wgsl, &limits));
-        let wgsl = match checked {
-            Ok(wgsl) => wgsl,
+        let (made, compiled_shader) = match self.build_program(create, turn)? {
+            Ok(built) => built,
             Err(why) => return Ok(Err(BundleRefused::Program(why))),
-        };
-
-        let picking = turn.open(&mut self.kept)?.picker.layout().clone();
-        let gpu = turn.open(&mut self.gpu)?;
-        let made = match validated(gpu.device(), || pipeline(gpu, create, &wgsl, &picking)) {
-            Ok(made) => made,
-            Err(message) => {
-                let refused = ProgramRefused::Invalid { message: Str::from_owned(message) };
-                return Ok(Err(BundleRefused::Program(refused)));
-            }
         };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
         kept.programs.keep(id, maker, made);
 
         let handle = ProgramId { id };
-        execution.compiled_shader = true;
+        execution.compiled_shader |= compiled_shader;
         execution.record_release(BundleOutput::Program(handle), Release::Program(handle));
 
         Ok(Ok(()))
@@ -443,21 +430,9 @@ impl Renderer {
         turn: &mut Turn<'_, Self>,
         execution: &mut Execution,
     ) -> Result<Result<(), BundleRefused>, Fault> {
-        let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.gpu)?.device().limits();
-        let checked = program::source(&bytes).and_then(|wgsl| effect::check(&create, wgsl, &limits).map(|()| wgsl));
-        let wgsl = match checked {
-            Ok(wgsl) => wgsl,
+        let (made, compiled_shader) = match self.build_effect(&create, turn)? {
+            Ok(built) => built,
             Err(why) => return Ok(Err(BundleRefused::Program(why))),
-        };
-
-        let gpu = turn.open(&mut self.gpu)?;
-        let made = match validated(gpu.device(), || effect_pipeline(gpu.device(), &create, wgsl)) {
-            Ok(made) => made,
-            Err(message) => {
-                let refused = ProgramRefused::Invalid { message: Str::from_owned(message) };
-                return Ok(Err(BundleRefused::Program(refused)));
-            }
         };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
@@ -465,7 +440,7 @@ impl Renderer {
 
         let program_id = ProgramId { id };
         let effect = MadeEffect { program: program_id, reads: create.reads };
-        execution.compiled_shader = true;
+        execution.compiled_shader |= compiled_shader;
         execution.record_release(BundleOutput::Effect(effect), Release::Program(program_id));
 
         Ok(Ok(()))
@@ -478,28 +453,16 @@ impl Renderer {
         turn: &mut Turn<'_, Self>,
         execution: &mut Execution,
     ) -> Result<Result<(), BundleRefused>, Fault> {
-        let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.gpu)?.device().limits();
-        let checked = program::source(&bytes).and_then(|wgsl| Ok((wgsl, compute::check(create, wgsl, &limits)?)));
-        let (wgsl, checked) = match checked {
-            Ok(checked) => checked,
+        let (made, compiled_shader) = match self.build_compute(create, turn)? {
+            Ok(built) => built,
             Err(why) => return Ok(Err(BundleRefused::Program(why))),
-        };
-
-        let gpu = turn.open(&mut self.gpu)?;
-        let made = match validated(gpu.device(), || compute_pipeline(gpu.device(), create, wgsl, checked)) {
-            Ok(made) => made,
-            Err(message) => {
-                let refused = ProgramRefused::Invalid { message: Str::from_owned(message) };
-                return Ok(Err(BundleRefused::Program(refused)));
-            }
         };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
         kept.computes.keep(id, maker, made);
 
         let handle = ComputeId { id };
-        execution.compiled_shader = true;
+        execution.compiled_shader |= compiled_shader;
         execution.record_release(BundleOutput::Compute(handle), Release::Compute(handle));
 
         Ok(Ok(()))
