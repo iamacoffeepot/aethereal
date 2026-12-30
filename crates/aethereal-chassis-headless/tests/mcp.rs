@@ -9,7 +9,7 @@ use aethereal_data::{
     ActorPath, Budget, FixedStr, Json, Kind, PathSegment, Plain, Schema, SchemaNodes, Str, fixed, from_bytes,
     from_json, text, to_bytes, to_json,
 };
-use aethereal_files::{Files, ReadTool, WriteTool};
+use aethereal_files::{Files, ListMountsTool, ReadTool, WriteTool};
 use aethereal_http::base64;
 use aethereal_http::stack::{Credentials, Head, Layer, LayerForm, Response, StackSettings, Step};
 use aethereal_link::{
@@ -1403,19 +1403,22 @@ impl Dir {
 
 /// A POST calling `read_file` for `path`.
 fn read_file(path: &'static str) -> Post {
-    read_in("Assets", path)
+    read_in("assets", path)
 }
 
-/// A POST calling `read_file` for `path` in `namespace`.
-fn read_in(namespace: &str, path: &str) -> Post {
-    let arguments = format!("{{\"namespace\":\"{namespace}\",\"path\":\"{path}\"}}");
+/// A POST calling `read_file` for `path` in the mount every host has named `mount`.
+fn read_in(mount: &str, path: &str) -> Post {
+    let arguments = format!("{{\"mount\":{{\"kind\":\"aether.files.{mount}\",\"params\":{{}}}},\"path\":\"{path}\"}}");
 
     call_tool("read_file", &arguments)
 }
 
-/// A POST calling `write_file` to write `text`, a JSON string as written, as the file at `path` in `namespace`.
-fn write_file(namespace: &str, path: &str, text: &str) -> Post {
-    let arguments = format!("{{\"namespace\":\"{namespace}\",\"path\":\"{path}\",\"text\":{text}}}");
+/// A POST calling `write_file` to write `text`, a JSON string as written, as the file at `path` in the mount every host
+/// has named `mount`.
+fn write_file(mount: &str, path: &str, text: &str) -> Post {
+    let arguments = format!(
+        "{{\"mount\":{{\"kind\":\"aether.files.{mount}\",\"params\":{{}}}},\"path\":\"{path}\",\"content\":{{\"Text\":{text}}}}}"
+    );
 
     call_tool("write_file", &arguments)
 }
@@ -1434,7 +1437,7 @@ fn call_tool(name: &'static str, arguments: &str) -> Post {
 
 #[test]
 fn read_tool_answers_a_file_over_mcp_and_says_what_it_could_not_read() -> Result<(), Unheard> {
-    // Catches the tool's decode, hold, ask, and encode each going wrong, a path past the namespace taken, a read that
+    // Catches the tool's decode, hold, ask, and encode each going wrong, a path past the mount taken, a read that
     // ends `Mcp` by answering more than it can read, and a blob answered as text it is not. `large` is past the
     // tool's limit, which a tool that did not hold to it would answer whole. `full` is at it, and catches an engine
     // whose blobs cannot hold the reply under the program's own settings, which answered it `503` with no body.
@@ -1453,18 +1456,30 @@ fn read_tool_answers_a_file_over_mcp_and_says_what_it_could_not_read() -> Result
     }
 
     let read = answered(&mut harness, port, &read_file("a.txt"));
-    assert!(read.body.contains("\"structuredContent\":{\"text\":\"hello \\\"there\\\"\\n\"}"), "{read:?}");
+    let whole = "\"structuredContent\":{\"content\":\"hello \\\"there\\\"\\n\",\"offset_bytes\":\"0\",\
+                 \"bytes_read\":\"14\",\"total_bytes\":\"14\",\"has_more\":false}";
+    assert!(read.body.contains(whole), "{read:?}");
 
     let read = answered(&mut harness, port, &read_file("full.txt"));
     let text = String::from_utf8(full).unwrap_or_default();
     assert_eq!(read.status, 200, "the reply was held: {}", read.status);
-    assert!(read.body.contains(&format!("\"structuredContent\":{{\"text\":\"{text}\"}}")), "the file came back whole");
+    assert!(
+        read.body.contains(&format!("\"structuredContent\":{{\"content\":\"{text}\",")),
+        "the file came back whole"
+    );
+
+    // In Base64 the same file is a third longer, the longest answer the tool gives of plain letters.
+    let arguments =
+        "{\"mount\":{\"kind\":\"aether.files.assets\",\"params\":{}},\"path\":\"full.txt\",\"encoding\":\"Base64\"}";
+    let read = answered(&mut harness, port, &call_tool("read_file", arguments));
+    assert_eq!(read.status, 200, "the reply was held: {}", read.status);
+    assert!(read.body.contains("\"bytes_read\":\"262144\""), "the file came back whole");
 
     let cases = [
         ("missing.txt", "no file is at that path"),
         ("b.bin", "not text"),
         ("large.txt", "too large"),
-        ("../a.txt", "no path"),
+        ("../a.txt", "file path does not conform"),
     ];
     for (path, says) in cases {
         let read = answered(&mut harness, port, &read_file(path));
@@ -1482,36 +1497,39 @@ fn read_tool_answers_a_file_over_mcp_and_says_what_it_could_not_read() -> Result
 #[test]
 fn write_tool_writes_a_save_over_mcp_that_read_file_reads_back() -> Result<(), Unheard> {
     // Catches the write tool's decode, hold, ask, and encode each going wrong, its text written as anything but its
-    // bytes, a write to `Assets` or past the namespace taken, and a write the disk refused answered as done.
+    // bytes, a write to `Assets` or past the mount taken, and a write the disk refused answered as done.
     let assets = Dir::new("write", &[("a.txt", b"an asset")]);
     let save = assets.0.path("save");
     let roots =
         FileRoots { assets: assets.0.setting(), save: save.display().to_string(), readers: 2, ..FileRoots::default() };
-    let program = program().root_with::<Files>(roots).root::<Toolbox<(ReadTool, WriteTool), Mcp>>();
+    let program = program().root_with::<Files>(roots).root::<Toolbox<(ReadTool, WriteTool, ListMountsTool), Mcp>>();
     let mut harness = Harness::of(program)?;
     let port = port_of(&mut harness);
     for _ in 0..16 {
         harness.step();
     }
 
-    let written = answered(&mut harness, port, &write_file("Save", "slots/game.sav", "\"hello \\\"there\\\"\\n\""));
-    assert!(written.body.contains("\"structuredContent\":{}"), "{written:?}");
+    let written = answered(&mut harness, port, &write_file("save", "slots/game.sav", "\"hello \\\"there\\\"\\n\""));
+    assert!(written.body.contains("\"structuredContent\":{\"bytes_written\":\"14\"}"), "{written:?}");
     assert_eq!(fs::read(save.join("slots/game.sav")).ok(), Some(b"hello \"there\"\n".to_vec()));
-    let read = answered(&mut harness, port, &read_in("Save", "slots/game.sav"));
-    assert!(read.body.contains("\"structuredContent\":{\"text\":\"hello \\\"there\\\"\\n\"}"), "{read:?}");
+    let read = answered(&mut harness, port, &read_in("save", "slots/game.sav"));
+    assert!(read.body.contains("\"structuredContent\":{\"content\":\"hello \\\"there\\\"\\n\","), "{read:?}");
 
     let cases = [
-        ("Assets", "a.txt", "read-only"),
-        ("Save", "../a.txt", "file path does not conform"),
-        ("Save", "slots/game.sav/inner.sav", "could not be written"),
+        ("assets", "a.txt", "read-only"),
+        ("save", "../a.txt", "file path does not conform"),
+        ("save", "slots/game.sav/inner.sav", "could not be written"),
     ];
-    for (namespace, path, says) in cases {
-        let written = answered(&mut harness, port, &write_file(namespace, path, "\"over\""));
+    for (mount, path, says) in cases {
+        let written = answered(&mut harness, port, &write_file(mount, path, "\"over\""));
 
         assert!(written.body.contains(says), "{path}: {written:?}");
         assert!(written.body.contains("\"isError\":true"), "{path}: {written:?}");
     }
     assert_eq!(fs::read(assets.0.path("a.txt")).ok(), Some(b"an asset".to_vec()));
+
+    let mounts = answered(&mut harness, port, &call_tool("list_mounts", "{}"));
+    assert!(mounts.body.contains("\"name\":\"aether.files.save\""), "{mounts:?}");
 
     let listed = answered(&mut harness, port, &Post::of(Rpc::List));
     assert!(listed.body.contains("\"name\":\"write_file\""), "{listed:?}");
