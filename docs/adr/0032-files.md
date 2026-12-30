@@ -182,7 +182,32 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 - **A directory is never removed.** A path naming one is answered `Missing`, as a read of it is, and the directories a removed file's path named are left as they are.
 - **Natively,** `Directories` removes the file on its own threads, the path itself and never what a link there points at, and syncs the directory it was in before it answers, so the removal outlasts a crash, as a write's rename does. **In a browser,** `Fetching` finds the file's handle in OPFS, so a directory of that name is `Missing`, and removes it from its directory with `removeEntry`; a browser that refuses its storage answers `Unavailable`, as it does a write. Both hosts remove, so neither answers `Unavailable` for want of a way to.
 
-**This record builds reading the files a program ships with, whole or a range at a time, stating a file, listing its modules, listing the files that are written, and removing a file that is written.** What comes after, each its own piece:
+**A set of files is named by a `Mount`, and an actor may serve one.** A namespace is a name the engine fixes and a host's storage backs, so files kept anywhere else, such as a branch of a journal, or whatever a guest brings, have no name `Files` takes. A `Mount` is a kind and a target, a value of that kind, so what serves a set of files defines its name as its own type, and one kind names as many sets as it has targets:
+
+```rust
+#[kind(name = "aether.files.assets")] pub struct Assets;   // and `Save`, `Code`, `Cache`: each namespace is one mount
+#[kind(name = "example.bucket")] pub struct Bucket { pub name: Str }   // any crate's own
+
+let mount = Mount::of(&Bucket { name })?;                  // `mount.decode::<Bucket>(&mut budget)` reads it back
+turn.to(files).ask(&MountRead { mount, path }, &Loading { tile })?;
+
+#[protocol(MountRead(answers = FileRead), MountWrite(answers = FileWritten), ..)]
+pub struct FileMount;                                      // what an actor that serves a kind of mount speaks
+
+turn.to(files).ask(&RegisterMount::of::<Bucket>(capabilities, me.protocol()), &Mounting)?;
+pub enum MountRegistered { Registered, AlreadyRegistered }
+```
+
+- **`Files` holds the table of mounts, by kind.** An actor that speaks `FileMount` is registered for a kind with a `RegisterMount`, as a tool's worker is offered to its holder (ADR-0037), with the kind's name, its schema, and what its mounts allow, all of which `ListMounts` answers. A kind has one handler: a second is `AlreadyRegistered`, and an `UnregisterMount` names the handler it takes the kind from, so one naming any other is `NotOwner` and changes nothing.
+- **Each request of a namespace has one of a mount beside it,** `MountRead` beside `ReadFile` and so on, answered in the same kinds. `Files` asks the handler the same request it was asked, so what an actor asks of `Files` and what `Files` asks of a mount are one vocabulary. A staged write's steps are asked of the handler by number (ADR-0039).
+- **`Files` checks, and the handler serves.** What a mount does not allow (`MountCapabilities { writable, listable, list_entries }`) is answered `ReadOnly` or `NotListed` in the turn that asks, and the handler is asked nothing. A mount of a kind no handler is registered for is `Unavailable`, unless it is a namespace's, which the host's storage still serves.
+- **A file is its mount and its path,** by which `Files` runs its changes one at a time (ADR-0039), so two buckets' files at one path never wait on each other, and a write that names `Save` as a namespace and one that names it as a mount are changes of one file. A change is asked of a handler due `Never`, whatever its asker's deadline (ADR-0041), as a job is: the next change waits until the handler has done the one before it, not until its asker gave up.
+- **`Files` watches each handler,** and once it ends forgets every kind it served. What was asked of it the engine answers, as a request of an actor that ended (ADR-0017), so its asker is answered `Failed`, and a change waiting its turn is refused. An `UnregisterMount` refuses the changes waiting as `Unavailable`, and leaves those asked of the handler to it.
+- **A target's bytes cross inline,** where a byte vector does not (ADR-0042): a target is a name, compared and ordered to find a file's changes, and a blob is neither plain data nor compared by what it holds. It is a few bytes, never a file's contents, which are a blob in every request.
+
+**The host's storage is on its way out.** A request of a namespace is looked up in the table first, as its mount, and only a namespace no handler is registered for runs through `Storage`, by a job, as the rest of this record says. The hosts' storages become handlers of the namespaces' mounts next, and `Storage` and its jobs go with that; then callers name a `Mount` where they name a `Namespace`, and `Namespace` goes too.
+
+**This record builds reading the files a program ships with, whole or a range at a time, stating a file, listing its modules, listing the files that are written, removing a file that is written, and serving a mount from an actor.** What comes after, each its own piece:
 
 - **Saving**, in the namespaces `Save` (built by ADR-0039) and `Config`, which are written: a directory natively, written whole by writing a sibling and renaming it over the file, and OPFS in a browser, whose writable stream replaces a file whole as it is closed. A browser that refuses its storage, as a private window or a sandboxed frame may, answers `Unavailable`.
 - **Listing `Assets`**: a browser lists it from a manifest of the files the program ships, written when the page is built.
@@ -200,11 +225,15 @@ pub enum Unremoved { Missing, ReadOnly, Unavailable, Failed }
 - A host makes its runners once its roots have bootstrapped (ADR-0029), so they are made with the storage the roots served, and no runner changes after it is made.
 - Two engines on one host share nothing through `Files`: each reads its namespaces' roots, and two that write one file write it as two programs would.
 - A listing of written files costs a walk of the tree beneath its prefix, and a browser's a promise for each directory's handles and each file it reads the size of; an actor lists beneath the prefix it needs, not the whole namespace.
+- A new place to keep files is an actor that speaks `FileMount`, in the crate that owns the place: `Files`, its callers, and the hosts are unchanged. A request of one costs an ask more than the storage's job did.
+- A handler that never answers a change holds back the changes of that file asked after it, until it ends, as a storage that never answers does.
 - An actor keeps its files whole through `Files`, writing, reading, listing, and removing them, and needs no job of its own that reaches the disk: one that did would lose the order `Files` keeps among a file's changes, and put host file code in an actor's crate.
 - A browser's assets are fetched relative to the page, so a page served beside its assets, an artifact among them, reads them with no setting.
 
 ## Alternatives considered
 
+- **A variant of `Namespace` for each new place.** Every place files are kept would be an edit to `aethereal-files`, and a place with many sets of files, as a journal has branches, has no one variant to be.
+- **Callers asking a mount's actor directly.** One hop fewer, but each handler would check what its mount allows and order a file's changes for itself, and a caller would need to find the actor that serves each mount.
 - **A capability with a controller and a source** (ADR-0019: `Controller`, `Requests`): `Files` pushes each read to the host, and the host's storage brings each result back on a feed. It is how windows are made, but a window is a resource the host makes, and a read is bytes in and bytes out. It would write again, in each host, what jobs already give: running work off the steps, holding it in flight, and answering it.
 - **A stat as a range of no bytes,** `ReadRange { bytes: 0, .. }`, whose answer already says the file's total. It would say no time of change, and a browser whose server serves no ranges would fetch the whole file to learn its size.
 - **A prefix on `ListFiles`, with each path's size and time in `FilesListed`.** One request for both listings, but `Code`'s would ignore the prefix, and a browser's, read from a manifest, would have no size or time to answer.

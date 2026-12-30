@@ -1,6 +1,6 @@
 //! What an actor asks to write a file in parts, and what it is answered (ADR-0039).
 
-use crate::{Namespace, Staged};
+use crate::{Mount, Namespace, Staged};
 use aethereal_actor::{ActorRef, Bytes};
 use aethereal_data::{Bound, FilePath, Plain};
 
@@ -16,7 +16,19 @@ pub struct OpenStaged {
     pub path: FilePath,
 }
 
-/// What became of an [`OpenStaged`]: a staged write open, or why not. Each host answers in it the same way.
+/// Open a staged write of the file at `path` in `mount`: asked of [`Files`](crate::Files), as an [`OpenStaged`] is, and
+/// answered a [`StagedOpened`].
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.open_staged_mount")]
+pub struct OpenStagedMount {
+    /// The mount the file is in.
+    pub mount: Mount,
+    /// Where it is in the mount.
+    pub path: FilePath,
+}
+
+/// What became of an [`OpenStaged`] or an [`OpenStagedMount`]: a staged write open, or why not. Each host answers in it
+/// the same way.
 #[derive(Debug, PartialEq, Eq, Bound)]
 #[kind(name = "aether.files.staged_opened")]
 pub enum StagedOpened {
@@ -26,7 +38,7 @@ pub enum StagedOpened {
         /// The staged write.
         staged: ActorRef<Staged>,
     },
-    /// The namespace is not written, as `Assets` is not. Answered in the turn that asks, with no job run.
+    /// The namespace or the mount is not written, as `Assets` is not. Answered with nothing run.
     ReadOnly,
     /// The host has nowhere to write it.
     Unavailable,
