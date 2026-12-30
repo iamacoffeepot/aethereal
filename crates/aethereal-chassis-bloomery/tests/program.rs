@@ -12,6 +12,7 @@ use aethereal_bloomery_program::{
     BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
     Memoized, Program, ProgramManifest, ProgramRef, Requested, SECTION_NAME, Transition, read_manifest, section,
 };
+use aethereal_chassis_bloomery::host::{NativeDriver, NativeJournal};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
@@ -55,10 +56,7 @@ fn engine(dir: &Dir, driver: DriverSettings) -> Result<Harness<Headless>, Unhear
 /// and started.
 fn engine_on(dir: &Dir, driver: DriverSettings, sized: EngineSettings) -> Result<Harness<Headless>, Unheard> {
     Harness::of(
-        Headless::program()
-            .with_engine(sized)
-            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
-            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver),
+        Headless::program().with_engine(sized).root_by::<NativeJournal>(dir.settings()).root_by::<NativeDriver>(driver),
     )
 }
 

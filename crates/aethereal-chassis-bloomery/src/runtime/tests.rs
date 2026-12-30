@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
 use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed, bloomery_agy_profile};
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::Acp;
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_actor::{Answered, Fault, Tick, Turn, actor, path};
@@ -114,19 +115,19 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         .root::<Tls>()
         .root::<Http>()
         .root::<Secrets>()
-        .root_by::<crate::host::NativeJournal>(runtime.journal)
+        .root_by::<NativeJournal>(runtime.journal)
         .root_with::<Wasi>(runtime.wasi)
         .root_with::<BuildDriver>(runtime.build)
         .root_with::<SabiSeed>(runtime.sabi)
-        .root_by::<crate::host::NativeDriver>(runtime.driver)
-        .root_by::<crate::host::NativeReactors>(runtime.reactors)
+        .root_by::<NativeDriver>(runtime.driver)
+        .root_by::<NativeReactors>(runtime.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
         .root::<LibraryEffects>()
         .root::<Processes>()
         .root_with::<Acp>(runtime.acp)
         .root::<Mcp>()
-        .root_by::<crate::host::NativeAcpSessions>(runtime.acp_sessions)
+        .root_by::<NativeAcpSessions>(runtime.acp_sessions)
         .root_with::<AcpStack>(runtime.acp_stack);
     let flags = program.flag_table();
 
@@ -196,16 +197,16 @@ fn embedded(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
         .root::<Tls>()
         .root::<Http>()
         .root::<Secrets>()
-        .root_by::<crate::host::NativeJournal>(runtime.journal)
-        .root_by_default::<crate::host::NativeDriver>()
-        .root_by::<crate::host::NativeReactors>(runtime.reactors)
+        .root_by::<NativeJournal>(runtime.journal)
+        .root_by_default::<NativeDriver>()
+        .root_by::<NativeReactors>(runtime.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
         .root::<LibraryEffects>()
         .root::<Processes>()
         .root_with::<Acp>(runtime.acp)
         .root::<Mcp>()
-        .root_by::<crate::host::NativeAcpSessions>(runtime.acp_sessions)
+        .root_by::<NativeAcpSessions>(runtime.acp_sessions)
         .root_with::<AcpStack>(runtime.acp_stack);
 
     Harness::of(program)
@@ -228,16 +229,16 @@ fn standalone(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
         .root::<Tls>()
         .root::<Http>()
         .root::<Secrets>()
-        .root_by::<crate::host::NativeJournal>(runtime.journal)
-        .root_by_default::<crate::host::NativeDriver>()
-        .root_by::<crate::host::NativeReactors>(runtime.reactors)
+        .root_by::<NativeJournal>(runtime.journal)
+        .root_by_default::<NativeDriver>()
+        .root_by::<NativeReactors>(runtime.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
         .root::<LibraryEffects>()
         .root::<Processes>()
         .root_with::<Acp>(runtime.acp)
         .root::<Mcp>()
-        .root_by::<crate::host::NativeAcpSessions>(runtime.acp_sessions)
+        .root_by::<NativeAcpSessions>(runtime.acp_sessions)
         .root_with::<AcpStack>(runtime.acp_stack)
         .root_with::<Link>(link);
 
@@ -3132,19 +3133,19 @@ fn bloomery_desktop_program_includes_audio_root_flags_without_collision() {
         .root::<Tls>()
         .root::<Http>()
         .root::<Secrets>()
-        .root_by::<crate::host::NativeJournal>(runtime.journal)
+        .root_by::<NativeJournal>(runtime.journal)
         .root_with::<Wasi>(runtime.wasi)
         .root_with::<BuildDriver>(runtime.build)
         .root_with::<SabiSeed>(runtime.sabi)
-        .root_by::<crate::host::NativeDriver>(runtime.driver)
-        .root_by::<crate::host::NativeReactors>(runtime.reactors)
+        .root_by::<NativeDriver>(runtime.driver)
+        .root_by::<NativeReactors>(runtime.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
         .root::<LibraryEffects>()
         .root::<Processes>()
         .root_with::<Acp>(runtime.acp)
         .root::<Mcp>()
-        .root_by::<crate::host::NativeAcpSessions>(runtime.acp_sessions)
+        .root_by::<NativeAcpSessions>(runtime.acp_sessions)
         .root_with::<AcpStack>(runtime.acp_stack);
 
     let flags = program.flag_table();

@@ -18,6 +18,7 @@ use aethereal_data::{
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process;
 
 /// Current on-disk JSON schema version for `viewer-prefs.json`.
 pub const VIEWER_PREFS_FORMAT_VERSION: u32 = 1;
@@ -260,7 +261,7 @@ impl ViewerPrefsStore {
 
 fn temp_sibling_path(path: &Path) -> PathBuf {
     let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("viewer-prefs.json");
-    let temp_name = format!("{file_name}.tmp.{}", std::process::id());
+    let temp_name = format!("{file_name}.tmp.{}", process::id());
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
         _ => PathBuf::from(temp_name),

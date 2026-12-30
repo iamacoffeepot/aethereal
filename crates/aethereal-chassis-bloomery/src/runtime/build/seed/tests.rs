@@ -1,6 +1,7 @@
 //! What a seed reads from Sabi's layouts, and what it lays down.
 
 use super::*;
+use crate::host::NativeJournal;
 use aethereal_actor::{Entry as LogEntry, Seated};
 use aethereal_bloomery_build::lay_base;
 use aethereal_bloomery_journal::JournalSettings;
@@ -358,8 +359,7 @@ fn freshness_with_a_source_directory_checks_the_abi_before_the_crates() {
 /// What the freshness checker logs of `base` when [`SabiSeed`] is asked to check it against `source`.
 fn checker_log(base: &PackedBase, source: FreshnessSource) -> Result<Vec<(Level, String)>, Unheard> {
     let journal = JournalSettings { root: base.0.named("journal"), ..JournalSettings::default() };
-    let program =
-        Headless::program().root_by::<crate::host::NativeJournal>(journal).root_with::<SabiSeed>(base.settings());
+    let program = Headless::program().root_by::<NativeJournal>(journal).root_with::<SabiSeed>(base.settings());
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     let seed = harness.root::<SabiSeed>();

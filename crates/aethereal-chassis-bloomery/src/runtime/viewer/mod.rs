@@ -51,6 +51,7 @@ use aethereal_ui::{
     BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinName, PinScreen, UnpinScreen,
 };
 use core::marker::PhantomData;
+use core::mem;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1179,7 +1180,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.scanning_heads = false;
         let Answered::Yes(EntriesRead::Read { entries: entries_blob, head }) = answered else {
             self.state.initial_head_scan_done = true;
-            let queued = core::mem::take(&mut self.state.queued_opens);
+            let queued = mem::take(&mut self.state.queued_opens);
             for job in queued {
                 self.begin_inspect(job, turn)?;
             }
@@ -1206,7 +1207,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         }
 
         self.state.initial_head_scan_done = true;
-        let queued = core::mem::take(&mut self.state.queued_opens);
+        let queued = mem::take(&mut self.state.queued_opens);
         for job in queued {
             self.begin_inspect(job, turn)?;
         }

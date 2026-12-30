@@ -10,7 +10,10 @@ use super::{click_at, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::styles::FILE_STAGE_HEADER_HEIGHT_PIXELS;
+use aethereal_bloomery_desk::pins::{Anchor, HeldPin};
+use aethereal_bloomery_desk::styles::{
+    FILE_STAGE_HEADER_HEIGHT_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS,
+};
 use aethereal_bloomery_desk::viewer::{
     format_hex_dump_lines, format_viewer_kind, format_viewer_matcher, format_viewer_scope,
 };
@@ -30,6 +33,7 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{
     InspectScreen, KeyPath, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected,
 };
+use std::slice;
 
 fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
     Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
@@ -488,8 +492,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     assert!(!harness.state(desk)?.show_file_hex_view());
     let actor_stage_rect = harness.state(desk)?.computed_stage_rect().expect("actor stage rect");
     let expected_header_inset = FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0;
-    let base_top_y = aethereal_bloomery_desk::styles::TITLEBAR_HEIGHT_PIXELS
-        + aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
+    let base_top_y = TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS;
     assert!(
         (actor_stage_rect.y - (base_top_y + expected_header_inset)).abs() < 0.5,
         "actor file viewer must inset stage rect y by header+rim ({expected_header_inset}px): base={base_top_y}, actor={}",
@@ -618,7 +621,7 @@ fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety()
         &Str::from_static("Soften the glass sheen at :pin_1:"),
         Vec2::new(1440.0, 900.0),
         &[],
-        std::slice::from_ref(&pin),
+        slice::from_ref(&pin),
         &[],
         &pin_viewers,
         &[],
@@ -646,9 +649,9 @@ fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety()
     );
 
     // Verify `pin_chip_preview` renders `PinContext.summary` as tooltip title and path+coords as detail.
-    let held = aethereal_bloomery_desk::pins::HeldPin {
+    let held = HeldPin {
         pin,
-        anchor: aethereal_bloomery_desk::pins::Anchor::Loose,
+        anchor: Anchor::Loose,
         source: None,
         snippet: None,
         viewer: Some(pin_viewers[0].viewer.clone()),

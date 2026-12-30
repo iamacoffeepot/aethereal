@@ -11,6 +11,7 @@
 
 use super::seed::tests::{bundle, gzip, prebuilt, sysroot};
 use super::{BuildTools, SabiSeed, SabiSeedSettings, SeedOutcome, SeedStage};
+use crate::host::{NativeJournal, NativeReactors};
 use crate::runtime::SourceTools;
 use crate::runtime::release::bundled_views_wasm;
 use aethereal_actor::{ActorRef, Answered};
@@ -368,11 +369,11 @@ fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unhear
             .with_guests(Arc::new(Runtime::default()))
             .root_with::<Files>(dir.roots())
             .root::<Library>()
-            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by::<NativeJournal>(journal)
             .root_with::<Wasi>(WasiSettings::default())
             .root_with::<BuildDriver>(BuildDriverSettings::default())
             .root_with::<SabiSeed>(seed)
-            .root_by::<crate::host::NativeReactors>(reactors)
+            .root_by::<NativeReactors>(reactors)
             .root::<Tools>()
             .root::<Toolbox<(BuildTools, SourceTools), Tools>>(),
     )

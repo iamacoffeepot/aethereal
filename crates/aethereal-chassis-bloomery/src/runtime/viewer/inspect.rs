@@ -10,6 +10,7 @@ use aethereal_bloomery_bundle::{BloomManifest, BloomViewerMatcher};
 use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher, ViewerOrigin, ViewerSpec};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Budget, JsonView, KIND_PREFIX_BYTES, KindKey, KindName, Plain, Str, peek_kind, read_json, text};
+use core::str;
 use std::collections::BTreeSet;
 
 /// Maximum prefix bytes inspected when sniffing whether a file blob is valid UTF-8 text vs binary.
@@ -80,7 +81,7 @@ pub fn inspect_asset_json(bytes: &[u8]) -> Option<AssetBundleKind> {
     if bytes.is_empty() || bytes.len() > MAX_ASSET_JSON_BYTES {
         return None;
     }
-    let text = core::str::from_utf8(bytes).ok()?;
+    let text = str::from_utf8(bytes).ok()?;
     let mut budget = Budget::new(ASSET_JSON_BUDGET_BYTES);
     let tree = read_json(text, &mut budget).ok()?;
     let root = JsonView::root(&tree);
@@ -101,7 +102,7 @@ pub fn inspect_bloom_toml(bytes: &[u8]) -> Option<RunnableAppSpec> {
     if bytes.is_empty() || bytes.len() > MAX_BLOOM_MANIFEST_BYTES {
         return None;
     }
-    let raw = core::str::from_utf8(bytes).ok()?;
+    let raw = str::from_utf8(bytes).ok()?;
     let manifest = parse_bloom_toml(raw).ok()?;
     let label = if manifest.title.is_empty() {
         Str::from_static("App")
@@ -174,7 +175,7 @@ pub fn sniff_utf8_text(bytes: &[u8]) -> bool {
     if prefix.contains(&0) {
         return false;
     }
-    match core::str::from_utf8(prefix) {
+    match str::from_utf8(prefix) {
         Ok(_) => true,
         Err(error) => prefix_len < bytes.len() && error.error_len().is_none(),
     }

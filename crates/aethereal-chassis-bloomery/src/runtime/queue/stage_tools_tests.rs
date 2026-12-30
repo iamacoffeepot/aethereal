@@ -2,6 +2,7 @@
 //! `StageBus` -> `QueueBridge` -> `AcpSessions` -> `AcpSession` -> `Mcp` -> live stage actors.
 
 use super::QueueBridge;
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{
     Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
@@ -194,13 +195,13 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Scratch)
             .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
             .root::<Tools>()
             .root::<Tcp>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
-            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by::<NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
-            .root_by::<crate::host::NativeAcpSessions>(acp_sessions)
+            .root_by::<NativeAcpSessions>(acp_sessions)
             .root_with::<AcpStack>(acp_stack_defaults())
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>(),

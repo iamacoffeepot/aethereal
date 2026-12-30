@@ -43,6 +43,7 @@ mod native {
     use aethereal_bloomery_reactor::ReactorSettings;
     use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
     use aethereal_bloomery_tree::git::remote::GitRemote;
+    use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, ReactorTools,
@@ -245,20 +246,20 @@ mod native {
             .root::<Tls>()
             .root::<Http>()
             .root::<Secrets>()
-            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(runtime.journal)
+            .root_by::<NativeJournal>(runtime.journal)
             .root::<GitRemote>()
             .root_with::<Wasi>(runtime.wasi)
             .root_with::<BuildDriver>(runtime.build)
             .root_with::<SabiSeed>(runtime.sabi)
-            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(runtime.driver)
-            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(runtime.reactors)
+            .root_by::<NativeDriver>(runtime.driver)
+            .root_by::<NativeReactors>(runtime.reactors)
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
             .root::<Processes>()
             .root_with::<Acp>(runtime.acp)
             .root::<Mcp>()
-            .root_by::<aethereal_chassis_bloomery::host::NativeAcpSessions>(runtime.acp_sessions)
+            .root_by::<NativeAcpSessions>(runtime.acp_sessions)
             .root_with::<AcpStack>(runtime.acp_stack)
             .root_with::<Link>(link)
             .root::<StageBus>()

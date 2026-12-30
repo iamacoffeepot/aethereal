@@ -1,7 +1,7 @@
 //! Right-side Studio drawer: worker & patch queue, diff review surface, and workspace file browser for [`Desk`].
 
 use crate::Desk;
-use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
+use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileDiffMode, OpenFileTab, OpenFileTabId};
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
     FileTreeRowAction, OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens,
@@ -307,7 +307,7 @@ impl Desk {
                 self.file_branch.clone(),
                 fallback_lines,
                 None,
-                crate::desk_state::OpenFileDiffMode::File,
+                OpenFileDiffMode::File,
                 turn,
             );
         }

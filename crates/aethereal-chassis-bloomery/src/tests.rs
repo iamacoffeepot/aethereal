@@ -1,6 +1,7 @@
 //! Bloomery's void and desk run in a stepped test harness (ADR-0036): native state/layout tests via a small test host,
 //! plus a real Wasmtime test proving `CorkBoard<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
 
+use crate::host::{WasmExecutor, WasmReactorExecutor, WasmViewExecutor};
 use crate::{Desk, StageBus, VoidBackdrop};
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
 use aethereal_actor::{Requests, Service};
@@ -261,8 +262,7 @@ impl Bootstrap<Bench> for aethereal_bloomery_program::Driver {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        let executor =
-            crate::host::WasmExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let executor = WasmExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
         let compiler = cx.hand(aethereal_bloomery_program::ProgramCompiler::new(Arc::new(executor)));
         cx.begin(&(), config.with_compiler(compiler))?;
 
@@ -282,10 +282,9 @@ impl Bootstrap<Bench> for aethereal_bloomery_reactor::Reactors {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        let views = crate::host::WasmViewExecutor::new(&settings)
-            .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
-        let reactors = crate::host::WasmReactorExecutor::new(&settings)
-            .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let views = WasmViewExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let reactors =
+            WasmReactorExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
         let views = cx.hand(aethereal_bloomery_reactor::ViewCompiler::new(Arc::new(views)));
         let reactors = cx.hand(aethereal_bloomery_reactor::ReactorCompiler::new(Arc::new(reactors)));
         cx.begin(&(), config.with_compilers(views, reactors))?;

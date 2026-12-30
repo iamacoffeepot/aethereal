@@ -8,6 +8,7 @@ use aethereal_bloomery_journal::{
     Heads, Journal, JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref,
     SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text,
 };
+use aethereal_chassis_bloomery::host::NativeJournal;
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{
@@ -81,7 +82,7 @@ impl Dir {
 
 /// A program holding the journal, kept in `dir`, built and started.
 fn journal(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
-    Harness::of(Headless::program().root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings()))
+    Harness::of(Headless::program().root_by::<NativeJournal>(dir.settings()))
 }
 
 /// What the journal answers when asked its head: no answer when it did not open.
@@ -534,8 +535,7 @@ fn journal_sync_full_commits_small_and_large_artifacts_and_reopens() -> Result<(
     assert!(dir.blob(large_blob.digest()).exists(), "large blob spills to blobs/ under Full sync");
     drop(harness);
 
-    let mut harness =
-        Harness::of(Headless::program().root_by::<aethereal_chassis_bloomery::host::NativeJournal>(settings))?;
+    let mut harness = Harness::of(Headless::program().root_by::<NativeJournal>(settings))?;
     assert_eq!(head(&mut harness)?, Seq::new(2));
     assert_eq!(artifact(&mut harness, small_blob.digest())?, found(&Blob(b"strict-small".to_vec())));
     assert_eq!(artifact(&mut harness, large_blob.digest())?, found(&Blob(large)));

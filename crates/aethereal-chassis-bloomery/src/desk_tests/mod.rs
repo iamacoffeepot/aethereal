@@ -19,7 +19,7 @@ mod viewer;
 use crate::Desk;
 use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};
 use aethereal_actor::ActorRef;
-use aethereal_bloomery_desk::styles::HERO_STAMP;
+use aethereal_bloomery_desk::styles::{FILE_STAGE_HEADER_HEIGHT_PIXELS, HERO_STAMP};
 use aethereal_bloomery_desk::tool_group::ToolCall;
 use aethereal_bloomery_desk::{
     Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FilesPaneNode, LensStripNode,
@@ -774,7 +774,7 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     assert!(!initial.active_stage_paused());
     assert_eq!(initial.theme(), WorkbenchTheme::Sumi);
     assert!(initial.show_stage_lens_strip(), "always-on Manila Folder Lens Strip on project stages");
-    let app_header_h = aethereal_bloomery_desk::styles::FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0;
+    let app_header_h = FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0;
     assert_eq!(
         initial.computed_stage_rect(),
         Some(StageRect {

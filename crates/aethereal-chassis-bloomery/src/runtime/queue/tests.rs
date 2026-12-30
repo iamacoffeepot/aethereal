@@ -2,6 +2,7 @@
 //! cleanliness checking against `engine/main`, and `StageBus` queue action synchronization.
 
 use super::QueueBridge;
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
@@ -97,13 +98,13 @@ fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, Scratch), Unhear
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
-            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by::<NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root::<Acp>()
             .root::<Mcp>()
-            .root_by_default::<crate::host::NativeAcpSessions>()
+            .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>()
             .root::<Observer>(),
@@ -498,13 +499,13 @@ fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, Scratch),
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_by::<crate::host::NativeJournal>(journal)
-            .root_by_default::<crate::host::NativeDriver>()
-            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root_by::<NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root::<Acp>()
             .root::<Mcp>()
-            .root_by_default::<crate::host::NativeAcpSessions>()
+            .root_by_default::<NativeAcpSessions>()
             .root::<StageBus>()
             .root::<ReviewToolHost>()
             .root::<Toolbox<(QueueBridge,), Tools>>()

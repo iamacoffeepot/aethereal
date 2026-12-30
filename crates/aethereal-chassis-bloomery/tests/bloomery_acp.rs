@@ -34,6 +34,7 @@ use aethereal_bloomery_reactor::{
 };
 use aethereal_bloomery_tree::programs::{EditFile, EditFileInput, EditFileOutput, ReadFile, ReadFileInput};
 use aethereal_bloomery_tree::{Name, Node, Tree};
+use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
@@ -637,14 +638,14 @@ fn engine(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 20, ..EngineSettings::default() })
-            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
-            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver)
-            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(reactors)
+            .root_by::<NativeJournal>(dir.settings())
+            .root_by::<NativeDriver>(driver)
+            .root_by::<NativeReactors>(reactors)
             .root::<Tcp>()
             .root_with::<Processes>(ProcessesSettings { kill_after_millis: 60_000 })
             .root_with::<Acp>(profiles)
             .root::<Mcp>()
-            .root_by::<aethereal_chassis_bloomery::host::NativeAcpSessions>(AcpSessionsSettings::default())
+            .root_by::<NativeAcpSessions>(AcpSessionsSettings::default())
             .root_with::<AcpStack>(defaults()),
     )
 }

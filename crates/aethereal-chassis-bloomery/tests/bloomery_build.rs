@@ -20,6 +20,7 @@ use aethereal_bloomery_journal::{
     ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_tree::{Name, Node, Tree, TreePath};
+use aethereal_chassis_bloomery::host::NativeJournal;
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
@@ -342,7 +343,7 @@ fn engine(dir: &Dir) -> Result<Harness<Headless>, Unheard> {
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 28, blob_bytes: 1 << 30, ..EngineSettings::default() })
-            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.settings())
+            .root_by::<NativeJournal>(dir.settings())
             .root_with::<Wasi>(wasi)
             .root_with::<BuildDriver>(driver),
     )

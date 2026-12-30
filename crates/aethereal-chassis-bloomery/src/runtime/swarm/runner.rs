@@ -3,6 +3,7 @@
 //!
 //! Compiles and executes without any desktop display, window, or GPU surface.
 
+use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use crate::runtime::release::bundled_programs_wasm;
 use crate::runtime::swarm::federation::pinned_mount_to_branch_link;
 use crate::runtime::swarm::{
@@ -392,11 +393,11 @@ fn boot_headless_harness(opts: &RunnerOptions) -> Result<Harness<Headless>, Stri
             .root::<Secrets>()
             .root::<Http>()
             .root::<Processes>()
-            .root_by::<crate::host::NativeJournal>(journal_settings)
-            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<NativeJournal>(journal_settings)
+            .root_by_default::<NativeDriver>()
             .root::<Mcp>()
             .root_with::<Acp>(AcpSettings::default())
-            .root_by::<crate::host::NativeAcpSessions>(acp_sessions_settings)
+            .root_by::<NativeAcpSessions>(acp_sessions_settings)
             .root::<AcpStack>()
             .root::<StageBus>()
             .root::<SwarmDirector>()
@@ -412,11 +413,11 @@ fn boot_headless_harness(opts: &RunnerOptions) -> Result<Harness<Headless>, Stri
             .root::<Secrets>()
             .root::<Http>()
             .root::<Processes>()
-            .root_by::<crate::host::NativeJournal>(journal_settings)
-            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<NativeJournal>(journal_settings)
+            .root_by_default::<NativeDriver>()
             .root::<Mcp>()
             .root_with::<Acp>(AcpSettings::default())
-            .root_by::<crate::host::NativeAcpSessions>(acp_sessions_settings)
+            .root_by::<NativeAcpSessions>(acp_sessions_settings)
             .root::<AcpStack>()
             .root::<StageBus>()
             .root::<SwarmDirector>();

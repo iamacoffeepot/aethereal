@@ -30,6 +30,7 @@ use aethereal_bloomery_views::{
     DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
     MAIN_SOURCE, PickPin, PinTarget, Stroke, TREE_PROGRAMS_KEY, desk_branch,
 };
+use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_chassis_bloomery::runtime::release::{
     ReleaseVersion, bundled_programs_wasm, bundled_reactors_wasm, bundled_views_wasm, prepare_genesis_from_archive,
 };
@@ -391,14 +392,14 @@ fn build_harness(dir: &TestDir, mode: FakeMode) -> Result<Harness<Headless>, Unh
     Ok(Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 20, blob_bytes: 1 << 28, ..EngineSettings::default() })
-            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(dir.journal_settings())
-            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(driver)
-            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(reactors)
+            .root_by::<NativeJournal>(dir.journal_settings())
+            .root_by::<NativeDriver>(driver)
+            .root_by::<NativeReactors>(reactors)
             .root::<Tcp>()
             .root_with::<Processes>(ProcessesSettings { kill_after_millis: 30_000 })
             .root_with::<Acp>(acp_settings)
             .root::<Mcp>()
-            .root_by::<aethereal_chassis_bloomery::host::NativeAcpSessions>(AcpSessionsSettings::default())
+            .root_by::<NativeAcpSessions>(AcpSessionsSettings::default())
             .root_with::<AcpStack>(defaults()),
     )?
     .with_budget(HarnessBudget::Real(Duration::from_secs(90))))
