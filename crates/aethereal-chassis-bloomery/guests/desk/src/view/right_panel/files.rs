@@ -79,6 +79,13 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Wraps,
     }
+    /// Horizontal wrapper holding one collapsible `Files` tree row beside an optional quiet 1px hairline `Run`/`Open` button.
+    file_tree_row_shell {
+        width: Length::Share(1.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
     /// Wrapper column for grouped project search rows (each item renders either a file header or match row).
     project_search_row_wrap {
         width: Length::Share(1.0),
@@ -424,38 +431,53 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                 show: self.is_files_mode_tree(),
                 style: queue_list,
                 items: self.file_tree_rows() as entry key entry.index,
-                Button {
-                    style: file_entry_btn(self.theme, entry.active) {
-                        padding: Edges {
-                            left: Space::Pixels(entry.indent_pixels),
-                            right: Space::Pixels(6.0),
-                            top: Space::Pixels(0.0),
-                            bottom: Space::Pixels(0.0),
+                Row { style: file_tree_row_shell,
+                    Button {
+                        style: file_entry_btn(self.theme, entry.active) {
+                            width: Length::Auto,
+                            grow: 1.0,
+                            shrink: 1.0,
+                            min_width: Length::Pixels(0.0),
+                            padding: Edges {
+                                left: Space::Pixels(entry.indent_pixels),
+                                right: Space::Pixels(6.0),
+                                top: Space::Pixels(0.0),
+                                bottom: Space::Pixels(0.0),
+                            },
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
                         },
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
-                    click => self.file_tree_row_clicked(entry.index),
-                    Row { style: file_entry_row { gap: gap(5.0, 0.0) },
-                        Svg { ..,
-                            show: entry.is_dir && !entry.expanded,
-                            style: tree_chevron_slot(self.chevron_colour()),
-                            source: self.icon(Icon::ChevronRight),
-                            fit: PictureFit::Contain,
+                        click => self.file_tree_row_clicked(entry.index),
+                        Row { style: file_entry_row { gap: gap(5.0, 0.0) },
+                            Svg { ..,
+                                show: entry.is_dir && !entry.expanded,
+                                style: tree_chevron_slot(self.chevron_colour()),
+                                source: self.icon(Icon::ChevronRight),
+                                fit: PictureFit::Contain,
+                            }
+                            Svg { ..,
+                                show: entry.is_dir && entry.expanded,
+                                style: tree_chevron_slot(self.chevron_colour()),
+                                source: self.icon(Icon::ChevronDown),
+                                fit: PictureFit::Contain,
+                            }
+                            Column { show: entry.show_file_spacer, style: tree_file_chevron_spacer }
+                            Svg { ..,
+                                style: compact_glyph_slot(entry.icon_colour),
+                                source: entry.icon,
+                                fit: PictureFit::Contain,
+                            }
+                            Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.label }
                         }
-                        Svg { ..,
-                            show: entry.is_dir && entry.expanded,
-                            style: tree_chevron_slot(self.chevron_colour()),
-                            source: self.icon(Icon::ChevronDown),
-                            fit: PictureFit::Contain,
-                        }
-                        Column { show: entry.show_file_spacer, style: tree_file_chevron_spacer }
-                        Svg { ..,
-                            style: compact_glyph_slot(entry.icon_colour),
-                            source: entry.icon,
-                            fit: PictureFit::Contain,
-                        }
-                        Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.label }
+                    }
+                    Button {
+                        show: entry.show_inline_action,
+                        style: file_link_action_btn(self.theme) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.file_tree_row_action_clicked(entry.index),
+                        Text { style: file_link_action_text(self.theme), text: entry.inline_action_label }
                     }
                 }
             }

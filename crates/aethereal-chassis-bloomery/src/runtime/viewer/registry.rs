@@ -133,6 +133,15 @@ impl ViewerRegistry {
 
         let mut seen_kinds = BTreeSet::new();
         let mut candidates = Vec::new();
+        if let Some(app) = &inspected.runnable_app {
+            if seen_kinds.insert(app.actor_kind.clone()) {
+                candidates.push(ViewerCandidate {
+                    kind: ViewerKind::Actor(app.actor_kind.clone()),
+                    label: app.label.clone(),
+                    supports_probe_pin: false,
+                });
+            }
+        }
         for (_, _, spec) in matched_actors {
             if seen_kinds.insert(spec.actor_kind.clone()) {
                 candidates.push(ViewerCandidate {
@@ -153,9 +162,9 @@ impl ViewerRegistry {
             supports_probe_pin: false,
         });
 
-        // Tier 1: Per-file explicit choice.
+        // Tier 1: Per-file explicit choice (including dynamic runnable `bloom.toml` apps).
         if let Some(choice) = prefs.file_choice(stage, path) {
-            if self.is_available(stage, choice) {
+            if self.is_available(stage, choice) || candidates.iter().any(|candidate| &candidate.kind == choice) {
                 return ViewerResolution { selected: choice.clone(), candidates };
             }
         }
