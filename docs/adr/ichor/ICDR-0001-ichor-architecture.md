@@ -367,6 +367,8 @@ pub const MOST_DROPPED_WEIGHT: f32 = 1.0 / 512.0;
   ```
 
   The baker stands `Anywhere` (ADR-0022), so `mesh` names no actor above it, and the actor that wants the mesh lives in `render`. An actor that may stand anywhere has no path its type says, so it is asked through a reference: its bootstrap provides one to the roots after it, and whoever spawns it holds one. It holds the document and sends it with each slab it asks for, as a blocking turn reads only the blobs its own mail pins (ADR-0072: `Snapshot`). An asker has one `Bake` and one `BakeGround` at a time. When it ends, or asks for a newer one of the same kind, the baker interrupts the worker and tells it to stop.
+- **A worker closes itself in the turn that hands over its last slab,** made or refused, so a baker has as many children as it has bakes under way.
+- **A baker ends with what stands above it.** An actor's children outlive it unless they say otherwise (ADR-0022), so a baker watches its parent and closes as that ends, and a root, which has none, stands until it is told. `Close` tells it. Either way it interrupts every worker, answers each bake that it holds with `Refused(Interrupted)`, and closes.
 - **A program states the pace of its slabs, because one rule does not fit both hosts:**
   - `Eager` asks for the next slab as the last is answered. A native host runs each on its crew, and what a blocking turn lands begins a chain of its own (ADR-0020, ADR-0072), so no frame waits for a bake.
   - `EachTick` asks for at most one slab a `Tick`, and a program in a browser is set up with it, as is a baker that a stage stands up in a host of one thread. A browser's chassis steps until the engine is idle within each animation frame (`run_until_idle`), and runs a blocking turn inline. Slabs asked for eagerly would all run in one frame, and the page would stand still for the whole bake however finely it was cut. `slab_cells` bounds what one slab adds to a frame. At 0 no bake would end, so the baker refuses that as it begins.
@@ -573,6 +575,16 @@ pub struct SetTimeScale { pub scale: f32 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.step_stage")]
 pub struct StepStage { pub delta_nanos: u64 }
+
+/// Told to `Stage`: whether it is suspended, as when nobody sees its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.set_suspended")]
+pub struct SetSuspended { pub suspended: bool }
+
+/// Told to `Stage`: closes it, with its performers and the baker that it owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.close")]
+pub struct Close;
 
 /// Told to `Stage`: where the scene is seen from.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -817,6 +829,11 @@ impl Pass for Compose {}
   - The turn to a mood goes by the engine's time, as the camera does: it is how the scene is looked at. The air goes by the stage's, so a wind told in a pause is taken up after it. An intent is held in the same way.
   - **A `StepStage` is owed until the next `Tick`.** What is told between two stages is on no chain that `Prepare` waits for, so performers told at once could be drawn in a new pose under the lights and soles of the last. Several owed at one `Tick` add up. All of a step is run, in parts of at most the eight rig steps that a performer takes at a time, since it was chosen and is no stall. Ten seconds is the most that may be owed, as it is all run in one frame.
   - A scale that is negative or not finite, and a step past the most, is logged and dropped.
+- **A stage nobody sees is suspended, and costs nothing.** A scale of 0 stops its time and still draws it, as its camera and its mood go on. `SetSuspended` stops all of it: a `Tick` tells no performer anything, a `Prepare` writes nothing, and its frames are paused (ADR-0025), so none of their passes run.
+  - Everything it made stands, its picture among it. Its texture shows the last picture until the stage is awake, and the next picture is the first one drawn over it, so nothing flashes. The time that passed is not made up for.
+  - What it is told is taken as ever. An entity that enters, or a size that is asked for, is made ready, and is swapped in and answered at the first `Tick` awake.
+  - A stage on a window writes nothing either, and its shadows are not drawn. The window's own frame is still drawn in a cycle that something else dirties, since what else is in it is not the stage's to stop.
+- **A stage ends with what stands above it, and all of it ends.** It watches its parent and closes as that ends, and a root stands until it is told `Close`. As it closes it tells its performers to exit and the baker that it spawned to close. A baker it was handed by `At` is another's, and goes on. A performer also watches its stage, and a baker its parent, so a stage that fails, and has no turn to tell them in, leaves nothing standing either. The renderer drops what each of them made as it ends (ADR-0021).
 - **An entity is reached through `Stage`, by its `EntityId`.** A performer's key is a count and not the entity's number, since a key is spent when its actor ends and an entity that left may enter again. So `Intent` crosses inside `Direct`, and no one outside learns a performer's path. An intent for an entity that is not there is logged and dropped.
 - **There is a camera from the first frame, and never a broken one.** `StageConfig` holds the first `Look`, and one that is bad there refuses the stage as it begins. A bad `Look` told later is logged, and the last stands. Bad is a number not finite, a rotation of no length, a near plane not above 0 or not short of the far, or an angle not between 0 and π. A `Direct` whose intent has a number not finite is treated alike, so none reaches a rig.
 - **An entity is changed by `Replace` and removed by `Leave`; `Enter` only makes one.** An `Enter` for an entity held, or for 0, is answered `Taken`, so two authors cannot take one number unawares.
@@ -844,9 +861,10 @@ impl Pass for Compose {}
 | From | To | What | As |
 |---|---|---|---|
 | author, guest, tool | `Stage` | `Enter`, `Replace`, `Leave`, `SetGround`, each answered | mail, its documents blobs |
-| author, guest, tool | `Stage` | `SetMood`, `SetWind`, `Look`, `SetTimeScale`, `StepStage` | mail |
+| author, guest, tool | `Stage` | `SetMood`, `SetWind`, `Look`, `SetTimeScale`, `StepStage`, `SetSuspended`, `Close` | mail |
 | player or agent | `Stage`, then the entity's `Performer` | `Direct`, then the `Intent` in it | mail |
 | `Performer`, `Stage` | `Baker` | `Bake`, `BakeGround`, answered with `Baked` | mail, its bytes blobs |
+| `Stage` | `Baker` | `Close`, to the one that it spawned | mail |
 | `Stage` | `Performer` | the bytes of the `Terrain` it stands on | a kind private to `render`, holding a blob, as the performer begins and at each swap |
 | `Stage` | `Performer` | how much of its time passed | `Advance`, a kind private to `render`, at each `Tick` |
 | `Heights` | extraction, `Rig` | `facet`, `Ground` | a call |

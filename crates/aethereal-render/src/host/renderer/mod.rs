@@ -350,10 +350,11 @@ impl Kept {
         self.frames.change_each(Walk::mark_clean);
     }
 
-    /// Whether any compute dispatch is alive (continuous or one-shot not yet executed).
+    /// Whether any compute dispatch is alive (continuous or one-shot not yet executed), but for those that wait in a
+    /// paused frame.
     #[must_use]
     pub fn has_active_dispatches(&self) -> bool {
-        self.dispatches.iter().next().is_some()
+        self.dispatches.iter().any(|(_, dispatch)| !self.walk(dispatch.frame).is_some_and(Walk::is_paused))
     }
 
     /// Whether any window handed a frame this cycle has pending pinned pointer or pixel-inspect probes.

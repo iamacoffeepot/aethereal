@@ -52,6 +52,7 @@ impl Floor {
 
 impl Performer {
     pub fn handle_begin(config: &PerformerConfig, turn: &mut Beginning<'_, Self>) -> Self {
+        turn.watch(turn.parent());
         let underfoot = config.floor.read(|terrain| read(turn.read(terrain)));
 
         Self {

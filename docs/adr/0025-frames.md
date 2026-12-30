@@ -23,7 +23,7 @@ What engines have learned about such frames:
 
 ## Decision
 
-**A frame is an ordered list of passes over the textures it draws into, made once, checked whole, and run at every `Render`.** It is made by asking the render root, as everything drawn is (ADR-0021), and owned by its maker.
+**A frame is an ordered list of passes over the textures it draws into, made once, checked whole, and run at every `Render` until its maker pauses it.** It is made by asking the render root, as everything drawn is (ADR-0021), and owned by its maker.
 
 ```rust
 CreateFrame { ends: Ends, targets: Vec<TargetSpec>, passes: Vec<PassSpec> }   -> Made<FrameId> | Refused
@@ -124,6 +124,16 @@ enum Read { Float, Uint, Depth }   // texture_2d<f32>, texture_2d<u32>, texture_
 
 **The render root checks the description again, whole,** as a guest's mail does not come through the builder, and a forged one must fail as the builder would have. Whatever the builder rules out is refused here too, and so is what no type sees: a window that is not there, a program released, an effect program made for another format than the target it writes, an effect's bindings not what the pass reads, more than the device allows. A frame that is made can be drawn: nothing in it fails at `Render`.
 
+**A frame that ends on a texture is paused by its maker, and keeps its texture.**
+
+```rust
+SetFramePaused { frame: FrameId, is_paused: bool }   // no answer
+```
+
+- A paused frame runs no pass, draw or compute, and whoever reads its texture reads what the last run left there. Without it, a frame with a draw pass is run in every cycle that draws, whether anyone looks at its texture or not, since the render root cannot tell what its draws would change.
+- Its targets, its placements, and what is written to them are kept as ever, so a frame that goes on is run in the next cycle with whatever changed meanwhile. A dispatch that waits in a paused frame waits on (ADR-0026).
+- Only its maker pauses it. A window's own frame is not paused, as a window that nothing changed is already not drawn (ADR-0045). One told of either is logged and dropped.
+
 **A program is made against the shape of what it draws into: its colour target (a format or none for depth-only), its samples, and its depth.** A pass's targets have a shape, and a program fits every pass whose targets have its shape. So a frame replaced by one that keeps its passes' shapes keeps every program valid, and nothing compiles again. Samples are one or four, as the pass's targets hold, and depth is `Depth32Float`, `Depth16Unorm`, or none for a pass that uses no depth and for an effect; `Shape::depth_only(depth)` names a pass with zero colour targets. The shape is one type from the start, so that each addition widens it rather than changing every program's, as samples did.
 
 **A placement joins passes by their type, each with its own program and bindings.** A depth pass and the pass that shades draw the same things, with a program that writes only depth and one that shades:
@@ -177,7 +187,7 @@ Place {
   - **An end of four samples**, resolved into the window, and **multisampled depth read sample by sample.**
   - **A viewport for each draw**, for shadows drawn into tiles of one texture.
   - **Shared memory for targets never alive at once.**
-  - **A texture frame run less often than every `Render`**, or when asked.
+  - **A texture frame run at a rate of its own**, or once when asked.
   - **Places in a frame another actor's passes fill**, for a frame put together from parts that do not know each other.
   - **Handing a window's main frame to another actor.**
 

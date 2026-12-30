@@ -4,7 +4,7 @@
 use super::GROUND;
 use crate::Performer;
 use crate::performer::{Cue, Restage, Restaged};
-use crate::stage::state::{Act, Company, Laying, Order, Rebuild, Resizing, Step, Wanted};
+use crate::stage::state::{Act, Company, Laying, Order, Rebuild, Resizing, Showing, Step, Wanted};
 use crate::stage::target::Screen;
 use crate::stage::{Fixture, Output, Rehanging, Resize, Stage, StageTarget};
 use aethereal_actor::{ActorRef, Answered, Fault, Held, Level, Reply, Turn, path};
@@ -74,7 +74,7 @@ fn answer_all(askers: Vec<Held<Output>>, output: Output, turn: &mut Turn<'_, Sta
 
 /// Lets go of the frame of `screen`, and of the texture with it. A window's stays, as the renderer replaces it itself.
 fn release(screen: Screen, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
-    if let Screen::Texture { frame, .. } = screen {
+    if let Some(frame) = screen.offscreen() {
         turn.to(path::<Renderer>(())).send(&Release::Frame(frame))?;
     }
 
@@ -83,7 +83,7 @@ fn release(screen: Screen, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
 
 impl Company {
     /// Every performer with its key, the ground's first.
-    fn performers(&self) -> Vec<(u64, ActorRef<Performer>)> {
+    pub fn performers(&self) -> Vec<(u64, ActorRef<Performer>)> {
         let ground = match self.ground {
             Laying::Bare => None,
             Laying::Laid(performer) => Some((GROUND, performer)),
@@ -240,10 +240,15 @@ impl Stage {
     }
 
     pub fn framed_again(&mut self, answered: Answered<Framed>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match &mut self.act {
-            Act::Standing(company) => company.framed_again(answered, self.target, turn),
-            Act::Making { .. } | Act::Dark => Ok(()),
+        let Act::Standing(company) = &mut self.act else {
+            return Ok(());
+        };
+        company.framed_again(answered, self.target, turn)?;
+        if self.showing == Showing::Suspended {
+            company.pause(true, turn)?;
         }
+
+        Ok(())
     }
 
     pub fn handle_restaged(

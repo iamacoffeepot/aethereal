@@ -1,12 +1,12 @@
 //! The baker on the pumped harness: each slab runs when the test pumps it, or inline as in a browser (ADR-0072).
 
 use super::worker::BakeSlab;
-use super::{Bake, BakeGround, Baker, BakerConfig, Baking, Pace};
+use super::{Bake, BakeGround, BakeWorker, Baker, BakerConfig, Baking, Close, Pace};
 use crate::{
     BakeRefused, Baked, Detail, FormBake, Layer, Level, MeshPart, NO_FLOW, Piece, Progress, Sculpt, SculptRefused,
     SculptVertex, pack_direction,
 };
-use aethereal_actor::{ActorRef, Answered, Fault, Refused, Render, Tick, Turn, Unanswered, actor};
+use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Refused, Render, Tick, Turn, Unanswered, actor};
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_ichor_sdf::{
     Bone, BoneId, Form, MaterialId, NodeId, Paint, Parent, RigidPose, SdfNode, Shape, Skeleton, Solid, Terrain,
@@ -283,6 +283,135 @@ fn a_bake_ends_with_its_asker() -> Result<(), Unheard> {
 
     assert!(harness.state(baker)?.baking.is_empty());
     assert!(harness.state(worker).is_err(), "its worker has closed");
+    Ok(())
+}
+
+/// The workers of the bakes that `baker` is at.
+fn workers(harness: &mut Harness<Bench>, baker: ActorRef<Baker>) -> Result<Vec<ActorRef<BakeWorker>>, Unheard> {
+    Ok(harness.state(baker)?.baking.iter().map(|baking| baking.worker).collect())
+}
+
+#[test]
+fn a_worker_is_gone_once_its_bake_is_answered() -> Result<(), Unheard> {
+    // Catches a worker that stands idle after its bake, made or refused: one more would stay for every bake there is.
+    for pace in [Pace::Eager, Pace::EachTick] {
+        let (mut harness, baker) = baking(pace, 4096)?;
+        let mut worked = Vec::new();
+        for radius in [0.05, f32::NAN, 0.06, 0.07] {
+            let asked = ask(&mut harness, baker, &ball(radius))?;
+            harness.settle();
+            worked.extend(workers(&mut harness, baker)?);
+            while !harness.state(baker)?.baking.is_empty() {
+                harness.advance(Duration::from_millis(8));
+                harness.settle_blocking();
+            }
+            assert_eq!(refusal(&harness.answer(asked)?).is_some(), radius.is_nan(), "{pace:?} {radius}");
+        }
+
+        assert_eq!(worked.len(), 4, "{pace:?}: each bake has a worker of its own");
+        for worker in worked {
+            assert!(harness.state(worker).is_err(), "{pace:?}: {worker:?} has closed");
+        }
+        assert!(harness.state(baker).is_ok(), "{pace:?}: the baker goes on");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_baker_told_to_close_stops_its_bakes_and_answers_them() -> Result<(), Unheard> {
+    // Catches a worker left behind by a baker that closes, whether its slab was away or waited for a tick, and an asker
+    // that hears only that the baker ended, or nothing.
+    for pace in [Pace::Eager, Pace::EachTick] {
+        let (mut harness, baker) = baking(pace, 512)?;
+        let asked = ask(&mut harness, baker, &ball(0.1))?;
+        harness.settle();
+        let worked = workers(&mut harness, baker)?;
+        assert_eq!(worked.len(), 1, "{pace:?}");
+
+        harness.tell(baker, &Close)?;
+        harness.settle_blocking();
+
+        assert_eq!(refusal(&harness.answer(asked)?), Some(BakeRefused::Interrupted), "{pace:?}");
+        assert!(harness.state(baker).is_err(), "{pace:?}: the baker has closed");
+        assert!(harness.state(worked[0]).is_err(), "{pace:?}: its worker has closed");
+    }
+    Ok(())
+}
+
+/// The parent of a baker, which tells it nothing as it ends.
+#[derive(Bound)]
+#[kind(name = "aether.test.ichor.landlord")]
+struct Landlord {
+    baker: ActorRef<Baker>,
+}
+
+/// The parent of a landlord, as a root that fails stops its program.
+#[derive(Bound)]
+#[kind(name = "aether.test.ichor.street")]
+struct Street {
+    landlord: ActorRef<Landlord>,
+}
+
+/// How a landlord ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.ichor.depart")]
+enum Depart {
+    Closing,
+    Failing,
+}
+
+fn spawned<T>(spawned: Result<T, Refused>) -> T {
+    spawned.unwrap_or_else(|refused| panic!("a child is stood up: {refused}"))
+}
+
+#[actor(spawns(Landlord))]
+impl Street {
+    fn begin(config: BakerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { landlord: spawned(turn.spawn::<Landlord>(&(), config)) })
+    }
+}
+
+#[actor(parent = Street, spawns(Baker))]
+impl Landlord {
+    fn begin(config: BakerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { baker: spawned(turn.spawn::<Baker>(&(), config)) })
+    }
+
+    #[tell]
+    fn depart(&mut self, depart: Depart, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match depart {
+            Depart::Closing => {
+                turn.close();
+                Ok(())
+            }
+            Depart::Failing => Err(Fault::new(&depart)?),
+        }
+    }
+}
+
+#[test]
+fn a_baker_that_is_a_child_ends_with_its_parent() -> Result<(), Unheard> {
+    // Catches a baker that outlives the actor that stood it up, as a child does unless it watches, with the bake it is
+    // at, and one that takes its parent for ended as both begin in one step.
+    for depart in [Depart::Closing, Depart::Failing] {
+        let mut harness = cycling(1 << 24)?;
+        harness.add_root::<Street>(&(), BakerConfig { pace: Pace::EachTick, slab_cells: 512 })?;
+        harness.settle();
+        let street = harness.root::<Street>();
+        let landlord = harness.state(street)?.landlord;
+        let baker = harness.state(landlord)?.baker;
+        let asked = ask(&mut harness, baker, &ball(0.1))?;
+        harness.settle();
+        let worked = workers(&mut harness, baker)?;
+        assert_eq!(worked.len(), 1, "{depart:?}: it bakes while its parent stands");
+
+        harness.tell(landlord, &depart)?;
+        harness.settle_blocking();
+
+        assert_eq!(refusal(&harness.answer(asked)?), Some(BakeRefused::Interrupted), "{depart:?}");
+        assert!(harness.state(baker).is_err(), "{depart:?}: the baker has closed");
+        assert!(harness.state(worked[0]).is_err(), "{depart:?}: its worker has closed");
+    }
     Ok(())
 }
 

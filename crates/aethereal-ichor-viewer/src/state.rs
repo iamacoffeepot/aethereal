@@ -157,6 +157,7 @@ pub struct ViewerState {
     viewpoint: Viewpoint,
     turntable_enabled: bool,
     is_paused: bool,
+    is_suspended: bool,
     speed_preset: SpeedPreset,
     step_delta_nanos: u64,
     /// What was stepped since the camera last followed, in the stage's time.
@@ -184,6 +185,7 @@ impl ViewerState {
             viewpoint: Viewpoint::Preset(CameraPreset::default()),
             turntable_enabled: false,
             is_paused: false,
+            is_suspended: false,
             speed_preset: SpeedPreset::default(),
             step_delta_nanos: FRAME_NANOS,
             stepped_nanos: 0,
@@ -230,6 +232,12 @@ impl ViewerState {
     #[must_use]
     pub const fn is_paused(&self) -> bool {
         self.is_paused
+    }
+
+    /// Whether the stage rests, as nobody sees the viewer.
+    #[must_use]
+    pub const fn is_suspended(&self) -> bool {
+        self.is_suspended
     }
 
     /// How fast the stage's time goes when it does.
@@ -303,6 +311,7 @@ impl ViewerState {
         let mut commands = vec![
             self.look(),
             self.time_scale(),
+            StageCommand::SetSuspended(self.is_suspended),
             StageCommand::Mood(SetMood { mood: self.mood_preset, over_nanos: 0 }),
             self.wind(),
             StageCommand::Ground { is_shown: self.show_ground },
@@ -388,6 +397,14 @@ impl ViewerState {
         self.is_paused = !self.is_paused;
 
         self.time_scale()
+    }
+
+    /// Has the stage rest while nobody sees the viewer, or wake. Whether its time is paused is kept beside it.
+    #[must_use]
+    pub const fn set_suspended(&mut self, suspended: bool) -> StageCommand {
+        self.is_suspended = suspended;
+
+        StageCommand::SetSuspended(suspended)
     }
 
     /// Has the stage's time go at `preset`, once it goes.
@@ -482,9 +499,14 @@ impl ViewerState {
     /// goes along with the character in the stage's own time. The answer is none where the camera did not move.
     ///
     /// The stage does not say where a character is. This goes by how fast it was sent, so one that walks is a little
-    /// ahead of the middle or behind it as it starts and stops.
+    /// ahead of the middle or behind it as it starts and stops. While the stage is suspended nobody goes anywhere, and
+    /// what was stepped waits with the stage's own steps.
     #[must_use]
     pub fn advance(&mut self, delta_nanos: u64) -> Option<StageCommand> {
+        if self.is_suspended {
+            return None;
+        }
+
         let passed = Duration::from_nanos(delta_nanos).mul_f32(self.scale());
         let stepped = Duration::from_nanos(self.stepped_nanos);
         self.stepped_nanos = 0;
@@ -668,6 +690,7 @@ mod tests {
         let changes = [
             state.turn_to(CameraPreset::Behind),
             state.set_speed(SpeedPreset::Half),
+            state.set_suspended(true),
             state.set_wind_strength(3.0),
             state.toggle_ground(),
             state.set_locomotion_speed(1.0),
@@ -759,6 +782,27 @@ mod tests {
         state.toggle_turntable();
         assert!(state.advance(FRAME_NANOS).is_some());
         assert!(yaw(state.camera()) > before);
+    }
+
+    #[test]
+    fn the_camera_waits_with_a_suspended_stage() {
+        // Catches a camera that leaves behind a character who stands on a stage nobody sees, a turntable that sends a look
+        // each frame there, and a pause that is forgotten as the stage wakes.
+        let mut state = ViewerState::new(ENTITY);
+        let _ = state.set_locomotion_speed(2.0);
+        state.toggle_turntable();
+        let _ = state.advance(FRAME_NANOS);
+        let before = *state.camera();
+
+        assert_eq!(state.set_suspended(true), StageCommand::SetSuspended(true));
+        assert_eq!(state.advance(FRAME_NANOS), None);
+        assert_eq!(*state.camera(), before);
+        let _ = state.toggle_pause();
+
+        assert_eq!(state.set_suspended(false), StageCommand::SetSuspended(false));
+        assert!(state.is_paused());
+        assert!(state.advance(FRAME_NANOS).is_some());
+        assert_eq!(state.camera().target(), before.target());
     }
 
     #[test]

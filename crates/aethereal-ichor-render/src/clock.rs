@@ -30,3 +30,18 @@ pub struct StepStage {
     /// How much time passes. At 0 none does.
     pub delta_nanos: u64,
 }
+
+/// Told to [`Stage`](crate::Stage): whether it rests, as one does that nobody sees. It opens awake.
+///
+/// While it rests, neither its own time nor the engine's passes on it, and it draws nothing: nobody steps, a turn to a
+/// mood stands, and in a texture the picture stays as it was last drawn, wherever it is placed, and none of its passes
+/// run. A stage on a window writes nothing either, and the window goes on showing the picture as it stood.
+///
+/// Everyone keeps their place. What is told or asked meanwhile is taken up as it wakes: a camera, a mood, an intent, or
+/// a step is kept, and whoever enters, and a new size, is made ready, and is swapped in and answered at its first `Tick`
+/// awake. The time it rested is not made up for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.set_suspended")]
+pub struct SetSuspended {
+    pub suspended: bool,
+}

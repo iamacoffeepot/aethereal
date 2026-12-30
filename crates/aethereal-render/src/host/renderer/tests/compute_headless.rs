@@ -8,7 +8,9 @@ use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::dispatch::{CreateDispatch, Dispatch, DispatchId, DispatchRan, Dispatched, Invocations, Runs, Unrun};
 use crate::draw_list::{DrawList, Entry};
 use crate::frame::builder::FrameBuilder;
-use crate::frame::{Attachment, CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, Size, Target};
+use crate::frame::{
+    Attachment, CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, SetFramePaused, Size, Target,
+};
 use crate::host::mapping::Mapping;
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::host::surface::Front;
@@ -17,7 +19,7 @@ use crate::pass::{Compute, Main, Pass};
 use crate::placement::{Bind, JoinRefused, Resource};
 use crate::program::{Access, Binding, BindingKind};
 use crate::readback::{ReadRefused, ReadStorage, StorageContents};
-use crate::stats::FrameBudget;
+use crate::stats::{FrameBudget, FrameDrawing, FrameStats, SubscribeFrameStats};
 use crate::storage::{CreateZeroedStorage, StorageId, Stored};
 use crate::texture::TextureFormat;
 use aethereal_actor::{Answered, Fault, Render, Requests, Turn, actor, path};
@@ -167,6 +169,13 @@ struct Start;
 #[derive(Plain)]
 #[kind(name = "aether.test.compute_headless.read_all")]
 struct ReadAll;
+
+/// Has [`ComputeDriver`] pause both its frames, or have them run again.
+#[derive(Plain)]
+#[kind(name = "aether.test.compute_headless.pause")]
+struct Pause {
+    is_paused: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.test.compute_headless.ctx")]
@@ -376,6 +385,15 @@ impl ComputeDriver {
     }
 
     #[tell]
+    fn pause(&mut self, pause: Pause, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for frame in [self.compute_frame, self.texture_frame].into_iter().flatten() {
+            turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused: pause.is_paused })?;
+        }
+
+        Ok(())
+    }
+
+    #[tell]
     fn dispatch_ran(&mut self, ran: DispatchRan) -> Result<(), Fault> {
         if let DispatchRan::Ran(id) = ran {
             self.ran.push(id);
@@ -572,6 +590,42 @@ fn on_a_gpu_headless_compute_and_texture_frames_run_once_and_read_storage_ranges
     assert_eq!(state.whole_words.as_deref(), Some(expected_whole.as_slice()), "whole buffer [0..256)");
     assert_eq!(state.texture_first_word, Some(0xCAFE_BABE), "Ends::Texture compute ran with zero windows open");
     assert_eq!(state.refused_ranges, 4, "all four invalid slices refused with ReadRefused::Range");
+
+    Ok(())
+}
+
+#[test]
+fn a_dispatch_waits_in_a_paused_frame_and_runs_as_it_goes_on() -> Result<(), Unheard> {
+    // Catches a dispatch that runs in a paused frame, one that is lost there, and one that keeps the renderer drawing
+    // every cycle for as long as it waits.
+    let program = HeadlessGpuDesk::program()
+        .with_cycle::<(Render,)>()
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<ComputeDriver>();
+    let mut harness = Harness::of(program)?;
+    let driver = harness.root::<ComputeDriver>();
+    let renderer = harness.root::<Renderer>();
+    harness.tell(driver, &Start)?;
+    harness.settle();
+    harness.tell(driver, &Pause { is_paused: true })?;
+    harness.tell(renderer, &SubscribeFrameStats)?;
+    harness.settle();
+
+    let mut drawn = Vec::new();
+    for _ in 0..3 {
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+        drawn.push(harness.heard::<FrameStats>()?.drawn);
+    }
+    assert_eq!(drawn.last(), Some(&FrameDrawing::Undrawn), "nothing is left to do");
+    assert_eq!(harness.state(driver)?.ran, []);
+
+    harness.tell(driver, &Pause { is_paused: false })?;
+    harness.settle();
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+    assert_eq!(harness.state(driver)?.ran.len(), 3);
 
     Ok(())
 }

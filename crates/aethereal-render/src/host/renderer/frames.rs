@@ -10,13 +10,13 @@ use super::{Kept, Renderer};
 use crate::host::check::dispatch;
 
 use crate::frame::{
-    CreateFrame, Does, Ends, Frame, FrameId, FrameRefused, Framed, Load, PassRefused, ShapeOf, Shaped, Size, Target,
-    TargetKind,
+    CreateFrame, Does, Ends, Frame, FrameId, FrameRefused, Framed, Load, PassRefused, SetFramePaused, ShapeOf, Shaped,
+    Size, Target, TargetKind,
 };
 use crate::host::check::frame::{self, EffectReads, Holds};
 
 use crate::host::check::placement::Finds;
-use crate::host::made::{Weighed, Weighs, reweighed};
+use crate::host::made::{Owned, Weighed, Weighs, reweighed};
 use crate::pass::PassName;
 
 use crate::inspect::Inspected;
@@ -197,6 +197,23 @@ impl Renderer {
         }
 
         Ok(framed.unwrap_or_else(Framed::Refused))
+    }
+
+    /// Leaves a frame out of each `Render`, or has it run again, when the teller made it (ADR-0025).
+    pub fn handle_set_frame_paused(&mut self, set: SetFramePaused, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let by = turn.sender().id();
+        let kept = turn.open(&mut self.kept)?;
+        let paused = kept.frames.owned(set.frame.id, by, |walk| walk.set_paused(set.is_paused));
+        match paused {
+            // What is shown stays as it is until a paused frame runs again.
+            Owned::Mine(true) if set.is_paused => {}
+            Owned::Mine(true) => kept.mark_dirty(),
+            Owned::Mine(false) => turn.log(Level::Warn, format_args!("{set:?} changes nothing: it ends on a window")),
+            Owned::NotOwner => turn.log(Level::Warn, format_args!("{set:?} changes nothing: another made it")),
+            Owned::Unknown => turn.log(Level::Warn, format_args!("{set:?} changes nothing: no such frame")),
+        }
+
+        Ok(())
     }
 
     /// What the chassis said of a window it opened or closed while the program runs, brought from the source to itself:

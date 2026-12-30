@@ -4,8 +4,8 @@
 use crate::stage::Stage;
 use crate::{
     Character, Direct, Enter, Entered, EntityId, Grounded, Leave, Left, Likeness, Look, Material, Mount, Opens, Output,
-    OutputTexture, Replace, Replaced, SetGround, SetMood, SetTimeScale, SetWind, StageSettings, StepStage,
-    StorybookMood,
+    OutputTexture, Replace, Replaced, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind, StageSettings,
+    StepStage, StorybookMood,
 };
 use aethereal_actor::{Answered, Prepare, Render, Requests, Tick};
 use aethereal_data::{Plain, text, to_bytes};
@@ -382,6 +382,12 @@ impl Studio {
     pub fn pace(&mut self, scale: f32) -> Result<(), Unheard> {
         let stage = self.harness.root::<Stage>();
         self.harness.tell(stage, &SetTimeScale { scale })
+    }
+
+    /// Has the stage rest, or wake.
+    pub fn suspend(&mut self, suspended: bool) -> Result<(), Unheard> {
+        let stage = self.harness.root::<Stage>();
+        self.harness.tell(stage, &SetSuspended { suspended })
     }
 
     /// Has the stage's time go on by `delta_nanos` at the next cycle.

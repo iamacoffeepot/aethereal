@@ -3,7 +3,7 @@
 use crate::Gpu;
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
-use crate::frame::{CreateFrame, Does, Ends, Framed, PassSpec, Size, Target};
+use crate::frame::{CreateFrame, Does, Ends, FrameId, Framed, PassSpec, SetFramePaused, Size, Target};
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::mapping::{Mapped, Mapping};
 use crate::pass::Pass;
@@ -60,6 +60,13 @@ struct TouchUniform {
 #[kind(name = "aether.render.test.idle_touch_list")]
 struct TouchList;
 
+/// Has the watcher pause the effect's frame, or have it run again.
+#[derive(Plain)]
+#[kind(name = "aether.render.test.idle_pause_effect")]
+struct PauseEffect {
+    is_paused: bool,
+}
+
 #[derive(Plain)]
 #[kind(name = "aether.render.test.idle_make_stage")]
 enum MakeStage {
@@ -75,12 +82,19 @@ enum EffectUniforms {
     Made(UniformsId),
 }
 
+#[derive(Debug, Plain, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "aether.render.test.idle_effect_frame")]
+enum EffectFrame {
+    Unmade,
+    Made(FrameId),
+}
+
 #[derive(Bound)]
 #[kind(name = "aether.render.test.idle_watcher")]
 struct IdleWatcher {
     stats: Vec<FrameStats>,
     uniforms: EffectUniforms,
-    frame_ready: bool,
+    frame: EffectFrame,
 }
 
 #[actor(depends(Renderer))]
@@ -88,7 +102,7 @@ impl IdleWatcher {
     fn begin(_: WatcherConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Renderer>(())).send(&SubscribeFrameStats)?;
 
-        Ok(Self { stats: Vec::new(), uniforms: EffectUniforms::Unmade, frame_ready: false })
+        Ok(Self { stats: Vec::new(), uniforms: EffectUniforms::Unmade, frame: EffectFrame::Unmade })
     }
 
     #[tell]
@@ -136,6 +150,16 @@ impl IdleWatcher {
     #[tell]
     fn touch_list(&mut self, _: TouchList, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Renderer>(())).send(&DrawList { entries: Vec::new() })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn pause_effect(&mut self, pause: PauseEffect, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let EffectFrame::Made(frame) = self.frame else {
+            return Ok(());
+        };
+        turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused: pause.is_paused })?;
 
         Ok(())
     }
@@ -189,8 +213,8 @@ impl IdleWatcher {
     #[answer]
     #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
     fn framed(&mut self, (answered, _): (Answered<Framed>, MakeStage), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if matches!(answered, Answered::Yes(Framed::Texture { .. })) {
-            self.frame_ready = true;
+        if let Answered::Yes(Framed::Texture { frame, .. }) = answered {
+            self.frame = EffectFrame::Made(frame);
         }
 
         Ok(())
@@ -392,7 +416,7 @@ fn pure_uniform_effect_offscreen_frame_skips_when_uniform_unchanged_and_runs_whe
 
     harness.tell(watcher, &MakeEffect)?;
     harness.settle();
-    assert!(harness.state(watcher)?.frame_ready, "pure-uniform offscreen effect frame should be ready");
+    assert_ne!(harness.state(watcher)?.frame, EffectFrame::Unmade, "the offscreen effect frame should be made");
 
     // Cycle 1: newly created pure-uniform effect frame executes (1 fullscreen effect draw).
     assert_eq!(cycle_with(&mut harness, 4, 4), vec![Present::of(window)]);
@@ -418,6 +442,54 @@ fn pure_uniform_effect_offscreen_frame_skips_when_uniform_unchanged_and_runs_whe
         harness.state(watcher)?.stats.last().map(|s| s.drawn),
         Some(FrameDrawing::Drawn(drawn)) if drawn.draws == 1
     ));
+
+    Ok(())
+}
+
+/// The draws of the watcher's last cycle: none for one that drew nothing.
+fn last_draws(harness: &mut Harness<IdleDesk>) -> Result<Option<u32>, Unheard> {
+    let watcher = harness.root::<IdleWatcher>();
+    let last = harness.state(watcher)?.stats.last().map(|stats| stats.drawn);
+
+    Ok(match last {
+        Some(FrameDrawing::Drawn(drawn)) => Some(drawn.draws),
+        Some(FrameDrawing::Undrawn) | None => None,
+    })
+}
+
+#[test]
+fn a_paused_frame_runs_no_pass_until_its_maker_has_it_run_again() -> Result<(), Unheard> {
+    // Catches a paused frame that still runs as the window is drawn, one whose change while it was paused is taken for
+    // drawn and never shows, and a frame that an actor pauses though another made it.
+    let (mut harness, _) = boot()?;
+    let watcher = harness.root::<IdleWatcher>();
+    harness.tell(watcher, &MakeEffect)?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(1));
+
+    let EffectFrame::Made(frame) = harness.state(watcher)?.frame else {
+        panic!("the effect's frame is made");
+    };
+    let renderer = harness.root::<Renderer>();
+    harness.tell(renderer, &SetFramePaused { frame, is_paused: true })?;
+    harness.tell(watcher, &TouchUniform { value: 0.25 })?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(1), "a stranger pauses nothing");
+
+    harness.tell(watcher, &PauseEffect { is_paused: true })?;
+    harness.settle();
+    assert!(cycle_with(&mut harness, 4, 4).is_empty(), "a pause by itself changes nothing that is shown");
+    harness.tell(watcher, &TouchUniform { value: 0.5 })?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(0), "the window alone is drawn");
+
+    harness.tell(watcher, &PauseEffect { is_paused: false })?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(1), "it is drawn anew with what was written meanwhile");
 
     Ok(())
 }

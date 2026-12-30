@@ -7,7 +7,7 @@ pub use run::{Lens, MOST_ADVANCED_NANOS};
 
 use crate::stage::{Screen, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Portability, Reply, Turn, Upgrades, actor};
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Ended, Fault, Portability, Reply, Turn, Upgrades, actor};
 use aethereal_data::{Bound, Plain};
 use aethereal_ichor_mesh::{Baked, Baker};
 use aethereal_ichor_rig::{Contact, Intent};
@@ -108,7 +108,7 @@ pub enum Cue {
     Strike,
 }
 
-/// Tells a performer that its entity left.
+/// Tells a performer that its entity left, or that its stage closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.exit")]
 pub struct Exit;
@@ -163,7 +163,7 @@ pub enum Piece {
 }
 
 /// Draws one entity, or the ground: it holds its meshes, its materials, its pose, and its rig, which it steps at each
-/// `Advance`.
+/// `Advance`. It closes as it is told to exit, or once its stage has ended without telling it.
 #[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.render.performer")]
 pub struct Performer {
@@ -241,6 +241,14 @@ impl Performer {
 
     #[tell]
     fn exit(&mut self, _: Exit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+
+    /// The stage ended, as nobody else is watched.
+    #[ended]
+    fn ended(&mut self, _: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();
 
         Ok(())

@@ -2,6 +2,7 @@
 
 mod air;
 mod clock;
+mod closing;
 mod company;
 mod compute;
 mod expressions;
@@ -18,4 +19,5 @@ mod sitters;
 mod skin;
 mod soles;
 mod spawned;
+mod suspended;
 mod worn;

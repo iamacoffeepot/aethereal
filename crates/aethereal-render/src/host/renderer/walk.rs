@@ -33,6 +33,14 @@ pub(super) struct Walk {
     targets_bytes: u64,
     size: Size,
     dirty: bool,
+    pace: Pace,
+}
+
+/// Whether a frame runs at each `Render`, as its maker last said (ADR-0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Running,
+    Paused,
 }
 
 /// One target of a frame, made: one texture, which a pass draws into and a later pass reads, or for a target of
@@ -224,7 +232,20 @@ impl Walk {
 
         let targets_bytes = bytes_of(&targets);
 
-        Ok(Self { create, end, steps, binds, stored, textures_3d, uniforms, targets, targets_bytes, size, dirty: true })
+        Ok(Self {
+            create,
+            end,
+            steps,
+            binds,
+            stored,
+            textures_3d,
+            uniforms,
+            targets,
+            targets_bytes,
+            size,
+            dirty: true,
+            pace: Pace::Running,
+        })
     }
 
     /// The texture it ends on, by its id: none for a window's main frame or a compute-only frame.
@@ -295,7 +316,31 @@ impl Walk {
 
     /// Whether this offscreen frame needs to execute in the current render cycle.
     pub fn should_run(&self) -> bool {
-        self.dirty || !self.is_pure_uniform_effect()
+        let is_stale = self.dirty || !self.is_pure_uniform_effect();
+
+        is_stale && !self.is_paused()
+    }
+
+    /// Whether its maker paused it.
+    pub fn is_paused(&self) -> bool {
+        self.pace == Pace::Paused
+    }
+
+    /// Pauses it, or has it run again and be drawn anew, as what it is drawn from may have changed meanwhile. Answers
+    /// whether it may be: a frame that ends on a window is drawn whenever its window is.
+    pub const fn set_paused(&mut self, is_paused: bool) -> bool {
+        if !self.is_offscreen() {
+            return false;
+        }
+
+        if is_paused {
+            self.pace = Pace::Paused;
+        } else {
+            self.pace = Pace::Running;
+            self.mark_dirty();
+        }
+
+        true
     }
 
     /// Whether any effect pass in this frame binds the uniform buffer `uniforms`.

@@ -3,8 +3,8 @@
 use aethereal_actor::{ActorRef, Answer, Fault, Receives, Turn};
 use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_ichor_render::{
-    Direct, Grounded, Look, Material, Medium, Output, Resize, SetGround, SetMood, SetTimeScale, SetWind, Stage,
-    StepStage,
+    Direct, Grounded, Look, Material, Medium, Output, Resize, SetGround, SetMood, SetSuspended, SetTimeScale, SetWind,
+    Stage, StepStage,
 };
 use aethereal_ichor_sdf::{MaterialId, Paint, Terrain};
 use aethereal_math::Vec3;
@@ -25,6 +25,8 @@ pub enum StageCommand {
     Look(Look),
     /// Have time go on at this pace.
     TimeScale(SetTimeScale),
+    /// Rest while nobody sees the picture, and draw nothing, or wake.
+    SetSuspended(bool),
     /// Have a while pass, though time stands.
     Step(StepStage),
     /// Take on this mood.
@@ -85,6 +87,7 @@ where
     match command {
         StageCommand::Look(look) => stage.send(look)?,
         StageCommand::TimeScale(scale) => stage.send(scale)?,
+        StageCommand::SetSuspended(suspended) => stage.send(&SetSuspended { suspended: *suspended })?,
         StageCommand::Step(step) => stage.send(step)?,
         StageCommand::Mood(mood) => stage.send(mood)?,
         StageCommand::Wind(wind) => stage.send(wind)?,

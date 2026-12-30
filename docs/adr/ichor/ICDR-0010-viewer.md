@@ -35,6 +35,8 @@ It holds the `ActorRef<Stage>` of a stage it spawned, or that was handed to it, 
 - It handles two answers, `(Output, Fitting)` and `(Grounded, Laying)`, by handing them to `ViewerState::fitted` and `ViewerState::grounded`.
 - Once its character is entered, it calls `frame` with what bounds it, and sends each command of `opening`.
 
+While its picture is out of sight, behind another tab or in a folded panel, it sends what `set_suspended` answers, and again as it is seen. A holder that ends has nothing to send, as a stage ends with its parent (ICDR-0001).
+
 An `Inspector` also hands up `Open`, with an asset's bundle. Its holder reads the bundle, enters the character or replaces the last, and says with `set_status` what came of it. So the viewer never touches a tree or a file, and an editor may load from its own unsaved copy.
 
 ### 2. State answers with commands
@@ -42,6 +44,7 @@ An `Inspector` also hands up `Open`, with an asset's bundle. Its holder reads th
 **A method that changes `ViewerState` answers with the command that has the stage follow.** It takes no turn, so what a control does is tested by calling it. `opening` answers with all of it, for a stage begun later.
 
 - **A pause is a time scale of 0**, and the speed that was picked is kept for when time goes on. A step is of a paused stage alone, and its button is there but disabled otherwise.
+- **A suspended stage is not a paused one.** The first is what the holder says of a picture that nobody sees, and the second is what a person picked. So it is kept beside the pause and the speed and changes neither, and the camera follows nobody meanwhile, as the figure stands still.
 - **An asset's status tells `OutdatedLayout` from `WrongKind`** (ICDR-0009). The first says "Rebuild from source". The second does not, as a rebuild would make the same mistake again.
 
 ### 3. The camera

@@ -15,10 +15,10 @@ pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 use crate::performer::{Footprint, GroundLaid, Performed, Restaged};
 use crate::{
     Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced, SetGround,
-    SetMood, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
+    SetMood, SetSuspended, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Beginning, Fault, Portability, Prepare, Reply, Tick, Turn, Upgrades, actor,
+    ActorRef, Answered, Anywhere, Beginning, Ended, Fault, Portability, Prepare, Reply, Tick, Turn, Upgrades, actor,
 };
 use aethereal_data::{Bound, Plain};
 use aethereal_ichor_mesh::{Baker, BakerConfig};
@@ -30,7 +30,7 @@ use aethereal_render::storage::Stored;
 use aethereal_render::texture::TextureFormat;
 use aethereal_render::uniforms::Uniformed;
 use aethereal_window::{Event, Window};
-use state::{Act, Clock, Scene};
+use state::{Act, Clock, Scene, Showing};
 
 /// What [`Stage`] begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Bound)]
@@ -63,12 +63,27 @@ impl Default for BakerSource {
     }
 }
 
+/// Told to [`Stage`]: closes it, with every performer and the baker it stood up for itself. One that it was handed
+/// ([`BakerSource::At`]) goes on. The renderer lets go of all they drew with, the texture among it, and what was asked
+/// and not answered yet is answered that the stage ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.close")]
+pub struct Close;
+
+/// Told by a stage to itself as it begins beneath a parent: to watch it, once whatever began in the same step stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.watch_parent")]
+pub struct WatchParent;
+
 /// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, its lights, and its time.
 /// Each entity, and the ground, is drawn by a [`Performer`] it calls.
 ///
 /// It is a root, or any actor's child, one beneath each, and is asked through a reference held, as it stands in no one
 /// place. In a texture it draws wherever it stands, as a texture frame is drawn from its maker's list (ADR-0055). On a
 /// window it is drawn only where the program's root list or its parent's list calls it.
+///
+/// It stands until it is told to [`Close`], and a child closes as well once its parent has ended, however that came
+/// about: an actor that spawns one owes it nothing as it closes.
 #[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.render.stage")]
 pub struct Stage {
@@ -80,6 +95,8 @@ pub struct Stage {
     pub scene: Scene,
     #[upgrade(required)]
     pub clock: Clock,
+    #[upgrade(required)]
+    showing: Showing,
     #[upgrade(required)]
     act: Act,
 }
@@ -240,6 +257,25 @@ impl Stage {
     }
 
     #[tell]
+    fn set_suspended(&mut self, set: SetSuspended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_suspended(set, turn)
+    }
+
+    #[tell]
+    fn watch_parent(&mut self, _: WatchParent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(parent) = turn.parent() {
+            turn.watch(parent);
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn close(&mut self, _: Close, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stand_down(turn)
+    }
+
+    #[tell]
     fn mount(&mut self, mount: Mount, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_mount(mount, turn);
 
@@ -268,6 +304,12 @@ impl Stage {
     #[tell]
     fn ground_laid(&mut self, laid: GroundLaid, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_ground_laid(laid, turn)
+    }
+
+    /// The parent ended, as nobody else is watched.
+    #[ended]
+    fn ended(&mut self, _: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stand_down(turn)
     }
 
     #[answer]
