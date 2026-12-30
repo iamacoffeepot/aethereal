@@ -1,7 +1,7 @@
 //! `read_target`'s own arithmetic: the region around a pixel, and the values a target's bytes hold.
 
 use super::*;
-use aethereal_tools::{CommandLine, FlagsFault};
+use aethereal_tools::{CommandLine, FlagsFault, Tool};
 
 #[test]
 fn a_half_is_read_as_the_float_it_holds() {

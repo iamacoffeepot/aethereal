@@ -12,11 +12,11 @@ use crate::capture::{crop_or_whole, is_shown, longest_or_frame, unread};
 use crate::readback::Region;
 use crate::readback::{Pixels, ReadBack, Readable};
 use crate::spec::{Record, Recorded};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, DecodeError, FilePath, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
+use aethereal_data::{Bound, DecodeError, FilePath, Plain, Str, text, to_bytes};
 use aethereal_files::{FileWritten, Files, Namespace, WriteFile, Writes};
 use aethereal_pace::{Advance, Advanced, Pace, PaceSet, Pacer, SetPace, Unadvanced};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
+use aethereal_tools::{Called, tools};
 use core::mem;
 use encode::{ActiveEncoder, ClipFinished, ClipRecorder, ClipRecorderConfig, EncodeFrame, FinishClip, FrameEncoded};
 use video::{ClipEncoder, Unencodable, said};
@@ -176,38 +176,11 @@ enum Answering {
     Refused(Str),
 }
 
+#[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Pacer, Renderer, Files), spawns(ClipRecorder))]
 impl RecordTool {
     fn begin(_: RecordToolConfig) -> Result<Self, Fault> {
         Ok(Self { clip: Clipping::Idle, next: 0 })
-    }
-
-    /// Checks the call, holds it, and asks the pacer to hold the clock: frames are drawn once it has.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Ok(asked) = from_bytes::<Record>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(refused(text!("that is no clip to record"))));
-        };
-        if let Some(why) = unrecordable(asked.frames, asked.rate(), longest_or_frame(asked.longest)) {
-            return Ok(Reply::Now(refused(Str::from_static(why))));
-        }
-        if !video::ENCODES {
-            return Ok(Reply::Now(Called::Refused(said(Unencodable::NoEncoder))));
-        }
-        let is_named = clip_path(&asked.name).is_ok();
-        if !is_named {
-            return Ok(Reply::Now(refused(text!("the clip's name makes no file's path"))));
-        }
-        if let Clipping::Recording(_) = self.clip {
-            return Ok(Reply::Now(refused(text!("a clip is being recorded already: record one at a time"))));
-        }
-        let (held, later) = turn.hold();
-        let number = self.next;
-        self.next += 1;
-        turn.to(path::<Pacer>(())).ask(&SetPace { pace: Pace::Held }, &Pacing { clip: number })?;
-        self.clip = Clipping::Recording(Box::new(Clip { held, asked, number, stage: Stage::Holding }));
-
-        Ok(Reply::Later(later))
     }
 
     /// The pacer held the clock, so the first frame is drawn; or it set the clock back, so the call is answered.
@@ -432,15 +405,29 @@ impl RecordTool {
 
         recording.restore(Answering::Recorded(recorded), turn)
     }
-}
 
-impl Tool for RecordTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<Record>()]
-    }
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn record(&mut self, asked: Record, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        if let Some(why) = unrecordable(asked.frames, asked.rate(), longest_or_frame(asked.longest)) {
+            return Ok(Reply::Now(refused(Str::from_static(why))));
+        }
+        if !video::ENCODES {
+            return Ok(Reply::Now(Called::Refused(said(Unencodable::NoEncoder))));
+        }
+        let is_named = clip_path(&asked.name).is_ok();
+        if !is_named {
+            return Ok(Reply::Now(refused(text!("the clip's name makes no file's path"))));
+        }
+        if let Clipping::Recording(_) = self.clip {
+            return Ok(Reply::Now(refused(text!("a clip is being recorded already: record one at a time"))));
+        }
+        let (held, later) = turn.hold();
+        let number = self.next;
+        self.next += 1;
+        turn.to(path::<Pacer>(())).ask(&SetPace { pace: Pace::Held }, &Pacing { clip: number })?;
+        self.clip = Clipping::Recording(Box::new(Clip { held, asked, number, stage: Stage::Holding }));
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+        Ok(Reply::Later(later))
     }
 }
 

@@ -6,9 +6,9 @@
 mod tests;
 
 use crate::windows::{ListWindows, ModeSet, MoveWindow, Moved, ResizeWindow, Resized, SetMode, WindowList, Windows};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
+use aethereal_data::{Bound, Plain, text, to_bytes};
+use aethereal_tools::{Called, tools};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, and a size, a place, or a mode.
@@ -37,59 +37,11 @@ pub struct WindowTool {
     next: u64,
 }
 
+#[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Windows))]
 impl WindowTool {
     fn begin(_: WindowToolConfig) -> Result<Self, Fault> {
         Ok(Self { calls: BTreeMap::new(), next: 0 })
-    }
-
-    /// Holds the call, and asks the window root what it was called with: answered once the root has answered.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let placing = Placing { call: self.next };
-        let input = turn.read(&call.input);
-        let mut budget = Budget::new(INPUT_BYTES);
-        match call.tool.as_str() {
-            ListWindows::NAME => {
-                let Ok(list) = from_bytes::<ListWindows>(input, &mut budget) else {
-                    return Ok(untaken());
-                };
-                turn.to(path::<Windows>(())).ask(&list, &placing)?;
-            }
-            ResizeWindow::NAME => {
-                let Ok(resize) = from_bytes::<ResizeWindow>(input, &mut budget) else {
-                    return Ok(untaken());
-                };
-                turn.to(path::<Windows>(())).ask(&resize, &placing)?;
-            }
-            MoveWindow::NAME => {
-                let Ok(moving) = from_bytes::<MoveWindow>(input, &mut budget) else {
-                    return Ok(untaken());
-                };
-                turn.to(path::<Windows>(())).ask(&moving, &placing)?;
-            }
-            SetMode::NAME => {
-                let Ok(set) = from_bytes::<SetMode>(input, &mut budget) else {
-                    return Ok(untaken());
-                };
-                turn.to(path::<Windows>(())).ask(&set, &placing)?;
-            }
-            _ => {
-                let why = text!(
-                    "this worker serves {}, {}, {}, and {}",
-                    ListWindows::NAME,
-                    ResizeWindow::NAME,
-                    MoveWindow::NAME,
-                    SetMode::NAME
-                );
-                return Ok(Reply::Now(Called::Refused(why)));
-            }
-        }
-        self.next += 1;
-        let (held, later) = turn.hold();
-        self.calls.insert(placing.call, held);
-
-        Ok(Reply::Later(later))
     }
 
     #[answer]
@@ -127,20 +79,41 @@ impl WindowTool {
     ) -> Result<(), Fault> {
         self.answer(placing, answered, turn)
     }
-}
 
-impl Tool for WindowTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json_spec::<ListWindows>(),
-            ToolSheet::of_spec::<ResizeWindow>(),
-            ToolSheet::of_spec::<MoveWindow>(),
-            ToolSheet::of_spec::<SetMode>(),
-        ]
+    #[tool(spec, json, input_bytes = INPUT_BYTES)]
+    fn list_windows(&mut self, list: ListWindows, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let placing = Placing { call: self.next };
+        turn.to(path::<Windows>(())).ask(&list, &placing)?;
+        self.hold_call(placing, turn)
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn resize_window(&mut self, resize: ResizeWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let placing = Placing { call: self.next };
+        turn.to(path::<Windows>(())).ask(&resize, &placing)?;
+        self.hold_call(placing, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn move_window(&mut self, moving: MoveWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let placing = Placing { call: self.next };
+        turn.to(path::<Windows>(())).ask(&moving, &placing)?;
+        self.hold_call(placing, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn set_mode(&mut self, set: SetMode, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let placing = Placing { call: self.next };
+        turn.to(path::<Windows>(())).ask(&set, &placing)?;
+        self.hold_call(placing, turn)
+    }
+
+    fn hold_call(&mut self, placing: Placing, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.next += 1;
+        let (held, later) = turn.hold();
+        self.calls.insert(placing.call, held);
+
+        Ok(Reply::Later(later))
     }
 }
 
@@ -163,9 +136,4 @@ impl WindowTool {
 
         Ok(())
     }
-}
-
-/// A call whose input is not what its tool takes, refused at once.
-fn untaken() -> Reply<Called> {
-    Reply::Now(Called::Refused(text!("that is not what the tool takes")))
 }

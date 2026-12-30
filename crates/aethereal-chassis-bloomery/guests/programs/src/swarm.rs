@@ -16,8 +16,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 /// Input for `swarm_read_board`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.read_board")]
+#[tool(output = SwarmBoardSlice, doc = "Reads chronological posts from the active project's Swarm Board after `since_seq` up to `limit`.")]
 pub struct SwarmReadBoard {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -37,17 +38,10 @@ pub struct SwarmBoardSlice {
     pub head_seq: u64,
 }
 
-impl ToolSpec for SwarmReadBoard {
-    const NAME: &'static str = "swarm_read_board";
-    const DOC: &'static str =
-        "Reads chronological posts from the active project's Swarm Board after `since_seq` up to `limit`.";
-    type Input = Self;
-    type Output = SwarmBoardSlice;
-}
-
 /// Input for `swarm_post_board`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.post_board")]
+#[tool(output = SwarmBoardAck, doc = "Appends a durable status note or handoff post onto the active project's Swarm Board.")]
 pub struct SwarmPostBoard {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -67,16 +61,10 @@ pub struct SwarmBoardAck {
     pub seq: u64,
 }
 
-impl ToolSpec for SwarmPostBoard {
-    const NAME: &'static str = "swarm_post_board";
-    const DOC: &'static str = "Appends a durable status note or handoff post onto the active project's Swarm Board.";
-    type Input = Self;
-    type Output = SwarmBoardAck;
-}
-
 /// Input for `swarm_submit_artifact`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.submit_artifact")]
+#[tool(output = SwarmSubmissionAck, doc = "Marks a Worker turn complete and submits its branch and artifact digests to downstream ExpertGates.")]
 pub struct SwarmSubmitArtifact {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -102,17 +90,10 @@ pub struct SwarmSubmissionAck {
     pub note: Str,
 }
 
-impl ToolSpec for SwarmSubmitArtifact {
-    const NAME: &'static str = "swarm_submit_artifact";
-    const DOC: &'static str =
-        "Marks a Worker turn complete and submits its branch and artifact digests to downstream ExpertGates.";
-    type Input = Self;
-    type Output = SwarmSubmissionAck;
-}
-
 /// Input for `swarm_submit_verdict`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.submit_verdict")]
+#[tool(output = SwarmVerdictAck, doc = "Submits a structured Pass, Rework, Analysis, or TasteFork verdict from a blind or adversarial ExpertGate.")]
 pub struct SwarmSubmitVerdict {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -140,17 +121,10 @@ pub struct SwarmVerdictAck {
     pub note: Str,
 }
 
-impl ToolSpec for SwarmSubmitVerdict {
-    const NAME: &'static str = "swarm_submit_verdict";
-    const DOC: &'static str =
-        "Submits a structured Pass, Rework, Analysis, or TasteFork verdict from a blind or adversarial ExpertGate.";
-    type Input = Self;
-    type Output = SwarmVerdictAck;
-}
-
 /// Input for `swarm_propose_suggestion`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.propose_suggestion")]
+#[tool(output = SwarmSuggestionAck, doc = "Proposes a read-only hygiene suggestion into the project's deduplicated Advisor Table without mutating code.")]
 pub struct SwarmProposeSuggestion {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -176,17 +150,10 @@ pub struct SwarmSuggestionAck {
     pub deduplicated: bool,
 }
 
-impl ToolSpec for SwarmProposeSuggestion {
-    const NAME: &'static str = "swarm_propose_suggestion";
-    const DOC: &'static str =
-        "Proposes a read-only hygiene suggestion into the project's deduplicated Advisor Table without mutating code.";
-    type Input = Self;
-    type Output = SwarmSuggestionAck;
-}
-
 /// Input for `swarm_publish_report`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.publish_report")]
+#[tool(output = SwarmReportAck, doc = "Publishes a synthesized read-only Council decision table or audit report to the Owner.")]
 pub struct SwarmPublishReport {
     /// Target swarm run identifier.
     pub run_id: SwarmRunId,
@@ -204,13 +171,6 @@ pub struct SwarmPublishReport {
 pub struct SwarmReportAck {
     /// Sequence number of the board entry recording the published report.
     pub seq: u64,
-}
-
-impl ToolSpec for SwarmPublishReport {
-    const NAME: &'static str = "swarm_publish_report";
-    const DOC: &'static str = "Publishes a synthesized read-only Council decision table or audit report to the Owner.";
-    type Input = Self;
-    type Output = SwarmReportAck;
 }
 
 /// Program wrapper forwarding `swarm_read_board` to the host `SwarmDirector`.
@@ -325,8 +285,9 @@ impl Program for SwarmPublishReportProgram {
 
 /// Input for `read_artifact_image`: fetches a single content-addressed image `Blob` by `Digest` from the project
 /// `Journal` (strictly never accepting file paths or source text).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.read_artifact_image")]
+#[tool(output = ReadArtifactImageOutput, doc = "Reads a validated PNG, JPEG, or WebP visual artifact blob by BLAKE3 digest from the                                project Journal for blind visual evaluation (never reads file paths or source text).")]
 pub struct ReadArtifactImage {
     /// Content-addressed BLAKE3 digest of the PNG, JPEG, or WebP `Blob` in `Journal`.
     pub digest: Digest,
@@ -348,13 +309,6 @@ pub struct ReadArtifactImageOutput {
     pub text: Str,
     /// Validated encoded image bytes (PNG, JPEG, or WebP) staged into a `MediaResult` attachment.
     pub bytes: Vec<u8>,
-}
-
-impl ToolSpec for ReadArtifactImage {
-    const NAME: &'static str = "read_artifact_image";
-    const DOC: &'static str = "Reads a validated PNG, JPEG, or WebP visual artifact blob by BLAKE3 digest from the                                project Journal for blind visual evaluation (never reads file paths or source text).";
-    type Input = Self;
-    type Output = ReadArtifactImageOutput;
 }
 
 /// Program wrapper forwarding `read_artifact_image` to the host `SwarmDirector` and staging the validated image into a
@@ -380,8 +334,9 @@ impl Program for ReadArtifactImageProgram {
 
 /// Input for `swarm_request_artifact`: emits a typed federated cross-project artifact request without touching the
 /// target project's Merkle tree (Bloomery ADR-0006 Phase 4).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.swarm.request_artifact")]
+#[tool(output = SwarmRequestArtifactAck, doc = "Emits a typed cross-project ArtifactRequest into another isolated project's inbox and parks this worker until a read-only BLAKE3-pinned BranchLink is fulfilled.")]
 pub struct SwarmRequestArtifact {
     /// Requesting swarm run identifier.
     pub run_id: SwarmRunId,
@@ -408,14 +363,6 @@ pub struct SwarmRequestArtifactAck {
     pub parked: bool,
     /// Short status summary.
     pub note: Str,
-}
-
-impl ToolSpec for SwarmRequestArtifact {
-    const NAME: &'static str = "swarm_request_artifact";
-    const DOC: &'static str = "Emits a typed cross-project ArtifactRequest into another isolated project's inbox and \
-                               parks this worker until a read-only BLAKE3-pinned BranchLink is fulfilled.";
-    type Input = Self;
-    type Output = SwarmRequestArtifactAck;
 }
 
 /// Program wrapper forwarding `swarm_request_artifact` to the host `SwarmDirector`.

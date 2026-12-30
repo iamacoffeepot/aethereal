@@ -51,20 +51,13 @@ struct DemoActor {
     cleared: u32,
 }
 
+#[tools(host, prefix = "demo_")]
 #[actor(parent = Anywhere)]
 impl DemoActor {
     fn begin(_: DemoConfig) -> Result<Self, Fault> {
         Ok(Self { notes: Vec::new(), cleared: 0 })
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        self.dispatch_tool(&call, turn)
-    }
-}
-
-#[tools(host, prefix = "demo_")]
-impl DemoActor {
     /// Inserts a note into the demo score.
     #[tool]
     fn insert_note(
@@ -119,20 +112,13 @@ struct AsyncDemoConfig;
 #[kind(name = "aether.tools.macro_test.async_actor")]
 struct AsyncDemoActor;
 
+#[tools(host, async)]
 #[actor(parent = Anywhere)]
 impl AsyncDemoActor {
     fn begin(_: AsyncDemoConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        self.dispatch_tool(&call, turn)
-    }
-}
-
-#[tools(host, async)]
-impl AsyncDemoActor {
     #[tool(spec, flagged)]
     fn add_sync(&mut self, input: AddNumbers) -> AddSum {
         AddSum { sum: input.left + input.right }

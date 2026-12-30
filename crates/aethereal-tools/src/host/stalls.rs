@@ -1,11 +1,11 @@
 //! The worker of `recent_stalls`, `RecentStallsTool`, which reads frozen stall snapshots as the step began.
 
 use super::logs::spoken_name;
-use crate::{Call, Called, ToolError, ToolSpec, tools};
 use crate::{
     DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallDetail, StallEntry, StallHopEntry, StallOrder,
     StallTurnEntry,
 };
+use crate::{ToolError, ToolSpec, tools};
 use aethereal_actor::{
     Anywhere, Fault, MOST_STALLS, RecentStalls, StallHop, StallReport, StallSnapshot, StallTurn, Turn, actor,
 };
@@ -121,20 +121,13 @@ pub struct RecentStallsToolConfig;
 #[kind(name = "aether.tools.recent_stalls_tool")]
 pub struct RecentStallsTool;
 
+#[tools(host, flagged)]
 #[actor(parent = Anywhere)]
 impl RecentStallsTool {
     fn begin(_: RecentStallsToolConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        self.dispatch_tool(&call, turn)
-    }
-}
-
-#[tools(host, flagged)]
-impl RecentStallsTool {
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn recent_stalls(
         &mut self,

@@ -9,26 +9,20 @@ use aethereal_data::{KindName, Plain, Str};
 use aethereal_tools::ToolSpec;
 
 /// Inspects a `.bloom` file on disk without compiling or executing any WebAssembly code.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.bundle.tool.inspect")]
+#[tool(output = BloomInspection, doc = "Statically validates a .bloom file on disk without executing any code and returns its manifest, payload sizes, declared actors, and compiler-enforced host capabilities.")]
 pub struct InspectBloom {
     /// Filesystem path to the `.bloom` file.
     #[flag(position)]
     pub path: Str,
 }
 
-impl ToolSpec for InspectBloom {
-    const NAME: &'static str = "inspect_bloom";
-    const DOC: &'static str = "Statically validates a .bloom file on disk without executing any code and returns its \
-                               manifest, payload sizes, declared actors, and compiler-enforced host capabilities.";
-    type Input = Self;
-    type Output = BloomInspection;
-}
-
 /// Imports a `.bloom` file into Bloomery: validates its `.wasm` and capabilities, publishes and pins its entry screen
 /// on `CorkBoard`, activates it on `StageBus` when requested, and imports its editable source tree onto `project/<id>`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.bundle.tool.import")]
+#[tool(output = ImportBloomOutcome, doc = "Validates and imports a .bloom project bundle: publishes and pins its compiled .wasm screen onto CorkBoard (if present) and commits its editable source tree onto journal branch project/<id> (if present).")]
 pub struct ImportBloom {
     /// Filesystem path to the `.bloom` file.
     #[flag(position)]
@@ -62,18 +56,10 @@ pub struct ImportBloomOutcome {
     pub inspection: BloomInspection,
 }
 
-impl ToolSpec for ImportBloom {
-    const NAME: &'static str = "import_bloom";
-    const DOC: &'static str = "Validates and imports a .bloom project bundle: publishes and pins its compiled .wasm \
-                               screen onto CorkBoard (if present) and commits its editable source tree onto journal \
-                               branch project/<id> (if present).";
-    type Input = Self;
-    type Output = ImportBloomOutcome;
-}
-
 /// Exports a project directory (containing `bloom.toml`) or a built-in bundled screen into a portable `.bloom` file.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.bundle.tool.export")]
+#[tool(output = ExportBloomOutcome, doc = "Packs a Bloomery project directory (with bloom.toml) or built-in screen into a portable .bloom bundle file on disk.")]
 pub struct ExportBloom {
     /// Project directory containing `bloom.toml` and source files, or empty to export a built-in screen in Play-Only mode.
     #[flag(position)]
@@ -107,12 +93,4 @@ pub struct ExportBloomOutcome {
     pub wasm_bytes: u64,
     /// Number of source files packed into the bundle (`0` for `PlayOnly`).
     pub source_file_count: u32,
-}
-
-impl ToolSpec for ExportBloom {
-    const NAME: &'static str = "export_bloom";
-    const DOC: &'static str = "Packs a Bloomery project directory (with bloom.toml) or built-in screen into a \
-                               portable .bloom bundle file on disk.";
-    type Input = Self;
-    type Output = ExportBloomOutcome;
 }

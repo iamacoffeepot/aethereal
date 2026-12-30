@@ -1,6 +1,6 @@
 //! The worker of the engine's log tools, `LogsTool`, which reads the engine's log as the step began.
 
-use crate::{Call, Called, tools};
+use crate::{Called, tools};
 use crate::{LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 use aethereal_actor::{ActorName, Anywhere, Entry, Fault, Level, Recent, Turn, actor};
 use aethereal_data::{Bare, Encode, EncodeError, Plain, Str, Writer, text};
@@ -250,20 +250,13 @@ pub struct LogsToolConfig;
 #[kind(name = "aether.tools.logs_tool")]
 pub struct LogsTool;
 
+#[tools(host, flagged)]
 #[actor(parent = Anywhere)]
 impl LogsTool {
     fn begin(_: LogsToolConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        self.dispatch_tool(&call, turn)
-    }
-}
-
-#[tools(host, flagged)]
-impl LogsTool {
     /// Answers `actor_logs` by writing directly into a pre-sized turn buffer.
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn actor_logs(&mut self, read: ReadLog, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {

@@ -9,8 +9,9 @@ use alloc::vec::Vec;
 
 /// Spawns a non-blocking background agent with the full isolated workbench on its own Merkle branch
 /// (`branch/desk-agent-<id>`).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.spawn_agent")]
+#[tool(output = AgentSpawned, doc = "Dispatches an isolated non-blocking agent with the full Bloomery workbench on its own Merkle branch (`branch/desk-agent-<id>`) and returns immediately so Main stays responsive. Every agent can read/edit code, audit offscreen UiSandboxes, compile via Sabi, and submit verified patches to `Ready to Review`.")]
 pub struct SpawnAgent {
     /// Short 4-10 word title shown in the sidebar and agent switcher (e.g. `Polish Review screen markdown`).
     pub title: Str,
@@ -39,19 +40,10 @@ pub struct AgentSpawned {
     pub profile: Str,
 }
 
-impl ToolSpec for SpawnAgent {
-    const NAME: &'static str = "spawn_agent";
-    const DOC: &'static str = "Dispatches an isolated non-blocking agent with the full Bloomery workbench on its own \
-                               Merkle branch (`branch/desk-agent-<id>`) and returns immediately so Main stays \
-                               responsive. Every agent can read/edit code, audit offscreen UiSandboxes, compile via \
-                               Sabi, and submit verified patches to `Ready to Review`.";
-    type Input = Self;
-    type Output = AgentSpawned;
-}
-
 /// Lists active, recent, and optionally archived Bloomery agents with their current phase, branch, and recent steps.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.list_agents")]
+#[tool(output = AgentSnapshotList, doc = "Lists Bloomery agents with their role, scope, phase, branch, open patch count, recent tool steps, and summary preview.")]
 pub struct ListAgents {
     /// Include explicitly archived agents when `true`.
     #[flag(short = 'a')]
@@ -86,17 +78,10 @@ pub struct AgentSnapshotList {
     pub agents: Vec<AgentToolSnapshot>,
 }
 
-impl ToolSpec for ListAgents {
-    const NAME: &'static str = "list_agents";
-    const DOC: &'static str = "Lists Bloomery agents with their role, scope, phase, branch, open patch count, recent \
-                               tool steps, and summary preview.";
-    type Input = Self;
-    type Output = AgentSnapshotList;
-}
-
 /// Reads the durable append-only transcript of an agent by numeric `agent_id`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.read_agent_transcript")]
+#[tool(output = AgentTranscript, doc = "Reads the durable append-only transcript (user turns, tool steps, assistant replies, compaction dividers, and generation handoffs) for an agent by `agent_id`.")]
 pub struct ReadAgentTranscript {
     /// Numeric identifier of the agent to inspect (returned by `spawn_agent` or `list_agents`).
     #[flag(position)]
@@ -125,14 +110,6 @@ pub struct AgentTranscript {
     pub branch: Str,
     pub phase: Str,
     pub items: Vec<AgentTranscriptEntry>,
-}
-
-impl ToolSpec for ReadAgentTranscript {
-    const NAME: &'static str = "read_agent_transcript";
-    const DOC: &'static str = "Reads the durable append-only transcript (user turns, tool steps, assistant replies, \
-                               compaction dividers, and generation handoffs) for an agent by `agent_id`.";
-    type Input = Self;
-    type Output = AgentTranscript;
 }
 
 /// Which multi-agent orchestration operation `manage_agents` performs.

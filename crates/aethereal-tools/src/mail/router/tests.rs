@@ -25,8 +25,9 @@ struct NoteAdded {
     pitch: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.test.router.render_preview")]
+#[tool(output = ToolImage, doc = "Renders a tiny preview PNG.")]
 struct RenderPreview {
     tag: Str,
 }
@@ -34,13 +35,6 @@ struct RenderPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.test.router.trigger_fault")]
 struct TriggerFault {}
-
-impl ToolSpec for RenderPreview {
-    const NAME: &'static str = "render_preview";
-    const DOC: &'static str = "Renders a tiny preview PNG.";
-    type Input = Self;
-    type Output = ToolImage;
-}
 
 #[derive(Default, Plain)]
 #[kind(name = "aether.test.router.stage_config")]

@@ -12,12 +12,10 @@ use crate::Renderer;
 use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::spec::{CAPTURE_WAIT_NANOS, Capture, Crop};
 use crate::texture::TextureFormat;
-use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Due, Fault, Held, ProtocolRef, Reply, Time, Turn, Unanswered, actor, path,
-};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text};
+use aethereal_actor::{Answered, Anywhere, Due, Fault, Held, Reply, Time, Turn, Unanswered, actor, path};
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_pace::{Pace, PaceRead, Pacer, ReadPace};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
+use aethereal_tools::{Called, tools};
 use aethereal_window::WindowId;
 use encode::{Encode, Encoded, PngEncoder, PngEncoderConfig};
 use std::collections::BTreeMap;
@@ -121,31 +119,11 @@ pub struct CaptureTool {
     next: u64,
 }
 
+#[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Pacer, Renderer), spawns(PngEncoder))]
 impl CaptureTool {
     fn begin(_: CaptureToolConfig) -> Result<Self, Fault> {
         Ok(Self { reading: BTreeMap::new(), encoding: BTreeMap::new(), next: 0 })
-    }
-
-    /// Holds the call, and asks the pacer how the clock moves: a held clock's capture reads the last frame drawn.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Ok(capture) = from_bytes::<Capture>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(refused(text!("that is no capture"))));
-        };
-        let longest = longest_or_frame(capture.longest);
-        if longest == 0 {
-            return Ok(Reply::Now(refused(text!("`longest` is at least 1"))));
-        }
-        let (held, later) = turn.hold();
-        let number = self.next;
-        self.next += 1;
-        turn.to(path::<Pacer>(())).ask(&ReadPace, &PaceReading { number })?;
-        let crop = crop_or_whole(capture.crop);
-        self.reading
-            .insert(number, Asked { held, window: capture.window, crop, longest, read: CaptureRead::CheckingPace });
-
-        Ok(Reply::Later(later))
     }
 
     /// Asks the renderer for the frame to capture: the last drawn under a held clock, and the next while it runs, or
@@ -246,15 +224,22 @@ impl CaptureTool {
 
         Ok(())
     }
-}
 
-impl Tool for CaptureTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<Capture>()]
-    }
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn capture(&mut self, capture: Capture, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let longest = longest_or_frame(capture.longest);
+        if longest == 0 {
+            return Ok(Reply::Now(refused(text!("`longest` is at least 1"))));
+        }
+        let (held, later) = turn.hold();
+        let number = self.next;
+        self.next += 1;
+        turn.to(path::<Pacer>(())).ask(&ReadPace, &PaceReading { number })?;
+        let crop = crop_or_whole(capture.crop);
+        self.reading
+            .insert(number, Asked { held, window: capture.window, crop, longest, read: CaptureRead::CheckingPace });
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+        Ok(Reply::Later(later))
     }
 }
 

@@ -15,8 +15,9 @@ use aethereal_tools::ToolSpec;
 const PER_EDIT_STEER_TIMEOUT_MILLIS: u32 = 15_000;
 
 /// Queries the host `QueueBridge` for Bloomery's active `sabi-attention` steering cadence.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.queue.check_steering_cadence")]
+#[tool(output = SteeringCadenceChecked, doc = "Reads Bloomery's active Sabi Attention steering cadence (`per-edit`, `per-compile`, or `pre-pr`).")]
 pub struct CheckSteeringCadence;
 
 /// Active `sabi-attention` steering cadence returned by [`CheckSteeringCadence`].
@@ -29,17 +30,10 @@ pub struct SteeringCadenceChecked {
     pub per_edit: bool,
 }
 
-impl ToolSpec for CheckSteeringCadence {
-    const NAME: &'static str = "check_steering_cadence";
-    const DOC: &'static str =
-        "Reads Bloomery's active Sabi Attention steering cadence (`per-edit`, `per-compile`, or `pre-pr`).";
-    type Input = Self;
-    type Output = SteeringCadenceChecked;
-}
-
 /// Evaluates `sabi-cost` and `sabi-attention` artifacts emitted by one completed Sabi build without queuing a patch.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.queue.evaluate_build_steering")]
+#[tool(output = EditSteeringOutcome, doc = "Evaluates Sabi Cost and Attention outputs from a completed build and returns any concise steering card without queuing a patch.")]
 pub struct EvaluateBuildSteering {
     /// Completed Sabi build sequence number whose `AnalyseResult.outputs` hold Sabi artifacts.
     pub build: Seq,
@@ -58,13 +52,6 @@ pub struct EditSteeringOutcome {
     pub open_hotspots: u32,
     /// Compact `sabi-attention` findings card when open defects or hotspots need attention.
     pub findings_card: Option<Str>,
-}
-
-impl ToolSpec for EvaluateBuildSteering {
-    const NAME: &'static str = "evaluate_build_steering";
-    const DOC: &'static str = "Evaluates Sabi Cost and Attention outputs from a completed build and returns any concise steering card without queuing a patch.";
-    type Input = Self;
-    type Output = EditSteeringOutcome;
 }
 
 /// Result of [`SteeredEditFileProgram`]: identical fields to `EditFileOutput`, plus optional Per-Edit Sabi steering.

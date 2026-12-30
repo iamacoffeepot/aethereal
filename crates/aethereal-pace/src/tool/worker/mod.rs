@@ -5,9 +5,9 @@
 mod tests;
 
 use crate::pacer::{Advance, Advanced, PaceSet, Pacer, SetPace};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
+use aethereal_data::{Bound, Plain, text, to_bytes};
+use aethereal_tools::{Called, tools};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a pace, or two counts.
@@ -36,41 +36,11 @@ pub struct PaceTool {
     next: u64,
 }
 
+#[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Pacer))]
 impl PaceTool {
     fn begin(_: PaceToolConfig) -> Result<Self, Fault> {
         Ok(Self { calls: BTreeMap::new(), next: 0 })
-    }
-
-    /// Holds the call, and asks the pacer what it was called with: answered once the pacer has answered.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let calling = Calling { call: self.next };
-        let input = turn.read(&call.input);
-        let mut budget = Budget::new(INPUT_BYTES);
-        match call.tool.as_str() {
-            SetPace::NAME => {
-                let Ok(set) = from_bytes::<SetPace>(input, &mut budget) else {
-                    return Ok(Reply::Now(refused(text!("that is no pace to set"))));
-                };
-                turn.to(path::<Pacer>(())).ask(&set, &calling)?;
-            }
-            Advance::NAME => {
-                let Ok(advance) = from_bytes::<Advance>(input, &mut budget) else {
-                    return Ok(Reply::Now(refused(text!("that is no advance"))));
-                };
-                turn.to(path::<Pacer>(())).ask(&advance, &calling)?;
-            }
-            _ => {
-                let why = text!("this worker serves {} and {} alone", SetPace::NAME, Advance::NAME);
-                return Ok(Reply::Now(refused(why)));
-            }
-        }
-        self.next += 1;
-        let (held, later) = turn.hold();
-        self.calls.insert(calling.call, held);
-
-        Ok(Reply::Later(later))
     }
 
     /// The pacer set the pace, or no pacer answered.
@@ -92,15 +62,27 @@ impl PaceTool {
     ) -> Result<(), Fault> {
         self.answer(calling, answered, turn)
     }
-}
 
-impl Tool for PaceTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<SetPace>(), ToolSheet::of_spec::<Advance>()]
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn set_pace(&mut self, set: SetPace, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let calling = Calling { call: self.next };
+        turn.to(path::<Pacer>(())).ask(&set, &calling)?;
+        self.next += 1;
+        let (held, later) = turn.hold();
+        self.calls.insert(calling.call, held);
+
+        Ok(Reply::Later(later))
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn advance(&mut self, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let calling = Calling { call: self.next };
+        turn.to(path::<Pacer>(())).ask(&advance, &calling)?;
+        self.next += 1;
+        let (held, later) = turn.hold();
+        self.calls.insert(calling.call, held);
+
+        Ok(Reply::Later(later))
     }
 }
 
@@ -123,9 +105,4 @@ impl PaceTool {
 
         Ok(())
     }
-}
-
-/// A call refused, for the agent to read.
-fn refused(why: Str) -> Called {
-    Called::Refused(why)
 }

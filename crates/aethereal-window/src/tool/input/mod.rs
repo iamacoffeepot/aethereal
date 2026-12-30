@@ -7,9 +7,9 @@ mod tests;
 use super::SendInput;
 use crate::perform::{MOST_INPUTS, Perform, Performed, Unperformed, unperformable};
 use crate::window::Window;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, Unanswered, actor, path};
-use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, Unanswered, actor, path};
+use aethereal_data::{Bound, Plain, text, to_bytes};
+use aethereal_tools::{Called, tools};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: the most inputs, each given room for a key's names or the most text.
@@ -50,38 +50,11 @@ struct Sent {
     last: u32,
 }
 
+#[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Window))]
 impl InputTool {
     fn begin(_: InputToolConfig) -> Result<Self, Fault> {
         Ok(Self { calls: BTreeMap::new(), next: 0 })
-    }
-
-    /// Checks the inputs, holds the call, and asks the window's actor to perform each, in order: answered once the last
-    /// is. A call of no inputs is answered at once, as there is nothing to perform.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let Ok(asked) = from_bytes::<SendInput>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) else {
-            return Ok(Reply::Now(Called::Refused(text!("that is no input to send"))));
-        };
-        let SendInput { window, inputs } = asked;
-        let checked = unperformable(&inputs).map_or(Performed::Performed, Performed::Refused);
-        let is_empty = inputs.is_empty();
-        let is_refused = checked != Performed::Performed;
-        if is_empty || is_refused {
-            let called = Called::output(turn, to_bytes(&checked)?);
-            return Ok(Reply::Now(called));
-        }
-        let call = self.next;
-        self.next += 1;
-        let mut last = 0;
-        for (input, at) in inputs.into_iter().zip(0..) {
-            turn.to(path::<Window>(window)).ask(&Perform { inputs: vec![input] }, &Sending { call, at })?;
-            last = at;
-        }
-        let (held, later) = turn.hold();
-        self.calls.insert(call, Sent { held, last });
-
-        Ok(Reply::Later(later))
     }
 
     /// The window's actor performed an input, refused it, or was not there: the call is answered once its last input is
@@ -114,15 +87,28 @@ impl InputTool {
 
         Ok(())
     }
-}
 
-impl Tool for InputTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<SendInput>()]
-    }
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn send_input(&mut self, asked: SendInput, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let SendInput { window, inputs } = asked;
+        let checked = unperformable(&inputs).map_or(Performed::Performed, Performed::Refused);
+        let is_empty = inputs.is_empty();
+        let is_refused = checked != Performed::Performed;
+        if is_empty || is_refused {
+            let called = Called::output(turn, to_bytes(&checked)?);
+            return Ok(Reply::Now(called));
+        }
+        let call = self.next;
+        self.next += 1;
+        let mut last = 0;
+        for (input, at) in inputs.into_iter().zip(0..) {
+            turn.to(path::<Window>(window)).ask(&Perform { inputs: vec![input] }, &Sending { call, at })?;
+            last = at;
+        }
+        let (held, later) = turn.hold();
+        self.calls.insert(call, Sent { held, last });
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+        Ok(Reply::Later(later))
     }
 }
 

@@ -4,8 +4,9 @@ use aethereal_data::{FilePath, KindId, KindName, Plain, Str};
 use aethereal_tools::ToolSpec;
 
 /// What `publish` is called with.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.library.publish")]
+#[tool(output = PublishRecord, doc = "Publishes guest modules of `Code` as one group, the head of every kind each makes, moving the heads of kinds other modules made before, and answers at once: each module's hash and the kinds it makes, with the number of the publish; or, when live actors outside the group rely on guests it moves for kinds it drops, each of them with those kinds, and nothing is published: name their modules too. A module that is not read or not taken in as code refuses the whole group. The running guests of the group's kinds move onto it together, between steps, once each answers that it moves now: `upgrades` shows whether they have.")]
 pub struct Publish {
     /// Each module's path in `Code`.
     #[flag(position)]
@@ -13,8 +14,9 @@ pub struct Publish {
 }
 
 /// What `upgrades` is called with: nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.library.read_upgrades")]
+#[tool(name = "upgrades", output = Upgrading, doc = "Shows every kind's head, with the number of the publish that made it, how many actors have moved onto it, and the fields their old states lacked; and every publish's group of running guests that has not moved onto its heads: waiting on a guest, with how many steps, as it answered `Later`, as mail its new code does not take as its old code does is on its way to it, as an ask of it waits on an answer its new code would not take, or as the ending of an actor it watched is on its way to it and its new code has no handler for endings; or parked with the guest that did not move and why. A parked group runs its old code until one of its heads moves again.")]
 pub struct ReadUpgrades {}
 
 /// What `publish` answers: the group published, or the holders that kept it from being published.
@@ -111,32 +113,4 @@ pub enum GuestWaits {
     /// The ending of an actor it watched is on its way to it, which its new code has no handler for and its old code
     /// takes first.
     Ending,
-}
-
-/// `publish`.
-impl ToolSpec for Publish {
-    const NAME: &'static str = "publish";
-    const DOC: &'static str = "Publishes guest modules of `Code` as one group, the head of every kind each makes, \
-        moving the heads of kinds other modules made before, and answers at once: each module's hash and the kinds it \
-        makes, with the number of the publish; or, when live actors outside the group rely on guests it moves for \
-        kinds it drops, each of them with those kinds, and nothing is published: name their modules too. A module \
-        that is not read or not taken in as code refuses the whole group. The running guests of the group's kinds \
-        move onto it together, between steps, once each answers that it moves now: `upgrades` shows whether they \
-        have.";
-    type Input = Self;
-    type Output = PublishRecord;
-}
-
-/// `upgrades`.
-impl ToolSpec for ReadUpgrades {
-    const NAME: &'static str = "upgrades";
-    const DOC: &'static str = "Shows every kind's head, with the number of the publish that made it, how many actors \
-        have moved onto it, and the fields their old states lacked; and every publish's group of running guests that \
-        has not moved onto its heads: waiting on a guest, with how many steps, as it answered `Later`, as mail its \
-        new code does not take as its old code does is on its way to it, as an ask of it waits on an answer its new \
-        code would not take, or as the ending of an actor it watched is on its way to it and its new code has no \
-        handler for endings; or parked with the guest that did not move and why. A parked group runs its old code \
-        until one of its heads moves again.";
-    type Input = Self;
-    type Output = Upgrading;
 }

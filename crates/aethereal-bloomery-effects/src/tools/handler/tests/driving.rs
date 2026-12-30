@@ -10,8 +10,9 @@ use aethereal_data::{Kind, KindId, Plain, Str, text};
 use aethereal_tools::{ToolImage, ToolReplyError, ToolSpec};
 
 /// The input of the tests' tool `measure`: a text whose length it answers.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "test.tools.say")]
+#[tool(name = "measure", output = Said, doc = "Says how long a text is.")]
 pub struct Say {
     pub text: Str,
 }
@@ -23,25 +24,12 @@ pub struct Said {
     pub length: u32,
 }
 
-impl ToolSpec for Say {
-    const NAME: &'static str = "measure";
-    const DOC: &'static str = "Says how long a text is.";
-    type Input = Self;
-    type Output = Said;
-}
-
 /// The input of the tests' tool `snap`: the frame it pictures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "test.tools.frame")]
+#[tool(name = "snap", output = ToolImage, doc = "Pictures a frame.")]
 pub struct Frame {
     pub number: u32,
-}
-
-impl ToolSpec for Frame {
-    const NAME: &'static str = "snap";
-    const DOC: &'static str = "Pictures a frame.";
-    type Input = Self;
-    type Output = ToolImage;
 }
 
 /// What a typed call came to, as a run's result: its output, or why there is none.

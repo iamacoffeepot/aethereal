@@ -18,8 +18,9 @@ use alloc::vec::Vec;
 
 /// Opens an isolated offscreen UI sandbox running the unpromoted `.wasm` module produced by a completed Sabi build,
 /// locked to that exact module blob without moving any live `Library` head.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, ToolSpec)]
 #[kind(name = "bloomery.open_build_ui_sandbox")]
+#[tool(output = SandboxInfo, doc = "Opens an isolated offscreen UI sandbox from an unpromoted Sabi build's compiled .wasm                                module without moving live Library heads or touching the live window.")]
 pub struct OpenBuildUiSandbox {
     /// Sabi build sequence number returned by `submit_patch` / `request_build`.
     #[flag(position)]
@@ -41,13 +42,6 @@ pub struct OpenBuildUiSandbox {
     pub name: Option<PinName>,
 }
 
-impl ToolSpec for OpenBuildUiSandbox {
-    const NAME: &'static str = "open_build_ui_sandbox";
-    const DOC: &'static str = "Opens an isolated offscreen UI sandbox from an unpromoted Sabi build's compiled .wasm                                module without moving live Library heads or touching the live window.";
-    type Input = Self;
-    type Output = SandboxInfo;
-}
-
 /// One stage control command dispatched to a sandboxed or live `StageActor` via `control_stage_actor`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sandbox.stage_command")]
@@ -59,20 +53,14 @@ pub enum SandboxStageCommand {
 }
 
 /// Host tool input dispatching a `StageControl` command directly to a subscribed stage actor by `ActorPath`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.sandbox.control_stage_actor")]
+#[tool(name = "control_stage_actor", output = Done, doc = "Dispatches a StageControl command (`StepFrames` or `TriggerAction`) directly to a                                subscribed stage actor by ActorPath (used internally by `test_screen`).")]
 pub struct ControlStageActorTool {
     /// Exact actor path of the target stage actor (from `SandboxInfo::actor`).
     pub actor: ActorPath,
     /// Stage command to deliver (`StepFrames` or `TriggerAction`).
     pub command: SandboxStageCommand,
-}
-
-impl ToolSpec for ControlStageActorTool {
-    const NAME: &'static str = "control_stage_actor";
-    const DOC: &'static str = "Dispatches a StageControl command (`StepFrames` or `TriggerAction`) directly to a                                subscribed stage actor by ActorPath (used internally by `test_screen`).";
-    type Input = Self;
-    type Output = Done;
 }
 
 /// Screen surface opened or reused by `test_screen`.

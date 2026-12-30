@@ -61,18 +61,12 @@ pub struct BranchDiff {
 
 /// Read-only engine tool request: compute a branch diff against `base` (defaults to `engine/main`) without mutating
 /// any workspace head or appending to the journal.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.stage.diff_branch")]
+#[tool(output = BranchDiff, doc = "Computes a read-only unified diff of a branch head against engine/main (or an explicit base head) without mutating any branch.")]
 pub struct DiffBranch {
     /// Branch head to inspect read-only.
     pub branch: Str,
     /// Optional base head; defaults to `engine/main` when omitted.
     pub base: Option<Str>,
-}
-
-impl ToolSpec for DiffBranch {
-    const NAME: &'static str = "diff_branch";
-    const DOC: &'static str = "Computes a read-only unified diff of a branch head against engine/main (or an explicit base head) without mutating any branch.";
-    type Input = Self;
-    type Output = BranchDiff;
 }

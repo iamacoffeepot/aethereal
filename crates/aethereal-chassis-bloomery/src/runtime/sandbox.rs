@@ -13,7 +13,7 @@ use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare
 use aethereal_bloomery_stage::{ControlStageActor, ControlStageActorReply, StageBus, StageControl};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
 use aethereal_data::{Bound, Plain, text, to_bytes};
-use aethereal_tools::{Call, Called, Done, tools};
+use aethereal_tools::{Called, Done, tools};
 use aethereal_ui::{OpenUiSandboxBlob, UiSandbox, UiSandboxReply};
 use std::collections::BTreeMap;
 
@@ -69,16 +69,11 @@ pub struct BuildSandboxTool {
     next: u64,
 }
 
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Journal, Reactors, UiSandbox, StageBus))]
 impl BuildSandboxTool {
     fn begin(_: BuildSandboxToolConfig) -> Result<Self, Fault> {
         Ok(Self { pending: BTreeMap::new(), stage_controls: BTreeMap::new(), next: 0 })
-    }
-
-    /// Dispatches `open_build_ui_sandbox` and `control_stage_actor`.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        self.dispatch_tool(&call, turn)
     }
 
     /// Reads the build's linked `.wasm` artifact from `Journal` once `BuildView` responds.
@@ -225,10 +220,7 @@ impl BuildSandboxTool {
 
         Ok(())
     }
-}
 
-#[tools(host, async)]
-impl BuildSandboxTool {
     #[tool(spec, flagged, input_bytes = INPUT_BYTES)]
     fn open_build_ui_sandbox(
         &mut self,

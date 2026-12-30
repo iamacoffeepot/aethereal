@@ -2,7 +2,7 @@
 
 use super::logs::spoken_name;
 use crate::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
-use crate::{Call, Called, ToolError, ToolSpec, tools};
+use crate::{ToolError, ToolSpec, tools};
 use aethereal_actor::{Against, Anywhere, EngineStats, Fault, Figures, LARGEST, Process, Turn, actor};
 use aethereal_data::{Plain, text};
 /// The most bytes reading an input may take. It holds one number.
@@ -62,20 +62,13 @@ pub struct EngineStatsToolConfig;
 #[kind(name = "aether.tools.engine_stats_tool")]
 pub struct EngineStatsTool;
 
+#[tools(host, flagged)]
 #[actor(parent = Anywhere)]
 impl EngineStatsTool {
     fn begin(_: EngineStatsToolConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        self.dispatch_tool(&call, turn)
-    }
-}
-
-#[tools(host, flagged)]
-impl EngineStatsTool {
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn engine_stats(&mut self, read: ReadEngineStats, turn: &mut Turn<'_, Self>) -> Result<EngineFigures, ToolError> {
         let EngineStats::Read(figures) = turn.engine_stats() else {

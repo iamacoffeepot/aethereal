@@ -23,8 +23,7 @@
 use super::plan::{Planned, Sources, Unread, directory, plan};
 use crate::runtime::asked::Asked;
 use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Beginning, Bytes, Fault, Held, JobId, ProtocolRef, Reply, Sleep, Slept, Turn, actor,
-    path,
+    Answered, Anywhere, Beginning, Bytes, Fault, Held, JobId, Reply, Sleep, Slept, Turn, actor, path,
 };
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested};
 use aethereal_bloomery_journal::{
@@ -36,7 +35,7 @@ use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare
 use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_tools::{Called, tools};
 use core::fmt::Display;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
@@ -168,6 +167,7 @@ pub struct BuildTools {
     ended_builds: BTreeSet<Seq>,
 }
 
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Journal, Reactors))]
 impl BuildTools {
     fn begin(_: BuildToolsConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -181,44 +181,6 @@ impl BuildTools {
             scanning: false,
             ended_builds: BTreeSet::new(),
         })
-    }
-
-    /// Reads the call's input and asks `BuildView`, holding the call until it is answered.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input = turn.read(&call.input);
-        match call.tool.as_str() {
-            RequestBuild::NAME => {
-                let request = match read::<RequestBuild>(input) {
-                    Ok(request) => request,
-                    Err(why) => return Ok(Reply::Now(Called::Refused(why))),
-                };
-                if let Err(error) = request.graph.validate() {
-                    return Ok(Reply::Now(Called::Refused(text!("the graph cannot be built: {error}"))));
-                }
-                self.hold(&BuildQuery::Overview { recent: 0 }, |held| Pending::Resolving { held, request }, turn)
-            }
-            PlanCrateGraph::NAME => {
-                let planned = read::<PlanCrateGraph>(input).and_then(|PlanCrateGraph { tree, crate_dir }| {
-                    directory(&crate_dir).map(|crate_dir| (tree, crate_dir))
-                });
-                let (tree, crate_dir) = match planned {
-                    Ok(planned) => planned,
-                    Err(why) => return Ok(Reply::Now(Called::Refused(why))),
-                };
-                let query = BuildQuery::Overview { recent: 0 };
-                self.hold(&query, |held| Pending::Planning { held, tree, crate_dir }, turn)
-            }
-            BuildStatus::NAME => match read::<BuildStatus>(input) {
-                Ok(BuildStatus { query }) => self.hold(&query, |held| Pending::Reading { held }, turn),
-                Err(why) => Ok(Reply::Now(Called::Refused(why))),
-            },
-            WaitForBuild::NAME => match read::<WaitForBuild>(input) {
-                Ok(WaitForBuild { build, timeout_millis }) => self.start_wait(build, timeout_millis, turn),
-                Err(why) => Ok(Reply::Now(Called::Refused(why))),
-            },
-            other => Ok(Reply::Now(Called::Refused(text!("Bloomery's build has no tool named `{other}`")))),
-        }
     }
 
     /// What `BuildView` answered: `build_status`'s output, or the toolchain and base layer `request_build` appends its
@@ -424,6 +386,36 @@ impl BuildTools {
             }
         }
     }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn plan_crate_graph(&mut self, input: PlanCrateGraph, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let PlanCrateGraph { tree, crate_dir } = input;
+        let crate_dir = match directory(&crate_dir) {
+            Ok(crate_dir) => crate_dir,
+            Err(why) => return Ok(Reply::Now(Called::Refused(why))),
+        };
+        let query = BuildQuery::Overview { recent: 0 };
+        self.hold(&query, |held| Pending::Planning { held, tree, crate_dir }, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn request_build(&mut self, request: RequestBuild, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        if let Err(error) = request.graph.validate() {
+            return Ok(Reply::Now(Called::Refused(text!("the graph cannot be built: {error}"))));
+        }
+        self.hold(&BuildQuery::Overview { recent: 0 }, |held| Pending::Resolving { held, request }, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn wait_for_build(&mut self, input: WaitForBuild, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let WaitForBuild { build, timeout_millis } = input;
+        self.start_wait(build, timeout_millis, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn build_status(&mut self, input: BuildStatus, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.hold(&input.query, |held| Pending::Reading { held }, turn)
+    }
 }
 
 impl BuildTools {
@@ -610,21 +602,6 @@ impl BuildTools {
     }
 }
 
-impl Tool for BuildTools {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json_spec::<PlanCrateGraph>(),
-            ToolSheet::json_spec::<RequestBuild>(),
-            ToolSheet::json_spec::<WaitForBuild>(),
-            ToolSheet::json_spec::<BuildStatus>(),
-        ]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
-    }
-}
-
 /// The packed batch requesting `request` with the toolchain and base layer `snapshot` names as seeded.
 fn requested(snapshot: &BuildSnapshot, request: RequestBuild) -> Result<Vec<u8>, Str> {
     let Some(toolchain) = snapshot.toolchain else {
@@ -648,11 +625,6 @@ fn requested(snapshot: &BuildSnapshot, request: RequestBuild) -> Result<Vec<u8>,
 /// Why a request did not stage, as text.
 fn unstaged(error: impl Display) -> Str {
     text!("the request does not stage: {error}")
-}
-
-/// Decodes `bytes` as the input of the tool `T`, or a refusal naming it.
-fn read<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
-    from_bytes::<T>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{}`: {fault}", T::NAME))
 }
 
 /// The build whose terminal event (`BuildCompleted` or `BuildFailed`) `entry` records, when it records one.
