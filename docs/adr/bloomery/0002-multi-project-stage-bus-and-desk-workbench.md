@@ -1,6 +1,6 @@
 # Bloomery ADR-0002: Multi-Project `StageBus` & Studio Desk Workbench
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [Bloomery ADR-0008](0008-unified-project-workspace-and-runnable-file-tabs.md): permanent `Stage` tab replaced by closable instanced tabs + contextual runnable-app header controls)
 - **Scope:** Bloomery (`aethereal-bloomery-stage`, `aethereal-bloomery-desk`, `aethereal-bloomery-desk-ui`, `aethereal-chassis-bloomery`)
 
 ## Context

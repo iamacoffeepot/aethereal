@@ -1,6 +1,6 @@
 # Bloomery ADR-0007: Actor-Routed Typed File Viewers & Semantic Pinning
 
-- **Status:** Accepted
+- **Status:** Accepted (extended by [Bloomery ADR-0008](0008-unified-project-workspace-and-runnable-file-tabs.md): runnable `bloom.toml` apps share the same instanced tab, `Files`-tree recognition, and `Board`-layer composition)
 - **Date:** 2026-12-30
 - **Scope:** Bloomery (`aethereal-bloomery-stage`, `aethereal-bloomery-bundle`, `aethereal-bloomery-desk`, `aethereal-chassis-bloomery`, `aethereal-bloomery-sabi-base`)
 - **Depends on:** ADR-0001, ADR-0006, ADR-0041, ADR-0056, ADR-0062, ADR-0063, ADR-0068, Bloomery ADR-0001, Bloomery ADR-0002

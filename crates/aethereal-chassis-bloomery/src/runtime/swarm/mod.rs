@@ -47,7 +47,7 @@ use aethereal_bloomery_swarm::{
     SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded, TasteForkId, Verdict,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_bloomery_views::Release;
+use aethereal_bloomery_views::{MAIN_SOURCE, OwnedBranch, Release};
 use aethereal_data::{Bound, Digest, Ephemeral, KindId, Plain, SchemaNodes, Str, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tools, Withdraw};
@@ -435,6 +435,7 @@ struct PendingEffect {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.spawn_slot_batch")]
 struct SpawnSlotBatch {
+    workspace_stage: WorkspaceStageId,
     branch: Option<(Symbol, Ref<Commit>)>,
     session: SessionId,
     profile: AgentProfileName,
@@ -786,12 +787,27 @@ fn stage_pending_event(
                     .stage(&Tree::new(BTreeMap::new()))
                     .map_err(|error| text!("failed to stage fallback swarm tree: {error}"))?,
             };
+            let base_branch = match spawn.workspace_stage {
+                aethereal_bloomery_journal::StageId::Void => MAIN_SOURCE.symbol(),
+                aethereal_bloomery_journal::StageId::Project(project) => {
+                    aethereal_bloomery_journal::HeadRef::Project(project).to_symbol().unwrap_or(MAIN_SOURCE.symbol())
+                }
+            };
+            let own_branch = spawn
+                .branch
+                .map(|(symbol, _)| symbol)
+                .or_else(|| spawn.branch_label.as_deref().and_then(|label| Symbol::parse(label).ok()))
+                .unwrap_or(base_branch);
+            let owned_branch = batch
+                .stage(&OwnedBranch::new(own_branch, base_branch))
+                .map_err(|error| text!("failed to stage swarm owned branch: {error}"))?;
             let opened = build_swarm_session_opened(
                 spawn.session.clone(),
                 spawn.profile.clone(),
                 &spawn.slot,
                 programs,
                 tree,
+                owned_branch,
                 spawn.branch_label.as_deref(),
                 spawn.system_prompt.clone(),
             )?;

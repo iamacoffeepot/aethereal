@@ -704,7 +704,11 @@ fn dispatch_merge_into_main(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueB
         return finish_action(bridge, turn);
     };
 
-    let req = MergeBranch { from: branch.to_ref_name(), into: Str::copy_str(MAIN_SOURCE.symbol().as_str()) };
+    let req = MergeBranch {
+        from: branch.to_ref_name(),
+        into: Str::copy_str(MAIN_SOURCE.symbol().as_str()),
+        owned_branch: None,
+    };
     call_tool(bridge, &req, ActionStep::MergeIntoMain, turn)
 }
 
