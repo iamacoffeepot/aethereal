@@ -105,6 +105,9 @@ wat = "1"
 # The guest the build's tests hot-reload from a build's module, its types named here; its module is built by the build
 # script (ADR-0054, ADR-0071).
 aethereal-bloomery-reload = { path = "guests/reload" }
+# The seed of the crates packed for guests, whose manifests `describe_sabi_base`'s test reads: a change to any crate it
+# reaches runs that test (ADR-0071).
+aethereal-bloomery-sabi-base = { path = "../aethereal-bloomery-sabi-base" }
 # Native Bloomery test guests and harnesses moved from `aethereal-chassis-headless` (ADR-0064, ADR-0065, ADR-0070).
 aethereal-guest-program = { path = "guests/program" }
 aethereal-guest-reactor = { path = "guests/reactor" }

@@ -1,6 +1,7 @@
 //! Bloomery's genesis tools bundle (ADR-0064, ADR-0068, ADR-0069, ADR-0071):
-//! - Shared core verb-first tools (10): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`,
-//!   `submit_patch`, `inspect_screen`, `test_screen`, `read_diagnostics`, and `read_history`.
+//! - Shared core verb-first tools (11): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`,
+//!   `submit_patch`, `inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, and
+//!   `describe_sabi_base`, which lists the crates packed for guests.
 //! - `Main` orchestrator tools (+3): `manage_board`, `manage_agents`, and `manage_git_links`.
 //! - Plus swarm-fenced internal programs and shared host tool specs.
 
@@ -22,6 +23,7 @@ mod links;
 mod list;
 mod reactors;
 mod read;
+mod sabi_base;
 mod sandbox;
 mod search;
 mod steer;
@@ -55,6 +57,7 @@ pub use links::{GitLinkAction, GitLinkOutput, ManageGitLinksInput, ManageGitLink
 pub use list::ListTreeProgram;
 pub use reactors::{DeployReactors, InspectReactorsTool, ReactorsDeployed};
 pub use read::ReadFileProgram;
+pub use sabi_base::{DescribeSabiBaseInput, DescribeSabiBaseOutput, DescribeSabiBaseProgram, PackedCrate};
 pub use sandbox::{
     CaptureUiSandboxProgram, ControlStageActorTool, InspectUiSandboxProgram, OpenBuildUiSandbox,
     OpenBuildUiSandboxProgram, PointerTarget, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome,
@@ -90,6 +93,7 @@ aethereal_bloomery_program::bundle!(
     TestScreenProgram,
     ReadDiagnosticsProgram,
     ReadHistoryProgram,
+    DescribeSabiBaseProgram,
     ManageBoardProgram,
     ManageAgentsProgram,
     ManageGitLinksProgram,
