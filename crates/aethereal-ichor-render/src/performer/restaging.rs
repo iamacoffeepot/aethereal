@@ -2,7 +2,7 @@
 //! made again beside those that are drawn, and stand in their place in one turn (ICDR-0004).
 
 use super::state::{Act, Hanging, Moving, Next, Sewn, Stitch, Telling};
-use super::{Cue, Performer, Piece, Restage, Restaged, Sewing};
+use super::{Advance, Cue, Performer, Piece, Restage, Restaged, Sewing};
 use crate::stage::Studio;
 use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_render::Renderer;
@@ -103,8 +103,10 @@ impl Performer {
             }
         }
 
+        // The stage tells how much time passed right after.
+        let still = Advance { delta_nanos: 0 };
         match mem::replace(&mut self.next, Next::Nothing) {
-            Next::Fitting(fitting) if fitting.stitch == Stitch::Ready => self.swap(*fitting, 0, turn),
+            Next::Fitting(fitting) if fitting.stitch == Stitch::Ready => self.swap(*fitting, still, turn),
             next => {
                 self.next = next;
                 Ok(())

@@ -122,6 +122,16 @@ pub enum Asker {
     Ground(Held<Grounded>),
 }
 
+/// How the stage's time goes beside the engine's.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+pub struct Clock {
+    pub scale: f32,
+    /// What of a nanosecond has passed and was not told.
+    pub part_nanos: f64,
+    /// What steps were asked for since the last `Tick`.
+    pub owed_nanos: u64,
+}
+
 /// The mood, the camera, and who stands where.
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Scene {

@@ -17,7 +17,7 @@ mod state;
 use crate::stage::{Screen, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
 #[cfg(feature = "host")]
-use aethereal_actor::{Answered, Beginning, Fault, Tick, Turn};
+use aethereal_actor::{Answered, Beginning, Fault, Turn};
 use aethereal_actor::{Bytes, Reply, actor};
 use aethereal_data::{Bound, Plain};
 #[cfg(feature = "host")]
@@ -37,6 +37,8 @@ use aethereal_render::storage::Stored;
 use aethereal_render::uniforms::Uniformed;
 #[cfg(feature = "host")]
 pub use lens::Lens;
+#[cfg(feature = "host")]
+pub use part::MOST_ADVANCED_NANOS;
 use state::{Act, Hanging, Next, Underfoot};
 
 /// What a [`Performer`] begins with.
@@ -130,6 +132,13 @@ pub enum Cue {
 #[kind(name = "ichor.render.exit")]
 pub struct Exit;
 
+/// Told to every performer at each `Tick`: how much of the stage's time passed, which is none while it is paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.advance")]
+pub struct Advance {
+    pub delta_nanos: u64,
+}
+
 /// Told to the stage at each `Tick`: where an entity is, for the key light's shadow to cover, and its soles, for the
 /// ground to darken beneath.
 #[derive(Debug, Clone, PartialEq, Plain)]
@@ -173,7 +182,7 @@ pub enum Piece {
 }
 
 /// Draws one entity, or the ground: it holds its meshes, its materials, its pose, and its rig, which it steps at each
-/// `Tick`.
+/// `Advance`.
 #[derive(Bound)]
 #[kind(name = "ichor.render.performer")]
 pub struct Performer {
@@ -203,9 +212,9 @@ impl Performer {
         self.handle_perform(perform, turn)
     }
 
-    #[on]
-    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_tick(&tick, turn)
+    #[tell]
+    fn advance(&mut self, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_advance(advance, turn)
     }
 
     #[tell]

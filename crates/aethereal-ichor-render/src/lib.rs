@@ -5,11 +5,14 @@
 //! inhabits a character sends its [`Intent`](aethereal_ichor_rig::Intent) in a [`Direct`]. Each entity is drawn by a
 //! [`Performer`] of its own.
 //!
+//! [`SetTimeScale`] slows or pauses one stage's time, and [`StepStage`] moves it on by a frame.
+//!
 //! What the world adds by itself, as grass, water, or a sky, asks for [`Share`] and joins the passes [`Census`],
 //! [`Surfaces`], and [`Veils`], with programs that import the shader package [`shaders::PACKAGE`].
 
 #![forbid(unsafe_code)]
 
+mod clock;
 #[cfg(all(any(test, feature = "harness"), feature = "host", not(target_arch = "wasm32")))]
 pub mod desk;
 mod entity;
@@ -33,6 +36,7 @@ mod stage;
 mod tests;
 mod wind;
 
+pub use clock::{SetTimeScale, StepStage};
 pub use entity::{Character, CharacterRefused, Direct, Enter, Entered, EntityId, Leave, Left, Replace, Replaced};
 pub use ground::{GroundRefused, Grounded, SetGround};
 pub use light::{EntityLights, LocalLight, MOST_LIGHTS, MOST_SOLES};

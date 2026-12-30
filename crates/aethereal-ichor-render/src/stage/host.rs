@@ -1,13 +1,15 @@
 use super::making::compose;
-use super::state::{Act, Asker, Company, Laying, Made, Order, Owed, Resizing, Scene, Standing, Studio};
+use super::state::{Act, Asker, Clock, Company, Laying, Made, Order, Owed, Resizing, Scene, Standing, Studio};
 use super::target::Screen;
 use super::{Awaiting, Fixture, Opens, Output, Stage, StageConfig, StageSettings, StageTarget};
 use crate::performer::{
-    Costume, Exit, Floor, Footprint, GroundLaid, Perform, Performed, PerformerConfig, Role, Vantage,
+    Advance, Costume, Exit, Floor, Footprint, GroundLaid, MOST_ADVANCED_NANOS, Perform, Performed, PerformerConfig,
+    Role, Vantage,
 };
 use crate::{
     CharacterRefused, Direct, Enter, Entered, EntityId, EntityLights, Grounded, Leave, Left, Look, Mount, Performer,
-    Replace, Replaced, SceneBindings, SetGround, SetMood, SetWind, Shared, StorybookMood, shaders,
+    Replace, Replaced, SceneBindings, SetGround, SetMood, SetTimeScale, SetWind, Shared, StepStage, StorybookMood,
+    shaders,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Fault, Held, Level, Prepare, Reply, Spawn, Tick, Turn, child, path,
@@ -100,6 +102,18 @@ impl Company {
         let keys = ground.into_iter().chain(self.entities.iter().map(|standing| standing.key));
         let entries = keys.map(|key| Entry::call(child::<Performer>(key), Area::WINDOW)).collect();
         turn.to(path::<Renderer>(())).send(&DrawList { entries })?;
+
+        Ok(())
+    }
+
+    /// Moves the ground's performer and every entity's on by `nanos`.
+    fn advance(&self, delta_nanos: u64, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        if let Laying::Laid(ground) = self.ground {
+            turn.to(ground).send(&Advance { delta_nanos })?;
+        }
+        for standing in &self.entities {
+            turn.to(standing.performer).send(&Advance { delta_nanos })?;
+        }
 
         Ok(())
     }
@@ -277,7 +291,12 @@ impl Stage {
         }
         let rigging = Self::ask_fixtures(config.target, turn)?;
 
-        Ok(Self { target: config.target, scene, act: Act::Making { rigging, orders: Vec::new() } })
+        Ok(Self {
+            target: config.target,
+            scene,
+            clock: Clock::RUNNING,
+            act: Act::Making { rigging, orders: Vec::new() },
+        })
     }
 
     pub fn handle_event(&mut self, event: &Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -304,10 +323,44 @@ impl Stage {
         Ok(())
     }
 
+    /// Moves the stage's time on, and every performer with it, on the chain that `Prepare` waits for. They are told
+    /// even when none passes: what is ready is swapped in, and is drawn as finely as it is now seen. A new main frame is
+    /// swapped in before they are told, paused or not, so that they pose for the size it is seen at.
     pub fn handle_tick(&mut self, tick: &Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.scene.pass(tick.delta_nanos);
+        let passed = self.clock.pass(tick.delta_nanos);
+        let mut owed = self.clock.settle();
+        self.scene.dim(tick.delta_nanos);
+        self.scene.pass(passed.saturating_add(owed));
+        self.swap_resized(turn)?;
 
-        self.swap_resized(turn)
+        let Act::Standing(company) = &self.act else {
+            return Ok(());
+        };
+        company.advance(passed, turn)?;
+        // A performer lets go of what is past its most, as a stall is. A step was chosen, so all of it is run.
+        while owed > 0 {
+            let part = owed.min(MOST_ADVANCED_NANOS);
+            company.advance(part, turn)?;
+            owed -= part;
+        }
+
+        Ok(())
+    }
+
+    pub fn handle_set_time_scale(&mut self, set: SetTimeScale, turn: &mut Turn<'_, Self>) {
+        if set.is_sound() {
+            self.clock.scale = set.scale;
+        } else {
+            turn.log(Level::Warn, format_args!("a time scale that is negative or not finite: {}", set.scale));
+        }
+    }
+
+    /// Owes the step until the next `Tick`. What is told between two stages is on no chain that `Prepare` waits for, so
+    /// performers told at once could pose in a frame lit and shaded by where they last stood.
+    pub fn handle_step_stage(&mut self, step: StepStage, turn: &mut Turn<'_, Self>) {
+        if !self.clock.owe(step.delta_nanos) {
+            turn.log(Level::Warn, format_args!("a step too long for one frame: {} nanoseconds", step.delta_nanos));
+        }
     }
 
     /// Writes what the frame is seen and lit by. Everything `Tick` set off has run, so the lights and the soles are
