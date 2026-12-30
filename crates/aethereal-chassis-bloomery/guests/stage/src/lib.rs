@@ -64,11 +64,12 @@ pub use tools::{
 pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 pub use viewer::{
     AssetBundleKind, BuiltinViewer, FileExtension, MAX_ASSET_BUNDLE_KIND_BYTES, MAX_FILE_EXTENSION_BYTES,
-    MAX_VIEWER_STATE_BYTES, OfferViewers, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbePin,
-    ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageViewerAction,
-    StageViewerEvent, StageViewerSnapshot, StageViewerSync, SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot,
-    ViewerActor, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher,
-    ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetRef, ViewersOffered,
+    MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES,
+    MAX_VIEWER_STATE_BYTES, OfferViewers, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
+    ProbeActiveViewerPin, ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
+    StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewer,
+    SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope,
+    ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetRef, ViewersOffered,
 };
 
 use aethereal_actor::{
@@ -623,6 +624,12 @@ struct PendingFileDiff {
     path: Str,
 }
 
+#[derive(Bound)]
+#[kind(name = "bloomery.stage.pending_viewer_probe")]
+struct PendingViewerProbe {
+    held: Held<ProbePinReply>,
+}
+
 /// One subscribed stage actor currently bound to its host-assigned [`ProjectId`].
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bound_actor")]
@@ -701,6 +708,8 @@ pub struct StageBus {
     backdrop_visible: bool,
     next_file_diff_request: u64,
     pending_file_diffs: BTreeMap<u64, PendingFileDiff>,
+    next_viewer_probe_request: u64,
+    pending_viewer_probes: BTreeMap<u64, PendingViewerProbe>,
     stage_upgrades: BTreeMap<ProjectId, StageUpgradeNotice>,
     project_roster: BTreeMap<ProjectId, ProjectRosterState>,
 }
@@ -1178,6 +1187,8 @@ impl StageBus {
             backdrop_visible: true,
             next_file_diff_request: 1,
             pending_file_diffs: BTreeMap::new(),
+            next_viewer_probe_request: 1,
+            pending_viewer_probes: BTreeMap::new(),
             stage_upgrades: BTreeMap::new(),
             project_roster: BTreeMap::new(),
         })
@@ -1468,6 +1479,35 @@ impl StageBus {
         }
         self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
+    }
+
+    #[request]
+    fn probe_active_viewer_pin(
+        &mut self,
+        request: ProbeActiveViewerPin,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<ProbePinReply>, Fault> {
+        if self.viewer_bridges.references().is_empty() {
+            return Ok(Reply::Now(ProbePinReply::empty()));
+        }
+        let request_id = self.next_viewer_probe_request;
+        self.next_viewer_probe_request = self.next_viewer_probe_request.saturating_add(1);
+        let (held, later) = turn.hold();
+        self.pending_viewer_probes.insert(request_id, PendingViewerProbe { held });
+        turn.to(&self.viewer_bridges).send(&StageViewerEvent::ProbePin {
+            request_id,
+            pane: request.pane,
+            point: request.point,
+        })?;
+        Ok(Reply::Later(later))
+    }
+
+    #[tell]
+    fn viewer_probe_result(&mut self, result: StageViewerProbeResult, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(pending) = self.pending_viewer_probes.remove(&result.request_id) {
+            turn.answer(pending.held, &result.reply)?;
+        }
+        Ok(())
     }
 
     #[tell]
@@ -1849,6 +1889,12 @@ impl StageBus {
         self.storage_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.viewer_bridges.ended(&ended);
+        if self.viewer_bridges.references().is_empty() && !self.pending_viewer_probes.is_empty() {
+            let pending = mem::take(&mut self.pending_viewer_probes);
+            for (_, item) in pending {
+                turn.answer(item.held, &ProbePinReply::empty())?;
+            }
+        }
         let mut detached_paths = Vec::new();
         self.attached_viewers.retain(|item| {
             if item.actor.id() == gone {

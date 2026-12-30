@@ -107,10 +107,20 @@ impl Desk {
             let strokes = mem::take(&mut self.strokes);
             let pins = self.picked_pins();
             let pin_sources = self.picked_pin_sources();
+            let pin_viewers = self.picked_pin_viewers();
             let media = self.collect_recording_media();
             let id = self.next_queued_message_id;
             self.next_queued_message_id = self.next_queued_message_id.saturating_add(1);
-            self.queued_messages.push(QueuedMessage { id, text, attachments, strokes, pins, pin_sources, media });
+            self.queued_messages.push(QueuedMessage {
+                id,
+                text,
+                attachments,
+                strokes,
+                pins,
+                pin_sources,
+                pin_viewers,
+                media,
+            });
             self.state.type_line(String::new());
             self.draft_doc = Document::default();
             self.clear_submitted_markup();
@@ -139,6 +149,7 @@ impl Desk {
             if let ActiveAgent::Agent(agent_id) = self.active_agent {
                 let pins = self.picked_pins();
                 let pin_sources = self.picked_pin_sources();
+                let pin_viewers = self.picked_pin_viewers();
                 let strokes = self.strokes.clone();
                 let sources = pin_sources
                     .iter()
@@ -149,8 +160,15 @@ impl Desk {
                     })
                     .collect();
                 let base_content = self.outbound_request_text(&sent_text);
-                let content =
-                    format_markup_prompt(&base_content, self.ui.logical_size(), &strokes, &pins, &pin_sources, &[]);
+                let content = format_markup_prompt(
+                    &base_content,
+                    self.ui.logical_size(),
+                    &strokes,
+                    &pins,
+                    &pin_sources,
+                    &pin_viewers,
+                    &[],
+                );
                 self.chat_open = true;
                 self.sent_attachments = attachments;
                 self.tool = ToolMode::None;
@@ -178,6 +196,7 @@ impl Desk {
                 pins: self.picked_pins(),
                 media: recording_media,
                 pin_sources: self.picked_pin_sources(),
+                pin_viewers: self.picked_pin_viewers(),
             };
             self.chat_open = true;
             self.sent_attachments = attachments;
@@ -200,9 +219,18 @@ impl Desk {
     ) -> Result<(), Fault> {
         let pins = self.picked_pins();
         let pin_sources = self.picked_pin_sources();
+        let pin_viewers = self.picked_pin_viewers();
         let strokes = self.strokes.clone();
         let base_content = self.outbound_request_text(sent_text);
-        let content = format_markup_prompt(&base_content, self.ui.logical_size(), &strokes, &pins, &pin_sources, &[]);
+        let content = format_markup_prompt(
+            &base_content,
+            self.ui.logical_size(),
+            &strokes,
+            &pins,
+            &pin_sources,
+            &pin_viewers,
+            &[],
+        );
         self.chat_open = true;
         self.sent_attachments = attachments;
         self.tool = ToolMode::None;

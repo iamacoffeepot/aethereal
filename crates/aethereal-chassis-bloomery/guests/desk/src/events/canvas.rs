@@ -47,7 +47,8 @@ impl Desk {
                 }
             }
             StageCanvasAction::Pin(pt) => {
-                self.drop_spot(pt);
+                let pin_id = self.drop_spot(pt);
+                self.maybe_probe_active_viewer_pin(pin_id, pt, turn)?;
                 if self.recording.active {
                     let label = self.pins.last().map_or_else(|| Str::from_static("pin"), |h| h.pin.label.clone());
                     self.record_step_frame(text!("pin {label}"), turn)?;

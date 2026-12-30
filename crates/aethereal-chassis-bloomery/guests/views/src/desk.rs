@@ -126,6 +126,30 @@ pub enum PinTarget {
     Element(InspectedElement),
 }
 
+/// Semantic context captured by a file viewer actor (`ProbePin`) when `:pin_N:` is dropped on it (ADR-0007).
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[kind(name = "bloomery.viewer_pin")]
+pub struct ViewerPin {
+    /// Viewer actor kind that answered `ProbePin` (for example `ichor.viewer.character`).
+    pub viewer_kind: KindName,
+    /// Relative file or bundle path inspected by the viewer (for example `assets/wren`).
+    pub path: Str,
+    /// Short human-readable summary shown in the pin tooltip (for example `"head · Glass (10) · wren.head"`).
+    pub summary: Str,
+    /// Key-value semantic facts forwarded to the agent alongside pin coordinates.
+    pub fields: Vec<(Str, Str)>,
+}
+
+/// Associates a [`PickPin::id`] with its semantic [`ViewerPin`] context on [`DeskRequested`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[kind(name = "bloomery.pin_viewer")]
+pub struct PinViewer {
+    /// Identifier of the matching [`PickPin`].
+    pub pin_id: u32,
+    /// Semantic context returned by the active viewer actor.
+    pub viewer: ViewerPin,
+}
+
 /// Compile-time source location (`file`, 1-indexed `line`, and optional `style` symbol) attached to an X-ray pin.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.element_source")]
@@ -195,6 +219,9 @@ pub struct DeskRequested {
     /// Optional compile-time source spans keyed by `PickPin::id` for Turn-1 X-ray snippet injection.
     #[evolve(default)]
     pub pin_sources: Vec<PinSource>,
+    /// Optional semantic viewer contexts keyed by `PickPin::id` returned by `ProbePin` (ADR-0007).
+    #[evolve(default)]
+    pub pin_viewers: Vec<PinViewer>,
 }
 
 fn count_badge_part(count: usize, singular: &'static str, plural: &'static str) -> Str {
@@ -238,6 +265,7 @@ pub fn format_desk_prompt_with_snippets(requested: &DeskRequested, snippets: &[(
         &requested.strokes,
         &requested.pins,
         &requested.pin_sources,
+        &requested.pin_viewers,
         snippets,
     )
 }
@@ -250,6 +278,7 @@ pub fn format_markup_prompt(
     strokes: &[Stroke],
     pins: &[PickPin],
     pin_sources: &[PinSource],
+    pin_viewers: &[PinViewer],
     snippets: &[(u32, Str)],
 ) -> Str {
     if pins.is_empty() && strokes.is_empty() {
@@ -264,8 +293,9 @@ pub fn format_markup_prompt(
 
     for pin in pins {
         let source = pin_sources.iter().find(|entry| entry.pin_id == pin.id).map(|entry| &entry.source);
+        let viewer = pin_viewers.iter().find(|entry| entry.pin_id == pin.id).map(|entry| &entry.viewer);
         let snippet = snippets.iter().find(|(id, _)| *id == pin.id).map(|(_, text)| text.as_str());
-        write_pin(&mut out, pin, source, snippet);
+        write_pin(&mut out, pin, source, viewer, snippet);
     }
     for stroke in strokes {
         match stroke {
@@ -327,12 +357,31 @@ pub fn format_markup_prompt(
 
 /// Writes `pin` as one item of the markup summary: a spot or the backdrop on one line, an inspected element with
 /// what the inspector read of it on the lines beneath.
-fn write_pin(out: &mut String, pin: &PickPin, source: Option<&ElementSource>, snippet: Option<&str>) {
+fn write_pin(
+    out: &mut String,
+    pin: &PickPin,
+    source: Option<&ElementSource>,
+    viewer: Option<&ViewerPin>,
+    snippet: Option<&str>,
+) {
     let label = pin.label.as_str();
     let (x, y) = (pin.at.x, pin.at.y);
     match &pin.target {
         PinTarget::Spot => {
-            let _ = write!(out, "\n- Pin {label} at ({x:.0}, {y:.0})");
+            if let Some(viewer) = viewer {
+                let _ = write!(
+                    out,
+                    "\n- Viewer {label} on {} ({}) at ({x:.0}, {y:.0}): {}",
+                    viewer.path.as_str(),
+                    viewer.viewer_kind.as_str(),
+                    viewer.summary.as_str(),
+                );
+                for (key, value) in &viewer.fields {
+                    let _ = write!(out, "\n  {}: {}", key.as_str(), value.as_str());
+                }
+            } else {
+                let _ = write!(out, "\n- Pin {label} at ({x:.0}, {y:.0})");
+            }
         }
         PinTarget::Backdrop => {
             let _ = write!(out, "\n- Backdrop {label} at ({x:.0}, {y:.0}), beyond every laid-out element");

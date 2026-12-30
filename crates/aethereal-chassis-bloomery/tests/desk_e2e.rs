@@ -568,6 +568,7 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_its_feature_branch_not_engin
             }],
             media: Vec::new(),
             pin_sources: Vec::new(),
+            pin_viewers: Vec::new(),
         },
     )?;
 
@@ -673,6 +674,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
             pins: Vec::new(),
             media: Vec::new(),
             pin_sources: Vec::new(),
+            pin_viewers: Vec::new(),
         },
     )?;
 
@@ -708,6 +710,7 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
             pins: Vec::new(),
             media: Vec::new(),
             pin_sources: Vec::new(),
+            pin_viewers: Vec::new(),
         },
     )?;
 

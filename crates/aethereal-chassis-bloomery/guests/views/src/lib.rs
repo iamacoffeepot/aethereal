@@ -30,8 +30,8 @@ pub use build::{
 };
 pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, ElementSource,
-    InspectedElement, PickPin, PinSource, PinTarget, ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge,
-    format_desk_prompt, format_desk_prompt_with_snippets, format_markup_prompt,
+    InspectedElement, PickPin, PinSource, PinTarget, PinViewer, ScreenOf, Stroke, ViewerPin, WORKSPACE_SLOT,
+    format_attachment_badge, format_desk_prompt, format_desk_prompt_with_snippets, format_markup_prompt,
 };
 pub use links::{
     BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,

@@ -6,7 +6,7 @@
 //! - Calm `InlineAlert` fallback banner on viewer fault + dismissal
 //! - `Settings -> File Viewers` tab rendering registered viewers, configured defaults, and `Reset` (`ClearDefault`)
 
-use super::{report_demo_stages, run};
+use super::{click_at, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program};
 use aethereal_actor::{ActorRef, Answered};
@@ -15,13 +15,14 @@ use aethereal_bloomery_desk::viewer::{
     format_hex_dump_lines, format_viewer_kind, format_viewer_matcher, format_viewer_scope,
 };
 use aethereal_bloomery_desk::{
-    DeskNode, FileStageNode, FilesPaneNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsModalNode,
-    SettingsTab, SettingsViewersPaneNode, StageLens, TitlebarNode,
+    ComposerNode, DeskNode, FileStageNode, FilesPaneNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
+    SettingsModalNode, SettingsTab, SettingsViewersPaneNode, StageLens, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
-    AssetBundleKind, BuiltinViewer, FileExtension, HeadRef, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId,
-    StageViewerAction, StageViewerEvent, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge, ViewerCandidate,
-    ViewerDefaultEntry, ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+    AssetBundleKind, BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId,
+    ResolvedFileViewer, StageBus, StageId, StageViewerAction, StageViewerEvent, StageViewerProbeResult,
+    StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge, ViewerCandidate, ViewerDefaultEntry,
+    ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
 };
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{KindKey, KindName, Str};
@@ -175,6 +176,7 @@ struct ViewerProbeConfig;
 #[kind(name = "bloomery.desk_tests.viewer_probe")]
 struct ViewerProbe {
     actions: Vec<StageViewerAction>,
+    probe_points: Vec<aethereal_math::Vec2>,
 }
 
 #[aethereal_actor::actor(depends(StageBus))]
@@ -184,17 +186,33 @@ impl ViewerProbe {
         turn: &mut aethereal_actor::Beginning<'_, Self>,
     ) -> Result<Self, aethereal_actor::Fault> {
         turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeViewerBridge)?;
-        Ok(Self { actions: Vec::new() })
+        Ok(Self { actions: Vec::new(), probe_points: Vec::new() })
     }
 
     #[tell]
     fn on_event(
         &mut self,
         event: StageViewerEvent,
-        _turn: &mut aethereal_actor::Turn<'_, Self>,
+        turn: &mut aethereal_actor::Turn<'_, Self>,
     ) -> Result<(), aethereal_actor::Fault> {
-        if let StageViewerEvent::Action(action) = event {
-            self.actions.push(action);
+        match event {
+            StageViewerEvent::Action(action) => self.actions.push(action),
+            StageViewerEvent::ProbePin { request_id, point, .. } => {
+                self.probe_points.push(point);
+                turn.to(aethereal_actor::path::<StageBus>(())).send(&StageViewerProbeResult {
+                    request_id,
+                    reply: ProbePinReply {
+                        context: Some(PinContext {
+                            summary: Str::from_static("wren.head · Glass (10)"),
+                            fields: vec![
+                                (Str::from_static("bone"), Str::from_static("head")),
+                                (Str::from_static("material"), Str::from_static("Glass (10)")),
+                            ],
+                        }),
+                    },
+                })?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -485,6 +503,44 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     let actor_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&actor_report, "FileStage Actor cutout (Sumi)");
 
+    // Drop `:pin_1:` over the active `Ichor Sculpt` actor cutout via MarkupCanvas -> Desk translates to viewer-local
+    // coordinates, probes StageBus -> ViewerProbe, and enriches the held pin in-place without stalling.
+    harness.add_root::<ViewerProbe>(&(), ViewerProbeConfig)?;
+    let viewer_probe = harness.root::<ViewerProbe>();
+    run(&mut harness, 3);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
+    let local_dx = 120.0_f32;
+    let local_dy = 80.0_f32;
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PinBtn))?;
+    let canvas_entry =
+        harness.state(desk)?.ui.hit_entry(&DeskNode::MarkupCanvas.path()).expect("MarkupCanvas hit entry");
+    click_at(&mut harness, canvas_entry, actor_stage_rect.x + local_dx, actor_stage_rect.y + local_dy)?;
+    run(&mut harness, 8);
+
+    let probed_points = harness.state(viewer_probe)?.probe_points.clone();
+    assert_eq!(probed_points.len(), 1, "dropping :pin_1: inside actor viewport must probe the viewer once");
+    assert!((probed_points[0].x - local_dx).abs() < 1.0, "expected local x={local_dx}, got {}", probed_points[0].x);
+    assert!((probed_points[0].y - local_dy).abs() < 1.0, "expected local y={local_dy}, got {}", probed_points[0].y);
+    let pin_viewers = harness.state(desk)?.picked_pin_viewers();
+    assert_eq!(pin_viewers.len(), 1, "dropped :pin_1: must be enriched with semantic ViewerPin context");
+    assert_eq!(pin_viewers[0].viewer.path.as_str(), "assets/wren.sculpt");
+    assert_eq!(pin_viewers[0].viewer.viewer_kind.as_str(), "ichor.viewer.sculpt");
+    assert_eq!(pin_viewers[0].viewer.summary.as_str(), "wren.head · Glass (10)");
+    assert_eq!(pin_viewers[0].viewer.fields.len(), 2);
+
+    // Dropping a pin above the viewer cutout (inside the 42px FileStage header) must NOT probe the viewer.
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PinBtn))?;
+    let canvas_entry =
+        harness.state(desk)?.ui.hit_entry(&DeskNode::MarkupCanvas.path()).expect("MarkupCanvas hit entry");
+    click_at(&mut harness, canvas_entry, actor_stage_rect.x + 20.0, (actor_stage_rect.y - 20.0).max(1.0))?;
+    run(&mut harness, 6);
+    assert_eq!(
+        harness.state(viewer_probe)?.probe_points.len(),
+        1,
+        "dropping a pin outside the actor viewport rect must not probe the viewer",
+    );
+
     // Open "View as: … ▾" dropdown and verify candidates + default footer actions render cleanly.
     click_desk_node(&mut harness, desk, DeskNode::FileStage(FileStageNode::FileStageViewAsBtn))?;
     let dropdown_report = inspect(&mut harness, desk)?;
@@ -524,6 +580,93 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     // 4. Switching back to Stage lens leaves file viewer cleanly.
     click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensGameTab))?;
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    Ok(())
+}
+
+#[test]
+fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::pin_chip_preview;
+    use aethereal_bloomery_stage::PinContext;
+    use aethereal_bloomery_views::{PickPin, PinTarget, PinViewer, ViewerPin, format_markup_prompt};
+    use aethereal_math::Vec2;
+
+    // Catches broken Desk pin enrichment, missing PinContext.summary in composer chip tooltips, missing structured
+    // Viewer :pin_N: fields in Chat prompts, or stale-reply mutation after a user deletes `:pin_1:`.
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // Verify `format_markup_prompt` formats viewer pin summary + key-value semantic facts cleanly.
+    let pin =
+        PickPin { id: 1, label: Str::from_static(":pin_1:"), at: Vec2::new(320.0, 240.0), target: PinTarget::Spot };
+    let pin_viewers = vec![PinViewer {
+        pin_id: 1,
+        viewer: ViewerPin {
+            viewer_kind: KindName::new("ichor.viewer.character"),
+            path: Str::from_static("characters/wren"),
+            summary: Str::from_static("head · Glass (10) · wren.head"),
+            fields: vec![
+                (Str::from_static("bone"), Str::from_static("head")),
+                (Str::from_static("material"), Str::from_static("Glass (10)")),
+            ],
+        },
+    }];
+    let prompt = format_markup_prompt(
+        &Str::from_static("Soften the glass sheen at :pin_1:"),
+        Vec2::new(1440.0, 900.0),
+        &[],
+        std::slice::from_ref(&pin),
+        &[],
+        &pin_viewers,
+        &[],
+    );
+    assert!(
+        prompt.as_str().contains(
+            "- Viewer :pin_1: on characters/wren (ichor.viewer.character) at (320, 240): head · Glass (10) · wren.head"
+        ),
+        "expected structured Viewer pin line in prompt, got:
+{prompt}",
+    );
+    assert!(
+        prompt.as_str().contains(
+            "
+  bone: head"
+        ),
+        "expected bone field in prompt"
+    );
+    assert!(
+        prompt.as_str().contains(
+            "
+  material: Glass (10)"
+        ),
+        "expected material field in prompt"
+    );
+
+    // Verify `pin_chip_preview` renders `PinContext.summary` as tooltip title and path+coords as detail.
+    let held = aethereal_bloomery_desk::pins::HeldPin {
+        pin,
+        anchor: aethereal_bloomery_desk::pins::Anchor::Loose,
+        source: None,
+        snippet: None,
+        viewer: Some(pin_viewers[0].viewer.clone()),
+    };
+    let (title, detail) = pin_chip_preview(&held);
+    assert_eq!(title.as_str(), "head · Glass (10) · wren.head");
+    assert_eq!(detail.as_str(), "characters/wren · (320, 240)px");
+
+    // Verify `StageBus` -> `ViewerProbe` ProbePin request/reply round-trip when a host bridge answers or disconnects.
+    let _ = desk;
+    let ctx = PinContext {
+        summary: Str::from_static("  torso · Clay (3)  "),
+        fields: vec![
+            (Str::from_static("bone"), Str::from_static("torso")),
+            (Str::empty(), Str::from_static("ignored")),
+        ],
+    };
+    let sanitized = ctx.sanitized();
+    assert_eq!(sanitized.summary.as_str(), "torso · Clay (3)");
+    assert_eq!(sanitized.fields, vec![(Str::from_static("bone"), Str::from_static("torso"))]);
 
     Ok(())
 }

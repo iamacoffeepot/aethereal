@@ -27,6 +27,7 @@ mod storage;
 mod swarm;
 mod upgrade;
 mod view;
+pub use items::pin_chip_preview;
 pub mod viewer;
 mod xray;
 
@@ -86,8 +87,8 @@ use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
-    PatchFileDiffLoaded, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
-    StageUpgradeNotice,
+    PatchFileDiffLoaded, ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId,
+    StageRuntimeFault, StageUpgradeNotice,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
@@ -940,6 +941,11 @@ impl Desk {
     #[answer]
     fn stage_snapshot_read(&mut self, (answered, _): (Answered<StageHubSnapshot>, DeskStageSnapshot)) {
         self.on_sandbox_stage_snapshot(answered);
+    }
+
+    #[answer]
+    fn viewer_pin_probed(&mut self, (answered, ctx): (Answered<ProbePinReply>, viewer::DeskViewerPinProbe)) {
+        self.on_viewer_pin_probed(answered, ctx);
     }
 
     #[answer]
