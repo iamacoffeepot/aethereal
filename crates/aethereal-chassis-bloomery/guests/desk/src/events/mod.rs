@@ -974,6 +974,7 @@ impl Desk {
 
     pub fn close_bloom_modal(&mut self) {
         self.dismiss_bloom_modal();
+        self.settle_focus();
     }
 
     pub fn typed_import_bloom_path(&mut self, value: String) {

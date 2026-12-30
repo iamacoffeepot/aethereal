@@ -6,7 +6,7 @@ mod import;
 mod picker;
 mod trust;
 
-use crate::{BloomModalNode, Desk, DeskNode};
+use crate::Desk;
 use aethereal_bloomery_bundle::{BloomInspection, BundleMode};
 use aethereal_data::{Plain, Str, text};
 
@@ -74,15 +74,9 @@ pub struct BloomExportState {
 }
 
 impl Desk {
-    /// Updates `bloom_modal` and keeps `Screen`'s modal `Tab` focus trap strictly synchronized with it.
+    /// Updates `bloom_modal` state for the controlled `.bloom` [`Modal`](aethereal_lattice::controls::Modal) layer.
     fn set_bloom_modal(&mut self, next: BloomModalState) {
-        let open = !matches!(next, BloomModalState::Closed);
         self.drawer_cache.bloom_modal = next;
-        if open {
-            self.ui.trap_focus_within(DeskNode::BloomModal(BloomModalNode::BloomModalOverlay).path());
-        } else {
-            self.ui.clear_focus_trap();
-        }
     }
 }
 

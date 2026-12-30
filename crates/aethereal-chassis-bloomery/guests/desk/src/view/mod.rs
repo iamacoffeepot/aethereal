@@ -33,12 +33,12 @@ use crate::canvas::{InspectOverlay, MarkupCanvas, WindowResizeEdge};
 use crate::pins::TargetHighlight;
 use crate::styles::{WorkbenchTheme, chrome};
 use crate::styles::{
-    blank_stage_canvas, bloom_modal_scrim, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock,
-    spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert, win_perimeter_cap_row,
-    win_perimeter_mid_row, workspace_body, workspace_frame,
+    blank_stage_canvas, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock, spacer, tip_box,
+    tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
+    workspace_body, workspace_frame,
 };
 use aethereal_bloomery_desk_ui::canvas::INKS;
-use aethereal_lattice::controls::Lightbox;
+use aethereal_lattice::controls::{Lightbox, Modal};
 use aethereal_render::text::Font;
 use aethereal_ui::prelude::*;
 use aethereal_window::ResizeDirection;
@@ -176,20 +176,20 @@ aethereal_ui::view! { Desk, ui,
         }
             }
         }
-        Button {
-            name: bloom_modal_scrim,
-            show: self.bloom_modal_open(),
-            style: bloom_modal_scrim(self.theme),
-            click => self.close_bloom_modal(),
+        Modal {
+            name: bloom_modal_layer,
+            palette: self.lattice_palette(),
+            open: self.bloom_modal_open(),
+            dismiss => self.close_bloom_modal(),
+            subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
         }
-        subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
-        Button {
-            name: settings_modal_scrim,
-            show: self.settings_modal_open(),
-            style: bloom_modal_scrim(self.theme),
-            click => self.close_settings_modal(),
+        Modal {
+            name: settings_modal_layer,
+            palette: self.lattice_palette(),
+            open: self.settings_modal_open(),
+            dismiss => self.close_settings_modal(),
+            subview settings_modal::SettingsModal { show: self.settings_modal_open() }
         }
-        subview settings_modal::SettingsModal { show: self.settings_modal_open() }
         Lightbox {
             palette: self.lattice_palette(),
             state: self.review_lightbox_state(),

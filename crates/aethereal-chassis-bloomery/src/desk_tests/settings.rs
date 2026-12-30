@@ -163,8 +163,19 @@ fn settings_modal_tabs_dismissal_and_agent_runtime_controls() -> Result<(), Unhe
 
     click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     assert!(harness.state(desk)?.settings_modal_open());
+    assert!(
+        harness.state(desk)?.ui.has_modal_scrim(&DeskNode::SettingsModalLayer.path()),
+        "Settings modal must render through native Modal scrim",
+    );
+    assert!(
+        harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::SettingsModalLayer.path()),
+        "Settings modal must expose native Modal backdrop",
+    );
+    send_sandbox(&mut harness, desk, SandboxAction::HoverAt { at: Vec2::new(16.0, 16.0) })?;
+    assert!(harness.state(desk)?.settings_modal_open(), "hovering native scrim must leave Settings modal open");
     send_sandbox(&mut harness, desk, SandboxAction::ClickAt { at: Vec2::new(16.0, 16.0) })?;
     assert!(!harness.state(desk)?.settings_modal_open(), "clicking outside on scrim must close Settings modal");
+    assert!(!harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::SettingsModalLayer.path()));
 
     Ok(())
 }

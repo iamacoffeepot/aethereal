@@ -218,8 +218,9 @@ impl Around {
         open: bool,
     ) {
         let _ = at;
+        let anchored = node.node.widget().anchored();
         for child in node.children {
-            let held = flat[*child].path.segments().last() == Some(&Segment::Place(0));
+            let held = anchored && flat[*child].path.segments().last() == Some(&Segment::Place(0));
             let lifted = open && !held;
             if lifted {
                 self.opacities[*child] = 1.0;
@@ -281,8 +282,9 @@ impl Around {
         } else {
             (self.parent_hovered[at], self.parent_pressed[at])
         };
+        let anchored = widget.anchored();
         for child in node.children {
-            let held = flat[*child].path.segments().last() == Some(&Segment::Place(0));
+            let held = anchored && flat[*child].path.segments().last() == Some(&Segment::Place(0));
             let lifted = open && !held;
             if lifted {
                 self.parent_hovered[*child] = false;
@@ -299,8 +301,9 @@ impl Around {
     /// layer, out of what blocks around its anchor.
     pub(super) fn cover(&mut self, (node, at): (&Flat<'_>, usize), flat: &[Flat<'_>], blocks: bool, open: bool) {
         let covers = self.covered[at] || blocks;
+        let anchored = node.node.widget().anchored();
         for child in node.children {
-            let held = flat[*child].path.segments().last() == Some(&Segment::Place(0));
+            let held = anchored && flat[*child].path.segments().last() == Some(&Segment::Place(0));
             let lifted = open && !held;
             self.covered[*child] = covers && !lifted;
         }

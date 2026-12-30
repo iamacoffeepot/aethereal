@@ -46,7 +46,6 @@ use crate::input::{Erased, First, Hears, Input, Key, Pointing, Raised, Selecting
 use crate::table::{Focus, Selection};
 use crate::tree::{KeyPath, Node, Shape, Tree};
 use crate::widget::Built;
-use crate::widget::contains;
 use aethereal_actor::{Answered, Level, ProtocolRef, Time};
 use aethereal_data::{ActorId, Plain};
 use aethereal_math::Vec2;
@@ -564,9 +563,12 @@ impl Screen {
             let Some(flat) = flat_of(tree, shape, &mut fresh) else {
                 return;
             };
+            let Some(popper) = tree.find(popup).and_then(|node| popups::popper(node.widget())) else {
+                return;
+            };
             flat.iter()
                 .find(|node| {
-                    contains(popup, node.path)
+                    popper.contains(popup, node.path)
                         && node.node.widget().focusable()
                         && node.node.widget().hears() == Hears::Typing
                 })

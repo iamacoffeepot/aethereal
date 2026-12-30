@@ -76,7 +76,7 @@ pub use icon::{Shape, StatusIcon, pulse};
 pub use lightbox::{Lightbox, LightboxAction, LightboxFitMode, LightboxItem, LightboxState};
 pub use menu::{ActionMenu, ContextMenu, MenuChosen, MenuItemSpec, MenuItems};
 pub use meter::{Budget, MeterBar};
-pub use modal::{ModalAction, ModalDialog};
+pub use modal::{Modal, ModalAction, ModalDialog};
 pub use number::{NumberField, Vec2Field, Vec3Field};
 pub use popover::{ModalSurface, PopoverSurface};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};

@@ -606,13 +606,20 @@ fn sandboxed_desk_fixture_bloom_renders_trust_review_modal_on_gpu() -> Result<()
         snap3.nodes.iter().any(|n| n.name.as_deref() == Some("bloom_import_browse_btn")),
         "Import modal renders native Browse... button"
     );
-    let scrim_rect = snap3
+    assert!(
+        !snap3.nodes.iter().any(|n| n.name.as_deref() == Some("bloom_modal_scrim")),
+        "Import modal must use native Modal scrim rather than a fake Button scrim",
+    );
+    let card_rect = snap3
         .nodes
         .iter()
-        .find(|n| n.name.as_deref() == Some("bloom_modal_scrim"))
-        .expect("bloom_modal_scrim present")
+        .find(|n| n.name.as_deref() == Some("bloom_import_card"))
+        .expect("bloom_import_card present")
         .rect;
-    assert_eq!((scrim_rect.width(), scrim_rect.height()), (1280.0, 720.0), "scrim fills entire viewport");
+    assert!(
+        card_rect.min.x > 100.0 && card_rect.max.x < 1180.0 && card_rect.min.y > 40.0 && card_rect.max.y < 680.0,
+        "Import modal card must be centered inside 1280x720 viewport, got {card_rect:?}",
+    );
 
     // Click outside on the full-viewport scrim to dismiss Import modal, then switch right panel to `Export` tab.
     let click_scrim = harness.ask(

@@ -136,6 +136,9 @@ fn boxed_into(
 fn in_flow<'flat>(node: &Flat<'flat>, flat: &[Flat<'_>]) -> &'flat [usize] {
     match node.node.widget().arrange() {
         Arrange::Popup(_) => {
+            if !node.node.widget().anchored() {
+                return &[];
+            }
             let anchor = anchor(node.path);
             let held = node.children.iter().position(|child| *flat[*child].path == anchor);
             held.map_or(&[], |at| &node.children[at..=at])

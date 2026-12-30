@@ -199,6 +199,30 @@ impl Popper<'_> {
         self.widget.scrim()
     }
 
+    /// Whether this popup's first child (`Segment::Place(0)`) is an inline anchor rather than top-layer content.
+    pub fn anchored(self) -> bool {
+        self.widget.anchored()
+    }
+
+    /// Whether `child` is this popup's inline anchor child.
+    pub fn is_anchor(self, popup: &KeyPath, child: &KeyPath) -> bool {
+        self.anchored() && *child == anchor(popup)
+    }
+
+    /// Whether `path` is this popup's anchor or stands within it.
+    pub fn anchors(self, popup: &KeyPath, path: &KeyPath) -> bool {
+        self.anchored() && anchors(popup, path)
+    }
+
+    /// Whether `path` stands in this popup's top-layer content.
+    pub fn contains(self, popup: &KeyPath, path: &KeyPath) -> bool {
+        if self.anchored() {
+            contains(popup, path)
+        } else {
+            popup.holds(path)
+        }
+    }
+
     /// Whether its own drawing and hit are listed over its anchor's: one opened by a primary press is its anchor's
     /// button, while secondary-click context menus, hover submenus, and tooltips leave the anchor free for primary
     /// clicks.
@@ -238,9 +262,8 @@ pub(super) fn surfaces(flat: &[Flat<'_>], table: &Table) -> Vec<Surface> {
         } else {
             Surface { stands: Stands::Hidden, touch: here.touch }
         };
-        let first = anchor(node.path);
         for child in node.children {
-            let held = *flat[*child].path == first;
+            let held = popper.is_anchor(node.path, flat[*child].path);
             surfaces[*child] = if held {
                 here
             } else {
@@ -257,8 +280,9 @@ pub(super) fn surfaces(flat: &[Flat<'_>], table: &Table) -> Vec<Surface> {
 /// placed against an anchor no one sees floats free of the scroll that hides it. It keeps its state, so its content
 /// shows again once its anchor slides back into view.
 fn conceal((node, flat): (&Flat<'_>, &[Flat<'_>]), ends: &[usize], surfaces: &mut [Surface]) {
+    let anchored = node.node.widget().anchored();
     let first = anchor(node.path);
-    for child in node.children.iter().filter(|child| *flat[**child].path != first) {
+    for child in node.children.iter().filter(|child| !(anchored && *flat[**child].path == first)) {
         for surface in &mut surfaces[*child..ends[*child]] {
             surface.stands = Stands::Hidden;
         }
@@ -366,7 +390,7 @@ fn topmost<'flat>(
 /// Which of `flat` Tab reaches, `surfaces` where each stands and `table` keeping the popups' states: each widget Tab
 /// reaches shown and live, ringed inside the topmost modal popup if one is open, or inside `focus_trap` when set.
 pub fn tabbable(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table, focus_trap: Option<&KeyPath>) -> Vec<bool> {
-    let modal = topmost(flat, surfaces, table, |modal| modal).map(|(at, _)| &flat[at].path);
+    let modal = topmost(flat, surfaces, table, |modal| modal).map(|(at, popper)| (&flat[at].path, popper));
     let trap = active_trap(flat, surfaces, focus_trap);
     flat.iter()
         .zip(surfaces)
@@ -374,7 +398,7 @@ pub fn tabbable(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table, focus_tr
             let tabbable = node.node.widget().tabbable();
             let ringed = modal.map_or_else(
                 || trap.is_none_or(|scope| scope == node.path || scope.holds(node.path)),
-                |modal| contains(modal, node.path),
+                |(modal_path, popper)| popper.contains(modal_path, node.path),
             );
 
             tabbable && surface.reaches() && ringed
@@ -384,13 +408,13 @@ pub fn tabbable(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table, focus_tr
 
 /// Which of `flat` are focusable items inside the topmost open popup's content (`None` when no popup is open).
 pub fn topmost_items(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> Option<Vec<bool>> {
-    let popup = topmost(flat, surfaces, table, |_| true).map(|(at, _)| &flat[at].path)?;
+    let (popup_path, popper) = topmost(flat, surfaces, table, |_| true).map(|(at, popper)| (&flat[at].path, popper))?;
     Some(
         flat.iter()
             .zip(surfaces)
             .map(|(node, surface)| {
                 let tabbable = node.node.widget().tabbable();
-                let within = contains(popup, node.path);
+                let within = popper.contains(popup_path, node.path);
 
                 tabbable && surface.reaches() && within
             })
@@ -402,9 +426,9 @@ pub fn topmost_items(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> 
 /// widgets around it that hear keys end at, as a popup's content is a surface of its own.
 pub(super) fn boundary<'tree>(flat: &[Flat<'tree>], path: &KeyPath) -> Option<&'tree KeyPath> {
     flat.iter()
-        .filter(|node| popper(node.node.widget()).is_some())
-        .map(|node| node.path)
-        .rfind(|popup| contains(popup, path))
+        .filter_map(|node| popper(node.node.widget()).map(|popper| (node.path, popper)))
+        .rfind(|(popup_path, popper)| popper.contains(popup_path, path))
+        .map(|(popup_path, _)| popup_path)
 }
 
 /// The path and keys heard by the topmost open modal popup among `flat`, if any.
@@ -433,11 +457,12 @@ pub(super) fn stood(flat: &[Flat<'_>], table: &mut Table) -> Vec<Surface> {
     table.refresh(flat);
     unanchored(flat, table);
     let surfaces = surfaces(flat, table);
-    let modal = topmost(flat, &surfaces, table, |modal| modal).map(|(at, _)| flat[at].path);
+    let modal = topmost(flat, &surfaces, table, |modal| modal).map(|(at, popper)| (flat[at].path, popper));
     let reachable = match table.focus() {
         Focus::On(path) => {
             let live = flat.iter().zip(&surfaces).any(|(node, surface)| node.path == path && surface.reaches());
-            let in_modal = modal.is_none_or(|modal_path| path == modal_path || contains(modal_path, path));
+            let in_modal =
+                modal.is_none_or(|(modal_path, popper)| path == modal_path || popper.contains(modal_path, path));
             live && in_modal
         }
         Focus::Nowhere => true,
@@ -456,6 +481,9 @@ fn unanchored(flat: &[Flat<'_>], table: &mut Table) {
         let Some(popper) = popper(node.node.widget()) else {
             continue;
         };
+        if !popper.anchored() {
+            continue;
+        }
         let first = anchor(node.path);
         let held = node.children.iter().any(|child| *flat[*child].path == first);
         if held {
@@ -823,7 +851,7 @@ impl Screen {
                 Opens::Rested { .. } => continue,
             };
             let closes = inside == Inside::Closes;
-            let within = contains(&around, path);
+            let within = popper.contains(&around, path);
             let shuts = closes && within;
             if !shuts {
                 continue;
@@ -852,12 +880,12 @@ impl Screen {
         };
         let popup = flat[at].path.clone();
         let was_open = popper.shut(&mut self.table, &popup);
-        self.unkept.hover_intent.forget(&popup);
-        self.fresh = Fresh::Stale;
         let within = match self.table.focus() {
-            Focus::On(path) => contains(&popup, path),
+            Focus::On(path) => popper.contains(&popup, path),
             Focus::Nowhere => false,
         };
+        self.unkept.hover_intent.forget(&popup);
+        self.fresh = Fresh::Stale;
         if within {
             let back = if self.widget(&popup).is_some_and(Built::focusable) {
                 Focus::On(popup.clone())
@@ -882,9 +910,8 @@ impl Screen {
         };
         let mut around = Vec::new();
         for at in path.ancestors() {
-            let pops = tree.find(&at).is_some_and(|node| popper(node.widget()).is_some());
-            let within = contains(&at, path);
-            let bounded = pops && within;
+            let bounded =
+                tree.find(&at).and_then(|node| popper(node.widget())).is_some_and(|popper| popper.contains(&at, path));
             if bounded {
                 break;
             }
