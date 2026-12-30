@@ -153,6 +153,7 @@ fn read_blob<'a>(harness: &'a mut Harness<Bench>, blob: &aethereal_actor::Bytes)
 
     bytes
 }
+
 #[test]
 fn derive_tool_spec_populates_name_doc_and_types() {
     assert_eq!(AddNumbers::NAME, "add_numbers");

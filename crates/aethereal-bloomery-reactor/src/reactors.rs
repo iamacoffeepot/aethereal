@@ -133,7 +133,7 @@ pub struct Reactors {
     pub(crate) pending: VecDeque<Entry>,
     pub(crate) barrier: Seq,
     pub(crate) step: Step,
-    pub(crate) current_set: Option<Ref<ReactorSet>>,
+    pub current_set: Option<Ref<ReactorSet>>,
     pub(crate) views: BTreeMap<ViewName, ViewSlot>,
     pub(crate) deployed: BTreeMap<ReactorName, Deployed>,
     pub(crate) bundles: BTreeMap<Digest, Bundle>,

@@ -387,27 +387,37 @@ impl Desk {
         }
     }
 
+    /// Opens the App tab of every project whose stage is playable for the first time, and answers whether the active
+    /// stage's project is one of them.
+    pub fn open_newly_playable_app_tabs(&mut self) -> bool {
+        let active_project = self.active_stage_id().project();
+        let mut opened_active = false;
+        for state in &self.stage_hub.stages {
+            let StageId::Project(project) = state.id else {
+                continue;
+            };
+            let is_known = self.drawer_cache.known_playable_stages.contains(&project);
+            if state.is_blank || is_known {
+                continue;
+            }
+
+            self.drawer_cache.known_playable_stages.push(project);
+            if !self.drawer_cache.open_app_tabs.contains(&project) {
+                self.drawer_cache.open_app_tabs.push(project);
+            }
+            if active_project == Some(project) {
+                opened_active = true;
+            }
+        }
+        opened_active
+    }
+
     /// Reconciles closable runnable App tabs whenever `StageHubSnapshot` reports newly playable stages (for example
     /// on boot, `.bloom` import, or completing a build), auto-opening their App tab without reopening tabs the user
     /// explicitly closed.
     pub fn reconcile_playable_app_tabs(&mut self, prev_stage: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let active_stage = self.active_stage_id();
-        let active_project = active_stage.project();
-        let mut newly_opened_active = false;
-        for state in &self.stage_hub.stages {
-            if let StageId::Project(project) = state.id
-                && !state.is_blank
-                && !self.drawer_cache.known_playable_stages.contains(&project)
-            {
-                self.drawer_cache.known_playable_stages.push(project);
-                if !self.drawer_cache.open_app_tabs.contains(&project) {
-                    self.drawer_cache.open_app_tabs.push(project);
-                }
-                if active_project == Some(project) {
-                    newly_opened_active = true;
-                }
-            }
-        }
+        let newly_opened_active = self.open_newly_playable_app_tabs();
         if active_stage != prev_stage {
             let next_lens = self.default_lens_for_active_stage();
             self.set_active_lens(next_lens, turn)?;
@@ -475,9 +485,8 @@ impl Desk {
         let Some(project) = self.active_stage_id().project() else {
             return Ok(());
         };
-        let Some(action_id) =
-            self.active_stage_state().and_then(|state| state.actions.get(index as usize)).map(|a| a.id.clone())
-        else {
+        let action = usize::try_from(index).ok().and_then(|index| self.active_stage_state()?.actions.get(index));
+        let Some(action_id) = action.map(|action| action.id.clone()) else {
             return Ok(());
         };
         self.send_stage_command(&StageBusCommand::TriggerAction { stage: project, action: action_id }, turn)

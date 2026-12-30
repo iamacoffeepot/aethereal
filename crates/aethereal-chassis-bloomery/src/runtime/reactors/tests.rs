@@ -157,9 +157,8 @@ fn wait_snapshot(
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         harness.settle();
-        if let Ok(snapshot) = call_tool::<InspectReactorsTool>(harness, &InspectReactorsTool {})?
-            && predicate(&snapshot)
-        {
+        let inspected = call_tool::<InspectReactorsTool>(harness, &InspectReactorsTool {})?;
+        if let Some(snapshot) = inspected.ok().filter(|snapshot| predicate(snapshot)) {
             return Ok(snapshot);
         }
         if !harness.host().engine().is_idle() {
