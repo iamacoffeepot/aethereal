@@ -3,6 +3,7 @@
 
 mod cache;
 mod entries;
+mod mounts;
 mod staged;
 
 use super::*;
