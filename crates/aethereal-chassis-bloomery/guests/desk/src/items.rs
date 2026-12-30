@@ -8,7 +8,7 @@ use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{AgentId, StageId, StageState, WorkerJob, WorkerPhase};
 use aethereal_bloomery_tree::Tree;
-use aethereal_bloomery_views::{PickPin, PinSource, PinTarget, Stroke};
+use aethereal_bloomery_views::{PickPin, PinSource, PinTarget, PinViewer, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::{Colour, Run};
@@ -462,6 +462,7 @@ pub struct QueuedMessage {
     pub strokes: Vec<Stroke>,
     pub pins: Vec<PickPin>,
     pub pin_sources: Vec<PinSource>,
+    pub pin_viewers: Vec<PinViewer>,
     pub media: Vec<MediaRef>,
 }
 
@@ -674,15 +675,28 @@ pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
             let detail = element.detail.clone();
             (title, detail)
         }
-        PinTarget::Spot => held.source.as_ref().map_or_else(
-            || (held.pin.label.clone(), text!("Spatial pin at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y)),
-            |source| {
-                let raw_title = text!("{}:{}", source.file.as_str(), source.line);
-                let title = clamp_chip_label(raw_title.as_str(), 44);
-                let detail = held.snippet.clone().unwrap_or_else(|| held.pin.label.clone());
+        PinTarget::Spot => {
+            if let Some(viewer) = &held.viewer {
+                let raw_title = if viewer.summary.is_empty() {
+                    viewer.path.as_str()
+                } else {
+                    viewer.summary.as_str()
+                };
+                let title = clamp_chip_label(raw_title, 44);
+                let detail = text!("{} · ({:.0}, {:.0})px", viewer.path.as_str(), held.pin.at.x, held.pin.at.y);
                 (title, detail)
-            },
-        ),
+            } else {
+                held.source.as_ref().map_or_else(
+                    || (held.pin.label.clone(), text!("Spatial pin at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y)),
+                    |source| {
+                        let raw_title = text!("{}:{}", source.file.as_str(), source.line);
+                        let title = clamp_chip_label(raw_title.as_str(), 44);
+                        let detail = held.snippet.clone().unwrap_or_else(|| held.pin.label.clone());
+                        (title, detail)
+                    },
+                )
+            }
+        }
         PinTarget::Backdrop => {
             (held.pin.label.clone(), text!("Backdrop reference at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y))
         }

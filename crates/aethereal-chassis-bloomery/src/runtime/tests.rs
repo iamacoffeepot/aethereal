@@ -2937,6 +2937,7 @@ mod desk_prompt {
             pins,
             media: Vec::new(),
             pin_sources: Vec::new(),
+            pin_viewers: Vec::new(),
         }
     }
 

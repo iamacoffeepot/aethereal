@@ -405,13 +405,26 @@ impl Desk {
                         );
                     }
                     PinTarget::Spot => {
-                        let _ = write!(
-                            out,
-                            "\n- {} (spot at {:.0},{:.0})",
-                            held.pin.label.as_str(),
-                            held.pin.at.x,
-                            held.pin.at.y
-                        );
+                        if let Some(viewer) = &held.viewer {
+                            let _ = write!(
+                                out,
+                                "\n- {} (viewer `{}` on `{}` at {:.0},{:.0}: {})",
+                                held.pin.label.as_str(),
+                                viewer.viewer_kind.as_str(),
+                                viewer.path.as_str(),
+                                held.pin.at.x,
+                                held.pin.at.y,
+                                viewer.summary.as_str(),
+                            );
+                        } else {
+                            let _ = write!(
+                                out,
+                                "\n- {} (spot at {:.0},{:.0})",
+                                held.pin.label.as_str(),
+                                held.pin.at.x,
+                                held.pin.at.y
+                            );
+                        }
                     }
                     PinTarget::Backdrop => {
                         let _ = write!(
@@ -461,6 +474,7 @@ impl Desk {
             pins: Vec::new(),
             media: Vec::new(),
             pin_sources: Vec::new(),
+            pin_viewers: Vec::new(),
         });
         self.next_queued_message_id = 2;
     }

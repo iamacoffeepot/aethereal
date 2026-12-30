@@ -33,21 +33,24 @@ use aethereal_bloomery_journal::{
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
 };
 use aethereal_bloomery_stage::{
-    BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenTarget, PaneId, ResolvedFileViewer, SaveViewerState, SetViewerActive,
-    SetViewerRect, StageBus, StageRect, StageViewerAction, StageViewerEvent, StageViewerSnapshot, StageViewerSync,
-    SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerSlotKey,
-    ViewerSpec, ViewerTargetRef,
+    BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbePin, ProbePinReply,
+    ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageRect, StageViewerAction,
+    StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge,
+    ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerSlotKey, ViewerSpec,
+    ViewerTargetRef,
 };
 use aethereal_bloomery_tree::{Commit, LinkTarget, Node, Tree, TreePath};
 use aethereal_data::{
     ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindName, Plain, Reader,
     Schema, Shape, Str, Writer, from_bytes,
 };
+use aethereal_math::Vec2;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_ui::{
     BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinName, PinScreen, UnpinScreen,
 };
 use core::marker::PhantomData;
+use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -117,6 +120,12 @@ pub enum ReadingTarget {
 }
 
 /// Ask context for `CorkBoard` pin/unpin operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.probing_pin")]
+pub struct ProbingViewerPin {
+    pub request_id: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.board_op")]
 pub enum BoardOp {
@@ -706,6 +715,37 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
+    fn handle_probe_pin(
+        &mut self,
+        request_id: u64,
+        pane: PaneId,
+        point: Vec2,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let target_actor = self.state.get_active_slot(pane).cloned().and_then(|slot_key| {
+            let spec = self.state.registry.find_visible(self.state.active_stage, &slot_key.kind)?;
+            if !spec.supports_probe_pin {
+                return None;
+            }
+            let slot = self.state.get_warm_slot(&slot_key)?;
+            if !slot.active {
+                return None;
+            }
+            match slot.phase {
+                WarmSlotPhase::Ready { actor, .. } => Some(actor),
+                _ => None,
+            }
+        });
+        if let Some(actor) = target_actor {
+            let due = turn.now() + Duration::from_millis(u64::from(PROBE_PIN_DEADLINE_MILLIS));
+            turn.to(actor).within(due).ask(&ProbePin { point }, &ProbingViewerPin { request_id })?;
+        } else {
+            turn.to(path::<StageBus>(()))
+                .send(&StageViewerProbeResult { request_id, reply: ProbePinReply::empty() })?;
+        }
+        Ok(())
+    }
+
     fn handle_stage_changed(&mut self, next_stage: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.state.active_stage == next_stage {
             return Ok(());
@@ -1053,7 +1093,24 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 Ok(())
             }
             StageViewerEvent::ActiveStageChanged(stage) => self.handle_stage_changed(stage, turn),
+            StageViewerEvent::ProbePin { request_id, pane, point } => {
+                self.handle_probe_pin(request_id, pane, point, turn)
+            }
         }
+    }
+
+    #[answer]
+    fn viewer_pin_probed(
+        &mut self,
+        (answered, ctx): (Answered<ProbePinReply>, ProbingViewerPin),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let reply = match answered {
+            Answered::Yes(reply) => reply.sanitized(),
+            Answered::No(_) => ProbePinReply::empty(),
+        };
+        turn.to(path::<StageBus>(())).send(&StageViewerProbeResult { request_id: ctx.request_id, reply })?;
+        Ok(())
     }
 
     #[tell]

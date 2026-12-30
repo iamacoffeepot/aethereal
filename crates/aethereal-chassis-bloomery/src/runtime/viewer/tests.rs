@@ -6,7 +6,7 @@
 use super::*;
 use crate::runtime::tests::booting::MemoryCode;
 use crate::tests::{Bench, run};
-use aethereal_actor::{Answered, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path};
 use aethereal_bloomery_bundle::{
     BloomEntry, BloomLayer, BloomManifest, BloomVersion, BloomViewerEntry, BloomViewerMatcher, BundleMode,
     CURRENT_FORMAT_VERSION,
@@ -14,7 +14,8 @@ use aethereal_bloomery_bundle::{
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Append, Batch, Blob, Cause, Head, HeadRef, Journal, ProjectId, Seq, StageId, Vault};
 use aethereal_bloomery_stage::{
-    AssetBundleKind, BuiltinViewer, FileExtension, MAX_VIEWER_STATE_BYTES, OpenTarget, PaneId, PinContext, ProbePin,
+    AssetBundleKind, BuiltinViewer, FileExtension, MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_SUMMARY_BYTES,
+    MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin,
     ProbePinReply, ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand,
     StageControl, StageFrameUpdate, StageRect, StageViewerAction, SubscribeFrameBridge, SubscribeStage,
     SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey,
@@ -22,15 +23,19 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{ActorPath, Kind, KindKey, KindName, PathSegment, Plain, Str, text, to_bytes, to_framed_bytes};
+use aethereal_data::{
+    ActorPath, Bound, Kind, KindKey, KindName, PathSegment, Plain, Str, text, to_bytes, to_framed_bytes,
+};
 use aethereal_files::{Files, Storage};
 use aethereal_library::Library;
+use aethereal_math::Vec2;
 use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Inline, InlineBlocking};
 use aethereal_tools::Tools;
 use aethereal_ui::{CorkBoard, Unpin};
 use aethereal_window::Windows;
+use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -344,12 +349,29 @@ struct RecordedOpen {
     saved_tag: Option<u8>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Plain)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.test_mock_probe_mode")]
+enum MockProbeMode {
+    #[default]
+    Context,
+    Empty,
+    Oversized,
+    Hang,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.test_set_probe_mode")]
+struct SetMockProbeMode(MockProbeMode);
+
+#[derive(Default, Bound)]
 #[kind(name = "bloomery.viewer.test_mock_viewer")]
 struct MockViewer {
     opens: Vec<RecordedOpen>,
     active_events: Vec<bool>,
     rects: Vec<Option<StageRect>>,
+    probe_points: Vec<Vec2>,
+    probe_mode: MockProbeMode,
+    held_probes: Vec<Held<ProbePinReply>>,
 }
 
 #[actor(depends(StageBus: ViewerGuest))]
@@ -378,15 +400,37 @@ impl MockViewer {
         Ok(())
     }
 
+    #[tell]
+    fn set_probe_mode(&mut self, mode: SetMockProbeMode) -> Result<(), Fault> {
+        self.probe_mode = mode.0;
+        Ok(())
+    }
+
     #[request]
-    #[allow(clippy::unused_self, reason = "actor request handler takes &mut self")]
-    fn on_probe(&mut self, _probe: ProbePin) -> Result<ProbePinReply, Fault> {
-        Ok(ProbePinReply {
-            context: Some(PinContext {
-                summary: Str::from_static("head · Glass"),
-                fields: vec![(Str::from_static("bone"), Str::from_static("head"))],
-            }),
-        })
+    fn on_probe(&mut self, probe: ProbePin, turn: &mut Turn<'_, Self>) -> Result<Reply<ProbePinReply>, Fault> {
+        self.probe_points.push(probe.point);
+        match self.probe_mode {
+            MockProbeMode::Context => Ok(Reply::Now(ProbePinReply {
+                context: Some(PinContext {
+                    summary: Str::from_static("head · Glass"),
+                    fields: vec![(Str::from_static("bone"), Str::from_static("head"))],
+                }),
+            })),
+            MockProbeMode::Empty => Ok(Reply::Now(ProbePinReply::empty())),
+            MockProbeMode::Oversized => {
+                let long_summary = Str::copy_str(&"x".repeat(MAX_PIN_CONTEXT_SUMMARY_BYTES + 64));
+                let mut fields = vec![(Str::empty(), Str::from_static("dropped"))];
+                for i in 0..(MAX_PIN_CONTEXT_FIELDS + 8) {
+                    fields.push((Str::copy_str(&format!("k{i}")), Str::copy_str(&format!("v{i}"))));
+                }
+                Ok(Reply::Now(ProbePinReply { context: Some(PinContext { summary: long_summary, fields }) }))
+            }
+            MockProbeMode::Hang => {
+                let (held, later) = turn.hold();
+                self.held_probes.push(held);
+                Ok(Reply::Later(later))
+            }
+        }
     }
 
     #[tell]
@@ -785,6 +829,151 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
     };
     assert_eq!(snap_closed.viewer.active_slot, None);
     assert_eq!(snap_closed.viewer.active_target, None);
+
+    Ok(())
+}
+
+#[test]
+fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadline() -> Result<(), Unheard> {
+    // Catches broken StageBus -> ViewerBridge -> ViewerActor ProbePin routing, coordinate loss, unsanitized oversized
+    // PinContext payloads, or hanging viewers stalling pin drops past the 150ms deadline (ADR-0007 Phase 2).
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
+        .draws::<(CorkBoard,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services =
+        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+
+    let journal = harness.root::<Journal>();
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 8);
+
+    let p1 = ProjectId::new(1);
+    let stage1 = StageId::Project(p1);
+    let head_ref = HeadRef::Project(p1);
+    let mut batch = Batch::new();
+    let asset_json_ref = batch.stage(&Blob(br#"{"kind":"character","name":"Wren"}"#.to_vec()))?;
+    let mut wren_entries = BTreeMap::new();
+    wren_entries.insert(Name::parse("asset.json").expect("name"), Node::File(asset_json_ref));
+    let wren_tree_ref = batch.stage(&Tree::new(wren_entries))?;
+    let mut root_entries = BTreeMap::new();
+    root_entries.insert(Name::parse("wren").expect("name"), Node::Directory(wren_tree_ref));
+    let root_tree_ref = batch.stage(&Tree::new(root_entries))?;
+    let commit_ref = batch.stage(&Commit {
+        tree: root_tree_ref,
+        parents: Vec::new(),
+        message: Str::from_static("seed wren"),
+        author: None,
+    })?;
+    let moved = Head::<Commit>::new(head_ref.to_symbol().expect("sym")).move_to(commit_ref).into_event();
+    batch.event(&moved, Cause::Seed)?;
+    let batch_blob = harness.put(to_bytes(&batch).expect("encode batch"))?;
+    let appended = harness.ask(journal, &Append { expect_head: Seq::ZERO, batch: batch_blob })?;
+    let _ = harness.answer(appended)?;
+    run(&mut harness, 8);
+
+    let char_spec = character_viewer_spec(ViewerOrigin::Studio);
+    let bundle_path = TreePath::parse("wren").expect("path");
+    let slot_key = ViewerSlotKey::new(PaneId::PRIMARY, char_spec.actor_kind.clone());
+    harness.add_root::<MockViewer>(&(), MockViewerConfig { pin_name: slot_key.pin_name() })?;
+    let mock_viewer = harness.root::<MockViewer>();
+    run(&mut harness, 6);
+
+    harness.tell(bus, &StageBusCommand::SelectStage(stage1))?;
+    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![char_spec] }))?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: stage1,
+            head: head_ref,
+            path: bundle_path.clone(),
+        }),
+    )?;
+    run(&mut harness, 14);
+
+    // 1. Live viewer answers ProbePin with semantic PinContext at exact viewer-local coordinates.
+    let probe_point = Vec2::new(142.0, 88.0);
+    let asked = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: probe_point })?;
+    run(&mut harness, 8);
+    let Answered::Yes(reply) = harness.answer(asked)? else {
+        panic!("ProbeActiveViewerPin must answer");
+    };
+    let ctx = reply.context.expect("expected semantic PinContext");
+    assert_eq!(ctx.summary.as_str(), "head · Glass");
+    assert_eq!(ctx.fields, vec![(Str::from_static("bone"), Str::from_static("head"))]);
+    assert_eq!(harness.state(mock_viewer)?.probe_points, vec![probe_point]);
+
+    // 2. Oversized PinContext is clamped to protocol limits and empty keys are stripped.
+    harness.tell(mock_viewer, &SetMockProbeMode(MockProbeMode::Oversized))?;
+    run(&mut harness, 2);
+    let asked_big = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(10.0, 20.0) })?;
+    run(&mut harness, 8);
+    let Answered::Yes(reply_big) = harness.answer(asked_big)? else {
+        panic!("Oversized ProbeActiveViewerPin must answer");
+    };
+    let big_ctx = reply_big.context.expect("expected sanitized PinContext");
+    assert_eq!(big_ctx.summary.len(), MAX_PIN_CONTEXT_SUMMARY_BYTES);
+    assert!(big_ctx.fields.len() <= MAX_PIN_CONTEXT_FIELDS);
+    assert!(big_ctx.fields.iter().all(|(k, v)| !k.is_empty() && !v.is_empty()));
+
+    // 3. Empty background hit returns context: None cleanly.
+    harness.tell(mock_viewer, &SetMockProbeMode(MockProbeMode::Empty))?;
+    run(&mut harness, 2);
+    let asked_empty = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(1.0, 1.0) })?;
+    run(&mut harness, 8);
+    let Answered::Yes(reply_empty) = harness.answer(asked_empty)? else {
+        panic!("Empty ProbeActiveViewerPin must answer");
+    };
+    assert_eq!(reply_empty.context, None);
+
+    // 4. Hanging viewer misses the 150ms PROBE_PIN_DEADLINE_MILLIS deadline -> clean fallback to context: None.
+    harness.tell(mock_viewer, &SetMockProbeMode(MockProbeMode::Hang))?;
+    run(&mut harness, 2);
+    let asked_hang = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(50.0, 50.0) })?;
+    run(&mut harness, 4);
+    harness.advance(Duration::from_millis(u64::from(PROBE_PIN_DEADLINE_MILLIS).saturating_add(50)));
+    run(&mut harness, 8);
+    let Answered::Yes(reply_hang) = harness.answer(asked_hang)? else {
+        panic!("Expired ProbeActiveViewerPin must resolve calmly via ViewerBridge fallback");
+    };
+    assert_eq!(reply_hang.context, None);
+
+    // 5. After closing the file tab, probing returns None immediately without touching the viewer.
+    let probes_before_close = harness.state(mock_viewer)?.probe_points.len();
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::CloseFile {
+            pane: PaneId::PRIMARY,
+            stage: stage1,
+            path: bundle_path,
+        }),
+    )?;
+    run(&mut harness, 8);
+    let asked_closed = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(5.0, 5.0) })?;
+    run(&mut harness, 6);
+    let Answered::Yes(reply_closed) = harness.answer(asked_closed)? else {
+        panic!("Closed-tab ProbeActiveViewerPin must answer immediately");
+    };
+    assert_eq!(reply_closed.context, None);
+    assert_eq!(harness.state(mock_viewer)?.probe_points.len(), probes_before_close);
 
     Ok(())
 }

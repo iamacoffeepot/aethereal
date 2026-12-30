@@ -27,6 +27,30 @@ pub const MAX_VIEWER_STATE_BYTES: usize = 16_384;
 /// Deadline in milliseconds for a viewer actor to answer [`ProbePin`] before Desk falls back to a plain 2D pin.
 pub const PROBE_PIN_DEADLINE_MILLIS: u32 = 150;
 
+/// Maximum key-value semantic facts retained from a single [`PinContext`] reply.
+pub const MAX_PIN_CONTEXT_FIELDS: usize = 16;
+
+/// Maximum UTF-8 byte length retained for [`PinContext::summary`].
+pub const MAX_PIN_CONTEXT_SUMMARY_BYTES: usize = 256;
+
+/// Maximum UTF-8 byte length retained for each [`PinContext::fields`] key.
+pub const MAX_PIN_CONTEXT_KEY_BYTES: usize = 64;
+
+/// Maximum UTF-8 byte length retained for each [`PinContext::fields`] value.
+pub const MAX_PIN_CONTEXT_VALUE_BYTES: usize = 256;
+
+fn clamp_utf8(raw: &str, max_bytes: usize) -> Str {
+    let trimmed = raw.trim();
+    if trimmed.len() <= max_bytes {
+        return Str::copy_str(trimmed);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Str::copy_str(&trimmed[..end])
+}
+
 /// Maximum byte length of a [`KeyName`] / [`PinName`] in `aethereal-data` (ADR-0008).
 const MAX_KEY_NAME_BYTES: usize = 64;
 
@@ -326,11 +350,49 @@ pub struct PinContext {
     pub fields: Vec<(Str, Str)>,
 }
 
+impl PinContext {
+    /// Returns a bounded, whitespace-trimmed copy safe for tooltip rendering and prompt serialization.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let summary = clamp_utf8(self.summary.as_str(), MAX_PIN_CONTEXT_SUMMARY_BYTES);
+        let fields = self
+            .fields
+            .iter()
+            .take(MAX_PIN_CONTEXT_FIELDS)
+            .filter_map(|(k, v)| {
+                let key = clamp_utf8(k.as_str(), MAX_PIN_CONTEXT_KEY_BYTES);
+                let val = clamp_utf8(v.as_str(), MAX_PIN_CONTEXT_VALUE_BYTES);
+                (!key.is_empty() && !val.is_empty()).then_some((key, val))
+            })
+            .collect();
+        Self { summary, fields }
+    }
+}
+
 /// Answer to [`ProbePin`]: `None` when the dropped point hits empty background or the viewer declines semantic data.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.probe_pin_reply")]
 pub struct ProbePinReply {
     pub context: Option<PinContext>,
+}
+
+impl ProbePinReply {
+    /// Empty reply representing empty background, unsupported viewer, or deadline fallback.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self { context: None }
+    }
+
+    /// Returns a bounded copy suitable for forwarding from host `ViewerBridge` back into `Desk`.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let context = self
+            .context
+            .as_ref()
+            .map(PinContext::sanitized)
+            .filter(|ctx| !ctx.summary.is_empty() || !ctx.fields.is_empty());
+        Self { context }
+    }
 }
 
 /// Protocol spoken by every pinned file viewer actor (`OpenTarget`, `SetViewerActive`, `SetViewerRect`, `ProbePin`).
@@ -503,6 +565,25 @@ pub enum StageViewerEvent {
     ViewportChanged(Option<StageRect>),
     /// The active project/stage changed in `StageBus`.
     ActiveStageChanged(StageId),
+    /// Desk requested semantic pin inspection over the active viewer viewport in `pane`.
+    ProbePin { request_id: u64, pane: PaneId, point: Vec2 },
+}
+
+/// Request sent by `Desk` to [`StageBus`](crate::StageBus) when `:pin_N:` is dropped over an active viewer viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "bloomery.viewer.probe_active_pin")]
+pub struct ProbeActiveViewerPin {
+    pub pane: PaneId,
+    /// Logical coordinates relative to the viewer's viewport origin.
+    pub point: Vec2,
+}
+
+/// Answer sent by host `ViewerBridge` back to [`StageBus`](crate::StageBus) to resolve a held [`ProbeActiveViewerPin`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.probe_result")]
+pub struct StageViewerProbeResult {
+    pub request_id: u64,
+    pub reply: ProbePinReply,
 }
 
 /// Authoritative viewer state snapshot pushed from host `ViewerBridge` into [`StageBus`](crate::StageBus).

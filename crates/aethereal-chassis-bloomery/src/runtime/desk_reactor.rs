@@ -110,6 +110,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         pins: Vec::new(),
         media: Vec::new(),
         pin_sources: Vec::new(),
+        pin_viewers: Vec::new(),
     };
     let programs = staged(&Blob(b"programs".to_vec()));
     let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
@@ -630,6 +631,7 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
         pins: Vec::new(),
         media: Vec::new(),
         pin_sources: Vec::new(),
+        pin_viewers: Vec::new(),
     };
     let programs = staged(&Blob(b"programs".to_vec()));
     let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
@@ -1509,6 +1511,7 @@ fn desk_requested_with_xray_pin_source_inlines_view_and_imported_style_snippets_
                 style: Some(text!("projects_new_btn")),
             },
         }],
+        pin_viewers: Vec::new(),
     };
 
     let mut run = ReactorRun::new();
@@ -2565,6 +2568,7 @@ fn desk_requested_remote_user_stage_pin_resolves_remote_guest_crate_rather_than_
             pin_id: 1,
             source: ElementSource { file: text!("src/lib.rs"), line: 49, style: None },
         }],
+        pin_viewers: Vec::new(),
     };
 
     let done = drive_fresh_desk_session(entry(2, &requested), &genesis, &artifacts);

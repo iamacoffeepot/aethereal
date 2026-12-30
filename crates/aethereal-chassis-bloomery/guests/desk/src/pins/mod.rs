@@ -8,8 +8,11 @@ use super::Desk;
 use super::canvas::HoveredInspect;
 use super::xray::short_actor_segment;
 use crate::items::clamp_chip_label;
-use aethereal_bloomery_views::{ElementSource, InspectedElement, PickPin, PinSource, PinTarget, ScreenOf};
-use aethereal_data::{Plain, Str, text};
+use aethereal_bloomery_stage::PinContext;
+use aethereal_bloomery_views::{
+    ElementSource, InspectedElement, PickPin, PinSource, PinTarget, PinViewer, ScreenOf, ViewerPin,
+};
+use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_ui::{KeyPath, Laid};
 
@@ -31,6 +34,7 @@ pub struct HeldPin {
     pub anchor: Anchor,
     pub source: Option<ElementSource>,
     pub snippet: Option<Str>,
+    pub viewer: Option<ViewerPin>,
 }
 
 /// The part of `laid` the screen shows: its border box cut to what clips it, none when nothing of it shows.
@@ -88,17 +92,46 @@ impl Desk {
             .collect()
     }
 
+    /// Returns semantic [`PinViewer`] records for any spatial pins enriched by an active file viewer actor (`ProbePin`).
+    #[must_use]
+    pub fn picked_pin_viewers(&self) -> Vec<PinViewer> {
+        self.pins
+            .iter()
+            .filter_map(|held| {
+                held.viewer.as_ref().map(|viewer| PinViewer { pin_id: held.pin.id, viewer: viewer.clone() })
+            })
+            .collect()
+    }
+
     /// Lets go of every pin whose token the draft no longer holds, as a person deleting a token means.
     pub fn release_unnamed_pins(&mut self) {
         let draft = self.state.draft();
         self.pins.retain(|held| draft.contains(held.pin.label.as_str()));
     }
 
-    /// Drops a spatial pin at `at`, in logical pixels, and types its token into the draft.
-    pub fn drop_spot(&mut self, at: Vec2) {
+    /// Drops a spatial pin at `at`, in logical pixels, types its token into the draft, and returns its pin id.
+    pub fn drop_spot(&mut self, at: Vec2) -> u32 {
         let id = self.take_pin_id();
         let pin = PickPin { id, label: text!(":pin_{id}:"), at, target: PinTarget::Spot };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None, snippet: None });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None, snippet: None, viewer: None });
+        id
+    }
+
+    /// Enriches a previously dropped spatial pin (`pin_id`) with semantic [`PinContext`] returned by an active file
+    /// viewer actor. Returns `false` if the pin was already deleted from the draft before the reply landed.
+    pub fn enrich_viewer_pin(&mut self, pin_id: u32, viewer_kind: KindName, path: Str, context: PinContext) -> bool {
+        let sanitized = context.sanitized();
+        if sanitized.summary.is_empty() && sanitized.fields.is_empty() {
+            return false;
+        }
+        let Some(held) = self.pins.iter_mut().find(|item| item.pin.id == pin_id) else {
+            return false;
+        };
+        if !matches!(held.pin.target, PinTarget::Spot) {
+            return false;
+        }
+        held.viewer = Some(ViewerPin { viewer_kind, path, summary: sanitized.summary, fields: sanitized.fields });
+        true
     }
 
     /// Pins a GPU-picked [`HoveredInspect`] target into the composer as a compact chip token with full structured
@@ -134,6 +167,7 @@ impl Desk {
             anchor: Anchor::Loose,
             source: Some(ElementSource { file: row.file_path, line: line_number, style: None }),
             snippet,
+            viewer: None,
         });
     }
 
@@ -158,6 +192,7 @@ impl Desk {
             anchor: Anchor::Loose,
             source: Some(ElementSource { file: open_path, line: line_u32, style: None }),
             snippet,
+            viewer: None,
         });
         true
     }
@@ -167,7 +202,7 @@ impl Desk {
         let id = self.take_pin_id();
         let label = text!(":backdrop_{id}:");
         let pin = PickPin { id, label, at, target: PinTarget::Backdrop };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None, snippet: None });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None, snippet: None, viewer: None });
     }
 
     /// The next pin's number, counted on from the last.
@@ -216,7 +251,7 @@ fn build_hovered_pin(id: u32, at: Vec2, scale: f32, hovered: &HoveredInspect, an
     };
     let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
 
-    HeldPin { pin, anchor, source, snippet: None }
+    HeldPin { pin, anchor, source, snippet: None, viewer: None }
 }
 
 /// Appends `token` cleanly at the end of `draft` with single-space separation so existing `:token:` spans stay intact.

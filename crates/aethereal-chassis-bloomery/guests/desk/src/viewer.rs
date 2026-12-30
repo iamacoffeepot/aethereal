@@ -3,18 +3,30 @@
 
 use crate::Desk;
 use crate::desk_state::SettingsTab;
-use aethereal_actor::{Fault, Turn};
+use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{HeadRef, StageId};
 use aethereal_bloomery_stage::{
-    BuiltinViewer, PaneId, ResolvedFileViewer, StageBusCommand, StageViewerAction, ViewerCandidate, ViewerDefaultScope,
-    ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+    BuiltinViewer, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbeActiveViewerPin, ProbePinReply, ResolvedFileViewer,
+    StageBus, StageBusCommand, StageViewerAction, ViewerCandidate, ViewerDefaultScope, ViewerKind, ViewerMatcher,
+    ViewerOrigin, ViewerSpec,
 };
 use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{Str, text};
+use aethereal_data::{KindName, Plain, Str, text};
+use aethereal_math::Vec2;
+use core::time::Duration;
 
 /// Maximum bytes rendered in the built-in `Binary / Hex` fallback view (64 KiB = 4,096 rows of 16 bytes) so huge
 /// files remain smooth inside Desk's virtualized scroll list.
 const MAX_HEX_PREVIEW_BYTES: usize = 64 * 1024;
+
+/// Ask context correlating an in-flight [`ProbeActiveViewerPin`] with the dropped `:pin_N:` id on `Desk`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.probing_viewer_pin")]
+pub struct DeskViewerPinProbe {
+    pub pin_id: u32,
+    pub viewer_kind: KindName,
+    pub path: Str,
+}
 
 /// One row inside the `"View as: … ▾"` dropdown in `file_stage_header`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,6 +387,61 @@ impl Desk {
             &StageBusCommand::Viewer(StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY }),
             turn,
         )
+    }
+
+    /// When an actor file viewer with `supports_probe_pin` is active and `viewport_point` lies inside its viewport
+    /// rectangle, asks `StageBus` -> `ViewerBridge` -> active viewer actor for semantic [`PinContext`] with a bounded
+    /// deadline so the already-dropped `:pin_N:` enriches in-place without stalling the UI.
+    pub fn maybe_probe_active_viewer_pin(
+        &mut self,
+        pin_id: u32,
+        viewport_point: Vec2,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.is_sandbox() || !self.is_actor_file_viewer_active() {
+            return Ok(());
+        }
+        let Some(resolved) = self.active_resolved_file_viewer() else {
+            return Ok(());
+        };
+        let Some(viewer_kind) = resolved.selected.actor_kind().cloned() else {
+            return Ok(());
+        };
+        let supports_probe_pin = resolved
+            .candidates
+            .iter()
+            .find(|candidate| candidate.kind == resolved.selected)
+            .is_some_and(|candidate| candidate.supports_probe_pin);
+        if !supports_probe_pin {
+            return Ok(());
+        }
+        let Some(rect) = self.stage_well_rect_ui() else {
+            return Ok(());
+        };
+        if viewport_point.x < rect.x
+            || viewport_point.y < rect.y
+            || viewport_point.x > rect.x + rect.width
+            || viewport_point.y > rect.y + rect.height
+        {
+            return Ok(());
+        }
+        let local_point = Vec2::new(viewport_point.x - rect.x, viewport_point.y - rect.y);
+        let file_path = Str::copy_str(resolved.path.as_str());
+        let outer_deadline_millis = u64::from(PROBE_PIN_DEADLINE_MILLIS).saturating_add(50);
+        let due = turn.now() + Duration::from_millis(outer_deadline_millis);
+        turn.to(path::<StageBus>(())).within(due).ask(
+            &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: local_point },
+            &DeskViewerPinProbe { pin_id, viewer_kind, path: file_path },
+        )?;
+        Ok(())
+    }
+
+    /// Applies an answered [`ProbePinReply`] to the matching composer pin, silently keeping the plain 2D pin on empty
+    /// hits, deadlines, or deleted drafts.
+    pub fn on_viewer_pin_probed(&mut self, answered: Answered<ProbePinReply>, ctx: DeskViewerPinProbe) {
+        if let Answered::Yes(ProbePinReply { context: Some(context) }) = answered {
+            let _ = self.enrich_viewer_pin(ctx.pin_id, ctx.viewer_kind, ctx.path, context);
+        }
     }
 
     /// Whether `Settings -> File Viewers` is the active Settings modal tab.

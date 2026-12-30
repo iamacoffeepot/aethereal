@@ -857,6 +857,7 @@ impl Desk {
                 &next.strokes,
                 &next.pins,
                 &next.pin_sources,
+                &next.pin_viewers,
                 &[],
             );
             self.chat_open = true;
@@ -883,6 +884,7 @@ impl Desk {
                 &next.strokes,
                 &next.pins,
                 &next.pin_sources,
+                &next.pin_viewers,
                 &[],
             );
             self.chat_open = true;
@@ -910,6 +912,7 @@ impl Desk {
             pins: next.pins,
             media: next.media,
             pin_sources: next.pin_sources,
+            pin_viewers: next.pin_viewers,
         };
         self.chat_open = true;
         self.sent_attachments = next.attachments;

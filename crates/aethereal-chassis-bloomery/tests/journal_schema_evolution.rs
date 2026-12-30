@@ -420,6 +420,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
             pins: Vec::new(),
             media: Vec::new(),
             pin_sources: Vec::new(),
+            pin_viewers: Vec::new(),
         },
         &[],
     );
