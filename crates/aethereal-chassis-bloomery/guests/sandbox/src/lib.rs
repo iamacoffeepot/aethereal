@@ -8,7 +8,7 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor};
-use aethereal_bloomery_stage::{Stage, StageAction, stage};
+use aethereal_bloomery_stage::{StageAction, stage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Font;
@@ -323,75 +323,8 @@ impl aethereal_ui::DefaultPin for Sandbox {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_SANDBOX_WASM"));
 }
 
-impl Stage for Sandbox {
-    type Input = ();
-    const LABEL: &'static str = "Particle Sandbox";
-
-    fn summary(&self) -> Str {
-        text!(
-            "{} orbs · {}",
-            self.orbs.len(),
-            if self.gravity_enabled {
-                "Gravity ON"
-            } else {
-                "Zero-G"
-            }
-        )
-    }
-
-    fn actions(&self) -> Vec<StageAction> {
-        vec![
-            StageAction { id: Str::from_static("burst"), label: Str::from_static("Burst +12"), active: false },
-            StageAction {
-                id: Str::from_static("gravity"),
-                label: Str::from_static(self.gravity_label()),
-                active: self.gravity_enabled,
-            },
-            StageAction { id: Str::from_static("reset"), label: Str::from_static("Reset"), active: false },
-        ]
-    }
-
-    fn paused(&self) -> bool {
-        self.stage_paused
-    }
-
-    fn active(&self) -> bool {
-        self.stage_active
-    }
-
-    fn tick(&self) -> u64 {
-        self.sim_tick
-    }
-
-    fn on_active(&mut self, active: bool) {
-        self.stage_active = active;
-    }
-
-    fn on_paused(&mut self, paused: bool) {
-        self.stage_paused = paused;
-    }
-
-    fn on_step(&mut self, frames: u32) {
-        let steps = frames.clamp(1, 300);
-        for _ in 0..steps {
-            self.step_physics(FIXED_STEP_SECONDS);
-        }
-    }
-
-    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match action {
-            "burst" => self.spawn_burst(12),
-            "gravity" => self.gravity_enabled = !self.gravity_enabled,
-            "reset" => self.reset_arena(),
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-aethereal_bloomery_stage::stage!(Sandbox);
-
-#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]
+#[stage(label = "Particle Sandbox")]
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
 impl Sandbox {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
@@ -412,7 +345,7 @@ impl Sandbox {
     }
 
     #[on]
-    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn on_tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.stage_active || self.stage_paused {
             return Ok(());
         }
@@ -421,6 +354,76 @@ impl Sandbox {
         self.step_physics(dt_seconds);
         if self.sim_tick.is_multiple_of(15) {
             self.publish_state(turn)?;
+        }
+        Ok(())
+    }
+
+    #[stage]
+    fn summary(&self) -> Str {
+        text!(
+            "{} orbs · {}",
+            self.orbs.len(),
+            if self.gravity_enabled {
+                "Gravity ON"
+            } else {
+                "Zero-G"
+            }
+        )
+    }
+
+    #[stage]
+    fn actions(&self) -> Vec<StageAction> {
+        vec![
+            StageAction { id: Str::from_static("burst"), label: Str::from_static("Burst +12"), active: false },
+            StageAction {
+                id: Str::from_static("gravity"),
+                label: Str::from_static(self.gravity_label()),
+                active: self.gravity_enabled,
+            },
+            StageAction { id: Str::from_static("reset"), label: Str::from_static("Reset"), active: false },
+        ]
+    }
+
+    #[stage]
+    fn paused(&self) -> bool {
+        self.stage_paused
+    }
+
+    #[stage]
+    fn active(&self) -> bool {
+        self.stage_active
+    }
+
+    #[stage]
+    fn tick(&self) -> u64 {
+        self.sim_tick
+    }
+
+    #[stage]
+    fn on_active(&mut self, active: bool) {
+        self.stage_active = active;
+    }
+
+    #[stage]
+    fn on_paused(&mut self, paused: bool) {
+        self.stage_paused = paused;
+    }
+
+    #[stage]
+    fn on_step(&mut self, frames: u32) {
+        let steps = frames.clamp(1, 300);
+        for _ in 0..steps {
+            self.step_physics(FIXED_STEP_SECONDS);
+        }
+    }
+
+    #[stage]
+    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            "burst" => self.spawn_burst(12),
+            "gravity" => self.gravity_enabled = !self.gravity_enabled,
+            "reset" => self.reset_arena(),
+            _ => {}
         }
         Ok(())
     }

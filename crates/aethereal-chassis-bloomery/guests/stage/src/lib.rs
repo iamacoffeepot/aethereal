@@ -20,6 +20,7 @@ mod upgrade;
 mod viewer;
 
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
+pub use aethereal_bloomery_stage_derive::stage;
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
@@ -87,7 +88,7 @@ use aethereal_ui::PinName;
 use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Items named by [`stage!`], [`stage::handles!`], and [`stage::depends!`] so stage crates need not import them.
+/// Items named by [`stages!`] and `#[stage]`, [`stage::handles!`], and [`stage::depends!`] so stage crates need not import them.
 #[doc(hidden)]
 pub mod __private {
     pub use crate::manifest::section;
@@ -123,7 +124,7 @@ macro_rules! stage_depends {
 /// Pair with `#[actor(..., with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]` (or
 /// `#[actor(..., with(aethereal_bloomery_stage::stage))]` for headless stages) and call [`stage::begin`] in `fn begin`.
 #[macro_export]
-macro_rules! stage {
+macro_rules! stages {
     ($($stage:ty),+ $(; helpers: $($helper:ty),+)? $(,)?) => {
         $(
             impl $crate::__private::Takes<$crate::StageControl> for $stage {
@@ -2032,7 +2033,7 @@ mod tests {
         }
     }
 
-    crate::stage!(StageProbe);
+    crate::stages!(StageProbe);
 
     #[actor(with(crate::stage))]
     impl StageProbe {
@@ -2090,7 +2091,7 @@ mod tests {
         }
     }
 
-    crate::stage!(MultiStageProbe);
+    crate::stages!(MultiStageProbe);
 
     #[actor(key = u64, with(crate::stage))]
     impl MultiStageProbe {
@@ -2269,7 +2270,7 @@ mod tests {
         }
     }
 
-    crate::stage!(NarrowStage);
+    crate::stages!(NarrowStage);
 
     #[actor(with(crate::stage))]
     impl NarrowStage {
@@ -2654,7 +2655,7 @@ mod tests {
         }
     }
 
-    crate::stage!(LifecycleStage);
+    crate::stages!(LifecycleStage);
 
     #[actor(with(crate::stage))]
     impl LifecycleStage {

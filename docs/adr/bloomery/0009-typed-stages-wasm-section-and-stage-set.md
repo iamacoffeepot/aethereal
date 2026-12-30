@@ -30,11 +30,9 @@ Every Bloomery Stage implements `aethereal_bloomery_stage::Stage` and specifies 
 
 The Rust `Input` type *is* the trigger—there is no separate TOML manifest or stringly-typed trigger list that can drift from the actor's implementation.
 
-### 2.2 `stage!(...)` Subsumes `guest!(...)` and Emits `bloomery.stages`
-`aethereal_bloomery_stage::stage!(...)` is the single declaration for a stage crate:
-- Single stage: `stage!(Pong);`
-- Multiple stages: `stage!(CharacterViewer, SculptViewer);`
-- Stages with internal helper actors in the same `.wasm`: `stage!(CharacterViewer, SculptViewer; helpers: IchorRenderStage, Performer, Baker);`
+### 2.2 Stacked `#[stage(...)]` & `stages!(...)` Subsume `guest!(...)` and Emit `bloomery.stages`
+- **Single-stage crates** stack `#[stage(label = "Pong")]` (with optional `input = Type`, `probe_pin`, `helpers(...)`) directly above `#[actor(...)]` on one unified `impl` block—automatically injecting `with(aethereal_bloomery_stage::stage)`, generating `impl Stage`, and expanding `stages!(...)` (zero separate `impl Stage`, `stages!`, or `guest!` calls).
+- **Multi-stage `.wasm` crates** pass `bundle = false` on each `#[stage(...)]` block and write one crate-root `stages!(CharacterViewer, SculptViewer; helpers: IchorRenderStage, Performer, Baker);`.
 
 Expanding `stage!(...)`:
 1. Generates `StageControl` and `Unpin` handlers for every listed stage.

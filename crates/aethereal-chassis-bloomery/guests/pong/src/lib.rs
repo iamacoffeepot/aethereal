@@ -7,7 +7,7 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D arcade physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor};
-use aethereal_bloomery_stage::{Stage, StageAction, stage};
+use aethereal_bloomery_stage::{StageAction, stage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::{Align, Colour, Font};
@@ -528,87 +528,8 @@ impl aethereal_ui::DefaultPin for Pong {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_PONG_WASM"));
 }
 
-impl Stage for Pong {
-    type Input = ();
-    const LABEL: &'static str = "Pong";
-
-    fn summary(&self) -> Str {
-        text!("{} - {} · Rally {}", self.left_score, self.right_score, self.rally)
-    }
-
-    fn actions(&self) -> Vec<StageAction> {
-        let current = self.screen.id();
-        vec![
-            StageAction { id: Str::from_static("title"), label: Str::from_static("Title"), active: current == "title" },
-            StageAction {
-                id: Str::from_static("playing"),
-                label: Str::from_static("Playing"),
-                active: current == "playing",
-            },
-            StageAction {
-                id: Str::from_static("paused"),
-                label: Str::from_static("Paused"),
-                active: current == "paused",
-            },
-            StageAction {
-                id: Str::from_static("game_over"),
-                label: Str::from_static("Game Over"),
-                active: current == "game_over",
-            },
-        ]
-    }
-
-    fn paused(&self) -> bool {
-        self.stage_paused
-    }
-
-    fn active(&self) -> bool {
-        self.stage_active
-    }
-
-    fn tick(&self) -> u64 {
-        self.sim_tick
-    }
-
-    fn on_active(&mut self, active: bool) {
-        self.stage_active = active;
-    }
-
-    fn on_paused(&mut self, paused: bool) {
-        self.stage_paused = paused;
-    }
-
-    fn on_step(&mut self, frames: u32) {
-        if self.screen == PongScreen::Title {
-            self.start_match();
-        }
-        let steps = frames.clamp(1, 300);
-        for _ in 0..steps {
-            let _ = self.step_physics(FIXED_STEP_SECONDS);
-        }
-    }
-
-    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(target) = PongScreen::parse(action) {
-            if matches!(target, PongScreen::Playing | PongScreen::Paused) && self.screen == PongScreen::Title {
-                self.left_score = 2;
-                self.right_score = 1;
-                self.rally = 4;
-                self.ball_x = COURT_WIDTH * 0.42;
-                self.ball_y = COURT_HEIGHT * 0.36;
-            } else if target == PongScreen::GameOver && self.left_score < WIN_SCORE && self.right_score < WIN_SCORE {
-                self.left_score = WIN_SCORE;
-                self.right_score = 3;
-            }
-            self.screen = target;
-        }
-        Ok(())
-    }
-}
-
-aethereal_bloomery_stage::stage!(Pong);
-
-#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]
+#[stage(label = "Pong")]
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
 impl Pong {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
@@ -637,7 +558,7 @@ impl Pong {
     }
 
     #[on]
-    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn on_tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.stage_active || self.stage_paused || self.screen != PongScreen::Playing {
             return Ok(());
         }
@@ -645,6 +566,96 @@ impl Pong {
         let dt_seconds = ((tick.delta_nanos as f32) * 1e-9).clamp(0.0, 0.05);
         if self.step_physics(dt_seconds) || self.sim_tick.is_multiple_of(15) {
             self.publish_state(turn)?;
+        }
+        Ok(())
+    }
+
+    #[stage]
+    fn summary(&self) -> Str {
+        text!("{} - {} · Rally {}", self.left_score, self.right_score, self.rally)
+    }
+
+    #[stage]
+    fn actions(&self) -> Vec<StageAction> {
+        let current = self.screen.id();
+        vec![
+            StageAction { id: Str::from_static("title"), label: Str::from_static("Title"), active: current == "title" },
+            StageAction {
+                id: Str::from_static("playing"),
+                label: Str::from_static("Playing"),
+                active: current == "playing",
+            },
+            StageAction {
+                id: Str::from_static("paused"),
+                label: Str::from_static("Paused"),
+                active: current == "paused",
+            },
+            StageAction {
+                id: Str::from_static("game_over"),
+                label: Str::from_static("Game Over"),
+                active: current == "game_over",
+            },
+        ]
+    }
+
+    #[stage]
+    fn paused(&self) -> bool {
+        self.stage_paused
+    }
+
+    #[stage]
+    fn active(&self) -> bool {
+        self.stage_active
+    }
+
+    #[stage]
+    fn tick(&self) -> u64 {
+        self.sim_tick
+    }
+
+    #[stage]
+    fn on_active(&mut self, active: bool) {
+        self.stage_active = active;
+        if !active {
+            self.left_vy = 0.0;
+            self.right_vy = 0.0;
+        }
+    }
+
+    #[stage]
+    fn on_paused(&mut self, paused: bool) {
+        self.stage_paused = paused;
+        if paused {
+            self.left_vy = 0.0;
+            self.right_vy = 0.0;
+        }
+    }
+
+    #[stage]
+    fn on_step(&mut self, frames: u32) {
+        let steps = frames.clamp(1, 60);
+        if self.screen == PongScreen::Title {
+            self.screen = PongScreen::Playing;
+        }
+        for _ in 0..steps {
+            let _ = self.step_physics(FIXED_STEP_SECONDS);
+        }
+    }
+
+    #[stage]
+    fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(target) = PongScreen::parse(action) {
+            if matches!(target, PongScreen::Playing | PongScreen::Paused) && self.screen == PongScreen::Title {
+                self.left_score = 2;
+                self.right_score = 1;
+                self.rally = 4;
+                self.ball_x = COURT_WIDTH * 0.42;
+                self.ball_y = COURT_HEIGHT * 0.36;
+            } else if target == PongScreen::GameOver && self.left_score < WIN_SCORE && self.right_score < WIN_SCORE {
+                self.left_score = WIN_SCORE;
+                self.right_score = 3;
+            }
+            self.screen = target;
         }
         Ok(())
     }

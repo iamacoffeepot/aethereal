@@ -1,0 +1,18 @@
+[package]
+name = "aethereal-bloomery-stage-derive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Stacked #[stage(...)] attribute macro unifying Stage trait, StageActor wiring, guest!(), and bloomery.stages section (Bloomery ADR-0009)"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true }
+
+[lints]
+workspace = true

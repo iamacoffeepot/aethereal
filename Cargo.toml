@@ -42,6 +42,7 @@ members = [
     "crates/aethereal-bloomery-program",
     "crates/aethereal-bloomery-reactor",
     "crates/aethereal-bloomery-reactor-derive",
+    "crates/aethereal-bloomery-stage-derive",
     "crates/aethereal-bloomery-sabi-base",
     "crates/aethereal-bloomery-swarm",
     "crates/aethereal-bloomery-tree",

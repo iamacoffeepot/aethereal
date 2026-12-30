@@ -342,6 +342,7 @@ dependencies = [
  "aethereal-actor",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-program",
+ "aethereal-bloomery-stage-derive",
  "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-data",
@@ -349,6 +350,15 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-tools",
  "aethereal-ui",
+]
+
+[[package]]
+name = "aethereal-bloomery-stage-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
