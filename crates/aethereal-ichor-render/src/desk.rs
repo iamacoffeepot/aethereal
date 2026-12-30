@@ -20,7 +20,6 @@ use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, Handing, WindowFormat};
 use aethereal_render::texture::{TextureFormat, TextureId};
-use aethereal_render::timing::{TimeFrame, Timed};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::Turned;
 use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
@@ -75,7 +74,7 @@ impl Bootstrap<Easel> for Windows {
     }
 }
 
-/// A Vulkan adapter's device with timestamps if it has them, or a noop one where there is none.
+/// A Vulkan adapter's device, or a noop one where there is none.
 #[must_use]
 pub fn device() -> (wgpu::Device, wgpu::Queue) {
     let described = wgpu::InstanceDescriptor {
@@ -85,8 +84,7 @@ pub fn device() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(described);
     let opened = pollster::block_on(async {
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok()?;
-        let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() }).await.ok()
+        adapter.request_device(&wgpu::DeviceDescriptor::default()).await.ok()
     });
     opened.unwrap_or_else(|| wgpu::Device::noop(&wgpu::DeviceDescriptor::default()))
 }
@@ -243,7 +241,7 @@ impl Studio {
         Ok(Self { harness, window: EASEL })
     }
 
-    /// Makes the window `width` by `height` pixels, to be timed at: a [`Picture`] is of the size it was opened at.
+    /// Makes the window `width` by `height` pixels: a [`Picture`] is of the size it was opened at.
     ///
     /// # Panics
     ///
@@ -302,20 +300,6 @@ impl Studio {
             for _ in 0..8 {
                 self.pass(Duration::from_micros(16_667));
             }
-        }
-        self.harness.answer(asked)
-    }
-
-    /// Runs drawn cycles of a sixtieth of a second until `asked` is answered, for requests settled by a rendered frame.
-    fn hear_drawn<O>(&mut self, asked: Asked<O>) -> Result<Answered<O>, Unheard>
-    where
-        O: aethereal_data::Kind + aethereal_data::Decode<aethereal_actor::Actors>,
-    {
-        for _ in 0..8 {
-            if self.harness.is_answered(&asked) {
-                break;
-            }
-            self.cycle(Duration::from_micros(16_667));
         }
         self.harness.answer(asked)
     }
@@ -494,12 +478,5 @@ impl Studio {
     /// The soles of all who stand in the scene, as the stage was last told.
     pub fn soles(&mut self) -> Result<Vec<Contact>, Unheard> {
         Ok(self.stage()?.scene.footprints.iter().flat_map(|told| &told.soles).copied().collect())
-    }
-
-    /// What the GPU took over each pass of a frame.
-    pub fn timed(&mut self) -> Result<Answered<Timed>, Unheard> {
-        let renderer = self.harness.root::<Renderer>();
-        let asked = self.harness.ask(renderer, &TimeFrame)?;
-        self.hear_drawn(asked)
     }
 }
