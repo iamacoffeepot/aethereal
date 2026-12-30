@@ -9,7 +9,8 @@ mod list;
 mod read;
 mod search;
 
-use crate::samples::name;
+use crate::programs::{ListTreeInput, ReadFileInput, ReadFileOutput, ReadFileResult};
+use crate::samples::{name, path};
 use crate::{Name, Node, SymlinkTarget, Tree};
 use aethereal_bloomery_journal::{Batch, Blob, ErasedRef, Journaled, Ref, StagedArtifact};
 use aethereal_bloomery_program::{Program, ResumeInput, Run, Step, decode, verify_output};
@@ -36,6 +37,15 @@ impl Stock {
     fn keep(&mut self, batch: &Batch) {
         for artifact in batch.artifacts() {
             self.artifacts.insert(artifact.reference().digest(), artifact.payload().to_vec());
+        }
+    }
+
+    /// Keeps `tree` as what `reference` names, whatever its digest: a store no hash made, which can hold a cycle.
+    pub fn forge(&mut self, reference: Ref<Tree>, tree: &Tree) {
+        let mut batch = Batch::new();
+        assert!(batch.stage(tree).is_ok(), "a tree stages");
+        for artifact in batch.artifacts() {
+            self.artifacts.insert(reference.digest(), artifact.payload().to_vec());
         }
     }
 
@@ -133,6 +143,24 @@ impl Builder {
     pub fn into_batch(self) -> Batch {
         self.batch
     }
+}
+
+/// A read of the whole file at `at` in `tree`.
+pub fn reading(tree: Ref<Tree>, at: &str) -> ReadFileInput {
+    ReadFileInput { tree, branch: None, path: Some(path(at)), paths: None, start_line: None, end_line: None }
+}
+
+/// The one file a read of a single path answers with.
+pub fn one_file(read: ReadFileResult) -> ReadFileOutput {
+    match read {
+        ReadFileResult::File(file) => file,
+        ReadFileResult::Files(files) => panic!("one path reads one file, not {files:?}"),
+    }
+}
+
+/// A listing of the direct children of the root of `tree`, with nothing else asked.
+pub const fn listing(tree: Ref<Tree>) -> ListTreeInput {
+    ListTreeInput { tree, branch: None, path: None, recursive: None, max_depth: None, glob: None, max_entries: None }
 }
 
 /// The symbolic link to `target`.

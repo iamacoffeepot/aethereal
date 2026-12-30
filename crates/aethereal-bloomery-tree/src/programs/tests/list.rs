@@ -1,10 +1,12 @@
 //! `ListTree`, run over a stock.
 
-use super::Sample;
+use super::{Sample, listing};
 use crate::SymlinkTarget;
-use crate::programs::{EntryKind, ListTree, ListTreeInput, ListedEntry};
+use crate::programs::{DirectoryPath, EntryKind, ListTree, ListTreeInput, ListedEntry};
 use crate::samples::path;
-use aethereal_data::{Str, text};
+use aethereal_bloomery_program::decode;
+use aethereal_data::{Budget, Schema as _, SchemaNodes, Str, from_json, text};
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -15,7 +17,9 @@ fn entry(at: &str, kind: EntryKind) -> ListedEntry {
 
 /// Basic `ListTreeInput` with no extra filters.
 fn list_input(sample: &Sample, at: Option<&str>, recursive: bool) -> ListTreeInput {
-    ListTreeInput { tree: sample.root, path: at.map(path), recursive, max_depth: None, glob: None, max_entries: None }
+    let path = at.map(|at| DirectoryPath::At(path(at)));
+
+    ListTreeInput { path, recursive: Some(recursive), ..listing(sample.root) }
 }
 
 /// The paths `ListTree` lists in the sample, from `at`, recursive or not.
@@ -68,12 +72,9 @@ fn a_recursive_listing_reads_a_level_at_a_time_and_supports_depth_glob_and_entry
     // Depth 2 stops before `src/text`, never reading `sample.text`.
     let mut depth_stock = sample.stock();
     let depth_two = depth_stock.run::<ListTree>(&ListTreeInput {
-        tree: sample.root,
-        path: None,
-        recursive: true,
+        recursive: Some(true),
         max_depth: Some(2),
-        glob: None,
-        max_entries: None,
+        ..listing(sample.root)
     });
     let Ok(depth_two) = depth_two else {
         panic!("depth 2 succeeds");
@@ -84,12 +85,9 @@ fn a_recursive_listing_reads_a_level_at_a_time_and_supports_depth_glob_and_entry
 
     // Glob filters entries while still descending directories.
     let rs_only = sample.stock().run::<ListTree>(&ListTreeInput {
-        tree: sample.root,
-        path: None,
-        recursive: true,
-        max_depth: None,
+        recursive: Some(true),
         glob: Some(text!("*.rs")),
-        max_entries: None,
+        ..listing(sample.root)
     });
     let Ok(rs_only) = rs_only else {
         panic!("glob succeeds");
@@ -99,12 +97,9 @@ fn a_recursive_listing_reads_a_level_at_a_time_and_supports_depth_glob_and_entry
 
     // Entry cap truncates cleanly and reports total_seen.
     let capped = sample.stock().run::<ListTree>(&ListTreeInput {
-        tree: sample.root,
-        path: None,
-        recursive: true,
-        max_depth: None,
-        glob: None,
+        recursive: Some(true),
         max_entries: Some(3),
+        ..listing(sample.root)
     });
     let Ok(capped) = capped else {
         panic!("capped listing succeeds");
@@ -112,14 +107,7 @@ fn a_recursive_listing_reads_a_level_at_a_time_and_supports_depth_glob_and_entry
     assert_eq!((capped.entries.len(), capped.total_seen, capped.truncated), (3, 9, true));
 
     // Invalid max_depth = 0 fails cleanly.
-    let bad_depth = sample.stock().run::<ListTree>(&ListTreeInput {
-        tree: sample.root,
-        path: None,
-        recursive: false,
-        max_depth: Some(0),
-        glob: None,
-        max_entries: None,
-    });
+    let bad_depth = sample.stock().run::<ListTree>(&ListTreeInput { max_depth: Some(0), ..listing(sample.root) });
     assert_eq!(bad_depth, Err(text!("max_depth must be at least 1")));
 }
 
@@ -134,4 +122,24 @@ fn listing_a_subpath_and_refusing_non_directories() {
     assert_eq!(paths(&sample, Some("absent"), false), Err(text!("nothing is at absent")));
     assert_eq!(paths(&sample, Some("README.md"), false), Err(text!("README.md is not a directory")));
     assert_eq!(paths(&sample, Some("link"), false), Err(text!("link is not a directory")));
+}
+
+#[test]
+fn a_listing_asked_with_the_tree_alone_or_an_empty_path_is_the_root_s_direct_children() {
+    // Catches `recursive` or `path` required of the model again, an empty path refused, or a default that descends.
+    let sample = Sample::new();
+    let shallow = paths(&sample, None, false);
+    for arguments in [r"{}", r#"{"path":""}"#, r#"{"path":"","recursive":null}"#] {
+        let bound = arguments.replacen('{', &format!(r#"{{"tree":"{}","#, sample.root.digest()), 1).replace(",}", "}");
+        let schema = SchemaNodes::of(&ListTreeInput::SHAPE);
+        let Ok(bytes) = from_json(&schema, &bound, &mut Budget::new(1 << 16)) else {
+            panic!("{bound} fits a listing");
+        };
+        let Ok(input) = decode::<ListTreeInput>(&bytes) else {
+            panic!("{bound} names a listing");
+        };
+        let listed = sample.stock().run::<ListTree>(&input);
+        let listed = listed.map(|listed| listed.entries.iter().map(|entry| Str::copy_str(&entry.path)).collect());
+        assert_eq!(listed, shallow, "{arguments}");
+    }
 }

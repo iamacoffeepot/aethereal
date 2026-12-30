@@ -10,7 +10,9 @@
 //! A path the tree does not hold as asked fails the run with a [`FaultError`] saying why, which a session tells its
 //! model as the tool's error.
 
+mod branch;
 mod diff;
+mod directory;
 mod edit;
 mod fetched;
 mod glob;
@@ -23,7 +25,9 @@ mod search;
 #[cfg(test)]
 mod tests;
 
+pub use branch::BranchName;
 pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput, diff_trees_in};
+pub use directory::DirectoryPath;
 #[cfg(feature = "vault")]
 pub use edit::edit_files_in_vault;
 pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit, TextEdit, edit_file_in, find_enclosing_crate_dir};
@@ -31,9 +35,9 @@ pub use history::{
     CommitLog, CommitLogInput, CommitLogOutput, CommitSummary, ReadFileAt, ReadFileAtInput, ShowCommit,
     ShowCommitInput, ShowCommitOutput, commit_log_from, commit_ref_from_digest, read_commit_file, show_commit_in,
 };
-pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
+pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry, list_tree_in};
 pub use patch::{UnifiedPatch, unified_diff};
-pub use read::{ReadFile, ReadFileInput, ReadFileOutput, read_file_in_tree};
+pub use read::{FileRead, ReadFile, ReadFileInput, ReadFileOutput, ReadFileResult, read_file_in_tree, read_files_in};
 #[cfg(feature = "vault")]
 pub use search::search_tree_in_vault;
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
@@ -96,6 +100,14 @@ impl EntryKind {
 /// A failed run, told as `detail`.
 fn fault(detail: impl Display) -> FaultError {
     FaultError::new(text!("{detail}"))
+}
+
+/// Refuses a call that names a `branch`: a pure program reads the tree it is handed, and no head.
+fn no_branch(branch: Option<&BranchName>) -> Result<(), FaultError> {
+    match branch {
+        None => Ok(()),
+        Some(branch) => Err(fault(format_args!("a pure run reads its tree alone, not the branch {branch}"))),
+    }
 }
 
 /// The node at `path`, refused when there is none.

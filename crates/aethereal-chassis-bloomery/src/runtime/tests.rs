@@ -756,6 +756,119 @@ pub mod booting {
         Ok(())
     }
 
+    /// Asks the bundled program `P` for `input`, and answers with its result, or the detail of its fault.
+    fn ran<P>(harness: &mut Harness<Bench>, input: &P::Input) -> Result<Result<P::Result, Str>, Unheard>
+    where
+        P: aethereal_bloomery_program::Program,
+        P::Input: aethereal_data::Encode<aethereal_bloomery_journal::Journaled>,
+        P::Result: Plain,
+    {
+        use aethereal_bloomery_journal::Cause;
+        use aethereal_bloomery_program::{Fault, Requested, Transition};
+
+        let since = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let mut batch = Batch::new();
+        let wasm = super::super::release::bundled_programs_wasm().expect("the programs bundle is built in");
+        let bundle = batch.stage(&Blob(wasm.to_vec()))?;
+        let input = batch.stage(input)?;
+        batch.event(&Requested::for_program::<P>(bundle, input), Cause::Seed)?;
+        append(harness, &batch)?;
+
+        let ended = harness.wait_until(|harness| {
+            run(harness, 1);
+            let ended = log(harness)?.into_iter().filter(|entry| entry.seq > since).find_map(|entry| {
+                if entry.kind_key == Fault::KEY {
+                    return decode::<Fault>(&entry.payload).ok().map(Err);
+                }
+                if entry.kind_key == Transition::KEY {
+                    return decode::<Transition>(&entry.payload).ok()?.result_for::<P>().map(Ok);
+                }
+
+                None
+            });
+
+            Ok(ended)
+        })?;
+
+        match ended {
+            Ok(result) => Ok(Ok(read_artifact(harness, result)?)),
+            Err(fault) => Ok(Err(fault.detail)),
+        }
+    }
+
+    #[test]
+    fn the_agent_s_reads_reach_a_branch_and_the_link_mounted_on_it() -> Result<(), Unheard> {
+        // Catches `ListTreeProgram` or `ReadFileProgram` left out of the bundle or refused the tools effect, a `branch`
+        // that reads the workspace all the same, and a link mounted on a branch that the bundled programs stop at.
+        use aethereal_bloomery_journal::{Cause, HeadMoved, Symbol};
+        use aethereal_bloomery_programs::{ListTreeProgram, ReadFileProgram};
+        use aethereal_bloomery_tree::programs::{
+            BranchName, DirectoryPath, ListTreeInput, ReadFileInput, ReadFileResult,
+        };
+        use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Name, Node, Tree, TreePath};
+        use aethereal_data::text;
+
+        // Genesis deploys `BranchView`, which `list_branches` reads.
+        let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
+        let mut harness = launch_with_boot(Arc::new(Memory::default()), 1_000, settings)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        let name = |raw: &str| Name::parse(raw).expect("a name");
+        let mut seeded = Batch::new();
+        let mesh = seeded.stage(&Blob(b"zephyr mesh".to_vec()))?;
+        let assets = seeded.stage(&Tree::new(BTreeMap::from([(name("zephyr.sculpt"), Node::File(mesh))])))?;
+        let link = BranchLink {
+            target: LinkTarget::Tree(assets),
+            head: Symbol::new("branch/zephyr-assets"),
+            source_path: None,
+            follow: true,
+        };
+        let mounted = seeded.stage(&Tree::new(BTreeMap::from([(name("zephyr-assets"), Node::Link(link))])))?;
+        let commit = seeded.stage(&Commit {
+            tree: mounted,
+            parents: Vec::new(),
+            message: text!("mount the assets"),
+            author: None,
+        })?;
+        let workspace = seeded.stage(&Tree::empty())?;
+        seeded.event(&HeadMoved { symbol: Symbol::new("branch/world"), to: commit.erase() }, Cause::Seed)?;
+        append(&mut harness, &seeded)?;
+
+        let at = TreePath::parse("zephyr-assets").expect("a path");
+        let named = |raw: &str| Some(BranchName::parse(raw).expect("a branch"));
+        let listing = |branch: Option<BranchName>| ListTreeInput {
+            tree: workspace,
+            branch,
+            path: Some(DirectoryPath::At(at.clone())),
+            recursive: None,
+            max_depth: None,
+            glob: None,
+            max_entries: None,
+        };
+        let listed = ran::<ListTreeProgram>(&mut harness, &listing(named("world")))?.expect("the branch lists");
+        let paths: Vec<&str> = listed.entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["zephyr-assets/zephyr.sculpt"]);
+
+        let reading = ReadFileInput {
+            tree: workspace,
+            branch: named("world"),
+            path: Some(TreePath::parse("zephyr-assets/zephyr.sculpt").expect("a path")),
+            paths: None,
+            start_line: None,
+            end_line: None,
+        };
+        let read = ran::<ReadFileProgram>(&mut harness, &reading)?.expect("the branch reads");
+        assert!(matches!(read, ReadFileResult::File(file) if file.content == "1 | zephyr mesh"));
+
+        let missed = ran::<ListTreeProgram>(&mut harness, &listing(None))?.expect_err("the workspace mounts nothing");
+        assert!(missed.contains("nothing is at zephyr-assets"), "{missed}");
+        let absent =
+            ran::<ListTreeProgram>(&mut harness, &listing(named("absent")))?.expect_err("no such branch is set");
+        assert!(absent.contains("no branch `branch/absent` is set") && absent.contains("`branch/world`"), "{absent}");
+
+        Ok(())
+    }
+
     #[test]
     fn the_agent_s_inspect_tools_forward_logs_stats_and_capture_frame() -> Result<(), Unheard> {
         // Catches `ReadDiagnosticsProgram` and `InspectScreenProgram` left out of the programs bundle, mis-wired

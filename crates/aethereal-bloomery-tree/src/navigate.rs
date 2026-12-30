@@ -12,8 +12,9 @@ use alloc::vec::Vec;
 ///
 /// # Errors
 ///
-/// [`TreeError::NotADirectory`] when the path walks through an entry that is neither a directory nor a tree link, and
-/// [`TreeError::Store`] when a tree cannot be read.
+/// [`TreeError::NotADirectory`] when the path walks through an entry that is neither a directory nor a tree link,
+/// [`TreeError::TooManyLinks`] when it walks through more than 16 links, and [`TreeError::Store`] when a tree cannot be
+/// read.
 pub fn lookup<S: TreeRead>(store: &S, root: Ref<Tree>, path: &TreePath) -> Result<Option<Node>, TreeError<S::Error>> {
     let Walk::Reached(spine) = walk(store, root, path, Absent::Stop, LinkMode::Follow)? else {
         return Ok(None);
@@ -77,7 +78,8 @@ pub fn find_enclosing_link<S: TreeRead>(
 /// # Errors
 ///
 /// [`TreeError::NotFound`] when nothing is at the path, [`TreeError::NotADirectory`] when what is there, or an entry
-/// the path walks through, is not a directory or tree link, and [`TreeError::Store`] when a tree cannot be read.
+/// the path walks through, is not a directory or tree link, [`TreeError::TooManyLinks`] when the path walks through
+/// more than 16 links, and [`TreeError::Store`] when a tree cannot be read.
 pub fn list<S: TreeRead>(store: &S, root: Ref<Tree>, path: Option<&TreePath>) -> Result<Tree, TreeError<S::Error>> {
     let Some(path) = path else {
         return store.read_tree(root).map_err(TreeError::Store);
@@ -209,24 +211,24 @@ mod tests {
         // directory, and checks list_links stops at link boundaries without re-walking linked trees.
         let mut store = MemoryStore::new();
         let head = Symbol::new("project/character-atelier");
-        let sculpt_blob = blob(b"wren-mesh");
+        let sculpt_blob = blob(b"zephyr-mesh");
         let shader_blob = blob(b"fn fs_main() {}");
 
         let nested_link = BranchLink {
             target: LinkTarget::Blob(sculpt_blob),
             head: Symbol::new("project/base-meshes"),
-            source_path: Some(path("wren.sculpt")),
+            source_path: Some(path("zephyr.sculpt")),
             follow: false,
         };
-        let upstream_wren = directory(
+        let upstream_zephyr = directory(
             &mut store,
             [
-                ("wren.sculpt", Node::File(sculpt_blob)),
+                ("zephyr.sculpt", Node::File(sculpt_blob)),
                 ("shader.wgsl", Node::File(shader_blob)),
                 ("base.sculpt", Node::Link(nested_link)),
             ],
         );
-        let upstream_exports = directory(&mut store, [("wren", Node::Directory(upstream_wren))]);
+        let upstream_exports = directory(&mut store, [("zephyr", Node::Directory(upstream_zephyr))]);
         let upstream_root = directory(
             &mut store,
             [
@@ -239,12 +241,12 @@ mod tests {
         let root_target = resolve_link_target(&store, upstream_root, None).expect("branch root resolves");
         assert_eq!(root_target, LinkTarget::Tree(upstream_root));
         let sub_target =
-            resolve_link_target(&store, upstream_root, Some(&path("exports/wren"))).expect("subfolder resolves");
-        assert_eq!(sub_target, LinkTarget::Tree(upstream_wren));
-        let file_target = resolve_link_target(&store, upstream_root, Some(&path("exports/wren/wren.sculpt")))
+            resolve_link_target(&store, upstream_root, Some(&path("exports/zephyr"))).expect("subfolder resolves");
+        assert_eq!(sub_target, LinkTarget::Tree(upstream_zephyr));
+        let file_target = resolve_link_target(&store, upstream_root, Some(&path("exports/zephyr/zephyr.sculpt")))
             .expect("single file resolves");
         assert_eq!(file_target, LinkTarget::Blob(sculpt_blob));
-        let nested_target = resolve_link_target(&store, upstream_root, Some(&path("exports/wren/base.sculpt")))
+        let nested_target = resolve_link_target(&store, upstream_root, Some(&path("exports/zephyr/base.sculpt")))
             .expect("nested link resolves");
         assert_eq!(nested_target, LinkTarget::Blob(sculpt_blob));
         assert_eq!(
@@ -252,47 +254,47 @@ mod tests {
             Err(TreeError::UnsupportedLinkTarget { path: path("sym") })
         );
 
-        let dir_link = BranchLink { target: sub_target, head, source_path: Some(path("exports/wren")), follow: true };
+        let dir_link = BranchLink { target: sub_target, head, source_path: Some(path("exports/zephyr")), follow: true };
         let file_link = BranchLink {
             target: file_target,
             head,
-            source_path: Some(path("exports/wren/wren.sculpt")),
+            source_path: Some(path("exports/zephyr/zephyr.sculpt")),
             follow: false,
         };
         let assets = directory(
             &mut store,
-            [("wren", Node::Link(dir_link.clone())), ("wren.sculpt", Node::Link(file_link.clone()))],
+            [("zephyr", Node::Link(dir_link.clone())), ("zephyr.sculpt", Node::Link(file_link.clone()))],
         );
         let world_root =
             directory(&mut store, [("assets", Node::Directory(assets)), ("world.rs", file(b"fn main() {}"))]);
 
-        assert_eq!(lookup(&store, world_root, &path("assets/wren/wren.sculpt")), Ok(Some(Node::File(sculpt_blob))));
-        assert_eq!(lookup(&store, world_root, &path("assets/wren/shader.wgsl")), Ok(Some(Node::File(shader_blob))));
+        assert_eq!(lookup(&store, world_root, &path("assets/zephyr/zephyr.sculpt")), Ok(Some(Node::File(sculpt_blob))));
+        assert_eq!(lookup(&store, world_root, &path("assets/zephyr/shader.wgsl")), Ok(Some(Node::File(shader_blob))));
         assert_eq!(
-            lookup(&store, world_root, &path("assets/wren.sculpt")).map(|n| n.and_then(|v| v.readable_blob())),
+            lookup(&store, world_root, &path("assets/zephyr.sculpt")).map(|n| n.and_then(|v| v.readable_blob())),
             Ok(Some(sculpt_blob))
         );
         assert_eq!(
-            lookup(&store, world_root, &path("assets/wren.sculpt/child")),
-            Err(TreeError::NotADirectory { path: path("assets/wren.sculpt") })
+            lookup(&store, world_root, &path("assets/zephyr.sculpt/child")),
+            Err(TreeError::NotADirectory { path: path("assets/zephyr.sculpt") })
         );
 
-        let listed = list(&store, world_root, Some(&path("assets/wren"))).map(names);
-        assert_eq!(listed, Ok([name("base.sculpt"), name("shader.wgsl"), name("wren.sculpt")].into()));
+        let listed = list(&store, world_root, Some(&path("assets/zephyr"))).map(names);
+        assert_eq!(listed, Ok([name("base.sculpt"), name("shader.wgsl"), name("zephyr.sculpt")].into()));
         assert_eq!(
-            list(&store, world_root, Some(&path("assets/wren.sculpt"))),
-            Err(TreeError::NotADirectory { path: path("assets/wren.sculpt") })
+            list(&store, world_root, Some(&path("assets/zephyr.sculpt"))),
+            Err(TreeError::NotADirectory { path: path("assets/zephyr.sculpt") })
         );
 
         // `list_links` returns only links owned directly by `world_root`, not `base.sculpt` inside the linked tree.
         let links = list_links(&store, world_root).expect("list_links succeeds");
         assert_eq!(
             links,
-            alloc::vec![(path("assets/wren"), dir_link.clone()), (path("assets/wren.sculpt"), file_link)]
+            alloc::vec![(path("assets/zephyr"), dir_link.clone()), (path("assets/zephyr.sculpt"), file_link)]
         );
         assert_eq!(
-            find_enclosing_link(&store, world_root, &path("assets/wren/shader.wgsl")),
-            Ok(Some((path("assets/wren"), dir_link)))
+            find_enclosing_link(&store, world_root, &path("assets/zephyr/shader.wgsl")),
+            Ok(Some((path("assets/zephyr"), dir_link)))
         );
         assert_eq!(find_enclosing_link(&store, world_root, &path("world.rs")), Ok(None));
     }

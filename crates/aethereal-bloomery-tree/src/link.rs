@@ -1,8 +1,36 @@
 //! Cross-branch Merkle links: [`BranchLink`] and [`LinkTarget`] (ADR-0068).
 
-use crate::{Tree, TreePath};
+use crate::{Node, Tree, TreeError, TreePath};
 use aethereal_bloomery_journal::{Blob, Ref, Symbol};
 use aethereal_data::Plain;
+
+/// The most cross-branch links one walk follows, each mounted beneath the one before it.
+///
+/// Every reference is a digest of what it names, so a sound store holds no cycle of links; the bound ends a walk of a
+/// store that answers with one, and of links nested without end.
+pub const MOST_NESTED_LINKS: usize = 16;
+
+/// How many cross-branch links a walk has followed to where it stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinksFollowed(usize);
+
+impl LinksFollowed {
+    /// The count once the walk enters `node`, at `path`: one more for a link, and the same for anything else.
+    ///
+    /// # Errors
+    ///
+    /// [`TreeError::TooManyLinks`] when `node` is a link past [`MOST_NESTED_LINKS`].
+    pub fn entering<E>(self, node: &Node, path: &TreePath) -> Result<Self, TreeError<E>> {
+        if node.link().is_none() {
+            return Ok(self);
+        }
+        if self.0 == MOST_NESTED_LINKS {
+            return Err(TreeError::TooManyLinks { path: path.clone() });
+        }
+
+        Ok(Self(self.0 + 1))
+    }
+}
 
 /// What a [`BranchLink`] pins: a whole branch root or subdirectory ([`Tree`]), or a single leaf file ([`Blob`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
@@ -64,7 +92,7 @@ impl BranchLink {
 mod tests {
     use super::*;
     use crate::samples::{blob, name, path};
-    use crate::{MemoryStore, Node, TreeWrite};
+    use crate::{MemoryStore, TreeWrite};
     use aethereal_bloomery_journal::memory::Memory;
     use aethereal_bloomery_journal::{Batch, Blob, Decision, ErasedRef, Seq, StagedArtifact, Vault};
     use alloc::collections::BTreeMap;
@@ -92,20 +120,20 @@ mod tests {
         let head = Symbol::new("project/character-atelier");
         let entries = BTreeMap::from([
             (
-                name("wren"),
+                name("zephyr"),
                 Node::Link(BranchLink {
                     target: LinkTarget::Tree(linked_tree),
                     head,
-                    source_path: Some(path("exports/wren")),
+                    source_path: Some(path("exports/zephyr")),
                     follow: true,
                 }),
             ),
             (
-                name("wren.sculpt"),
+                name("zephyr.sculpt"),
                 Node::Link(BranchLink {
                     target: LinkTarget::Blob(linked_blob),
                     head,
-                    source_path: Some(path("exports/wren.sculpt")),
+                    source_path: Some(path("exports/zephyr.sculpt")),
                     follow: false,
                 }),
             ),
@@ -139,11 +167,11 @@ mod tests {
         let blob_link = BranchLink {
             target: LinkTarget::Blob(dangling_blob),
             head,
-            source_path: Some(path("exports/wren.sculpt")),
+            source_path: Some(path("exports/zephyr.sculpt")),
             follow: false,
         };
         blob_batch
-            .stage(&Tree::new(BTreeMap::from([(name("wren.sculpt"), Node::Link(blob_link))])))
+            .stage(&Tree::new(BTreeMap::from([(name("zephyr.sculpt"), Node::Link(blob_link))])))
             .expect("stage blob link");
 
         let (artifacts, events, schemas) = blob_batch.into_parts();
