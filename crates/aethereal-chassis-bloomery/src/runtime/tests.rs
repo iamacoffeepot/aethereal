@@ -15,7 +15,9 @@ use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::tools::ToolsEffects;
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_bloomery_program::Driver;
+use aethereal_bloomery_programs::ReadAgentTranscript;
 use aethereal_bloomery_reactor::Reactors;
+use aethereal_bloomery_stage::DiffBranch;
 use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::{FileRoots, Headless};
@@ -33,7 +35,7 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Halted, Host, Lifecycle, Unbuilt};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tls::Tls;
-use aethereal_tools::Tools;
+use aethereal_tools::{ToolSheet, Tools, unfit_sheets};
 use aethereal_wasi::Wasi;
 use aethereal_window::{Mode, Windows};
 use std::ffi::OsString;
@@ -155,6 +157,14 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
     ] {
         assert!(flags.long(long).is_some(), "--{long} is a flag");
     }
+}
+
+#[test]
+fn the_diff_and_transcript_tools_sheets_are_fit_to_offer() {
+    // Catches either answering a list that no limit bounds, or that does not say what it left out (ADR-0037).
+    let sheets = [ToolSheet::json_spec::<DiffBranch>(), ToolSheet::json_spec::<ReadAgentTranscript>()];
+
+    assert_eq!(unfit_sheets(&sheets, &[]), []);
 }
 
 /// An event a person's request might leave.

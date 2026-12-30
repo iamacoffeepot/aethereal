@@ -1181,7 +1181,7 @@ fn assert_diff_branch_output_and_readonly(harness: &mut Harness<Headless>, head_
         if !sheets.tools.iter().any(|sheet| sheet.name.as_str() == <DiffBranch as ToolSpec>::NAME) {
             return Ok(None);
         }
-        let req = DiffBranch { branch: Str::from_static("branch/swarm-1-worker"), base: None };
+        let req = DiffBranch { branch: Str::from_static("branch/swarm-1-worker"), ..DiffBranch::default() };
         let input = harness.put(to_bytes(&req)?)?;
         let asked = harness.ask(
             tools,
