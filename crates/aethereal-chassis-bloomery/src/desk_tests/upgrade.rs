@@ -75,7 +75,6 @@ fn assert_lens_strip_has_no_upgrade_placeholders(
         .filter(|node| node.path.as_str().starts_with(prefix.as_str()) && !node.text.is_empty())
         .map(|node| node.text.as_str())
         .collect();
-    assert!(!strip_texts.is_empty(), "{label}: expected live lens tabs inside StageLensStrip");
     for text in &strip_texts {
         assert!(
             !text.contains("Rebuilding") && !text.contains("Out of date") && !text.contains(forbidden_stage),
@@ -369,9 +368,9 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
     let opened_failed = harness.state(desk)?;
     assert_eq!(opened_failed.active_stage_id(), StageId::Project(ARCADE_PROJECT));
     assert!(opened_failed.show_stage_upgrade_card(), "Failed project keeps its upgrade notice card visible");
-    assert!(opened_failed.show_stage_placeholder_canvas(), "Failed unmounted project shows calm placeholder canvas");
+    assert!(opened_failed.show_empty_workspace_canvas(), "Failed unmounted project shows calm Empty Workspace canvas");
     assert!(!opened_failed.is_on_playable_stage(), "Unmounted failed project must not act as a playable stage");
-    assert!(opened_failed.blank_stage_hint_text().as_str().contains("Out of date"));
+    assert!(opened_failed.empty_workspace_title().as_str().contains("out of date"));
     assert_ne!(opened_failed.active_agent, ActiveAgent::Main);
     assert_clean_audit(&inspect(&mut harness, desk)?, "Opened failed-upgrade project stage");
 

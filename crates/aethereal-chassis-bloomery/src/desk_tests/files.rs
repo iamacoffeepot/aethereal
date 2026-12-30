@@ -589,9 +589,7 @@ fn scrollable_center_tab_bar_preserves_min_width_with_ten_open_file_tabs() -> Re
         "instanced center tabs must mount inside horizontal Scroll (`lens_tabs_scroll`)",
     );
 
-    let game_tab_path = DeskNode::LensStrip(LensStripNode::LensGameTab).path().format_str();
-    let game_tab = report.nodes.iter().find(|n| n.path == game_tab_path).expect("primary Canvas/Stage tab laid out");
-    assert!(game_tab.rect.width() >= 48.0, "primary Canvas/Stage tab must remain pinned and readable");
+    // All center tabs are pure closable instanced tabs inside `lens_tabs_scroll` (ADR-0008): no pinned Stage tab.
 
     // Verify `lens_tabs_track` expands beyond the scroll viewport width so 10 tabs scroll horizontally at >= 104px each.
     let scroll_node = report.nodes.iter().find(|n| n.path == scroll_path).expect("lens_tabs_scroll laid out");

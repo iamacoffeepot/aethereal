@@ -3,8 +3,8 @@
 use crate::Desk;
 use crate::desk_state::ProjectRenameState;
 use crate::items::{
-    ArchivedProjectItem, ProjectSidebarItem, RailSide, RecordedFrame, StageLens, format_activity_counts,
-    stage_display_name,
+    AppActionItem, ArchivedProjectItem, DrawerTab, ProjectSidebarItem, RailSide, RecordedFrame, StageLens,
+    format_activity_counts, stage_display_name,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
@@ -25,17 +25,22 @@ impl Desk {
     pub fn show_stage_lens_strip(&self) -> bool {
         self.right_panel_open()
             || self.projects_sidebar_open()
-            || self.has_stage_well_overlay()
+            || self.has_open_overlay_tab()
             || self.is_review_live_mode()
     }
 
     #[must_use]
-    pub fn has_stage_well_overlay(&self) -> bool {
+    pub fn has_open_overlay_tab(&self) -> bool {
         self.show_review_diff_surface()
             || self.show_agent_stage_surface()
             || self.show_history_stage_surface()
             || (self.show_file_stage_surface() && !self.is_actor_file_viewer_active())
             || self.show_swarm_stage_surface()
+    }
+
+    #[must_use]
+    pub fn has_stage_well_overlay(&self) -> bool {
+        self.show_empty_workspace_canvas() || self.has_open_overlay_tab()
     }
 
     #[must_use]
@@ -102,65 +107,59 @@ impl Desk {
         !self.is_on_void() && self.active_stage_state().is_none()
     }
 
-    /// Whether the center stage well renders a calm placeholder canvas instead of a live mounted stage.
+    /// Whether the center well renders the calm opaque Empty Workspace surface (any user project with 0 active tabs,
+    /// or an unmounted/failed project when not viewing another center tab).
     #[must_use]
-    pub fn show_stage_placeholder_canvas(&self) -> bool {
-        self.active_stage_is_blank() || self.active_stage_is_unmounted()
+    pub fn show_empty_workspace_canvas(&self) -> bool {
+        !self.is_on_void() && self.active_lens == StageLens::Empty
     }
 
+    /// Whether the centered Empty Workspace card is visible inside the empty workspace surface.
     #[must_use]
-    pub fn show_blank_stage_hint(&self) -> bool {
-        self.show_stage_placeholder_canvas() && !self.has_stage_well_overlay()
+    pub fn show_empty_workspace_card(&self) -> bool {
+        self.show_empty_workspace_canvas()
     }
 
+    /// Calm opaque workspace backdrop separating empty projects (or closed app tabs) from Void's ASCII ocean.
     #[must_use]
-    pub fn blank_stage_hint_text(&self) -> Str {
-        if self.active_stage_is_upgrade_failed() {
-            return text!(
-                "{} · Out of date — failed automatic rebuild; port & rebuild in chat",
-                self.active_stage_title()
-            );
-        }
-        if self.active_stage_is_unmounted() {
-            return text!("{} · Rebuilding stage — follow progress in chat", self.active_stage_title());
-        }
-        text!("{} is ready — describe what you want to build in Chat", self.active_stage_title())
-    }
-
-    /// Calm opaque stage backdrop separating blank/unmounted projects from Void's ASCII ocean.
-    #[must_use]
-    pub fn blank_stage_backdrop_colour(&self) -> Colour {
+    pub fn empty_workspace_backdrop_colour(&self) -> Colour {
         styles::chrome(self.theme).sidebar_bg
     }
 
-    /// Primary heading displayed inside the centered empty-stage card.
+    /// Primary heading displayed inside the centered Empty Workspace card.
     #[must_use]
-    pub fn blank_stage_card_title(&self) -> Str {
+    pub fn empty_workspace_title(&self) -> Str {
         if self.active_stage_is_upgrade_failed() {
             return text!("{} is out of date", self.active_stage_title());
         }
         if self.active_stage_is_unmounted() {
             return text!("Rebuilding {}", self.active_stage_title());
         }
-        text!("{} is ready", self.active_stage_title())
+        self.active_stage_title()
     }
 
-    /// Secondary guidance text displayed inside the centered empty-stage card.
+    /// Secondary guidance text displayed inside the centered Empty Workspace card.
     #[must_use]
-    pub fn blank_stage_card_subtitle(&self) -> &'static str {
+    pub fn empty_workspace_subtitle(&self) -> &'static str {
         if self.active_stage_is_upgrade_failed() {
             return "Automatic rebuild failed — ask Chat to port and rebuild this project.";
         }
         if self.active_stage_is_unmounted() {
-            return "Preparing your project stage — follow progress in Chat.";
+            return "Preparing workspace — follow progress in Chat.";
         }
-        "Describe what you want to build in Chat, or pick a starter idea below."
+        "Open a file from Files, or start a conversation in Chat."
     }
 
-    /// Whether clickable starter idea chips should appear on the blank project stage card.
+    /// Whether the Empty Workspace card offers a 1-click button to reopen this project's runnable App tab.
     #[must_use]
-    pub fn show_blank_stage_starter_ideas(&self) -> bool {
-        self.active_stage_is_blank() && !self.active_stage_is_upgrade_failed() && !self.active_stage_is_unmounted()
+    pub fn show_empty_workspace_run_btn(&self) -> bool {
+        self.is_on_playable_stage()
+    }
+
+    /// Label on the 1-click runnable App reopen button inside the Empty Workspace card.
+    #[must_use]
+    pub fn empty_workspace_run_label(&self) -> Str {
+        text!("Open {}", self.active_stage_title())
     }
 
     #[must_use]
@@ -236,16 +235,72 @@ impl Desk {
         stage_display_name(self.active_stage_id(), &self.stage_hub.stages)
     }
 
+    /// Whether the active project currently has its closable runnable App tab open in the center tab bar.
     #[must_use]
-    pub fn game_lens_tab_label(&self) -> &'static str {
-        if self.is_on_void() {
-            "Canvas"
+    pub fn has_open_app_tab(&self) -> bool {
+        self.active_stage_id()
+            .project()
+            .is_some_and(|project| self.is_on_playable_stage() && self.drawer_cache.open_app_tabs.contains(&project))
+    }
+
+    /// Whether the closable runnable App tab is currently focused in the center well.
+    #[must_use]
+    pub fn is_app_lens_active(&self) -> bool {
+        self.active_lens == StageLens::App && self.has_open_app_tab()
+    }
+
+    /// Whether the contextual 42px runnable App header bar (`Pause`, `Step`, `Record`, `Play`, stage actions) is
+    /// visible above the live Board-layer app (hidden automatically in full-bleed `F1` Play Mode).
+    #[must_use]
+    pub fn show_app_stage_header(&self) -> bool {
+        self.is_app_lens_active() && self.show_stage_lens_strip()
+    }
+
+    /// Whether the center well is wide enough to show the secondary status/summary readout beside the title.
+    #[must_use]
+    pub fn show_app_stage_meta(&self) -> bool {
+        self.stage_well_width_pixels() >= 580.0
+    }
+
+    /// Quiet status/tick readout rendered beside the title inside the runnable App tab's 42px header bar.
+    #[must_use]
+    pub fn app_stage_meta_label(&self) -> Str {
+        let summary = self.active_stage_summary();
+        let tick = self.active_stage_tick();
+        if self.active_stage_paused() {
+            if summary.is_empty() {
+                text!("Paused · T:{tick}")
+            } else {
+                text!("{summary} · Paused")
+            }
+        } else if summary.is_empty() {
+            text!("Running · T:{tick}")
         } else {
-            "Stage"
+            Str::copy_str(summary)
         }
     }
 
-    /// Clear `Project / View` titlebar breadcrumb (`Studio (Void) / Canvas`, `Bubble Shiba / Stage`, etc.).
+    /// Custom stage actions offered by the active runnable App for its 42px header bar.
+    #[must_use]
+    pub fn active_stage_action_items(&self) -> Vec<AppActionItem> {
+        let Some(state) = self.active_stage_state() else {
+            return Vec::new();
+        };
+        state
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| AppActionItem { id: index as u64, label: action.label.clone() })
+            .collect()
+    }
+
+    /// Whether the active runnable App exposes any custom stage action buttons in its header bar.
+    #[must_use]
+    pub fn has_active_stage_actions(&self) -> bool {
+        self.active_stage_state().is_some_and(|state| !state.actions.is_empty())
+    }
+
+    /// Clear `Project / View` titlebar breadcrumb (`Studio (Void)`, `Pong / App`, `Wren / main.rs`, etc.).
     #[must_use]
     pub fn titlebar_breadcrumb_label(&self) -> Str {
         if self.recording.active {
@@ -259,23 +314,23 @@ impl Desk {
         } else {
             self.active_stage_title()
         };
-        let view_label = match self.active_lens {
-            StageLens::Game => Str::from_static(self.game_lens_tab_label()),
-            StageLens::Swarm => Str::from_static("Swarm"),
-            StageLens::Review { .. } | StageLens::SwarmReview => Str::from_static("Review"),
-            StageLens::Agent { .. } => Str::from_static("Agent"),
-            StageLens::History => Str::from_static("History"),
+        match self.active_lens {
+            StageLens::Empty => project_label,
+            StageLens::App => text!("{} / App", project_label.as_str()),
+            StageLens::Swarm => text!("{} / Swarm", project_label.as_str()),
+            StageLens::Review { .. } | StageLens::SwarmReview => text!("{} / Review", project_label.as_str()),
+            StageLens::Agent { .. } => text!("{} / Agent", project_label.as_str()),
+            StageLens::History => text!("{} / History", project_label.as_str()),
             StageLens::File => {
                 let tab = self.file_tab_label();
-                if tab.is_empty() {
+                let view_label = if tab.is_empty() {
                     Str::from_static("File")
                 } else {
                     tab
-                }
+                };
+                text!("{} / {}", project_label.as_str(), view_label.as_str())
             }
-        };
-
-        text!("{} / {}", project_label.as_str(), view_label.as_str())
+        }
     }
 
     /// Tooltip for the titlebar Inspector panel toggle button.
@@ -288,22 +343,146 @@ impl Desk {
         }
     }
 
-    #[must_use]
-    pub fn is_game_lens_active(&self) -> bool {
-        self.active_lens == StageLens::Game
-    }
-
-    /// Whether any closable instanced lens tab (Swarm, Review, Agent, History, or File) is currently open.
+    /// Whether any closable instanced lens tab (App, Swarm, Review, Agent, History, or File) is currently open.
     #[must_use]
     pub fn has_any_instanced_lens_tab(&self) -> bool {
-        self.has_open_swarm_tab()
+        self.has_open_app_tab()
+            || self.has_open_swarm_tab()
             || self.has_open_review_tab()
             || self.has_open_agent_stage_tab()
             || self.is_history_lens_active()
             || self.has_open_file_tab()
     }
 
-    /// Switches [`Desk::active_lens`], coordinating file-viewer activation/suspension and backdrop visibility.
+    /// Preferred lens when entering or focusing the active project: its open App tab if present, else its open File
+    /// tab if present, else `StageLens::Empty`.
+    #[must_use]
+    pub fn default_lens_for_active_stage(&self) -> StageLens {
+        if self.has_open_app_tab() {
+            StageLens::App
+        } else if self.has_open_file_tab() {
+            StageLens::File
+        } else {
+            StageLens::Empty
+        }
+    }
+
+    /// Next open lens to focus after closing a tab, landing cleanly on `StageLens::Empty` when 0 tabs remain.
+    #[must_use]
+    pub fn fallback_lens_after_close(&self) -> StageLens {
+        if self.has_open_app_tab() {
+            StageLens::App
+        } else if self.has_open_file_tab() {
+            StageLens::File
+        } else if self.has_open_swarm_tab() {
+            StageLens::Swarm
+        } else if let Some(patch_id) = self.open_review.patch_id() {
+            let live_preview = self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.previewing);
+            StageLens::Review { patch_id, live_preview }
+        } else if let super::OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
+            StageLens::Agent { agent_id }
+        } else {
+            StageLens::Empty
+        }
+    }
+
+    /// Reconciles closable runnable App tabs whenever `StageHubSnapshot` reports newly playable stages (for example
+    /// on boot, `.bloom` import, or completing a build), auto-opening their App tab without reopening tabs the user
+    /// explicitly closed.
+    pub fn reconcile_playable_app_tabs(&mut self, prev_stage: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let active_stage = self.active_stage_id();
+        let active_project = active_stage.project();
+        let mut newly_opened_active = false;
+        for state in &self.stage_hub.stages {
+            if let StageId::Project(project) = state.id
+                && !state.is_blank
+                && !self.drawer_cache.known_playable_stages.contains(&project)
+            {
+                self.drawer_cache.known_playable_stages.push(project);
+                if !self.drawer_cache.open_app_tabs.contains(&project) {
+                    self.drawer_cache.open_app_tabs.push(project);
+                }
+                if active_project == Some(project) {
+                    newly_opened_active = true;
+                }
+            }
+        }
+        if active_stage != prev_stage {
+            let next_lens = self.default_lens_for_active_stage();
+            self.set_active_lens(next_lens, turn)?;
+        } else if newly_opened_active && self.active_lens == StageLens::Empty {
+            self.set_active_lens(StageLens::App, turn)?;
+        } else if self.active_lens == StageLens::App && !self.has_open_app_tab() {
+            let fallback = self.fallback_lens_after_close();
+            self.set_active_lens(fallback, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Opens (or focuses) the closable runnable App tab for the active playable project.
+    pub fn open_app_tab_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(project) = self.active_stage_id().project() else {
+            return Ok(());
+        };
+        if !self.is_on_playable_stage() {
+            return Ok(());
+        }
+        if !self.drawer_cache.known_playable_stages.contains(&project) {
+            self.drawer_cache.known_playable_stages.push(project);
+        }
+        if !self.drawer_cache.open_app_tabs.contains(&project) {
+            self.drawer_cache.open_app_tabs.push(project);
+        }
+        self.set_active_lens(StageLens::App, turn)?;
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Closes the active project's runnable App tab, pausing the hidden app and falling back cleanly to another open
+    /// tab or Empty Workspace.
+    pub fn close_app_tab_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(project) = self.active_stage_id().project() else {
+            return Ok(());
+        };
+        self.drawer_cache.open_app_tabs.retain(|item| *item != project);
+        if self.is_on_playable_stage() && !self.active_stage_paused() {
+            self.set_stage_paused(true, turn)?;
+        }
+        if self.active_lens == StageLens::App {
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
+        }
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Opens the right-side `Files` drawer from the Empty Workspace quick-action button.
+    pub fn open_files_from_empty_workspace_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.drawer_tab = DrawerTab::Files;
+        self.queue_open = false;
+        if !self.right_panel_open() {
+            self.enter_direct_mode(turn)?;
+        }
+        self.request_file_browser_root(turn)?;
+        self.sync_stage_rect(turn)
+    }
+
+    /// Dispatches one custom `StageAction` clicked in the runnable App tab's 42px header bar.
+    pub fn trigger_active_stage_action_impl(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(project) = self.active_stage_id().project() else {
+            return Ok(());
+        };
+        let Some(action_id) =
+            self.active_stage_state().and_then(|state| state.actions.get(index as usize)).map(|a| a.id.clone())
+        else {
+            return Ok(());
+        };
+        self.send_stage_command(&StageBusCommand::TriggerAction { stage: project, action: action_id }, turn)
+    }
+
+    /// Switches [`Desk::active_lens`], coordinating file-viewer activation/suspension and stage-rect synchronization.
     pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let was_file = self.active_lens == StageLens::File;
         self.active_lens = next;
@@ -312,7 +491,7 @@ impl Desk {
         } else if next == StageLens::File {
             self.notify_viewer_open_active_file(turn)?;
         }
-        self.sync_backdrop_visibility(turn)
+        self.sync_stage_rect(turn)
     }
 
     #[must_use]
@@ -669,8 +848,9 @@ impl Desk {
             self.pen_preview.clear();
             self.tool = super::ToolMode::None;
             self.xray_leave();
-            self.set_active_lens(StageLens::Game, turn)?;
             self.sync_files_for_stage_switch(prev_stage, target, turn)?;
+            let next_lens = self.default_lens_for_active_stage();
+            self.set_active_lens(next_lens, turn)?;
             if let Some(patch_id) = self.open_review.patch_id() {
                 let patch_matches =
                     self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.stage == target);
@@ -690,6 +870,19 @@ impl Desk {
     /// Switches into full-screen Play Mode (`SetStageRect(None)`, unpaused, prompt unfocused).
     pub fn enter_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
+        if self.is_on_playable_stage() {
+            if let Some(project) = self.active_stage_id().project() {
+                if !self.drawer_cache.known_playable_stages.contains(&project) {
+                    self.drawer_cache.known_playable_stages.push(project);
+                }
+                if !self.drawer_cache.open_app_tabs.contains(&project) {
+                    self.drawer_cache.open_app_tabs.push(project);
+                }
+            }
+            if self.active_lens != StageLens::App {
+                self.set_active_lens(StageLens::App, turn)?;
+            }
+        }
         self.minimize();
         let _ = self.ui.clear_focus();
         self.sync_stage_rect(turn)?;

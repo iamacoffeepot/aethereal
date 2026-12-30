@@ -983,7 +983,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
         Some(aethereal_bloomery_stage::AgentId::new(2)),
         "history click opens archived chat inline as a tab"
     );
-    assert_eq!(viewed.active_lens(), StageLens::Game, "history click NEVER hijacks Center Stage");
+    assert_eq!(viewed.active_lens(), StageLens::App, "history click NEVER hijacks Center Stage");
     assert!(viewed.is_active_agent_readonly(), "archived chat renders quiet read-only footer");
     assert!(viewed.ui.laid(&DeskNode::chat(ChatPaneNode::AgentReadonlyFooter).path()).is_some());
     assert!(

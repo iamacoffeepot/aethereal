@@ -1,5 +1,5 @@
-//! Stage lens tab strip subview: pinned left Stage/Canvas tab plus horizontally scrollable `min_width`
-//! instanced Swarm, Review, Agent, History, and multi-file tabs.
+//! Center workspace tab strip subview: pure closable instanced App, Swarm, Review, Agent, History, and multi-file
+//! tabs with `min_width` and horizontal scrolling (Bloomery ADR-0008).
 
 use crate::Desk;
 use crate::styles::{
@@ -55,25 +55,6 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
         name: stage_lens_strip,
         style: stage_lens_strip(self.theme, self.stage_well_left_pixels(), self.stage_well_width_pixels()),
         Row { style: stage_lens_strip_row,
-            Column {
-                style: lens_tab_shell(self.theme, self.is_game_lens_active()) {
-                    shrink: 0.0,
-                    min_width: Length::Pixels(64.0),
-                },
-                Column { style: lens_tab_top_bar(self.theme, self.is_game_lens_active()) }
-                Row { style: lens_tab_body,
-                    Button {
-                        name: lens_game_tab,
-                        style: lens_tab_btn {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
-                        click => self.select_game_lens(),
-                        Text { style: lens_tab_text(self.theme, self.is_game_lens_active()), "{self.game_lens_tab_label()}" }
-                    }
-                }
-            }
-            Column { style: lens_tab_divider(self.theme) }
             Scroll { ..,
                 name: lens_tabs_scroll,
                 show: self.has_any_instanced_lens_tab(),
@@ -84,6 +65,49 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                 Row {
                     name: lens_tabs_track,
                     style: lens_tabs_track,
+                    Column {
+                        show: self.has_open_app_tab(),
+                        style: lens_tab_shell(self.theme, self.is_app_lens_active()) {
+                            shrink: 0.0,
+                            min_width: Length::Pixels(INSTANCED_TAB_MIN_WIDTH_PIXELS),
+                            max_width: Length::Pixels(INSTANCED_TAB_MAX_WIDTH_PIXELS),
+                            hover_background: self.sidebar_hover_bg(),
+                        },
+                        Column { style: lens_tab_top_bar(self.theme, self.is_app_lens_active()) }
+                        Row { style: lens_tab_body { padding: pad(0.0, 4.0, 0.0, 0.0) },
+                            Button {
+                                name: lens_app_tab,
+                                style: lens_tab_btn {
+                                    grow: 1.0,
+                                    shrink: 1.0,
+                                    min_width: Length::Pixels(0.0),
+                                    justify_content: Distribute::Start,
+                                    padding: pad(8.0, 4.0, 0.0, 0.0),
+                                    hover_background: Colour::CLEAR,
+                                    press_background: Colour::CLEAR,
+                                },
+                                click => self.select_app_lens(),
+                                Row { style: lens_file_tab_label_row,
+                                    Svg { ..,
+                                        style: tiny_glyph_slot(self.chevron_colour()),
+                                        source: self.app_play_icon(),
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Text { style: lens_tab_text(self.theme, self.is_app_lens_active()), "{self.active_stage_title()}" }
+                                }
+                            }
+                            Button {
+                                name: lens_app_close_btn,
+                                style: lens_tab_close_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.close_app_tab(),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                        }
+                    }
+                    Column { show: self.has_open_app_tab(), style: lens_tab_divider(self.theme) }
                     Column {
                         show: self.has_open_swarm_tab(),
                         style: lens_tab_shell(self.theme, self.is_swarm_lens_active()) {

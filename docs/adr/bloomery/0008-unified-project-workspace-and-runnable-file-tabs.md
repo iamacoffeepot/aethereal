@@ -17,8 +17,9 @@ At the same time, Aethereal's core principle (`ADR-0001`) is that **every actor 
 
 Unify Bloomery Studio around four principles — applying `ADR-0001` consistently from engine actors all the way up to agents, branches, and the human operator:
 
-### 2.1 Projects Are Pure Organizational Sugar
-- A **Project** is a workspace folder for grouping the tabs, files, agents, swarms, and viewer preferences you care about together.
+### 2.1 One Mono-Repo Tree & Projects as Pure Organizational Sugar
+- Bloomery's Merkle Journal stores **one shared mono-repo tree (`engine/main`)** rather than separate per-project filesystems. Every agent's branch is a zero-copy fork of that mono-repo, so an agent can edit assets, shaders, and crates together in a single atomic commit and submit one clean pull request.
+- A **Project** is pure workspace organization sugar over that mono-repo — grouping the open tabs, files, agents, swarms, and viewer preferences you care about together.
 - Projects are **not** branch owners or branch-name prefixes, and a project does not need a runnable stage (a project may contain 0, 1, or N runnable `bloom.toml` apps, pure assets/sculpts, docs, or linked files).
 - Renaming or reorganizing projects never touches branch names or write permissions.
 
@@ -30,7 +31,7 @@ Unify Bloomery Studio around four principles — applying `ADR-0001` consistentl
   - **Refused:** mutating any branch other than `owned.branch` — regardless of its name (`engine/main`, `engine/deployed`, `engine/upstream`, `project/*`, another agent's branch, or any arbitrary static branch name) — and minting arbitrary unowned branches via `create_branch`.
 - **Coordination happens by mail:** To change something owned by another agent, an agent sends mail / delegates to the owning agent (or spawns a new agent that owns its own branch).
 - **The human is an actor in the same model:** Canonical/release branches (`engine/main`, project heads) are owned by the human operator; the **Review Queue** is the human's mailbox (`submit_patch` lands diffs there, and only trusted human/host actions with `owned_branch: None` move canonical branches).
-- Clean agent sessions opened inside a project still seed their worktree from that project's base head when present (falling back to `engine/main`), setting `owned.base` so Review diffs cleanly against what the user is viewing.
+- Clean agent sessions fork from `engine/main` (retaining a temporary fallback to an existing legacy `project/<id>` head only until `.bloom` imports write directly into mono-repo directories).
 
 ### 2.3 Pure Closable Instanced Center Tabs + Calm Empty Workspace
 - Remove the forced permanent `Stage / Canvas` tab from `LensStrip`. Every Center Tab — opened files, `asset.json` bundles, runnable `bloom.toml` apps, swarms, reviews, popped-out agents, and agent history — is a closable instanced tab with `min_width` and horizontal scrolling.

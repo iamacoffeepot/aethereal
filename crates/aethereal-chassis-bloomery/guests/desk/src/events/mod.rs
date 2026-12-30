@@ -514,11 +514,24 @@ impl Desk {
         self.create_blank_stage_impl(turn)
     }
 
-    pub fn select_game_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.set_active_lens(StageLens::Game, turn)?;
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
+    pub fn select_app_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_app_tab_impl(turn)
+    }
+
+    pub fn close_app_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_app_tab_impl(turn)
+    }
+
+    pub fn open_files_from_empty_workspace(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_files_from_empty_workspace_impl(turn)
+    }
+
+    pub fn toggle_app_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.toggle_true_play_mode(turn)
+    }
+
+    pub fn trigger_active_stage_action(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.trigger_active_stage_action_impl(index, turn)
     }
 
     pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

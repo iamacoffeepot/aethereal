@@ -285,7 +285,8 @@ impl Desk {
         let project = self.active_stage_id();
         self.drawer_cache.swarm.open_tabs.close(project);
         if self.active_lens == StageLens::Swarm {
-            self.set_active_lens(StageLens::Game, turn)?;
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
         }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -375,7 +376,8 @@ impl Desk {
         } else {
             self.drawer_cache.swarm.open_tabs.close(project);
             if self.active_lens == StageLens::Swarm {
-                self.set_active_lens(StageLens::Game, turn)?;
+                let next = self.fallback_lens_after_close();
+                self.set_active_lens(next, turn)?;
                 self.sync_stage_rect(turn)?;
             }
         }
@@ -499,7 +501,8 @@ impl Desk {
         self.drawer_cache.swarm.open_tabs.close(project);
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         if self.active_lens == StageLens::Swarm {
-            self.set_active_lens(StageLens::Game, turn)?;
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
             self.sync_stage_rect(turn)?;
         }
         self.send_stage_command(&StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id }), turn)

@@ -195,7 +195,7 @@ impl Desk {
             let project_num = stage_id.project().map_or(1, ProjectId::number);
             let pin_label = stage_id.pin_label().unwrap_or_else(|| Str::from_static("project-1"));
             text!(
-                "[Active project: Blank stage \"{stage_title}\" (project_id: `{project_num}`). To build a new playable game/app here:\n\
+                "[Active project: \"{stage_title}\" (project_id: `{project_num}`, mono-repo workspace). If the user asks to build a new runnable app/stage:\n\
                  1. Call `describe_sabi_base` first: it lists every pre-packed crate (UI, Lattice, Render, Ichor, Audio, Data, Math) with its `Cargo.toml` line. Do not search the repo for crates.\n\
                  2. Create `crates/aethereal-chassis-bloomery/guests/<slug>/` with `Cargo.toml`, `src/lib.rs`, and `bloom.toml`, as in `guests/pong/`.\n\
                  3. Screen: `impl Stage for MyScreen` (`title`, plus optional `summary`, `actions`, `paused`, `active`, `tick`, and hooks `on_active`, `on_unpin`, `on_paused`, `on_step`, `on_action`, `on_theme`), `aethereal_bloomery_stage::stage!(MyScreen);`, and `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]`. Call `stage::begin(&screen, turn)?` in `begin` and `stage::publish(self, turn)?` when state changes. Never hardcode `STAGE_ID` or `ProjectId`: the host assigns them.\n\

@@ -712,7 +712,8 @@ impl Desk {
             self.notify_viewer_close_file(project, path.as_str(), turn)?;
         }
         if next_active.is_none() && self.active_lens == StageLens::File {
-            self.set_active_lens(StageLens::Game, turn)?;
+            let next = self.fallback_lens_after_close();
+            self.set_active_lens(next, turn)?;
         } else if was_active && self.active_lens == StageLens::File {
             self.notify_viewer_open_active_file(turn)?;
             if let Some(line) = self.active_open_file_tab().and_then(|tab| tab.active_line) {

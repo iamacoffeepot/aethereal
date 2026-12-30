@@ -22,8 +22,9 @@ use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::styles::HERO_STAMP;
 use aethereal_bloomery_desk::tool_group::ToolCall;
 use aethereal_bloomery_desk::{
-    Activity, ChatPaneNode, ComposerNode, DeskNode, FilesPaneNode, LensStripNode, Placement, ProjectsSidebarNode,
-    QueuePaneNode, ReviewStageNode, RightPanelNode, SettingsModalNode, TitlebarNode, Visibility,
+    Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FilesPaneNode, LensStripNode,
+    Placement, ProjectsSidebarNode, QueuePaneNode, ReviewStageNode, RightPanelNode, SettingsModalNode, StageLens,
+    TitlebarNode, Visibility,
 };
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
@@ -773,15 +774,16 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     assert!(!initial.active_stage_paused());
     assert_eq!(initial.theme(), WorkbenchTheme::Sumi);
     assert!(initial.show_stage_lens_strip(), "always-on Manila Folder Lens Strip on project stages");
+    let app_header_h = aethereal_bloomery_desk::styles::FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0;
     assert_eq!(
         initial.computed_stage_rect(),
         Some(StageRect {
             x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            y: TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS,
+            y: TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS + app_header_h,
             width: 1280.0 - SIDEBAR_WIDTH_PIXELS - PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            height: 720.0 - TITLEBAR_HEIGHT_PIXELS - STAGE_LENS_STRIP_HEIGHT_PIXELS,
+            height: 720.0 - TITLEBAR_HEIGHT_PIXELS - STAGE_LENS_STRIP_HEIGHT_PIXELS - app_header_h,
         }),
-        "embedded stage sits flush beneath the 36px Studio Titlebar and 32px Manila Folder Lens Strip"
+        "embedded stage sits flush beneath the 36px Titlebar, 32px Lens Strip, and 43px App header"
     );
 
     let titlebar =
@@ -835,30 +837,28 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
         assert!(laid.rect.max.y <= TITLEBAR_HEIGHT_PIXELS, "{ctrl:?} inside 36px Studio Titlebar: {:?}", laid.rect);
     }
 
-    // Compact simulation transport controls (Play/Pause, Rec dot, +1/+5/+30) sit inside the composer toolbar without covering Submit.
+    // Effort control sits inside the composer toolbar without covering Submit; runtime transport controls live inside
+    // the contextual 42px runnable App header bar (`AppStage`), never cluttering the Chat composer (ADR-0008).
     let submit = initial.ui.laid(&DeskNode::composer(ComposerNode::SubmitBtn).path()).expect("submit button laid out");
-    for deck_ctrl in [
-        DeskNode::composer(ComposerNode::PauseBtn),
-        DeskNode::composer(ComposerNode::RecBtn),
-        DeskNode::composer(ComposerNode::StepBtn),
-        DeskNode::composer(ComposerNode::StepFiveBtn),
-        DeskNode::composer(ComposerNode::StepThirtyBtn),
-        DeskNode::composer(ComposerNode::EffortBtn),
+    let effort = initial.ui.laid(&DeskNode::composer(ComposerNode::EffortBtn).path()).expect("effort btn laid out");
+    assert!(effort.rect.min.x >= sidebar.rect.min.x, "EffortBtn inside rail: {:?}", effort.rect);
+    assert!(effort.rect.intersection(submit.rect).is_empty(), "EffortBtn never overlaps SubmitBtn");
+    assert!(
+        effort.rect.min.y >= card.rect.min.y && effort.rect.max.y <= card.rect.max.y + 0.5,
+        "EffortBtn inside composer toolbar: {:?} vs {:?}",
+        effort.rect,
+        card.rect
+    );
+    for app_ctrl in [
+        DeskNode::app_stage(AppStageNode::PauseBtn),
+        DeskNode::app_stage(AppStageNode::RecBtn),
+        DeskNode::app_stage(AppStageNode::StepBtn),
+        DeskNode::app_stage(AppStageNode::StepFiveBtn),
+        DeskNode::app_stage(AppStageNode::StepThirtyBtn),
+        DeskNode::app_stage(AppStageNode::AppPlayBtn),
     ] {
-        let laid = initial.ui.laid(&deck_ctrl.path()).expect("transport control laid out in composer");
-        assert!(laid.rect.min.x >= sidebar.rect.min.x, "{deck_ctrl:?} inside rail: {:?}", laid.rect);
-        assert!(
-            laid.rect.intersection(submit.rect).is_empty(),
-            "{deck_ctrl:?} never overlaps SubmitBtn: {:?} vs {:?}",
-            laid.rect,
-            submit.rect
-        );
-        assert!(
-            laid.rect.min.y >= card.rect.min.y && laid.rect.max.y <= card.rect.max.y + 0.5,
-            "{deck_ctrl:?} inside composer toolbar: {:?} vs {:?}",
-            laid.rect,
-            card.rect
-        );
+        let laid = initial.ui.laid(&app_ctrl.path()).expect("transport control laid out in AppStage header");
+        assert!(laid.rect.max.x <= sidebar.rect.min.x, "{app_ctrl:?} inside center well: {:?}", laid.rect);
     }
 
     Ok(())
@@ -978,22 +978,22 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
 
     // Multi-tick stepping (+1, +5, +30) pauses simulation and increments stage tick deterministically.
     assert_eq!(harness.state(desk)?.active_stage_tick(), 1);
-    click(&mut harness, &DeskNode::composer(ComposerNode::StepBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::StepBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.active_stage_paused());
     assert_eq!(harness.state(desk)?.active_stage_tick(), 2);
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::StepFiveBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::StepFiveBtn).path())?;
     run(&mut harness, 5);
     assert_eq!(harness.state(desk)?.active_stage_tick(), 7);
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::StepThirtyBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::StepThirtyBtn).path())?;
     run(&mut harness, 30);
     assert_eq!(harness.state(desk)?.active_stage_tick(), 37);
     assert_eq!(harness.state(desk)?.active_stage_tick(), 37);
 
     // PauseBtn resumes live simulation alongside the docked Studio Dock.
-    click(&mut harness, &DeskNode::composer(ComposerNode::PauseBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::PauseBtn).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.active_stage_paused());
 
@@ -1148,15 +1148,15 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     // Base Direct Mode on Pong: pure Game lens, Stage Lens Strip visible on project stages, Queue Pane collapsed.
     assert!(!harness.state(desk)?.queue_open());
     assert!(harness.state(desk)?.show_stage_lens_strip());
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
 
-    // Switch unified Right Panel to Queue tab: Center Stage keeps full 912px width (no double-drawer squeeze).
+    // Switch unified Right Panel to Queue tab: Center Stage keeps full width beneath the 43px App header cutout.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     let expanded = harness.state(desk)?;
     assert!(expanded.queue_open());
     assert_eq!(expanded.dock_width_pixels(), SIDEBAR_WIDTH_PIXELS);
-    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 248.0, y: 68.0, width: 664.0, height: 652.0 }));
+    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 248.0, y: 111.0, width: 664.0, height: 609.0 }));
     let sidebar =
         expanded.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("unified right panel laid out");
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (912.0, SIDEBAR_WIDTH_PIXELS));
@@ -1236,12 +1236,12 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     run(&mut harness, 2);
     assert!(harness.state(desk)?.patches_section_expanded());
 
-    // Explicit Review tab close returns to Game cleanly while keeping the patch in Queue.
+    // Explicit Review tab close returns to the open App tab cleanly while keeping the patch in Queue.
     click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensReviewCloseBtn).path())?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
 
-    // Re-open the patch and run direct `Merge` on a Clean patch: removes it from Queue and returns to Game.
+    // Re-open the patch and run direct `Merge` on a Clean patch: removes it from Queue and returns to the open App tab.
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
@@ -1249,10 +1249,10 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     run(&mut harness, 2);
     let after_merge = harness.state(desk)?;
     assert!(after_merge.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
-    assert_eq!(after_merge.active_lens(), StageLens::Game);
+    assert_eq!(after_merge.active_lens(), StageLens::App);
     assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Queue");
     assert!(after_merge.state().draft().is_empty(), "direct clean Merge must not prefill composer");
-    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 68.0, width: 664.0, height: 652.0 }));
+    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 111.0, width: 664.0, height: 609.0 }));
 
     Ok(())
 }
@@ -1283,7 +1283,7 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
     assert!(!harness.state(desk)?.queue_open());
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 616.0, y: 68.0, width: 664.0, height: 652.0 })
+        Some(StageRect { x: 616.0, y: 111.0, width: 664.0, height: 609.0 })
     );
 
     Ok(())
@@ -1315,9 +1315,9 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         opened.computed_stage_rect(),
         Some(StageRect {
             x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            y: 68.0,
+            y: 111.0,
             width: 912.0 - PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            height: 652.0,
+            height: 609.0,
         })
     );
 
@@ -1386,7 +1386,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     assert!(!harness.state(desk)?.projects_sidebar_open());
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 })
+        Some(StageRect { x: 0.0, y: 111.0, width: 912.0, height: 609.0 })
     );
 
     Ok(())
@@ -1409,10 +1409,11 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     assert!(void_state.is_on_void());
     assert!(void_state.computed_stage_rect().is_some(), "Void uses the same docked stage well layout");
     assert!(
-        void_state.ui.laid(&DeskNode::composer(ComposerNode::StageTransport).path()).is_none(),
+        void_state.ui.laid(&DeskNode::app_stage(AppStageNode::StageTransport).path()).is_none(),
         "Transport hidden on Void"
     );
-    assert_eq!(void_state.game_lens_tab_label(), "Canvas");
+    assert_eq!(void_state.active_lens(), StageLens::Empty);
+    assert!(!void_state.has_any_instanced_lens_tab(), "Void starts with 0 phantom tabs");
 
     let titlebar = void_state
         .ui
@@ -1451,12 +1452,12 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     assert_eq!(blank_state.active_stage_title(), ProjectId::new(3).codename().as_str());
     assert!(blank_state.active_stage_is_blank());
     assert!(
-        blank_state.ui.laid(&DeskNode::composer(ComposerNode::PauseBtn).path()).is_none(),
+        blank_state.ui.laid(&DeskNode::app_stage(AppStageNode::PauseBtn).path()).is_none(),
         "no transport pause on blank stage"
     );
     // While Projects Sidebar is open, blank stage canvas is pushed cleanly right by PROJECTS_SIDEBAR_WIDTH_PIXELS (248px).
     let pushed_canvas =
-        blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
+        blank_state.ui.laid(&DeskNode::EmptyWorkspaceCanvas.path()).expect("transparent blank stage well laid out");
     assert_eq!(
         (pushed_canvas.rect.min.x, pushed_canvas.rect.min.y, pushed_canvas.rect.width(), pushed_canvas.rect.height()),
         (248.0, 68.0, 664.0, 652.0)
@@ -1465,8 +1466,10 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     let full_blank_state = harness.state(desk)?;
-    let canvas =
-        full_blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
+    let canvas = full_blank_state
+        .ui
+        .laid(&DeskNode::EmptyWorkspaceCanvas.path())
+        .expect("transparent blank stage well laid out");
     assert_eq!(
         (canvas.rect.min.x, canvas.rect.min.y, canvas.rect.width(), canvas.rect.height()),
         (0.0, 68.0, 912.0, 652.0)
@@ -1492,7 +1495,7 @@ fn click_to_play_inside_stage_well_unfocuses_prompt_and_unpauses_stage() -> Resu
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::PauseBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::PauseBtn).path())?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     run(&mut harness, 1);
@@ -1687,16 +1690,16 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     let window = window_of(&mut harness)?;
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_recording());
     assert_eq!(harness.state(desk)?.recording_frame_count(), 0);
     assert!(harness.state(desk)?.is_recording());
     assert_eq!(harness.state(desk)?.recording.frames.len(), 0);
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::StepBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::StepBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::composer(ComposerNode::StepFiveBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::StepFiveBtn).path())?;
     run(&mut harness, 2);
 
     click(&mut harness, &DeskNode::composer(ComposerNode::PenTrigger).path())?;
@@ -1724,7 +1727,7 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     assert!(active_rec.is_recording());
     assert_eq!(active_rec.recording.frames.len(), 4);
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
     run(&mut harness, 2);
     let stopped = harness.state(desk)?;
     assert!(!stopped.is_recording());
@@ -1762,9 +1765,9 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     assert!(sent_text.contains("Frame 4 (tick 7, pin :pin_1:): 1 strokes, pins: :pin_1:"), "got: {sent_text}");
     assert!(after_send.recorded_sequences().is_empty(), "recording cleared after send");
 
-    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
     run(&mut harness, 1);
-    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
     run(&mut harness, 2);
     let snap = harness.state(desk)?;
     assert_eq!(snap.recorded_sequences().len(), 1);
@@ -1838,7 +1841,7 @@ fn window_resize_recomputes_stage_rect_automatically() -> Result<(), Unheard> {
     run(&mut harness, 2);
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 248.0, y: 68.0, width: 984.0, height: 832.0 })
+        Some(StageRect { x: 248.0, y: 111.0, width: 984.0, height: 789.0 })
     );
 
     Ok(())
@@ -2063,7 +2066,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
     assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
     let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
-    assert!((scaled_rect.y - 78.2).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
+    assert!((scaled_rect.y - 111.0 * 1.15).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
     click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale100Btn).path())?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
@@ -2228,8 +2231,7 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
     let strip_prefix = DeskNode::LensStrip(LensStripNode::StageLensStrip).path().format_str();
 
     let void_state = harness.state(desk)?;
-    assert_eq!(void_state.active_lens(), StageLens::Game);
-    assert_eq!(void_state.game_lens_tab_label(), "Canvas");
+    assert_eq!(void_state.active_lens(), StageLens::Empty);
     assert_eq!(void_state.inspect_stage_id().as_str(), "void");
     let void_report = void_state.ui.inspect(&InspectScreen::default());
     let void_tabs: Vec<&str> = void_report
@@ -2238,24 +2240,32 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
         .filter(|node| node.path.as_str().starts_with(strip_prefix.as_str()) && node.interactive)
         .map(|node| node.text.as_str())
         .collect();
-    assert_eq!(void_tabs, vec!["Canvas"], "Void lens strip must render only Canvas before instanced tabs open");
+    assert!(void_tabs.is_empty(), "Void lens strip must render 0 phantom tabs before any tab opens: {void_tabs:?}");
 
     report_demo_stages(&mut harness)?;
     let project_state = harness.state(desk)?;
-    assert_eq!(project_state.active_lens(), StageLens::Game);
-    assert_eq!(project_state.game_lens_tab_label(), "Stage");
+    assert_eq!(project_state.active_lens(), StageLens::App);
     let project_report = project_state.ui.inspect(&InspectScreen::default());
+    let scroll_path = DeskNode::LensStrip(LensStripNode::LensTabsScroll).path().format_str();
     let project_tabs: Vec<&str> = project_report
         .nodes
         .iter()
-        .filter(|node| node.path.as_str().starts_with(strip_prefix.as_str()) && node.interactive)
+        .filter(|node| {
+            node.path.as_str().starts_with(strip_prefix.as_str())
+                && node.interactive
+                && node.path.as_str() != scroll_path.as_str()
+        })
         .map(|node| node.text.as_str())
         .collect();
-    assert_eq!(project_tabs, vec!["Stage"], "Project lens strip must render only Stage before instanced tabs open");
+    assert_eq!(
+        project_tabs,
+        vec!["Pong", "×"],
+        "Playable project auto-opens its closable App tab in the center tab bar",
+    );
 
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensGameTab).path())?;
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensAppTab).path())?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
 
     Ok(())
 }
@@ -2726,7 +2736,7 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentHistoryBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.agent_history_popover_open());
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
     assert!(harness.state(desk)?.project_history_popover_items().len() >= 2);
     let _ = HistoryFilter::All;
     Ok(())
@@ -2784,7 +2794,7 @@ fn files_toggle_main_stage_viewer_branch_picker_search_and_theme_seal() -> Resul
     // 5. Flipping back to Chat tab closes Files view cleanly while active_lens remains Game.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     assert!(!harness.state(desk)?.queue_open(), "PanelTabChat returns Right Panel to Chat");
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
 
     Ok(())
 }
@@ -3042,8 +3052,8 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         }
     }
 
-    // Switch back to the Void lens -> VoidBackdrop resumes immediately and advances on the next tick.
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensGameTab).path())?;
+    // Close the Swarm overlay tab -> returns to Void Empty Workspace and resumes VoidBackdrop immediately.
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensSwarmCloseBtn).path())?;
     let _ = pump_step(&mut harness, step_120hz);
     assert!(harness.state(void)?.is_visible(), "returning to Void lens must resume VoidBackdrop");
     let _ = pump_step(&mut harness, Duration::from_nanos(AMBIENT_STEP_NANOS));
@@ -3377,8 +3387,8 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
 
     // 1. Flat Projects Sidebar: zero child sub-rows, Void pinned with divider, and Stage lens on user projects.
     let initial = harness.state(desk)?;
-    assert_eq!(initial.game_lens_tab_label(), "Stage");
-    assert!(initial.titlebar_breadcrumb_label().as_str().ends_with(" / Stage"));
+    assert_eq!(initial.active_lens(), StageLens::App);
+    assert!(initial.titlebar_breadcrumb_label().as_str().ends_with(" / App"));
     assert!(!initial.has_open_swarm_tab(), "Swarm center tab is instanced and absent by default");
     assert!(
         initial.ui.laid(&DeskNode::LensStrip(LensStripNode::LensSwarmTab).path()).is_none(),
@@ -3412,7 +3422,7 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
     {
         let state = harness.state(desk)?;
         assert!(!state.has_open_swarm_tab(), "Closing instanced Swarm tab removes it from lens strip");
-        assert_eq!(state.active_lens, StageLens::Game, "Closing Swarm tab returns cleanly to Stage");
+        assert_eq!(state.active_lens, StageLens::App, "Closing Swarm tab returns cleanly to open App tab");
     }
 
     // 3. Create a new blank project -> auto-switches Right Panel to Chat, renders BlankStageCard,
@@ -3425,7 +3435,8 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
         let state = harness.state(desk)?;
         assert_eq!(state.drawer_tab, DrawerTab::Chat, "+ New blank project must auto-switch Right Panel to Chat");
         assert!(state.active_stage_is_blank(), "new project must be blank");
-        assert!(state.show_blank_stage_starter_ideas(), "blank project shows starter idea chips");
+        assert!(state.show_empty_workspace_card(), "new project shows calm Empty Workspace card with 0 tabs");
+        assert!(!state.has_any_instanced_lens_tab(), "new project starts with 0 center tabs");
         assert!(state.files_project_is_empty(), "blank project Files pane must show scoped empty state");
         assert!(!state.show_git_remote_section(), "blank project hides Git remote section until files exist");
         assert!(
@@ -3476,6 +3487,137 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.is_stage_archived(blank_id), "Undo restores archived project");
     assert!(!harness.state(desk)?.has_archive_undo_toast(), "Undo dismisses toast");
+
+    Ok(())
+}
+
+#[test]
+fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_audit() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{ProjectId, StageAction, StageBus, StageBusCommand, StageId, StageRect};
+    use aethereal_ui::InspectScreen;
+
+    // Catches permanent Stage/Canvas tabs lingering in LensStrip, runtime controls leaking outside runnable App
+    // headers, closing an App tab failing to land on calm Empty Workspace or pause the hidden stage, or any UI
+    // overflow/clipping across all 4 workbench themes (Bloomery ADR-0008 Phase B).
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // 1. Fresh Void starts with 0 tabs, no App header, and live ocean backdrop.
+    {
+        let void_state = harness.state(desk)?;
+        assert_eq!(void_state.active_lens(), StageLens::Empty);
+        assert!(!void_state.has_any_instanced_lens_tab());
+        assert!(!void_state.show_app_stage_header());
+        assert!(!void_state.show_empty_workspace_canvas());
+    }
+
+    // 2. Bringing a playable project stage online auto-opens its closable App tab with the 42px contextual header bar.
+    report_demo_stages(&mut harness)?;
+    let mut pong_state = harness
+        .state(desk)?
+        .stage_hub()
+        .stages
+        .iter()
+        .find(|s| s.id == StageId::Project(ProjectId::new(1)))
+        .expect("Pong stage")
+        .clone();
+    pong_state.actions =
+        vec![StageAction { id: Str::from_static("reset_ball"), label: Str::from_static("Reset Ball"), active: false }];
+    harness.tell(bus, &StageBusCommand::UpsertStageState(pong_state))?;
+    run(&mut harness, 2);
+
+    {
+        let app_open = harness.state(desk)?;
+        assert_eq!(app_open.active_lens(), StageLens::App);
+        assert!(app_open.has_open_app_tab());
+        assert!(app_open.show_app_stage_header());
+        assert_eq!(app_open.computed_stage_rect(), Some(StageRect { x: 248.0, y: 111.0, width: 664.0, height: 609.0 }));
+        assert!(
+            app_open.ui.laid(&DeskNode::app_stage(AppStageNode::AppPlayBtn).path()).is_some(),
+            "Play fullscreen trigger sits in the 42px AppStage header"
+        );
+        assert!(
+            app_open.ui.laid(&DeskNode::app_stage(AppStageNode::AppStageActionsRow).path()).is_some(),
+            "Custom stage actions sit in the 42px AppStage header"
+        );
+    }
+
+    let themes = [
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
+    ];
+
+    // 3. Strict 4-theme audit with the runnable App tab + 42px header active.
+    for (name, theme_btn) in themes {
+        click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
+        run(&mut harness, 2);
+        click(&mut harness, &DeskNode::SettingsModal(theme_btn).path())?;
+        run(&mut harness, 2);
+        click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
+        run(&mut harness, 2);
+        let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
+        invariants::assert_clean_audit(&report, &format!("AppStage 42px header ({name})"));
+    }
+
+    // 4. Closing the App tab via `×` pauses the hidden app, removes the tab, and reveals the calm Empty Workspace card
+    //    with `Open Files` and `Open Pong` quick actions.
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensAppCloseBtn).path())?;
+    run(&mut harness, 2);
+    {
+        let empty = harness.state(desk)?;
+        assert_eq!(empty.active_lens(), StageLens::Empty);
+        assert!(!empty.has_open_app_tab());
+        assert!(!empty.has_any_instanced_lens_tab());
+        assert!(!empty.show_app_stage_header());
+        assert!(empty.show_empty_workspace_canvas());
+        assert!(empty.active_stage_paused(), "closing a runnable App tab pauses the hidden stage");
+        assert!(
+            empty
+                .ui
+                .laid(&DeskNode::EmptyWorkspaceCard(EmptyWorkspaceCardNode::EmptyWorkspaceOpenFilesBtn).path())
+                .is_some(),
+            "Empty Workspace shows quiet Open Files button"
+        );
+        assert!(
+            empty
+                .ui
+                .laid(&DeskNode::EmptyWorkspaceCard(EmptyWorkspaceCardNode::EmptyWorkspaceOpenAppBtn).path())
+                .is_some(),
+            "Empty Workspace offers 1-click reopen for a project with a playable app"
+        );
+    }
+
+    // 5. Strict 4-theme audit of the calm Empty Workspace card.
+    for (name, theme_btn) in themes {
+        click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
+        run(&mut harness, 2);
+        click(&mut harness, &DeskNode::SettingsModal(theme_btn).path())?;
+        run(&mut harness, 2);
+        click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
+        run(&mut harness, 2);
+        let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
+        invariants::assert_clean_audit(&report, &format!("EmptyWorkspaceCard ({name})"));
+    }
+
+    // 6. Clicking `Open Pong` on the Empty Workspace card reopens the closable App tab cleanly.
+    click(&mut harness, &DeskNode::EmptyWorkspaceCard(EmptyWorkspaceCardNode::EmptyWorkspaceOpenAppBtn).path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
+    assert!(harness.state(desk)?.has_open_app_tab());
+
+    // 7. Clicking `Play` in the AppStage header enters unobstructed full-bleed Play Mode (hiding LensStrip & 42px header).
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::AppPlayBtn).path())?;
+    run(&mut harness, 2);
+    {
+        let full = harness.state(desk)?;
+        assert!(!full.show_stage_lens_strip(), "LensStrip hides in full-bleed Play Mode");
+        assert!(!full.show_app_stage_header(), "42px App header hides in full-bleed Play Mode");
+        assert!(!full.active_stage_paused(), "Play Mode unpauses the live app");
+        assert_eq!(full.computed_stage_rect(), Some(StageRect { x: 0.0, y: 36.0, width: 1280.0, height: 684.0 }));
+    }
 
     Ok(())
 }

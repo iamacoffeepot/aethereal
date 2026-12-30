@@ -390,7 +390,7 @@ impl Desk {
         let pad = styles::STAGE_WELL_PADDING;
         let preview_bar_h = if self.is_review_live_mode() {
             38.0
-        } else if self.is_actor_file_viewer_active() {
+        } else if self.is_actor_file_viewer_active() || self.show_app_stage_header() {
             styles::FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0
         } else {
             0.0
@@ -912,6 +912,12 @@ impl Desk {
     #[must_use]
     pub fn muted_chevron_colour(&self) -> Colour {
         styles::chrome(self.theme).ink_muted
+    }
+
+    #[must_use]
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    pub fn app_play_icon(&self) -> SvgSource {
+        marks::play()
     }
 
     #[must_use]

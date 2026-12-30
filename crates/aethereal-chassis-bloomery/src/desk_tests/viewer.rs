@@ -488,15 +488,17 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     assert!(!harness.state(desk)?.show_file_hex_view());
     let actor_stage_rect = harness.state(desk)?.computed_stage_rect().expect("actor stage rect");
     let expected_header_inset = FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0;
+    let base_top_y = aethereal_bloomery_desk::styles::TITLEBAR_HEIGHT_PIXELS
+        + aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
     assert!(
-        (actor_stage_rect.y - (game_stage_rect.y + expected_header_inset)).abs() < 0.5,
-        "actor file viewer must inset stage rect y by header+rim ({expected_header_inset}px): game={}, actor={}",
-        game_stage_rect.y,
+        (actor_stage_rect.y - (base_top_y + expected_header_inset)).abs() < 0.5,
+        "actor file viewer must inset stage rect y by header+rim ({expected_header_inset}px): base={base_top_y}, actor={}",
         actor_stage_rect.y,
     );
     assert!(
-        ((game_stage_rect.height - actor_stage_rect.height) - expected_header_inset).abs() < 0.5,
-        "actor file viewer must reduce stage rect height by header+rim ({expected_header_inset}px)",
+        (actor_stage_rect.y - game_stage_rect.y).abs() < 0.5
+            && (actor_stage_rect.height - game_stage_rect.height).abs() < 0.5,
+        "actor file viewer and runnable AppStage share the exact same 43px cutout: app={game_stage_rect:?}, actor={actor_stage_rect:?}",
     );
 
     // Audit actor cutout mode across 4 themes.
@@ -577,9 +579,9 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     assert_clean_audit(&fault_report, "FileStage fault fallback banner");
     assert!(fault_report.nodes.iter().any(|n| n.text.contains("Viewer unavailable")));
 
-    // 4. Switching back to Stage lens leaves file viewer cleanly.
-    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensGameTab))?;
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    // 4. Switching back to the closable App tab leaves file viewer cleanly.
+    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensAppTab))?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
 
     Ok(())
 }
