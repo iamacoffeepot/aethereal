@@ -78,6 +78,7 @@ fn pong_manifest(id: &'static str, mode: BundleMode) -> BloomManifest {
         },
         crate_dir: Str::from_static("."),
         thumbnail_svg: None,
+        viewers: Vec::new(),
     }
 }
 

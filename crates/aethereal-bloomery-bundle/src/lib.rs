@@ -32,7 +32,8 @@ pub use inspect::{BloomInspection, CapabilityTier, DeclaredActor, DeclaredCapabi
 #[cfg(feature = "inspect")]
 pub use inspect::{InspectError, REQUIRED_GUEST_EXPORTS, inspect_bloom, inspect_wasm};
 pub use manifest::{
-    BloomEntry, BloomLayer, BloomManifest, BloomVersion, BundleMode, CURRENT_FORMAT_VERSION, MAX_THUMBNAIL_SVG_BYTES,
+    BloomEntry, BloomLayer, BloomManifest, BloomVersion, BloomViewerEntry, BloomViewerMatcher, BundleMode,
+    CURRENT_FORMAT_VERSION, MAX_THUMBNAIL_SVG_BYTES, MAX_VIEWER_HELPERS, MAX_VIEWER_MATCHERS, MAX_VIEWERS,
     ManifestError, validate_crate_dir, validate_slug,
 };
 pub use tools::{ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};

@@ -1,6 +1,8 @@
 //! Manifest schema and strict validation for `.bloom` single-project bundles.
 
 use aethereal_data::{KindName, Plain, Str};
+use alloc::collections::BTreeSet;
+use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 
@@ -18,6 +20,18 @@ const MAX_TITLE_BYTES: usize = 128;
 
 /// Maximum allowed byte length of a manifest description.
 const MAX_DESCRIPTION_BYTES: usize = 2048;
+
+/// Maximum number of `[[viewers]]` entries declared in one `bloom.toml` manifest.
+pub const MAX_VIEWERS: usize = 32;
+
+/// Maximum number of matchers declared on one `[[viewers]]` entry.
+pub const MAX_VIEWER_MATCHERS: usize = 32;
+
+/// Maximum number of `helper_kinds` declared on one `[[viewers]]` entry.
+pub const MAX_VIEWER_HELPERS: usize = 64;
+
+/// Maximum byte length of a `[[viewers]]` extension matcher value.
+const MAX_VIEWER_EXTENSION_BYTES: usize = 32;
 
 /// Semantic version carried in a `.bloom` manifest (`major.minor.patch`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
@@ -168,6 +182,35 @@ pub struct BloomEntry {
     pub layer: BloomLayer,
 }
 
+/// One typed file or asset-bundle matcher declared under `[[viewers]]` in `bloom.toml` (Bloomery ADR-0007).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.bundle.viewer_matcher")]
+pub enum BloomViewerMatcher {
+    /// Matches a 16-byte framed typed blob whose header `KindKey` equals `KindKey::name(&kind)` (ADR-0063).
+    Kind(KindName),
+    /// Matches a directory containing `asset.json` whose `"kind"` matches this lowercase identifier.
+    AssetBundle(Str),
+    /// Matches a file path whose lowercase extension (without leading dot) matches this identifier.
+    Extension(Str),
+}
+
+/// One actor-routed file viewer declaration under `[[viewers]]` in `bloom.toml` (Bloomery ADR-0007).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.bundle.viewer_entry")]
+pub struct BloomViewerEntry {
+    /// Qualified Aethereal viewer screen actor `KindName` exported by the guest `.wasm` module.
+    pub actor_kind: KindName,
+    /// Human-readable label shown in the `"View as: …"` dropdown (for example `"3D Model"`).
+    pub label: Str,
+    /// Typed matchers this viewer can open.
+    pub matchers: Vec<BloomViewerMatcher>,
+    /// Whether this viewer answers `ProbePin` semantic inspection requests.
+    pub supports_probe_pin: bool,
+    /// Additional helper actor kinds exported alongside this viewer in `guest!(...)` that `bloomery.boot` must
+    /// exclude from legacy project-stage recovery.
+    pub helper_kinds: Vec<KindName>,
+}
+
 /// Self-describing metadata header stored inside every `.bloom` bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.bundle.manifest")]
@@ -194,6 +237,8 @@ pub struct BloomManifest {
     pub crate_dir: Str,
     /// Optional inline SVG thumbnail mark rendered on project cards and the import review sheet.
     pub thumbnail_svg: Option<Str>,
+    /// Optional actor-routed file viewers exported by this bundle (`[[viewers]]`, Bloomery ADR-0007).
+    pub viewers: Vec<BloomViewerEntry>,
 }
 
 /// Why a [`BloomManifest`] or its string fields failed validation.
@@ -212,6 +257,14 @@ pub enum ManifestError {
     EmptyActorKind,
     InvalidCrateDir,
     ThumbnailTooLarge,
+    TooManyViewers,
+    EmptyViewerLabel,
+    ViewerLabelTooLong,
+    EmptyViewerMatchers,
+    TooManyViewerMatchers,
+    InvalidViewerMatcher,
+    TooManyViewerHelpers,
+    DuplicateViewerActorKind,
 }
 
 impl fmt::Display for ManifestError {
@@ -230,6 +283,16 @@ impl fmt::Display for ManifestError {
             Self::EmptyActorKind => f.write_str("entry actor_kind must not be empty"),
             Self::InvalidCrateDir => f.write_str("crate_dir must be '.' or a relative path without '..' segments"),
             Self::ThumbnailTooLarge => write!(f, "thumbnail SVG exceeds {MAX_THUMBNAIL_SVG_BYTES} bytes"),
+            Self::TooManyViewers => write!(f, "manifest declares more than {MAX_VIEWERS} viewers"),
+            Self::EmptyViewerLabel => f.write_str("viewer label must not be empty"),
+            Self::ViewerLabelTooLong => write!(f, "viewer label exceeds {MAX_TITLE_BYTES} bytes"),
+            Self::EmptyViewerMatchers => f.write_str("viewer must declare at least one matcher"),
+            Self::TooManyViewerMatchers => write!(f, "viewer declares more than {MAX_VIEWER_MATCHERS} matchers"),
+            Self::InvalidViewerMatcher => {
+                f.write_str("viewer matcher must be a valid kind name, asset_bundle slug, or alphanumeric extension")
+            }
+            Self::TooManyViewerHelpers => write!(f, "viewer declares more than {MAX_VIEWER_HELPERS} helper_kinds"),
+            Self::DuplicateViewerActorKind => f.write_str("duplicate viewer actor_kind in [[viewers]]"),
         }
     }
 }
@@ -269,8 +332,69 @@ impl BloomManifest {
                 return Err(ManifestError::ThumbnailTooLarge);
             }
         }
+        if self.viewers.len() > MAX_VIEWERS {
+            return Err(ManifestError::TooManyViewers);
+        }
+        let mut seen_viewer_kinds = BTreeSet::new();
+        for viewer in &self.viewers {
+            if !seen_viewer_kinds.insert(viewer.actor_kind.clone()) {
+                return Err(ManifestError::DuplicateViewerActorKind);
+            }
+            if viewer.label.as_str().trim().is_empty() {
+                return Err(ManifestError::EmptyViewerLabel);
+            }
+            if viewer.label.len() > MAX_TITLE_BYTES {
+                return Err(ManifestError::ViewerLabelTooLong);
+            }
+            if viewer.matchers.is_empty() {
+                return Err(ManifestError::EmptyViewerMatchers);
+            }
+            if viewer.matchers.len() > MAX_VIEWER_MATCHERS {
+                return Err(ManifestError::TooManyViewerMatchers);
+            }
+            if viewer.helper_kinds.len() > MAX_VIEWER_HELPERS {
+                return Err(ManifestError::TooManyViewerHelpers);
+            }
+            for matcher in &viewer.matchers {
+                validate_viewer_matcher(matcher)?;
+            }
+        }
 
         Ok(())
+    }
+
+    /// Returns every viewer screen and helper actor [`KindName`] declared under `[[viewers]]` so `bloomery.boot`
+    /// excludes them from standalone project-stage recovery (Bloomery ADR-0007).
+    #[must_use]
+    pub fn non_stage_kinds(&self) -> Vec<KindName> {
+        let mut kinds = BTreeSet::new();
+        for viewer in &self.viewers {
+            kinds.insert(viewer.actor_kind.clone());
+            for helper in &viewer.helper_kinds {
+                kinds.insert(helper.clone());
+            }
+        }
+        kinds.into_iter().collect()
+    }
+}
+
+/// Validates one [`BloomViewerMatcher`] value against lowercase identifier and extension bounds.
+fn validate_viewer_matcher(matcher: &BloomViewerMatcher) -> Result<(), ManifestError> {
+    match matcher {
+        BloomViewerMatcher::Kind(_) => Ok(()),
+        BloomViewerMatcher::AssetBundle(bundle) => {
+            validate_slug(bundle.as_str()).map_err(|_| ManifestError::InvalidViewerMatcher)
+        }
+        BloomViewerMatcher::Extension(ext) => {
+            let bytes = ext.as_str().as_bytes();
+            if bytes.is_empty()
+                || bytes.len() > MAX_VIEWER_EXTENSION_BYTES
+                || !bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            {
+                return Err(ManifestError::InvalidViewerMatcher);
+            }
+            Ok(())
+        }
     }
 }
 

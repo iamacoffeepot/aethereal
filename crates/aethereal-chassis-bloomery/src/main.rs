@@ -47,13 +47,14 @@ mod native {
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, ReactorTools,
         RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, SwarmDirector,
+        ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
-    use aethereal_data::Plain;
     use aethereal_data::config::RootSettings;
+    use aethereal_data::{Plain, Str};
     use aethereal_files::Files;
     use aethereal_http::Http;
     use aethereal_library::{Library, LibraryTool};
@@ -149,6 +150,10 @@ mod native {
                         StageId::Void => BoardPinFilter::None,
                         StageId::Project(project) => BoardPinFilter::Only(project.pin_label()),
                     };
+                    turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
+                }
+                StageFrameUpdate::SetActiveViewerPin(pin_name) => {
+                    let filter = BoardPinFilter::Only(Str::copy_str(pin_name.key().as_str()));
                     turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
                 }
             }
@@ -287,7 +292,10 @@ mod native {
                 let reactors = ReactorSettings::take(&mut config, "reactors")?;
                 let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
                 let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
-                Launched::Ran(ready.root_with::<StorageBridge>(storage).run()?)
+                let viewer = ViewerBridgeSettings::from_journal(&journal);
+                Launched::Ran(
+                    ready.root_with::<StorageBridge>(storage).root_with::<ViewerBridge<StudioPins>>(viewer).run()?,
+                )
             }
             Invoked::Help(text) | Invoked::Describe(text) => {
                 println!("{text}");
