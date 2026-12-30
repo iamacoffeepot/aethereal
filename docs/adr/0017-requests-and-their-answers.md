@@ -90,6 +90,33 @@ turn.answer(held, &Fetched::Got(blob))?;          // in a later turn
 - A `Held` dropped without an answer is answered `Unreplied` in the step that dropped it, once the turns of its part have run. The engine counts the values that hold each debt, as it counts the pins on a blob (ADR-0014): a `Held` noted as it is made and dropped, and bytes it is written into, such as what the actor keeps for a request of its own, counted until they are read back into a `Held`, which takes the debt over. So a debt handed through such bytes is not taken for one let go of. Bytes written and never read back hold their debt until the actor ends. A guest's library counts its own and hands its host what each call changed of them, as it hands its pins (ADR-0015), and its host takes the changes to the debts of its instance's actors and passes over the rest. A debt is counted where its holder runs, so a `Held` let go of in another part than its holder's, or in a guest of other code, holds its debt until the holder ends.
 - **Not decided here:** giving a `Held` to another actor, so a child answers what its parent was asked.
 
+**An actor that answers with what it asks for forwards the request.** An actor that stands before another, or before a job, holds the request, asks, and hands the answer on. The context of that ask is one type, `Forwarded<A, C>`, for every such actor:
+
+```rust
+pub struct Forwarded<A, C = ()> { .. }            // the held request, what to answer when no answer comes, and a context
+
+#[request]
+fn read(&mut self, read: MountRead, turn: &mut Turn<'_, Self>) -> Result<Later<FileRead>, Fault> {
+    Ok(turn.forward(self.disk, &read, FileRead::Failed)?)        // or turn.forward_to_job(&job, FileRead::Failed)
+}
+
+#[answer(FileRead, FileStat)]                                    // one handler for each kind of answer handed on
+fn answered<A: Kind + Encode<Actors>>(
+    &mut self,
+    (answered, forwarded): (Answered<A>, Forwarded<A>),
+    turn: &mut Turn<'_, Self>,
+) -> Result<(), Fault> {
+    forwarded.answer(turn, answered)?;
+
+    Ok(())
+}
+```
+
+- **It is a hold and an ask, and nothing in the engine knows of it.** The request is due when it was, the answer goes on the chain of the turn that hands it on, and a request forwarded is answered exactly once, as any held one is.
+- **What to answer when none comes is stated where the actor asks,** as a value of the answer's kind, and kept with the request. An actor that answers differently for each `Unanswered` handles the answer itself.
+- **An actor that keeps something of its own beside the request,** or asks in a later turn than the one that held it, as one that queues requests for its workers does, makes the context itself, `Forwarded::new(held, FileRead::Failed, worker)`, and `forwarded.answer(turn, answered)` hands `worker` back.
+- **`Forwarded<A, C>` takes the name of `A`,** as a stream's kinds take the names of what they carry (below), so the contexts of two answers are two kinds.
+
 **An answer belongs to the chain of the turn that sends it.** A reply in the turn of the request is on the request's chain. A held answer is on the chain of the later turn that gives it. What the engine says of an unanswered request is on the request's chain. Requests and answers are mail, so they fuse as mail does (ADR-0013).
 
 **A stream is a request held open, with parts sent to the asker before its answer.** Nothing in the engine is a stream. The asker asks, the receiver holds the request (above) and sends the asker parts as plain mail, and its answer ends the stream. ADR-0009's promise for one sender's mail keeps every part ahead of the answer, and the held request makes a stream end exactly once: answered, or `Answered::No(Ended)` or `Unreplied` when the receiver ends or lets it go.
@@ -163,4 +190,5 @@ self.serving.take(key).map(|stream| stream.finish(turn, &ReadDone::Ok));        
 - **An answer of any kind the protocol lists.** Requests answered by a status and then a result. The engine could not say which answer ends the request, nor which kind to answer with when none comes.
 - **Answers only when the receiver gives one.** Less engine work. A caller whose answerer ended or failed waits forever, and what it kept is never freed.
 - **Cancelling a request, so the engine drops its context before an answer comes.** The asker's seat lets go of what it kept sooner. It saves the receiver no work, since the receiver is not told. An answer already on its way when the cancel is applied must still be dropped as it arrives, the same check the asker makes when it passes over one. And a request could then end without its handler running, or with a case more, `Cancelled`, that every answer handler handles: a second way for a request to end beside answered-exactly-once, and the state to track it, to save the memory a context holds until its answer comes. A job is cancelled because its work runs on the host, which mail does not reach (ADR-0018); a receiver is an actor, and mail reaches it.
+- **Forwarding done by the engine,** which would answer the asker with no turn of the actor between. It saves a turn, but an actor that forwards often does something as the answer passes, such as handing its worker the next request, and the engine would keep a second kind of debt, for an answer it may not be able to read.
 - **An answer kind's own `unanswered()`, encoded by the asker as it asks.** The handler sees only answers. Every answer kind needs a case and an implementation for it, every ask encodes it ahead, and the asker cannot tell an answerer that ended from one that failed or forgot.

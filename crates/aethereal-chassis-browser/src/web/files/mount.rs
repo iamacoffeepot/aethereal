@@ -1,8 +1,8 @@
 //! The browser's mount of every namespace, whose jobs wait on the page (ADR-0032, ADR-0039, ADR-0054).
 
 use super::jobs::{List, ListEntries, Read, ReadPart, Remove, Stat, Write};
-use aethereal_actor::{Actors, Answered, Fault, Held, Reply, Turn, actor};
-use aethereal_data::{Bound, Encode, Kind, Plain};
+use aethereal_actor::{Actors, Answered, Fault, Forwarded, Reply, Turn, actor};
+use aethereal_data::{Encode, Kind, Plain};
 use aethereal_files::{
     EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, MountCapabilities, MountCommitStaged,
     MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRead, MountReadRange, MountRemove,
@@ -25,41 +25,6 @@ pub struct BrowserMountConfig;
 #[kind(name = "aether.files.browser_mount")]
 pub struct BrowserMount;
 
-/// What the mount keeps for a read: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_reading")]
-pub struct Reading(Held<FileRead>);
-
-/// What the mount keeps for a ranged read: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_reading_range")]
-pub struct ReadingRange(Held<RangeRead>);
-
-/// What the mount keeps for a stat: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_stating")]
-pub struct Stating(Held<FileStat>);
-
-/// What the mount keeps for a write, or a step of a staged write: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_writing")]
-pub struct Writing(Held<FileWritten>);
-
-/// What the mount keeps for a removal: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_removing")]
-pub struct Removing(Held<FileRemoved>);
-
-/// What the mount keeps for a listing: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_listing")]
-pub struct Listing(Held<FilesListed>);
-
-/// What the mount keeps for a listing of entries: its request, held until its job is answered.
-#[derive(Bound)]
-#[kind(name = "aether.files.page_listing_entries")]
-pub struct ListingEntries(Held<EntriesListed>);
-
 #[actor]
 impl BrowserMount {
     fn begin(_: BrowserMountConfig) -> Result<Self, Fault> {
@@ -72,10 +37,8 @@ impl BrowserMount {
             return Ok(Reply::Now(FileRead::Unavailable));
         };
         let job = Read { namespace, path: read.path };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Reading(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileRead::Failed)?))
     }
 
     #[request]
@@ -84,10 +47,8 @@ impl BrowserMount {
             return Ok(Reply::Now(RangeRead::Unavailable));
         };
         let job = ReadPart { namespace, path: read.path, range: read.range };
-        let (held, later) = turn.hold();
-        turn.run(&job, &ReadingRange(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, RangeRead::Failed)?))
     }
 
     #[request]
@@ -96,10 +57,8 @@ impl BrowserMount {
             return Ok(Reply::Now(FileStat::Unavailable));
         };
         let job = Stat { namespace, path: stat.path };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Stating(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileStat::Failed)?))
     }
 
     #[request]
@@ -115,10 +74,8 @@ impl BrowserMount {
             Writes::Whole => Write::Whole { namespace, path, bytes },
             Writes::Append => Write::Append { namespace, path, bytes },
         };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Writing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileWritten::Failed)?))
     }
 
     #[request]
@@ -130,10 +87,8 @@ impl BrowserMount {
             return Ok(Reply::Now(FileRemoved::ReadOnly));
         }
         let job = Remove { namespace, path: remove.path };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Removing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileRemoved::Failed)?))
     }
 
     #[request]
@@ -145,10 +100,8 @@ impl BrowserMount {
             return Ok(Reply::Now(FilesListed::NotListed));
         }
         let job = List { namespace };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Listing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FilesListed::Failed)?))
     }
 
     #[request]
@@ -164,10 +117,8 @@ impl BrowserMount {
             return Ok(Reply::Now(EntriesListed::NotListed));
         }
         let job = ListEntries { namespace, prefix: list.prefix };
-        let (held, later) = turn.hold();
-        turn.run(&job, &ListingEntries(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, EntriesListed::Failed)?))
     }
 
     #[request]
@@ -179,19 +130,15 @@ impl BrowserMount {
             return Ok(Reply::Now(FileWritten::ReadOnly));
         }
         let job = Write::Open { number: open.number, namespace, path: open.path };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Writing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileWritten::Failed)?))
     }
 
     #[request]
     fn write_staged(&mut self, part: MountWriteStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let job = Write::Part { number: part.number, bytes: part.bytes };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Writing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileWritten::Failed)?))
     }
 
     #[request]
@@ -201,10 +148,8 @@ impl BrowserMount {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<FileWritten>, Fault> {
         let job = Write::Commit { number: commit.number };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Writing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileWritten::Failed)?))
     }
 
     #[request]
@@ -214,88 +159,18 @@ impl BrowserMount {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<FileWritten>, Fault> {
         let job = Write::Discard { number: discard.number };
-        let (held, later) = turn.hold();
-        turn.run(&job, &Writing(held))?;
 
-        Ok(Reply::Later(later))
+        Ok(Reply::Later(turn.forward_to_job(&job, FileWritten::Failed)?))
     }
 
-    #[answer]
-    fn was_read(
+    #[answer(FileRead, RangeRead, FileStat, FileWritten, FileRemoved, FilesListed, EntriesListed)]
+    fn was_done<A: Kind + Encode<Actors>>(
         &mut self,
-        (answered, Reading(held)): (Answered<FileRead>, Reading),
+        (answered, forwarded): (Answered<A>, Forwarded<A>),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        settle(answered, held, FileRead::Failed, turn)
+        forwarded.answer(turn, answered)?;
+
+        Ok(())
     }
-
-    #[answer]
-    fn was_read_range(
-        &mut self,
-        (answered, ReadingRange(held)): (Answered<RangeRead>, ReadingRange),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        settle(answered, held, RangeRead::Failed, turn)
-    }
-
-    #[answer]
-    fn was_stated(
-        &mut self,
-        (answered, Stating(held)): (Answered<FileStat>, Stating),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        settle(answered, held, FileStat::Failed, turn)
-    }
-
-    #[answer]
-    fn was_written(
-        &mut self,
-        (answered, Writing(held)): (Answered<FileWritten>, Writing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        settle(answered, held, FileWritten::Failed, turn)
-    }
-
-    #[answer]
-    fn was_removed(
-        &mut self,
-        (answered, Removing(held)): (Answered<FileRemoved>, Removing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        settle(answered, held, FileRemoved::Failed, turn)
-    }
-
-    #[answer]
-    fn was_listed(
-        &mut self,
-        (answered, Listing(held)): (Answered<FilesListed>, Listing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        settle(answered, held, FilesListed::Failed, turn)
-    }
-
-    #[answer]
-    fn were_entries_listed(
-        &mut self,
-        (answered, ListingEntries(held)): (Answered<EntriesListed>, ListingEntries),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        settle(answered, held, EntriesListed::Failed, turn)
-    }
-}
-
-/// Answers the request `held` with what its job answered, or `failed` when it answered nothing.
-fn settle<A: Kind + Encode<Actors>>(
-    answered: Answered<A>,
-    held: Held<A>,
-    failed: A,
-    turn: &mut Turn<'_, BrowserMount>,
-) -> Result<(), Fault> {
-    let answer = match answered {
-        Answered::Yes(answer) => answer,
-        Answered::No(_) => failed,
-    };
-    turn.answer(held, &answer)?;
-
-    Ok(())
 }

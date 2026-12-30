@@ -22,9 +22,10 @@ use crate::{
     WriteFile, Writes,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Held, How, Reply, Spawn, Turn, actor,
+    ActorRef, Actors, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Forwarded, Held, How, Reply,
+    Spawn, Turn, actor,
 };
-use aethereal_data::{Bound, FilePath, Key, KindKey, Plain};
+use aethereal_data::{Bound, Encode, FilePath, Key, Kind, KindKey, Plain};
 use mounts::{Mounts, Refused};
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
@@ -56,12 +57,6 @@ use std::mem;
 pub struct Files {
     /// The mounts registered with it.
     mounts: Mounts,
-    /// The reads it holds, each by its number.
-    waiting: BTreeMap<u64, Held<FileRead>>,
-    /// The ranged reads it holds, each by its number.
-    parts: BTreeMap<u64, Held<RangeRead>>,
-    /// The stats it holds, each by its number.
-    stats: BTreeMap<u64, Held<FileStat>>,
     /// The files a change runs for, each by its mount and path, with the changes asked of it after that one, in the
     /// order asked. A file at one path in each of two mounts is two files, so neither's changes wait on the other's.
     changing: BTreeMap<Changed, VecDeque<Change>>,
@@ -71,10 +66,6 @@ pub struct Files {
     removals: BTreeMap<u64, Held<FileRemoved>>,
     /// The staged writes it has begun to open and not seen end, each by its number.
     staging: BTreeMap<u64, Stand>,
-    /// The listings it holds, each by its number.
-    listing: BTreeMap<u64, Held<FilesListed>>,
-    /// The listings of entries it holds, each by its number.
-    entries: BTreeMap<u64, Held<EntriesListed>>,
     /// The number of the next request it runs, which names a staged write to what it is written through.
     next: u64,
 }
@@ -100,27 +91,6 @@ impl FilesConfig {
 /// written as a value of its own name: it goes when `Storage` does.
 #[expect(non_upper_case_globals, reason = "a host that serves a `Storage` names its config as the value `FilesConfig`")]
 pub const FilesConfig: FilesConfig = FilesConfig::mounting(Vec::new());
-
-/// What the file capability keeps for a read it runs: which request it was run for.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.reading")]
-pub struct Reading {
-    number: u64,
-}
-
-/// What the file capability keeps for a ranged read it runs: which request it was run for.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.reading_range")]
-pub struct ReadingRange {
-    number: u64,
-}
-
-/// What the file capability keeps for a stat it runs: which request it was run for.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.inspecting")]
-pub struct Inspecting {
-    number: u64,
-}
 
 /// A file, as its changes are run one at a time: its mount, and its path in it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Plain)]
@@ -182,20 +152,6 @@ struct Opening {
     backing: Backing,
 }
 
-/// What the file capability keeps for a listing it runs: which request it was run for.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.scanning")]
-pub struct Scanning {
-    number: u64,
-}
-
-/// What the file capability keeps for a listing of entries it runs: which request it was run for.
-#[derive(Debug, PartialEq, Eq, Plain)]
-#[kind(name = "aether.files.scanning_entries")]
-pub struct ScanningEntries {
-    number: u64,
-}
-
 #[actor(spawns(Staged))]
 impl Files {
     /// Serves each mount its config names, watched, as one registered by a request is. Two of one kind fail it.
@@ -212,15 +168,10 @@ impl Files {
 
         Ok(Self {
             mounts,
-            waiting: BTreeMap::new(),
-            parts: BTreeMap::new(),
-            stats: BTreeMap::new(),
             changing: BTreeMap::new(),
             writes: BTreeMap::new(),
             removals: BTreeMap::new(),
             staging: BTreeMap::new(),
-            listing: BTreeMap::new(),
-            entries: BTreeMap::new(),
             next: 0,
         })
     }
@@ -267,20 +218,16 @@ impl Files {
         self.load(read.mount, read.path, turn)
     }
 
-    #[answer]
-    fn loaded(
+    /// A read, a stat, or a listing is answered, as what it was asked of did. One too large to be put within the engine's
+    /// budget for blobs, or to be read within its `read_limit`, reaches here unanswered, and is answered as one that
+    /// failed.
+    #[answer(FileRead, RangeRead, FileStat, FilesListed, EntriesListed)]
+    fn found<A: Kind + Encode<Actors>>(
         &mut self,
-        (answered, reading): (Answered<FileRead>, Reading),
+        (answered, forwarded): (Answered<A>, Forwarded<A>),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.waiting.remove(&reading.number) else {
-            return Ok(());
-        };
-        let read = match answered {
-            Answered::Yes(read) => read,
-            Answered::No(_) => FileRead::Failed,
-        };
-        turn.answer(held, &read)?;
+        forwarded.answer(turn, answered)?;
 
         Ok(())
     }
@@ -297,26 +244,6 @@ impl Files {
         self.load_range(read.mount, read.path, read.range, turn)
     }
 
-    #[answer]
-    fn loaded_range(
-        &mut self,
-        (answered, reading): (Answered<RangeRead>, ReadingRange),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.parts.remove(&reading.number) else {
-            return Ok(());
-        };
-        // A part its job put that did not fit the engine's budget for blobs reaches here unanswered, as a whole file's
-        // does, and is answered as one that failed.
-        let read = match answered {
-            Answered::Yes(read) => read,
-            Answered::No(_) => RangeRead::Failed,
-        };
-        turn.answer(held, &read)?;
-
-        Ok(())
-    }
-
     #[request]
     fn stat(&mut self, stat: StatFile, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
         self.inspect(Mount::from_namespace(stat.namespace), stat.path, turn)
@@ -325,24 +252,6 @@ impl Files {
     #[request]
     fn stat_mount(&mut self, stat: MountStat, turn: &mut Turn<'_, Self>) -> Result<Reply<FileStat>, Fault> {
         self.inspect(stat.mount, stat.path, turn)
-    }
-
-    #[answer]
-    fn inspected(
-        &mut self,
-        (answered, inspecting): (Answered<FileStat>, Inspecting),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.stats.remove(&inspecting.number) else {
-            return Ok(());
-        };
-        let stat = match answered {
-            Answered::Yes(stat) => stat,
-            Answered::No(_) => FileStat::Failed,
-        };
-        turn.answer(held, &stat)?;
-
-        Ok(())
     }
 
     #[request]
@@ -365,10 +274,7 @@ impl Files {
         (answered, Saving { file, number }): (Answered<FileWritten>, Saving),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let written = match answered {
-            Answered::Yes(written) => written,
-            Answered::No(_) => FileWritten::Failed,
-        };
+        let written = answered.unwrap_or(FileWritten::Failed);
         if let Some(held) = self.writes.remove(&number) {
             turn.answer(held, &written)?;
             return self.changed(file, turn);
@@ -437,10 +343,7 @@ impl Files {
         (answered, Erasing { file, number }): (Answered<FileRemoved>, Erasing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let removed = match answered {
-            Answered::Yes(removed) => removed,
-            Answered::No(_) => FileRemoved::Failed,
-        };
+        let removed = answered.unwrap_or(FileRemoved::Failed);
         if let Some(held) = self.removals.remove(&number) {
             turn.answer(held, &removed)?;
         }
@@ -458,25 +361,6 @@ impl Files {
         self.scan(list.mount, turn)
     }
 
-    #[answer]
-    fn scanned(
-        &mut self,
-        (answered, scanning): (Answered<FilesListed>, Scanning),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.listing.remove(&scanning.number) else {
-            return Ok(());
-        };
-        // A listing larger than the engine's `read_limit` reaches here unreadable, and is answered as one that failed.
-        let listed = match answered {
-            Answered::Yes(listed) => listed,
-            Answered::No(_) => FilesListed::Failed,
-        };
-        turn.answer(held, &listed)?;
-
-        Ok(())
-    }
-
     #[request]
     fn list_entries(&mut self, list: ListEntries, turn: &mut Turn<'_, Self>) -> Result<Reply<EntriesListed>, Fault> {
         self.scan_entries(Mount::from_namespace(list.namespace), list.prefix, turn)
@@ -490,26 +374,6 @@ impl Files {
     ) -> Result<Reply<EntriesListed>, Fault> {
         self.scan_entries(list.mount, list.prefix, turn)
     }
-
-    #[answer]
-    fn scanned_entries(
-        &mut self,
-        (answered, scanning): (Answered<EntriesListed>, ScanningEntries),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.entries.remove(&scanning.number) else {
-            return Ok(());
-        };
-        // A listing larger than the engine's `read_limit` reaches here unreadable, as a listing of modules does, and is
-        // answered as one that failed.
-        let listed = match answered {
-            Answered::Yes(listed) => listed,
-            Answered::No(_) => EntriesListed::Failed,
-        };
-        turn.answer(held, &listed)?;
-
-        Ok(())
-    }
 }
 
 impl Files {
@@ -518,17 +382,10 @@ impl Files {
         let Ok(backing) = self.mounts.reads(&mount) else {
             return Ok(Reply::Now(FileRead::Unavailable));
         };
-        let (held, later) = turn.hold();
-        let number = self.number();
-        match backing {
-            Backing::Mounted(handler) => {
-                turn.to(handler).ask(&MountRead { mount, path }, &Reading { number })?;
-            }
-            Backing::Stored(namespace) => {
-                turn.run(&Load::new(namespace, path), &Reading { number })?;
-            }
-        }
-        self.waiting.insert(number, held);
+        let later = match backing {
+            Backing::Mounted(handler) => turn.forward(handler, &MountRead { mount, path }, FileRead::Failed)?,
+            Backing::Stored(namespace) => turn.forward_to_job(&Load::new(namespace, path), FileRead::Failed)?,
+        };
 
         Ok(Reply::Later(later))
     }
@@ -544,17 +401,14 @@ impl Files {
         let Ok(backing) = self.mounts.reads(&mount) else {
             return Ok(Reply::Now(RangeRead::Unavailable));
         };
-        let (held, later) = turn.hold();
-        let number = self.number();
-        match backing {
+        let later = match backing {
             Backing::Mounted(handler) => {
-                turn.to(handler).ask(&MountReadRange { mount, path, range }, &ReadingRange { number })?;
+                turn.forward(handler, &MountReadRange { mount, path, range }, RangeRead::Failed)?
             }
             Backing::Stored(namespace) => {
-                turn.run(&LoadRange::new(namespace, path, range), &ReadingRange { number })?;
+                turn.forward_to_job(&LoadRange::new(namespace, path, range), RangeRead::Failed)?
             }
-        }
-        self.parts.insert(number, held);
+        };
 
         Ok(Reply::Later(later))
     }
@@ -568,17 +422,10 @@ impl Files {
         let Ok(backing) = self.mounts.reads(&mount) else {
             return Ok(Reply::Now(FileStat::Unavailable));
         };
-        let (held, later) = turn.hold();
-        let number = self.number();
-        match backing {
-            Backing::Mounted(handler) => {
-                turn.to(handler).ask(&MountStat { mount, path }, &Inspecting { number })?;
-            }
-            Backing::Stored(namespace) => {
-                turn.run(&Inspect::new(namespace, path), &Inspecting { number })?;
-            }
-        }
-        self.stats.insert(number, held);
+        let later = match backing {
+            Backing::Mounted(handler) => turn.forward(handler, &MountStat { mount, path }, FileStat::Failed)?,
+            Backing::Stored(namespace) => turn.forward_to_job(&Inspect::new(namespace, path), FileStat::Failed)?,
+        };
 
         Ok(Reply::Later(later))
     }
@@ -589,17 +436,10 @@ impl Files {
             Ok(backing) => backing,
             Err(refused) => return Ok(Reply::Now(refused.into())),
         };
-        let (held, later) = turn.hold();
-        let number = self.number();
-        match backing {
-            Backing::Mounted(handler) => {
-                turn.to(handler).ask(&MountList { mount }, &Scanning { number })?;
-            }
-            Backing::Stored(namespace) => {
-                turn.run(&Scan::new(namespace), &Scanning { number })?;
-            }
-        }
-        self.listing.insert(number, held);
+        let later = match backing {
+            Backing::Mounted(handler) => turn.forward(handler, &MountList { mount }, FilesListed::Failed)?,
+            Backing::Stored(namespace) => turn.forward_to_job(&Scan::new(namespace), FilesListed::Failed)?,
+        };
 
         Ok(Reply::Later(later))
     }
@@ -615,17 +455,14 @@ impl Files {
             Ok(backing) => backing,
             Err(refused) => return Ok(Reply::Now(refused.into())),
         };
-        let (held, later) = turn.hold();
-        let number = self.number();
-        match backing {
+        let later = match backing {
             Backing::Mounted(handler) => {
-                turn.to(handler).ask(&MountListEntries { mount, prefix }, &ScanningEntries { number })?;
+                turn.forward(handler, &MountListEntries { mount, prefix }, EntriesListed::Failed)?
             }
             Backing::Stored(namespace) => {
-                turn.run(&ScanEntries::new(namespace, prefix), &ScanningEntries { number })?;
+                turn.forward_to_job(&ScanEntries::new(namespace, prefix), EntriesListed::Failed)?
             }
-        }
-        self.entries.insert(number, held);
+        };
 
         Ok(Reply::Later(later))
     }

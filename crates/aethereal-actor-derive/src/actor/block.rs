@@ -1,6 +1,7 @@
 //! An actor block, read: its `begin` and `end`, its handlers by their role words, and its other items, checked as a
 //! whole (ADR-0059).
 
+use super::each::Each;
 use super::handler::{Handed, Handler, is_unit_type, only_argument};
 use super::role::{self, Marked, Role};
 use quote::ToTokens;
@@ -60,12 +61,19 @@ impl Block {
             let marked = role::take(&mut method.attrs)?;
             let name = method.sig.ident.to_string();
             match (marked, name.as_str()) {
-                (Marked::Role(_), "begin" | "end") => {
+                (Marked::Role(_) | Marked::AnswerOfEach(_), "begin" | "end") => {
                     let message = format!("`{name}` is the actor's own, and carries no role word");
                     return Err(syn::Error::new_spanned(&method.sig.ident, message));
                 }
                 (Marked::Role(Role::Refused), _) => refusals.push(Handler::read(Role::Refused, method)?),
                 (Marked::Role(role), _) => handlers.push(Handler::read(role, method)?),
+                (Marked::AnswerOfEach(kinds), _) => {
+                    let each = Each::read(method)?;
+                    for kind in &kinds {
+                        handlers.push(Handler::read(Role::Answer, each.of(kind))?);
+                    }
+                    ordinary.push(ImplItem::Fn(each.into_method()));
+                }
                 (Marked::Plain, "begin") => begin.push(method),
                 (Marked::Plain, "end") => end.push(method),
                 (Marked::Plain, _) => ordinary.push(ImplItem::Fn(method)),

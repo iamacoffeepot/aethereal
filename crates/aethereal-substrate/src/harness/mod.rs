@@ -12,8 +12,8 @@ use crate::program::{Bootstraps, Builds, Program, ProgramError};
 use crate::{Clock, Engine};
 use aethereal_actor::{
     Actor, ActorRef, Actors, Admits, Answered, Bytes, Carries, Declared, ErasedActorRef, Fits, Handled, Handles,
-    Ordered, Owed, Protocol, ProtocolRef, Proven, Reaches, Refused, Relied, Relying, Root, Seated, Table, Tie, Time,
-    Unanswered, Utf8, WallTime,
+    Ordered, Owed, PoolStats, Protocol, ProtocolRef, Proven, Reaches, Refused, Relied, Relying, Root, Seated, Table,
+    Tie, Time, Unanswered, Utf8, WallTime,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment};
 use core::any;
@@ -613,6 +613,15 @@ impl<H: Steps> Harness<H> {
         let seated = actor.into().seated();
 
         self.host.engine().resources(seated)
+    }
+
+    /// What the pool of the buffers the actor `actor` refers to keeps has done since it was made, as of the last step:
+    /// how many buffers it allocated, handed out again, and was handed back, and nothing when it has ended (ADR-0042). A
+    /// blocking actor's is read whole once its turns have settled (ADR-0072).
+    pub fn pool_stats(&mut self, actor: impl Into<ErasedActorRef>) -> PoolStats {
+        let seated = actor.into().seated();
+
+        self.host.engine().pool_stats(seated)
     }
 
     /// The state of the actor `actor` refers to, as of the last step.

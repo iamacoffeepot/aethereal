@@ -50,6 +50,83 @@
 //! }
 //! ```
 //!
+//! An `#[answer(…)]` that lists kinds handles the answers of each, in one method generic over the kind, whose context may
+//! be another type for each:
+//!
+//! ```
+//! # use aethereal_actor::{Answered, Fault, NoContext, actor};
+//! # use aethereal_data::{Kind, Plain};
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.ping")]
+//! # struct Ping;
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.pong")]
+//! # struct Pong;
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.bell")]
+//! # struct Bell;
+//! #[actor]
+//! impl Bell {
+//! #     fn begin(bell: Self) -> Result<Self, Fault> {
+//! #         Ok(bell)
+//! #     }
+//!     #[answer(Ping, Pong)]
+//!     fn heard<A: Kind>(&mut self, _: (Answered<A>, NoContext)) {}
+//! }
+//! ```
+//!
+//! One that is not generic over the kind, at its name: "an `#[answer(…)]` that lists kinds is generic over the one it is
+//! handed".
+//!
+//! ```compile_fail
+//! # use aethereal_actor::{Answered, Fault, NoContext, actor};
+//! # use aethereal_data::{Kind, Plain};
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.ping")]
+//! # struct Ping;
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.pong")]
+//! # struct Pong;
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.bell")]
+//! # struct Bell;
+//! #[actor]
+//! impl Bell {
+//! #     fn begin(bell: Self) -> Result<Self, Fault> {
+//! #         Ok(bell)
+//! #     }
+//!     #[answer(Ping, Pong)]
+//!     fn heard(&mut self, _: (Answered<Ping>, NoContext)) {}
+//! }
+//! ```
+//!
+//! One that lists a kind another handles, at the second: "this block handles `Answered<Pong>` already".
+//!
+//! ```compile_fail
+//! # use aethereal_actor::{Answered, Fault, NoContext, actor};
+//! # use aethereal_data::{Kind, Plain};
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.ping")]
+//! # struct Ping;
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.pong")]
+//! # struct Pong;
+//! # #[derive(Plain)]
+//! # #[kind(name = "aether.example.bell")]
+//! # struct Bell;
+//! #[actor]
+//! impl Bell {
+//! #     fn begin(bell: Self) -> Result<Self, Fault> {
+//! #         Ok(bell)
+//! #     }
+//!     #[answer(Ping, Pong)]
+//!     fn heard<A: Kind>(&mut self, _: (Answered<A>, NoContext)) {}
+//!
+//!     #[answer]
+//!     fn again(&mut self, _: (Answered<Pong>, NoContext)) {}
+//! }
+//! ```
+//!
 //! A word that is no role word, at the attribute: "`#[tel]` is no role word".
 //!
 //! ```compile_fail

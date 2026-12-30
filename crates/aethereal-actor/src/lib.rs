@@ -32,6 +32,7 @@ mod ended;
 #[cfg(test)]
 mod erased_tests;
 mod fault;
+mod forwarded;
 #[cfg(feature = "std")]
 mod group;
 pub mod guard;
@@ -101,6 +102,7 @@ pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
 pub use ended::{Ended, How};
 pub use fault::{Fault, Unreadable, Unwritable};
+pub use forwarded::Forwarded;
 #[cfg(feature = "std")]
 #[cfg(feature = "std")]
 pub use group::unkept;
@@ -148,7 +150,7 @@ pub use seat::{SeatNumber, Seated, Seats};
 pub use services::{SendServiceFuture, Service, ServiceFuture, Services};
 pub use sleep::{Never, Sleep, Slept, Timer, Until};
 pub use source::Source;
-pub use spares::Spares;
+pub use spares::{PoolStats, Spares};
 pub use stage::{
     Cycle, Cycled, Cycling, Drained, End, Follows, InCycle, On, Own, Place, Prepare, Present, Render, Stage,
     StandsAfter, Start, Stop, Tick, Unshared,
