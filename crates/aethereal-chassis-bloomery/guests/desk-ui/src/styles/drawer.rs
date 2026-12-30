@@ -1,5 +1,6 @@
 //! Slide-out drawer, worker and patch queue cards, X-ray readout, Sabi review cards, and file browser.
 
+use super::settings::{hover_tint, press_tint};
 use super::theme::{
     STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface, worker_phase_dot_colour,
 };
@@ -7,6 +8,10 @@ use aethereal_bloomery_stage::WorkerPhase;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
+
+/// Logical height of `file_stage_header` inside `FileStage` so `Desk::stage_well_rect_ui` insets `CorkBoard`'s
+/// `Board` viewport directly beneath the header bar when an actor file viewer is active.
+pub const FILE_STAGE_HEADER_HEIGHT_PIXELS: f32 = 42.0;
 
 aethereal_ui::style! {
     /// Horizontally expandable 320px Worker & Patch Queue Pane expanding outward beside the Chat Rail.
@@ -684,14 +689,104 @@ aethereal_ui::style! {
         colour: if follow { chrome(theme).ink_secondary } else { chrome(theme).ink_muted },
         text_flow: Flow::Unbroken,
     }
-    /// Full-stage File Viewer header bar above the scrolled file content.
+    /// Full-stage File Viewer header bar above the scrolled file content or live `CorkBoard` viewer viewport.
     pub file_stage_header(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        padding: pad(16.0, 16.0, 10.0, 10.0),
+        height: Length::Pixels(FILE_STAGE_HEADER_HEIGHT_PIXELS),
+        padding: pad(16.0, 16.0, 0.0, 0.0),
         gap: gap(10.0, 0.0),
         background: chrome(theme).header_bg,
         align_items: Alignment::Center,
         shrink: 0.0,
+    }
+    /// Header-only shell for `FileStage` when a `Board`-layer actor viewer is active, keeping the center viewport
+    /// completely transparent and interactive below the 42px header bar.
+    pub file_stage_actor_shell(left: f32, width: f32) {
+        margin: Edges {
+            left: Length::Pixels(left),
+            top: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS),
+            right: Length::Pixels(0.0),
+            bottom: Length::Pixels(0.0),
+        },
+        width: Length::Pixels(width),
+        height: Length::Pixels(FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0),
+        background: Colour::CLEAR,
+    }
+    /// Quiet 1px neutral hairline `"View as: … ▾"` dropdown trigger inside `file_stage_header`.
+    pub file_stage_view_as_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(26.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        radius: 5.0,
+        background: Colour::CLEAR,
+        hover_background: hover_tint(theme),
+        press_background: press_tint(theme),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label text inside [`file_stage_view_as_btn`].
+    pub file_stage_view_as_text(theme: WorkbenchTheme) {
+        font_size: 11.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+    /// Padded container for a calm fallback notice alert inside `FileStage`.
+    pub file_stage_fault_wrap {
+        width: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 10.0, 4.0),
+        shrink: 0.0,
+    }
+    /// Monospace hex offset column inside the built-in `Binary / Hex` file viewer.
+    pub file_hex_offset(theme: WorkbenchTheme) {
+        width: Length::Pixels(76.0),
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+    /// Monospace hex bytes column inside the built-in `Binary / Hex` file viewer.
+    pub file_hex_bytes(theme: WorkbenchTheme) {
+        width: Length::Pixels(368.0),
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+    /// Monospace ASCII gutter column inside the built-in `Binary / Hex` file viewer.
+    pub file_hex_ascii(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+    }
+    /// Quiet neutral badge row inside `Settings -> File Viewers`.
+    pub settings_viewer_meta_row {
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Subtle hairline pill badge inside `Settings -> File Viewers`.
+    pub settings_viewer_badge(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        padding: pad(7.0, 7.0, 2.0, 2.0),
+        border: Border { width: 1.0, colour: palette.btn_border },
+        radius: 5.0,
+        background: palette.header_bg,
+        shrink: 0.0,
+    }
+    /// Text inside [`settings_viewer_badge`].
+    pub settings_viewer_badge_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
     }
     /// Monospace file path heading inside `file_stage_header`.
     pub file_stage_title(theme: WorkbenchTheme) {
@@ -1120,4 +1215,15 @@ pub fn patch_row_card_style(theme: WorkbenchTheme, reviewing: bool, previewing: 
 #[must_use]
 pub fn patch_previewing_style(theme: WorkbenchTheme) -> Style {
     worker_phase_word(theme, true, false, false)
+}
+
+/// Shell style for `FileStage`: header-only transparent strip when a `Board`-layer viewer actor is active, or the
+/// full opaque stage-well surface for built-in `Text` / `Hex` views.
+#[must_use]
+pub fn file_stage_shell(theme: WorkbenchTheme, left: f32, width: f32, height: f32, actor_active: bool) -> Style {
+    if actor_active {
+        file_stage_actor_shell(left, width)
+    } else {
+        super::agent::agent_stage_shell(theme, left, width, height)
+    }
 }

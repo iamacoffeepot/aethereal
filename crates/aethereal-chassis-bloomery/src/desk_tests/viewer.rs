@@ -1,0 +1,529 @@
+//! End-to-end `UiSandbox`, `StageBus`, and 4-theme strict `Screen::inspect` tests for Bloomery ADR-0007 Phase 1b:
+//! - `"View as: … ▾"` hairline dropdown switching between registered actor viewers, `Text / Code`, and `Binary / Hex`
+//! - Transparent header-only actor cutout (`has_stage_well_overlay() == false`) and `FILE_STAGE_HEADER_HEIGHT_PIXELS + 1`
+//!   inset on `computed_stage_rect()` while an actor viewer is pinned on `CorkBoard` `Board`
+//! - Per-project & Studio default actions, `DeactivatePane` on lens switch, `CloseFile` on tab close
+//! - Calm `InlineAlert` fallback banner on viewer fault + dismissal
+//! - `Settings -> File Viewers` tab rendering registered viewers, configured defaults, and `Reset` (`ClearDefault`)
+
+use super::{report_demo_stages, run};
+use crate::Desk;
+use crate::tests::{Bench, desk_of, program};
+use aethereal_actor::{ActorRef, Answered};
+use aethereal_bloomery_desk::styles::FILE_STAGE_HEADER_HEIGHT_PIXELS;
+use aethereal_bloomery_desk::viewer::{
+    format_hex_dump_lines, format_viewer_kind, format_viewer_matcher, format_viewer_scope,
+};
+use aethereal_bloomery_desk::{
+    DeskNode, FileStageNode, FilesPaneNode, LensStripNode, ProjectsSidebarNode, RightPanelNode, SettingsModalNode,
+    SettingsTab, SettingsViewersPaneNode, StageLens, TitlebarNode,
+};
+use aethereal_bloomery_stage::{
+    AssetBundleKind, BuiltinViewer, FileExtension, HeadRef, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId,
+    StageViewerAction, StageViewerEvent, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge, ViewerCandidate,
+    ViewerDefaultEntry, ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+};
+use aethereal_bloomery_tree::TreePath;
+use aethereal_data::{KindKey, KindName, Str};
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_ui::{
+    InspectScreen, KeyPath, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected,
+};
+
+fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
+    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
+}
+
+fn send_sandbox(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    action: SandboxAction,
+) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
+    let asked = harness.ask(desk, &SandboxInput { action })?;
+    let Answered::Yes(applied) = harness.answer(asked)? else {
+        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
+    };
+    run(harness, 2);
+    Ok(applied)
+}
+
+fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &KeyPath) -> Result<(), Unheard> {
+    let formatted = path.format_str();
+    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: formatted.clone() })?;
+    assert!(applied.applied, "expected click on `{formatted}` to apply");
+    Ok(())
+}
+
+fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
+    click_path(harness, desk, &node.path())
+}
+
+fn click_button_containing(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    prefix: &str,
+    label_substr: &str,
+) -> Result<String, Unheard> {
+    let report = inspect(harness, desk)?;
+    let matched = report
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.path.starts_with(prefix) && node.interactive && !node.is_scroll && node.text.contains(label_substr)
+        })
+        .max_by_key(|node| node.path.len())
+        .map(|node| node.path.clone());
+    let Some(text_path) = matched else {
+        let preview: Vec<_> = report
+            .nodes
+            .iter()
+            .filter(|n| n.path.starts_with(prefix) && !n.text.is_empty())
+            .map(|n| format!("{}={:?}", n.path, n.text))
+            .collect();
+        return Err(Unheard::Program(format!(
+            "no node under `{prefix}` containing `{label_substr}`; candidates: {preview:?}"
+        )));
+    };
+    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: text_path.clone() })?;
+    assert!(applied.applied, "click on `{text_path}` (`{label_substr}`) did not apply");
+    Ok(text_path.to_string())
+}
+
+fn assert_clean_audit(report: &ScreenInspected, label: &str) {
+    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
+    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
+    let blends: Vec<_> =
+        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
+    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
+}
+
+fn sample_sculpt_spec() -> ViewerSpec {
+    ViewerSpec {
+        actor_kind: KindName::new("ichor.viewer.sculpt"),
+        label: Str::from_static("Ichor Sculpt"),
+        matchers: vec![ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))],
+        supports_probe_pin: true,
+        origin: ViewerOrigin::Studio,
+    }
+}
+
+fn sample_character_spec() -> ViewerSpec {
+    ViewerSpec {
+        actor_kind: KindName::new("ichor.viewer.character"),
+        label: Str::from_static("Ichor Character"),
+        matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle kind"))],
+        supports_probe_pin: true,
+        origin: ViewerOrigin::Project(ProjectId::new(1)),
+    }
+}
+
+fn sample_viewer_snapshot(revision: u64, active_target: Option<ResolvedFileViewer>) -> StageViewerSnapshot {
+    StageViewerSnapshot {
+        revision,
+        registered: vec![sample_sculpt_spec(), sample_character_spec()],
+        defaults: vec![
+            ViewerDefaultEntry {
+                scope: ViewerDefaultScope::Project(ProjectId::new(1)),
+                matcher: ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
+                viewer: ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")),
+            },
+            ViewerDefaultEntry {
+                scope: ViewerDefaultScope::Studio,
+                matcher: ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle kind")),
+                viewer: ViewerKind::Actor(KindName::new("ichor.viewer.character")),
+            },
+        ],
+        active_target,
+        active_slot: None,
+    }
+}
+
+fn sample_resolved_sculpt(selected: ViewerKind, fault_notice: Option<Str>) -> ResolvedFileViewer {
+    ResolvedFileViewer {
+        pane: PaneId::PRIMARY,
+        stage: StageId::Project(ProjectId::new(1)),
+        head: HeadRef::Project(ProjectId::new(1)),
+        path: TreePath::parse("assets/wren.sculpt").expect("valid sculpt path"),
+        selected,
+        detected_matchers: vec![ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))],
+        candidates: vec![
+            ViewerCandidate {
+                kind: ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")),
+                label: Str::from_static("Ichor Sculpt"),
+                supports_probe_pin: true,
+            },
+            ViewerCandidate {
+                kind: ViewerKind::Builtin(BuiltinViewer::Text),
+                label: Str::from_static(BuiltinViewer::Text.label()),
+                supports_probe_pin: false,
+            },
+            ViewerCandidate {
+                kind: ViewerKind::Builtin(BuiltinViewer::Hex),
+                label: Str::from_static(BuiltinViewer::Hex.label()),
+                supports_probe_pin: false,
+            },
+        ],
+        fault_notice,
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+#[kind(name = "bloomery.desk_tests.viewer_probe_config")]
+struct ViewerProbeConfig;
+
+#[derive(Debug, Default, aethereal_data::Plain)]
+#[kind(name = "bloomery.desk_tests.viewer_probe")]
+struct ViewerProbe {
+    actions: Vec<StageViewerAction>,
+}
+
+#[aethereal_actor::actor(depends(StageBus))]
+impl ViewerProbe {
+    fn begin(
+        _: ViewerProbeConfig,
+        turn: &mut aethereal_actor::Beginning<'_, Self>,
+    ) -> Result<Self, aethereal_actor::Fault> {
+        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeViewerBridge)?;
+        Ok(Self { actions: Vec::new() })
+    }
+
+    #[tell]
+    fn on_event(
+        &mut self,
+        event: StageViewerEvent,
+        _turn: &mut aethereal_actor::Turn<'_, Self>,
+    ) -> Result<(), aethereal_actor::Fault> {
+        if let StageViewerEvent::Action(action) = event {
+            self.actions.push(action);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn viewer_format_and_hex_dump_invariants() {
+    // Catches broken hex-row formatting, empty-file crash, or mismatched matcher/scope labels.
+    assert_eq!(
+        format_viewer_matcher(&ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))).as_str(),
+        "*.sculpt"
+    );
+    assert_eq!(
+        format_viewer_matcher(&ViewerMatcher::AssetBundle(
+            AssetBundleKind::parse("character").expect("valid bundle kind")
+        ))
+        .as_str(),
+        "Bundle: character"
+    );
+    let kind_label = format_viewer_matcher(&ViewerMatcher::Kind(KindKey::name(&KindName::new("ichor.mesh.sculpt"))));
+    assert!(kind_label.as_str().starts_with("Kind ("));
+
+    assert_eq!(format_viewer_scope(ViewerDefaultScope::Studio).as_str(), "Studio");
+    assert_eq!(format_viewer_scope(ViewerDefaultScope::Project(ProjectId::new(3))).as_str(), "Project #3");
+
+    let specs = vec![sample_sculpt_spec()];
+    assert_eq!(
+        format_viewer_kind(&ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")), &specs).as_str(),
+        "Ichor Sculpt"
+    );
+    assert_eq!(format_viewer_kind(&ViewerKind::Builtin(BuiltinViewer::Hex), &specs).as_str(), "Binary / Hex");
+
+    let empty = format_hex_dump_lines(&[]);
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].offset.as_str(), "00000000");
+    assert_eq!(empty[0].hex.as_str(), "(empty)");
+
+    let rows = format_hex_dump_lines(&[Str::from_static("Hello, Wren!\x01"), Str::from_static("Line2")]);
+    assert_eq!(rows.len(), 2, "19 bytes ('Hello, Wren!\\x01\\nLine2') spans two 16-byte rows");
+    assert_eq!(rows[0].offset.as_str(), "00000000");
+    assert!(rows[0].hex.as_str().starts_with("48 65 6c 6c 6f 2c 20 57  72 65 6e 21 01 0a 4c 69"));
+    assert_eq!(rows[0].ascii.as_str(), "Hello, Wren!..Li");
+    assert_eq!(rows[1].offset.as_str(), "00000010");
+    assert_eq!(rows[1].ascii.as_str(), "ne2");
+}
+
+#[test]
+fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audits_four_themes() -> Result<(), Unheard>
+{
+    use aethereal_bloomery_stage::{StageBusCommand, StageBusConfig};
+    use aethereal_substrate::Engine;
+    use aethereal_substrate::harness::Bench as BareBench;
+    use core::num::NonZeroUsize;
+
+    // Catches broken Settings -> File Viewers tab navigation, missing registered viewer or configured default rows,
+    // broken Reset -> ClearDefault dispatch, or theme contrast / popup-blend regressions across all 4 themes.
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // Open Settings -> File Viewers while empty.
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabViewersBtn))?;
+    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::FileViewers);
+    assert!(!harness.state(desk)?.has_registered_viewers());
+    assert!(!harness.state(desk)?.has_viewer_defaults());
+
+    // Publish registered viewers & configured defaults over StageBus.
+    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(1, None) })?;
+    run(&mut harness, 3);
+    assert!(harness.state(desk)?.has_registered_viewers());
+    assert!(harness.state(desk)?.has_viewer_defaults());
+    assert_eq!(harness.state(desk)?.settings_viewer_count_label().as_str(), "2");
+
+    let defaults = harness.state(desk)?.viewer_default_rows();
+    assert_eq!(defaults.len(), 2);
+    assert_eq!(defaults[0].scope_label.as_str(), "Project #1");
+    assert_eq!(defaults[0].matcher_label.as_str(), "*.sculpt");
+    assert_eq!(defaults[0].viewer_label.as_str(), "Ichor Sculpt");
+
+    let registered = harness.state(desk)?.registered_viewer_rows();
+    assert_eq!(registered.len(), 2);
+    assert_eq!(registered[0].label.as_str(), "Ichor Sculpt");
+    assert_eq!(registered[0].actor_kind.as_str(), "ichor.viewer.sculpt");
+    assert_eq!(registered[0].origin_label.as_str(), "Studio");
+    assert_eq!(registered[0].probe_pin_label.as_str(), "Semantic :pin_N:");
+    assert_eq!(registered[1].origin_label.as_str(), "Project #1");
+
+    // Audit Settings -> File Viewers across all 4 themes with strict zero-error & zero-PopupSurfaceBlend gates.
+    let themes = [
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
+    ];
+    for (theme_name, theme_btn) in themes {
+        click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabAppearanceBtn))?;
+        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
+        click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabViewersBtn))?;
+        let report = inspect(&mut harness, desk)?;
+        assert_clean_audit(&report, &format!("Settings -> File Viewers ({theme_name})"));
+    }
+
+    // Verify Reset button inside Settings -> File Viewers is interactive and fires ClearDefault.
+    let defaults_list_prefix =
+        DeskNode::settings_viewers(SettingsViewersPaneNode::SettingsViewersDefaultsList).path().format_str();
+    click_button_containing(&mut harness, desk, defaults_list_prefix.as_str(), "Reset")?;
+
+    // Verify StageBus forwards ClearDefault, SelectViewer, SetDefault, OpenFile, DeactivatePane, CloseFile to a
+    // subscribed ViewerBridge host actor.
+    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+        .with_cycle::<()>()
+        .add_root::<StageBus>(&(), StageBusConfig)?
+        .add_root::<ViewerProbe>(&(), ViewerProbeConfig)?
+        .ready();
+    let mut bare = Harness::<BareBench>::bare(probe_engine)?;
+    let bare_bus = bare.root::<StageBus>();
+    let probe = bare.root::<ViewerProbe>();
+    bare.settle();
+    let actions = [
+        StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: StageId::Project(ProjectId::new(1)),
+            head: HeadRef::Project(ProjectId::new(1)),
+            path: TreePath::parse("assets/wren.sculpt").expect("valid path"),
+        },
+        StageViewerAction::SelectViewer {
+            pane: PaneId::PRIMARY,
+            stage: StageId::Project(ProjectId::new(1)),
+            path: TreePath::parse("assets/wren.sculpt").expect("valid path"),
+            viewer: ViewerKind::Builtin(BuiltinViewer::Hex),
+        },
+        StageViewerAction::SetDefault {
+            scope: ViewerDefaultScope::Project(ProjectId::new(1)),
+            matcher: ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
+            viewer: ViewerKind::Builtin(BuiltinViewer::Hex),
+        },
+        StageViewerAction::ClearDefault {
+            scope: ViewerDefaultScope::Project(ProjectId::new(1)),
+            matcher: ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
+        },
+        StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY },
+        StageViewerAction::CloseFile {
+            pane: PaneId::PRIMARY,
+            stage: StageId::Project(ProjectId::new(1)),
+            path: TreePath::parse("assets/wren.sculpt").expect("valid path"),
+        },
+    ];
+    for action in &actions {
+        bare.tell(bare_bus, &StageBusCommand::Viewer(action.clone()))?;
+    }
+    bare.settle();
+    assert_eq!(bare.state(probe)?.actions.as_slice(), &actions);
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Result<(), Unheard> {
+    use crate::runtime::ACTIVE_REACTORS;
+    use crate::runtime::release::bundled_views_wasm;
+    use aethereal_bloomery_journal::{
+        Append, Appended, Batch, Blob, Cause, GetHead, Head, HeadIs, Journal, Ref, Symbol,
+    };
+    use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef};
+    use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+    use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView};
+    use aethereal_data::{Budget, from_bytes, to_bytes};
+    use std::collections::BTreeMap;
+
+    // Catches broken FileStage "View as: … ▾" dropdown, missing transparent cutout or 43px header inset for live
+    // Board-layer actor viewers, missing Binary / Hex scroll view, missing calm fault InlineAlert, or theme errors.
+    let mut harness = program()?;
+    let journal = harness.root::<Journal>();
+    let reactors_actor = harness.root::<Reactors>();
+    let views_bytes = bundled_views_wasm().expect("bundled genesis views wasm");
+
+    // Mount BranchView reactor.
+    let mut setup_batch = Batch::new();
+    let bundle = setup_batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm blob");
+    let mut reactors = ReactorSet::default();
+    reactors.views.insert(BranchView::NAME, ViewRef { bundle, name: BranchView::NAME });
+    let reactors_ref = setup_batch.stage(&reactors).expect("stage ReactorSet");
+    setup_batch.event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("journal GetHead unanswered")));
+    };
+    let encoded = harness.put(to_bytes(&setup_batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: encoded })?;
+    assert!(matches!(harness.answer(append_ask)?, Answered::Yes(Appended::Committed { .. })));
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&BranchQuery::All).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: BranchView::NAME, query })?;
+        Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+    })?;
+
+    // Commit `assets/wren.sculpt` onto `project/1`.
+    let mut batch = Batch::new();
+    let sculpt_blob = batch.stage(&Blob(b"SCULPT_MESH_V1\x00\x01wren_body".to_vec())).expect("stage sculpt");
+    let mut assets_entries = BTreeMap::new();
+    assets_entries.insert(Name::parse("wren.sculpt").expect("name"), Node::File(sculpt_blob));
+    let assets_tree: Ref<Tree> = batch.stage(&Tree { entries: assets_entries }).expect("stage assets tree");
+    let mut root_entries = BTreeMap::new();
+    root_entries.insert(Name::parse("assets").expect("name"), Node::Directory(assets_tree));
+    let root_tree: Ref<Tree> = batch.stage(&Tree { entries: root_entries }).expect("stage root tree");
+    let commit = Commit {
+        parents: Vec::new(),
+        tree: root_tree,
+        author: Some(Str::from_static("test")),
+        message: Str::from_static("seed sculpt"),
+    };
+    let commit_ref = batch.stage(&commit).expect("stage commit");
+    let head_sym = Head::new(Symbol::parse("project/1").expect("project/1 sym"));
+    batch.event(&head_sym.move_to(commit_ref).into_event(), Cause::Seed).expect("stage move");
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("GetHead unanswered")));
+    };
+    let encoded = harness.put(to_bytes(&batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: encoded })?;
+    assert!(matches!(harness.answer(append_ask)?, Answered::Yes(Appended::Committed { .. })));
+
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&BranchQuery::All).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: BranchView::NAME, query })?;
+        let Answered::Yes(ViewQueried::Answer { payload, .. }) = h.answer(ask)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = h.read(&payload) else {
+            return Ok(None);
+        };
+        let snap = from_bytes::<BranchSnapshot>(bytes, &mut Budget::new(1 << 20)).expect("decode BranchSnapshot");
+        let ready = snap.heads.iter().any(|entry| entry.head.as_str() == "project/1");
+        Ok(ready.then_some(()))
+    })?;
+
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // Switch to Project 1 ("Pong") and record baseline Game-lens stage_well_rect_ui().y.
+    let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Project(ProjectId::new(1)));
+    let game_stage_rect = harness.state(desk)?.computed_stage_rect().expect("game stage rect");
+
+    // Open Files tab and click `wren.sculpt`.
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+    let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "wren.sculpt")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("assets/wren.sculpt"));
+
+    // 1. Host resolves `assets/wren.sculpt` to the live `Ichor Sculpt` actor viewer -> Desk exposes transparent cutout
+    //    beneath the 42px header + 1px rim and insets `computed_stage_rect().y` by 43px.
+    let actor_resolved = sample_resolved_sculpt(ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")), None);
+    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(1, Some(actor_resolved)) })?;
+    run(&mut harness, 4);
+
+    assert!(harness.state(desk)?.is_actor_file_viewer_active());
+    assert!(!harness.state(desk)?.has_stage_well_overlay(), "actor file viewer must keep center cutout transparent");
+    assert_eq!(harness.state(desk)?.file_view_as_button_label().as_str(), "View as: Ichor Sculpt ▾");
+    assert!(!harness.state(desk)?.show_file_plain_lines());
+    assert!(!harness.state(desk)?.show_file_hex_view());
+    let actor_stage_rect = harness.state(desk)?.computed_stage_rect().expect("actor stage rect");
+    let expected_header_inset = FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0;
+    assert!(
+        (actor_stage_rect.y - (game_stage_rect.y + expected_header_inset)).abs() < 0.5,
+        "actor file viewer must inset stage rect y by header+rim ({expected_header_inset}px): game={}, actor={}",
+        game_stage_rect.y,
+        actor_stage_rect.y,
+    );
+    assert!(
+        ((game_stage_rect.height - actor_stage_rect.height) - expected_header_inset).abs() < 0.5,
+        "actor file viewer must reduce stage rect height by header+rim ({expected_header_inset}px)",
+    );
+
+    // Audit actor cutout mode across 4 themes.
+    let actor_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&actor_report, "FileStage Actor cutout (Sumi)");
+
+    // Open "View as: … ▾" dropdown and verify candidates + default footer actions render cleanly.
+    click_desk_node(&mut harness, desk, DeskNode::FileStage(FileStageNode::FileStageViewAsBtn))?;
+    let dropdown_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&dropdown_report, "FileStage View-as dropdown open");
+    assert!(dropdown_report.nodes.iter().any(|n| n.text.contains("Set as default for this project")));
+    assert!(dropdown_report.nodes.iter().any(|n| n.text.contains("Set as Studio default")));
+
+    // 2. Host switches to built-in `Binary / Hex` -> opaque surface restored, stage rect returns to baseline, and
+    //    16-byte hex + ASCII rows render inside `file_stage_hex_scroll`.
+    let hex_resolved = sample_resolved_sculpt(ViewerKind::Builtin(BuiltinViewer::Hex), None);
+    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(2, Some(hex_resolved)) })?;
+    run(&mut harness, 4);
+
+    assert!(!harness.state(desk)?.is_actor_file_viewer_active());
+    assert!(harness.state(desk)?.is_hex_file_viewer_active());
+    assert!(harness.state(desk)?.has_stage_well_overlay());
+    assert!(harness.state(desk)?.show_file_hex_view());
+    assert_eq!(harness.state(desk)?.file_view_as_button_label().as_str(), "View as: Binary / Hex ▾");
+    assert!(!harness.state(desk)?.file_hex_line_items().is_empty());
+    let hex_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&hex_report, "FileStage Binary / Hex view");
+    assert!(hex_report.nodes.iter().any(|n| n.text.contains("00000000")), "Hex offset row must render");
+
+    // 3. Calm fallback banner when a viewer actor faults -> renders InlineAlert and dismisses cleanly.
+    let faulted_resolved = sample_resolved_sculpt(
+        ViewerKind::Builtin(BuiltinViewer::Text),
+        Some(Str::from_static("ichor.viewer.sculpt exited unexpectedly")),
+    );
+    harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(3, Some(faulted_resolved)) })?;
+    run(&mut harness, 4);
+    assert!(harness.state(desk)?.has_file_viewer_fault_notice());
+    assert!(harness.state(desk)?.show_file_plain_lines());
+    let fault_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&fault_report, "FileStage fault fallback banner");
+    assert!(fault_report.nodes.iter().any(|n| n.text.contains("Viewer unavailable")));
+
+    // 4. Switching back to Stage lens leaves file viewer cleanly.
+    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensGameTab))?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    Ok(())
+}

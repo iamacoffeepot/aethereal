@@ -272,17 +272,23 @@ impl Desk {
 
     #[must_use]
     pub fn show_file_markdown_toggle(&self) -> bool {
-        self.file_has_open_file() && self.file_is_markdown()
+        self.file_has_open_file()
+            && self.file_is_markdown()
+            && !self.is_actor_file_viewer_active()
+            && !self.is_hex_file_viewer_active()
     }
 
     #[must_use]
     pub fn show_file_markdown_rendered(&self) -> bool {
-        self.file_has_open_file() && self.file_is_markdown() && self.file_markdown_rendered
+        self.show_file_markdown_toggle() && self.file_markdown_rendered
     }
 
     #[must_use]
     pub fn show_file_plain_lines(&self) -> bool {
-        self.file_has_open_file() && !(self.file_is_markdown() && self.file_markdown_rendered)
+        self.file_has_open_file()
+            && !self.is_actor_file_viewer_active()
+            && !self.is_hex_file_viewer_active()
+            && !(self.file_is_markdown() && self.file_markdown_rendered)
     }
 
     #[must_use]
@@ -692,12 +698,23 @@ impl Desk {
     /// Closes `tab_id` on the active project, focusing its adjacent neighbor or returning to Stage/Canvas if none left.
     pub fn close_file_tab_impl(&mut self, tab_id: OpenFileTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let project = self.active_stage_id();
+        let closed_path = self
+            .drawer_cache
+            .project_open_files
+            .tabs_for_project(project)
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.path.clone());
         let was_active = self.drawer_cache.project_open_files.active_tab_id(project) == Some(tab_id);
         let next_active = self.drawer_cache.project_open_files.close_tab(project, tab_id);
         self.sync_active_file_tab_projection();
+        if let Some(path) = closed_path {
+            self.notify_viewer_close_file(project, path.as_str(), turn)?;
+        }
         if next_active.is_none() && self.active_lens == StageLens::File {
             self.set_active_lens(StageLens::Game, turn)?;
         } else if was_active && self.active_lens == StageLens::File {
+            self.notify_viewer_open_active_file(turn)?;
             if let Some(line) = self.active_open_file_tab().and_then(|tab| tab.active_line) {
                 let line_idx = line.saturating_sub(1);
                 self.ui.jump(

@@ -15,7 +15,7 @@ pub const SETTINGS_MODAL_HEIGHT_PIXELS: f32 = 560.0;
 /// Fixed logical width of the Settings modal left navigation rail.
 pub const SETTINGS_NAV_RAIL_WIDTH_PIXELS: f32 = 172.0;
 
-fn hover_tint(theme: WorkbenchTheme) -> Colour {
+pub(super) fn hover_tint(theme: WorkbenchTheme) -> Colour {
     let ink = chrome(theme).ink_primary;
     if matches!(theme, WorkbenchTheme::Washi) {
         Colour { alpha: 0.06, ..ink }
@@ -24,7 +24,7 @@ fn hover_tint(theme: WorkbenchTheme) -> Colour {
     }
 }
 
-fn press_tint(theme: WorkbenchTheme) -> Colour {
+pub(super) fn press_tint(theme: WorkbenchTheme) -> Colour {
     let ink = chrome(theme).ink_primary;
     if matches!(theme, WorkbenchTheme::Washi) {
         Colour { alpha: 0.11, ..ink }

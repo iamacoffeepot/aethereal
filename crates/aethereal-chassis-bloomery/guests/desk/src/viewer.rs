@@ -1,0 +1,547 @@
+//! Desk-side file viewer view-models, `"View as: … ▾"` dropdown actions, built-in `Binary / Hex` formatting, and
+//! `Settings -> File Viewers` projection (Bloomery ADR-0007 Phase 1b).
+
+use crate::Desk;
+use crate::desk_state::SettingsTab;
+use aethereal_actor::{Fault, Turn};
+use aethereal_bloomery_journal::{HeadRef, StageId};
+use aethereal_bloomery_stage::{
+    BuiltinViewer, PaneId, ResolvedFileViewer, StageBusCommand, StageViewerAction, ViewerCandidate, ViewerDefaultScope,
+    ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+};
+use aethereal_bloomery_tree::TreePath;
+use aethereal_data::{Str, text};
+
+/// Maximum bytes rendered in the built-in `Binary / Hex` fallback view (64 KiB = 4,096 rows of 16 bytes) so huge
+/// files remain smooth inside Desk's virtualized scroll list.
+const MAX_HEX_PREVIEW_BYTES: usize = 64 * 1024;
+
+/// One row inside the `"View as: … ▾"` dropdown in `file_stage_header`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerMenuCandidateItem {
+    pub id: u64,
+    pub label: Str,
+    pub active: bool,
+}
+
+/// One configured matcher-to-viewer default row in `Settings -> File Viewers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerDefaultRowItem {
+    pub id: u64,
+    pub scope_label: Str,
+    pub matcher_label: Str,
+    pub viewer_label: Str,
+}
+
+/// One registered viewer card row in `Settings -> File Viewers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredViewerRowItem {
+    pub id: u64,
+    pub label: Str,
+    pub actor_kind: Str,
+    pub origin_label: Str,
+    pub matchers_label: Str,
+    pub probe_pin_label: Str,
+}
+
+/// One 16-byte line rendered by the instant built-in `Binary / Hex` viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HexDumpLineItem {
+    pub number: u64,
+    pub offset: Str,
+    pub hex: Str,
+    pub ascii: Str,
+}
+
+/// Formats one typed [`ViewerMatcher`] for Settings and dropdown descriptions.
+#[must_use]
+pub fn format_viewer_matcher(matcher: &ViewerMatcher) -> Str {
+    match matcher {
+        ViewerMatcher::Kind(key) => {
+            let b = key.plain_bytes();
+            text!(
+                "Kind ({:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x})",
+                b[0],
+                b[1],
+                b[2],
+                b[3],
+                b[4],
+                b[5],
+                b[6],
+                b[7]
+            )
+        }
+        ViewerMatcher::AssetBundle(bundle) => text!("Bundle: {}", bundle.as_str()),
+        ViewerMatcher::Extension(ext) => text!("*.{}", ext.as_str()),
+    }
+}
+
+/// Formats one [`ViewerKind`] into its human-readable label using registered `specs` when available.
+#[must_use]
+pub fn format_viewer_kind(kind: &ViewerKind, specs: &[ViewerSpec]) -> Str {
+    match kind {
+        ViewerKind::Builtin(builtin) => Str::from_static(builtin.label()),
+        ViewerKind::Actor(actor_kind) => specs
+            .iter()
+            .find(|spec| spec.actor_kind == *actor_kind)
+            .map_or_else(|| Str::copy_str(actor_kind.as_str()), |spec| spec.label.clone()),
+    }
+}
+
+/// Formats a [`ViewerDefaultScope`] badge (`Studio` or `Project #N`).
+#[must_use]
+pub fn format_viewer_scope(scope: ViewerDefaultScope) -> Str {
+    match scope {
+        ViewerDefaultScope::Studio => Str::from_static("Studio"),
+        ViewerDefaultScope::Project(project) => text!("Project #{}", project.number()),
+    }
+}
+
+/// Builds 16-byte hex + ASCII rows from loaded file lines for the instant built-in `Binary / Hex` view.
+#[must_use]
+pub fn format_hex_dump_lines(lines: &[Str]) -> Vec<HexDumpLineItem> {
+    let mut raw = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if raw.len() >= MAX_HEX_PREVIEW_BYTES {
+            break;
+        }
+        let remaining = MAX_HEX_PREVIEW_BYTES.saturating_sub(raw.len());
+        let bytes = line.as_str().as_bytes();
+        let take = bytes.len().min(remaining);
+        raw.extend_from_slice(&bytes[..take]);
+        if idx + 1 < lines.len() && raw.len() < MAX_HEX_PREVIEW_BYTES {
+            raw.push(b'\n');
+        }
+    }
+
+    if raw.is_empty() {
+        return vec![HexDumpLineItem {
+            number: 0,
+            offset: Str::from_static("00000000"),
+            hex: Str::from_static("(empty)"),
+            ascii: Str::empty(),
+        }];
+    }
+
+    let mut rows = Vec::with_capacity(raw.len().div_ceil(16));
+    for (row_idx, chunk) in raw.chunks(16).enumerate() {
+        let offset_val = row_idx.saturating_mul(16);
+        let mut hex_buf = String::with_capacity(49);
+        let mut ascii_buf = String::with_capacity(16);
+        for i in 0..16 {
+            if i == 8 {
+                hex_buf.push(' ');
+            }
+            if let Some(&byte) = chunk.get(i) {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                hex_buf.push(char::from(HEX[usize::from(byte >> 4)]));
+                hex_buf.push(char::from(HEX[usize::from(byte & 0x0f)]));
+                hex_buf.push(' ');
+                let ch = if (0x20..=0x7e).contains(&byte) {
+                    char::from(byte)
+                } else {
+                    '.'
+                };
+                ascii_buf.push(ch);
+            } else {
+                hex_buf.push_str("   ");
+            }
+        }
+        rows.push(HexDumpLineItem {
+            number: u64::try_from(row_idx).unwrap_or(u64::MAX),
+            offset: text!("{offset_val:08x}"),
+            hex: Str::copy_str(hex_buf.trim_end()),
+            ascii: Str::copy_str(&ascii_buf),
+        });
+    }
+    rows
+}
+
+fn default_builtin_candidates() -> Vec<ViewerCandidate> {
+    vec![
+        ViewerCandidate {
+            kind: ViewerKind::Builtin(BuiltinViewer::Text),
+            label: Str::from_static(BuiltinViewer::Text.label()),
+            supports_probe_pin: false,
+        },
+        ViewerCandidate {
+            kind: ViewerKind::Builtin(BuiltinViewer::Hex),
+            label: Str::from_static(BuiltinViewer::Hex.label()),
+            supports_probe_pin: false,
+        },
+    ]
+}
+
+impl Desk {
+    /// Resolves a Merkle head ref name (from `Journal::ReadBranches`) to its typed [`HeadRef`] using known engine,
+    /// project, and agent heads before falling back to an explicit user [`HeadRef::Branch`].
+    #[must_use]
+    pub fn head_ref_for_file_branch(&self, branch: &str, stage: StageId) -> HeadRef {
+        let trimmed = branch.trim();
+        if trimmed.is_empty() {
+            return match stage {
+                StageId::Void => HeadRef::EngineMain,
+                StageId::Project(project) => HeadRef::Project(project),
+            };
+        }
+        if trimmed == HeadRef::EngineMain.to_ref_name().as_str() {
+            return HeadRef::EngineMain;
+        }
+        if trimmed == HeadRef::EngineDeployed.to_ref_name().as_str() {
+            return HeadRef::EngineDeployed;
+        }
+        if trimmed == HeadRef::EngineUpstream.to_ref_name().as_str() {
+            return HeadRef::EngineUpstream;
+        }
+        if let StageId::Project(project) = stage {
+            let candidate = HeadRef::Project(project);
+            if trimmed == candidate.to_ref_name().as_str() {
+                return candidate;
+            }
+        }
+        for project_info in &self.stage_hub.stages {
+            if let StageId::Project(project) = project_info.id {
+                let candidate = HeadRef::Project(project);
+                if trimmed == candidate.to_ref_name().as_str() {
+                    return candidate;
+                }
+            }
+        }
+        for agent in &self.stage_hub.agents {
+            if trimmed == agent.branch.to_ref_name().as_str() {
+                return agent.branch.clone();
+            }
+        }
+        HeadRef::Branch(Str::copy_str(trimmed.strip_prefix("branch/").unwrap_or(trimmed)))
+    }
+
+    /// Returns the host-resolved viewer state matching the currently focused open file tab, if any.
+    #[must_use]
+    pub fn active_resolved_file_viewer(&self) -> Option<&ResolvedFileViewer> {
+        let active_target = self.stage_hub.viewer.active_target.as_ref()?;
+        let active_tab = self.active_open_file_tab()?;
+        if active_target.stage == self.active_stage_id() && active_target.path.as_str() == active_tab.path.as_str() {
+            Some(active_target)
+        } else {
+            None
+        }
+    }
+
+    /// Currently active [`ViewerKind`] for the focused file tab (defaults to built-in `Text` while host resolution is
+    /// pending or unavailable).
+    #[must_use]
+    pub fn active_file_viewer_kind(&self) -> ViewerKind {
+        self.active_resolved_file_viewer()
+            .map_or(ViewerKind::Builtin(BuiltinViewer::Text), |resolved| resolved.selected.clone())
+    }
+
+    /// Whether the active center file tab is currently rendered by a live `CorkBoard` `Board`-layer viewer actor
+    /// underneath Desk's header bar and Markup Canvas.
+    #[must_use]
+    pub fn is_actor_file_viewer_active(&self) -> bool {
+        self.is_file_lens_active() && !self.active_file_viewer_kind().is_builtin()
+    }
+
+    /// Whether the active center file tab is currently rendered in Desk's built-in `Binary / Hex` view.
+    #[must_use]
+    pub fn is_hex_file_viewer_active(&self) -> bool {
+        self.is_file_lens_active() && self.active_file_viewer_kind() == ViewerKind::Builtin(BuiltinViewer::Hex)
+    }
+
+    /// Whether `FileStage` should render its built-in `Binary / Hex` scroll view.
+    #[must_use]
+    pub fn show_file_hex_view(&self) -> bool {
+        self.file_has_open_file() && self.is_hex_file_viewer_active()
+    }
+
+    /// Label shown on the quiet hairline `"View as: … ▾"` dropdown trigger in `file_stage_header`.
+    #[must_use]
+    pub fn file_view_as_button_label(&self) -> Str {
+        let selected = self.active_file_viewer_kind();
+        let name = if let Some(resolved) = self.active_resolved_file_viewer() {
+            resolved
+                .candidates
+                .iter()
+                .find(|candidate| candidate.kind == selected)
+                .map_or_else(|| format_viewer_kind(&selected, &self.stage_hub.viewer.registered), |c| c.label.clone())
+        } else {
+            format_viewer_kind(&selected, &self.stage_hub.viewer.registered)
+        };
+        text!("View as: {} ▾", name.as_str())
+    }
+
+    /// Ordered candidate list for the `"View as: … ▾"` dropdown menu.
+    #[must_use]
+    pub fn file_view_as_candidates(&self) -> Vec<ViewerMenuCandidateItem> {
+        let selected = self.active_file_viewer_kind();
+        let source: Vec<ViewerCandidate> = self
+            .active_resolved_file_viewer()
+            .filter(|resolved| !resolved.candidates.is_empty())
+            .map_or_else(default_builtin_candidates, |resolved| resolved.candidates.clone());
+        source
+            .into_iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let active = candidate.kind == selected;
+                let label = if active {
+                    text!("✓ {}", candidate.label.as_str())
+                } else {
+                    candidate.label
+                };
+                ViewerMenuCandidateItem { id: u64::try_from(index).unwrap_or(u64::MAX), label, active }
+            })
+            .collect()
+    }
+
+    /// Most specific detected [`ViewerMatcher`] for the active file (used by the `"Set as default"` dropdown actions).
+    #[must_use]
+    fn primary_active_file_matcher(&self) -> Option<ViewerMatcher> {
+        self.active_resolved_file_viewer().and_then(|resolved| resolved.detected_matchers.first().cloned())
+    }
+
+    /// Whether `"Set as default for this project"` should be shown in the `"View as: … ▾"` dropdown footer.
+    #[must_use]
+    pub fn can_set_project_viewer_default(&self) -> bool {
+        self.active_stage_id().project().is_some() && self.primary_active_file_matcher().is_some()
+    }
+
+    /// Whether `"Set as Studio default"` should be shown in the `"View as: … ▾"` dropdown footer.
+    #[must_use]
+    pub fn can_set_studio_viewer_default(&self) -> bool {
+        self.primary_active_file_matcher().is_some()
+    }
+
+    /// Whether the active file viewer surfaced a calm fallback notice (for example after a viewer actor faulted or was
+    /// refused by `CorkBoard`).
+    #[must_use]
+    pub fn has_file_viewer_fault_notice(&self) -> bool {
+        self.active_resolved_file_viewer().and_then(|resolved| resolved.fault_notice.as_ref()).is_some()
+    }
+
+    /// Fallback notice text for the active file viewer.
+    #[must_use]
+    pub fn file_viewer_fault_notice(&self) -> Str {
+        self.active_resolved_file_viewer().and_then(|resolved| resolved.fault_notice.clone()).unwrap_or_default()
+    }
+
+    /// Projected 16-byte rows for the built-in `Binary / Hex` file viewer.
+    #[must_use]
+    pub fn file_hex_line_items(&self) -> Vec<HexDumpLineItem> {
+        if !self.show_file_hex_view() {
+            return Vec::new();
+        }
+        let lines = self.active_open_file_tab().map_or(self.file_open_lines.as_slice(), |tab| tab.lines.as_slice());
+        format_hex_dump_lines(lines)
+    }
+
+    /// Notifies host `ViewerBridge` that the currently focused open file tab is active in `PaneId::PRIMARY`.
+    pub fn notify_viewer_open_active_file(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(tab) = self.active_open_file_tab().cloned() else {
+            return Ok(());
+        };
+        if tab.diff_mode.is_diff() {
+            return self.notify_viewer_deactivate(turn);
+        }
+        let Ok(path) = TreePath::parse(tab.path.as_str()) else {
+            return Ok(());
+        };
+        let stage = self.active_stage_id();
+        let head = self.head_ref_for_file_branch(tab.branch.as_str(), stage);
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::OpenFile { pane: PaneId::PRIMARY, stage, head, path }),
+            turn,
+        )
+    }
+
+    /// Notifies host `ViewerBridge` that one open file tab was closed so unused warm viewer slots unpin cleanly.
+    pub fn notify_viewer_close_file(
+        &mut self,
+        stage: StageId,
+        raw_path: &str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Ok(path) = TreePath::parse(raw_path) else {
+            return Ok(());
+        };
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::CloseFile { pane: PaneId::PRIMARY, stage, path }),
+            turn,
+        )
+    }
+
+    /// Suspends the active file viewer in `PaneId::PRIMARY` (for example when switching back to the `Stage` tab).
+    pub fn notify_viewer_deactivate(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::DeactivatePane { pane: PaneId::PRIMARY }),
+            turn,
+        )
+    }
+
+    /// Whether `Settings -> File Viewers` is the active Settings modal tab.
+    #[must_use]
+    pub const fn is_settings_tab_file_viewers(&self) -> bool {
+        matches!(self.settings_tab, SettingsTab::FileViewers)
+    }
+
+    /// Whether at least one per-project or Studio default viewer association is configured.
+    #[must_use]
+    pub fn has_viewer_defaults(&self) -> bool {
+        !self.stage_hub.viewer.defaults.is_empty()
+    }
+
+    /// Whether at least one custom actor viewer is registered.
+    #[must_use]
+    pub fn has_registered_viewers(&self) -> bool {
+        !self.stage_hub.viewer.registered.is_empty()
+    }
+
+    /// Count badge shown beside `File Viewers` in the Settings nav rail when custom viewers are registered.
+    #[must_use]
+    pub fn settings_viewer_count_label(&self) -> Str {
+        text!("{}", self.stage_hub.viewer.registered.len())
+    }
+
+    /// Projected configured defaults table rows for `Settings -> File Viewers`.
+    #[must_use]
+    pub fn viewer_default_rows(&self) -> Vec<ViewerDefaultRowItem> {
+        let specs = &self.stage_hub.viewer.registered;
+        self.stage_hub
+            .viewer
+            .defaults
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| ViewerDefaultRowItem {
+                id: u64::try_from(index).unwrap_or(u64::MAX),
+                scope_label: format_viewer_scope(entry.scope),
+                matcher_label: format_viewer_matcher(&entry.matcher),
+                viewer_label: format_viewer_kind(&entry.viewer, specs),
+            })
+            .collect()
+    }
+
+    /// Projected registered actor viewers for `Settings -> File Viewers`.
+    #[must_use]
+    pub fn registered_viewer_rows(&self) -> Vec<RegisteredViewerRowItem> {
+        self.stage_hub
+            .viewer
+            .registered
+            .iter()
+            .enumerate()
+            .map(|(index, spec)| {
+                let origin_label = match spec.origin {
+                    ViewerOrigin::Studio => Str::from_static("Studio"),
+                    ViewerOrigin::Project(project) => text!("Project #{}", project.number()),
+                };
+                let matchers_joined: Vec<String> =
+                    spec.matchers.iter().map(|matcher| String::from(format_viewer_matcher(matcher).as_str())).collect();
+                let probe_pin_label = if spec.supports_probe_pin {
+                    Str::from_static("Semantic :pin_N:")
+                } else {
+                    Str::from_static("2D :pin_N:")
+                };
+                RegisteredViewerRowItem {
+                    id: u64::try_from(index).unwrap_or(u64::MAX),
+                    label: spec.label.clone(),
+                    actor_kind: Str::copy_str(spec.actor_kind.as_str()),
+                    origin_label,
+                    matchers_label: Str::copy_str(&matchers_joined.join(" · ")),
+                    probe_pin_label,
+                }
+            })
+            .collect()
+    }
+}
+
+#[aethereal_ui::events]
+impl Desk {
+    /// Handles choosing one candidate row from the `"View as: … ▾"` dropdown.
+    pub fn select_file_viewer_candidate(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(tab) = self.active_open_file_tab().cloned() else {
+            return Ok(());
+        };
+        let Ok(path) = TreePath::parse(tab.path.as_str()) else {
+            return Ok(());
+        };
+        let candidates: Vec<ViewerCandidate> = self
+            .active_resolved_file_viewer()
+            .filter(|resolved| !resolved.candidates.is_empty())
+            .map_or_else(default_builtin_candidates, |resolved| resolved.candidates.clone());
+        let Some(chosen) = candidates.get(idx) else {
+            return Ok(());
+        };
+        let stage = self.active_stage_id();
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::SelectViewer {
+                pane: PaneId::PRIMARY,
+                stage,
+                path,
+                viewer: chosen.kind.clone(),
+            }),
+            turn,
+        )
+    }
+
+    /// Sets the currently active file viewer as the per-project default for this file's primary matcher.
+    pub fn set_active_viewer_project_default(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(project) = self.active_stage_id().project() else {
+            return Ok(());
+        };
+        let Some(matcher) = self.primary_active_file_matcher() else {
+            return Ok(());
+        };
+        let viewer = self.active_file_viewer_kind();
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::SetDefault {
+                scope: ViewerDefaultScope::Project(project),
+                matcher,
+                viewer,
+            }),
+            turn,
+        )
+    }
+
+    /// Sets the currently active file viewer as the Studio-wide default for this file's primary matcher.
+    pub fn set_active_viewer_studio_default(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(matcher) = self.primary_active_file_matcher() else {
+            return Ok(());
+        };
+        let viewer = self.active_file_viewer_kind();
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::SetDefault {
+                scope: ViewerDefaultScope::Studio,
+                matcher,
+                viewer,
+            }),
+            turn,
+        )
+    }
+
+    /// Switches the Settings modal to the `File Viewers` tab.
+    pub fn select_settings_tab_file_viewers(&mut self) {
+        self.settings_tab = SettingsTab::FileViewers;
+    }
+
+    /// Clears the default viewer association at `index` inside `Settings -> File Viewers`.
+    pub fn clear_viewer_default_at(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(entry) = self.stage_hub.viewer.defaults.get(idx).cloned() else {
+            return Ok(());
+        };
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::ClearDefault { scope: entry.scope, matcher: entry.matcher }),
+            turn,
+        )
+    }
+
+    /// Dismisses the active file viewer's fallback notice banner locally.
+    pub fn dismiss_file_viewer_fault_notice(&mut self) {
+        if let Some(active) = self.stage_hub.viewer.active_target.as_mut() {
+            active.fault_notice = None;
+        }
+    }
+}

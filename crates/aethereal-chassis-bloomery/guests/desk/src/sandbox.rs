@@ -7,11 +7,12 @@
 use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
-    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, HeadRef, MergeStatus, PatchDiffStats, ProjectId, QueuedPatch, ReadStageSnapshot,
-    StageAction, StageAgentApplyOutcome, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageState,
-    SteeringCadence, TrajectoryPhase, WorkerJob, WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
-    apply_stage_swarm_action,
+    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, BuiltinViewer,
+    CostEntrySummary, CostProofTier, CostSummary, FileExtension, HeadRef, MergeStatus, PatchDiffStats, ProjectId,
+    QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus, StageBusCommand,
+    StageHubSnapshot, StageId, StageState, StageViewerAction, SteeringCadence, TrajectoryPhase, ViewerCandidate,
+    ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob, WorkerPhase, apply_stage_agent_action,
+    apply_stage_git_action, apply_stage_swarm_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -241,8 +242,92 @@ impl Desk {
             | StageBusCommand::SetThemeDark(_)
             | StageBusCommand::SetBackdropVisible(_)
             | StageBusCommand::DismissStageUpgrade(_)
-            | StageBusCommand::RefreshStorageStats
-            | StageBusCommand::Viewer(_) => {}
+            | StageBusCommand::RefreshStorageStats => {}
+            StageBusCommand::Viewer(action) => self.apply_sandbox_viewer_action(action),
+        }
+    }
+
+    fn apply_sandbox_viewer_action(&mut self, action: &StageViewerAction) {
+        match action {
+            StageViewerAction::OpenFile { pane, stage, head, path } => {
+                let mut detected_matchers = Vec::new();
+                if let Some(ext) = FileExtension::from_path(path) {
+                    detected_matchers.push(ViewerMatcher::Extension(ext));
+                }
+                let mut candidates = Vec::new();
+                for spec in &self.stage_hub.viewer.registered {
+                    if spec.matchers.iter().any(|matcher| detected_matchers.contains(matcher)) {
+                        candidates.push(ViewerCandidate {
+                            kind: ViewerKind::Actor(spec.actor_kind.clone()),
+                            label: spec.label.clone(),
+                            supports_probe_pin: spec.supports_probe_pin,
+                        });
+                    }
+                }
+                candidates.push(ViewerCandidate {
+                    kind: ViewerKind::Builtin(BuiltinViewer::Text),
+                    label: Str::from_static(BuiltinViewer::Text.label()),
+                    supports_probe_pin: false,
+                });
+                candidates.push(ViewerCandidate {
+                    kind: ViewerKind::Builtin(BuiltinViewer::Hex),
+                    label: Str::from_static(BuiltinViewer::Hex.label()),
+                    supports_probe_pin: false,
+                });
+                let selected =
+                    candidates.first().map_or(ViewerKind::Builtin(BuiltinViewer::Text), |first| first.kind.clone());
+                self.stage_hub.viewer.active_target = Some(ResolvedFileViewer {
+                    pane: *pane,
+                    stage: *stage,
+                    head: head.clone(),
+                    path: path.clone(),
+                    selected,
+                    detected_matchers,
+                    candidates,
+                    fault_notice: None,
+                });
+            }
+            StageViewerAction::SelectViewer { pane, stage, path, viewer } => {
+                if let Some(active) = self.stage_hub.viewer.active_target.as_mut() {
+                    if active.pane == *pane && active.stage == *stage && active.path == *path {
+                        active.selected = viewer.clone();
+                        active.fault_notice = None;
+                    }
+                }
+            }
+            StageViewerAction::SetDefault { scope, matcher, viewer } => {
+                self.stage_hub.viewer.defaults.retain(|entry| !(entry.scope == *scope && entry.matcher == *matcher));
+                self.stage_hub.viewer.defaults.push(ViewerDefaultEntry {
+                    scope: *scope,
+                    matcher: matcher.clone(),
+                    viewer: viewer.clone(),
+                });
+            }
+            StageViewerAction::ClearDefault { scope, matcher } => {
+                self.stage_hub.viewer.defaults.retain(|entry| !(entry.scope == *scope && entry.matcher == *matcher));
+            }
+            StageViewerAction::CloseFile { pane, stage, path } => {
+                if self
+                    .stage_hub
+                    .viewer
+                    .active_target
+                    .as_ref()
+                    .is_some_and(|active| active.pane == *pane && active.stage == *stage && active.path == *path)
+                {
+                    self.stage_hub.viewer.active_target = None;
+                }
+            }
+            StageViewerAction::DeactivatePane { pane } => {
+                if self.stage_hub.viewer.active_target.as_ref().is_some_and(|active| active.pane == *pane) {
+                    self.stage_hub.viewer.active_target = None;
+                }
+            }
+            StageViewerAction::RegisterSpecs { specs } => {
+                for spec in specs {
+                    self.stage_hub.viewer.registered.retain(|existing| existing.actor_kind != spec.actor_kind);
+                    self.stage_hub.viewer.registered.push(spec.clone());
+                }
+            }
         }
     }
 

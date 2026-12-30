@@ -27,6 +27,7 @@ mod storage;
 mod swarm;
 mod upgrade;
 mod view;
+pub mod viewer;
 mod xray;
 
 use aethereal_bloomery_desk_ui::review::ReviewDiffRow;
@@ -74,9 +75,10 @@ pub use upgrade::{
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
-    ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SwarmPaneNode, SwarmStageNode,
-    TitlebarNode,
+    ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode,
+    SwarmPaneNode, SwarmStageNode, TitlebarNode,
 };
+pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};

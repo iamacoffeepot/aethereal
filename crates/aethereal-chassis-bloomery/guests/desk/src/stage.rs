@@ -34,7 +34,7 @@ impl Desk {
         self.show_review_diff_surface()
             || self.show_agent_stage_surface()
             || self.show_history_stage_surface()
-            || self.show_file_stage_surface()
+            || (self.show_file_stage_surface() && !self.is_actor_file_viewer_active())
             || self.show_swarm_stage_surface()
     }
 
@@ -303,9 +303,15 @@ impl Desk {
             || self.has_open_file_tab()
     }
 
-    /// Switches [`Desk::active_lens`] and updates backdrop visibility accordingly.
+    /// Switches [`Desk::active_lens`], coordinating file-viewer activation/suspension and backdrop visibility.
     pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let was_file = self.active_lens == StageLens::File;
         self.active_lens = next;
+        if was_file && next != StageLens::File {
+            self.notify_viewer_deactivate(turn)?;
+        } else if next == StageLens::File {
+            self.notify_viewer_open_active_file(turn)?;
+        }
         self.sync_backdrop_visibility(turn)
     }
 
@@ -663,7 +669,7 @@ impl Desk {
             self.pen_preview.clear();
             self.tool = super::ToolMode::None;
             self.xray_leave();
-            self.active_lens = StageLens::Game;
+            self.set_active_lens(StageLens::Game, turn)?;
             self.sync_files_for_stage_switch(prev_stage, target, turn)?;
             if let Some(patch_id) = self.open_review.patch_id() {
                 let patch_matches =
