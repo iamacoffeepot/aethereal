@@ -19,8 +19,13 @@ pub enum LogLevel {
 /// Asks for what the actor at `actor` logged, live or ended: its entries numbered `since` and after, its lines at
 /// `level` and above and every entry that is not a line, those whose text holds `contains`, at most `most` of them.
 /// The tool reads a field left out as its fallback, which the field's doc names.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.tools.read_log")]
+#[tool(
+    name = "actor_logs",
+    output = ActorLog,
+    doc = "Reads what one actor logged, live or ended. It reads the actor at `actor` (its path): its entries numbered `since` and after (the oldest kept when left out), oldest first; lines at `level` and above (info when left out) and every fault, drop, or unread mail; those whose text holds `contains` (every entry when left out); at most `most` (100 when left out), in an answer of at most 262144 bytes. Ask again from `next` to go on; `skipped` counts entries that had left the log.",
+)]
 pub struct ReadLog {
     /// The path of the actor whose log is read.
     #[flag(position)]
@@ -82,8 +87,13 @@ pub enum LoggedEntry {
 /// Asks for what every actor logged, live or ended, from the step `since` on: its lines at `level` and above, a fault
 /// at `Error`, a drop or mail that did not read at `Warn`; those whose text holds `contains`; at most `most` of them.
 /// The tool reads a field left out as its fallback, which the field's doc names.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.tools.read_recent")]
+#[tool(
+    name = "read_recent",
+    output = RecentLog,
+    doc = "Reads what every actor logged, live or ended, with no path needed. It reads entries from the step `since` on (all the engine keeps when left out), merged by step, oldest first, each with its actor's path, level, and step; lines at `level` and above (info when left out), a fault at Error, a drop or unread mail at Warn; those whose text holds `contains` (every entry when left out); at most `most` (100 when left out), in an answer of at most 262144 bytes. Ask again from `next` to go on; `left` counts entries that had left the log, and `cut` those of one step too many for an answer.",
+)]
 pub struct ReadRecent {
     /// The first step whose entries are read, the answer's `next` to go on: none for all the engine keeps.
     #[flag]
@@ -139,30 +149,4 @@ impl LoggedEntry {
             | Self::Unread(text) => text,
         }
     }
-}
-
-/// `actor_logs`. The numbers its description names are the worker's: the most entries a read answers when it names no
-/// `most`, and the most bytes one answer is written in, which a test holds it to.
-impl ToolSpec for ReadLog {
-    const NAME: &'static str = "actor_logs";
-    const DOC: &'static str = "Reads what one actor logged, live or ended. It reads the actor at `actor` (its path): \
-        its entries numbered `since` and after (the oldest kept when left out), oldest first; lines at `level` and \
-        above (info when left out) and every fault, drop, or unread mail; those whose text holds `contains` (every \
-        entry when left out); at most `most` (100 when left out), in an answer of at most 262144 bytes. Ask again \
-        from `next` to go on; `skipped` counts entries that had left the log.";
-    type Input = Self;
-    type Output = ActorLog;
-}
-
-/// `read_recent`. The numbers its description names are the worker's, as `actor_logs`'s are.
-impl ToolSpec for ReadRecent {
-    const NAME: &'static str = "read_recent";
-    const DOC: &'static str = "Reads what every actor logged, live or ended, with no path needed. It reads entries \
-        from the step `since` on (all the engine keeps when left out), merged by step, oldest first, each with its \
-        actor's path, level, and step; lines at `level` and above (info when left out), a fault at Error, a drop or \
-        unread mail at Warn; those whose text holds `contains` (every entry when left out); at most `most` (100 when \
-        left out), in an answer of at most 262144 bytes. Ask again from `next` to go on; `left` counts entries that \
-        had left the log, and `cut` those of one step too many for an answer.";
-    type Input = Self;
-    type Output = RecentLog;
 }

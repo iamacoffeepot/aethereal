@@ -1,16 +1,15 @@
 //! The worker of `recent_stalls`, `RecentStallsTool`, which reads frozen stall snapshots as the step began.
 
 use super::logs::spoken_name;
-use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use crate::{Call, Called, ToolError, ToolSpec, tools};
 use crate::{
     DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallDetail, StallEntry, StallHopEntry, StallOrder,
     StallTurnEntry,
 };
 use aethereal_actor::{
-    ActorRef, Anywhere, Fault, MOST_STALLS, ProtocolRef, RecentStalls, StallHop, StallReport, StallSnapshot, StallTurn,
-    Turn, actor,
+    Anywhere, Fault, MOST_STALLS, RecentStalls, StallHop, StallReport, StallSnapshot, StallTurn, Turn, actor,
 };
-use aethereal_data::{Budget, Plain, from_bytes, text, to_bytes};
+use aethereal_data::{Plain, text};
 
 /// The most bytes reading an input may take. It holds optional filter/order/detail flags.
 const INPUT_BYTES: usize = 1024;
@@ -130,40 +129,38 @@ impl RecentStallsTool {
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        let read = match from_bytes::<ReadRecentStalls>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
-            Ok(read) => read,
-            Err(fault) => {
-                return Ok(Called::Refused(text!("the input of `{}`: {fault}", ReadRecentStalls::NAME)));
-            }
-        };
+        self.dispatch_tool(&call, turn)
+    }
+}
+
+#[tools(host, flagged)]
+impl RecentStallsTool {
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn recent_stalls(
+        &mut self,
+        read: ReadRecentStalls,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<RecentStallsReport, ToolError> {
         let RecentStalls::Read(report) = turn.recent_stalls() else {
-            return Ok(Called::Refused(text!("`{}` runs where no engine's stalls are read", ReadRecentStalls::NAME)));
+            return Err(ToolError::refused(text!(
+                "`{}` runs where no engine's stalls are read",
+                ReadRecentStalls::NAME
+            )));
         };
         let order = read.order.unwrap_or(StallOrder::Recent);
         let detail = read.detail.unwrap_or(StallDetail::Summary);
         let most =
             read.most.map_or(DEFAULT_STALLS, |most| usize::try_from(most).unwrap_or(MOST_STALLS).min(MOST_STALLS));
         let min_nanos = u64::from(read.min_millis.unwrap_or(0)).saturating_mul(NANOS_PER_MILLIS);
-        let answer = RecentStallsReport::of(report, order, detail, most, min_nanos);
 
-        Ok(Called::output(turn, to_bytes(&answer)?))
-    }
-}
-
-impl Tool for RecentStallsTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<ReadRecentStalls>()]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+        Ok(RecentStallsReport::of(report, order, detail, most, min_nanos))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CommandLine, FlagsFault};
+    use crate::{CommandLine, FlagsFault, Tool};
 
     #[test]
     fn every_sheet_s_flags_fit_its_input() {

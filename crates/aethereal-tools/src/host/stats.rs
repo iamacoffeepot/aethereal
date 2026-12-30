@@ -2,11 +2,9 @@
 
 use super::logs::spoken_name;
 use crate::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
-use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use aethereal_actor::{
-    ActorRef, Against, Anywhere, EngineStats, Fault, Figures, LARGEST, Process, ProtocolRef, Turn, actor,
-};
-use aethereal_data::{Budget, Plain, from_bytes, text, to_bytes};
+use crate::{Call, Called, ToolError, ToolSpec, tools};
+use aethereal_actor::{Against, Anywhere, EngineStats, Fault, Figures, LARGEST, Process, Turn, actor};
+use aethereal_data::{Plain, text};
 /// The most bytes reading an input may take. It holds one number.
 const INPUT_BYTES: usize = 1024;
 
@@ -72,36 +70,30 @@ impl EngineStatsTool {
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        let read = match from_bytes::<ReadEngineStats>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
-            Ok(read) => read,
-            Err(fault) => {
-                return Ok(Called::Refused(text!("the input of `{}`: {fault}", ReadEngineStats::NAME)));
-            }
-        };
-        let EngineStats::Read(figures) = turn.engine_stats() else {
-            return Ok(Called::Refused(text!("`{}` runs where no engine's figures are read", ReadEngineStats::NAME)));
-        };
-        let most = read.most.map_or(LARGEST, |most| usize::try_from(most).unwrap_or(usize::MAX));
-        let answer = EngineFigures::of(figures, most);
-
-        Ok(Called::output(turn, to_bytes(&answer)?))
+        self.dispatch_tool(&call, turn)
     }
 }
 
-impl Tool for EngineStatsTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<ReadEngineStats>()]
-    }
+#[tools(host, flagged)]
+impl EngineStatsTool {
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn engine_stats(&mut self, read: ReadEngineStats, turn: &mut Turn<'_, Self>) -> Result<EngineFigures, ToolError> {
+        let EngineStats::Read(figures) = turn.engine_stats() else {
+            return Err(ToolError::refused(text!(
+                "`{}` runs where no engine's figures are read",
+                ReadEngineStats::NAME
+            )));
+        };
+        let most = read.most.map_or(LARGEST, |most| usize::try_from(most).unwrap_or(usize::MAX));
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+        Ok(EngineFigures::of(figures, most))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CommandLine, FlagsFault};
+    use crate::{CommandLine, FlagsFault, Tool};
 
     #[test]
     fn every_sheet_s_flags_fit_its_input() {

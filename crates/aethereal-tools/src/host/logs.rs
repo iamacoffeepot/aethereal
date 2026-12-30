@@ -1,9 +1,9 @@
 //! The worker of the engine's log tools, `LogsTool`, which reads the engine's log as the step began.
 
-use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use crate::{Call, Called, tools};
 use crate::{LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
-use aethereal_actor::{ActorName, ActorRef, Anywhere, Entry, Fault, Level, ProtocolRef, Recent, Turn, actor};
-use aethereal_data::{Bare, Budget, Encode, EncodeError, Plain, Str, Writer, from_bytes, text, to_bytes};
+use aethereal_actor::{ActorName, Anywhere, Entry, Fault, Level, Recent, Turn, actor};
+use aethereal_data::{Bare, Encode, EncodeError, Plain, Str, Writer, text};
 use core::fmt::{self, Write as _};
 use std::borrow::Cow;
 
@@ -240,19 +240,6 @@ fn recent_answered(recent: Recent<'_>, filter: &Filter<'_>) -> RecentLog {
     answer
 }
 
-impl LogsTool {
-    /// Answers `read_recent`: what every actor logged from the step its input names on (ADR-0053).
-    fn read_recent(call: &Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        let read = match from_bytes::<ReadRecent>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
-            Ok(read) => read,
-            Err(fault) => return Ok(Called::Refused(text!("the input of `{}`: {fault}", ReadRecent::NAME))),
-        };
-        let answer = recent_answered(turn.recent(read.since.unwrap_or(0)), &read.filter());
-
-        Ok(Called::output(turn, to_bytes(&answer)?))
-    }
-}
-
 /// What the tool is made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tools.logs_tool_config")]
@@ -271,15 +258,15 @@ impl LogsTool {
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        if call.tool == ReadRecent::NAME {
-            return Self::read_recent(&call, turn);
-        }
-        let read = match from_bytes::<ReadLog>(turn.read(&call.input), &mut Budget::new(INPUT_BYTES)) {
-            Ok(read) => read,
-            Err(fault) => {
-                return Ok(Called::Refused(text!("the input of `{}`: {fault}", ReadLog::NAME)));
-            }
-        };
+        self.dispatch_tool(&call, turn)
+    }
+}
+
+#[tools(host, flagged)]
+impl LogsTool {
+    /// Answers `actor_logs` by writing directly into a pre-sized turn buffer.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn actor_logs(&mut self, read: ReadLog, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
         let since = read.since.unwrap_or(0);
         let filter = read.filter();
         let planned = plan(turn.logged(&read.actor).since(since), &filter);
@@ -294,15 +281,11 @@ impl LogsTool {
 
         Ok(Called::output(turn, written))
     }
-}
 
-impl Tool for LogsTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<ReadLog>(), ToolSheet::of_spec::<ReadRecent>()]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    /// Answers `read_recent`: what every actor logged from the step its input names on (ADR-0053).
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn read_recent(&mut self, read: ReadRecent, turn: &mut Turn<'_, Self>) -> RecentLog {
+        recent_answered(turn.recent(read.since.unwrap_or(0)), &read.filter())
     }
 }
 
@@ -393,9 +376,10 @@ fn written<'e>(
 mod tests {
     use super::*;
     use crate::{ActorLog, LogEntry};
-    use crate::{CommandLine, FlagsFault};
+    use crate::{CommandLine, FlagsFault, Tool, ToolSpec};
     use aethereal_actor::{Named, Recorded, Unreadable};
     use aethereal_data::{ActorId, ActorPath};
+    use aethereal_data::{Budget, from_bytes, to_bytes};
     use core::iter;
     use std::borrow::Cow;
 

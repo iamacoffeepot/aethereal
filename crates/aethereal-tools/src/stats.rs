@@ -8,8 +8,13 @@ use alloc::vec::Vec;
 
 /// Asks for the engine's memory against its limits, with at most `most` of its largest guests and longest backlogs.
 /// The tool reads a field left out as its fallback, which the field's doc names.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.tools.read_engine_stats")]
+#[tool(
+    name = "engine_stats",
+    output = EngineFigures,
+    doc = "Reads the engine's memory against its limits. It reads them as the step began: `process`, the program's memory as its chassis reads it (resident on a native host, the script heap a browser reports, or unknown); `blobs`, the bytes the blob store holds against its most; `backlog`, the most bytes any one actor holds unsent against its most; `guest_bytes`, every guest's memory added up; and the guests with the most memory and the actors holding the most bytes unsent, each by path, the most first, at most `most` of each (8 when left out, and never more).",
+)]
 pub struct ReadEngineStats {
     /// The most guests, and the most backlogs, named: none for 8, the most the engine keeps.
     #[flag]
@@ -74,17 +79,4 @@ pub struct BacklogFigure {
     pub actor: Str,
     pub bytes: u64,
     pub most: u64,
-}
-
-/// `engine_stats`. The most it names of each is the engine's, which a test holds it to.
-impl ToolSpec for ReadEngineStats {
-    const NAME: &'static str = "engine_stats";
-    const DOC: &'static str = "Reads the engine's memory against its limits. It reads them as the step began: \
-        `process`, the program's memory as its chassis reads it (resident on a native host, the script heap a browser \
-        reports, or unknown); `blobs`, the bytes the blob store holds against its most; `backlog`, the most bytes any \
-        one actor holds unsent against its most; `guest_bytes`, every guest's memory added up; and the guests with the \
-        most memory and the actors holding the most bytes unsent, each by path, the most first, at most `most` of \
-        each (8 when left out, and never more).";
-    type Input = Self;
-    type Output = EngineFigures;
 }

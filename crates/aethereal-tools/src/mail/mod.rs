@@ -5,6 +5,8 @@
 mod command;
 mod holder;
 mod input;
+#[cfg(all(test, feature = "host"))]
+mod macros_tests;
 mod router;
 mod scoped;
 mod table;

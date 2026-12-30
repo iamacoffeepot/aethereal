@@ -5,15 +5,15 @@
 //!   directly to a sandboxed or live `StageActor` by `ActorPath` for declarative `test_screen` runs.
 
 use crate::runtime::source::linked_build;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Seq};
 use aethereal_bloomery_program::unpack;
 pub use aethereal_bloomery_programs::{ControlStageActorTool, OpenBuildUiSandbox, SandboxStageCommand};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{ControlStageActor, ControlStageActorReply, StageBus, StageControl};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
-use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Done, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_data::{Bound, Plain, text, to_bytes};
+use aethereal_tools::{Call, Called, Done, tools};
 use aethereal_ui::{OpenUiSandboxBlob, UiSandbox, UiSandboxReply};
 use std::collections::BTreeMap;
 
@@ -78,55 +78,7 @@ impl BuildSandboxTool {
     /// Dispatches `open_build_ui_sandbox` and `control_stage_actor`.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        if call.tool.as_str() == <ControlStageActorTool as ToolSpec>::NAME {
-            let input = turn.read(&call.input);
-            let request = match from_bytes::<ControlStageActorTool>(input, &mut Budget::new(INPUT_BYTES)) {
-                Ok(request) => request,
-                Err(fault) => {
-                    return Ok(Reply::Now(Called::Refused(text!("invalid `control_stage_actor` input: {fault}"))));
-                }
-            };
-            let command = match request.command {
-                SandboxStageCommand::StepFrames(count) => StageControl::StepFrames(count),
-                SandboxStageCommand::TriggerAction(action) => StageControl::TriggerAction(action),
-            };
-            let id = self.next;
-            self.next += 1;
-            let (held, later) = turn.hold();
-            let ask = ControlStageActor { actor: request.actor, command };
-            turn.to(path::<StageBus>(())).ask(&ask, &ControllingStage { call: id })?;
-            self.stage_controls.insert(id, held);
-
-            return Ok(Reply::Later(later));
-        }
-
-        if call.tool.as_str() != <OpenBuildUiSandbox as ToolSpec>::NAME {
-            return Ok(Reply::Now(Called::Refused(text!("unknown build sandbox tool `{}`", call.tool))));
-        }
-
-        let input = turn.read(&call.input);
-        let request = match from_bytes::<OpenBuildUiSandbox>(input, &mut Budget::new(INPUT_BYTES)) {
-            Ok(request) => request,
-            Err(fault) => {
-                return Ok(Reply::Now(Called::Refused(text!("invalid `open_build_ui_sandbox` input: {fault}"))));
-            }
-        };
-
-        let Ok(query_bytes) = to_bare(&BuildQuery::Build(Seq::new(request.build))) else {
-            return Ok(Reply::Now(Called::Refused(text!("could not encode BuildView query"))));
-        };
-        let Ok(query) = turn.put(query_bytes) else {
-            return Ok(Reply::Now(Called::Refused(text!("could not store BuildView query blob"))));
-        };
-
-        let id = self.next;
-        self.next += 1;
-        let (held, later) = turn.hold();
-        turn.to(path::<Reactors>(()))
-            .ask(&QueryView { view: BuildView::NAME, query }, &BuildSandboxQuerying { call: id })?;
-        self.pending.insert(id, PendingBuildSandbox { held, request });
-
-        Ok(Reply::Later(later))
+        self.dispatch_tool(&call, turn)
     }
 
     /// Reads the build's linked `.wasm` artifact from `Journal` once `BuildView` responds.
@@ -275,12 +227,48 @@ impl BuildSandboxTool {
     }
 }
 
-impl Tool for BuildSandboxTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::of_spec::<OpenBuildUiSandbox>(), ToolSheet::json_spec::<ControlStageActorTool>()]
+#[tools(host, async)]
+impl BuildSandboxTool {
+    #[tool(spec, flagged, input_bytes = INPUT_BYTES)]
+    fn open_build_ui_sandbox(
+        &mut self,
+        request: OpenBuildUiSandbox,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let Ok(query_bytes) = to_bare(&BuildQuery::Build(Seq::new(request.build))) else {
+            return Ok(Reply::Now(Called::Refused(text!("could not encode BuildView query"))));
+        };
+        let Ok(query) = turn.put(query_bytes) else {
+            return Ok(Reply::Now(Called::Refused(text!("could not store BuildView query blob"))));
+        };
+
+        let id = self.next;
+        self.next += 1;
+        let (held, later) = turn.hold();
+        turn.to(path::<Reactors>(()))
+            .ask(&QueryView { view: BuildView::NAME, query }, &BuildSandboxQuerying { call: id })?;
+        self.pending.insert(id, PendingBuildSandbox { held, request });
+
+        Ok(Reply::Later(later))
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn control_stage_actor(
+        &mut self,
+        request: ControlStageActorTool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let command = match request.command {
+            SandboxStageCommand::StepFrames(count) => StageControl::StepFrames(count),
+            SandboxStageCommand::TriggerAction(action) => StageControl::TriggerAction(action),
+        };
+        let id = self.next;
+        self.next += 1;
+        let (held, later) = turn.hold();
+        let ask = ControlStageActor { actor: request.actor, command };
+        turn.to(path::<StageBus>(())).ask(&ask, &ControllingStage { call: id })?;
+        self.stage_controls.insert(id, held);
+
+        Ok(Reply::Later(later))
     }
 }
