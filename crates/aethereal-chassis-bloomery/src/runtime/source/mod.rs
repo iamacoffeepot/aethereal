@@ -335,18 +335,27 @@ impl SourceTools {
 
         let work = match call.tool.as_str() {
             ListBranches::NAME => read::<ListBranches>(input).map(|ListBranches| Work::Listing),
-            CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from }| {
+            CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from, owned_branch }| {
+                if let Some(owned) = owned_branch {
+                    owned.refuse_create_branch(name.as_str())?;
+                }
                 Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
             }),
             CommitWorkspace::NAME => {
-                read::<CommitWorkspace>(input).and_then(|CommitWorkspace { branch, tree, message }| {
+                read::<CommitWorkspace>(input).and_then(|CommitWorkspace { branch, tree, message, owned_branch }| {
                     let branch = symbol(&branch)?;
+                    if let Some(owned) = owned_branch {
+                        owned.check_write(branch)?;
+                    }
                     committable(branch)?;
                     Ok(Work::Committing { branch, tree, message })
                 })
             }
-            MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into }| {
+            MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into, owned_branch }| {
                 let into = symbol(&into)?;
+                if let Some(owned) = owned_branch {
+                    owned.check_write(into)?;
+                }
                 mergeable_into(into)?;
                 Ok(Work::Merging { from: symbol(&from)?, into, stage: Box::new(MergeStage::Heads) })
             }),
@@ -356,9 +365,12 @@ impl SourceTools {
             ListLinks::NAME => read::<ListLinks>(input).and_then(|ListLinks { branch }| {
                 Ok(Work::ListingLinks { branch: symbol(&branch)?, stage: Box::new(ListLinksStage::Heads) })
             }),
-            LinkBranch::NAME => {
-                read::<LinkBranch>(input).and_then(|LinkBranch { branch, local_path, head, source_path, follow }| {
+            LinkBranch::NAME => read::<LinkBranch>(input).and_then(
+                |LinkBranch { branch, local_path, head, source_path, follow, owned_branch }| {
                     let branch = symbol(&branch)?;
+                    if let Some(owned) = owned_branch {
+                        owned.check_write(branch)?;
+                    }
                     committable(branch)?;
                     let upstream = symbol(&head)?;
                     Ok(Work::Linking {
@@ -369,18 +381,28 @@ impl SourceTools {
                         follow,
                         stage: Box::new(LinkStage::Heads),
                     })
+                },
+            ),
+            SyncLink::NAME => {
+                read::<SyncLink>(input).and_then(|SyncLink { branch, local_path, follow_only, owned_branch }| {
+                    let branch = symbol(&branch)?;
+                    if let Some(owned) = owned_branch {
+                        owned.check_write(branch)?;
+                    }
+                    committable(branch)?;
+                    Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
                 })
             }
-            SyncLink::NAME => read::<SyncLink>(input).and_then(|SyncLink { branch, local_path, follow_only }| {
-                let branch = symbol(&branch)?;
-                committable(branch)?;
-                Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
-            }),
-            UnlinkBranch::NAME => read::<UnlinkBranch>(input).and_then(|UnlinkBranch { branch, local_path }| {
-                let branch = symbol(&branch)?;
-                committable(branch)?;
-                Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
-            }),
+            UnlinkBranch::NAME => {
+                read::<UnlinkBranch>(input).and_then(|UnlinkBranch { branch, local_path, owned_branch }| {
+                    let branch = symbol(&branch)?;
+                    if let Some(owned) = owned_branch {
+                        owned.check_write(branch)?;
+                    }
+                    committable(branch)?;
+                    Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
+                })
+            }
             DiffBranch::NAME => read::<DiffBranch>(input).and_then(|DiffBranch { branch, base }| {
                 let branch = symbol(&branch)?;
                 let base = match base {

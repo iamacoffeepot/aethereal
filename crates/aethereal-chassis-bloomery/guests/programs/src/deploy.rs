@@ -104,8 +104,14 @@ impl Program for DeployCrateProgram {
             .clone()
             .filter(|message| !message.is_empty())
             .unwrap_or_else(|| text!("deploy {}", input.crate_dir));
-        let committed: WorkspaceCommitted =
-            env.call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message }).await?;
+        let committed: WorkspaceCommitted = env
+            .call_typed(&CommitWorkspace {
+                branch: input.branch.clone(),
+                tree: input.tree,
+                message,
+                owned_branch: None,
+            })
+            .await?;
         let graph =
             env.call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() }).await?;
         let queued = env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?;

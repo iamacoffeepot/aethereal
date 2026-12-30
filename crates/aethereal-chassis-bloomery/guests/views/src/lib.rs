@@ -23,7 +23,9 @@ pub use agent::{
     AgentSessionId, AgentSummary, AgentThoughtLevel, AgentTimelineItem, AgentView, DEFAULT_ACTIVE_LRU_CAP, HeadRef,
     LinkedPatch, ProjectId, StageId, SwarmRunId, agent_wire_session_id,
 };
-pub use branch::{BranchHead, BranchQuery, BranchSnapshot, BranchView, desk_branch, is_source_head};
+pub use branch::{
+    BranchHead, BranchQuery, BranchSnapshot, BranchView, OWNED_BRANCH_SLOT, OwnedBranch, desk_branch, is_source_head,
+};
 pub use build::{
     BASE_LAYER, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView, Deployment, SABI_TOOLCHAIN,
     StagePinLayer, StagePinned,

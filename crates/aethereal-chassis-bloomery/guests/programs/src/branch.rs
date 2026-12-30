@@ -10,7 +10,7 @@ use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Symbol};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_bloomery_views::{BranchHead, BranchSnapshot};
+use aethereal_bloomery_views::{BranchHead, BranchSnapshot, OwnedBranch};
 use aethereal_data::{Plain, Str};
 use aethereal_tools::ToolSpec;
 
@@ -27,8 +27,10 @@ pub struct ListBranches;
 pub struct CreateBranch {
     /// The branch's name, beneath `branch/`: ASCII without spaces.
     pub name: Str,
-    /// The source head whose commit it starts at: `engine/main` most often.
+    /// The source head whose commit it starts at: `engine/main` or `project/<id>`.
     pub from: Str,
+    /// Optional actor branch ownership enforced by host `SourceTools` (ADR-0008).
+    pub owned_branch: Option<OwnedBranch>,
 }
 
 /// The input of `commit_workspace`: commit `tree` onto `branch`.
@@ -42,6 +44,8 @@ pub struct CommitWorkspace {
     pub tree: Ref<Tree>,
     /// What the commit says it changes.
     pub message: Str,
+    /// Optional actor branch ownership enforced by host `SourceTools` (ADR-0008).
+    pub owned_branch: Option<OwnedBranch>,
 }
 
 /// What `commit_workspace` answers: the branch, the commit it points at, that commit's tree, and whether a commit was
@@ -66,8 +70,10 @@ pub struct WorkspaceCommitted {
 pub struct MergeBranch {
     /// The source head merged from.
     pub from: Str,
-    /// The head merged into, which moves: `engine/main` or a `branch/<name>`.
+    /// The head merged into, which moves: `engine/main`, `project/<id>`, or a `branch/<name>`.
     pub into: Str,
+    /// Optional actor branch ownership enforced by host `SourceTools` (ADR-0008).
+    pub owned_branch: Option<OwnedBranch>,
 }
 
 /// How `merge_branch` merged.
@@ -94,7 +100,23 @@ pub struct BranchMerged {
     pub from: Ref<Commit>,
 }
 
-/// `commit_workspace`, offered to swarm fenced workers as a program, its tree bound to the workspace.
+/// Input of [`CommitWorkspaceProgram`] offered to fenced Swarm workers: both `tree` and `owned_branch` are bound to
+/// hidden session slots so the worker can only commit to its own branch (ADR-0008).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.branch_tools.commit_workspace_input")]
+pub struct CommitWorkspaceInput {
+    /// Branch committed onto (must match `owned_branch.branch`).
+    pub branch: Str,
+    /// Workspace tree committed (bound automatically to the session's workspace slot).
+    pub tree: Ref<Tree>,
+    /// Immutable actor branch ownership (bound automatically to `owned_branch`).
+    pub owned_branch: Ref<OwnedBranch>,
+    /// Commit message describing the change.
+    pub message: Str,
+}
+
+/// `commit_workspace`, offered to swarm fenced workers as a program, with `tree` and `owned_branch` bound to hidden
+/// session slots.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CommitWorkspaceProgram;
 
@@ -103,10 +125,24 @@ impl Program for CommitWorkspaceProgram {
     const DOC: &'static str = CommitWorkspace::DOC;
 
     type Mode = Sampled<(CallToolRequest,)>;
-    type Input = CommitWorkspace;
+    type Input = CommitWorkspaceInput;
     type Result = WorkspaceCommitted;
 
-    async fn run(&self, input: &CommitWorkspace, env: &mut Env<Self::Mode>) -> Result<WorkspaceCommitted, FaultError> {
-        Ok(env.call_typed(input).await?)
+    async fn run(
+        &self,
+        input: &CommitWorkspaceInput,
+        env: &mut Env<Self::Mode>,
+    ) -> Result<WorkspaceCommitted, FaultError> {
+        let owned = env.read(input.owned_branch).await?;
+        let target = Symbol::parse(input.branch.as_str())
+            .map_err(|error| FaultError::new(aethereal_data::text!("invalid branch `{}`: {error}", input.branch)))?;
+        owned.check_write(target).map_err(FaultError::new)?;
+        let req = CommitWorkspace {
+            branch: input.branch.clone(),
+            tree: input.tree,
+            message: input.message.clone(),
+            owned_branch: Some(owned),
+        };
+        Ok(env.call_typed(&req).await?)
     }
 }

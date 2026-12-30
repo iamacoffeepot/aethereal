@@ -1,6 +1,7 @@
 //! Cross-branch Merkle link tool specifications and snapshots (`link_branch`, `sync_link`, `unlink_branch`,
 //! `list_links`) shared across the runtime host, genesis program bundle, and Desk UI (ADR-0068).
 
+use crate::branch::OwnedBranch;
 use aethereal_bloomery_journal::{Ref, Symbol};
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Tree, TreePath};
 use aethereal_data::{Plain, Str};
@@ -71,6 +72,8 @@ pub struct LinkBranch {
     pub source_path: Option<TreePath>,
     /// `true` = auto-advance on `sync_link` with `follow_only: true`; `false` = stay pinned until explicit update.
     pub follow: bool,
+    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0008).
+    pub owned_branch: Option<OwnedBranch>,
 }
 
 /// Result of `link_branch`.
@@ -102,6 +105,8 @@ pub struct SyncLink {
     pub local_path: Option<TreePath>,
     /// When `local_path` is `None` and `follow_only` is `true`, only advance links with `follow: true`.
     pub follow_only: bool,
+    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0008).
+    pub owned_branch: Option<OwnedBranch>,
 }
 
 /// One link whose pinned target advanced during `sync_link`.
@@ -147,6 +152,8 @@ pub struct UnlinkBranch {
     pub branch: Str,
     /// Local mount path of the [`BranchLink`] to remove.
     pub local_path: TreePath,
+    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0008).
+    pub owned_branch: Option<OwnedBranch>,
 }
 
 /// Result of `unlink_branch`.

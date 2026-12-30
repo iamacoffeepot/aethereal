@@ -40,8 +40,8 @@ pub use agent::{
 };
 pub use board::{BoardAction, BoardOutput, ManageBoardInput, ManageBoardProgram};
 pub use branch::{
-    BranchMerged, CommitWorkspace, CommitWorkspaceProgram, CreateBranch, ListBranches, MergeBranch, MergeHow,
-    WorkspaceCommitted,
+    BranchMerged, CommitWorkspace, CommitWorkspaceInput, CommitWorkspaceProgram, CreateBranch, ListBranches,
+    MergeBranch, MergeHow, WorkspaceCommitted,
 };
 pub use build::{
     BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PublishBuild,
