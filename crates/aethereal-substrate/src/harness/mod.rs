@@ -450,6 +450,13 @@ impl<H: Steps> Harness<H> {
         Ok(())
     }
 
+    /// Whether what became of `asked` has already arrived, without stepping or taking it.
+    pub fn is_answered<O>(&mut self, asked: &Asked<O>) -> bool {
+        self.drain();
+
+        self.queue.iter().any(settles(asked.count))
+    }
+
     /// Steps until what became of `asked` has arrived, and reads it as its asker would.
     ///
     /// # Errors

@@ -292,12 +292,29 @@ impl Studio {
         self.harness.settle_blocking();
     }
 
-    /// Runs cycles of a sixtieth of a second until `asked` is answered.
+    /// Advances ticks of a sixtieth of a second until `asked` is answered, without rendering intermediate frames.
     pub fn hear<O>(&mut self, asked: Asked<O>) -> Result<Answered<O>, Unheard>
     where
         O: aethereal_data::Kind + aethereal_data::Decode<aethereal_actor::Actors>,
     {
+        self.harness.settle_blocking();
+        if !self.harness.is_answered(&asked) {
+            for _ in 0..8 {
+                self.pass(Duration::from_micros(16_667));
+            }
+        }
+        self.harness.answer(asked)
+    }
+
+    /// Runs drawn cycles of a sixtieth of a second until `asked` is answered, for requests settled by a rendered frame.
+    fn hear_drawn<O>(&mut self, asked: Asked<O>) -> Result<Answered<O>, Unheard>
+    where
+        O: aethereal_data::Kind + aethereal_data::Decode<aethereal_actor::Actors>,
+    {
         for _ in 0..8 {
+            if self.harness.is_answered(&asked) {
+                break;
+            }
             self.cycle(Duration::from_micros(16_667));
         }
         self.harness.answer(asked)
@@ -444,6 +461,9 @@ impl Studio {
         let asked = self.harness.ask(renderer, &ReadBack { of })?;
         for _ in 0..3 {
             self.cycle(Duration::ZERO);
+            if self.harness.is_answered(&asked) {
+                break;
+            }
         }
         match self.harness.answer(asked)? {
             Answered::Yes(Pixels::Read { pixels, .. }) => {
@@ -474,6 +494,6 @@ impl Studio {
     pub fn timed(&mut self) -> Result<Answered<Timed>, Unheard> {
         let renderer = self.harness.root::<Renderer>();
         let asked = self.harness.ask(renderer, &TimeFrame)?;
-        self.hear(asked)
+        self.hear_drawn(asked)
     }
 }

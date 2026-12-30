@@ -220,7 +220,7 @@ fn a_strip_bows_from_its_root_and_stands_up_again_as_the_wind_drops() -> Result<
     assert_eq!(after.most_apart(&still).map(|(apart, _)| apart), Some(0));
 
     // What is told not to sway stands in the same gale.
-    let mut studio = Studio::open()?;
+    studio.leave(1)?;
     strip(&mut studio, 0.0, 0.0)?;
     studio.blow(GALE)?;
     settle(&mut studio);
@@ -279,7 +279,7 @@ fn a_strip_bows_as_she_runs_by_and_the_air_is_shared() -> Result<(), Unheard> {
     let mut farthest = 0.0_f32;
     for _ in 0..20 {
         for _ in 0..6 {
-            studio.cycle(FRAME);
+            studio.pass(FRAME);
         }
         let now = middle(&studio.picture()?, HEIGHT / 3);
         farthest = farthest.max(now.zip(still).map_or(0.0, |(now, still)| now - still));
@@ -287,7 +287,7 @@ fn a_strip_bows_as_she_runs_by_and_the_air_is_shared() -> Result<(), Unheard> {
     assert!(farthest > 4.0, "{farthest} pixels as she went by");
     studio.direct(2, Intent::REST)?;
     for _ in 0..240 {
-        studio.cycle(FRAME);
+        studio.pass(FRAME);
     }
     let after = middle(&studio.picture()?, HEIGHT / 3);
     assert!(after.zip(still).is_some_and(|(after, still)| (after - still).abs() < 0.2), "{after:?} from {still:?}");

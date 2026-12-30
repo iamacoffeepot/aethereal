@@ -98,8 +98,7 @@ fn no_medium_is_crushed_to_black_in_any_mood() -> Result<(), Unheard> {
 
 /// A ball in each medium that has brushwork, and one behind a lens, `aside` metres along `X`, seen from as far aside.
 /// All but the glass is of the colour `base`.
-fn balls(aside: f32, base: Vec3) -> Result<Studio, Unheard> {
-    let mut studio = Studio::open()?;
+fn place_balls(studio: &mut Studio, aside: f32, base: Vec3) -> Result<(), Unheard> {
     let look = Look::default();
     let at = look.eye.translation + Vec3::X * aside;
     studio.see_from(Look { eye: RigidPose { translation: at, ..look.eye }, ..look })?;
@@ -118,9 +117,16 @@ fn balls(aside: f32, base: Vec3) -> Result<Studio, Unheard> {
     let balls = media.map(|medium| (figure::ball(0.2), vec![painted(medium)]));
     let lens = (figure::lens_before_a_ball(), vec![painted(Medium::Skin), figure::plain(Medium::Glass)[0]]);
     for ((entity, (form, materials)), place) in (1..).zip(balls.into_iter().chain([lens])).zip(places) {
+        studio.leave(entity)?;
         let ball = studio.character(&form, &figure::still(), &materials)?;
         studio.enter(entity, place, ball)?;
     }
+    Ok(())
+}
+
+fn balls(aside: f32, base: Vec3) -> Result<Studio, Unheard> {
+    let mut studio = Studio::open()?;
+    place_balls(&mut studio, aside, base)?;
     Ok(studio)
 }
 
@@ -133,7 +139,10 @@ fn a_thing_moved_a_metre_keeps_its_brushwork() -> Result<(), Unheard> {
         return Ok(());
     }
     let base = figure::plain(Medium::Cloth)[0].base;
-    let (here, there) = (balls(0.0, base)?.picture()?, balls(1.0, base)?.picture()?);
+    let mut studio = balls(0.0, base)?;
+    let here = studio.picture()?;
+    place_balls(&mut studio, 1.0, base)?;
+    let there = studio.picture()?;
     let is_apart = |(one, other): &(&[u8; 4], &[u8; 4])| one.iter().zip(*other).any(|(a, b)| a.abs_diff(*b) > 1);
     let apart = here.0.iter().zip(&there.0).filter(is_apart).count();
     assert!(apart < 1000, "{apart} pixels by more than rounding");
@@ -181,10 +190,11 @@ fn a_lantern_lights_what_is_near_it() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
+    studio.light(StorybookMood::MoonlitDream)?;
     let mut lit = Vec::new();
     for glows in [figure::woman().glows, Vec::new()] {
-        let mut studio = Studio::open()?;
-        studio.light(StorybookMood::MoonlitDream)?;
+        studio.leave(1)?;
         let form = Form { glows, ..figure::woman() };
         let woman = studio.character(&form, &figure::walker(), &figure::materials())?;
         studio.enter(1, Vec3::ZERO, woman)?;

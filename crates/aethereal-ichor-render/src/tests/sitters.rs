@@ -16,13 +16,27 @@ fn plain(up: f32) -> Likeness {
     Likeness { canvas: Canvas { foot: Vec3::new(0.0, -up, 0.0), meters: 1.0 }, ..Likeness::PLAIN }
 }
 
-/// `form` in one medium, painted by `likeness`, a metre up and turned by `yaw`.
-fn sat(form: &Form, medium: Medium, likeness: &Likeness, yaw: f32, light: StorybookMood) -> Result<Studio, Unheard> {
-    let mut studio = Studio::open()?;
+/// `form` in one medium, painted by `likeness`, a metre up and turned by `yaw`, on an open `studio`.
+fn sat_on(
+    studio: &mut Studio,
+    form: &Form,
+    medium: Medium,
+    likeness: &Likeness,
+    yaw: f32,
+    light: StorybookMood,
+) -> Result<(), Unheard> {
     studio.light(light)?;
+    studio.leave(1)?;
     let mut sitter = studio.character(form, &figure::still(), &figure::plain(medium))?;
     sitter.likeness = *likeness;
     studio.enter_turned(1, Vec3::Y, yaw, sitter)?;
+    Ok(())
+}
+
+/// `form` in one medium, painted by `likeness`, a metre up and turned by `yaw`.
+fn sat(form: &Form, medium: Medium, likeness: &Likeness, yaw: f32, light: StorybookMood) -> Result<Studio, Unheard> {
+    let mut studio = Studio::open()?;
+    sat_on(&mut studio, form, medium, likeness, yaw, light)?;
     Ok(studio)
 }
 
@@ -47,12 +61,13 @@ fn a_likeness_lays_its_three_moles_and_no_more() -> Result<(), Unheard> {
         ..Look::default()
     };
     let moved = Likeness::PLAIN.skin.moles_moved + Vec2::new(0.004, -0.010);
+    let mut studio = Studio::open()?;
+    studio.see_from(near)?;
     let mut pictures = Vec::new();
     for moles in [0.0, 1.0] {
         let skin = Complexion { moles, moles_moved: moved, ..Likeness::PLAIN.skin };
         let likeness = Likeness { skin, ..plain(1.14) };
-        let mut studio = sat(&figure::ball(0.3), Medium::Skin, &likeness, 0.0, StorybookMood::MorningAtelierPaper)?;
-        studio.see_from(near)?;
+        sat_on(&mut studio, &figure::ball(0.3), Medium::Skin, &likeness, 0.0, StorybookMood::MorningAtelierPaper)?;
         pictures.push(studio.picture()?);
     }
     let [bare, marked] = &pictures[..] else {
@@ -86,10 +101,11 @@ fn a_head_that_turns_keeps_its_shade_on_the_side_away_from_the_light() -> Result
         return Ok(());
     }
     let hair = Mane { own_hue: 1.0, snow: 1.0, ..Likeness::PLAIN.hair };
+    let mut studio = Studio::open()?;
     let mut across = Vec::new();
     for yaw in [0.0, PI] {
         let likeness = Likeness { hair, ..plain(HEAD) };
-        let mut studio = sat(&figure::ball(0.3), Medium::Hair, &likeness, yaw, StorybookMood::MorningAtelierPaper)?;
+        sat_on(&mut studio, &figure::ball(0.3), Medium::Hair, &likeness, yaw, StorybookMood::MorningAtelierPaper)?;
         let picture = studio.picture()?;
         across.push(facing(&picture, Vec3::new(-0.6, 0.3, 0.7)) - facing(&picture, Vec3::new(0.7, -0.2, 0.7)));
     }
@@ -113,10 +129,16 @@ fn white_hair_lays_a_halo_on_the_night_beside_it() -> Result<(), Unheard> {
     let mut studio = Studio::open()?;
     studio.light(StorybookMood::MoonlitDream)?;
     let night = brightness(studio.picture()?.about(beside));
-    let brighter = |medium, snow| {
+    let mut brighter = |medium, snow| {
         let hair = Mane { own_hue: 1.0, snow, ..Likeness::PLAIN.hair };
-        let mut studio =
-            sat(&figure::ball(0.3), medium, &Likeness { hair, ..plain(HEAD) }, 0.0, StorybookMood::MoonlitDream)?;
+        sat_on(
+            &mut studio,
+            &figure::ball(0.3),
+            medium,
+            &Likeness { hair, ..plain(HEAD) },
+            0.0,
+            StorybookMood::MoonlitDream,
+        )?;
         studio.picture().map(|picture| brightness(picture.about(beside)) - night)
     };
     let (white, dark, stone) =
@@ -189,11 +211,11 @@ fn egg(at: RigidPose, radii_meters: Vec3) -> Vec<SdfNode> {
 
 /// A flat egg of hair by moonlight, `up` metres higher at rest than its form's origin, canvas and all, and stood as much
 /// lower.
-fn raised(up: f32) -> Result<Picture, Unheard> {
+fn raised(studio: &mut Studio, up: f32) -> Result<Picture, Unheard> {
     let at = RigidPose { translation: Vec3::Y * up, ..RigidPose::IDENTITY };
     let egg = Form { nodes: egg(at, Vec3::new(0.3, 0.3, 0.04)), ..figure::ball(0.3) };
-    let mut studio = Studio::open()?;
     studio.light(StorybookMood::MoonlitDream)?;
+    studio.leave(1)?;
     let mut sitter = studio.character(&egg, &figure::still(), &figure::plain(Medium::Hair))?;
     sitter.likeness = plain(HEAD - up);
     studio.enter(1, Vec3::Y * (1.0 - up), sitter)?;
@@ -207,7 +229,8 @@ fn a_sitter_is_painted_alike_wherever_her_canvas_stands_at_rest() -> Result<(), 
     if !draws() {
         return Ok(());
     }
-    let apart = apart(&raised(0.0)?, &raised(0.5)?, 24);
+    let mut studio = Studio::open()?;
+    let apart = apart(&raised(&mut studio, 0.0)?, &raised(&mut studio, 0.5)?, 24);
     assert!(apart < 20, "{apart} pixels are painted otherwise");
 
     Ok(())
@@ -215,7 +238,7 @@ fn a_sitter_is_painted_alike_wherever_her_canvas_stands_at_rest() -> Result<(), 
 
 /// A ball of skin with a small one before it, whose shadow falls on it, as a portrait by moonlight on a canvas each of
 /// whose metres is `meters`, seen from as many times as far.
-fn portrait(meters: f32) -> Result<Picture, Unheard> {
+fn portrait(studio: &mut Studio, meters: f32) -> Result<Picture, Unheard> {
     let toward = StorybookMood::MoonlitDream.palette().hand.casts_from();
     let ball = |at: Vec3, radius: f32| {
         let at = RigidPose { translation: at * meters, ..RigidPose::IDENTITY };
@@ -223,7 +246,6 @@ fn portrait(meters: f32) -> Result<Picture, Unheard> {
     };
     let nodes = [ball(Vec3::ZERO, 0.3), ball(toward * 0.45, 0.06)].concat();
     let form = Form { nodes, ..figure::eggs(&[Vec3::ZERO; 2]) };
-    let mut studio = Studio::open()?;
     studio.light(StorybookMood::MoonlitDream)?;
     let eye = RigidPose { translation: Look::default().eye.translation * meters, ..RigidPose::IDENTITY };
     studio.see_from(Look { eye, ..Look::default() })?;
@@ -234,6 +256,7 @@ fn portrait(meters: f32) -> Result<Picture, Unheard> {
         canvas_meters: meters,
         chinks: Chinks::Painted,
     })?;
+    studio.leave(1)?;
     let mut sitter = studio.character(&form, &figure::still(), &figure::plain(Medium::Skin))?;
     sitter.likeness = Likeness { canvas: Canvas { foot: Vec3::Y * -HEAD * meters, meters }, ..Likeness::PLAIN };
     sitter.detail.cell_meters *= meters;
@@ -248,7 +271,8 @@ fn a_sitter_is_shadowed_alike_whatever_her_size() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
-    let apart = apart(&portrait(1.0)?, &portrait(0.4)?, 8);
+    let mut studio = Studio::open()?;
+    let apart = apart(&portrait(&mut studio, 1.0)?, &portrait(&mut studio, 0.4)?, 8);
     assert!(apart < 120, "{apart} pixels are painted otherwise");
 
     Ok(())
@@ -260,10 +284,12 @@ fn a_candle_gives_less_light_to_what_is_farther_above_it() -> Result<(), Unheard
     if !draws() {
         return Ok(());
     }
-    let lit = |light: StorybookMood| -> Result<[f32; 2], Unheard> {
+    let mut studio = Studio::open()?;
+    let mut lit = |light: StorybookMood| -> Result<[f32; 2], Unheard> {
         let toward = Vec3::from_array(light.palette().hand.key[..3].try_into().unwrap_or_default());
-        let at = |up: f32| -> Result<f32, Unheard> {
-            let picture = sat(&figure::ball(0.3), Medium::Cloth, &plain(up), 0.0, light)?.picture()?;
+        let mut at = |up: f32| -> Result<f32, Unheard> {
+            sat_on(&mut studio, &figure::ball(0.3), Medium::Cloth, &plain(up), 0.0, light)?;
+            let picture = studio.picture()?;
             Ok(facing(&picture, toward))
         };
         Ok([at(1.0)?, at(1.6)?])
@@ -301,10 +327,12 @@ fn hair_seen_between_two_locks_over_it_is_shaded() -> Result<(), Unheard> {
     let mut under = wall.clone();
     under.nodes.extend(pair(0.088, 0.25));
     under.solids.extend([Solid::new(NodeId(1)), Solid::new(NodeId(2))]);
+    let mut studio = Studio::open()?;
     let mut pictures = Vec::new();
     for form in [&wall, &under] {
         let mood = StorybookMood::MorningAtelierPaper;
-        pictures.push(sat(form, Medium::Hair, &plain(HEAD), 0.0, mood)?.picture()?);
+        sat_on(&mut studio, form, Medium::Hair, &plain(HEAD), 0.0, mood)?;
+        pictures.push(studio.picture()?);
     }
     // The slit is four pixels wide, and the shadows of the locks fall to the right of it and below.
     let darker = |column: u32| {

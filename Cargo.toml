@@ -231,6 +231,31 @@ opt-level = 3
 [profile.dev.package.aethereal-math]
 opt-level = 3
 
+[profile.dev.package.aethereal-ichor-rig]
+opt-level = 3
+
+[profile.dev.package.aethereal-ichor-asset]
+opt-level = 3
+
+# Shader parsing, validation, and SPIR-V codegen run per pipeline creation in every GPU test.
+[profile.dev.package.naga]
+opt-level = 3
+
+[profile.dev.package.naga-types]
+opt-level = 3
+
+[profile.dev.package.wgpu-core]
+opt-level = 3
+
+[profile.dev.package.wgpu-hal]
+opt-level = 3
+
+[profile.dev.package.wgpu-naga-bridge]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
 # Hot graph-resolution crates exercised by `xtask affected` checks on every PR: optimizing them keeps `xtask`
 # single-second without altering fingerprints of any library or proc-macro crate in the workspace.
 [profile.dev.package.determinator]

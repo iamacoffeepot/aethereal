@@ -96,16 +96,16 @@ fn a_mood_turns_over_the_time_it_is_given() -> Result<(), Unheard> {
         return Ok(());
     }
     let paper = (20, 20);
-    let mut at_once = Studio::open()?;
-    at_once.light(StorybookMood::MoonlitDream)?;
-    let moonlit = at_once.picture()?.about(paper).x;
-
     let mut studio = Studio::open()?;
+    studio.light(StorybookMood::MoonlitDream)?;
+    let moonlit = studio.picture()?.about(paper).x;
+
+    studio.light(StorybookMood::default())?;
     let from = studio.picture()?.about(paper).x;
     let stage = studio.harness.root::<Stage>();
     studio.harness.tell(stage, &SetMood { mood: StorybookMood::MoonlitDream, over_nanos: 1_000_000_000 })?;
     // One cycle passes a quarter of a second at the most.
-    let half_second = |studio: &mut Studio| (0..5).for_each(|_| studio.cycle(Duration::from_millis(100)));
+    let half_second = |studio: &mut Studio| (0..5).for_each(|_| studio.pass(Duration::from_millis(100)));
     half_second(&mut studio);
     let half = studio.picture()?.about(paper).x;
     half_second(&mut studio);

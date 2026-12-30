@@ -23,11 +23,11 @@ const SHADED: f32 = 0.9;
 /// And so the light falls on it.
 const SUNLIT: f32 = -0.71;
 
-fn drawn(slabs: [Slab; 2]) -> Result<Picture, Unheard> {
-    let mut studio = Studio::open()?;
+fn drawn(studio: &mut Studio, slabs: [Slab; 2]) -> Result<Picture, Unheard> {
     // Its light is the lowest, so that it falls square on an upright face.
     studio.light(StorybookMood::CandlelitEmber)?;
     for (entity, slab) in (1..).zip(slabs) {
+        studio.leave(entity)?;
         let form = figure::slab(Vec3::new(slab.half_width_meters, 0.4, 0.004), slab.ink);
         let stone = studio.character(&form, &figure::still(), &figure::plain(Medium::Stone))?;
         studio.enter_turned(entity, Vec3::new(0.0, 1.0, slab.depth_meters), slab.yaw, stone)?;
@@ -61,8 +61,9 @@ fn a_lineless_blade_before_a_shaded_boot_draws_no_line() -> Result<(), Unheard> 
     if !draws() {
         return Ok(());
     }
-    let inked = drawn([BEHIND, BEFORE])?;
-    let bare = drawn([Slab { ink: 0.0, ..BEHIND }, BEFORE])?;
+    let mut studio = Studio::open()?;
+    let inked = drawn(&mut studio, [BEHIND, BEFORE])?;
+    let bare = drawn(&mut studio, [Slab { ink: 0.0, ..BEHIND }, BEFORE])?;
     assert_eq!(apart(&inked, &bare, LEFT.start..RIGHT.end), 0);
 
     Ok(())
@@ -74,11 +75,12 @@ fn a_sunlit_edge_before_a_shaded_landmark_draws_no_line() -> Result<(), Unheard>
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     let sunlit = Slab { yaw: SUNLIT, ..BEFORE };
-    let shaded = drawn([BEHIND, Slab { ink: 1.0, ..BEFORE }])?;
-    let inked = drawn([BEHIND, Slab { ink: 1.0, ..sunlit }])?;
-    let bare = drawn([BEHIND, sunlit])?;
-    let full = apart(&shaded, &drawn([BEHIND, BEFORE])?, RIGHT);
+    let shaded = drawn(&mut studio, [BEHIND, Slab { ink: 1.0, ..BEFORE }])?;
+    let inked = drawn(&mut studio, [BEHIND, Slab { ink: 1.0, ..sunlit }])?;
+    let bare = drawn(&mut studio, [BEHIND, sunlit])?;
+    let full = apart(&shaded, &drawn(&mut studio, [BEHIND, BEFORE])?, RIGHT);
     let left = apart(&inked, &bare, LEFT);
     assert!(left * 4 < full, "a sunlit edge draws {left} of the {full} a shaded one does");
 
@@ -113,10 +115,11 @@ fn a_shaded_edge_before_a_sunlit_wall_keeps_its_full_ink() -> Result<(), Unheard
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     for yaw in [SHADED, SUNLIT] {
         let wall = Slab { yaw, ink: 0.0, ..BEHIND };
-        let inked = drawn([wall, Slab { ink: 1.0, ..BEFORE }])?;
-        let bare = drawn([wall, BEFORE])?;
+        let inked = drawn(&mut studio, [wall, Slab { ink: 1.0, ..BEFORE }])?;
+        let bare = drawn(&mut studio, [wall, BEFORE])?;
         let laid = laid(&inked, &bare);
 
         assert!((0.95..1.05).contains(&laid), "{laid} of its ink before a wall turned {yaw}");
@@ -131,12 +134,12 @@ fn a_shaded_ground_of_the_first_material_draws_its_line_against_the_paper() -> R
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
+    // Seen from behind the light, a steep hill's near side is in shade to its brow.
+    let eye = RigidPose { rotation: Quat::from_axis_angle(Vec3::Y, PI), translation: Vec3::new(0.0, 2.5, -5.0) };
+    studio.see_from(Look { eye, ..Look::default() })?;
     let mut pictures = Vec::new();
     for ink in [1.0, 0.0] {
-        let mut studio = Studio::open()?;
-        // Seen from behind the light, a steep hill's near side is in shade to its brow.
-        let eye = RigidPose { rotation: Quat::from_axis_angle(Vec3::Y, PI), translation: Vec3::new(0.0, 2.5, -5.0) };
-        studio.see_from(Look { eye, ..Look::default() })?;
         let mut hill = figure::hill();
         for paint in &mut hill.paints {
             paint.ink = ink;
@@ -156,7 +159,8 @@ fn a_sleeve_before_its_own_waist_has_a_line() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
-    let figure = |ink: f32| -> Result<Picture, Unheard> {
+    let mut studio = Studio::open()?;
+    let mut figure = |ink: f32| -> Result<Picture, Unheard> {
         // One entity: a narrow slab a hand's breadth before a wide one.
         let mut form = figure::slab(Vec3::new(0.1, 0.4, 0.004), ink);
         let behind = figure::slab(Vec3::new(0.6, 0.6, 0.004), ink);
@@ -168,7 +172,7 @@ fn a_sleeve_before_its_own_waist_has_a_line() -> Result<(), Unheard> {
             other => other,
         }));
         form.solids.push(Solid::new(NodeId(1)));
-        let mut studio = Studio::open()?;
+        studio.leave(1)?;
         let slabs = studio.character(&form, &figure::still(), &figure::plain(Medium::Stone))?;
         studio.enter_turned(1, Vec3::Y, -0.3, slabs)?;
         studio.picture()
@@ -191,15 +195,16 @@ fn what_the_hand_paints_loses_its_line_where_the_sun_is_on_it() -> Result<(), Un
     let look = Look::default();
     // Its brightest edge is above and to the left.
     let toward = Vec3::new(-0.52, 0.85, 0.0).normalize();
+    let mut studio = Studio::open()?;
     for medium in [Medium::Cloth, Medium::Hair, Medium::Skin, Medium::Brass, Medium::Enamel] {
-        let ball = |ink: f32| -> Result<Picture, Unheard> {
+        let mut ball = |ink: f32| -> Result<Picture, Unheard> {
             let mut form = figure::ball(0.3);
             for node in &mut form.nodes {
                 if let SdfNode::Shape { paint, .. } = node {
                     paint.ink = ink;
                 }
             }
-            let mut studio = Studio::open()?;
+            studio.leave(1)?;
             let ball = studio.character(&form, &figure::still(), &figure::plain(medium))?;
             studio.enter(1, Vec3::Y, ball)?;
             studio.picture()
