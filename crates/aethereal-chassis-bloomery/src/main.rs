@@ -39,21 +39,22 @@ mod native {
     use aethereal_bloomery_effects::https::HttpsEffects;
     use aethereal_bloomery_effects::library::LibraryEffects;
     use aethereal_bloomery_effects::tools::ToolsEffects;
-    use aethereal_bloomery_journal::Journal;
+    use aethereal_bloomery_journal::{Journal, JournalSettings};
     use aethereal_bloomery_program::Driver;
-    use aethereal_bloomery_reactor::Reactors;
+    use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
     use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings,
-        SabiSeed, SourceTools, SwarmDirector,
+        SabiSeed, SabiSeedSettings, SourceTools, StorageBridge, StorageBridgeSettings, SwarmDirector,
     };
     use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
     use aethereal_data::Plain;
+    use aethereal_data::config::RootSettings;
     use aethereal_files::Files;
     use aethereal_http::Http;
     use aethereal_library::{Library, LibraryTool};
@@ -69,7 +70,7 @@ mod native {
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
     use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport, UiSandbox};
-    use aethereal_wasi::Wasi;
+    use aethereal_wasi::{Wasi, WasiSettings};
     use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
     use core::num::{NonZeroU32, NonZeroUsize};
@@ -280,7 +281,15 @@ mod native {
             })
             .read("bloomery", Invocation::new(iter::once(program_name).chain(remaining_args), env::vars_os()))?;
         let launched = match program {
-            Invoked::Run(ready) => Launched::Ran(ready.run()?),
+            Invoked::Run(ready) => {
+                let mut config = ready.configuration()?;
+                let journal = JournalSettings::take(&mut config, "journal")?;
+                let wasi = WasiSettings::take(&mut config, "wasi")?;
+                let reactors = ReactorSettings::take(&mut config, "reactors")?;
+                let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
+                let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
+                Launched::Ran(ready.root_with::<StorageBridge>(storage).run()?)
+            }
             Invoked::Help(text) | Invoked::Describe(text) => {
                 println!("{text}");
                 Launched::Printed

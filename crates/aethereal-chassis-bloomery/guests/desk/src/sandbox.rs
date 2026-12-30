@@ -236,7 +236,8 @@ impl Desk {
             | StageBusCommand::SetStageRect(_)
             | StageBusCommand::SetThemeDark(_)
             | StageBusCommand::SetBackdropVisible(_)
-            | StageBusCommand::DismissStageUpgrade(_) => {}
+            | StageBusCommand::DismissStageUpgrade(_)
+            | StageBusCommand::RefreshStorageStats => {}
         }
     }
 

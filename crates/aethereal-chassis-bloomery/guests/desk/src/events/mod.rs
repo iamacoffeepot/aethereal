@@ -1109,6 +1109,14 @@ impl Desk {
         self.settings_tab = SettingsTab::GitRemotes;
     }
 
+    pub fn select_settings_tab_storage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.select_settings_tab_storage_impl(turn)
+    }
+
+    pub fn refresh_storage_stats(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.refresh_storage_stats_impl(turn)
+    }
+
     pub fn open_add_git_remote(&mut self) {
         self.open_add_git_remote_impl();
     }

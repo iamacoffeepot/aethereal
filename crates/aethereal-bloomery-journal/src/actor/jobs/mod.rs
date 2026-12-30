@@ -7,6 +7,7 @@ mod fetch;
 mod keep;
 mod open;
 mod page;
+mod stats;
 mod trace;
 
 pub use commit::{Commit, Committed, Committing};
@@ -15,4 +16,5 @@ pub use fetch::{Fetch, FetchMany, Fetching, FetchingMany};
 pub use keep::{Keep, Keeping};
 pub use open::{Open, Opened, Opening};
 pub use page::{Page, Paging};
+pub use stats::{ReadingStats, Stats};
 pub use trace::{Trace, Tracing};

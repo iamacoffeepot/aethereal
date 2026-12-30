@@ -5,12 +5,12 @@ mod tests;
 
 use crate::actor::jobs::{
     Commit, Committed, Committing, Describe, Describing, Fetch, FetchMany, Fetching, FetchingMany, Keep, Keeping, Open,
-    Opened, Opening, Page, Paging, Trace, Tracing,
+    Opened, Opening, Page, Paging, ReadingStats, Stats, Trace, Tracing,
 };
 use crate::{
     Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, BYTES_PER_WRITTEN, EntriesRead,
     Entry, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries,
-    ReadSchema, SchemaRead, Seq, Stage, StagePayload, Staged,
+    ReadSchema, ReadStats, SchemaRead, Seq, Stage, StagePayload, Staged, StatsRead,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Ended, Fault, Held, Later, Level, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, to_bytes};
@@ -60,6 +60,7 @@ enum Ask {
     ReadArtifacts { held: Held<ArtifactsRead>, digests: Vec<Digest> },
     ReadArtifactCitations { held: Held<ArtifactCitationsRead>, digest: Digest },
     ReadSchema { held: Held<SchemaRead>, kind_id: KindId },
+    ReadStats { held: Held<StatsRead> },
 }
 
 /// An append waiting for the write lane.
@@ -174,6 +175,8 @@ struct Ledger {
     traces: BTreeMap<u64, Held<ArtifactCitationsRead>>,
     /// The reads of schemas it holds, each by the number of the job it ran for it.
     descriptions: BTreeMap<u64, Held<SchemaRead>>,
+    /// The reads of vault statistics it holds, each by the number of the job it ran for it.
+    stats_reads: BTreeMap<u64, Held<StatsRead>>,
     /// The number of the next job it runs.
     next: u64,
 }
@@ -192,6 +195,7 @@ impl Ledger {
             fetches_many: BTreeMap::new(),
             traces: BTreeMap::new(),
             descriptions: BTreeMap::new(),
+            stats_reads: BTreeMap::new(),
             next: 0,
         }
     }
@@ -254,6 +258,11 @@ impl Ledger {
                 let number = self.number();
                 turn.run(&Describe { kind_id }, &Describing { number })?;
                 self.descriptions.insert(number, held);
+            }
+            Ask::ReadStats { held } => {
+                let number = self.number();
+                turn.run(&Stats, &ReadingStats { number })?;
+                self.stats_reads.insert(number, held);
             }
         }
 
@@ -406,6 +415,14 @@ impl Journal {
     ) -> Result<Later<SchemaRead>, Fault> {
         let (held, later) = turn.hold();
         self.take(Ask::ReadSchema { held, kind_id }, turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn read_stats(&mut self, ReadStats: ReadStats, turn: &mut Turn<'_, Self>) -> Result<Later<StatsRead>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(Ask::ReadStats { held }, turn)?;
 
         Ok(later)
     }
@@ -593,6 +610,24 @@ impl Journal {
         let read = match answered {
             Answered::Yes(read) => read,
             Answered::No(_) => SchemaRead::Failed,
+        };
+        turn.answer(held, &read)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn stats_read(
+        &mut self,
+        (answered, ReadingStats { number }): (Answered<StatsRead>, ReadingStats),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.open().and_then(|open| open.stats_reads.remove(&number)) else {
+            return Ok(());
+        };
+        let read = match answered {
+            Answered::Yes(read) => read,
+            Answered::No(_) => StatsRead::Failed,
         };
         turn.answer(held, &read)?;
 

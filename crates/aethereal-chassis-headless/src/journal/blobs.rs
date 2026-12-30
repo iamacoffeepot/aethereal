@@ -87,6 +87,34 @@ impl Blobs {
         }
     }
 
+    /// Totals the file count and byte size of committed files stored beneath `blobs/`, skipping in-flight `.part`
+    /// scratch files and tolerating concurrent deletions.
+    #[must_use]
+    pub fn disk_usage(&self) -> (u64, u64) {
+        let mut files: u64 = 0;
+        let mut bytes: u64 = 0;
+        let Ok(shards) = fs::read_dir(&self.directory) else {
+            return (0, 0);
+        };
+        for shard in shards.flatten() {
+            let Ok(entries) = fs::read_dir(shard.path()) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if entry.file_name().to_str().is_some_and(|name| name.ends_with(PART)) {
+                    continue;
+                }
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        files = files.saturating_add(1);
+                        bytes = bytes.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+        (files, bytes)
+    }
+
     /// The bytes of the file `digest` names, as they are now. A file gone from beneath the record that says it is
     /// kept is read as no bytes, which no digest names, so it is answered corrupt as bytes changed behind the vault
     /// are.

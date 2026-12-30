@@ -3,7 +3,7 @@
 //! Every kind here crosses actor mail: bytes travel as a blob, [`Bytes`], and text as a blob of text, [`Utf8`]
 //! (ADR-0042, ADR-0062). A [`Batch`](crate::Batch), a page of entries, and an artifact's citations are plain data packed into one blob.
 
-use crate::{ErasedRef, KindSchema, Seq};
+use crate::{ErasedRef, KindSchema, Seq, VaultStats};
 use aethereal_actor::{Bytes, Utf8};
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain};
 use alloc::vec::Vec;
@@ -248,4 +248,19 @@ pub struct Listen;
 pub struct Advanced {
     /// The log's head.
     pub head: Seq,
+}
+
+/// Read aggregate storage and content statistics: asked of [`Journal`](crate::Journal), and answered a [`StatsRead`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.read_stats")]
+pub struct ReadStats;
+
+/// What became of a [`ReadStats`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.stats_read")]
+pub enum StatsRead {
+    /// Snapshot of journal counts and on-disk storage footprint.
+    Read(VaultStats),
+    /// The host serves no vault, or could not read its statistics.
+    Failed,
 }

@@ -3,12 +3,16 @@
 #![allow(clippy::disallowed_methods, reason = "the native host's journal owns its directory on disk (ADR-0063)")]
 
 use super::blobs::Blobs;
-use super::tables::{DATABASE, head, number, plain, sql};
+use super::tables::{DATABASE, LOCK, head, number, plain, sql};
 use crate::blocking::Deliver;
-use aethereal_bloomery_journal::{Cause, Entry, EntryPage, ErasedRef, Found, KindSchema, Seq, Stored, Unkept};
-use aethereal_data::{Digest, KindId, KindName, SchemaNodes, to_bytes};
+use aethereal_bloomery_journal::{
+    ArtifactKindStats, Cause, Entry, EntryPage, ErasedRef, Found, HeadMoved, KindSchema, Seq, Stored, Symbol, Unkept,
+    VaultStats,
+};
+use aethereal_data::{Digest, Kind, KindId, KindKey, KindName, SchemaNodes, Str, to_bytes};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +29,8 @@ pub enum ReadWork {
     Citations { digest: Digest, done: Deliver<Result<Found<Vec<ErasedRef>>, Unkept>> },
     /// Read the schema of the kind `kind_id`.
     Schema { kind_id: KindId, done: Deliver<Result<Found<KindSchema>, Unkept>> },
+    /// Read aggregate storage and content statistics for this journal vault.
+    Stats { done: Deliver<Result<VaultStats, Unkept>> },
 }
 
 /// A reader thread's own state, on its stack: the journal's database and artifacts, the gate the writer opens, and
@@ -60,6 +66,7 @@ impl Reader {
             ReadWork::Artifacts { digests, done } => done.deliver(self.artifacts(&digests)),
             ReadWork::Citations { digest, done } => done.deliver(self.read(|reading| citations(reading, digest))),
             ReadWork::Schema { kind_id, done } => done.deliver(self.read(|reading| schema(reading, kind_id))),
+            ReadWork::Stats { done } => done.deliver(self.stats()),
         }
     }
 
@@ -154,6 +161,17 @@ impl Reader {
         }
 
         Ok(out)
+    }
+
+    /// Reads aggregate journal counts, distinct heads, per-kind artifact bytes, and on-disk database/blob sizes.
+    fn stats(&mut self) -> Result<VaultStats, Unkept> {
+        let mut stats = self.read(vault_stats)?;
+        stats.database_bytes = database_disk_bytes(&self.database);
+        let (blob_dir_file_count, blob_dir_bytes) = self.blobs.disk_usage();
+        stats.blob_dir_file_count = blob_dir_file_count;
+        stats.blob_dir_bytes = blob_dir_bytes;
+
+        Ok(stats)
     }
 }
 
@@ -329,4 +347,93 @@ impl SchemaRow {
             schema: plain::<SchemaNodes>(&self.schema_bytes)?,
         })
     }
+}
+
+/// On-disk byte total for `journal.sqlite`, `-wal`, `-shm`, and sibling `journal.lock`.
+fn database_disk_bytes(database: &Path) -> u64 {
+    let mut total: u64 = 0;
+    let base = database.as_os_str();
+    let mut wal = base.to_os_string();
+    wal.push("-wal");
+    let mut shm = base.to_os_string();
+    shm.push("-shm");
+    let candidates = [
+        database.to_path_buf(),
+        PathBuf::from(wal),
+        PathBuf::from(shm),
+        database.parent().map_or_else(|| PathBuf::from(LOCK), |dir| dir.join(LOCK)),
+    ];
+    for candidate in candidates {
+        if let Ok(meta) = fs::metadata(candidate) {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Reads aggregate counts and per-kind artifact statistics inside one read transaction.
+fn vault_stats(reading: &Transaction<'_>) -> Result<VaultStats, Unkept> {
+    let (entry_count, head_seq): (i64, i64) = reading
+        .query_row("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM entries", [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|_| Unkept)?;
+    let schema_count: i64 =
+        reading.query_row("SELECT COUNT(*) FROM schemas", [], |row| row.get(0)).map_err(|_| Unkept)?;
+    let (artifact_count, artifact_bytes): (i64, i64) = reading
+        .query_row("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM artifacts", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(|_| Unkept)?;
+    let inline_artifact_bytes: i64 = reading
+        .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM artifact_blobs", [], |row| row.get(0))
+        .map_err(|_| Unkept)?;
+
+    let head_moved_key = to_bytes(&HeadMoved::KEY).map_err(|_| Unkept)?;
+    let mut heads: HashSet<(Symbol, KindKey)> = HashSet::new();
+    {
+        let mut statement =
+            reading.prepare_cached("SELECT payload FROM entries WHERE kind_key = ?1").map_err(|_| Unkept)?;
+        let rows = statement.query_map([&head_moved_key[..]], |row| row.get::<_, Vec<u8>>(0)).map_err(|_| Unkept)?;
+        for row in rows {
+            let payload = row.map_err(|_| Unkept)?;
+            if let Ok(moved) = plain::<HeadMoved>(&payload) {
+                heads.insert((moved.symbol, moved.to.kind_key()));
+            }
+        }
+    }
+
+    let mut artifact_kinds = Vec::new();
+    {
+        let mut statement = reading
+            .prepare_cached(
+                "WITH cited_by_artifact AS (                      SELECT ac.digest AS digest, MIN(cs.kind_name) AS owner_kind                      FROM artifact_citations ac                      JOIN artifacts parent ON parent.digest = ac.artifact_digest                      JOIN schemas cs ON cs.kind_id = parent.kind_id                      GROUP BY ac.digest                  ),                  cited_by_entry AS (                      SELECT ec.digest AS digest, MIN(es.kind_name) AS owner_kind                      FROM entry_citations ec                      JOIN entries e ON e.seq = ec.seq                      JOIN schemas es ON es.kind_id = e.kind_id                      GROUP BY ec.digest                  )                  SELECT                      CASE                          WHEN COALESCE(s.kind_name, '') != 'bloomery.journal.blob' THEN COALESCE(s.kind_name, '')                          ELSE COALESCE(cba.owner_kind, cbe.owner_kind, 'bloomery.journal.blob')                      END AS effective_kind,                      COUNT(*),                      COALESCE(SUM(a.size_bytes), 0)                  FROM artifacts a                  LEFT JOIN schemas s ON s.kind_id = a.kind_id                  LEFT JOIN cited_by_artifact cba ON cba.digest = a.digest                  LEFT JOIN cited_by_entry cbe ON cbe.digest = a.digest                  GROUP BY effective_kind                  ORDER BY COALESCE(SUM(a.size_bytes), 0) DESC, effective_kind ASC",
+            )
+            .map_err(|_| Unkept)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))
+            .map_err(|_| Unkept)?;
+        for row in rows {
+            let (kind_name, count, bytes) = row.map_err(|_| Unkept)?;
+            artifact_kinds.push(ArtifactKindStats {
+                kind_name: Str::from_owned(kind_name),
+                count: number(count)?,
+                bytes: number(bytes)?,
+            });
+        }
+    }
+
+    Ok(VaultStats {
+        entry_count: number(entry_count)?,
+        head_seq: number(head_seq)?,
+        head_count: u32::try_from(heads.len()).unwrap_or(u32::MAX),
+        schema_count: u32::try_from(number(schema_count)?).unwrap_or(u32::MAX),
+        artifact_count: number(artifact_count)?,
+        artifact_bytes: number(artifact_bytes)?,
+        inline_artifact_bytes: number(inline_artifact_bytes)?,
+        database_bytes: 0,
+        blob_dir_bytes: 0,
+        blob_dir_file_count: 0,
+        artifact_kinds,
+    })
 }

@@ -192,3 +192,56 @@ fn read_artifacts_returns_inline_file_and_missing_in_order() -> Result<(), Box<d
 
     Ok(())
 }
+
+#[test]
+fn sqlite_vault_read_stats_reports_counts_heads_blobs_and_owner_attribution() -> Result<(), Box<dyn Error>> {
+    // Catches drift in SQLite storage stats queries: entry count, head count deduplication across HeadMoved moves,
+    // inline vs out-of-line blob bytes, and citing-owner kind attribution for raw `Blob` artifacts.
+    use aethereal_bloomery_journal::{Head, Symbol};
+
+    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-stats", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
+    let vault = JournalDirectory::new(&settings);
+    assert_eq!(pollster::block_on(vault.open()), Ok(Seq::ZERO));
+
+    let mut batch = Batch::new();
+    let small_blob = batch.stage(&Blob(vec![7; 64]))?;
+    let large_blob = batch.stage(&Blob(vec![9; 16 << 10]))?;
+    let note = batch.stage(&Text(text!("notes")))?;
+    let shelf = batch.stage(&Shelf { blob: large_blob, notes: vec![note], erased: small_blob.erase() })?;
+
+    let main_head = Head::<Shelf>::new(Symbol::new("engine/main"));
+    let branch_head = Head::<Text>::new(Symbol::new("project/1"));
+    batch.event(&main_head.move_to(shelf).into_event(), Cause::Seed)?;
+    batch.event(&main_head.move_to(shelf).into_event(), Cause::Seed)?;
+    batch.event(&branch_head.move_to(note).into_event(), Cause::Seed)?;
+
+    let decision = append(&vault, Seq::ZERO, batch).map_err(|_| "append failed")?;
+    assert!(matches!(decision, Decision::Committed { first, head } if first == Seq::new(1) && head == Seq::new(3)));
+
+    let stats = pollster::block_on(vault.read_stats()).map_err(|_| "read_stats failed")?;
+    drop(vault);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(stats.entry_count, 3);
+    assert_eq!(stats.head_seq, 3);
+    assert_eq!(stats.head_count, 2, "repeated moves on engine/main deduplicate to 2 distinct heads");
+    assert!(stats.schema_count >= 4, "expected Blob, Text, Shelf, and HeadMoved schemas");
+    assert_eq!(stats.artifact_count, 4);
+    assert!(stats.artifact_bytes > (16 << 10));
+    assert!(stats.inline_artifact_bytes > 0, "small artifacts stay inline in artifact_blobs");
+    assert!(stats.database_bytes > 0, "journal.sqlite must report non-zero on-disk bytes");
+    assert_eq!(stats.blob_dir_file_count, 1, "one >8 KiB blob spilled into blobs/");
+    assert!(stats.blob_dir_bytes > (16 << 10), "spilled blob bytes accounted on disk");
+
+    let shelf_bucket = stats
+        .artifact_kinds
+        .iter()
+        .find(|kind| kind.kind_name.as_str() == "test.native_vault.shelf")
+        .expect("Shelf and blobs cited by Shelf must appear in artifact_kinds");
+    assert_eq!(shelf_bucket.count, 3, "Shelf plus its 2 cited Blobs are attributed to Shelf");
+    assert!(shelf_bucket.bytes > (16 << 10));
+
+    Ok(())
+}

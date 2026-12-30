@@ -5,11 +5,14 @@ use super::{key, program, report_demo_stages, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::{DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsTab, TitlebarNode};
+use aethereal_bloomery_desk::{
+    DeskNode, FilesPaneNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SettingsTab, TitlebarNode,
+};
 use aethereal_bloomery_journal::Symbol;
 use aethereal_bloomery_stage::{
-    GitRemoteConfig, GitSyncDirection, StageBus, StageGitPhase, StageGitRemoteStatus, StageGitSync,
-    StageHibernationPolicy,
+    BlobCategory, BlobCategoryStat, GitRemoteConfig, GitSyncDirection, JournalStorageStats, StageBus, StageGitPhase,
+    StageGitRemoteStatus, StageGitSync, StageHibernationPolicy, StageStorageAction, StageStorageSnapshot,
+    StageStorageSync, StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeStorageBridge,
 };
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
@@ -362,8 +365,202 @@ fn settings_modal_passes_strict_four_theme_audits_at_1024x700_and_1440x900() -> 
                 &format!("{viewport_label} {theme_name} Settings Git Remotes (add form)"),
             );
             click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsGitCancelBtn))?;
+
+            // Storage tab: initial loading state.
+            harness.tell(bus, &StageStorageSync { snapshot: StageStorageSnapshot::default() })?;
+            run(&mut harness, 2);
+            click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+            assert_clean_settings_audit(
+                &inspect(&mut harness, desk)?,
+                &format!("{viewport_label} {theme_name} Settings Storage (loading)"),
+            );
+
+            // Storage tab: populated stats + proportional breakdown bar + blob categories + folders.
+            harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
+            run(&mut harness, 2);
+            assert_clean_settings_audit(
+                &inspect(&mut harness, desk)?,
+                &format!("{viewport_label} {theme_name} Settings Storage (populated)"),
+            );
         }
     }
+
+    Ok(())
+}
+
+fn sample_storage_snapshot(revision: u64) -> StageStorageSnapshot {
+    StageStorageSnapshot {
+        loaded: true,
+        revision,
+        total_bytes: 432_450_000,
+        locations: vec![
+            StorageLocationStat {
+                kind: StorageLocationKind::JournalRoot,
+                status: StorageLocationStatus::Present,
+                path: Str::from_static("/var/lib/bloomery/studio/journal"),
+                file_count: 324,
+                bytes: 214_600_000,
+                database_bytes: 19_200_000,
+                blob_dir_bytes: 195_400_000,
+            },
+            StorageLocationStat {
+                kind: StorageLocationKind::WasiCache,
+                status: StorageLocationStatus::Present,
+                path: Str::from_static("/var/cache/bloomery/wasi-cwasm"),
+                file_count: 14,
+                bytes: 98_400_000,
+                database_bytes: 0,
+                blob_dir_bytes: 0,
+            },
+            StorageLocationStat {
+                kind: StorageLocationKind::ReactorsCache,
+                status: StorageLocationStatus::Present,
+                path: Str::from_static("/var/cache/bloomery/reactors"),
+                file_count: 9,
+                bytes: 34_250_000,
+                database_bytes: 0,
+                blob_dir_bytes: 0,
+            },
+            StorageLocationStat {
+                kind: StorageLocationKind::SabiAssets,
+                status: StorageLocationStatus::Present,
+                path: Str::from_static("/opt/bloomery/sabi/toolchain-bundles/sysroot.bundle.gz"),
+                file_count: 5,
+                bytes: 85_200_000,
+                database_bytes: 0,
+                blob_dir_bytes: 0,
+            },
+        ],
+        journal: JournalStorageStats {
+            entry_count: 1_482,
+            head_seq: 1_482,
+            head_count: 14,
+            schema_count: 42,
+            blob_count: 318,
+            blob_bytes: 196_800_000,
+            inline_blob_bytes: 1_400_000,
+            blob_categories: vec![
+                BlobCategoryStat { category: BlobCategory::CompiledWasmBuilds, count: 24, bytes: 142_800_000 },
+                BlobCategoryStat { category: BlobCategory::VisualArtifacts, count: 48, bytes: 32_500_000 },
+                BlobCategoryStat { category: BlobCategory::SourceTreesAndFiles, count: 220, bytes: 14_900_000 },
+                BlobCategoryStat { category: BlobCategory::Audio, count: 6, bytes: 5_200_000 },
+                BlobCategoryStat { category: BlobCategory::Other, count: 20, bytes: 1_400_000 },
+            ],
+        },
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+#[kind(name = "bloomery.desk_tests.storage_probe_config")]
+struct StorageProbeConfig;
+
+#[derive(Debug, Default, aethereal_data::Plain)]
+#[kind(name = "bloomery.desk_tests.storage_probe")]
+struct StorageProbe {
+    refresh_count: u32,
+}
+
+#[aethereal_actor::actor(depends(StageBus))]
+impl StorageProbe {
+    fn begin(
+        _: StorageProbeConfig,
+        turn: &mut aethereal_actor::Beginning<'_, Self>,
+    ) -> Result<Self, aethereal_actor::Fault> {
+        turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeStorageBridge)?;
+        Ok(Self { refresh_count: 0 })
+    }
+
+    #[tell]
+    fn on_action(
+        &mut self,
+        action: StageStorageAction,
+        turn: &mut aethereal_actor::Turn<'_, Self>,
+    ) -> Result<(), aethereal_actor::Fault> {
+        if matches!(action, StageStorageAction::Refresh) {
+            self.refresh_count = self.refresh_count.saturating_add(1);
+            let snapshot = sample_storage_snapshot(u64::from(self.refresh_count));
+            turn.to(aethereal_actor::path::<StageBus>(())).send(&StageStorageSync { snapshot })?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn settings_storage_tab_dispatches_refresh_and_renders_live_stats() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{ReadStageSnapshot, StageBusCommand, StageBusConfig};
+    use aethereal_substrate::Engine;
+    use aethereal_substrate::harness::Bench as BareBench;
+    use core::num::NonZeroUsize;
+
+    // Catches broken Settings -> Storage tab switching, missing RefreshStorageStats dispatch on tab open or Refresh
+    // click, stuck Refreshing state, or missing proportional bar / folder / journal readouts.
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // Open Settings -> Storage without a bridge first: enters loading + Refreshing state cleanly.
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsTabStorageBtn))?;
+    assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::Storage);
+    assert!(!harness.state(desk)?.has_storage_stats());
+    assert!(harness.state(desk)?.is_storage_refreshing());
+    assert_eq!(harness.state(desk)?.storage_refresh_button_label(), "Refreshing…");
+
+    // Host publishes populated storage stats -> Refreshing settles and visuals render.
+    harness.tell(bus, &StageStorageSync { snapshot: sample_storage_snapshot(1) })?;
+    run(&mut harness, 3);
+    assert!(harness.state(desk)?.has_storage_stats());
+    assert!(!harness.state(desk)?.is_storage_refreshing());
+    assert_eq!(harness.state(desk)?.storage_refresh_button_label(), "Refresh");
+    assert_eq!(harness.state(desk)?.storage_entries_value().as_str(), "1,482");
+    assert_eq!(harness.state(desk)?.storage_heads_value().as_str(), "14");
+    assert_eq!(harness.state(desk)?.storage_schemas_value().as_str(), "42");
+    assert_eq!(harness.state(desk)?.storage_blobs_count_value().as_str(), "318");
+    assert_eq!(harness.state(desk)?.storage_bar_segments().len(), 5);
+    assert_eq!(harness.state(desk)?.storage_blob_category_items().len(), 5);
+    assert_eq!(harness.state(desk)?.storage_folder_items().len(), 4);
+
+    // Clicking Refresh dispatches StageBusCommand::RefreshStorageStats and transitions back to Refreshing… until
+    // the next revision arrives.
+    click_desk_node(
+        &mut harness,
+        desk,
+        DeskNode::settings_storage(SettingsStoragePaneNode::SettingsStorageRefreshBtn),
+    )?;
+    assert!(harness.state(desk)?.is_storage_refreshing());
+
+    // Push revision 2 with a disabled Reactors Cache and verify Refresh settles and disabled label displays.
+    let mut rev2 = sample_storage_snapshot(2);
+    rev2.locations[2].status = StorageLocationStatus::Disabled;
+    rev2.locations[2].path = Str::empty();
+    rev2.locations[2].bytes = 0;
+    harness.tell(bus, &StageStorageSync { snapshot: rev2 })?;
+    run(&mut harness, 3);
+    assert!(!harness.state(desk)?.is_storage_refreshing());
+    let folders = harness.state(desk)?.storage_folder_items();
+    assert_eq!(folders[2].stats_line.as_str(), "Disabled / in-memory");
+
+    // Verify end-to-end StageBusCommand::RefreshStorageStats delivery to a subscribed host StorageProbe.
+    let probe_engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+        .with_cycle::<()>()
+        .add_root::<StageBus>(&(), StageBusConfig)?
+        .add_root::<StorageProbe>(&(), StorageProbeConfig)?
+        .ready();
+    let mut probe_harness = Harness::<BareBench>::bare(probe_engine)?;
+    let probe_bus = probe_harness.root::<StageBus>();
+    let probe = probe_harness.root::<StorageProbe>();
+    probe_harness.settle();
+    probe_harness.tell(probe_bus, &StageBusCommand::RefreshStorageStats)?;
+    probe_harness.settle();
+    assert_eq!(probe_harness.state(probe)?.refresh_count, 1);
+    let asked = probe_harness.ask(probe_bus, &ReadStageSnapshot)?;
+    probe_harness.settle();
+    let Answered::Yes(snap) = probe_harness.answer(asked)? else {
+        panic!("expected StageHubSnapshot answer");
+    };
+    assert!(snap.storage.loaded);
+    assert_eq!(snap.storage.revision, 1);
 
     Ok(())
 }

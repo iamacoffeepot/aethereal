@@ -1,5 +1,6 @@
-//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes`) subview.
+//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | Storage`) subview.
 
+use super::settings_storage;
 use crate::Desk;
 use crate::styles::{
     WorkbenchTheme, bloom_modal_center, bloom_primary_btn, bloom_primary_btn_text, compact_glyph_slot,
@@ -90,6 +91,17 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                 show: self.has_any_git_remotes(),
                                 style: settings_nav_count_text(self.theme, self.is_settings_tab_git_remotes()),
                                 "{self.settings_git_count_label()}"
+                            }
+                        }
+                    }
+                    Button {
+                        name: settings_tab_storage_btn,
+                        style: settings_nav_btn(self.theme, self.is_settings_tab_storage()),
+                        click => self.select_settings_tab_storage(),
+                        Row { style: settings_nav_btn_inner,
+                            Text {
+                                style: settings_nav_btn_text(self.theme, self.is_settings_tab_storage()),
+                                "Storage"
                             }
                         }
                     }
@@ -539,6 +551,8 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                 }
                             }
                         }
+
+                        subview settings_storage::SettingsStoragePane { show: self.is_settings_tab_storage() }
                     }
                 }
             }

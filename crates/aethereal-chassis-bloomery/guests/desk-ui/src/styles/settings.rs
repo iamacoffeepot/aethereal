@@ -1,6 +1,7 @@
-//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes`) and multi-remote Git manager styles.
+//! Centered Studio Settings modal (`Appearance | Agents | Git Remotes | Storage`) and storage/Git styles.
 
-use super::theme::{WorkbenchTheme, chrome, desk_modal_surface};
+use super::theme::{WorkbenchTheme, chrome, desk_modal_surface, rgb};
+use aethereal_data::Plain;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
@@ -29,6 +30,37 @@ fn press_tint(theme: WorkbenchTheme) -> Colour {
         Colour { alpha: 0.11, ..ink }
     } else {
         Colour { alpha: 0.036, ..ink }
+    }
+}
+
+/// Visual segment tone for one bucket in the `Settings -> Storage` proportional disk usage bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk_ui.storage_bar_tone")]
+pub enum StorageBarTone {
+    JournalSqlite,
+    Blobs,
+    WasiCache,
+    ReactorsCache,
+    SabiAssets,
+}
+
+fn storage_tone_colour(theme: WorkbenchTheme, tone: StorageBarTone) -> Colour {
+    if matches!(theme, WorkbenchTheme::Washi) {
+        match tone {
+            StorageBarTone::JournalSqlite => rgb(56, 102, 204),
+            StorageBarTone::Blobs => rgb(28, 138, 118),
+            StorageBarTone::WasiCache => rgb(196, 124, 34),
+            StorageBarTone::ReactorsCache => rgb(132, 82, 186),
+            StorageBarTone::SabiAssets => rgb(196, 86, 68),
+        }
+    } else {
+        match tone {
+            StorageBarTone::JournalSqlite => rgb(104, 148, 240),
+            StorageBarTone::Blobs => rgb(72, 188, 164),
+            StorageBarTone::WasiCache => rgb(228, 166, 74),
+            StorageBarTone::ReactorsCache => rgb(172, 122, 232),
+            StorageBarTone::SabiAssets => rgb(226, 116, 98),
+        }
     }
 }
 
@@ -426,5 +458,254 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         justify_content: Distribute::End,
         shrink: 0.0,
+    }
+
+    /// Content card inside `Settings -> Storage` (footprint summary, journal snapshot, blob breakdown, folders).
+    pub settings_storage_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(12.0, 12.0, 11.0, 11.0),
+        gap: gap(0.0, 9.0),
+        radius: 7.0,
+        background: chrome(theme).drawer_card_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Top summary row pairing total disk footprint headline with active-location count.
+    pub settings_storage_summary_top_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::End,
+        shrink: 0.0,
+    }
+
+    /// Left stacked label + big footprint number inside [`settings_storage_summary_top_row`].
+    pub settings_storage_summary_left {
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Start,
+        shrink: 0.0,
+    }
+
+    /// Large crisp mono readout for the total Bloomery disk footprint.
+    pub settings_storage_total_value(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 20.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Right-aligned summary caption inside [`settings_storage_summary_top_row`].
+    pub settings_storage_summary_meta(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Horizontal rounded container track for the proportional disk-usage stacked bar.
+    pub settings_storage_bar_track(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(10.0),
+        radius: 5.0,
+        gap: gap(1.0, 0.0),
+        background: chrome(theme).input_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        overflow: Overflow::Clip,
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// One proportional filled slice inside [`settings_storage_bar_track`].
+    pub settings_storage_bar_segment(theme: WorkbenchTheme, tone: StorageBarTone, weight: f32) {
+        grow: weight,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(4.0),
+        height: Length::Share(1.0),
+        background: storage_tone_colour(theme, tone),
+    }
+
+    /// Wrapping legend row underneath [`settings_storage_bar_track`].
+    pub settings_storage_legend_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(12.0, 5.0),
+        wrap: true,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// One color-coded legend item pairing a swatch dot with its label, size, and percentage.
+    pub settings_storage_legend_item {
+        gap: gap(5.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Swatch dot inside [`settings_storage_legend_item`].
+    pub settings_storage_legend_dot(theme: WorkbenchTheme, tone: StorageBarTone) {
+        width: Length::Pixels(8.0),
+        height: Length::Pixels(8.0),
+        radius: 4.0,
+        background: storage_tone_colour(theme, tone),
+        shrink: 0.0,
+    }
+
+    /// Legend text (`Journal SQLite · 18.2 MB · 4%`) inside [`settings_storage_legend_item`].
+    pub settings_storage_legend_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// 4-column metric strip inside the Journal Snapshot card.
+    pub settings_storage_metric_strip {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// One equal-width metric tile (`Entries`, `Heads`, `Schemas`, `Blobs`) inside [`settings_storage_metric_strip`].
+    pub settings_storage_metric_tile(theme: WorkbenchTheme) {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(9.0, 9.0, 8.0, 8.0),
+        gap: gap(0.0, 2.0),
+        radius: 6.0,
+        background: chrome(theme).input_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        align_items: Alignment::Start,
+    }
+
+    /// Uppercase metric tile caption (`ENTRIES`, `HEADS`, `SCHEMAS`, `BLOBS`).
+    pub settings_storage_metric_label(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Sans,
+        font_size: 9.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Prominent mono metric tile number.
+    pub settings_storage_metric_value(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Mono,
+        font_size: 15.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet sub-caption inside [`settings_storage_metric_tile`] (`seq #1,482`, `branches`, `186.4 MB`).
+    pub settings_storage_metric_sub(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Sans,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Vertical list of blob category or folder rows inside a storage card.
+    pub settings_storage_rows {
+        width: Length::Share(1.0),
+        gap: gap(0.0, 9.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// One blob category row (header + mini proportion bar).
+    pub settings_storage_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Top horizontal line of one blob category or folder row.
+    pub settings_storage_row_header {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Primary row title (`Compiled Wasm Builds`, `Journal Root`).
+    pub settings_storage_row_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Right-aligned mono count and byte summary (`24 items · 142.8 MB · 77%`).
+    pub settings_storage_row_meta(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        shrink: 0.0,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Mini horizontal proportion bar track beneath each blob category row.
+    pub settings_storage_mini_bar_track(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(5.0),
+        radius: 3.0,
+        background: chrome(theme).input_bg,
+        overflow: Overflow::Clip,
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Filled portion of [`settings_storage_mini_bar_track`].
+    pub settings_storage_mini_bar_fill(theme: WorkbenchTheme, weight: f32) {
+        grow: weight,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(4.0),
+        height: Length::Share(1.0),
+        radius: 3.0,
+        background: storage_tone_colour(theme, StorageBarTone::Blobs),
+    }
+
+    /// Unfilled trailing spacer inside [`settings_storage_mini_bar_track`].
+    pub settings_storage_mini_bar_rest(weight: f32) {
+        grow: weight,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        height: Length::Share(1.0),
+    }
+
+    /// One Bloomery folder row inside the Bloomery Folders card.
+    pub settings_storage_folder_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Monospace path line beneath each Bloomery folder row.
+    pub settings_storage_folder_path(theme: WorkbenchTheme, configured: bool) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: if configured { chrome(theme).ink_muted } else { chrome(theme).ink_secondary },
+        text_flow: Flow::Ellipsis,
     }
 }
