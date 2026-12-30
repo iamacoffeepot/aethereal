@@ -292,7 +292,9 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
 #[test]
 fn sandboxed_desk_fixture_review_renders_sabi_cost_and_attention_on_gpu() -> Result<(), Unheard> {
     // Catches `fixture-review` failing to populate dense Sabi Cost + Attention review state or failing real offscreen
-    // Vulkan GPU PNG capture of compiled `desk.wasm`.
+    // Vulkan GPU PNG capture of compiled `desk.wasm`; and `Desk` trapping with its stack exhausted inside `UiSandbox`
+    // under `OptLevel::None` and SinglePass, as it did on Wasmtime's default stack of 512 KiB before `guest_engine`
+    // raised `max_wasm_stack`.
     let mut harness = boot_sandbox_bench(true)?;
     let has_real_gpu = harness.host().kept().has_real_gpu();
     let sandbox = harness.root::<UiSandbox>();
@@ -337,6 +339,9 @@ fn sandboxed_desk_fixture_review_renders_sabi_cost_and_attention_on_gpu() -> Res
         let non_black = decoded.rgba().chunks_exact(4).filter(|px| px[0] > 8 || px[1] > 8 || px[2] > 8).count();
         assert!(non_black > 10_000, "expected real rendered Desk UI pixels on GPU, got only {non_black} lit pixels");
     }
+
+    let close = harness.ask(sandbox, &CloseUiSandbox { sandbox_id: info.sandbox_id })?;
+    assert_eq!(harness.answer(close)?, Answered::Yes(UiSandboxReply::Closed));
 
     Ok(())
 }
@@ -664,43 +669,6 @@ fn sandboxed_desk_fixture_bloom_renders_trust_review_modal_on_gpu() -> Result<()
         snap5.nodes.iter().any(|n| n.name.as_deref() == Some("bloom_export_output_browse_btn")),
         "Export tab renders Output File Browse... button"
     );
-
-    Ok(())
-}
-
-#[test]
-fn desk_instantiates_and_renders_offscreen_frame_under_guest_engine_without_stack_overflow() -> Result<(), Unheard> {
-    // Regression test for `Desk` trapping with stack exhaustion inside `UiSandbox` under `OptLevel::None + SinglePass`
-    // before `guest_engine` raised `max_wasm_stack` above Wasmtime's 512 KiB default.
-    let mut harness = boot_sandbox_bench(false)?;
-    let sandbox = harness.root::<UiSandbox>();
-
-    let open = harness.ask(
-        sandbox,
-        &OpenUiSandbox {
-            kind: aethereal_data::KindName::new("bloomery.desk"),
-            width: Some(1440),
-            height: Some(900),
-            scale: Some(1.0),
-            name: Some(PinName::new("fixture-review")),
-        },
-    )?;
-    let Answered::Yes(UiSandboxReply::Opened(info)) = harness.answer(open)? else {
-        panic!("opening bloomery.desk fixture-review in UiSandbox succeeded");
-    };
-    run(&mut harness, 6);
-
-    let inspect = harness.ask(
-        sandbox,
-        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
-    )?;
-    let Answered::Yes(UiSandboxInspectReply::Inspected(snapshot)) = harness.answer(inspect)? else {
-        panic!("Desk prepared and rendered offscreen frame without trapping");
-    };
-    assert!(snapshot.node_count > 10, "Desk laid out real UI tree: {}", snapshot.node_count);
-
-    let close = harness.ask(sandbox, &CloseUiSandbox { sandbox_id: info.sandbox_id })?;
-    assert_eq!(harness.answer(close)?, Answered::Yes(UiSandboxReply::Closed));
 
     Ok(())
 }

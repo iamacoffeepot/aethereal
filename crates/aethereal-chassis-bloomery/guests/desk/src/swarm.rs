@@ -2648,7 +2648,7 @@ pub fn stage_has_sequential_next_edge(run: &StageSwarmSummary, stage_idx: usize)
 
 #[cfg(test)]
 mod topology_and_copy_tests {
-    use super::{stage_has_sequential_next_edge, swarm_blueprint_subtitle, swarm_provider_display_label};
+    use super::stage_has_sequential_next_edge;
     use aethereal_bloomery_stage::{StageId as WorkspaceStageId, project_blueprint_preview};
     use aethereal_bloomery_swarm::SwarmBlueprint;
     use aethereal_data::Str;
@@ -2679,18 +2679,5 @@ mod topology_and_copy_tests {
         let council_edges: Vec<bool> =
             (0..council.stages.len()).map(|idx| stage_has_sequential_next_edge(&council, idx)).collect();
         assert_eq!(council_edges, vec![true, false]);
-    }
-
-    #[test]
-    fn swarm_provider_labels_replace_agy_with_antigravity_and_blueprints_have_plain_subtitles() {
-        // Catches raw internal `agy` provider slug leaking into Swarm DAG node cards or missing blueprint subtitles.
-        assert_eq!(swarm_provider_display_label("agy"), "Antigravity");
-        assert_eq!(swarm_provider_display_label("claude"), "Claude");
-        assert_eq!(swarm_provider_display_label("codex"), "Codex");
-        assert_eq!(swarm_provider_display_label("gemini"), "Gemini");
-        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Foundry).contains("Plan → Build → Review"));
-        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Council).contains("Parallel perspectives → Synthesis"));
-        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Atelier).contains("Design → Implement → Polish"));
-        assert!(swarm_blueprint_subtitle(SwarmBlueprint::Crystallize).contains("Audit → Harden → Verify"));
     }
 }

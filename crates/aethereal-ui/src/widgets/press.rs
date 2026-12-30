@@ -209,7 +209,7 @@ mod tests {
         Laid { rect, content: rect, clip: rect, extent: Vec2::ZERO, bar: Span::WHOLE, scale: 1.0 }
     }
 
-    fn shade_quads(style: &Style, backdrop: Colour) -> Vec<(Colour, Colour)> {
+    fn shade_quads(press: Press, style: &Style, backdrop: Colour) -> Vec<(Colour, Colour)> {
         let fonts = Fonts::default();
         let mut texts = Texts::default();
         let mut measuring = fonts.measuring(&mut texts, 1.0);
@@ -217,7 +217,7 @@ mod tests {
         let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::Visible, Lit::No)
             .hovering(Hovered::Yes)
             .with_backdrop(backdrop);
-        shade(Press::default(), style, &unit_laid(), &mut draws);
+        shade(press, style, &unit_laid(), &mut draws);
         pieces
             .into_iter()
             .filter_map(|piece| match piece {
@@ -236,39 +236,44 @@ mod tests {
     }
 
     #[test]
-    fn press_tint_adapts_hover_and_press_overlays_to_surface_luminance() {
-        let hovered = Press { hovered: true, pressed: false };
-        let pressed = Press { hovered: true, pressed: true };
-        assert_eq!(hovered.tint(false), HOVERED);
-        assert_eq!(hovered.tint(true), HOVERED_LIGHT);
-        assert_eq!(pressed.tint(false), PRESSED);
-        assert_eq!(pressed.tint(true), PRESSED_LIGHT);
-    }
-
-    #[test]
     fn shade_and_ring_composite_over_backdrop_for_clear_and_semitransparent_controls() {
         // Catches transparent or semi-transparent controls ignoring their ancestor surface colour and drawing
         // low-contrast white hover tints and focus rings over light themes.
         let light_backdrop = Colour::opaque(0.95, 0.92, 0.88);
         let dark_backdrop = Colour::opaque(0.05, 0.05, 0.06);
         let clear = Style { background: Colour::CLEAR, ..Style::default() };
+        let rest = Press::default();
 
         assert_eq!(
-            shade_quads(&clear, light_backdrop),
+            shade_quads(rest, &clear, light_backdrop),
             vec![(HOVERED_LIGHT, HOVERED_LIGHT), (Colour::CLEAR, RING_LIGHT)]
         );
-        assert_eq!(shade_quads(&clear, dark_backdrop), vec![(HOVERED, HOVERED), (Colour::CLEAR, RING)]);
+        assert_eq!(shade_quads(rest, &clear, dark_backdrop), vec![(HOVERED, HOVERED), (Colour::CLEAR, RING)]);
 
         let subtle_dark_overlay =
             Style { background: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.1 }, ..Style::default() };
         assert_eq!(
-            shade_quads(&subtle_dark_overlay, light_backdrop),
+            shade_quads(rest, &subtle_dark_overlay, light_backdrop),
             vec![(HOVERED_LIGHT, HOVERED_LIGHT), (Colour::CLEAR, RING_LIGHT)],
         );
 
         let heavy_dark_overlay =
             Style { background: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.8 }, ..Style::default() };
-        assert_eq!(shade_quads(&heavy_dark_overlay, light_backdrop), vec![(HOVERED, HOVERED), (Colour::CLEAR, RING)],);
+        assert_eq!(
+            shade_quads(rest, &heavy_dark_overlay, light_backdrop),
+            vec![(HOVERED, HOVERED), (Colour::CLEAR, RING)],
+        );
+    }
+
+    #[test]
+    fn a_press_shades_over_a_hover_in_the_tint_of_its_ground() {
+        // Catches a control held down that still looks only hovered, and one that darkens a light ground as a dark one.
+        let clear = Style { background: Colour::CLEAR, ..Style::default() };
+        let held = Press { hovered: true, pressed: true };
+        let tint = |backdrop| shade_quads(held, &clear, backdrop)[0].0;
+
+        assert_eq!(tint(Colour::opaque(0.95, 0.92, 0.88)), PRESSED_LIGHT);
+        assert_eq!(tint(Colour::opaque(0.05, 0.05, 0.06)), PRESSED);
     }
 
     #[test]

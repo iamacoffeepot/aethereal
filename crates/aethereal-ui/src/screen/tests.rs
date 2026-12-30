@@ -1,12 +1,15 @@
 //! A screen's `Prepare`: when it lays out, and what it sends, read from the orders it returns with each of the
 //! renderer's answers handed back as the renderer would make them.
 
+use super::input::tests::{Ev, child, column};
 use super::orders::Order;
 use super::program::{Made, Program};
 use super::*;
 use crate::draw::frame_bytes;
-use crate::style::{Length, Style};
-use crate::tree::{KeyPath, Node, Segment};
+use crate::input::Raises;
+use crate::markdown::{Document, Images, Markdown, Prose};
+use crate::style::{Alignment, Length, SelfAlign, Style};
+use crate::tree::{Element, KeyPath, Node, Segment};
 use crate::widget::{Arrange, Offer, Stateless, Widget};
 use crate::widgets::{Column, Stack, Text};
 use aethereal_actor::Answered;
@@ -354,6 +357,36 @@ fn laid_answers_the_box_the_last_layout_gave_a_widget() {
     assert_eq!(stale, Some(100.0), "a resize answers the last layout's box until the screen lays out again");
     assert_eq!(resized, Some(200.0), "half the 400 pixels across");
     assert_eq!(screen.laid(&unplaced), None);
+}
+
+#[test]
+fn a_box_shrunk_to_a_list_or_a_quote_is_as_wide_as_its_text() {
+    // Catches an item's or a quote's body that asks for no width of its own, so a box as wide as what it holds, as a
+    // chat's bubble is, is as wide as the marker or the bar alone, and the text runs out past its edge.
+    let width = |source: &str| {
+        let mut screen = screen();
+        for font in [Font::Sans, Font::Mono] {
+            screen.metrics_read(Face::regular(font), mono(), Vec::new());
+        }
+        let document = Document::new(source);
+        let markdown = Markdown::<Ev> {
+            blocks: document.blocks(),
+            prose: Prose::default(),
+            images: Images::default(),
+            link: Raises::Nothing,
+        };
+        let shrunk = Style { align_self: SelfAlign::Own(Alignment::Start), ..Style::default() };
+        let bubble = Node::new(Segment::Place(0), Column, shrunk, vec![markdown.node(Segment::Place(0), Vec::new())]);
+        let _ = screen.prepare(column(vec![bubble]), &[]);
+
+        screen.laid(&child(0)).map_or(0.0, |laid| laid.rect.width())
+    };
+
+    let text = width("two words");
+    assert!(text > 0.0, "the text is measured");
+    for source in ["- two words", "> two words"] {
+        assert!(width(source) > text, "{source}: {} for a text of {text}", width(source));
+    }
 }
 
 #[test]

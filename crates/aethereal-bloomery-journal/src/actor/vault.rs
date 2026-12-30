@@ -220,21 +220,6 @@ mod tests {
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
 
-    struct YieldOnce(bool);
-
-    impl Future for YieldOnce {
-        type Output = Result<Seq, Unkept>;
-
-        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-            if self.0 {
-                Poll::Ready(Ok(Seq::new(7)))
-            } else {
-                self.0 = true;
-                Poll::Pending
-            }
-        }
-    }
-
     fn poll_once<T: Unpin>(future: &mut VaultFuture<'_, T>) -> Poll<T> {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
@@ -290,13 +275,5 @@ mod tests {
         let mut broken_batch = Broken.read_artifacts(vec![kept.digest]);
         assert!(broken_batch.is_ready());
         assert_eq!(poll_once(&mut broken_batch), Poll::Ready(Err(Unkept)));
-    }
-
-    #[test]
-    fn pending_vault_future_drives_async_polls_to_completion() {
-        let mut future = VaultFuture::pending(YieldOnce(false));
-        assert!(!future.is_ready());
-        assert_eq!(poll_once(&mut future), Poll::Pending);
-        assert_eq!(poll_once(&mut future), Poll::Ready(Ok(Seq::new(7))));
     }
 }

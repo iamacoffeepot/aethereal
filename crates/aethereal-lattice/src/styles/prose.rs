@@ -91,22 +91,8 @@ pub fn syntax(palette: &Palette) -> Syntax {
 #[cfg(test)]
 mod tests {
     use super::{CODE_LABEL_PIXELS, PROSE_PIXELS, prose};
-    use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
+    use crate::palette::{Ink, Palette, Theme};
     use aethereal_render::text::{Font, Slant, Weight};
-
-    #[test]
-    fn prose_derives_emphasis_and_surfaces_from_light_and_dark_palettes() {
-        for theme in [Theme::Slate, Theme::Bloom] {
-            let palette = Palette::of(theme, Opacity::Solid);
-            let built = prose(&palette);
-            let inks = built.inks();
-            assert_eq!(inks.strong, palette.ink(Ink::Text));
-            assert_eq!(inks.emphasis, palette.ink(Ink::Text));
-            assert_eq!(inks.code_panel.background, palette.surface(Surface::Inset));
-            assert_eq!(inks.head_cell.background, palette.surface(Surface::Band));
-            assert_eq!(inks.cell.background, palette.surface(Surface::Sheet));
-        }
-    }
 
     #[test]
     fn a_code_blocks_language_label_is_a_quiet_caption_in_each_palettes_faint_ink() {

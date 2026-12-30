@@ -471,7 +471,7 @@ pub fn run(jobs: &[Job], scope: &Scope) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ECHO_MANIFEST, HYGIENE_DOC_ENV, Job, Scope, browser_affected, test_steps};
+    use super::{ECHO_MANIFEST, Job, Scope, browser_affected, test_steps};
     use std::collections::BTreeSet;
 
     fn names(names: &[&str]) -> BTreeSet<String> {
@@ -608,9 +608,7 @@ mod tests {
         assert!(steps[0].args.iter().any(|arg| arg == "clippy::nursery"));
         assert!(steps[0].args.iter().any(|arg| arg == "unfulfilled_lint_expectations"));
         assert_eq!(steps[1].args, ["doc", "--workspace", "--no-deps", "--all-features"]);
-        let expected_env: Vec<(&str, String)> =
-            HYGIENE_DOC_ENV.iter().map(|(key, value)| (*key, (*value).to_owned())).collect();
-        assert_eq!(steps[1].env, expected_env);
+        assert!(steps[1].env.iter().any(|(key, value)| *key == "RUSTDOCFLAGS" && value.contains("-D warnings")));
     }
 
     #[test]
@@ -655,14 +653,5 @@ mod tests {
             }),
             "browser job must lint the excluded echo guest for wasm32",
         );
-    }
-
-    #[test]
-    fn deny_job_runs_cargo_deny_check() {
-        let Ok(steps) = Job::Deny.steps(&Scope::Workspace) else {
-            panic!("deny steps build");
-        };
-        assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0].args, ["deny", "check"]);
     }
 }

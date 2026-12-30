@@ -830,8 +830,9 @@ fn a_connection_attached_to_a_tcp_transport_speaks_acp_with_no_program_started()
 
 #[test]
 fn a_headless_program_listing_acp_names_each_flag_once() {
-    // Catches a setting of the ACP capability whose flag another listed section already names: the program would then
-    // stop before it started.
+    // Catches a setting of the process or the ACP capability whose flag another listed section already names, as the
+    // process capability's `--stop-within-millis` once was by the headless host's own: every program listing it would
+    // then stop before it started.
     let flags = Headless::program().root::<Processes>().root::<Acp>().flag_table();
 
     assert!(flags.is_ok(), "the program's flags are read: {flags:?}");

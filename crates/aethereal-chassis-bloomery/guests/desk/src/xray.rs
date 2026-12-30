@@ -324,7 +324,7 @@ impl Desk {
         let toggle_paths = [DeskNode::composer(ComposerNode::InspectBtn).path(), DeskNode::XrayCancelBtn.path()];
         toggle_paths
             .iter()
-            .any(|node_path| self.ui.laid(node_path).and_then(shown).is_some_and(|rect| point_in_rect(at, rect)))
+            .any(|node_path| self.ui.laid(node_path).and_then(shown).is_some_and(|rect| rect.contains_point(at)))
     }
 
     /// Schedules a rate-limited GPU `InspectPixel` probe at logical coordinate `at`.
@@ -600,12 +600,6 @@ fn build_element_hover(hit: &InspectHit, el: &DescribedElement, layer_count: u32
         layer_count,
         source: el.source.clone(),
     }
-}
-
-/// Returns `true` when `point` lies within `rect` (inclusive of borders).
-#[must_use]
-pub fn point_in_rect(point: Vec2, rect: Rect2) -> bool {
-    point.x >= rect.min.x && point.x <= rect.max.x && point.y >= rect.min.y && point.y <= rect.max.y
 }
 
 /// Shifts a rect in actor-local surface pixels by the actor's GPU-picked draw-list `origin`.
@@ -969,15 +963,5 @@ mod tests {
             .expect("click pick commits once described");
         assert_eq!(picked.0, Vec2::new(400.0, 160.0));
         assert_eq!(picked.1.title.as_str(), "btn_b");
-    }
-
-    #[test]
-    fn point_in_rect_checks_inclusive_bounds_and_rejects_outside() {
-        let rect = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(40.0, 50.0) };
-        assert!(point_in_rect(Vec2::new(10.0, 20.0), rect));
-        assert!(point_in_rect(Vec2::new(25.0, 35.0), rect));
-        assert!(point_in_rect(Vec2::new(40.0, 50.0), rect));
-        assert!(!point_in_rect(Vec2::new(9.5, 35.0), rect));
-        assert!(!point_in_rect(Vec2::new(25.0, 50.5), rect));
     }
 }

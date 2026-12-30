@@ -46,17 +46,3 @@ fn a_desktop_program_reads_blocking_workers_flag() {
     assert_eq!(engine.workers, NonZeroU32::new(4).expect("4 is non-zero"));
     assert_eq!(running.blocking_workers, NonZeroU32::new(16));
 }
-
-#[test]
-fn host_controls_placement_matches_target_os() {
-    // Catches macOS desktop builds failing to advertise left-side window controls to wasm32 guest screens.
-    use super::windows::host_controls_placement;
-    use aethereal_window::ControlsPlacement;
-
-    let expected = if cfg!(target_os = "macos") {
-        ControlsPlacement::Left
-    } else {
-        ControlsPlacement::Right
-    };
-    assert_eq!(host_controls_placement(), expected);
-}

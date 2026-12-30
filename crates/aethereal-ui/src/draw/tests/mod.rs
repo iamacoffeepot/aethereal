@@ -22,7 +22,6 @@ use aethereal_render::text::Colour;
 use aethereal_render::texture::TextureId;
 use std::borrow::Cow;
 use std::env;
-use std::ffi::OsStr;
 
 /// Where the program places each record before the renderer moves it.
 const PLACED: &str = "return Between(vec4(placed, 0.0, 1.0),";
@@ -39,17 +38,13 @@ fn shifted() -> String {
 /// Environment variable CI sets to forbid GPU tests from skipping when no adapter opens.
 const REQUIRE_GPU: &str = "AETHEREAL_REQUIRE_GPU";
 
-/// Whether `value` enables `AETHEREAL_REQUIRE_GPU` (any non-empty value other than `"0"`).
-fn gpu_required_from(value: Option<&OsStr>) -> bool {
-    value.is_some_and(|raw| !raw.is_empty() && raw != "0")
-}
-
-/// Whether this run forbids GPU tests from skipping when no adapter opens.
+/// Whether this run forbids GPU tests from skipping when no adapter opens: whether `AETHEREAL_REQUIRE_GPU` is set, to
+/// anything but nothing or `"0"`.
 ///
 /// Reads `AETHEREAL_REQUIRE_GPU` directly because test binaries do not pass host settings through `Bootstrap`; CI
 /// sets it alongside Mesa's lavapipe driver so GPU tests fail rather than silently skip on a headless runner.
 fn gpu_required() -> bool {
-    gpu_required_from(env::var_os(REQUIRE_GPU).as_deref())
+    env::var_os(REQUIRE_GPU).is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 /// A device on the machine's adapter, if it has one, with the adapter's name.
@@ -78,15 +73,6 @@ fn adapter_device(purpose: &str) -> Option<(wgpu::Device, wgpu::Queue, String)> 
             None
         }
     }
-}
-
-#[test]
-fn require_gpu_env_value_parses_presence_and_zero() {
-    assert!(!gpu_required_from(None));
-    assert!(!gpu_required_from(Some(OsStr::new(""))));
-    assert!(!gpu_required_from(Some(OsStr::new("0"))));
-    assert!(gpu_required_from(Some(OsStr::new("1"))));
-    assert!(gpu_required_from(Some(OsStr::new("true"))));
 }
 
 /// The stride and attributes of `layout`, as wgpu takes them.
