@@ -9,10 +9,12 @@ mod tests;
 
 use super::asked::Asked;
 use super::source::Cache;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{
+    ActorRef, Answered, Anywhere, Fault, Held, Level, NoContext, ProtocolRef, Reply, Turn, actor, path,
+};
 use aethereal_bloomery_journal::{
-    Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, Journal, Listen, ReadEntries,
-    ReadSchema, Ref, SchemaRead, Seq, Symbol,
+    Advanced, Append, Appended, ArtifactRead, Batch, Cause, DispatchOutcome, EntriesRead, Follower, GetHead, HeadIs,
+    Journal, Listen, Ref, SchemaRead, Symbol, Unfollowed,
 };
 use aethereal_bloomery_stage::{
     ConfigureGitRemote, GitPullOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
@@ -22,9 +24,8 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::remote::{FetchGit, FetchedGit, GitRemote, PushGit, PushedGit};
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_data::{Bound, Budget, Ephemeral, KindId, Plain, SchemaNodes, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use core::mem;
 use fold::{
     GitRemoteRecord, apply_entry, build_remote_target, check_syncable_head, tracking_head_for, validate_host_config,
 };
@@ -37,9 +38,6 @@ use sync::{
 /// Maximum input bytes decoded for one Git bridge tool call.
 const INPUT_BYTES: usize = 64 * 1024;
 
-/// Maximum Journal entries read per catchup scan page.
-const SCAN_PAGE_ENTRIES: u32 = 64;
-
 /// Maximum automatic retries when `Journal::Append` reports `HeadMoved`.
 const MAX_APPEND_RETRIES: u8 = 4;
 
@@ -47,28 +45,6 @@ const MAX_APPEND_RETRIES: u8 = 4;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.git_bridge.config")]
 pub struct GitBridgeConfig;
-
-/// Current Journal catchup scan state of [`GitBridge`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.git_bridge.scan_state")]
-enum ScanState {
-    #[default]
-    Idle,
-    Scanning,
-    ScanningDirty,
-}
-
-/// Ask context for Journal entry scanning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.git_bridge.scanning")]
-pub struct ScanningLog;
-
-/// Ask context for fetching a missing Journal event schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.git_bridge.reading_schema")]
-pub struct ReadingSchema {
-    kind_id: KindId,
-}
 
 /// Which artifact a pull or push ancestry/merge step asked `Journal` for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -161,7 +137,7 @@ struct PendingOp {
     work: OpWork,
 }
 
-/// One tool call queued until the Journal catchup scan settles.
+/// One tool call queued until the log is folded as far as the Journal has it.
 #[derive(Bound)]
 struct QueuedToolCall {
     tool: Str,
@@ -175,11 +151,7 @@ struct QueuedToolCall {
 pub struct GitBridge {
     remotes: BTreeMap<Symbol, GitRemoteRecord>,
     heads: BTreeMap<Symbol, Ref<Commit>>,
-    scan_cursor: Seq,
-    journal_head: Seq,
-    scan_state: ScanState,
-    schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
-    pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<Entry>>>,
+    follower: Follower,
     queued_calls: VecDeque<QueuedToolCall>,
     queued_actions: VecDeque<StageGitAction>,
     active: BTreeMap<u64, PendingOp>,
@@ -207,16 +179,12 @@ impl GitBridge {
     fn begin(_: GitBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<StageBus>(())).send(&SubscribeGitBridge)?;
-        turn.to(path::<Journal>(())).ask(&ReadEntries { since: Seq::ZERO, limit: SCAN_PAGE_ENTRIES }, &ScanningLog)?;
+        turn.to(path::<Journal>(())).ask_bare(&GetHead)?;
 
         Ok(Self {
             remotes: BTreeMap::new(),
             heads: BTreeMap::new(),
-            scan_cursor: Seq::ZERO,
-            journal_head: Seq::ZERO,
-            scan_state: ScanState::Scanning,
-            schemas: Ephemeral::default(),
-            pending_schema_entries: Ephemeral::default(),
+            follower: Follower::default(),
             queued_calls: VecDeque::new(),
             queued_actions: VecDeque::new(),
             active: BTreeMap::new(),
@@ -225,14 +193,16 @@ impl GitBridge {
     }
 
     #[tell]
-    fn journal_advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_scan(turn)
+    fn journal_advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.follower.advanced(head);
+        self.follow(turn)
     }
 
     #[tell]
     fn stage_action(&mut self, action: StageGitAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.queued_actions.push_back(action);
-        self.request_scan(turn)
+        self.follower.check();
+        self.follow(turn)
     }
 
     #[request]
@@ -240,95 +210,27 @@ impl GitBridge {
         let input_bytes = turn.read(&input).to_vec();
         let (held, later) = turn.hold();
         self.queued_calls.push_back(QueuedToolCall { tool, input_bytes, held });
-        self.request_scan(turn)?;
+        self.follower.check();
+        self.follow(turn)?;
         Ok(Reply::Later(later))
     }
 
     #[answer]
-    fn entries_read(
-        &mut self,
-        (answered, ScanningLog): (Answered<EntriesRead>, ScanningLog),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let dirty_again = self.scan_state == ScanState::ScanningDirty;
-        self.scan_state = ScanState::Idle;
-
-        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
-            self.drain_queued(turn)?;
-            return Ok(());
-        };
-        self.journal_head = self.journal_head.max(head);
-
-        let bytes = turn.read(&entries);
-        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
-            self.drain_queued(turn)?;
-            return Ok(());
-        };
-
-        let mut changed = false;
-        let mut schemas_to_fetch = Vec::new();
-        let schemas = mem::take(&mut *self.schemas);
-        for entry in &page {
-            self.scan_cursor = self.scan_cursor.max(entry.seq);
-            let (entry_changed, missing) = apply_entry(&mut self.remotes, &mut self.heads, entry, &schemas);
-            if entry_changed {
-                changed = true;
-            }
-            if let Some(kind_id) = missing {
-                let queued = self.pending_schema_entries.entry(kind_id).or_default();
-                if queued.is_empty() {
-                    schemas_to_fetch.push(kind_id);
-                }
-                queued.push(entry.clone());
-            }
-        }
-        *self.schemas = schemas;
-
-        for kind_id in schemas_to_fetch {
-            turn.to(path::<Journal>(())).ask(&ReadSchema { kind_id }, &ReadingSchema { kind_id })?;
-        }
-        if changed {
-            self.sync_stage_bus(turn)?;
-        }
-
-        if self.scan_cursor < head || dirty_again {
-            self.request_scan(turn)?;
-            return Ok(());
-        }
-
-        if self.pending_schema_entries.is_empty() {
-            self.drain_queued(turn)?;
-        }
-        Ok(())
+    fn head_is(&mut self, answered: Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.head_is(&answered);
+        self.read(read, turn)
     }
 
     #[answer]
-    fn schema_read(
-        &mut self,
-        (answered, ReadingSchema { kind_id }): (Answered<SchemaRead>, ReadingSchema),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let pending = self.pending_schema_entries.remove(&kind_id).unwrap_or_default();
-        if let Answered::Yes(SchemaRead::Found(found)) = answered {
-            self.schemas.insert(kind_id, found.schema);
-            let schemas = mem::take(&mut *self.schemas);
-            let mut changed = false;
-            for entry in &pending {
-                let (entry_changed, _) = apply_entry(&mut self.remotes, &mut self.heads, entry, &schemas);
-                if entry_changed {
-                    changed = true;
-                }
-            }
-            *self.schemas = schemas;
-            if changed {
-                self.sync_stage_bus(turn)?;
-            }
-        }
-        if self.scan_state == ScanState::Idle && self.pending_schema_entries.is_empty() {
-            self.drain_queued(turn)?;
-        }
-        Ok(())
+    fn entries_read(&mut self, answered: Answered<EntriesRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.entries_read(&answered, |entries| turn.read(entries));
+        self.read(read, turn)
+    }
+
+    #[answer]
+    fn schema_read(&mut self, answered: Answered<SchemaRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.schema_read(answered);
+        self.read(read, turn)
     }
 
     #[answer]
@@ -347,7 +249,7 @@ impl GitBridge {
 
         let (remote_oid, remote_commit) = match answered {
             Answered::Yes(FetchedGit::Ok { git_oid, commit, journal_head, .. }) => {
-                self.journal_head = self.journal_head.max(journal_head);
+                self.follower.advanced(journal_head);
                 (git_oid, commit)
             }
             Answered::Yes(FetchedGit::Err(error)) => {
@@ -540,13 +442,13 @@ impl GitBridge {
 
         match answered {
             Answered::Yes(Appended::Committed { head: committed_head, .. }) => {
-                self.journal_head = self.journal_head.max(committed_head);
+                self.follower.advanced(committed_head);
                 self.apply_commit_effect(effect);
                 self.sync_stage_bus(turn)?;
                 finish_caller(caller, output, turn)
             }
             Answered::Yes(Appended::HeadMoved { actual }) if retries < MAX_APPEND_RETRIES => {
-                self.journal_head = actual;
+                self.follower.advanced(actual);
                 self.send_append(call, head, caller, batch, output, effect, retries + 1, turn)
             }
             refused => self.fail_op(head, caller, &text!("journal append refused: {refused:?}"), turn),
@@ -561,18 +463,37 @@ impl GitBridge {
         id
     }
 
-    fn request_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match self.scan_state {
-            ScanState::Idle => {
-                self.scan_state = ScanState::Scanning;
-                turn.to(path::<Journal>(()))
-                    .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &ScanningLog)?;
-            }
-            ScanState::Scanning => {
-                self.scan_state = ScanState::ScanningDirty;
-            }
-            ScanState::ScanningDirty => {}
+    /// The journal answered a read of the log: what it brought is folded, and the log is read on.
+    fn read(&mut self, read: Result<(), Unfollowed>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Err(error) = read {
+            turn.log(Level::Error, format_args!("the git bridge cannot follow the log: {error}"));
         }
+
+        let mut changed = false;
+        let passed = self.follower.fold(|followed| {
+            let outcome = apply_entry(&mut self.remotes, &mut self.heads, followed.entry, followed.schemas);
+            changed |= matches!(outcome, DispatchOutcome::Handled(true));
+            outcome
+        });
+        for entry in passed {
+            turn.log(Level::Error, format_args!("the git bridge cannot fold the log: {entry}"));
+        }
+        if changed {
+            self.sync_stage_bus(turn)?;
+        }
+
+        self.follow(turn)
+    }
+
+    /// Asks for what the follower reads next, and once it has nothing to read, serves what waited for it.
+    fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(next) = self.follower.next_read() {
+            next.ask(&mut turn.to(path::<Journal>(())), &NoContext)?;
+        }
+        if self.follower.is_rested() {
+            self.drain_queued(turn)?;
+        }
+
         Ok(())
     }
 
@@ -968,7 +889,7 @@ impl GitBridge {
             return self.fail_op(head, caller, &Str::from_static("engine had no room to stage journal batch"), turn);
         };
         turn.to(path::<Journal>(()))
-            .ask(&Append { expect_head: self.journal_head, batch: payload }, &AppendingBatch { call })?;
+            .ask(&Append { expect_head: self.follower.head(), batch: payload }, &AppendingBatch { call })?;
         self.active
             .insert(call, PendingOp { caller, work: OpWork::Appending { head, batch, output, effect, retries } });
         Ok(())

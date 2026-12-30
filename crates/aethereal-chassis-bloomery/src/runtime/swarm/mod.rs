@@ -30,7 +30,7 @@ pub use fences::{
 use aethereal_actor::{Answered, Beginning, Ending, Fault, Held, Level, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, HibernateSession, RemoteEndpointTarget, SessionStage};
 use aethereal_bloomery_journal::{
-    Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved,
+    Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Follower, GetHead, HeadIs, HeadMoved,
     HeadRef, Journal, Listen, ProjectId, Ref, SchemaRead, Seq, StageId as WorkspaceStageId, SwarmRunId, Symbol,
 };
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
@@ -48,7 +48,7 @@ use aethereal_bloomery_swarm::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{MAIN_SOURCE, OwnedBranch, Release};
-use aethereal_data::{Bound, Digest, Ephemeral, KindId, Plain, SchemaNodes, Str, text, to_bytes};
+use aethereal_data::{Bound, Digest, Ephemeral, Plain, Str, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tools, Withdraw};
 use core::mem;
@@ -56,9 +56,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum input payload bytes accepted for Swarm MCP tool calls.
 const INPUT_BYTES: usize = 1 << 20;
-
-/// Maximum journal entries scanned per page while following swarm events.
-const SCAN_PAGE_ENTRIES: u32 = 64;
 
 /// Default ACP agent profile name used when a slot transport omits or carries an invalid local profile.
 const DEFAULT_ACP_PROFILE: &str = "agy";
@@ -352,22 +349,10 @@ pub enum HeadQuery {
     Append,
 }
 
-/// Ask context for paginated journal reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.swarm_director.scanning_journal")]
-pub struct ScanningJournal;
-
 /// Ask context for committing a queued journal batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.append_commit")]
 pub struct AppendCommit;
-
-/// Ask context for fetching a prior-layout journal schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.swarm_director.reading_schema")]
-pub struct ReadingSwarmSchema {
-    kind_id: KindId,
-}
 
 /// Ask context for reading `RELEASE_HEAD` or `MAIN_SOURCE` artifacts from `Journal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -376,24 +361,6 @@ pub enum ArtifactReadContext {
     Release(Ref<Release>),
     MainCommit(Ref<Commit>),
     ImageTool { read_id: u64, digest: Digest },
-}
-
-/// Replay boundary separating historical journal entries from live effect execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.swarm_director.startup_phase")]
-enum StartupPhase {
-    ReadingHead,
-    CatchingUp { startup: Seq },
-    Live { startup: Seq },
-}
-
-/// Paginated journal scan state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.swarm_director.scan_state")]
-enum ScanState {
-    Idle,
-    Reading,
-    Pending,
 }
 
 /// Serialized CAS journal append pipeline state.
@@ -506,9 +473,7 @@ struct PendingImageRead {
 #[kind(name = "bloomery.swarm_director")]
 pub struct SwarmDirector {
     config: SwarmDirectorConfig,
-    startup_phase: StartupPhase,
-    scan_cursor: Seq,
-    scan_state: ScanState,
+    follower: Follower,
     append_state: AppendState,
     pending_appends: VecDeque<PendingAppend>,
     waiting_acks: Vec<WaitingAck>,
@@ -540,8 +505,6 @@ pub struct SwarmDirector {
     pending_image_reads: Ephemeral<BTreeMap<u64, PendingImageRead>>,
     next_image_read_id: u64,
     session_captured_digests: BTreeMap<SessionId, Vec<Digest>>,
-    schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
-    pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
 }
 
 impl SwarmDirector {
@@ -860,9 +823,7 @@ impl SwarmDirector {
 
         Ok(Self {
             config,
-            startup_phase: StartupPhase::ReadingHead,
-            scan_cursor: Seq::ZERO,
-            scan_state: ScanState::Idle,
+            follower: Follower::default(),
             append_state: AppendState::Idle,
             pending_appends: VecDeque::new(),
             waiting_acks: Vec::new(),
@@ -894,8 +855,6 @@ impl SwarmDirector {
             pending_image_reads: Ephemeral::default(),
             next_image_read_id: 1,
             session_captured_digests: BTreeMap::new(),
-            schemas: Ephemeral::default(),
-            pending_schema_entries: Ephemeral::default(),
         })
     }
 
@@ -1174,8 +1133,9 @@ impl SwarmDirector {
     }
 
     #[tell]
-    fn advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.pump_scan(turn)
+    fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.follower.advanced(head);
+        self.follow(turn)
     }
 
     #[answer]
@@ -1197,7 +1157,10 @@ impl SwarmDirector {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match which {
-            HeadQuery::Startup => self.handle_startup_head(&answered, turn),
+            HeadQuery::Startup => {
+                let read = self.follower.head_is(&answered);
+                self.handle_read(read, turn)
+            }
             HeadQuery::Append => {
                 let Answered::Yes(HeadIs { head }) = answered else {
                     return self.fail_all_pending_appends("failed to read journal head for swarm append", turn);
@@ -1208,21 +1171,15 @@ impl SwarmDirector {
     }
 
     #[answer]
-    fn on_entries_read(
-        &mut self,
-        (answered, ScanningJournal): (Answered<EntriesRead>, ScanningJournal),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_entries_read(answered, turn)
+    fn on_entries_read(&mut self, answered: Answered<EntriesRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.entries_read(&answered, |entries| turn.read(entries));
+        self.handle_read(read, turn)
     }
 
     #[answer]
-    fn on_schema_read(
-        &mut self,
-        answered: (Answered<SchemaRead>, ReadingSwarmSchema),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_schema_read(answered, turn)
+    fn on_schema_read(&mut self, answered: Answered<SchemaRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.schema_read(answered);
+        self.handle_read(read, turn)
     }
 
     #[answer]
@@ -1243,14 +1200,15 @@ impl SwarmDirector {
         match answered {
             Answered::Yes(Appended::Committed { head, .. }) => {
                 if let Some(front) = self.pending_appends.pop_front() {
-                    if self.scan_cursor >= head || matches!(front.ack, AppendAck::None) {
+                    if self.follower.cursor() >= head || matches!(front.ack, AppendAck::None) {
                         answer_committed_ack(front.ack, turn)?;
                     } else {
                         self.waiting_acks.push(WaitingAck { commit_head: head, ack: front.ack });
                     }
                 }
                 self.append_state = AppendState::Idle;
-                self.pump_scan(turn)?;
+                self.follower.advanced(head);
+                self.follow(turn)?;
                 self.pump_append(turn)
             }
             Answered::Yes(Appended::HeadMoved { actual }) => self.send_front_append(actual, turn),
@@ -1264,7 +1222,7 @@ impl SwarmDirector {
         if self.waiting_acks.is_empty() {
             return Ok(());
         }
-        let cursor = self.scan_cursor;
+        let cursor = self.follower.cursor();
         let queued = mem::take(&mut self.waiting_acks);
         for item in queued {
             if cursor >= item.commit_head {

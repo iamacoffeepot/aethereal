@@ -13,14 +13,21 @@ use aethereal_tools::Called;
 impl QueueBridge {
     pub fn handle_journal_head(
         &mut self,
-        (answered, _): (Answered<HeadIs>, JournalHead),
+        (answered, which): (Answered<HeadIs>, JournalHead),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Answered::Yes(HeadIs { head }) = answered else {
-            self.fail_pending_journal_events("failed to read journal head", turn)?;
-            return Ok(());
-        };
-        self.send_front_journal_append(head, turn)
+        match which {
+            JournalHead::Startup => {
+                let read = self.follower.head_is(&answered);
+                self.handle_read(read, turn)
+            }
+            JournalHead::Append => {
+                let Answered::Yes(HeadIs { head }) = answered else {
+                    return self.fail_pending_journal_events("failed to read journal head", turn);
+                };
+                self.send_front_journal_append(head, turn)
+            }
+        }
     }
 
     pub fn handle_journal_appended(
@@ -131,7 +138,7 @@ impl QueueBridge {
             return Ok(());
         }
         self.journal_append_state = JournalAppendState::ReadingHead;
-        turn.to(path::<Journal>(())).ask(&GetHead, &JournalHead)?;
+        turn.to(path::<Journal>(())).ask(&GetHead, &JournalHead::Append)?;
         Ok(())
     }
 

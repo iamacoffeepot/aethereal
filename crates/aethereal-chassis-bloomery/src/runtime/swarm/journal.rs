@@ -6,14 +6,13 @@ use crate::runtime::swarm::federation;
 use crate::runtime::swarm::fences::swarm_slot_session_id;
 use crate::runtime::swarm::tools::finish_read_artifact_image;
 use crate::runtime::swarm::{
-    AppendAck, ArtifactReadContext, MAX_RECENT_SLOT_ACTIVITY, MainSourceState, PendingAppend, PendingEvent,
-    ReadingSwarmSchema, ReleaseState, SCAN_PAGE_ENTRIES, ScanState, ScanningJournal, SlotLiveActivity, StartupPhase,
-    SwarmDirector, SwarmNotification, SwarmSlotBinding,
+    AppendAck, ArtifactReadContext, HeadQuery, MAX_RECENT_SLOT_ACTIVITY, MainSourceState, PendingAppend, PendingEvent,
+    ReleaseState, SlotLiveActivity, SwarmDirector, SwarmNotification, SwarmSlotBinding,
 };
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, EntriesRead, Entry, HeadIs, HeadMoved, HeadRef, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
-    SchemaRead, Seq, StageId as WorkspaceStageId, SwarmRunId,
+    ArtifactRead, DispatchOutcome, Followed, HeadMoved, HeadRef, Journal, ReadArtifact, Ref,
+    StageId as WorkspaceStageId, SwarmRunId, Unfollowed,
 };
 use aethereal_bloomery_llm::{MediaType, SessionFaulted, ToolCallSettled, ToolWaveDispatched, TurnCompleted};
 use aethereal_bloomery_program::unpack;
@@ -26,9 +25,8 @@ use aethereal_bloomery_swarm::{
 };
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{MAIN_SOURCE, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY};
-use aethereal_data::{Budget, FixedStr, KindId, SchemaNodes, Str, from_bytes, text};
+use aethereal_data::{FixedStr, Str, text};
 use core::mem;
-use std::collections::BTreeMap;
 
 /// Side-effects extracted while folding a batch of journal entries.
 struct FoldBatch {
@@ -38,7 +36,6 @@ struct FoldBatch {
     watcher_head_refs: Vec<HeadRef>,
     follow_up_batches: Vec<Vec<PendingEvent>>,
     completed_runs: Vec<(SwarmRunId, Str)>,
-    missing_schemas: Vec<(KindId, Entry, bool)>,
 }
 
 impl FoldBatch {
@@ -50,123 +47,48 @@ impl FoldBatch {
             watcher_head_refs: Vec::new(),
             follow_up_batches: Vec::new(),
             completed_runs: Vec::new(),
-            missing_schemas: Vec::new(),
         }
     }
 }
 
 impl SwarmDirector {
-    pub fn handle_startup_head(&mut self, answered: &Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Answered::Yes(HeadIs { head }) = *answered else {
-            turn.log(Level::Error, format_args!("SwarmDirector could not read startup journal head: {answered:?}"));
-            self.startup_phase = StartupPhase::Live { startup: Seq::ZERO };
-            return self.pump_scan(turn);
-        };
-        if head == Seq::ZERO {
-            self.startup_phase = StartupPhase::Live { startup: Seq::ZERO };
-            return Ok(());
+    /// The journal answered a read of the log: what it brought is folded and acted on, and the log is read on.
+    pub fn handle_read(&mut self, read: Result<(), Unfollowed>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Err(error) = read {
+            turn.log(Level::Error, format_args!("the swarm director cannot follow the log: {error}"));
         }
-        self.startup_phase = StartupPhase::CatchingUp { startup: head };
-        self.pump_scan(turn)
-    }
-
-    pub fn pump_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if matches!(self.startup_phase, StartupPhase::ReadingHead) {
-            return Ok(());
-        }
-        match self.scan_state {
-            ScanState::Idle => {
-                self.scan_state = ScanState::Reading;
-                turn.to(path::<Journal>(()))
-                    .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &ScanningJournal)?;
-            }
-            ScanState::Reading => {
-                self.scan_state = ScanState::Pending;
-            }
-            ScanState::Pending => {}
-        }
-        Ok(())
-    }
-
-    pub fn handle_entries_read(
-        &mut self,
-        answered: Answered<EntriesRead>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let needs_rescan = self.scan_state == ScanState::Pending;
-        self.scan_state = ScanState::Idle;
-
-        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
-            return Ok(());
-        };
-        let bytes = turn.read(&entries);
-        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
-            return Ok(());
-        };
 
         let mut batch = FoldBatch::new();
-        let schemas = mem::take(&mut *self.schemas);
-        for entry in &page {
-            self.scan_cursor = self.scan_cursor.max(entry.seq);
-            let live = self.is_live_entry(entry.seq);
-            self.fold_entry_with_schemas(entry, &schemas, live, &mut batch);
-        }
-        *self.schemas = schemas;
+        let mut follower = mem::take(&mut self.follower);
+        let was_at = follower.cursor();
+        let was_caught_up = follower.is_caught_up();
+        let passed = follower.fold(|followed| self.fold_entry(followed, &mut batch));
+        let has_folded = follower.cursor() != was_at;
+        let just_caught_up = !was_caught_up && follower.is_caught_up();
+        self.follower = follower;
 
-        let just_caught_up = matches!(
-            self.startup_phase,
-            StartupPhase::CatchingUp { startup } if self.scan_cursor >= startup
-        );
-        if let StartupPhase::CatchingUp { startup } = self.startup_phase {
-            if self.scan_cursor >= startup {
-                self.startup_phase = StartupPhase::Live { startup };
-            }
+        for entry in passed {
+            turn.log(Level::Error, format_args!("the swarm director cannot fold the log: {entry}"));
         }
-
-        let had_entries = !page.is_empty();
         self.apply_fold_batch(batch, turn)?;
         if just_caught_up {
             self.reap_inactive_replayed_slots(turn)?;
         }
-        if had_entries {
+        if has_folded {
             self.publish_stage_swarm_snapshot(turn)?;
         }
         self.flush_waiting_acks(turn)?;
 
-        let has_more = self.scan_cursor < head || needs_rescan;
-        if has_more {
-            self.pump_scan(turn)?;
-        }
-        Ok(())
+        self.follow(turn)
     }
 
-    pub fn handle_schema_read(
-        &mut self,
-        (answered, ReadingSwarmSchema { kind_id }): (Answered<SchemaRead>, ReadingSwarmSchema),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(buffered) = self.pending_schema_entries.remove(&kind_id) else {
-            return Ok(());
-        };
-        let Answered::Yes(SchemaRead::Found(found)) = answered else {
-            return Ok(());
-        };
-        self.schemas.insert(kind_id, found.schema);
-
-        let had_historical = buffered.iter().any(|(_, live)| !*live);
-        let mut batch = FoldBatch::new();
-        let schemas = mem::take(&mut *self.schemas);
-        for (entry, live) in &buffered {
-            self.fold_entry_with_schemas(entry, &schemas, *live, &mut batch);
+    /// Asks for what the follower reads next.
+    pub fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(next) = self.follower.next_read() {
+            next.ask(&mut turn.to(path::<Journal>(())), &HeadQuery::Startup)?;
         }
-        *self.schemas = schemas;
 
-        self.apply_fold_batch(batch, turn)?;
-        if had_historical && matches!(self.startup_phase, StartupPhase::Live { .. }) {
-            self.reap_inactive_replayed_slots(turn)?;
-        }
-        self.publish_stage_swarm_snapshot(turn)
+        Ok(())
     }
 
     pub fn handle_artifact_read(
@@ -213,26 +135,7 @@ impl SwarmDirector {
         flush_deferred_effects(self, turn)
     }
 
-    fn is_live_entry(&self, seq: Seq) -> bool {
-        match self.startup_phase {
-            StartupPhase::ReadingHead => false,
-            StartupPhase::CatchingUp { startup } | StartupPhase::Live { startup } => seq > startup,
-        }
-    }
-
     fn apply_fold_batch(&mut self, batch: FoldBatch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let mut schemas_to_fetch = Vec::new();
-        for (kind_id, entry, live) in batch.missing_schemas {
-            let queued = self.pending_schema_entries.entry(kind_id).or_default();
-            if queued.is_empty() {
-                schemas_to_fetch.push(kind_id);
-            }
-            queued.push((entry, live));
-        }
-        for kind_id in schemas_to_fetch {
-            turn.to(path::<Journal>(())).ask(&ReadSchema { kind_id }, &ReadingSwarmSchema { kind_id })?;
-        }
-
         for release_ref in batch.release_reads {
             self.release_state = ReleaseState::Reading(release_ref);
             turn.to(path::<Journal>(()))
@@ -287,15 +190,11 @@ impl SwarmDirector {
         Ok(())
     }
 
-    fn fold_entry_with_schemas(
-        &mut self,
-        entry: &Entry,
-        schemas: &BTreeMap<KindId, SchemaNodes>,
-        live: bool,
-        batch: &mut FoldBatch,
-    ) {
-        let outcome = entry
-            .dispatch(schemas)
+    fn fold_entry(&mut self, followed: Followed<'_>, batch: &mut FoldBatch) -> DispatchOutcome<()> {
+        let live = followed.is_live;
+        followed
+            .entry
+            .dispatch(followed.schemas)
             .on(|event: SwarmRunStarted| self.fold_run_started(event, live, batch))
             .on(|event: SwarmGraphMutated| {
                 let run_id = event.run_id;
@@ -366,11 +265,7 @@ impl SwarmDirector {
             .on(|settled: ToolCallSettled| self.fold_tool_call_settled(&settled))
             .on(|completed: TurnCompleted| self.fold_turn_completed(&completed, live, batch))
             .on(|faulted: SessionFaulted| self.fold_session_faulted(&faulted, live, batch))
-            .finish();
-
-        if let Some(kind_id) = outcome.needs_schema() {
-            batch.missing_schemas.push((kind_id, entry.clone(), live));
-        }
+            .finish()
     }
 
     fn fold_run_started(&mut self, started: SwarmRunStarted, live: bool, batch: &mut FoldBatch) {

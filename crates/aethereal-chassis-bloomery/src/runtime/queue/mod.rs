@@ -36,8 +36,8 @@ use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadIs, HeadRef, Journal, Listen, ProjectId,
-    ReadEntries, Ref, SchemaRead, Seq,
+    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Follower, GetHead, HeadIs, HeadRef, Journal, Listen,
+    ProjectId, Ref, SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
@@ -55,15 +55,12 @@ use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchView, StagePinned,
 };
-use aethereal_data::{Bound, Budget, Ephemeral, KindId, Plain, SchemaNodes, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Ephemeral, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
 const INPUT_BYTES: usize = 1 << 20;
-
-/// Maximum journal entries scanned per page when following live worker/build events.
-const SCAN_PAGE_ENTRIES: u32 = 64;
 
 /// Maximum recent steps retained on one active worker card.
 const MAX_RECENT_STEPS: usize = 12;
@@ -72,14 +69,6 @@ const MAX_RECENT_STEPS: usize = 12;
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.config")]
 pub struct QueueBridgeConfig;
-
-/// Ask context for journal log scanning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue_bridge.scanning")]
-pub enum Scanning {
-    Live,
-    CatchupBuild { call: u64 },
-}
 
 /// Ask context for `Reactors::QueryView` calls made by [`QueueBridge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -104,10 +93,13 @@ pub enum ArtifactContext {
     PatchDiffBlob { request_id: u64, is_target: bool },
 }
 
-/// Ask context for reading the journal head before appending a queued journal event.
+/// Ask context for reading the journal head: where the log's history ends, or what a queued event is appended at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.journal_head")]
-pub struct JournalHead;
+pub enum JournalHead {
+    Startup,
+    Append,
+}
 
 /// Ask context for appending a queued journal event to `Journal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -318,25 +310,17 @@ pub struct PatchRecord {
     pub pin: Option<DeployPin>,
 }
 
-/// Ask context for fetching a prior-layout journal schema in [`QueueBridge`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue_bridge.reading_schema")]
-pub struct ReadingQueueSchema {
-    kind_id: KindId,
-}
-
 /// Host actor bridging journal build/session progress and `enqueue_patch` calls into [`StageBus`].
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge")]
 pub struct QueueBridge {
-    scan_cursor: Seq,
-    scanning: bool,
-    pending_scan: bool,
-    initial_scan_settled: bool,
+    follower: Follower,
     next_call: u64,
     next_worker_id: u64,
     next_patch_id: u64,
     calls: BTreeMap<u64, PendingEnqueue>,
+    /// The calls, by their keys in `calls`, that wait for the log to be folded as far as their build's analysis.
+    analyses_awaited: Vec<u64>,
     main_commit: MainCommitHead,
     pub workers: Vec<WorkerRecord>,
     patches: Vec<PatchRecord>,
@@ -349,8 +333,6 @@ pub struct QueueBridge {
     pub agent_view: Ephemeral<AgentView>,
     pub stage_pins: Ephemeral<BTreeMap<ProjectId, StagePinned>>,
     pub swarm_sessions: Ephemeral<BTreeSet<SessionId>>,
-    schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
-    pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
     journal_append_state: JournalAppendState,
     pub pending_events: VecDeque<PendingJournalEvent>,
     pub available_profiles: Vec<Str>,
@@ -362,20 +344,17 @@ pub struct QueueBridge {
 impl QueueBridge {
     fn begin(_: QueueBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
-        turn.to(path::<Journal>(()))
-            .ask(&ReadEntries { since: Seq::ZERO, limit: SCAN_PAGE_ENTRIES }, &Scanning::Live)?;
+        turn.to(path::<Journal>(())).ask(&GetHead, &JournalHead::Startup)?;
         turn.to(path::<StageBus>(())).send(&SubscribeQueueBridge)?;
         turn.to(path::<StageBus>(())).send(&SubscribeAllStageTools)?;
         turn.to(path::<Acp>(())).ask(&ListProfiles, &ProfilesQuery)?;
         Ok(Self {
-            scan_cursor: Seq::ZERO,
-            scanning: true,
-            pending_scan: false,
-            initial_scan_settled: false,
+            follower: Follower::default(),
             next_call: 1,
             next_worker_id: 1,
             next_patch_id: 1,
             calls: BTreeMap::new(),
+            analyses_awaited: Vec::new(),
             main_commit: MainCommitHead::Unknown,
             workers: Vec::new(),
             patches: Vec::new(),
@@ -388,8 +367,6 @@ impl QueueBridge {
             agent_view: Ephemeral::default(),
             stage_pins: Ephemeral::default(),
             swarm_sessions: Ephemeral::default(),
-            schemas: Ephemeral::default(),
-            pending_schema_entries: Ephemeral::default(),
             journal_append_state: JournalAppendState::Idle,
             pending_events: VecDeque::new(),
             available_profiles: Vec::new(),
@@ -464,8 +441,9 @@ impl QueueBridge {
     }
 
     #[tell]
-    fn advanced(&mut self, _: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.pump_scan(turn)
+    fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.follower.advanced(head);
+        self.follow(turn)
     }
 
     #[tell]
@@ -504,21 +482,15 @@ impl QueueBridge {
     }
 
     #[answer]
-    fn entries_read(
-        &mut self,
-        answered: (Answered<EntriesRead>, Scanning),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_entries_read(answered, turn)
+    fn entries_read(&mut self, answered: Answered<EntriesRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.entries_read(&answered, |entries| turn.read(entries));
+        self.handle_read(read, turn)
     }
 
     #[answer]
-    fn schema_read(
-        &mut self,
-        answered: (Answered<SchemaRead>, ReadingQueueSchema),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.handle_schema_read(answered, turn)
+    fn schema_read(&mut self, answered: Answered<SchemaRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let read = self.follower.schema_read(answered);
+        self.handle_read(read, turn)
     }
 
     #[answer]

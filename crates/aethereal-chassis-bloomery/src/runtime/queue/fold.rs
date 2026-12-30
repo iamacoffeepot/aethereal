@@ -21,15 +21,14 @@ use aethereal_data::{KindId, SchemaNodes, Str, text};
 use std::collections::BTreeMap;
 
 impl QueueBridge {
+    /// Folds `entry` into the agents, workers, and patches: handled with whether what Desk is shown changed.
     pub fn apply_entry_with_schemas(
         &mut self,
         entry: &Entry,
         schemas: &BTreeMap<KindId, SchemaNodes>,
-    ) -> (bool, Option<KindId>) {
-        let agent_outcome = self.agent_view.fold_entry_with_schemas(entry, schemas);
-        let agent_missing = agent_outcome.needs_schema();
-        let agent_changed = agent_outcome.into_handled().unwrap_or(false);
-        let worker_outcome = entry
+    ) -> DispatchOutcome<bool> {
+        let agents = self.agent_view.fold_entry_with_schemas(entry, schemas);
+        let workers = entry
             .dispatch(schemas)
             .on(|event: AgentCreated| self.on_agent_created(entry, event))
             .on(|event: UserPrompted| self.on_user_prompted(entry, event))
@@ -80,9 +79,14 @@ impl QueueBridge {
                 false
             })
             .finish();
-        let missing = agent_missing.or_else(|| worker_outcome.needs_schema());
-        let worker_changed = worker_outcome.into_handled().unwrap_or(false);
-        (agent_changed || worker_changed, missing)
+
+        match (agents, workers) {
+            (DispatchOutcome::Unmatched, outcome) | (outcome, DispatchOutcome::Unmatched) => outcome,
+            (DispatchOutcome::Handled(agents), DispatchOutcome::Handled(workers)) => {
+                DispatchOutcome::Handled(agents || workers)
+            }
+            (DispatchOutcome::Handled(_), unread) | (unread, _) => unread,
+        }
     }
 
     fn on_agent_created(&mut self, entry: &Entry, created: AgentCreated) -> bool {

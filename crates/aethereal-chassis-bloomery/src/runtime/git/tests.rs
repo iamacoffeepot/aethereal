@@ -10,9 +10,9 @@ use aethereal_bloomery_journal::{
     JournalConfig, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_stage::{
-    ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteStatus, GitSyncDirection,
-    PullGitRemote, PushGitRemote, ReadStageSnapshot, RemoveGitRemote, StageBus, StageBusCommand, StageBusConfig,
-    StageGitAction, StageGitPhase, StageHubSnapshot,
+    ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteRemoved, GitRemoteStatus,
+    GitSyncDirection, GitSynced, PullGitRemote, PushGitRemote, ReadStageSnapshot, RemoveGitRemote, StageBus,
+    StageBusCommand, StageBusConfig, StageGitAction, StageGitPhase, StageHubSnapshot,
 };
 use aethereal_bloomery_tree::git::pack::{GitLinkPolicy, PackLimits, decode_pack, export_pack_range};
 use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
@@ -910,6 +910,61 @@ fn stage_bus_git_actions_configure_and_remove_live() -> Result<(), Unheard> {
 
     let removed_tool = rig.call_tool(&RemoveGitRemote { head: Str::from_static("project/stage-flow") })?.expect("ok");
     assert!(!removed_tool.removed);
+
+    Ok(())
+}
+
+/// `GitRemoteConfigured` as a journal may hold it from before a field was dropped: the same kind under another layout.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.git.remote_configured")]
+struct RemoteConfiguredV1 {
+    config: GitRemoteConfig,
+    configured_at_millis: u64,
+}
+
+fn prior_configured(head: Symbol) -> RemoteConfiguredV1 {
+    let config = GitRemoteConfig {
+        head,
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static(MAIN_REF),
+        secret_name: None,
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    };
+    RemoteConfiguredV1 { config, configured_at_millis: RECORDED_AT_MILLIS }
+}
+
+#[test]
+fn entries_after_one_waiting_on_its_schema_fold_behind_it() -> Result<(), Unheard> {
+    // Catches later entries folded while one written under a prior layout waits on its schema: a removal folded ahead
+    // of its configuration leaves the removed remote standing, and a sync folded ahead of it is lost.
+    let mut rig = GitRig::new()?;
+    let removed = Symbol::new("project/removed");
+    let synced = Symbol::new("project/synced");
+
+    let mut batch = Batch::new();
+    let tree = batch.stage(&Tree::new(BTreeMap::new())).expect("tree");
+    let commit = Commit { tree, parents: Vec::new(), message: Str::from_static("Synced\n"), author: None };
+    let commit = batch.stage(&commit).expect("commit");
+    let sync = GitSynced {
+        direction: GitSyncDirection::Push,
+        head: synced,
+        remote_oid: GitOid::ZERO,
+        bloomery_commit: commit,
+        updated: true,
+    };
+    batch.event(&prior_configured(removed), Cause::Seed).expect("prior configuration");
+    batch.event(&prior_configured(synced), Cause::Seed).expect("prior configuration");
+    batch.event(&GitRemoteRemoved { head: removed }, Cause::Seed).expect("removal");
+    batch.event(&sync, Cause::Seed).expect("sync");
+    rig.commit_batch(&batch)?;
+
+    let after_removal = rig.call_tool(&GitRemoteStatus { head: Str::from_static("project/removed") })?;
+    assert_eq!(after_removal.expect("status answers").remote, None, "the removed remote is gone");
+    let after_sync = rig.call_tool(&GitRemoteStatus { head: Str::from_static("project/synced") })?;
+    let remote = after_sync.expect("status answers").remote.expect("the configured remote stands");
+    assert_eq!(remote.last_bloomery_commit, Some(commit), "the sync is folded");
 
     Ok(())
 }

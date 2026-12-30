@@ -3,6 +3,7 @@
 //! rest of the crate is the ledger's vocabulary and folds alone (ADR-0064).
 
 mod boundary;
+mod follower;
 mod jobs;
 mod journal;
 mod lane;
@@ -12,6 +13,7 @@ pub mod memory;
 mod settings;
 mod vault;
 
+pub use follower::{Followed, Follower, NextRead, PassedOver, Unfoldable, Unfollowed};
 pub use journal::{Journal, Unopened};
 pub use lane::{Landed, Lane};
 pub use mail::{

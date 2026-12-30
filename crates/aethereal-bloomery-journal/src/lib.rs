@@ -19,7 +19,8 @@
 //! it [`Listen`] to be told [`Advanced`] as the log moves on. Its work is done through the host's [`Vault`], a service
 //! a native host serves its jobs (ADR-0034): the crate itself knows nothing of what the ledger records, and does no
 //! I/O. An actor that appends keeps a [`Lane`]: its appends sent one at a time and in order, each sent again at the
-//! head it moved to while another actor appended beside it.
+//! head it moved to while another actor appended beside it. An actor that folds the log keeps a [`Follower`]: each entry
+//! handed over once and in order, none past one whose schema is still being read.
 //!
 //! The root and everything of the actor runtime it needs sit behind the default `actor` feature. Without it the crate
 //! is the vocabulary and folds alone, over `aethereal-data`, as a program guest builds it (ADR-0064).
@@ -54,11 +55,11 @@ pub use actor::memory;
 #[cfg(feature = "actor")]
 pub use actor::{
     Advanced, Append, Appended, ArtifactCitationsRead, ArtifactKindStats, ArtifactRead, ArtifactsRead, Decision,
-    EntriesRead, EntryPage, Found, GetHead, HeadIs, Journal, JournalConfig, JournalSettings, JournalSync, Kept, Landed,
-    Lane, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, ReadStats, SchemaRead,
-    Stage, StagePayload, Staged, StatsRead, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing,
-    VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats,
-    VaultStats, VaultTracing,
+    EntriesRead, EntryPage, Followed, Follower, Found, GetHead, HeadIs, Journal, JournalConfig, JournalSettings,
+    JournalSync, Kept, Landed, Lane, Listen, NextRead, PassedOver, ReadArtifact, ReadArtifactCitations, ReadArtifacts,
+    ReadEntries, ReadSchema, ReadStats, SchemaRead, Stage, StagePayload, Staged, StatsRead, Stored, Unfoldable,
+    Unfollowed, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany,
+    VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats, VaultStats, VaultTracing,
 };
 pub use batch::{BYTES_PER_WRITTEN, Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};

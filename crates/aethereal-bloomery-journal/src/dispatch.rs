@@ -34,15 +34,6 @@ impl<R> DispatchOutcome<R> {
             Self::Unmatched | Self::NeedsSchema(_) | Self::Fault(_) => None,
         }
     }
-
-    /// Returns the missing schema `KindId` when [`Self::NeedsSchema`].
-    #[must_use]
-    pub const fn needs_schema(&self) -> Option<KindId> {
-        match self {
-            Self::NeedsSchema(kind_id) => Some(*kind_id),
-            Self::Unmatched | Self::Handled(_) | Self::Fault(_) => None,
-        }
-    }
 }
 
 /// Chainable typed dispatcher over a single journal [`Entry`] backed by a `KindId -> SchemaNodes` cache (ADR-0063).

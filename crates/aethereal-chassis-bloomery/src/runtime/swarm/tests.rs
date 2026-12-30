@@ -4,7 +4,7 @@
 
 use super::{
     AnswerSwarmTasteFork, AppendState, MutateSwarmGraph, PauseSwarmRun, QuerySwarmDirector, ResolveSwarmSuggestion,
-    ResumeSwarmRun, ScanState, StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorSnapshot,
+    ResumeSwarmRun, StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorSnapshot,
     expected_session_tool_names, swarm_slot_session_id,
 };
 use crate::runtime::release::bundled_programs_wasm;
@@ -81,11 +81,10 @@ fn settle_swarm(harness: &mut Harness<Headless>) {
         harness.settle_blocking();
         if let Ok(state) = harness.state(director) {
             let no_appends = state.pending_appends.is_empty() && state.append_state == AppendState::Idle;
-            let no_scans = state.scan_state == ScanState::Idle;
+            let no_reads = state.follower.is_rested();
             let no_deferred = state.deferred_effects.is_empty() && !state.genesis_loading();
             let no_acks = state.waiting_acks.is_empty();
-            let live = !matches!(state.startup_phase, super::StartupPhase::ReadingHead);
-            settled = no_appends && no_scans && no_deferred && no_acks && live;
+            settled = no_appends && no_reads && no_deferred && no_acks;
         }
         settled
     });
