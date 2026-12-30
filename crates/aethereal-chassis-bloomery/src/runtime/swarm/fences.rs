@@ -12,7 +12,7 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::Program as _;
 use aethereal_bloomery_programs::{
-    BuildStatusProgram, CaptureUiSandboxProgram, CommitWorkspace, CommitWorkspaceProgram, InspectUiSandboxProgram,
+    BuildStatusProgram, CaptureUiSandboxProgram, CommitWorkspaceInput, CommitWorkspaceProgram, InspectUiSandboxProgram,
     OpenBuildUiSandboxProgram, ReadArtifactImageProgram, RequestBuild, RequestBuildProgram, SearchTreeProgram,
     SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram,
     SwarmPostBoardProgram, SwarmProposeSuggestionProgram, SwarmPublishReportProgram, SwarmReadBoardProgram,
@@ -23,7 +23,7 @@ use aethereal_bloomery_swarm::{
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{EditFileInput, ReadFile, ReadFileInput, SearchTreeInput};
-use aethereal_bloomery_views::WORKSPACE_SLOT;
+use aethereal_bloomery_views::{OWNED_BRANCH_SLOT, OwnedBranch, WORKSPACE_SLOT};
 use aethereal_data::{Str, text};
 
 /// Canonical capability identifier mapped to a live Bloomery MCP program tool name.
@@ -291,12 +291,14 @@ fn build_expert_gate_prompt(
 
 /// Builds a role-fenced [`SessionOpened`] event for an ACP swarm slot offering strictly the programs authorized by
 /// `aethereal_bloomery_swarm::offered_tools(fence)`.
+#[allow(clippy::too_many_arguments, reason = "swarm session builder accepts typed journal refs and slot config")]
 pub fn build_swarm_session_opened(
     session: SessionId,
     profile: AgentProfileName,
     slot: &SlotConfig,
     programs: Ref<Blob>,
     tree: Ref<Tree>,
+    owned_branch: Ref<OwnedBranch>,
     branch: Option<&str>,
     system_prompt: Str,
 ) -> Result<SessionOpened, Str> {
@@ -306,14 +308,19 @@ pub fn build_swarm_session_opened(
         builder.model(Str::copy_str(model));
     }
 
-    let workspace = if fence_uses_workspace(slot.fence) {
+    let (workspace, owned_branch_slot) = if fence_uses_workspace(slot.fence) {
         let workspace_slot =
             SlotName::parse(WORKSPACE_SLOT).map_err(|error| text!("invalid workspace slot name: {error:?}"))?;
-        let handle =
+        let ws_handle =
             builder.slot(workspace_slot, tree).map_err(|error| text!("failed to declare workspace slot: {error:?}"))?;
-        Some(handle)
+        let owned_slot =
+            SlotName::parse(OWNED_BRANCH_SLOT).map_err(|error| text!("invalid owned branch slot name: {error:?}"))?;
+        let owned_handle = builder
+            .slot(owned_slot, owned_branch)
+            .map_err(|error| text!("failed to declare owned branch slot: {error:?}"))?;
+        (Some(ws_handle), Some(owned_handle))
     } else {
-        None
+        (None, None)
     };
 
     for capability in offered_tools(slot.fence) {
@@ -322,7 +329,15 @@ pub fn build_swarm_session_opened(
         };
         let name =
             ToolName::parse(tool_name_str).map_err(|error| text!("invalid tool name `{tool_name_str}`: {error:?}"))?;
-        offer_capability(&mut builder, capability, name, programs, workspace.as_ref(), branch)?;
+        offer_capability(
+            &mut builder,
+            capability,
+            name,
+            programs,
+            workspace.as_ref(),
+            owned_branch_slot.as_ref(),
+            branch,
+        )?;
     }
 
     Ok(builder.build())
@@ -334,6 +349,7 @@ fn offer_capability(
     name: ToolName,
     programs: Ref<Blob>,
     workspace: Option<&Slot<Tree>>,
+    owned_branch_slot: Option<&Slot<OwnedBranch>>,
     branch: Option<&str>,
 ) -> Result<(), Str> {
     match capability {
@@ -346,7 +362,7 @@ fn offer_capability(
             let Some(slot_ref) = workspace else {
                 return Err(text!("workspace slot missing for `{capability}`"));
             };
-            offer_workspace_capability(builder, capability, name, programs, slot_ref, branch)
+            offer_workspace_capability(builder, capability, name, programs, slot_ref, owned_branch_slot, branch)
         }
         "bloomery.wait_for_build" => {
             builder
@@ -436,6 +452,7 @@ fn offer_workspace_capability(
     name: ToolName,
     programs: Ref<Blob>,
     slot_ref: &Slot<Tree>,
+    owned_branch_slot: Option<&Slot<OwnedBranch>>,
     branch: Option<&str>,
 ) -> Result<(), Str> {
     match capability {
@@ -475,9 +492,13 @@ fn offer_workspace_capability(
                     CommitWorkspaceProgram::DOC
                 ));
             }
+            let owned_slot = owned_branch_slot
+                .ok_or_else(|| Str::from_static("commit_workspace capability requires a owned_branch_slot slot"))?;
             offered
-                .bind_input(field!(CommitWorkspace::tree), slot_ref)
-                .map_err(|error| text!("failed to bind commit_workspace input: {error:?}"))?;
+                .bind_input(field!(CommitWorkspaceInput::tree), slot_ref)
+                .map_err(|error| text!("failed to bind commit_workspace input: {error:?}"))?
+                .bind_input(field!(CommitWorkspaceInput::owned_branch), owned_slot)
+                .map_err(|error| text!("failed to bind commit_workspace owned_branch: {error:?}"))?;
             Ok(())
         }
         "bloomery.request_build" => {
@@ -496,9 +517,13 @@ fn offer_workspace_capability(
                 offered
                     .description(text!("{} Your isolated swarm branch is `{branch_name}`.", SubmitPatchProgram::DOC));
             }
+            let owned_slot = owned_branch_slot
+                .ok_or_else(|| Str::from_static("submit_patch capability requires a owned_branch_slot slot"))?;
             offered
                 .bind_input(field!(SubmitPatch::tree), slot_ref)
                 .map_err(|error| text!("failed to bind submit_patch input: {error:?}"))?
+                .bind_input(field!(SubmitPatch::owned_branch), owned_slot)
+                .map_err(|error| text!("failed to bind submit_patch owned_branch: {error:?}"))?
                 .bind_output(field!(SubmitPatchOutput::new_tree), slot_ref)
                 .map_err(|error| text!("failed to bind submit_patch output: {error:?}"))?;
             Ok(())

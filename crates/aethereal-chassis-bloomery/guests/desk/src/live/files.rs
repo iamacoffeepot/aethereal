@@ -617,6 +617,7 @@ impl Desk {
             branch: self.file_branch.clone(),
             local_path: Some(listed.local_path.clone()),
             follow_only: false,
+            owned_branch: None,
         };
         let Some(input) = Self::put_encoded(&request, turn) else {
             return Ok(());
@@ -646,6 +647,7 @@ impl Desk {
             head: Str::copy_str(listed.link.head.as_str()),
             source_path: listed.link.source_path.clone(),
             follow: !listed.link.follow,
+            owned_branch: None,
         };
         let Some(input) = Self::put_encoded(&request, turn) else {
             return Ok(());

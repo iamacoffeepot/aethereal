@@ -38,8 +38,8 @@ use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentAnswer, AgentCreated, AgentGenerationOpened, AgentPrompted, AgentQuery, AgentRole, AgentScope, AgentView,
     BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, ElementSource, GenesisQuery,
-    GenesisView, HeadRef, PinTarget, ScreenOf, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch,
-    format_desk_prompt_with_snippets,
+    GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget, ScreenOf, StageId, TREE_PROGRAMS_KEY,
+    WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::string::String;
@@ -115,11 +115,19 @@ pub struct DeskReactor;
 /// Parameters needed to open one ACP session on an isolated feature branch.
 struct OpenSessionSpec {
     session: SessionId,
+    stage: StageId,
     branch: HeadRef,
     base_commit: Option<Ref<Commit>>,
     profile: AgentProfileName,
     mode: SessionTools,
     prompt_prefix: Option<Str>,
+}
+
+const fn scope_to_stage(scope: AgentScope) -> StageId {
+    match scope {
+        AgentScope::General => StageId::Void,
+        AgentScope::Project(project) => StageId::Project(project),
+    }
 }
 
 /// Outcome of ensuring an ACP session is open.
@@ -180,26 +188,39 @@ async fn open_agent_session(
         .await
         .map_err(|error| FaultError::new(text!("branch view query failed: {error:?}")))?;
 
+    let preferred_base = match spec.stage {
+        StageId::Void => aethereal_bloomery_views::MAIN_SOURCE.symbol(),
+        StageId::Project(project) => {
+            HeadRef::Project(project).to_symbol().unwrap_or(aethereal_bloomery_views::MAIN_SOURCE.symbol())
+        }
+    };
+    let (base_symbol, base_ref, base_tree) = match heads.get(preferred_base) {
+        Some(project_head) => (preferred_base, project_head.commit, project_head.tree),
+        None => (aethereal_bloomery_views::MAIN_SOURCE.symbol(), main_ref, main_commit.tree),
+    };
+    let owned = OwnedBranch::new(branch_symbol, base_symbol);
+
     // Clean branch fast-forward on wake/open: if the branch does not exist yet or still points at its clean base
-    // commit, advance it to the latest `engine/main`; if dirty, stay pinned to the branch's own tip.
+    // commit, advance it to the latest project base head (`project/<id>` when present, else `engine/main`); if dirty,
+    // stay pinned to the branch's own tip.
     let initial_tree = match heads.get(branch_symbol) {
         None => {
-            env.emit(&branch_head.move_to(main_ref).into_event())?;
-            main_commit.tree
+            env.emit(&branch_head.move_to(base_ref).into_event())?;
+            base_tree
         }
         Some(existing) => {
-            let is_clean =
-                spec.base_commit.is_some_and(|base| existing.commit == base) || existing.tree == main_commit.tree;
+            let is_clean = spec.base_commit.is_some_and(|base| existing.commit == base) || existing.tree == base_tree;
             if is_clean {
-                if existing.commit != main_ref {
-                    env.emit(&branch_head.move_to(main_ref).into_event())?;
+                if existing.commit != base_ref {
+                    env.emit(&branch_head.move_to(base_ref).into_event())?;
                 }
-                main_commit.tree
+                base_tree
             } else {
                 existing.tree
             }
         }
     };
+    let owned_ref = env.stage(&owned)?;
 
     let addendum = match spec.mode {
         SessionTools::Main => MAIN_ORCHESTRATOR_ADDENDUM,
@@ -212,8 +233,16 @@ async fn open_agent_session(
         None => text!("{CORE_SYSTEM_PROMPT}{addendum}\n\nYour feature branch is `{}`.", spec.branch),
     };
 
-    let opened =
-        build_acp_session(spec.session, spec.profile, programs, initial_tree, branch_symbol, prompt, spec.mode)?;
+    let opened = build_acp_session(AcpSessionParams {
+        session: spec.session,
+        profile: spec.profile,
+        programs,
+        tree: initial_tree,
+        owned_branch: owned_ref,
+        branch: branch_symbol,
+        prompt,
+        mode: spec.mode,
+    })?;
     env.emit(&opened)?;
     Ok(SessionOpenState::Open { workspace_tree: Some(initial_tree) })
 }
@@ -229,6 +258,7 @@ async fn ensure_desk_session_open(
     open_agent_session(
         OpenSessionSpec {
             session: session.clone(),
+            stage: StageId::Void,
             branch: HeadRef::Branch(Str::copy_str(branch.symbol().as_str())),
             base_commit: None,
             profile,
@@ -477,6 +507,7 @@ impl DeskReactor {
         let opened = open_agent_session(
             OpenSessionSpec {
                 session: created.session.clone(),
+                stage: scope_to_stage(created.scope),
                 branch: created.branch,
                 base_commit: None,
                 profile: created.config.profile,
@@ -517,6 +548,7 @@ impl DeskReactor {
         let prompt_prefix = agent_prompt_prefix(summary.role, &summary.title, summary.scope, &summary.branch, None);
         let spec = OpenSessionSpec {
             session: summary.session.clone(),
+            stage: scope_to_stage(summary.scope),
             branch: summary.branch,
             base_commit: summary.base_commit,
             profile: summary.config.profile,
@@ -555,6 +587,7 @@ impl DeskReactor {
         let _ = open_agent_session(
             OpenSessionSpec {
                 session: opened.session,
+                stage: scope_to_stage(summary.scope),
                 branch: opened.branch,
                 base_commit: summary.base_commit,
                 profile: opened.config.profile,
@@ -624,19 +657,25 @@ enum SessionTools {
 }
 
 /// Builds the ACP [`SessionOpened`] event for Main or any isolated agent session.
-fn build_acp_session(
+struct AcpSessionParams {
     session: SessionId,
     profile: AgentProfileName,
     programs: Ref<Blob>,
     tree: Ref<Tree>,
+    owned_branch: Ref<OwnedBranch>,
     branch: Symbol,
     prompt: Str,
     mode: SessionTools,
-) -> Result<SessionOpened, FaultError> {
+}
+
+fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultError> {
+    let AcpSessionParams { session, profile, programs, tree, owned_branch, branch, prompt, mode } = params;
     let workspace_slot = SlotName::parse(WORKSPACE_SLOT)
         .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
     let baseline_slot = SlotName::parse(BASELINE_SLOT)
         .map_err(|error| FaultError::new(text!("invalid baseline slot name: {error:?}")))?;
+    let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid owned branch slot name: {error:?}")))?;
 
     let mut builder = SessionBuilder::acp(session, profile, prompt);
     let workspace = builder
@@ -645,6 +684,9 @@ fn build_acp_session(
     let baseline = builder
         .slot(baseline_slot, tree)
         .map_err(|error| FaultError::new(text!("failed to declare baseline slot: {error:?}")))?;
+    let owned_branch_slot = builder
+        .slot(owned_slot, owned_branch)
+        .map_err(|error| FaultError::new(text!("failed to declare owned branch slot: {error:?}")))?;
 
     // Shared 11-tool verb-first core (offered to both `Agent` and `Main` sessions).
     builder
@@ -682,6 +724,8 @@ fn build_acp_session(
         .description(text!("{} Branch: `{branch}`.", SubmitPatchProgram::DOC))
         .bind_input(field!(SubmitPatch::tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?
+        .bind_input(field!(SubmitPatch::owned_branch), &owned_branch_slot)
+        .map_err(|error| FaultError::new(text!("failed to bind submit_patch owned_branch: {error:?}")))?
         .bind_output(field!(SubmitPatchOutput::new_tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind submit_patch output: {error:?}")))?;
     builder
@@ -703,7 +747,7 @@ fn build_acp_session(
         .map_err(|error| FaultError::new(text!("failed to bind describe_sabi_base input: {error:?}")))?;
 
     if mode == SessionTools::Main {
-        offer_studio_main_tools(&mut builder, programs, &workspace, branch)?;
+        offer_studio_main_tools(&mut builder, programs, &workspace, &owned_branch_slot, branch)?;
     }
 
     Ok(builder.build())
@@ -715,6 +759,7 @@ fn offer_studio_main_tools(
     builder: &mut SessionBuilder<AcpDriver>,
     programs: Ref<Blob>,
     workspace: &Slot<Tree>,
+    owned_branch_slot: &Slot<OwnedBranch>,
     branch: Symbol,
 ) -> Result<(), FaultError> {
     builder
@@ -728,7 +773,9 @@ fn offer_studio_main_tools(
         .map_err(|error| FaultError::new(text!("failed to offer manage_git_links: {error:?}")))?
         .description(text!("{} Branch: `{branch}`.", ManageGitLinksProgram::DOC))
         .bind_input(field!(ManageGitLinksInput::tree), workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind manage_git_links input: {error:?}")))?;
+        .map_err(|error| FaultError::new(text!("failed to bind manage_git_links input: {error:?}")))?
+        .bind_input(field!(ManageGitLinksInput::owned_branch), owned_branch_slot)
+        .map_err(|error| FaultError::new(text!("failed to bind manage_git_links owned_branch: {error:?}")))?;
 
     Ok(())
 }

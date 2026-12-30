@@ -779,9 +779,36 @@ fn demo_crate_trees(before: &[u8], after: &[u8]) -> (Ref<Tree>, Ref<Tree>, BTree
     (before_ref, after_ref, artifacts)
 }
 
-fn empty_submit_patch(tree: Ref<Tree>, branch: &str) -> SubmitPatch {
+fn stage_owned_branch(
+    branch: &str,
+    base: Symbol,
+    artifacts: &mut BTreeMap<aethereal_data::Digest, Vec<u8>>,
+) -> Ref<aethereal_bloomery_views::OwnedBranch> {
+    let owned = aethereal_bloomery_views::OwnedBranch::new(
+        Symbol::parse(branch).unwrap_or_else(|error| panic!("valid branch `{branch}`: {error}")),
+        base,
+    );
+    let owned_ref = staged(&owned);
+    artifacts.insert(owned_ref.digest(), read(&owned));
+    owned_ref
+}
+
+fn empty_submit_patch(
+    tree: Ref<Tree>,
+    branch: &str,
+    stage: aethereal_bloomery_journal::StageId,
+    artifacts: &mut BTreeMap<aethereal_data::Digest, Vec<u8>>,
+) -> SubmitPatch {
+    let base = match stage {
+        aethereal_bloomery_journal::StageId::Void => aethereal_bloomery_views::MAIN_SOURCE.symbol(),
+        aethereal_bloomery_journal::StageId::Project(project) => aethereal_bloomery_journal::HeadRef::Project(project)
+            .to_symbol()
+            .unwrap_or(aethereal_bloomery_views::MAIN_SOURCE.symbol()),
+    };
+    let owned_branch = stage_owned_branch(branch, base, artifacts);
     SubmitPatch {
         tree,
+        owned_branch,
         branch: Str::copy_str(branch),
         edits: None,
         crate_dir: None,
@@ -830,7 +857,7 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
         crate_dir: Some(text!("crates/aethereal-chassis-bloomery/guests/calc")),
         title: Some(text!("Double paddle speed")),
         summary: Some(text!("Updates speed() from 1.0 to 2.0.")),
-        ..empty_submit_patch(next_tree, "branch/desk-1")
+        ..empty_submit_patch(next_tree, "branch/desk-1", aethereal_bloomery_journal::StageId::Void, &mut artifacts)
     };
 
     let mut seen_tools = Vec::new();
@@ -897,12 +924,13 @@ fn submit_patch_returns_build_failed_without_enqueueing() {
     let patch_commit = staged(&Commit { tree: next_tree, parents: Vec::new(), message: text!("broken"), author: None });
     let build_seq = Seq::new(9);
     let graph = BuildGraph { target: text!("calc"), crates: Vec::new() };
+    let mut artifacts = BTreeMap::new();
     let input = SubmitPatch {
         crate_dir: Some(text!("crates/aethereal-chassis-bloomery/guests/calc")),
         title: Some(text!("Broken edit")),
-        ..empty_submit_patch(next_tree, "branch/desk-1")
+        ..empty_submit_patch(next_tree, "branch/desk-1", aethereal_bloomery_journal::StageId::Void, &mut artifacts)
     };
-    let outcome = run_submit_patch(&input, &BTreeMap::new(), |tool, _| match tool {
+    let outcome = run_submit_patch(&input, &artifacts, |tool, _| match tool {
         "commit_workspace" => tool_ok(&WorkspaceCommitted {
             head: Symbol::new("branch/desk-1"),
             commit: patch_commit,
@@ -1332,7 +1360,12 @@ fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_trunc
         title: Some(text!("Add Piano Inspector")),
         summary: Some(text!("7-file piano inspector crate.")),
         stage: Some(aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1))),
-        ..empty_submit_patch(next_tree, "branch/piano")
+        ..empty_submit_patch(
+            next_tree,
+            "branch/piano",
+            aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+            &mut artifacts,
+        )
     };
 
     let mut captured_enqueue: Option<EnqueuePatch> = None;
@@ -1556,7 +1589,7 @@ fn submit_patch_applies_inline_edits_infers_crate_dir_and_supports_check_preview
     use aethereal_bloomery_tree::TreePath;
     use aethereal_bloomery_tree::programs::FileEdit;
 
-    let (root_ref, edited_root_ref, artifacts) = demo_crate_trees(
+    let (root_ref, edited_root_ref, mut artifacts) = demo_crate_trees(
         b"pub fn colour() -> &'static str { \"#262b36\" }\n",
         b"pub fn colour() -> &'static str { \"#3b82f6\" }\n",
     );
@@ -1573,7 +1606,7 @@ fn submit_patch_applies_inline_edits_infers_crate_dir_and_supports_check_preview
     let check_input = SubmitPatch {
         edits: Some(edits.clone()),
         mode: Some(SubmitMode::CheckOnly),
-        ..empty_submit_patch(root_ref, "branch/desk-agent-1")
+        ..empty_submit_patch(root_ref, "branch/desk-agent-1", aethereal_bloomery_journal::StageId::Void, &mut artifacts)
     };
     let (check_out, check_tools, _) =
         drive_program::<SubmitPatchProgram>(&check_input, &artifacts, |tool, req| match tool {
@@ -1621,7 +1654,7 @@ fn submit_patch_applies_inline_edits_infers_crate_dir_and_supports_check_preview
         mode: Some(SubmitMode::Preview),
         preview_width: Some(1440),
         preview_height: Some(900),
-        ..empty_submit_patch(root_ref, "branch/desk-agent-1")
+        ..empty_submit_patch(root_ref, "branch/desk-agent-1", aethereal_bloomery_journal::StageId::Void, &mut artifacts)
     };
     let sample_inspected = ScreenInspected {
         viewport_width: 1440.0,
@@ -1697,7 +1730,10 @@ fn submit_patch_applies_inline_edits_infers_crate_dir_and_supports_check_preview
     );
 
     // 3. Submit mode (default): applies inline edits, compiles, diffs against engine/main, and enqueues.
-    let submit_input = SubmitPatch { edits: Some(edits), ..empty_submit_patch(root_ref, "branch/desk-agent-1") };
+    let submit_input = SubmitPatch {
+        edits: Some(edits),
+        ..empty_submit_patch(root_ref, "branch/desk-agent-1", aethereal_bloomery_journal::StageId::Void, &mut artifacts)
+    };
     let (submit_out, submit_tools, _) =
         drive_program::<SubmitPatchProgram>(&submit_input, &artifacts, |tool, req| match tool {
             "apply_tree_edits" => tool_ok(&TreeEditsApplied {
@@ -1761,7 +1797,7 @@ fn submit_patch_preserves_inline_edits_new_tree_on_build_failed_for_retry() {
     use aethereal_bloomery_tree::TreePath;
     use aethereal_bloomery_tree::programs::FileEdit;
 
-    let (root_ref, broken_tree_ref, artifacts) = demo_crate_trees(
+    let (root_ref, broken_tree_ref, mut artifacts) = demo_crate_trees(
         b"pub fn colour() -> &'static str { \"#262b36\" }\n",
         b"pub fn colour() -> &'static str { broken_ident }\n",
     );
@@ -1774,7 +1810,12 @@ fn submit_patch_preserves_inline_edits_new_tree_on_build_failed_for_retry() {
             edit: FileEdit::Replace { old: text!("\"#262b36\""), new: text!("broken_ident"), replace_all: false },
         }]),
         crate_dir: Some(text!("crates/demo")),
-        ..empty_submit_patch(root_ref, "branch/desk-agent-retry")
+        ..empty_submit_patch(
+            root_ref,
+            "branch/desk-agent-retry",
+            aethereal_bloomery_journal::StageId::Void,
+            &mut artifacts,
+        )
     };
 
     let (output, seen_tools, _) = drive_program::<SubmitPatchProgram>(&input, &artifacts, |tool, req| match tool {
@@ -2107,12 +2148,16 @@ fn consolidated_enum_programs_dispatch_diagnostics_history_board_agents_and_git_
     assert!(matches!(tx_out, AgentOutput::Transcript(t) if t.agent_id == 3));
 
     // 5. manage_git_links
+    let mut links_artifacts = BTreeMap::new();
+    let links_owned =
+        stage_owned_branch("branch/desk-1", aethereal_bloomery_views::MAIN_SOURCE.symbol(), &mut links_artifacts);
     let links_in = ManageGitLinksInput {
         tree: ws,
+        owned_branch: links_owned,
         action: GitLinkAction::CommitWorkspace { branch: text!("branch/desk-1"), message: text!("checkpoint") },
     };
     let (links_out, links_tools, _) =
-        drive_program::<ManageGitLinksProgram>(&links_in, &BTreeMap::new(), |tool, req| {
+        drive_program::<ManageGitLinksProgram>(&links_in, &links_artifacts, |tool, req| {
             assert_eq!(tool, "commit_workspace");
             let cw: CommitWorkspace = decode_input(req);
             assert_eq!(cw.tree, ws);
@@ -2578,4 +2623,166 @@ fn desk_requested_remote_user_stage_pin_resolves_remote_guest_crate_rather_than_
     assert!(out.contains("bench_button/src/lib.rs"), "DeskRequested must resolve to bench_button crate: {out}");
     assert!(out.contains("bench_button_cta_line_49"), "DeskRequested must inline line 49 from bench_button: {out}");
     assert!(!out.contains("desk_lib_sentinel"), "DeskRequested must not fall back to desk crate: {out}");
+}
+
+#[test]
+fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_foreign_writes() {
+    use aethereal_bloomery_journal::{ProjectId, StageId};
+    use aethereal_bloomery_llm::{AgentProfileName, FieldName, SessionOpened, SlotDecl, SlotName};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, HeadRef,
+        MAIN_SOURCE, OWNED_BRANCH_SLOT,
+    };
+
+    // Catches an agent session seeding from engine/main instead of project/2, omitting the hidden `owned_branch`
+    // binding on `submit_patch`/`manage_git_links`, or allowing mutations to canonical/foreign branches (ADR-0008).
+    let main_tree = tree("engine-main");
+    let main_commit = Commit { tree: main_tree, parents: Vec::new(), message: text!("main"), author: None };
+    let main_commit_ref = staged(&main_commit);
+    let proj2_tree = tree("project-2-assets");
+    let proj2_commit = Commit { tree: proj2_tree, parents: Vec::new(), message: text!("project 2"), author: None };
+    let proj2_commit_ref = staged(&proj2_commit);
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").expect("version"),
+        source: main_commit_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let release_ref = staged(&release);
+    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_commit_ref), desk: None };
+
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(release_ref.digest(), read(&release));
+    artifacts.insert(main_commit_ref.digest(), read(&main_commit));
+    artifacts.insert(proj2_commit_ref.digest(), read(&proj2_commit));
+
+    let created = AgentCreated {
+        agent_id: AgentId::new(9),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(9).session(1)).expect("sid"),
+        generation: 1,
+        branch: HeadRef::DeskAgent(AgentId::new(9)),
+        role: AgentRole::Main,
+        scope: AgentScope::Project(ProjectId::new(2)),
+        title: text!("Character Atelier"),
+        config: AgentConfig {
+            profile: AgentProfileName::parse("agy").expect("profile"),
+            model: AgentModelChoice::ProviderDefault,
+            thought_level: AgentThoughtLevel::ProviderDefault,
+        },
+        initial_prompt: None,
+    };
+
+    let main_head = BranchHead { head: MAIN_SOURCE.symbol(), commit: main_commit_ref, tree: main_tree };
+    let proj2_head = BranchHead { head: Symbol::new("project/2"), commit: proj2_commit_ref, tree: proj2_tree };
+    let mut run = ReactorRun::new();
+    let mut step = run.start::<DeskReactor>(entry(1, &created));
+    let mut q = 0u32;
+    let done = loop {
+        match step {
+            ReactorStep::Query(_) => {
+                q += 1;
+                let reply = match q {
+                    1 => ViewQueryReply::Fault(text!("no such session")),
+                    2 => answer(&genesis),
+                    3 => answer(&BranchSnapshot { heads: vec![main_head, proj2_head] }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step = run.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step = run.resume(ReactorResume::Artifacts(found));
+            }
+            other => break other,
+        }
+    };
+
+    let opened_list = emitted::<SessionOpened>(done);
+    assert_eq!(opened_list.len(), 1, "expected SessionOpened");
+    let opened = &opened_list[0];
+    let ws_slot = SlotName::parse(WORKSPACE_SLOT).expect("ws slot");
+    let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT).expect("owned_branch slot");
+    assert_eq!(
+        opened.slots.get(&ws_slot).and_then(|decl| match decl {
+            SlotDecl::Filled(r) => r.typed::<Tree>(),
+            SlotDecl::Empty { .. } => None,
+        }),
+        Some(proj2_tree),
+        "Project(2) agent must seed its workspace from project/2 rather than engine/main",
+    );
+    assert!(opened.slots.contains_key(&owned_slot), "SessionOpened must declare hidden owned_branch slot");
+    let owned_field = FieldName::parse("owned_branch").expect("field");
+    for tool_name in ["submit_patch", "manage_git_links"] {
+        let offer = opened
+            .tools
+            .iter()
+            .find(|item| item.tool_name.as_str() == tool_name)
+            .unwrap_or_else(|| panic!("expected `{tool_name}` tool offer"));
+        assert_eq!(
+            offer.input_bindings.get(&owned_field),
+            Some(&owned_slot),
+            "`{tool_name}` must bind `owned_branch` to the hidden `owned_branch` slot",
+        );
+    }
+
+    // Verify SubmitPatchProgram & ManageGitLinksProgram refuse any branch other than the agent's own branch.
+    let owned_ref = stage_owned_branch("branch/desk-agent-9", Symbol::new("project/2"), &mut artifacts);
+    for forbidden in ["project/2", "project/1", "engine/main", "branch/desk-agent-8"] {
+        let bad_submit = SubmitPatch {
+            tree: proj2_tree,
+            owned_branch: owned_ref,
+            branch: Str::from_static(forbidden),
+            edits: None,
+            crate_dir: Some(text!("crates/foo")),
+            mode: Some(SubmitMode::CheckOnly),
+            title: None,
+            summary: None,
+            stage: Some(StageId::Project(ProjectId::new(2))),
+            pin: None,
+            preview_kind: None,
+            preview_width: None,
+            preview_height: None,
+            timeout_millis: Some(5000),
+            build: None,
+            attention_discharges: None,
+        };
+        let mut prun = Run::new();
+        let input_bytes = to_bytes(&bad_submit).expect("encode bad_submit");
+        let mut pstep = prun.start::<SubmitPatchProgram>(staged(&bad_submit).erase(), &input_bytes);
+        while let Step::Read(refs) = pstep {
+            let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+            pstep = prun.resume(ResumeInput::Artifacts(found));
+        }
+        let Step::Fault(fault) = pstep else {
+            panic!("expected SubmitPatch targeting `{forbidden}` to fault before calling tools, got {pstep:?}");
+        };
+        assert!(
+            fault.as_str().contains("this agent owns only `branch/desk-agent-9`"),
+            "unexpected refusal message for `{forbidden}`: {}",
+            fault
+        );
+    }
+
+    let bad_link = ManageGitLinksInput {
+        tree: proj2_tree,
+        owned_branch: owned_ref,
+        action: GitLinkAction::CreateBranch { name: text!("scratch"), from: text!("project/2") },
+    };
+    let mut lrun = Run::new();
+    let link_bytes = to_bytes(&bad_link).expect("encode bad_link");
+    let mut lstep = lrun.start::<ManageGitLinksProgram>(staged(&bad_link).erase(), &link_bytes);
+    while let Step::Read(refs) = lstep {
+        let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+        lstep = lrun.resume(ResumeInput::Artifacts(found));
+    }
+    let Step::Fault(link_fault) = lstep else {
+        panic!("expected CreateBranch from agent session to fault, got {lstep:?}");
+    };
+    assert!(
+        link_fault.as_str().contains("spawn another agent for a separate branch"),
+        "unexpected create_branch refusal: {}",
+        link_fault
+    );
 }

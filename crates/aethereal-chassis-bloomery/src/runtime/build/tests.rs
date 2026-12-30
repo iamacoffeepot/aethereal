@@ -746,7 +746,8 @@ fn a_feature_branch_is_previewed_live_snapped_back_from_and_promoted_with_both_h
 
     // The feature branch, made from engine/main, and one commit of a changed tree on it, as a desk turn makes it.
     let feature_name = Str::from_static("feature");
-    let created = call(&mut harness, &CreateBranch { name: feature_name, from: text!("engine/main") })?;
+    let created =
+        call(&mut harness, &CreateBranch { name: feature_name, from: text!("engine/main"), owned_branch: None })?;
     let created = created.unwrap_or_else(|why| panic!("the branch is created: {why}"));
     assert_eq!((created.commit, created.tree), (main, main_tree));
     let feature_head: Head<Commit> = Head::new(created.head);
@@ -868,7 +869,7 @@ fn merge(
     let from = Str::copy_str(from.symbol().as_str());
     let into = Str::copy_str(into.symbol().as_str());
 
-    call(harness, &MergeBranch { from, into })
+    call(harness, &MergeBranch { from, into, owned_branch: None })
 }
 
 #[test]
@@ -883,10 +884,14 @@ fn branches_fast_forward_merge_three_ways_and_refuse_naming_every_conflict() -> 
     let Source { main: genesis, .. } = deploy_and_stage_app(&mut harness)?;
     let (main, _) = advance(&mut harness, MAIN_SOURCE, &[("a.rs", b"a"), ("b.rs", b"b")], genesis)?;
     for side in ["left", "right", "clash"] {
-        let created = call(&mut harness, &CreateBranch { name: Str::copy_str(side), from: text!("engine/main") })?;
+        let created = call(
+            &mut harness,
+            &CreateBranch { name: Str::copy_str(side), from: text!("engine/main"), owned_branch: None },
+        )?;
         assert!(created.is_ok_and(|created| created.commit == main), "{side} is created at engine/main");
     }
-    let refused = call(&mut harness, &CreateBranch { name: text!("left"), from: text!("engine/main") })?;
+    let refused =
+        call(&mut harness, &CreateBranch { name: text!("left"), from: text!("engine/main"), owned_branch: None })?;
     assert!(refused.is_err_and(|why| why.contains("exists already")));
 
     let (left, left_tree) = advance(&mut harness, branch("left"), &[("a.rs", b"a, left"), ("b.rs", b"b")], main)?;
@@ -942,7 +947,7 @@ fn commit_workspace(
 ) -> Result<Result<WorkspaceCommitted, Str>, Unheard> {
     let branch = Str::copy_str(branch.symbol().as_str());
 
-    call(harness, &CommitWorkspace { branch, tree, message: text!("edit the app") })
+    call(harness, &CommitWorkspace { branch, tree, message: text!("edit the app"), owned_branch: None })
 }
 
 #[test]
@@ -957,7 +962,8 @@ fn a_workspace_committed_mid_turn_builds_and_deploys_in_the_same_turn() -> Resul
     assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
     let Source { main, .. } = deploy_and_stage_app(&mut harness)?;
     overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
-    let created = call(&mut harness, &CreateBranch { name: text!("desk-turn"), from: text!("engine/main") })?;
+    let created =
+        call(&mut harness, &CreateBranch { name: text!("desk-turn"), from: text!("engine/main"), owned_branch: None })?;
     let desk: Head<Commit> = Head::new(created.unwrap_or_else(|why| panic!("the branch is created: {why}")).head);
 
     // The workspace after `edit_file`: a tree the journal holds, on no commit yet.
@@ -1090,7 +1096,8 @@ fn a_deploy_naming_no_build_rolls_back_to_the_release_s_own_modules_with_nothing
     let greeter = harness.root::<Greeter>();
     assert_eq!(version(&mut harness, greeter)?, (1, 1), "the release's code runs");
 
-    let created = call(&mut harness, &CreateBranch { name: text!("newer"), from: text!("engine/main") })?;
+    let created =
+        call(&mut harness, &CreateBranch { name: text!("newer"), from: text!("engine/main"), owned_branch: None })?;
     let newer: Head<Commit> = Head::new(created.unwrap_or_else(|why| panic!("the branch is created: {why}")).head);
     let (_, newer_tree) = advance(&mut harness, newer, &[("newer.rs", b"// newer\n")], main)?;
     link_into_place(&mut harness, RELOAD_V2)?;
@@ -1256,6 +1263,7 @@ fn mount_link_and_wait(
             head: Str::copy_str(upstream),
             source_path: source_path.map(tp),
             follow,
+            owned_branch: None,
         },
     )?
     .unwrap_or_else(|why| panic!("link {local_path}: {why}"));
@@ -1393,8 +1401,11 @@ fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
     assert_eq!(link_status_of(&after_unrelated, "assets/hero.sculpt"), LinkStatus::UpToDate);
     assert!(matches!(link_status_of(&after_unrelated, "vendor/atelier"), LinkStatus::UpdateAvailable { .. }));
 
-    let noop = call(&mut harness, &SyncLink { branch: world_name.clone(), local_path: None, follow_only: true })?
-        .unwrap_or_else(|why| panic!("noop sync: {why}"));
+    let noop = call(
+        &mut harness,
+        &SyncLink { branch: world_name.clone(), local_path: None, follow_only: true, owned_branch: None },
+    )?
+    .unwrap_or_else(|why| panic!("noop sync: {why}"));
     assert!(!noop.changed && noop.commit == linked_whole.commit && noop.unchanged == vec![tp("assets/wren")]);
 
     let _ = commit_atelier_revision(
@@ -1408,9 +1419,11 @@ fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
         .unwrap_or_else(|why| panic!("list_links: {why}"));
     assert!(matches!(link_status_of(&after_real, "assets/wren"), LinkStatus::UpdateAvailable { .. }));
 
-    let synced_follow =
-        call(&mut harness, &SyncLink { branch: world_name.clone(), local_path: None, follow_only: true })?
-            .unwrap_or_else(|why| panic!("sync followed: {why}"));
+    let synced_follow = call(
+        &mut harness,
+        &SyncLink { branch: world_name.clone(), local_path: None, follow_only: true, owned_branch: None },
+    )?
+    .unwrap_or_else(|why| panic!("sync followed: {why}"));
     assert!(synced_follow.changed && synced_follow.updated.len() == 1);
     assert_eq!(synced_follow.updated[0].local_path, tp("assets/wren"));
     listed(&mut harness, |snap| snap.get(world.symbol()).is_some_and(|head| head.commit == synced_follow.commit))?;
@@ -1426,15 +1439,22 @@ fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
 
     let synced_pinned = call(
         &mut harness,
-        &SyncLink { branch: world_name.clone(), local_path: Some(tp("vendor/atelier")), follow_only: false },
+        &SyncLink {
+            branch: world_name.clone(),
+            local_path: Some(tp("vendor/atelier")),
+            follow_only: false,
+            owned_branch: None,
+        },
     )?
     .unwrap_or_else(|why| panic!("sync pinned: {why}"));
     assert!(synced_pinned.changed && synced_pinned.updated.len() == 1);
     listed(&mut harness, |snap| snap.get(world.symbol()).is_some_and(|head| head.commit == synced_pinned.commit))?;
 
-    let unlinked =
-        call(&mut harness, &UnlinkBranch { branch: world_name.clone(), local_path: tp("assets/hero.sculpt") })?
-            .unwrap_or_else(|why| panic!("unlink: {why}"));
+    let unlinked = call(
+        &mut harness,
+        &UnlinkBranch { branch: world_name.clone(), local_path: tp("assets/hero.sculpt"), owned_branch: None },
+    )?
+    .unwrap_or_else(|why| panic!("unlink: {why}"));
     assert_eq!(unlinked.local_path, tp("assets/hero.sculpt"));
     listed(&mut harness, |snap| snap.get(world.symbol()).is_some_and(|head| head.commit == unlinked.commit))?;
 
@@ -1442,6 +1462,198 @@ fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
         call(&mut harness, &ListLinks { branch: world_name })?.unwrap_or_else(|why| panic!("final list_links: {why}"));
     assert_eq!(final_links.links.len(), 2);
     assert!(final_links.links.iter().all(|item| item.status == LinkStatus::UpToDate));
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
+    use aethereal_bloomery_tree::TreePath;
+    use aethereal_bloomery_views::{LinkBranch, OwnedBranch, SyncLink, UnlinkBranch};
+
+    // Catches host SourceTools allowing an agent to mutate engine/main, project/*, another agent's branch, any
+    // arbitrary static branch, or create unowned branches, while still allowing mutations on its own branch and
+    // read-only cross-branch links/merges into its own branch (Bloomery ADR-0008).
+    let dir = Dir::new("owned-branch-isolation");
+    let mut harness = engine(&dir, SabiSeedSettings::default())?;
+    let _ = deploy_and_stage_app(&mut harness)?;
+
+    let p1 = Head::<Commit>::new(Symbol::new("project/1"));
+    let p2 = Head::<Commit>::new(Symbol::new("project/2"));
+    let agent1 = Head::<Commit>::new(Symbol::new("branch/desk-agent-1"));
+    let agent2 = Head::<Commit>::new(Symbol::new("branch/desk-agent-2"));
+    let static_branch = Head::<Commit>::new(Symbol::new("branch/wren"));
+    let (p1_commit, _) = commit_project_files(&mut harness, p1, None, &[("src/app.rs", b"pub fn p1() {}")])?;
+    let _ = commit_project_files(&mut harness, p2, None, &[("exports/wren.sculpt", b"SCULPT")])?;
+    let _ =
+        commit_project_files(&mut harness, agent1, Some(p1_commit), &[("src/app.rs", b"pub fn p1() { /* edit */ }")])?;
+    let _ = commit_project_files(
+        &mut harness,
+        agent2,
+        Some(p1_commit),
+        &[("src/app.rs", b"pub fn p1() {}"), ("src/other.rs", b"pub fn p2() {}")],
+    )?;
+    let _ = commit_project_files(&mut harness, static_branch, None, &[("README.md", b"wren")])?;
+
+    let heads = listed(&mut harness, |snap| {
+        snap.get(p1.symbol()).is_some()
+            && snap.get(p2.symbol()).is_some()
+            && snap.get(agent1.symbol()).is_some()
+            && snap.get(agent2.symbol()).is_some()
+            && snap.get(static_branch.symbol()).is_some()
+    })?;
+    let agent1_tree = heads.get(agent1.symbol()).expect("agent1 head").tree;
+    let agent1_owned = Some(OwnedBranch::new(agent1.symbol(), p1.symbol()));
+
+    // 1. Agent 1 ALLOWS committing to its own branch and REFUSES every other branch regardless of name.
+    assert!(
+        call(
+            &mut harness,
+            &CommitWorkspace {
+                branch: text!("branch/desk-agent-1"),
+                tree: agent1_tree,
+                message: text!("own branch ok"),
+                owned_branch: agent1_owned,
+            },
+        )?
+        .is_ok()
+    );
+    for forbidden in ["engine/main", "project/1", "project/2", "branch/desk-agent-2", "branch/wren"] {
+        let refused = call(
+            &mut harness,
+            &CommitWorkspace {
+                branch: Str::from_static(forbidden),
+                tree: agent1_tree,
+                message: text!("foreign branch commit"),
+                owned_branch: agent1_owned,
+            },
+        )?;
+        assert!(refused.is_err(), "Agent 1 CommitWorkspace to `{forbidden}` must be refused");
+    }
+
+    // 2. Agent 1 cannot mint arbitrary unowned branches via CreateBranch.
+    for name in ["scratch", "project-1-exp"] {
+        assert!(
+            call(
+                &mut harness,
+                &CreateBranch { name: Str::from_static(name), from: text!("project/1"), owned_branch: agent1_owned },
+            )?
+            .is_err(),
+            "Agent 1 CreateBranch `{name}` must be refused",
+        );
+    }
+
+    // 3. Agent 1 ALLOWS MergeBranch INTO its own branch (e.g. integrating peer work) and REFUSES merging into any
+    //    other branch (engine/main, project/1, project/2, branch/desk-agent-2).
+    for forbidden in ["engine/main", "project/1", "project/2", "branch/desk-agent-2"] {
+        assert!(
+            call(
+                &mut harness,
+                &MergeBranch {
+                    from: text!("branch/desk-agent-1"),
+                    into: Str::from_static(forbidden),
+                    owned_branch: agent1_owned,
+                },
+            )?
+            .is_err(),
+            "Agent 1 MergeBranch into `{forbidden}` must be refused",
+        );
+    }
+    assert!(
+        call(
+            &mut harness,
+            &MergeBranch {
+                from: text!("branch/desk-agent-2"),
+                into: text!("branch/desk-agent-1"),
+                owned_branch: agent1_owned,
+            },
+        )?
+        .is_ok()
+    );
+
+    // 4. Agent 1 ALLOWS mounting/syncing/unlinking read-only BranchLinks FROM project/2 ONTO its own branch,
+    //    and REFUSES LinkBranch / SyncLink / UnlinkBranch targeting any branch it does not own.
+    let tp = |raw: &str| TreePath::parse(raw).expect("valid tree path");
+    assert!(
+        call(
+            &mut harness,
+            &LinkBranch {
+                branch: text!("branch/desk-agent-1"),
+                local_path: tp("assets/wren.sculpt"),
+                head: text!("project/2"),
+                source_path: Some(tp("exports/wren.sculpt")),
+                follow: true,
+                owned_branch: agent1_owned,
+            },
+        )?
+        .is_ok()
+    );
+    for forbidden in ["project/1", "project/2", "branch/desk-agent-2"] {
+        assert!(
+            call(
+                &mut harness,
+                &LinkBranch {
+                    branch: Str::from_static(forbidden),
+                    local_path: tp("assets/stolen.rs"),
+                    head: text!("project/1"),
+                    source_path: Some(tp("src/app.rs")),
+                    follow: false,
+                    owned_branch: agent1_owned,
+                },
+            )?
+            .is_err(),
+            "Agent 1 LinkBranch onto `{forbidden}` must be refused",
+        );
+        assert!(
+            call(
+                &mut harness,
+                &SyncLink {
+                    branch: Str::from_static(forbidden),
+                    local_path: None,
+                    follow_only: false,
+                    owned_branch: agent1_owned,
+                },
+            )?
+            .is_err(),
+            "Agent 1 SyncLink onto `{forbidden}` must be refused",
+        );
+        assert!(
+            call(
+                &mut harness,
+                &UnlinkBranch {
+                    branch: Str::from_static(forbidden),
+                    local_path: tp("assets/wren.sculpt"),
+                    owned_branch: agent1_owned,
+                },
+            )?
+            .is_err(),
+            "Agent 1 UnlinkBranch onto `{forbidden}` must be refused",
+        );
+    }
+    assert!(
+        call(
+            &mut harness,
+            &SyncLink {
+                branch: text!("branch/desk-agent-1"),
+                local_path: None,
+                follow_only: false,
+                owned_branch: agent1_owned,
+            },
+        )?
+        .is_ok()
+    );
+    assert!(
+        call(
+            &mut harness,
+            &UnlinkBranch {
+                branch: text!("branch/desk-agent-1"),
+                local_path: tp("assets/wren.sculpt"),
+                owned_branch: agent1_owned,
+            },
+        )?
+        .is_ok()
+    );
 
     Ok(())
 }

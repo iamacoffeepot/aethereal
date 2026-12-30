@@ -1,8 +1,11 @@
 //! A staged write of one file, beneath the file capability's root (ADR-0039).
 
+use crate::backing::Backing;
 use crate::stage::Stage;
-use crate::{CommitStaged, DiscardStaged, FileWritten, Files, WritePart};
-use aethereal_actor::{Answered, Beginning, Bytes, Ended, ErasedActorRef, Fault, Held, Reply, Turn, actor};
+use crate::{
+    CommitStaged, DiscardStaged, FileWritten, Files, MountCommitStaged, MountDiscardStaged, MountWriteStaged, WritePart,
+};
+use aethereal_actor::{Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Held, Reply, Turn, actor};
 use aethereal_data::{Bound, Plain};
 use std::collections::VecDeque;
 use std::mem;
@@ -13,37 +16,39 @@ use std::mem;
 /// a [`DiscardStaged`]. Holding a reference to it is what lets an actor write, commit, or discard it.
 ///
 /// It ends once it is committed or discarded. A part that fails discards it, so what is committed is every part asked
-/// before the commit, or nothing. It watches the actor that opened it, and when that one ends with the write neither
-/// committed nor being committed, discards it.
+/// before the commit, or nothing. It watches the actor that opened it, and the one that serves its file's mount when one
+/// does, and when either ends with the write neither committed nor being committed, discards it.
 #[derive(Bound)]
 #[kind(name = "aether.files.staged")]
 pub struct Staged {
-    /// The number `Files` gave it, which names it to the host's storage.
+    /// The number `Files` gave it, which names it to what it is written through.
     number: u64,
-    /// The actor that opened it.
-    opener: ErasedActorRef,
+    /// What it is written through.
+    backing: Backing,
     /// What it is doing.
     doing: Doing,
     /// The parts, and the commit, asked behind the step running, each run once the one before it is answered.
     waiting: VecDeque<Waiting>,
 }
 
-/// What a staged write is made from: the number `Files` gave it, and the actor that opened it.
+/// What a staged write is made from: the number `Files` gave it, the actor that opened it, and what it is written
+/// through.
 #[derive(Bound)]
 #[kind(name = "aether.files.staged_config")]
 pub struct StagedConfig {
     number: u64,
     opener: ErasedActorRef,
+    backing: Backing,
 }
 
 impl StagedConfig {
-    /// A staged write `Files` numbered `number`, opened by `opener`.
-    pub(crate) const fn new(number: u64, opener: ErasedActorRef) -> Self {
-        Self { number, opener }
+    /// A staged write `Files` numbered `number`, opened by `opener` and written through `backing`.
+    pub(crate) const fn new(number: u64, opener: ErasedActorRef, backing: Backing) -> Self {
+        Self { number, opener, backing }
     }
 }
 
-/// What a staged write is doing: at most one step of it runs on the host's storage at a time.
+/// What a staged write is doing: at most one step of it runs at a time.
 #[derive(Bound)]
 enum Doing {
     /// Nothing: it takes parts, a commit, and a discard.
@@ -75,11 +80,14 @@ pub struct Landing;
 #[actor(key = u64, parent = Files)]
 impl Staged {
     fn begin(config: StagedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        let StagedConfig { number, opener } = config;
+        let StagedConfig { number, opener, backing } = config;
         // An opener that ended before now is shown ended at once, so a write opened for one that is gone is discarded.
         turn.watch(opener);
+        if let Backing::Mounted(handler) = backing {
+            turn.watch(handler);
+        }
 
-        Ok(Self { number, opener, doing: Doing::Open, waiting: VecDeque::new() })
+        Ok(Self { number, backing, doing: Doing::Open, waiting: VecDeque::new() })
     }
 
     #[request]
@@ -89,7 +97,7 @@ impl Staged {
         }
         let (held, later) = turn.hold();
         if matches!(self.doing, Doing::Open) {
-            turn.run(&Stage::part(self.number, part.bytes), &Landing)?;
+            self.write_part(part.bytes, turn)?;
             self.doing = Doing::Writing(held);
         } else {
             self.waiting.push_back(Waiting::Part { held, bytes: part.bytes });
@@ -105,7 +113,7 @@ impl Staged {
         }
         let (held, later) = turn.hold();
         if matches!(self.doing, Doing::Open) {
-            turn.run(&Stage::commit(self.number), &Landing)?;
+            self.commit_parts(turn)?;
             self.doing = Doing::Committing(held);
         } else {
             self.waiting.push_back(Waiting::Commit { held });
@@ -161,12 +169,10 @@ impl Staged {
         Ok(())
     }
 
+    /// The opener has ended, so no one is left to commit it; or the actor that serves its mount has, and what it held
+    /// with it. A step asked of an actor that has ended is answered at once, so either way it discards and closes.
     #[ended]
-    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if ended.actor() != self.opener {
-            return Ok(());
-        }
-
+    fn ended(&mut self, _: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.discard_now(turn)
     }
 }
@@ -198,11 +204,11 @@ impl Staged {
     fn run_next(&mut self, turn: &mut Turn<'_, Self>) -> Result<Doing, Fault> {
         let doing = match self.waiting.pop_front() {
             Some(Waiting::Part { held, bytes }) => {
-                turn.run(&Stage::part(self.number, bytes), &Landing)?;
+                self.write_part(bytes, turn)?;
                 Doing::Writing(held)
             }
             Some(Waiting::Commit { held }) => {
-                turn.run(&Stage::commit(self.number), &Landing)?;
+                self.commit_parts(turn)?;
                 Doing::Committing(held)
             }
             None => Doing::Open,
@@ -213,9 +219,48 @@ impl Staged {
 
     /// Runs the discard, and answers with what it is then doing.
     fn discarding(&self, turn: &mut Turn<'_, Self>) -> Result<Doing, Fault> {
-        turn.run(&Stage::discard(self.number), &Landing)?;
+        let number = self.number;
+        match self.backing {
+            Backing::Mounted(handler) => {
+                turn.to(handler).within(Due::Never).ask(&MountDiscardStaged { number }, &Landing)?;
+            }
+            Backing::Stored(_) => {
+                turn.run(&Stage::discard(number), &Landing)?;
+            }
+        }
 
         Ok(Doing::Discarding)
+    }
+
+    /// Writes `bytes` after the parts it holds. As every step, it is due `Never`, whatever its asker's deadline: the
+    /// next step waits until this one is done, not until its asker has given up on it (ADR-0039).
+    fn write_part(&self, bytes: Bytes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let number = self.number;
+        match self.backing {
+            Backing::Mounted(handler) => {
+                turn.to(handler).within(Due::Never).ask(&MountWriteStaged { number, bytes }, &Landing)?;
+            }
+            Backing::Stored(_) => {
+                turn.run(&Stage::part(number, bytes), &Landing)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Lands the parts it holds as the whole file.
+    fn commit_parts(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let number = self.number;
+        match self.backing {
+            Backing::Mounted(handler) => {
+                turn.to(handler).within(Due::Never).ask(&MountCommitStaged { number }, &Landing)?;
+            }
+            Backing::Stored(_) => {
+                turn.run(&Stage::commit(number), &Landing)?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Answers every part and commit waiting `Failed`, as none of them will run.

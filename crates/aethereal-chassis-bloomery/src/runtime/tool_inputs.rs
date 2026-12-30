@@ -2,7 +2,7 @@
 //! shown, and the ids it writes as integers.
 
 use super::BLOOMERY_ACP_AGENT_MD;
-use aethereal_bloomery_journal::{Batch, Blob, Ref, Seq};
+use aethereal_bloomery_journal::{Batch, Blob, Ref, Seq, Symbol};
 use aethereal_bloomery_llm::codec::{encode_tool_input, tool_declaration};
 use aethereal_bloomery_llm::{FieldName, SlotDecl, SlotName, ToolName, ToolOffer};
 use aethereal_bloomery_program::{Program, ProgramManifest, ProgramRef};
@@ -12,6 +12,7 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{ListTree, ReadFile};
+use aethereal_bloomery_views::{MAIN_SOURCE, OWNED_BRANCH_SLOT, OwnedBranch};
 use aethereal_data::{Budget, Json, SchemaNode, from_bytes};
 use std::collections::BTreeMap;
 
@@ -35,18 +36,27 @@ struct CoreTool {
 }
 
 impl CoreTool {
-    /// `P` offered as `name`, its `tree` filled from the workspace when its input has one.
+    /// `P` offered as `name`, its `tree` and `owned_branch` filled from session slots when its input has them.
     fn of<P: Program>(name: &str) -> Self {
         let manifest = ProgramManifest::of::<P>();
         let mut batch = Batch::new();
         let bundle = batch.stage(&Blob(b"bundle".to_vec())).expect("a blob is staged");
         let tree: Ref<Tree> = batch.stage(&Tree::default()).expect("an empty tree is staged");
+        let owned: Ref<OwnedBranch> = batch
+            .stage(&OwnedBranch::new(Symbol::parse("branch/fix").expect("a branch symbol"), MAIN_SOURCE.symbol()))
+            .expect("an owned branch is staged");
         let workspace = SlotName::parse("workspace").expect("a slot name");
-        let bound = FieldName::parse("tree").expect("a field name");
-        let input_bindings = field_names(&manifest)
-            .filter(|field| *field == bound.as_str())
-            .map(|_| (bound.clone(), workspace.clone()))
-            .collect();
+        let owned_slot = SlotName::parse(OWNED_BRANCH_SLOT).expect("an owned branch slot name");
+        let tree_field = FieldName::parse("tree").expect("a field name");
+        let owned_field = FieldName::parse("owned_branch").expect("a field name");
+        let mut input_bindings = BTreeMap::new();
+        for field in field_names(&manifest) {
+            if field == tree_field.as_str() {
+                input_bindings.insert(tree_field.clone(), workspace.clone());
+            } else if field == owned_field.as_str() {
+                input_bindings.insert(owned_field.clone(), owned_slot.clone());
+            }
+        }
         let offer = ToolOffer {
             tool_name: ToolName::parse(name).expect("a tool name"),
             description: None,
@@ -55,7 +65,14 @@ impl CoreTool {
             output_binding: None,
         };
 
-        Self { offer, manifest, slots: BTreeMap::from([(workspace, SlotDecl::Filled(tree.erase()))]) }
+        Self {
+            offer,
+            manifest,
+            slots: BTreeMap::from([
+                (workspace, SlotDecl::Filled(tree.erase())),
+                (owned_slot, SlotDecl::Filled(owned.erase())),
+            ]),
+        }
     }
 
     /// The input's bytes for the arguments `json`, or why they are refused, as the agent is told.
@@ -142,6 +159,7 @@ fn a_nested_tool_declares_to_the_agent_only_what_the_agent_gives() {
         let schema = declared.expect("the tool declares").input_schema;
 
         assert!(!schema.as_str().contains(r#""tree":"#), "{schema:?}");
+        assert!(!schema.as_str().contains(r#""owned_branch":"#), "{schema:?}");
         let ids = schema.as_str().matches(r#""pattern":"^(0|[1-9][0-9]*)$""#).count();
         let integers = schema
             .as_str()

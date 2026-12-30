@@ -133,7 +133,7 @@ pub type Reading<'a> = ServiceFuture<'a, Read>;
 
 /// The bytes of a file a ranged read asks for: `bytes` of them from `offset` on, of which it reads those the file holds
 /// (ADR-0032).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct ByteRange {
     /// Where in the file the range begins.
     pub offset: u64,

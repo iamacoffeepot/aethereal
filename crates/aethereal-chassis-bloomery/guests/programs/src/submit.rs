@@ -10,12 +10,12 @@ use crate::deploy::{DeployPin, cap_diagnostics};
 use crate::sandbox::OpenBuildUiSandbox;
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_bloomery_journal::{Ref, Seq, StageId};
+use aethereal_bloomery_journal::{Ref, Seq, StageId, Symbol};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, FileEdit, diff_trees_in, find_enclosing_crate_dir};
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
+use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE, OwnedBranch};
 use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_tools::ToolSpec;
 use aethereal_ui::{CloseUiSandbox, InspectUiSandbox, ScreenInspected};
@@ -169,6 +169,8 @@ pub enum SubmitMode {
 pub struct SubmitPatch {
     /// Workspace tree to edit, commit, and build (bound automatically to the session's workspace slot).
     pub tree: Ref<Tree>,
+    /// Unforgeable actor branch ownership (bound automatically to `owned_branch`, hidden from the model).
+    pub owned_branch: Ref<OwnedBranch>,
     /// Feature branch to commit onto (`branch/<name>`, never `engine/main`).
     pub branch: Str,
     /// Optional ordered file edits to apply before committing and building.
@@ -300,6 +302,11 @@ impl Program for SubmitPatchProgram {
     type Result = SubmitPatchOutput;
 
     async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<SubmitPatchOutput, FaultError> {
+        let owned = env.read(input.owned_branch).await?;
+        let target_branch = Symbol::parse(input.branch.as_str())
+            .map_err(|error| FaultError::new(text!("invalid branch `{}`: {error}", input.branch)))?;
+        owned.check_write(target_branch).map_err(FaultError::new)?;
+
         let pending_edits = input.edits.as_deref().unwrap_or(&[]);
         let (current_tree, edits_applied, inferred_crate_dir) = if pending_edits.is_empty() {
             (input.tree, 0, None)
@@ -316,10 +323,10 @@ impl Program for SubmitPatchProgram {
             .or_else(|| inferred_crate_dir.as_ref().and_then(clean_non_empty));
         let crate_dir = match explicit_or_inferred {
             Some(dir) => dir,
-            None => infer_crate_dir_from_diff(env, current_tree).await?,
+            None => infer_crate_dir_from_diff(env, current_tree, owned).await?,
         };
 
-        let outcome = run_submit_patch(input, current_tree, &crate_dir, env).await?;
+        let outcome = run_submit_patch(input, owned, current_tree, &crate_dir, env).await?;
         Ok(SubmitPatchOutput { new_tree: current_tree, edits_applied, crate_dir, outcome })
     }
 }
@@ -328,9 +335,16 @@ impl Program for SubmitPatchProgram {
 async fn infer_crate_dir_from_diff(
     env: &mut Env<Sampled<(CallToolRequest,)>>,
     tree: Ref<Tree>,
+    owned: OwnedBranch,
 ) -> Result<Str, FaultError> {
     let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
-    let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
+    let base_symbol = owned.base;
+    let main_tree = branches
+        .heads
+        .iter()
+        .find(|head| head.head == base_symbol)
+        .or_else(|| branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()))
+        .map(|head| head.tree);
     let diff = diff_trees_in(env, main_tree, tree, None, Some(false), Some(0), None).await?;
     for file in &diff.files {
         if file.kind == EntryKind::Directory {
@@ -346,6 +360,7 @@ async fn infer_crate_dir_from_diff(
 
 async fn run_submit_patch(
     input: &SubmitPatch,
+    owned: OwnedBranch,
     tree: Ref<Tree>,
     crate_dir: &Str,
     env: &mut Env<Sampled<(CallToolRequest,)>>,
@@ -359,7 +374,8 @@ async fn run_submit_patch(
         .and_then(clean_non_empty)
         .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", crate_dir, input.branch));
 
-    let commit_req = CommitWorkspace { branch: input.branch.clone(), tree, message: title.clone() };
+    let commit_req =
+        CommitWorkspace { branch: input.branch.clone(), tree, message: title.clone(), owned_branch: Some(owned) };
     let committed: WorkspaceCommitted = env.call_typed(&commit_req).await?;
     let build = match input.build {
         Some(existing) => existing,

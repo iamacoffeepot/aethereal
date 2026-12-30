@@ -212,6 +212,7 @@ fn execute_spawn_slot(
     director.enqueue_append(
         PendingAppend {
             events: vec![PendingEvent::SpawnSlot(Box::new(SpawnSlotBatch {
+                workspace_stage,
                 branch: branch_head,
                 session,
                 profile,

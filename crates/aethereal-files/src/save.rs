@@ -9,7 +9,7 @@ use aethereal_data::{Bound, FilePath};
 /// checks it. It is named for what it does, as `Load` is; the namespace it writes is one written, [`Namespace::Save`] or
 /// [`Namespace::Cache`].
 #[derive(Bound)]
-#[kind(name = "aether.files.save")]
+#[kind(name = "aether.files.save_file")]
 pub struct Save {
     namespace: Namespace,
     path: FilePath,
