@@ -564,7 +564,7 @@ fn code_whose_section_misstates_a_state_is_refused_where_it_is_put() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let mut engine = Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let mut engine = Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::new(Runtime::default())).ready();
     let Some(declared) = declared_section(ECHO) else {
         panic!("the echo guest declares what it makes");
     };

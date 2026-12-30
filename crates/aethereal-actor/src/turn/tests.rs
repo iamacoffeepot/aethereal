@@ -1370,3 +1370,122 @@ fn ask_bare_and_infallible_actor_handlers_work_end_to_end() {
     assert_eq!(run_item(&mut actor, Item::Mail(other_mail)), Ok(()));
     assert_eq!(actor.others_seen, 1);
 }
+
+/// A blocking actor, which lists no interrupt, as none does.
+#[derive(Plain)]
+#[kind(name = "aether.test.miner")]
+struct Miner;
+
+#[actor(blocking, parent = Anywhere)]
+impl Miner {
+    fn begin(_: Poke) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+}
+
+/// A sync parent of a blocking child and of a sync one.
+#[derive(Plain)]
+#[kind(name = "aether.test.foreman")]
+struct Foreman;
+
+#[actor(parent = Anywhere, spawns(Miner, Leaf))]
+impl Foreman {
+    fn begin(_: Poke) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+}
+
+/// The turn of the actor `ME`, whose type declares `declared`, handling a tell from itself, as a host runs it.
+#[cfg(feature = "std")]
+fn hosting<'a>(table: &'a Listed, asked: &'a mut Asked, declared: &'a crate::DeclaredRef) -> Hosted<'a> {
+    let instances = Box::leak(Box::default());
+    let keeps = Keeps::Claimed(Box::leak(Box::default()));
+    let turning = Turning::new(
+        ME,
+        &ROOT,
+        &Above::CHASSIS,
+        table,
+        &(),
+        asked,
+        instances,
+        keeps,
+        0,
+        ME,
+        CHAIN,
+        Tie::TELL,
+        Due::Never,
+    );
+
+    turning.hosted(declared).0
+}
+
+/// Spawns a miner and a leaf, by `ME`, in `hosted`, whose type lists both.
+#[cfg(feature = "std")]
+fn crewed(hosted: &mut Hosted<'_>) -> (Seated, Seated) {
+    let miner = hosted.spawn(ME, Code::Linked(Declared::of::<Miner>()), None, SeatNumber::new(1));
+    let leaf = Code::Linked(Declared::of::<Leaf>());
+    let leaf = hosted.spawn(ME, leaf, Some(KeyName::new("0")), SeatNumber::new(2));
+    let (Ok(miner), Ok(leaf)) = (miner, leaf) else {
+        panic!("a foreman declares miners and leaves");
+    };
+
+    (miner, leaf)
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_hosted_interrupt_is_sent_only_as_a_tell_to_a_blocking_actor() {
+    // Catches a guest's `turn.interrupt` refused as mail its child does not list, which ends the guest; and the leave
+    // given it passed to other mail: an interrupt forged to a sync actor, live already or spawned in the turn, one that
+    // asks a request, and mail of another kind the blocking child does not list (ADR-0072).
+    let other = seated(9, 5);
+    let table = Listed(vec![(other, ActorPath::new("aether.test.other"))]);
+    let mut asked = Asked::new();
+    let mut hosted = hosting(&table, &mut asked, Declared::of_ref::<Foreman>());
+    let (miner, leaf) = crewed(&mut hosted);
+    let interrupt = KindId::of::<Interrupt>();
+    let asks = Request::Asks { answer: interrupt, context: Written::new(Vec::new(), Vec::new()), due: Due::Never };
+
+    assert_eq!(hosted.send(ME, miner, interrupt, &[], Request::Not, &[]), Ok(()), "a blocking child is interrupted");
+    assert_eq!(hosted.send(ME, leaf, interrupt, &[], Request::Not, &[]), Err(FalseSend), "a sync child is not");
+    assert_eq!(hosted.send(ME, other, interrupt, &[], Request::Not, &[]), Err(FalseSend), "nor a live sync actor");
+    assert_eq!(hosted.send(ME, miner, interrupt, &[], asks, &[]), Err(FalseSend), "an interrupt asks nothing");
+    assert_eq!(
+        hosted.send(ME, miner, KindId::of::<Poke>(), &[], Request::Not, &[]),
+        Err(FalseSend),
+        "a miner lists no poke"
+    );
+
+    let sent: Vec<(Seated, KindId)> =
+        asked.into_parts().0.mailed.iter().map(|mailed| (mailed.to, mailed.kind)).collect();
+    assert_eq!(sent, [(miner, interrupt)], "what is refused is not sent");
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_hosted_interrupt_is_sent_only_from_a_sync_actors_own_turn() {
+    // Catches a guest let interrupt where no native code can, as `interrupt` is a sync turn's alone: from a `begin`,
+    // its own or a child's, and from a blocking actor's turn (ADR-0072).
+    let table = Listed::default();
+    let interrupt = KindId::of::<Interrupt>();
+
+    let mut asked = Asked::new();
+    let mut keeping = Keeping::default();
+    let foreman = Declared::of_ref::<Foreman>();
+    let mut begin = Hosted::beginning(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, foreman, &mut keeping);
+    let (miner, _) = crewed(&mut begin);
+    let by_begin = begin.send(ME, miner, interrupt, &[], Request::Not, &[]);
+
+    let mut asked = Asked::new();
+    let mut turn = hosting(&table, &mut asked, foreman);
+    let (miner, leaf) = crewed(&mut turn);
+    let by_child = turn.send(leaf, miner, interrupt, &[], Request::Not, &[]);
+
+    let mut asked = Asked::new();
+    let mut blocking = hosting(&table, &mut asked, Declared::of_ref::<Miner>());
+    let by_blocking = blocking.send(ME, ME, interrupt, &[], Request::Not, &[]);
+
+    assert_eq!(by_begin, Err(FalseSend), "a begin interrupts nothing");
+    assert_eq!(by_child, Err(FalseSend), "nor does a child's begin");
+    assert_eq!(by_blocking, Err(FalseSend), "nor does a blocking turn");
+}

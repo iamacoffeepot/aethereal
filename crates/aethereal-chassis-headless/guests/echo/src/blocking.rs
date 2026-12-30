@@ -1,9 +1,12 @@
 //! Blocking guests (ADR-0072): actors whose turns their host runs apart from the steps, each in an instance of its
 //! own. A grinder sums rounds, keeping what it summed from turn to turn, and spins for good when told to, never looking
 //! whether it was asked to stop, so only its host can stop it; a hasty grinder spins past the deadline its type sets.
+//! A warden is their sync parent, which interrupts what it is told to.
 //! A turncoat is sync in the first build and blocking in the second, a move its host refuses (ADR-0054).
 
-use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, Portability, Upgrade, Upgrades, actor};
+use aethereal_actor::{
+    ActorRef, Anywhere, Beginning, BlockingTurn, Bytes, Fault, Portability, Turn, Upgrade, Upgrades, actor,
+};
 use aethereal_data::{Bound, Digest, Plain};
 use core::hint;
 
@@ -72,6 +75,60 @@ impl Grinder {
     #[request]
     fn spin(&mut self, _: Spin) -> Result<Spun, Fault> {
         spin()
+    }
+}
+
+/// Asks a warden which grinder it stood up.
+#[derive(Plain)]
+#[kind(name = "aether.guest.find_grinder")]
+pub struct FindGrinder;
+
+/// What a warden answers [`FindGrinder`] with: the grinder it stood up, whether or not it has ended since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "aether.guest.guarded")]
+pub struct Guarded {
+    pub grinder: ActorRef<Grinder>,
+}
+
+/// Tells a warden to interrupt `grinder`, whether or not it is a child of its own.
+#[derive(Bound)]
+#[kind(name = "aether.guest.halt")]
+pub struct Halt {
+    pub grinder: ActorRef<Grinder>,
+}
+
+/// The fault of a warden whose grinder was refused.
+#[derive(Plain)]
+#[kind(name = "aether.guest.unguarded")]
+pub struct Unguarded;
+
+/// A sync actor that stands up a blocking child of its own code, and interrupts what it is told to (ADR-0072).
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.warden")]
+pub struct Warden {
+    grinder: ActorRef<Grinder>,
+}
+
+#[actor(parent = Anywhere, spawns(Grinder))]
+impl Warden {
+    fn begin(_: GrinderConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let Ok(grinder) = turn.spawn::<Grinder>(&(), GrinderConfig) else {
+            return Err(Fault::new(&Unguarded)?);
+        };
+
+        Ok(Self { grinder })
+    }
+
+    #[request]
+    fn find(&mut self, _: FindGrinder) -> Result<Guarded, Fault> {
+        Ok(Guarded { grinder: self.grinder })
+    }
+
+    #[tell]
+    fn halt(&mut self, halt: Halt, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.interrupt(halt.grinder)?;
+
+        Ok(())
     }
 }
 
@@ -258,4 +315,4 @@ impl Vault {
     }
 }
 
-moves_when_asked!(Grinder, Hasty, Turncoat, Vault);
+moves_when_asked!(Grinder, Hasty, Turncoat, Vault, Warden);

@@ -6,8 +6,8 @@ mod peer;
 mod scribe;
 
 pub use blocking::{
-    Allegiance, Grind, Grinder, GrinderConfig, Ground, Hasty, Spin, Spun, Turncoat, Vault, VaultClear, VaultConfig,
-    VaultContents, VaultRead, VaultStash, Version,
+    Allegiance, FindGrinder, Grind, Grinder, GrinderConfig, Ground, Guarded, Halt, Hasty, Spin, Spun, Turncoat, Vault,
+    VaultClear, VaultConfig, VaultContents, VaultRead, VaultStash, Version, Warden,
 };
 pub use moving::{
     AskKeeper, Asker, Breaker, Dropper, Hold, Keep, Keeper, Lantern, Lanterns, LetGo, Lit, Look, Mark, Marker, Marks,
@@ -2521,7 +2521,8 @@ aethereal_actor::guest!(
     Grinder,
     Hasty,
     Turncoat,
-    Vault
+    Vault,
+    Warden
 );
 
 #[cfg(echo_peer)]
