@@ -313,7 +313,13 @@ fn is_shipping_release_profile() -> bool {
     true
 }
 
-/// Creates a clean nested Cargo invocation stripped of outer host rustflags/wrappers.
+/// Creates a clean nested Cargo invocation stripped of outer host rustflags/wrappers, with job slots of its own.
+///
+/// A build script holds one of the outer build's job slots until it returns. Those of many packages build guests at
+/// once, and all but one wait on the lock of the shared `guest-wasm` directory, so together they hold nearly every
+/// slot while they compile nothing. A nested build that drew its slots from the same job server would then compile its
+/// guest one crate at a time, with the rest of the workspace waiting on it, so it runs its own, as wide as the outer
+/// build's (`NUM_JOBS`).
 fn base_cargo_command() -> Command {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
@@ -322,7 +328,13 @@ fn base_cargo_command() -> Command {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("CLIPPY_ARGS");
+        .env_remove("CLIPPY_ARGS")
+        .env_remove("CARGO_MAKEFLAGS")
+        .env_remove("MAKEFLAGS")
+        .env_remove("MFLAGS");
+    if let Some(jobs) = env::var_os("NUM_JOBS") {
+        command.env("CARGO_BUILD_JOBS", jobs);
+    }
     // Use parallel thin LTO + size-optimized stripped builds outside shipping releases so iteration stays fast
     // while keeping bundled guest modules compact (under 1 MiB for test engines); keep workspace LTO for shipping.
     if !is_shipping_release_profile() {
