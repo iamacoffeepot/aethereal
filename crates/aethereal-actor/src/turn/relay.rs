@@ -174,6 +174,13 @@ impl<'a> Turning<'a> {
         self.instances
     }
 
+    /// Moves the buffers handed back at this seat, of blobs the blocking actor whose seat this is put and that have been
+    /// freed since, into `keeping`, where the actor keeps its own, for its next turn to take (ADR-0042, ADR-0072).
+    pub fn hand_buffers(&mut self, keeping: &mut Keeping) {
+        let (Keeps::Here(_, spares, _) | Keeps::Claimed(spares)) = &mut self.keeps;
+        keeping.keep_buffers(mem::take(*spares), self.asked.most_kept_bytes);
+    }
+
     /// Takes `item`, this turn's, out of the step for the blocking actor whose seat this is: its bytes copied with pins
     /// of their own, and, when it is a request, the request held, to be answered when the actor's turn of it lands or
     /// by the engine once the actor ends (ADR-0017, ADR-0072).

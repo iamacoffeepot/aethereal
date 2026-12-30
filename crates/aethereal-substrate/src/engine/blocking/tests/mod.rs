@@ -2,6 +2,7 @@
 //! folded into the step it lands in (ADR-0072).
 
 mod blobs;
+mod buffers;
 mod fair;
 mod resources;
 

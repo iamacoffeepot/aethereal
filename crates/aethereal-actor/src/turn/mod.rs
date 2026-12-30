@@ -36,10 +36,10 @@ pub use to::{Leaves, Lives, Toward, Vantage};
 
 use crate::guard::{Anyone, Guard, Sender, SenderType};
 use crate::{
-    Actor, ActorRef, Actors, ChildOf, Children, Declared, Due, Effect, Ended, EngineStats, ErasedActorRef, Fault,
-    Findable, Given, Handle, Held, Instances, Keeps, Later, Level, Line, Listed, Logged, MailId, Moves, NotOwed, On,
-    ParentOf, Parented, ProtocolRef, Reachable, Receives, Recent, RecentStalls, Resource, Seated, Stage, Table, Tie,
-    Time, Unreadable, Untaken, Watchable, What, Within,
+    Actor, ActorRef, Actors, Askable, ChildOf, Children, Declared, Due, Effect, Ended, EngineStats, ErasedActorRef,
+    Fault, Findable, Forwarded, Given, Handle, Held, Instances, Keeps, Later, Level, Line, Listed, Logged, MailId,
+    Moves, NotOwed, On, ParentOf, Parented, ProtocolRef, Reachable, Receives, Recent, RecentStalls, Resource, Seated,
+    Stage, Table, Tie, Time, Unreadable, Untaken, Watchable, What, Within,
 };
 use crate::{Answer, Cancels, Job, JobId, Uncancellable, Unrun};
 #[cfg(feature = "std")]
@@ -471,6 +471,25 @@ impl<Me, F: Guard<Me>> Turn<'_, Me, F, SyncTurn> {
     {
         self.doing.seat.run(job, context, &mut self.pool)
     }
+
+    /// Holds the request this turn handles and runs `job` for it, as [`Doing::forward`] asks an actor for it: the asker
+    /// is answered as the job is, or with `unanswered` when the job answers nothing (ADR-0017, ADR-0018).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run`].
+    #[cfg(feature = "std")]
+    pub fn forward_to_job<J>(&mut self, job: &J, unanswered: J::Done) -> Result<Later<J::Done>, Unrun>
+    where
+        J: Job,
+        J::Done: Encode<Within> + Decode<Within> + 'static,
+        Me: Receives<Answer<J::Done, Forwarded<J::Done>>>,
+    {
+        let (held, later) = self.hold();
+        self.run(job, &Forwarded::new(held, unanswered, ()))?;
+
+        Ok(later)
+    }
 }
 
 impl<'a, Me, F: Guard<Me>, M> Deref for Turn<'a, Me, F, M> {
@@ -590,6 +609,31 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
         };
 
         (Held::new(owed, self.seat.due), Later::new())
+    }
+
+    /// Holds the request this turn handles and asks `mail` of `target` for it, whose answer is the request's own: the
+    /// asker is answered as `target` answers, or with `unanswered` when it answers nothing (ADR-0017). The handler
+    /// returns the [`Later`] this answers, and the actor's `#[answer]` of `A` hands the answer on with
+    /// [`Forwarded::answer`].
+    ///
+    /// It is due when the request is, and builds as an ask of `target` does, for an actor that handles the answer with
+    /// [`Forwarded<A>`]. An actor that asks in a later turn than the one that held the request, or that keeps something
+    /// beside it, asks with a [`Forwarded`] it makes itself.
+    ///
+    /// # Errors
+    ///
+    /// Why `mail` or `unanswered` could not be written.
+    pub fn forward<R, K, A, I>(&mut self, target: R, mail: &K, unanswered: A) -> Result<Later<A>, EncodeError>
+    where
+        R: Reachable<Me, At = Seated>,
+        R::Through: Askable<Me, K, Forwarded<A>, I, Answer = A>,
+        K: Kind + Encode<Actors>,
+        A: Kind + Encode<Within>,
+    {
+        let (held, later) = self.hold();
+        self.to(target).ask(mail, &Forwarded::new(held, unanswered, ()))?;
+
+        Ok(later)
     }
 
     /// Answers the request `held` holds with `mail`, on this turn's chain (ADR-0017). Its asker held it to be answered

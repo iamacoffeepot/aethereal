@@ -1,6 +1,7 @@
 //! A handler's role word: what the item is to the actor, which says which trait its impl is of (ADR-0059).
 
-use syn::{Attribute, Meta};
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Meta, Token, Type};
 
 /// The role a method of the block plays, as its word says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,8 @@ const KEPT: [&str; 13] = [
 pub enum Marked {
     /// A role word, so it is a handler.
     Role(Role),
+    /// `#[answer(A, B, …)]`: one handler of the answers of each kind listed, generic over the kind.
+    AnswerOfEach(Vec<Type>),
     /// None: `begin`, `end`, or an ordinary method.
     Plain,
 }
@@ -91,8 +94,19 @@ impl Role {
     }
 }
 
-/// The role word among `attrs`, taken out of them, leaving the rest. Two role words, a role word with arguments, and
-/// an attribute of one word that is neither a role word nor one the compiler knows are refused at the attribute.
+/// The kinds `attr`, an `#[answer(A, B, …)]`, lists: one or more.
+fn answers(attr: &Attribute) -> syn::Result<Vec<Type>> {
+    let kinds = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
+    if kinds.is_empty() {
+        let message = "`#[answer(…)]` lists the kinds of answer its method handles: `#[answer(A, B)]`";
+        return Err(syn::Error::new_spanned(attr, message));
+    }
+
+    Ok(kinds.into_iter().collect())
+}
+
+/// The role word among `attrs`, taken out of them, leaving the rest. Two role words, a role word but `#[answer]` with
+/// arguments, and an attribute of one word that is neither a role word nor one the compiler knows are refused at the attribute.
 pub fn take(attrs: &mut Vec<Attribute>) -> syn::Result<Marked> {
     let mut marked = Marked::Plain;
     let mut kept = Vec::with_capacity(attrs.len());
@@ -112,14 +126,20 @@ pub fn take(attrs: &mut Vec<Attribute>) -> syn::Result<Marked> {
             );
             return Err(syn::Error::new_spanned(attr, message));
         };
-        if let Marked::Role(first) = marked {
+        let first = match &marked {
+            Marked::Role(first) => Some(*first),
+            Marked::AnswerOfEach(_) => Some(Role::Answer),
+            Marked::Plain => None,
+        };
+        if let Some(first) = first {
             let message = format!("a method carries one role word, and this one carries `#[{}]` already", first.word());
             return Err(syn::Error::new_spanned(attr, message));
         }
-        if !matches!(attr.meta, Meta::Path(_)) {
-            return Err(syn::Error::new_spanned(attr, format!("`#[{word}]` takes no arguments")));
-        }
-        marked = Marked::Role(role);
+        marked = match (&attr.meta, role) {
+            (Meta::Path(_), _) => Marked::Role(role),
+            (Meta::List(_), Role::Answer) => Marked::AnswerOfEach(answers(&attr)?),
+            _ => return Err(syn::Error::new_spanned(attr, format!("`#[{word}]` takes no arguments"))),
+        };
     }
     *attrs = kept;
 

@@ -6,7 +6,7 @@ mod tests;
 
 use super::{Held, part};
 use crate::BySeat;
-use aethereal_actor::{Keeping, Maker, Seated, Spares};
+use aethereal_actor::{Keeping, Maker, PoolStats, Seated, Spares};
 
 /// Hands `buffer`, freed from a blob `maker` put, back to that actor while it sits in `actors`, the engine's parts,
 /// to keep up to `most_kept_bytes`; drops it otherwise: the chassis keeps none, and an actor that has gone keeps
@@ -25,8 +25,9 @@ pub(super) fn hand_back(actors: &mut [BySeat<Held>], buffer: Vec<u8>, maker: Mak
 /// `actors`, to keep up to `most_kept_bytes`; drops them otherwise. The engine calls it between steps, as it answers
 /// the job or drops it before it was handed out, with every part in it.
 pub(super) fn give_back(actors: &mut [BySeat<Held>], by: Seated, lent: Spares, most_kept_bytes: usize) {
-    // Most jobs are lent nothing, or take what they are lent.
-    if lent.is_empty() {
+    // Most jobs are lent nothing and take no buffer, so there is nothing to keep or count.
+    let is_untouched = lent.is_empty() && lent.stats() == PoolStats::default();
+    if is_untouched {
         return;
     }
     if let Some(keeping) = keeping(actors, by) {

@@ -4,8 +4,8 @@ use super::directories::DirectoriesConfig;
 use super::staging::{Staging, Stagings};
 use super::worker::{DiskWorker, DiskWorkerConfig, StageOnDisk, StagingStep};
 use aethereal_actor::{
-    ActorRef, Actors, Answered, Beginning, Due, Ended, ErasedActorRef, Fault, Handle, Held, Reply, Spawn, Turn,
-    Unanswered, actor,
+    ActorRef, Actors, Answered, Beginning, Due, Ended, ErasedActorRef, Fault, Forwarded, Handle, Held, Reply, Spawn,
+    Turn, Unanswered, actor,
 };
 use aethereal_data::{Bound, Encode, Kind};
 use aethereal_files::{
@@ -108,36 +108,10 @@ impl Work {
     }
 }
 
-/// What the mount keeps for a read a worker does: the worker, and the request.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_reading")]
-pub struct Reading {
-    worker: ActorRef<DiskWorker>,
-    held: Held<FileRead>,
-}
-
-/// What the mount keeps for a ranged read a worker does.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_reading_range")]
-pub struct ReadingRange {
-    worker: ActorRef<DiskWorker>,
-    held: Held<RangeRead>,
-}
-
-/// What the mount keeps for a stat a worker does.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_stating")]
-pub struct Stating {
-    worker: ActorRef<DiskWorker>,
-    held: Held<FileStat>,
-}
-
-/// What the mount keeps for a write a worker does, of a file whole or at its end, or a step of a staged write.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_writing")]
+/// What the mount keeps for a write a worker does beside its request: the worker, and what it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 pub struct Writing {
     worker: ActorRef<DiskWorker>,
-    held: Held<FileWritten>,
     of: Written,
 }
 
@@ -148,30 +122,6 @@ enum Written {
     File,
     /// A step of the staged write `number`, which is as `then` says once the step is answered.
     Step { number: u64, then: Then },
-}
-
-/// What the mount keeps for a removal a worker does.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_removing")]
-pub struct Removing {
-    worker: ActorRef<DiskWorker>,
-    held: Held<FileRemoved>,
-}
-
-/// What the mount keeps for a listing a worker does.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_listing")]
-pub struct Listing {
-    worker: ActorRef<DiskWorker>,
-    held: Held<FilesListed>,
-}
-
-/// What the mount keeps for a listing of entries a worker does.
-#[derive(Bound)]
-#[kind(name = "aether.files.disk_listing_entries")]
-pub struct ListingEntries {
-    worker: ActorRef<DiskWorker>,
-    held: Held<EntriesListed>,
 }
 
 /// What a staged write is once a step of it has been answered.
@@ -195,10 +145,10 @@ impl Then {
         }
     }
 
-    /// Whether it is open, its step having been `answered`.
-    const fn is_open(self, answered: &Answered<FileWritten>) -> bool {
+    /// Whether it is open, its step answered as written when `is_written`.
+    const fn is_open(self, is_written: bool) -> bool {
         match self {
-            Self::OpenIfWritten => matches!(answered, Answered::Yes(FileWritten::Written)),
+            Self::OpenIfWritten => is_written,
             Self::Open => true,
             Self::Ended => false,
         }
@@ -330,75 +280,37 @@ impl DirectoriesMount {
         self.step(discard.number, StagingStep::Discard, turn)
     }
 
-    #[answer]
-    fn was_read(
+    /// A worker has answered: its request is answered as it did. A listing larger than the engine's `read_limit` reaches
+    /// here unreadable, and is answered as one that failed.
+    #[answer(FileRead, RangeRead, FileStat, FileRemoved, FilesListed, EntriesListed)]
+    fn was_done<A: Kind + Encode<Actors>>(
         &mut self,
-        (answered, Reading { worker, held }): (Answered<FileRead>, Reading),
+        (answered, forwarded): (Answered<A>, Forwarded<A, ActorRef<DiskWorker>>),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.settle(worker, answered, held, FileRead::Failed, turn)
-    }
+        let is_gone = is_gone(&answered);
+        let worker = forwarded.answer(turn, answered)?;
 
-    #[answer]
-    fn was_read_range(
-        &mut self,
-        (answered, ReadingRange { worker, held }): (Answered<RangeRead>, ReadingRange),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.settle(worker, answered, held, RangeRead::Failed, turn)
-    }
-
-    #[answer]
-    fn was_stated(
-        &mut self,
-        (answered, Stating { worker, held }): (Answered<FileStat>, Stating),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.settle(worker, answered, held, FileStat::Failed, turn)
+        self.settle(worker, is_gone, turn)
     }
 
     #[answer]
     fn was_written(
         &mut self,
-        (answered, Writing { worker, held, of }): (Answered<FileWritten>, Writing),
+        (answered, forwarded): (Answered<FileWritten>, Forwarded<FileWritten, Writing>),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let is_gone = is_gone(&answered);
+        let is_written = matches!(answered, Answered::Yes(FileWritten::Written));
+        let Writing { worker, of } = forwarded.answer(turn, answered)?;
         if let Written::Step { number, then } = of {
             self.stepping.remove(&number);
-            if !then.is_open(&answered) {
+            if !then.is_open(is_written) {
                 turn.open(&mut self.stagings)?.forget(number);
             }
         }
 
-        self.settle(worker, answered, held, FileWritten::Failed, turn)
-    }
-
-    #[answer]
-    fn was_removed(
-        &mut self,
-        (answered, Removing { worker, held }): (Answered<FileRemoved>, Removing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.settle(worker, answered, held, FileRemoved::Failed, turn)
-    }
-
-    /// A listing larger than the engine's `read_limit` reaches here unreadable, and is answered as one that failed.
-    #[answer]
-    fn was_listed(
-        &mut self,
-        (answered, Listing { worker, held }): (Answered<FilesListed>, Listing),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.settle(worker, answered, held, FilesListed::Failed, turn)
-    }
-
-    #[answer]
-    fn were_entries_listed(
-        &mut self,
-        (answered, ListingEntries { worker, held }): (Answered<EntriesListed>, ListingEntries),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.settle(worker, answered, held, EntriesListed::Failed, turn)
+        self.settle(worker, is_gone, turn)
     }
 
     /// A worker has ended, as one whose turn panicked does: another is made in its place when a request needs it.
@@ -477,25 +389,27 @@ impl DirectoriesMount {
     fn hand(&mut self, work: Work, worker: ActorRef<DiskWorker>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match work {
             Work::Read { held, read } => {
-                turn.to(worker).within(Due::Never).ask(&read, &Reading { worker, held })?;
+                turn.to(worker).within(Due::Never).ask(&read, &Forwarded::new(held, FileRead::Failed, worker))?;
             }
             Work::ReadRange { held, read } => {
-                turn.to(worker).within(Due::Never).ask(&read, &ReadingRange { worker, held })?;
+                turn.to(worker).within(Due::Never).ask(&read, &Forwarded::new(held, RangeRead::Failed, worker))?;
             }
             Work::Stat { held, stat } => {
-                turn.to(worker).within(Due::Never).ask(&stat, &Stating { worker, held })?;
+                turn.to(worker).within(Due::Never).ask(&stat, &Forwarded::new(held, FileStat::Failed, worker))?;
             }
             Work::Write { held, write } => {
-                turn.to(worker).within(Due::Never).ask(&write, &Writing { worker, held, of: Written::File })?;
+                let writing = Writing { worker, of: Written::File };
+                let forwarded = Forwarded::new(held, FileWritten::Failed, writing);
+                turn.to(worker).within(Due::Never).ask(&write, &forwarded)?;
             }
             Work::Remove { held, remove } => {
-                turn.to(worker).within(Due::Never).ask(&remove, &Removing { worker, held })?;
+                turn.to(worker).within(Due::Never).ask(&remove, &Forwarded::new(held, FileRemoved::Failed, worker))?;
             }
             Work::List { held, list } => {
-                turn.to(worker).within(Due::Never).ask(&list, &Listing { worker, held })?;
+                turn.to(worker).within(Due::Never).ask(&list, &Forwarded::new(held, FilesListed::Failed, worker))?;
             }
             Work::ListEntries { held, list } => {
-                turn.to(worker).within(Due::Never).ask(&list, &ListingEntries { worker, held })?;
+                turn.to(worker).within(Due::Never).ask(&list, &Forwarded::new(held, EntriesListed::Failed, worker))?;
             }
             Work::Open { held, staging } => {
                 turn.open(&mut self.stagings)?.insert(staging.clone());
@@ -523,35 +437,28 @@ impl DirectoriesMount {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let number = stage.staging.number;
-        let of = Written::Step { number, then: Then::after(&stage.step) };
-        turn.to(worker).within(Due::Never).ask(stage, &Writing { worker, held, of })?;
+        let writing = Writing { worker, of: Written::Step { number, then: Then::after(&stage.step) } };
+        let forwarded = Forwarded::new(held, FileWritten::Failed, writing);
+        turn.to(worker).within(Due::Never).ask(stage, &forwarded)?;
         self.stepping.insert(number);
 
         Ok(())
     }
 
-    /// Answers the request `held` with what `worker` answered, or `failed` when it answered nothing, and hands the
-    /// worker what waits. A worker that ended takes nothing more, and is replaced once its ending is shown.
-    fn settle<A: Kind + Encode<Actors>>(
-        &mut self,
-        worker: ActorRef<DiskWorker>,
-        answered: Answered<A>,
-        held: Held<A>,
-        failed: A,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let is_gone = matches!(answered, Answered::No(Unanswered::Ended | Unanswered::Failed));
-        let answer = match answered {
-            Answered::Yes(answer) => answer,
-            Answered::No(_) => failed,
-        };
-        turn.answer(held, &answer)?;
+    /// Hands `worker`, whose request is answered, what waits. One that `is_gone` takes nothing more, and is replaced once
+    /// its ending is shown.
+    fn settle(&mut self, worker: ActorRef<DiskWorker>, is_gone: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !is_gone {
             self.idle.push(worker);
         }
 
         self.hand_out(turn)
     }
+}
+
+/// Whether the worker that was to answer has ended instead.
+const fn is_gone<A>(answered: &Answered<A>) -> bool {
+    matches!(answered, Answered::No(Unanswered::Ended | Unanswered::Failed))
 }
 
 /// What `mount` allows: nothing but reading, for one that is no namespace's. `Files` checks it before it asks, and it

@@ -1,8 +1,8 @@
 //! An actor's resources: values that are not data, each with exactly one owner (ADR-0010).
 
-use crate::Spares;
 use crate::buffer::Pool;
 use crate::{Above, Actors, Effect, Fault, HolderSet, MailId, Reliant, Seated, Within};
+use crate::{PoolStats, Spares};
 use aethereal_data::{
     Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Plain, Reader, Schema, Shape, Writer,
 };
@@ -311,6 +311,12 @@ impl Keeping {
     /// Its resources, for a guest's host to hold its guest's claims to (ADR-0015).
     pub(crate) const fn resources(&mut self) -> &mut Resources {
         &mut self.resources
+    }
+
+    /// What the pool of its buffers has done since its actor was made (ADR-0042).
+    #[must_use]
+    pub const fn pool_stats(&self) -> PoolStats {
+        self.spares.stats()
     }
 
     /// A buffer with room for at least `room` bytes: the smallest it keeps that is big enough and at most twice `room`,

@@ -8,7 +8,7 @@ pub use utf8::{Utf8Buffer, Utf8BufferGroup};
 
 #[cfg(feature = "std")]
 use crate::Fills;
-use crate::Spares;
+use crate::{PoolStats, Spares};
 use alloc::vec::Vec;
 use core::array;
 use core::fmt;
@@ -51,6 +51,13 @@ impl<'a> Pool<'a> {
     /// The same pool, lent for a shorter while: what it hands out goes back to where this one's does.
     pub(crate) fn reborrow(&mut self) -> Pool<'_> {
         Pool { back: self.back.reborrow() }
+    }
+
+    /// What the pool has done since its actor was made: how many buffers it made, handed out again, and was handed back
+    /// (ADR-0042). In a job, since the job was lent its buffers.
+    #[must_use]
+    pub const fn stats(&self) -> PoolStats {
+        self.back.spares.stats()
     }
 
     /// A buffer with room for at least `room` bytes, to fill and put: the smallest the actor keeps that is big enough

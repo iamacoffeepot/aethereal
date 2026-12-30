@@ -91,6 +91,7 @@ impl Finish {
 }
 
 /// A job that has run, as the engine's feed holds it until the next bring.
+#[allow(clippy::large_enum_variant, reason = "nearly every one is a job, and a box for each would allocate")]
 pub(super) enum Finished {
     /// An actor's job: the actor that ran it, the count it took, the kind of its result, what each resource it was
     /// given is called, and its outcome.

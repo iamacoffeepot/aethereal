@@ -5,8 +5,8 @@ use super::{Engine, Holding, ROOTS, parity};
 use crate::{Life, lives, table};
 use aethereal_actor::{
     Actor, Actors, Asking, Awaited, Chain, Closing, Code, Declared, DeclaredRef, Due, Effect, Ended, Fault, Item,
-    JobId, Mail, MailId, Mailed, Owed, PinSource, Pinning, Preparing, Refused, Relying, Runs, Seated, SenderType,
-    SentAs, StateSchema, Tie, Tied, Turning, Unanswered, Upgrade, What, Why, Written, actor,
+    JobId, Mail, MailId, Mailed, Owed, PinSource, Pinning, PoolStats, Preparing, Refused, Relying, Runs, Seated,
+    SenderType, SentAs, StateSchema, Tie, Tied, Turning, Unanswered, Upgrade, What, Why, Written, actor,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment, Plain};
 use core::any::Any;
@@ -443,6 +443,25 @@ impl Engine {
         };
 
         held.keeping.count() + resident
+    }
+
+    /// What the pool of the buffers the actor `seated` names keeps has done since it was made, as of the last step:
+    /// nothing when it has ended (ADR-0042). A blocking actor's own is read while it is home between its turns, as it
+    /// goes with a turn in flight (ADR-0072), and a guest's code keeps a pool of its own in its memory, which is not
+    /// read here (ADR-0062).
+    #[must_use]
+    pub fn pool_stats(&self, seated: Seated) -> PoolStats {
+        let Some(held) = self.actors[self.part(seated.seat)].get(seated) else {
+            return PoolStats::default();
+        };
+        let at_seat = held.keeping.pool_stats();
+        let Holding::Here(actor) = &held.actor else {
+            return at_seat;
+        };
+        let actor: &dyn Any = actor.as_ref();
+        let resident = actor.downcast_ref::<super::blocking::Relay>().map(super::blocking::Relay::resident_pool_stats);
+
+        at_seat.plus(resident.unwrap_or_default())
     }
 
     /// The state of the actor `seated` names, as of the last step, when one of type `T` sits there and its code is here:

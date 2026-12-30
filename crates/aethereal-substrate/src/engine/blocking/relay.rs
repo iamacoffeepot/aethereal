@@ -5,6 +5,8 @@ use super::cancel::CancelToken;
 use super::snapshot::Snapshot;
 use super::work::{BlockingDone, Leaving, Resident};
 use super::{BlockingExpired, BlockingLanded, BlockingShard, MOST_BLOCKING_INBOX};
+#[cfg(any(test, feature = "harness"))]
+use aethereal_actor::PoolStats;
 use aethereal_actor::{
     Above, BlobId, Broken, Bytes, Cancelled, Check, Closing, DeclaredRef, Fault, Instances, Interrupt, Item, Keeping,
     Landed, Level, Moving, Preparing, Relayed, Runs, Seated, Staged, Stored, Table, Time, Turning, Unstaged, Upgrade,
@@ -147,6 +149,16 @@ impl Relay {
         }
     }
 
+    /// What the pool of the actor's buffers has done, when it is home between its turns: nothing while a turn has it away
+    /// (ADR-0042).
+    #[cfg(any(test, feature = "harness"))]
+    pub fn resident_pool_stats(&self) -> PoolStats {
+        match &self.state {
+            State::Home(resident) => resident.keeping.pool_stats(),
+            State::Away(_) | State::Back(_) | State::Gone => PoolStats::default(),
+        }
+    }
+
     /// Rebuilds [`Self::held_blobs`] from the resident actor's current state pins while home.
     fn refresh_held_blobs(&mut self) {
         self.held_blobs.clear();
@@ -238,7 +250,8 @@ impl Relay {
     /// reaches an actor that has gone is dropped as well, its request answered once it has ended.
     fn take_in(&mut self, item: Item<'_>, mut turning: Turning<'_>) {
         match mem::replace(&mut self.state, State::Gone) {
-            State::Home(resident) => {
+            State::Home(mut resident) => {
+                turning.hand_buffers(&mut resident.keeping);
                 let sent = turning.sent();
                 let table = turning.table();
                 let me = (self.me, &self.path, &self.above, self.declared.clone());
@@ -264,8 +277,9 @@ impl Relay {
 
     /// Folds the actor's turn, back between steps, into `turning`, and sends it away with the next item waiting, if
     /// any: answers with how the turn ended, a fault ending the actor.
-    fn land(&mut self, done: BlockingDone, turning: Turning<'_>) -> Result<(), Fault> {
-        let BlockingDone { resident, landing, .. } = done;
+    fn land(&mut self, done: BlockingDone, mut turning: Turning<'_>) -> Result<(), Fault> {
+        let BlockingDone { mut resident, landing, .. } = done;
+        turning.hand_buffers(&mut resident.keeping);
         let panicked = landing.panicked();
         let table = turning.table();
         let Landed { outcome, puts, sent, closes, state_pins, held_puts } = turning.land(landing);

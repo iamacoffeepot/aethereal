@@ -8,6 +8,32 @@ use alloc::vec::Vec;
 /// grown to hold some bytes holds less than twice them.
 const FITS: usize = 2;
 
+/// What a pool of buffers has done since its actor was made (ADR-0042): how often a buffer asked of it was a kept one,
+/// and how often it had to make one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    /// How many buffers it made, as it kept none that fit the room asked. One of a group it kept none for is handed out
+    /// empty, and is not counted.
+    pub allocated_buffers: u64,
+    /// How many kept buffers it handed out again.
+    pub reused_buffers: u64,
+    /// How many buffers came back to it and were kept: dropped unput, or freed with the blob they were put as. One that
+    /// would have taken it past the most it keeps is not counted.
+    pub returned_buffers: u64,
+}
+
+impl PoolStats {
+    /// These and `other` added up.
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            allocated_buffers: self.allocated_buffers + other.allocated_buffers,
+            reused_buffers: self.reused_buffers + other.reused_buffers,
+            returned_buffers: self.returned_buffers + other.returned_buffers,
+        }
+    }
+}
+
 /// The buffers an actor keeps, emptied, to hand out again for its next puts, and the bytes they hold between them
 /// (ADR-0042). A job that fills buffers holds the one it was lent the same way, and hands it out by the same rule.
 ///
@@ -20,13 +46,19 @@ pub struct Spares {
     buffers: Vec<Vec<u8>>,
     /// The capacity of every buffer kept, in bytes.
     bytes: usize,
+    /// What it has handed out and been handed back.
+    stats: PoolStats,
 }
 
 impl Spares {
     /// None kept.
     #[must_use]
     pub const fn new() -> Self {
-        Self { buffers: Vec::new(), bytes: 0 }
+        Self {
+            buffers: Vec::new(),
+            bytes: 0,
+            stats: PoolStats { allocated_buffers: 0, reused_buffers: 0, returned_buffers: 0 },
+        }
     }
 
     /// Whether none is kept.
@@ -35,10 +67,22 @@ impl Spares {
         self.buffers.is_empty()
     }
 
+    /// What it has handed out and been handed back since it was made, with that of every one kept into it.
+    #[must_use]
+    pub const fn stats(&self) -> PoolStats {
+        self.stats
+    }
+
     /// A buffer with room for at least `room` bytes: the smallest kept that is big enough and at most twice `room`,
     /// else a new one. A buffer is charged to the budget by its capacity, so a small put is never handed a large one.
     pub fn take(&mut self, room: usize) -> Vec<u8> {
-        self.kept(room).unwrap_or_else(|| Vec::with_capacity(room))
+        if let Some(buffer) = self.kept(room) {
+            return buffer;
+        }
+        // No room asks for no memory.
+        self.stats.allocated_buffers += u64::from(room > 0);
+
+        Vec::with_capacity(room)
     }
 
     /// The smallest buffer kept that is big enough for `room` and at most twice it, no longer kept: none when none
@@ -52,6 +96,7 @@ impl Spares {
         }
         let buffer = self.buffers.remove(first);
         self.bytes -= buffer.capacity();
+        self.stats.reused_buffers += 1;
 
         Some(buffer)
     }
@@ -66,30 +111,40 @@ impl Spares {
         let bytes = largest.capacity();
         self.bytes -= bytes;
 
-        Self { buffers: vec![largest], bytes }
+        Self { buffers: vec![largest], bytes, stats: PoolStats::default() }
     }
 
-    /// Keeps each of `spares`, as [`Self::keep`] keeps one: the buffers a job was lent and did not take, back with
-    /// the actor that ran it.
+    /// Keeps each of `spares`, by the rule [`Self::keep`] keeps one, and counts what it did as this one's: the buffers
+    /// a job was lent and did not take, back with the actor that ran it. Each was kept already, so none is counted as
+    /// returned again.
     pub fn keep_all(&mut self, spares: Self, most_bytes: usize) {
+        self.stats = self.stats.plus(spares.stats);
         for buffer in spares.buffers {
-            self.keep(buffer, most_bytes);
+            self.insert(buffer, most_bytes);
         }
     }
 
     /// Keeps `buffer`, emptied, to hand out again: dropped instead when it holds nothing, or keeping it would take the
     /// buffers kept past `most_bytes`.
-    pub fn keep(&mut self, mut buffer: Vec<u8>, most_bytes: usize) {
+    pub fn keep(&mut self, buffer: Vec<u8>, most_bytes: usize) {
+        let is_kept = self.insert(buffer, most_bytes);
+        self.stats.returned_buffers += u64::from(is_kept);
+    }
+
+    /// Puts `buffer` among those kept, emptied, by the rule [`Self::keep`] keeps one: whether it is kept.
+    fn insert(&mut self, mut buffer: Vec<u8>, most_bytes: usize) -> bool {
         let capacity = buffer.capacity();
         let holds_nothing = capacity == 0;
         let overflows = self.bytes.saturating_add(capacity) > most_bytes;
         if holds_nothing || overflows {
-            return;
+            return false;
         }
         buffer.clear();
         let at = self.buffers.partition_point(|kept| kept.capacity() < capacity);
         self.buffers.insert(at, buffer);
         self.bytes += capacity;
+
+        true
     }
 }
 
@@ -135,5 +190,23 @@ mod tests {
 
         let taken = [lent.take(5000), spares.take(3000), spares.take(3000)].map(|buffer| buffer.capacity());
         assert_eq!(taken, [8192, 4096, 4096]);
+    }
+
+    #[test]
+    fn what_a_lent_buffer_s_borrower_did_is_counted_once_as_its_lender_s() {
+        // Catches a job's take of a lent buffer never counted, so its actor seems not to reuse it; a lent buffer handed
+        // back untaken counted as returned a second time; and a buffer dropped past the most kept counted as returned.
+        let mut spares = Spares::default();
+        spares.keep(Vec::with_capacity(4096), 8192);
+        spares.keep(Vec::with_capacity(8192), 8192);
+
+        let untaken = spares.lend();
+        spares.keep_all(untaken, 8192);
+        let mut taken = spares.lend();
+        let _ = (taken.take(4096), taken.take(4096));
+        spares.keep_all(taken, 8192);
+
+        let expected = PoolStats { allocated_buffers: 1, reused_buffers: 1, returned_buffers: 1 };
+        assert_eq!(spares.stats(), expected);
     }
 }

@@ -3,10 +3,13 @@
 //! asks of it.
 
 use super::disk::{self, Refused};
+use super::worker::DiskWorker;
 use super::*;
 use crate::scratch::Scratch;
-use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Tick, Turn, WallTime, actor, path};
-use aethereal_data::{Bound, FilePath};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Bytes, Fault, PoolStats, Seated, Tick, Turn, WallTime, actor, path,
+};
+use aethereal_data::{Bound, FilePath, Kind, PathSegment};
 use aethereal_files::{
     CommitStaged, EntriesListed, FileEntry, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries,
     ListFiles, Mount, MountCommitStaged, MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRemove,
@@ -165,6 +168,20 @@ impl Disk {
         };
 
         Ok(read)
+    }
+
+    /// What the pool of the mount's first worker has done, once its turns have settled.
+    fn pool_stats(&mut self) -> PoolStats {
+        self.harness.settle_blocking();
+        let engine = Steps::engine(self.harness.host());
+        let worker = PathSegment::new(DiskWorker::NAME, &0_u64);
+        let path = engine.table().path(self.mount.id()).and_then(|mount| mount.child(&worker).ok());
+        let id = path.and_then(|path| engine.table().resolve(&path));
+        let Some((id, seat)) = id.and_then(|id| Some((id, engine.table().seat(id)?))) else {
+            panic!("the mount has made a worker");
+        };
+
+        engine.pool_stats(Seated { id, seat })
     }
 
     /// What became of writing `bytes` as the file at `path` in `namespace`.
@@ -653,6 +670,90 @@ fn a_file_over_the_budget_fails_and_one_that_fills_it_is_read() -> Result<(), Un
     let mut growing = Vec::new();
     assert_eq!(disk::read_capped(io::repeat(b'x'), &mut growing, 8), Err(Refused::Failed));
     assert_eq!(growing.len(), 9, "one byte past the budget is read, and no more");
+
+    Ok(())
+}
+
+#[test]
+fn a_worker_reads_each_file_into_the_buffer_handed_back_from_the_last() -> Result<(), Unheard> {
+    // Catches a worker that reads each file into a new buffer, though the one it read the last into was handed back as
+    // that read was let go of.
+    let dir = Dir::new("reused", &[("big.bin", &[1; 3000])]);
+    let mut disk = Disk::new(dir.roots(1))?;
+
+    for _ in 0..5 {
+        assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(vec![1; 3000]));
+    }
+
+    let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
+    assert_eq!((allocated_buffers, reused_buffers), (1, 4));
+
+    Ok(())
+}
+
+#[test]
+fn a_kept_buffer_too_large_for_a_file_is_kept_for_the_next_it_fits() -> Result<(), Unheard> {
+    // Catches a small file read into a large kept buffer, which the budget for blobs would charge in full, and a kept
+    // buffer that does not fit a read dropped rather than kept for the next.
+    let dir = Dir::new("too-large", &[("big.bin", &[1; 3000]), ("small.bin", b"small")]);
+    let mut disk = Disk::new(dir.roots(1))?;
+
+    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(vec![1; 3000]));
+    assert_eq!(disk.read(Namespace::Assets, "small.bin")?, Ok(b"small".to_vec()));
+    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(vec![1; 3000]));
+
+    let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
+    assert_eq!((allocated_buffers, reused_buffers), (2, 1));
+
+    Ok(())
+}
+
+#[test]
+fn a_part_lands_in_a_kept_buffer_that_fits_it() -> Result<(), Unheard> {
+    // Catches a ranged read into a new buffer though one the worker keeps fits the part, as a whole file's read uses it.
+    let dir = Dir::new("range-reused", &[("big.bin", &counting(3000))]);
+    let mut disk = Disk::new(dir.roots(1))?;
+
+    assert_eq!(disk.read(Namespace::Assets, "big.bin")?, Ok(counting(3000)));
+    assert_eq!(disk.read_range("big.bin", 1000, 2000)?, Ok((counting(3000)[1000..].to_vec(), 3000)));
+
+    let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
+    assert_eq!((allocated_buffers, reused_buffers), (1, 1));
+
+    Ok(())
+}
+
+#[test]
+fn a_read_refused_for_the_budget_takes_no_buffer() -> Result<(), Unheard> {
+    // Catches a buffer made for a file or a range over the budget before it is refused, and a kept one lost to it.
+    let dir = Dir::new("refused-buffer", &[("fits.bin", &[1; 8]), ("over.bin", &[2; 9])]);
+    let mut disk = Disk::within(dir.roots(1), 8)?;
+
+    assert_eq!(disk.read(Namespace::Assets, "fits.bin")?, Ok(vec![1; 8]));
+    assert_eq!(disk.read(Namespace::Assets, "over.bin")?, Err(Refused::Failed));
+    assert_eq!(disk.read_range("over.bin", 0, 9)?, Err(Refused::Failed));
+    assert_eq!(disk.read(Namespace::Assets, "fits.bin")?, Ok(vec![1; 8]));
+
+    let PoolStats { allocated_buffers, reused_buffers, .. } = disk.pool_stats();
+    assert_eq!((allocated_buffers, reused_buffers), (1, 1));
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_that_grows_past_the_budget_gives_its_buffer_back() -> Result<(), Unheard> {
+    // Catches the buffer of a read that failed partway dropped rather than given back. A file the kernel makes as it is
+    // read says it holds nothing, and so grows as it is read.
+    let dir = Dir::new("grown-buffer", &[]);
+    dir.make(Namespace::Assets, &[("beside.txt", b"beside")]);
+    let linked = symlink("/proc/self/status", dir.file(Namespace::Assets, "grows"));
+    assert!(linked.is_ok(), "the test's link is made");
+    let mut disk = Disk::within(dir.roots(1), 8)?;
+
+    assert_eq!(disk.read(Namespace::Assets, "grows")?, Err(Refused::Failed));
+
+    assert_eq!(disk.pool_stats().returned_buffers, 1);
 
     Ok(())
 }

@@ -108,6 +108,16 @@ pub enum Answered<A> {
     No(Unanswered),
 }
 
+impl<A> Answered<A> {
+    /// The receiver's answer, or `unanswered` when none came: for an asker that does the same whatever the reason.
+    pub fn unwrap_or(self, unanswered: A) -> A {
+        match self {
+            Self::Yes(answer) => answer,
+            Self::No(_) => unanswered,
+        }
+    }
+}
+
 /// Why a request was not answered (ADR-0017).
 ///
 /// What the engine says of such a request is mail of this kind, from the actor asked, to the asker, tied to the request

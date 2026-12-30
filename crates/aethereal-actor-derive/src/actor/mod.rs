@@ -9,6 +9,7 @@
 //! ```
 
 mod block;
+mod each;
 mod emit;
 mod handler;
 mod lists;
