@@ -341,6 +341,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-bloomery-journal",
+ "aethereal-bloomery-program",
  "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-data",

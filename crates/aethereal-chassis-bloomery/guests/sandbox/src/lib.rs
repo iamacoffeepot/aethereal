@@ -15,9 +15,6 @@ use aethereal_render::text::Font;
 use aethereal_ui::prelude::*;
 use core::f32::consts::TAU;
 
-#[cfg(aethereal_guest)]
-aethereal_actor::guest!(Sandbox);
-
 const MAX_PARTICLES: usize = 64;
 const GRAVITY_ACCEL: f32 = 420.0;
 const FIXED_STEP_SECONDS: f32 = 1.0 / 60.0;
@@ -327,9 +324,8 @@ impl aethereal_ui::DefaultPin for Sandbox {
 }
 
 impl Stage for Sandbox {
-    fn title(&self) -> Str {
-        Str::from_static("Particle Sandbox")
-    }
+    type Input = ();
+    const LABEL: &'static str = "Particle Sandbox";
 
     fn summary(&self) -> Str {
         text!(

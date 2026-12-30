@@ -1281,3 +1281,30 @@ layer = "board"
 
     Ok(())
 }
+
+#[cfg(feature = "bundled")]
+#[test]
+fn bundled_pong_and_sandbox_wasm_modules_embed_validated_bloomery_stages_section() {
+    // Catches `stage!()` failing to subsume `guest!()`, omitting `bloomery.stages` from real compiled `wasm32`
+    // binaries, or drifting from `aethereal.declared` (Bloomery ADR-0009 Phase 1).
+    use aethereal_bloomery_pong::Pong;
+    use aethereal_bloomery_sandbox::Sandbox;
+    use aethereal_bloomery_stage::{StageInputKind, read_stage_manifest};
+    use aethereal_ui::DefaultPin;
+
+    let pong_manifest = read_stage_manifest(<Pong as DefaultPin>::WASM)
+        .expect("compiled Pong wasm embeds valid bloomery.stages and aethereal.declared");
+    assert_eq!(pong_manifest.stages.len(), 1);
+    assert_eq!(pong_manifest.stages[0].actor_kind, Pong::NAME);
+    assert_eq!(pong_manifest.stages[0].label.as_str(), "Pong");
+    assert_eq!(pong_manifest.stages[0].input, StageInputKind::Standalone);
+    assert!(!pong_manifest.stages[0].supports_probe_pin);
+
+    let sandbox_manifest = read_stage_manifest(<Sandbox as DefaultPin>::WASM)
+        .expect("compiled Sandbox wasm embeds valid bloomery.stages and aethereal.declared");
+    assert_eq!(sandbox_manifest.stages.len(), 1);
+    assert_eq!(sandbox_manifest.stages[0].actor_kind, Sandbox::NAME);
+    assert_eq!(sandbox_manifest.stages[0].label.as_str(), "Particle Sandbox");
+    assert_eq!(sandbox_manifest.stages[0].input, StageInputKind::Standalone);
+    assert!(!sandbox_manifest.stages[0].supports_probe_pin);
+}

@@ -12,9 +12,12 @@
 pub use crate::stage_depends as depends;
 pub use crate::stage_handles as handles;
 
-use crate::{PublishStageState, StageAction, StageBus, StageControl, StageGuest, SubscribeStage};
-use aethereal_actor::{Actor, Conforms, DependsOnProtocol, Fault, Mailing, SyncTurn, Turn, path, protocol};
-use aethereal_data::Str;
+use crate::{
+    OpenTarget, ProbePin, ProbePinReply, PublishStageState, StageAction, StageBus, StageControl, StageGuest,
+    StageInputForm, SubscribeStage,
+};
+use aethereal_actor::{Actor, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path, protocol};
+use aethereal_data::{IntoKinds, Str};
 use aethereal_ui::Unpin;
 
 /// Frozen host-to-stage inbound protocol pairing with [`StageGuest`].
@@ -60,8 +63,21 @@ pub struct StageActor;
 /// Minimal stages only need to implement [`title`](Self::title); every state accessor and lifecycle hook has a
 /// sensible default. Stages never receive, store, or pass a [`ProjectId`](crate::ProjectId).
 pub trait Stage: Actor<Mode = SyncTurn> {
-    /// Display title shown in Bloomery's Projects sidebar and stage header.
-    fn title(&self) -> Str;
+    /// Typed input that determines how Bloomery launches this stage (`()` for standalone stages, any [`Kind`](aethereal_data::Kind)
+    /// directly for ADR-0063 framed blobs, or [`AssetBundle<T>`](crate::AssetBundle) / [`Extension<T>`](crate::Extension)
+    /// for unframed bundles and files; ADR-0009).
+    type Input: IntoKinds<Kinds: StageInputForm>;
+
+    /// Static display label embedded into `bloomery.stages` and shown in launchers and `"View as: …"` menus.
+    const LABEL: &'static str;
+
+    /// Whether this stage answers semantic [`ProbePin`] requests on `:pin_N:` drops (defaults to `false`).
+    const SUPPORTS_PROBE_PIN: bool = false;
+
+    /// Dynamic display title shown in Bloomery's stage header (defaults to [`Self::LABEL`]).
+    fn title(&self) -> Str {
+        Str::from_static(Self::LABEL)
+    }
 
     /// Short status summary shown beside the title (for example, score or entity count).
     fn summary(&self) -> Str {
@@ -125,6 +141,18 @@ pub trait Stage: Actor<Mode = SyncTurn> {
     /// Called when the host triggers one of this stage's declared [`StageAction`]s by its `id`.
     fn on_action(&mut self, _action: &str, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         Ok(())
+    }
+
+    /// Called when Bloomery opens or hot-reloads a file or bundle target into a file-backed stage (ADR-0009).
+    ///
+    /// Standalone stages (`type Input = ()`) inherit this default no-op.
+    fn on_open(&mut self, _open: OpenTarget, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// Called when the user drops a `:pin_N:` over a stage with [`Self::SUPPORTS_PROBE_PIN`] enabled.
+    fn on_probe_pin(&mut self, _probe: ProbePin, _turn: &mut Turn<'_, Self>) -> Result<Reply<ProbePinReply>, Fault> {
+        Ok(Reply::Now(ProbePinReply::empty()))
     }
 
     /// Called right before the stage closes in response to [`Unpin`].

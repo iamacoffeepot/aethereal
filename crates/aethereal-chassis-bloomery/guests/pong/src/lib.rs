@@ -13,9 +13,6 @@ use aethereal_render::pass::Interface;
 use aethereal_render::text::{Align, Colour, Font};
 use aethereal_ui::prelude::*;
 
-#[cfg(aethereal_guest)]
-aethereal_actor::guest!(Pong);
-
 const COURT_WIDTH: f32 = 800.0;
 const COURT_HEIGHT: f32 = 450.0;
 const PADDLE_WIDTH: f32 = 14.0;
@@ -532,9 +529,8 @@ impl aethereal_ui::DefaultPin for Pong {
 }
 
 impl Stage for Pong {
-    fn title(&self) -> Str {
-        Str::from_static("Pong")
-    }
+    type Input = ();
+    const LABEL: &'static str = "Pong";
 
     fn summary(&self) -> Str {
         text!("{} - {} · Rally {}", self.left_score, self.right_score, self.rally)

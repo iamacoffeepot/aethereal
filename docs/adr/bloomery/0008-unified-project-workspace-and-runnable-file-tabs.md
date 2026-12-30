@@ -1,6 +1,6 @@
 # Bloomery ADR-0008: Unified Project Workspace, Runnable File Tabs & Actor-Owned Branches
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [Bloomery ADR-0009](0009-typed-stages-wasm-section-and-stage-set.md): in-repo runnable apps and viewers unify under typed `Stage`s declared in `bloomery.stages` and deployed via `StageSet`, retiring `bloom.toml` overloading)
 - **Date:** 2026-12-30
 - **Scope:** Bloomery (`aethereal-bloomery-views`, `aethereal-bloomery-programs`, `aethereal-bloomery-reactors`, `aethereal-bloomery-desk`, `aethereal-chassis-bloomery`)
 - **Depends on:** ADR-0001, ADR-0006, ADR-0062, ADR-0064, ADR-0068, Bloomery ADR-0002, Bloomery ADR-0007
