@@ -212,6 +212,17 @@ mod tests {
         assert!(flat.contains_point(Vec2::new(0.5, 0.0)));
     }
 
+    // A point on an edge or a corner is held, and one just past an edge is not.
+    #[test]
+    fn contains_point_holds_its_edges_and_nothing_past_them() {
+        let plain = rect(10.0, 20.0, 40.0, 50.0);
+        assert!(plain.contains_point(Vec2::new(10.0, 20.0)));
+        assert!(plain.contains_point(Vec2::new(25.0, 35.0)));
+        assert!(plain.contains_point(Vec2::new(40.0, 50.0)));
+        assert!(!plain.contains_point(Vec2::new(9.5, 35.0)));
+        assert!(!plain.contains_point(Vec2::new(25.0, 50.5)));
+    }
+
     // Touching is sharing; apart shares nothing.
     #[test]
     fn touching_intersects_apart_does_not() {

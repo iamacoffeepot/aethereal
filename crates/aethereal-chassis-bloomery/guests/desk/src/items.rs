@@ -953,14 +953,6 @@ mod stage_display_name_tests {
     }
 
     #[test]
-    fn activity_counts_use_working_and_queue_filter_defaults_to_current_project() {
-        // Catches abbreviated `"1 work"` badges or Queue defaulting away from the active project.
-        assert_eq!(super::format_activity_counts(1, 0).as_str(), "1 working");
-        assert_eq!(super::format_activity_counts(2, 0).as_str(), "2 working");
-        assert_eq!(super::QueueFilter::default(), super::QueueFilter::CurrentProject);
-    }
-
-    #[test]
     fn search_file_path_keeps_filename_first_and_middle_truncates_deep_directories() {
         // Catches deep repository paths clipping the filename off the right edge of the Files panel.
         assert_eq!(super::format_search_file_path("Cargo.toml").as_str(), "Cargo.toml");

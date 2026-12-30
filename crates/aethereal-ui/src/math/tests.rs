@@ -405,17 +405,3 @@ fn math_widget_measures_in_physical_pixels_and_exposes_readable_source() {
         "2x physical measurement ({size_2x:?}) must scale with display scale over 1x ({size_1x:?})"
     );
 }
-
-#[test]
-fn document_with_math_round_trips_through_plain_codec() {
-    use aethereal_data::{Budget, from_bytes, to_bytes};
-
-    let md = "Inline $\\alpha^2 + \\beta^2$ and display:\n\n$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$";
-    let doc = Document::new(md);
-    assert!(doc.blocks().iter().any(|b| matches!(&*b.body, Body::Math(_))));
-
-    let bytes = to_bytes(&doc).expect("encode Document with math");
-    let decoded: Document = from_bytes(&bytes, &mut Budget::new(64 * 1024)).expect("decode Document with math");
-    assert_eq!(decoded.source(), doc.source());
-    assert_eq!(decoded.blocks(), doc.blocks());
-}

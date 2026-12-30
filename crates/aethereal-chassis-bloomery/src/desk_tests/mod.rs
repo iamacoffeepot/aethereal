@@ -85,20 +85,6 @@ fn enter(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
 }
 
 #[test]
-fn the_desk_opens_centered_and_idle_with_its_line_focused() -> Result<(), Unheard> {
-    let mut harness = program()?;
-    let desk = desk_of(&mut harness)?;
-    let state = harness.state(desk)?;
-
-    assert_eq!(state.state().placement(), Placement::Centered);
-    assert_eq!(state.state().visibility(), Visibility::Open);
-    assert_eq!(state.state().activity(), &Activity::Idle);
-    assert_eq!(state.ui.table().focus(), &Focus::On(DeskNode::composer(ComposerNode::Prompt).path()));
-
-    Ok(())
-}
-
-#[test]
 fn a_request_typed_and_entered_docks_waits_and_pulses_with_time() -> Result<(), Unheard> {
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;

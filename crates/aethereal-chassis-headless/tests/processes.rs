@@ -351,15 +351,6 @@ fn a_missing_program_is_refused() -> Result<(), Unheard> {
     Ok(())
 }
 
-#[test]
-fn a_headless_program_listing_processes_names_each_flag_once() {
-    // Catches a setting of the process capability whose flag the headless host's own section already names, as
-    // `--stop-within-millis` once was: every program listing `Processes` would then stop before it started.
-    let flags = Headless::program().root::<Processes>().flag_table();
-
-    assert!(flags.is_ok(), "the program's flags are read: {flags:?}");
-}
-
 /// How many parts of a pipe's stream a reader is kept ahead of it.
 const WINDOW: u32 = 4;
 

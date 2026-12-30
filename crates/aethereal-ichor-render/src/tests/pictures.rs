@@ -6,9 +6,7 @@ use crate::{Entered, EntityId, Grounded, Look, Material, Medium, StorybookMood};
 use aethereal_actor::Answered;
 use aethereal_ichor_sdf::{Form, RigidPose};
 use aethereal_math::Vec3;
-use aethereal_render::timing::Timed;
 use aethereal_substrate::harness::Unheard;
-use core::time::Duration;
 use std::env;
 use std::fs::File;
 use std::path::PathBuf;
@@ -206,29 +204,6 @@ fn a_lantern_lights_what_is_near_it() -> Result<(), Unheard> {
         pixels.map(|(column, row)| u32::from(picture.at(column, row)[0])).sum::<u32>()
     };
     assert!(warm(&lit[0]) > warm(&lit[1]) * 21 / 20, "{} over {}", warm(&lit[0]), warm(&lit[1]));
-
-    Ok(())
-}
-
-#[test]
-#[ignore = "a measurement: run with --ignored --nocapture"]
-#[expect(clippy::print_stdout, reason = "what it measures is what it prints")]
-fn what_the_gpu_takes() -> Result<(), Unheard> {
-    let mut studio = portrait()?;
-    let mut took = Vec::new();
-    for _ in 0..15 {
-        // An idle GPU runs its clock down, and a frame then reads several times too long.
-        for _ in 0..30 {
-            studio.cycle(Duration::from_micros(8_333));
-        }
-        if let Answered::Yes(Timed::Took { passes }) = studio.timed()? {
-            took.push((passes.iter().sum::<u64>(), passes));
-        }
-    }
-    took.sort();
-    if let Some((nanos, passes)) = took.get(took.len() / 2) {
-        println!("nanos={nanos} passes={passes:?}");
-    }
 
     Ok(())
 }

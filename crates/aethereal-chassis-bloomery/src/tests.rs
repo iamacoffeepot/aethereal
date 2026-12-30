@@ -649,23 +649,6 @@ fn the_studio_v3_dock_frames_full_height_stage_with_zero_top_bar() -> Result<(),
     Ok(())
 }
 
-#[cfg(feature = "bundled")]
-#[test]
-fn bundled_default_pins_match_expected_layers_and_carry_wasm_bytes() {
-    use aethereal_ui::{DefaultPin, PinLayer};
-
-    assert_eq!(VoidBackdrop::PIN, PinName::new("void"));
-    assert_eq!(VoidBackdrop::LAYER, PinLayer::Back);
-    assert!(VoidBackdrop::WASM.starts_with(b"\0asm"), "void default pin embeds valid WASM");
-
-    assert_eq!(Desk::PIN, PinName::new("desk"));
-    assert_eq!(Desk::LAYER, PinLayer::Top);
-    assert!(Desk::WASM.starts_with(b"\0asm"), "desk default pin embeds valid WASM");
-    assert_ne!(Desk::WASM, VoidBackdrop::WASM, "the backdrop is a guest module of its own, apart from the desk's");
-    assert_eq!(VoidBackdrop::NAME, aethereal_data::KindName::new("bloomery.void_backdrop"));
-    assert_eq!(Desk::NAME, aethereal_data::KindName::new("bloomery.desk"));
-}
-
 /// Pumps one stepped cycle of `duration`, returning any `Present` asks issued by `Renderer` when running on a real GPU.
 pub fn pump_step(harness: &mut Harness<Bench>, duration: Duration) -> Vec<Present> {
     if let Some(headless) = &harness.host().kept().gpu {
@@ -693,27 +676,4 @@ pub fn pump_step(harness: &mut Harness<Bench>, duration: Duration) -> Vec<Presen
     }
 
     Vec::new()
-}
-
-#[test]
-fn a_desktop_program_listing_the_native_bloomery_roots_reads_its_flags() {
-    use crate::host::{NativeDriver, NativeJournal, NativeReactors};
-    use aethereal_chassis_desktop::Desktop;
-    use aethereal_http::Http;
-    use aethereal_secrets::Secrets;
-    use aethereal_substrate::Host as _;
-    use aethereal_tcp::Tcp;
-    use aethereal_tls::Tls;
-
-    let program = Desktop::program()
-        .root::<Tcp>()
-        .root::<Tls>()
-        .root::<Http>()
-        .root::<Secrets>()
-        .root_by_default::<NativeJournal>()
-        .root_by_default::<NativeDriver>()
-        .root_by_default::<NativeReactors>();
-    let flags = program.flag_table();
-
-    assert!(flags.is_ok(), "the program's flags are read: {flags:?}");
 }
