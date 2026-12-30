@@ -5,7 +5,7 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_bloomery_llm::SessionCancelled;
 use aethereal_bloomery_stage::{
-    AttentionFrameId, AttentionVerdict, StageBus, StageQueueSync, SteeringCadence, WorkerPhase,
+    AttentionFrameId, AttentionVerdict, ProjectRosterChanged, StageBus, StageQueueSync, SteeringCadence, WorkerPhase,
 };
 use aethereal_data::{Str, to_bytes};
 use aethereal_tools::Called;
@@ -72,6 +72,16 @@ impl QueueBridge {
             }
         }
         self.sync_stage_bus(turn)
+    }
+
+    /// Journals a project moved between active, archived, and deleted, so `Boot` leaves one put away alone.
+    pub fn record_project_roster(
+        &mut self,
+        changed: ProjectRosterChanged,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.pending_events.push_back(PendingJournalEvent::ProjectRosterChanged(changed));
+        self.pump_journal_append(turn)
     }
 
     /// Updates Bloomery's active steering cadence and broadcasts it to [`StageBus`].
@@ -152,6 +162,7 @@ impl QueueBridge {
                 PendingJournalEvent::AgentPatchClosed(event) => batch.event(event, Cause::Seed),
                 PendingJournalEvent::SessionCancelled(cancelled) => batch.event(cancelled, Cause::Seed),
                 PendingJournalEvent::StagePinned(pinned) => batch.event(pinned, Cause::Seed),
+                PendingJournalEvent::ProjectRosterChanged(changed) => batch.event(changed, Cause::Seed),
                 PendingJournalEvent::DomainReviewAttached { .. } => unreachable!("handled above"),
             };
             if staged.is_err() {

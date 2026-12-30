@@ -3,7 +3,7 @@
 //! their modules, published as one group (ADR-0054, ADR-0071).
 
 use super::Plan;
-use aethereal_actor::{Answered, Turn};
+use aethereal_actor::{Answered, Bytes, Turn};
 use aethereal_bloomery_build::BuildStatus as Standing;
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_bloomery_program::unpack;
@@ -107,10 +107,7 @@ pub fn published<A>(answered: Answered<BytesPublished>, turn: &mut Turn<'_, A>) 
 
     match published {
         BytesPublished::Published { publish, made } => {
-            let made = unpack::<Vec<MadeModule>>(turn.read(&made))
-                .map_err(|error| text!("what it made does not read: {error}"))?;
-            let mut kinds: Vec<KindName> = made.into_iter().flat_map(|MadeModule { kinds, .. }| kinds).collect();
-            kinds.sort();
+            let kinds = made_kinds(&made, turn)?;
             Ok((publish, kinds))
         }
         BytesPublished::Unfit { .. } => Err(text!("a module is none this engine runs; the library's log says why")),
@@ -125,6 +122,16 @@ pub fn published<A>(answered: Answered<BytesPublished>, turn: &mut Turn<'_, A>) 
         BytesPublished::Nothing => Err(text!("no module was sent")),
         BytesPublished::Unopened => Err(text!("the library is still publishing `Code` as the program starts")),
     }
+}
+
+/// Each kind a published group makes, sorted, read from the `made` blob of [`BytesPublished::Published`].
+pub fn made_kinds<A>(made: &Bytes, turn: &Turn<'_, A>) -> Result<Vec<KindName>, Str> {
+    let made =
+        unpack::<Vec<MadeModule>>(turn.read(made)).map_err(|error| text!("what it made does not read: {error}"))?;
+    let mut kinds: Vec<KindName> = made.into_iter().flat_map(|MadeModule { kinds, .. }| kinds).collect();
+    kinds.sort();
+
+    Ok(kinds)
 }
 
 /// Why `holders` kept the modules from being published, each named with the kinds it relies on that they drop.

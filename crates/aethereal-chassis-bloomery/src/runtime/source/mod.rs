@@ -48,7 +48,7 @@ mod search;
 
 use search::{ApplyTreeEditsDone, ApplyTreeEditsJob, ApplyingEdits, SearchTreeDone, SearchTreeJob, Searching};
 
-pub use deploy::linked as linked_build;
+pub use deploy::{linked as linked_build, made_kinds};
 
 pub use cache::Cache;
 

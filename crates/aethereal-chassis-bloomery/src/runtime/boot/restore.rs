@@ -134,7 +134,8 @@ impl<D: DefaultPins> Boot<D> {
 
         let label = group_label(&group);
         match answered {
-            Answered::Yes(BytesPublished::Published { publish, .. }) => {
+            Answered::Yes(BytesPublished::Published { publish, made }) => {
+                self.note_published_kinds(&made, turn);
                 turn.log(
                     Level::Info,
                     format_args!(
@@ -205,6 +206,12 @@ impl<D: DefaultPins> Boot<D> {
                 );
                 let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
                 Self::register_restored_board_stage(current.stage, layer, turn);
+            }
+            Answered::Yes(BoardReply::Refused(why)) if self.is_helper_refusal(&current.kind, why.as_str()) => {
+                turn.log(
+                    Level::Info,
+                    format_args!("`{}` is a helper actor of its bundle, not a stage: {why}", current.kind),
+                );
             }
             Answered::Yes(BoardReply::Refused(why))
                 if is_rebuildable_pin_refusal(why.as_str()) && self.can_queue_stage_rebuild(&group) =>

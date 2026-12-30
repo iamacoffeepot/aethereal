@@ -236,7 +236,12 @@ fn split_diagnostic_lines(raw: &str) -> Vec<Str> {
 
 impl Desk {
     /// Applies one incoming [`StageUpgradeNotice`] without stealing focus from Void/Desk or raising a red fault banner.
+    /// One about an archived or deleted project is dropped.
     pub fn apply_stage_upgrade_notice(&mut self, notice: StageUpgradeNotice) {
+        let stage = StageId::Project(notice.state.stage());
+        if self.is_stage_archived(stage) || self.is_stage_deleted(stage) {
+            return;
+        }
         self.drawer_cache.stage_upgrades.apply_notice(notice);
     }
 

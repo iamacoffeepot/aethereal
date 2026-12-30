@@ -46,9 +46,9 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
-    AttachReviewCard, DomainReviewAttached, QueuedPatch, ReviewCardAttached, StageAgentRuntimeSettings, StageBus,
-    StageQueueAction, StageToolWorker, StageToolsChanged, SteeringCadence, SubscribeAllStageTools,
-    SubscribeQueueBridge, WorkerJob,
+    AttachReviewCard, DomainReviewAttached, ProjectRosterChanged, QueuedPatch, ReviewCardAttached,
+    StageAgentRuntimeSettings, StageBus, StageQueueAction, StageToolWorker, StageToolsChanged, SteeringCadence,
+    SubscribeAllStageTools, SubscribeQueueBridge, WorkerJob,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -150,6 +150,7 @@ pub enum PendingJournalEvent {
     AgentPatchClosed(AgentPatchClosed),
     SessionCancelled(SessionCancelled),
     StagePinned(StagePinned),
+    ProjectRosterChanged(ProjectRosterChanged),
     DomainReviewAttached {
         batch: Box<Batch>,
         attached: Box<DomainReviewAttached>,

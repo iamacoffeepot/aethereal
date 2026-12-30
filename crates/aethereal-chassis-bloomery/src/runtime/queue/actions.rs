@@ -216,6 +216,7 @@ pub fn handle_queue_action(
         StageQueueAction::Agent(agent_action) => {
             return agents::handle_stage_agent_action(bridge, agent_action, turn);
         }
+        StageQueueAction::SetProjectRoster(changed) => return bridge.record_project_roster(changed, turn),
         StageQueueAction::TogglePreviewPatch(_)
         | StageQueueAction::DiscardPatch(_)
         | StageQueueAction::CompletePatch(_) => {}
@@ -258,6 +259,10 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
             }
             StageQueueAction::Agent(agent_action) => {
                 agents::handle_stage_agent_action(bridge, agent_action, turn)?;
+                false
+            }
+            StageQueueAction::SetProjectRoster(changed) => {
+                bridge.record_project_roster(changed, turn)?;
                 false
             }
         };

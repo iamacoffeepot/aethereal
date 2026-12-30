@@ -175,8 +175,8 @@ impl Desk {
         self.archive_project_impl(turn, index)
     }
 
-    pub fn restore_archived_project(&mut self, index: u64) {
-        self.restore_archived_project_impl(index);
+    pub fn restore_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.restore_archived_project_impl(turn, index)
     }
 
     pub fn soft_delete_archived_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {

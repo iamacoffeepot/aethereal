@@ -5,7 +5,8 @@ use crate::items::{DrawerTab, StageLens};
 use crate::{Desk, DeskNode, ProjectsSidebarNode};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_stage::{
-    AgentId, ProjectId, StageAgentAction, StageAgentRoster, StageAgentScope, StageBusCommand, StageId,
+    AgentId, ProjectId, ProjectRosterChanged, ProjectRosterState, StageAgentAction, StageAgentRoster, StageAgentScope,
+    StageBusCommand, StageId,
 };
 use aethereal_data::{Str, text};
 use aethereal_ui::ItemKey;
@@ -40,8 +41,7 @@ impl Desk {
             return Ok(());
         };
         self.drawer_cache.archive_undo.clear();
-        self.archived_stages.retain(|archived| *archived != project);
-        self.deleted_stages.retain(|deleted| *deleted != project);
+        self.set_project_roster(project, ProjectRosterState::Active, turn)?;
         if !self.has_archived_projects() {
             self.archived_section_open = false;
         }
@@ -101,6 +101,43 @@ impl Desk {
         Ok(())
     }
 
+    /// Moves `project` between active, archived, and deleted here and in
+    /// [`StageBus`](aethereal_bloomery_stage::StageBus), which has it journaled.
+    pub fn set_project_roster(
+        &mut self,
+        project: ProjectId,
+        state: ProjectRosterState,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let changed = ProjectRosterChanged { project, state };
+        self.place_on_roster(changed);
+        self.send_stage_command(&StageBusCommand::SetProjectRoster(changed), turn)
+    }
+
+    /// Takes each entry of `next` the last snapshot did not hold, so one sent before a click here undoes nothing.
+    pub fn apply_project_roster(&mut self, next: &[ProjectRosterChanged]) {
+        for changed in next {
+            if !self.stage_hub.project_roster.contains(changed) {
+                self.place_on_roster(*changed);
+            }
+        }
+    }
+
+    /// Lists `changed.project` where it now stands. One put away keeps no upgrade card, badge, or port in progress.
+    fn place_on_roster(&mut self, changed: ProjectRosterChanged) {
+        let ProjectRosterChanged { project, state } = changed;
+        self.archived_stages.retain(|archived| *archived != project);
+        self.deleted_stages.retain(|deleted| *deleted != project);
+        match state {
+            ProjectRosterState::Active => return,
+            ProjectRosterState::Archived => self.archived_stages.push(project),
+            ProjectRosterState::Deleted => self.deleted_stages.push(project),
+        }
+
+        let _ = self.drawer_cache.stage_upgrades.remove(project);
+        self.drawer_cache.stage_upgrades.clear_porting(project);
+    }
+
     pub fn archive_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let entries = self.all_project_entries();
         let Some((stage_id, title, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
@@ -109,14 +146,11 @@ impl Desk {
         let Some(project) = stage_id.project() else {
             return Ok(());
         };
-        if !self.archived_stages.contains(&project) {
-            self.archived_stages.push(project);
-        }
+        self.set_project_roster(project, ProjectRosterState::Archived, turn)?;
         if self.drawer_cache.project_rename.is_editing_project(project) {
             self.drawer_cache.project_rename = ProjectRenameState::Idle;
         }
         self.drawer_cache.archive_undo = ArchiveUndoToast::Visible { project, title };
-        self.drawer_cache.stage_upgrades.clear_porting(project);
         self.archive_project_scoped_agents(project, turn)?;
         if self.active_stage_id() == stage_id {
             let next_active = entries
@@ -154,13 +188,12 @@ impl Desk {
         Ok(())
     }
 
-    pub fn restore_archived_project_impl(&mut self, index: u64) {
+    pub fn restore_archived_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(stage_id) = self.project_entry_id(index) else {
-            return;
+            return Ok(());
         };
         if let Some(project) = stage_id.project() {
-            self.archived_stages.retain(|archived| *archived != project);
-            self.deleted_stages.retain(|deleted| *deleted != project);
+            self.set_project_roster(project, ProjectRosterState::Active, turn)?;
             if self.drawer_cache.archive_undo.project() == Some(project) {
                 self.drawer_cache.archive_undo.clear();
             }
@@ -169,6 +202,7 @@ impl Desk {
         if !self.has_archived_projects() {
             self.archived_section_open = false;
         }
+        Ok(())
     }
 
     pub fn soft_delete_archived_project_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
@@ -178,14 +212,10 @@ impl Desk {
         let Some(project) = stage_id.project() else {
             return Ok(());
         };
-        self.archived_stages.retain(|archived| *archived != project);
-        if !self.deleted_stages.contains(&project) {
-            self.deleted_stages.push(project);
-        }
+        self.set_project_roster(project, ProjectRosterState::Deleted, turn)?;
         if self.drawer_cache.archive_undo.project() == Some(project) {
             self.drawer_cache.archive_undo.clear();
         }
-        self.drawer_cache.stage_upgrades.clear_porting(project);
         self.archive_project_scoped_agents(project, turn)?;
         if !self.has_archived_projects() {
             self.archived_section_open = false;

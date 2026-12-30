@@ -2268,3 +2268,34 @@ fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn a_project_moved_on_the_roster_is_journaled_for_the_next_launch() -> Result<(), Unheard> {
+    // Catches archiving kept only in Desk's memory, which left boot rebuilding projects their owner had put away.
+    use aethereal_bloomery_journal::ProjectId;
+    use aethereal_bloomery_program::decode;
+    use aethereal_bloomery_stage::{ProjectRosterChanged, ProjectRosterState};
+
+    let (mut harness, _dir) = harness_with_queue("project_roster_journaled")?;
+    let bus = harness.root::<StageBus>();
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &GetHead)?;
+    harness.settle();
+    let Answered::Yes(HeadIs { head: before }) = harness.answer(asked)? else {
+        panic!("expected journal head");
+    };
+
+    let changed = ProjectRosterChanged { project: ProjectId::new(3), state: ProjectRosterState::Archived };
+    harness.tell(bus, &StageBusCommand::SetProjectRoster(changed))?;
+    wait_for_journal_head(&mut harness, journal, before.value() + 1)?;
+
+    let entries = read_journal_entries_since(&mut harness, journal, before)?;
+    let recorded: Vec<ProjectRosterChanged> = entries
+        .iter()
+        .filter(|entry| entry.kind_key == ProjectRosterChanged::KEY)
+        .filter_map(|entry| decode::<ProjectRosterChanged>(&entry.payload).ok())
+        .collect();
+    assert_eq!(recorded, vec![changed]);
+
+    Ok(())
+}
