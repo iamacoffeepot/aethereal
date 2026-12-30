@@ -31,6 +31,7 @@ pub struct Export {
 
 impl Export {
     /// The export `name`, answering where its reply lies.
+    #[must_use]
     pub const fn packed(name: &'static str) -> Self {
         Self { name, answers: Answers::Packed }
     }

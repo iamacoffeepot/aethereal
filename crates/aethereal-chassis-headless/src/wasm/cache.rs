@@ -28,6 +28,7 @@ pub struct Modules<C> {
 
 impl<C: Clone> Modules<C> {
     /// None kept, and room for `most`.
+    #[must_use]
     pub fn new(most: NonZeroUsize) -> Self {
         Self { cache: RwLock::new(ModuleCache::new(most)), compiling: Mutex::new(HashMap::new()) }
     }

@@ -351,6 +351,7 @@ impl Stage {
 
     /// Who bakes for it.
     #[cfg(test)]
+    #[must_use]
     pub const fn baker(&self) -> ActorRef<Baker> {
         self.baker
     }

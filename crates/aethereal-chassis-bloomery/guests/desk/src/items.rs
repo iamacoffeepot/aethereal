@@ -633,6 +633,7 @@ pub const fn ink_name(ink: u8) -> &'static str {
 }
 
 /// Formats rich hover preview `(title, detail)` metadata for one spatial or element pin chip.
+#[must_use]
 pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
     match &held.pin.target {
         PinTarget::Element(element) => {

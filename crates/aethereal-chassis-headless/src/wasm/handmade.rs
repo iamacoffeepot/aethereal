@@ -22,17 +22,20 @@ pub struct Function {
 
 impl Function {
     /// `name`, answering the 32-bit `0`.
+    #[must_use]
     pub fn zero(name: &'static str) -> Self {
         Self { export: name, signature: Signature::Narrow, body: vec![0x41, 0] }
     }
 
     /// `name`, answering the 64-bit `value`, which is below 2^20.
+    #[must_use]
     pub fn constant(name: &'static str, value: usize) -> Self {
         Self { export: name, signature: Signature::Wide, body: [vec![0x42], leb(value)].concat() }
     }
 }
 
 /// `value` in unsigned LEB128, which is its signed LEB128 too while its last group's top bit is clear.
+#[must_use]
 pub fn leb(mut value: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     loop {
@@ -47,6 +50,7 @@ pub fn leb(mut value: usize) -> Vec<u8> {
 }
 
 /// A section of id `id` holding `contents`.
+#[must_use]
 pub fn wasm_section(id: u8, contents: &[u8]) -> Vec<u8> {
     [vec![id], leb(contents.len()), contents.to_vec()].concat()
 }
@@ -92,6 +96,7 @@ pub fn module(functions: &[Function], custom: Option<(&str, &[u8])>) -> Vec<u8> 
 
 /// A module that imports one function, `env::f`, and has nothing else, beside the custom section `custom`, its name
 /// and its contents: what no module an executor runs may be, whatever it declares.
+#[must_use]
 pub fn importing(custom: (&str, &[u8])) -> Vec<u8> {
     let types = wasm_section(1, &[1, 0x60, 0, 0]);
     let imports = wasm_section(2, &[1, 3, b'e', b'n', b'v', 1, b'f', 0, 0]);
