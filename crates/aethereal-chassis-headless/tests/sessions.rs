@@ -4,14 +4,17 @@
 #![cfg(unix)]
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
-use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, path};
-use aethereal_actor::{Service, ServiceFuture, Spares, actor};
+use aethereal_actor::{
+    ActorRef, Answered, Entry as Logged, Fault, Held, Later, Level, Reply, Sleep, Slept, Turn, actor, path,
+};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_chassis_headless::{Directories, FileRoots, Headless};
+use aethereal_chassis_headless::{DirectoriesConfig, DirectoriesMount, FileRoots, Headless};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
-    ByteRange, Files, Listing, ListingEntries, Namespace, Reading, ReadingPart, Removing, Stating, Storage, Unwritten,
-    Writing,
+    Assets, Cache, Code, EntriesListed, FileRead, FileRemoved, FileStat, FileWritten, Files, FilesConfig, FilesListed,
+    MountCapabilities, MountCommitStaged, MountDiscardStaged, MountList, MountListEntries, MountOpenStaged, MountRead,
+    MountReadRange, MountRemove, MountStat, MountWrite, MountWriteStaged, Namespace, RangeRead, RegisterMount, Save,
+    Writes,
 };
 use aethereal_git::{Git, GitSettings, Readiness};
 use aethereal_http::stack::{LayerForm, StackSettings};
@@ -30,24 +33,18 @@ use aethereal_sessions::{
 };
 use aethereal_store::{Store, StoreSettings};
 use aethereal_substrate::harness::{Budget as HarnessBudget, Harness, Unheard};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Halted, Host, Lifecycle, Unbuilt};
+use aethereal_substrate::{Boot, Bootstrap, Bootstrapping, EngineSettings, Halted, Host, Lifecycle, Unbuilt};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tools::{Call, Called, Caller as By, Offer, Offered, Output, ToolInput, ToolSheet, Toolbox, Tooling};
 use core::fmt::Write as _;
-use core::future::pending;
 use core::mem;
 use core::time::Duration;
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::future::Future;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpStream;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path as FsPath, PathBuf};
-use std::pin::Pin;
 use std::process::Command;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, Waker};
 use std::{env, fs, process, thread};
 
 mod git_client;
@@ -826,7 +823,7 @@ fn hub(daemon: &Daemon, sessions: SessionsSettings) -> Result<Harness<Headless>,
     withholding_hub(daemon, sessions, Withhold::Nothing)
 }
 
-/// A hub as [`hub`] makes, whose storage keeps from landing what `withhold` says.
+/// A hub as [`hub`] makes, whose mount of the saves keeps from landing what `withhold` says.
 fn withholding_hub(
     daemon: &Daemon,
     sessions: SessionsSettings,
@@ -838,8 +835,7 @@ fn withholding_hub(
         .root_with::<Http>(HttpSettings::default())
         .root::<Mcp>()
         .root_with::<Store>(daemon.store())
-        .root_with::<Files>(daemon.files())
-        .root_with::<Withholder>(WithholdSettings { roots: daemon.files(), withhold })
+        .root_by::<KeptFiles>(KeeperSettings { roots: daemon.files(), withhold, append_millis: 0 })
         .root_with::<Docker>(daemon.docker())
         .root_with::<Sessions>(sessions)
         .root::<Toolbox<(SessionsTools,), Mcp>>()
@@ -2614,162 +2610,24 @@ fn with_no_index_there_are_no_sessions_whatever_else_save_holds() -> Result<(), 
     Ok(())
 }
 
-/// What a write of `Files`' did, as the recording storage logs it.
-fn logged(log: &FsPath, line: &str) {
-    let opened = OpenOptions::new().create(true).append(true).open(log);
-    let written = opened.and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
-    assert!(written.is_ok(), "the recording storage logs to its file");
+/// Steps the hub and the fake daemon until `done` holds of what the hub's [`Keeper`] has kept.
+fn until_kept(harness: &mut Harness<Headless>, daemon: &mut Daemon, done: impl Fn(&[Kept]) -> bool) {
+    let keeper = harness.root::<Keeper>();
+    waiting::until(BUDGET, || {
+        harness.step();
+        daemon.pump();
+
+        harness.state(keeper).is_ok_and(|state| done(&state.kept))
+    });
 }
 
-/// The host's storage, recording every write and append it is asked as it begins and as it is answered, each append
-/// answered only some time after it has landed, so a writer that does not wait for it sends the next meanwhile.
-struct Recording {
-    directories: Directories,
-    log: PathBuf,
-}
+/// The test's path `path`, which conforms.
+fn checked(path: &str) -> FilePath {
+    let Ok(path) = FilePath::parse(path) else {
+        panic!("the test's path conforms");
+    };
 
-impl Storage for Recording {
-    fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
-        self.directories.read(namespace, path, lent)
-    }
-
-    fn read_range<'a>(
-        &'a self,
-        namespace: Namespace,
-        path: &'a FilePath,
-        range: ByteRange,
-        lent: Spares,
-    ) -> ReadingPart<'a> {
-        self.directories.read_range(namespace, path, range, lent)
-    }
-
-    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
-        self.directories.stat(namespace, path)
-    }
-
-    fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        logged(&self.log, &format!("begun {path}"));
-        let writing = self.directories.write(namespace, path, bytes);
-
-        ServiceFuture::pending(async move {
-            let written = writing.await;
-            logged(&self.log, &format!("done {path}"));
-            written
-        })
-    }
-
-    fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        logged(&self.log, &format!("begun {path}"));
-        let appending = self.directories.append(namespace, path, bytes);
-
-        ServiceFuture::pending(async move {
-            let appended = appending.await;
-            Later::by(Duration::from_millis(50)).await;
-            logged(&self.log, &format!("done {path}"));
-            appended
-        })
-    }
-
-    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
-        self.directories.remove(namespace, path)
-    }
-
-    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
-        self.directories.open_staged(number, namespace, path)
-    }
-
-    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
-        self.directories.write_staged(number, bytes)
-    }
-
-    fn commit_staged(&self, number: u64) -> Writing<'_> {
-        self.directories.commit_staged(number)
-    }
-
-    fn discard_staged(&self, number: u64) -> Writing<'_> {
-        self.directories.discard_staged(number)
-    }
-
-    fn list(&self, namespace: Namespace) -> Listing<'_> {
-        self.directories.list(namespace)
-    }
-
-    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
-        self.directories.list_entries(namespace, prefix)
-    }
-}
-
-/// A wait of some time, on a thread of its own that wakes whoever polls it.
-struct Later {
-    shared: Arc<Mutex<Wakes>>,
-}
-
-/// Where a wait stands, as its thread and its poller both see it.
-enum Wakes {
-    Waiting,
-    Polled(Waker),
-    Passed,
-}
-
-impl Later {
-    /// A wait of `time`, begun now.
-    fn by(time: Duration) -> Self {
-        let shared = Arc::new(Mutex::new(Wakes::Waiting));
-        let passing = Arc::clone(&shared);
-        #[allow(clippy::disallowed_methods)] // The test's storage holds its answer back on a thread of its own.
-        thread::spawn(move || {
-            thread::sleep(time);
-            let was = mem::replace(&mut *passing.lock().unwrap_or_else(PoisonError::into_inner), Wakes::Passed);
-            if let Wakes::Polled(waker) = was {
-                waker.wake();
-            }
-        });
-
-        Self { shared }
-    }
-}
-
-impl Future for Later {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
-        let mut wakes = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        let has_passed = matches!(*wakes, Wakes::Passed);
-        if has_passed {
-            return Poll::Ready(());
-        }
-        *wakes = Wakes::Polled(context.waker().clone());
-
-        Poll::Pending
-    }
-}
-
-/// A root that serves the recording storage in place of the one `Files` served, as it is listed after it.
-#[derive(Bound)]
-#[kind(name = "aether.test.sessions.recorder")]
-struct Recorder;
-
-#[actor]
-impl Recorder {
-    fn begin(_: Unset) -> Result<Self, Fault> {
-        Ok(Self)
-    }
-}
-
-impl Bootstrap<Headless> for Recorder {
-    const SECTION: &'static str = "recorder";
-    type Settings = FileRoots;
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap(roots: FileRoots, (): (), cx: &mut Bootstrapping<'_, Headless, Self>) -> Result<(), Unbuilt> {
-        let log = PathBuf::from(&roots.save).with_file_name("writes.log");
-        let recording = Recording { directories: Directories::new(&roots, cx.blob_bytes()), log };
-        cx.serve(Service::<dyn Storage>::of(Arc::new(recording)));
-        cx.begin(&(), Unset)?;
-
-        Ok(())
-    }
+    path
 }
 
 #[test]
@@ -2785,48 +2643,48 @@ fn a_transcript_s_append_is_answered_before_its_record_is_written_and_one_write_
         .root_with::<Http>(HttpSettings::default())
         .root::<Mcp>()
         .root_with::<Store>(daemon.store())
-        .root_with::<Files>(daemon.files())
-        .root_with::<Recorder>(daemon.files())
+        .root_by::<KeptFiles>(KeeperSettings { roots: daemon.files(), withhold: Withhold::Nothing, append_millis: 50 })
         .root_with::<Docker>(daemon.docker())
         .root_with::<Sessions>(daemon.sessions(4, 3600))
         .root::<Caller>();
     let mut harness = Harness::of(program)?;
     let session = open(&mut harness, &mut daemon, "ordered")?;
     let id = daemon.claude(0);
-    let log = daemon.dir.join("writes.log");
+    let (keeper, transcript) = (harness.root::<Keeper>(), checked("sessions/1/transcript"));
     say(&mut harness, &mut daemon, session, "one")?;
     // The first append finishes before the next line is said, so that line is a second append rather than one batched
     // beside the first.
-    until(&mut harness, &mut daemon, |_, _| {
-        fs::read_to_string(&log).unwrap_or_default().contains("done sessions/1/transcript\n")
-    });
+    let appended = Kept::Done { path: transcript.clone() };
+    until_kept(&mut harness, &mut daemon, |kept| kept.contains(&appended));
     let two = say(&mut harness, &mut daemon, session, "two")?;
     answer_turn(&mut daemon, &id, "three");
     let file = daemon.saved("sessions/1/transcript");
     // The last entry is the last of the three lines of Claude's turn, which follow the line that began it.
     until(&mut harness, &mut daemon, |_, _| Transcript::read(&fs::read(&file).unwrap_or_default()).last() == two + 3);
     let record = daemon.saved("sessions/1/record");
-    until(&mut harness, &mut daemon, |_, _| fs::read_to_string(&log).unwrap_or_default().ends_with("record\n"));
+    let recorded = Kept::Done { path: checked("sessions/1/record") };
+    until_kept(&mut harness, &mut daemon, |kept| kept.last() == Some(&recorded));
 
-    let written = fs::read_to_string(&log).unwrap_or_default();
+    let kept = harness.state(keeper)?.kept.clone();
     let mut running = 0_u32;
-    for line in written.lines() {
-        let is_begun = line.starts_with("begun");
-        if is_begun {
-            assert_eq!(running, 0, "nothing else runs as `{line}` begins:\n{written}");
-            running += 1;
-        } else {
-            running = running.saturating_sub(1);
+    for end in &kept {
+        match end {
+            Kept::Begun { path } => {
+                assert_eq!(running, 0, "nothing else runs as `{path}` begins: {kept:?}");
+                running += 1;
+            }
+            Kept::Done { .. } => running = running.saturating_sub(1),
         }
     }
-    let appends = written.lines().filter(|line| *line == "begun sessions/1/transcript").count();
-    assert!(appends >= 2, "the transcript was appended to at least twice:\n{written}");
+    let begun = Kept::Begun { path: transcript };
+    let appends = kept.iter().filter(|end| **end == begun).count();
+    assert!(appends >= 2, "the transcript was appended to at least twice: {kept:?}");
     assert!(record.exists());
 
     Ok(())
 }
 
-/// What the withholding storage keeps from landing, told by what a write holds.
+/// What a [`Keeper`] keeps from landing, told by what a write holds.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.test.sessions.withhold")]
 enum Withhold {
@@ -2841,8 +2699,9 @@ enum Withhold {
     StallStarted { run: u32 },
 }
 
-/// What becomes of one write the withholding storage is asked.
-enum Kept {
+/// What becomes of one write a [`Keeper`] is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
     /// It is written.
     Lands,
     /// It is begun and never answered.
@@ -2853,143 +2712,392 @@ enum Kept {
 
 impl Withhold {
     /// What becomes of `bytes` written whole.
-    fn whole(self, bytes: &[u8]) -> Kept {
+    fn whole(self, bytes: &[u8]) -> Fate {
         let standing = from_bytes::<Record>(bytes, &mut Budget::new(4096)).map(|record| record.kept);
         let Ok(Standing::Awake { run: running, .. }) = standing else {
-            return Kept::Lands;
+            return Fate::Lands;
         };
 
         match self {
-            Self::StallRunning { run } if run == running => Kept::Stalled,
-            Self::RefuseRunning { run } if run == running => Kept::Refused,
+            Self::StallRunning { run } if run == running => Fate::Stalled,
+            Self::RefuseRunning { run } if run == running => Fate::Refused,
             Self::Nothing | Self::StallRunning { .. } | Self::RefuseRunning { .. } | Self::StallStarted { .. } => {
-                Kept::Lands
+                Fate::Lands
             }
         }
     }
 
     /// What becomes of `bytes` appended.
-    fn appended(self, bytes: &[u8]) -> Kept {
+    fn appended(self, bytes: &[u8]) -> Fate {
         let Self::StallStarted { run } = self else {
-            return Kept::Lands;
+            return Fate::Lands;
         };
         let first = Transcript::read(bytes).after(0, 1);
         if noted(&first, run) > 0 {
-            return Kept::Stalled;
+            return Fate::Stalled;
         }
 
-        Kept::Lands
+        Fate::Lands
     }
 }
 
-impl Kept {
-    /// What a write kept so comes to: `lands`, the write itself, only when it lands.
-    fn writing<'a>(self, lands: impl FnOnce() -> Writing<'a>) -> Writing<'a> {
-        match self {
-            Self::Lands => lands(),
-            Self::Stalled => ServiceFuture::pending(pending()),
-            Self::Refused => ServiceFuture::ready(Err(Unwritten::Failed)),
-        }
-    }
-}
-
-/// The host's storage, keeping from landing what `withhold` says, and landing everything else as `Files`' own does.
-struct Withholding {
-    directories: Directories,
-    withhold: Withhold,
-}
-
-impl Storage for Withholding {
-    fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
-        self.directories.read(namespace, path, lent)
-    }
-
-    fn read_range<'a>(
-        &'a self,
-        namespace: Namespace,
-        path: &'a FilePath,
-        range: ByteRange,
-        lent: Spares,
-    ) -> ReadingPart<'a> {
-        self.directories.read_range(namespace, path, range, lent)
-    }
-
-    fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
-        self.directories.stat(namespace, path)
-    }
-
-    fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.withhold.whole(&bytes).writing(|| self.directories.write(namespace, path, bytes))
-    }
-
-    fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
-        self.withhold.appended(&bytes).writing(|| self.directories.append(namespace, path, bytes))
-    }
-
-    fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
-        self.directories.remove(namespace, path)
-    }
-
-    fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
-        self.directories.open_staged(number, namespace, path)
-    }
-
-    fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
-        self.directories.write_staged(number, bytes)
-    }
-
-    fn commit_staged(&self, number: u64) -> Writing<'_> {
-        self.directories.commit_staged(number)
-    }
-
-    fn discard_staged(&self, number: u64) -> Writing<'_> {
-        self.directories.discard_staged(number)
-    }
-
-    fn list(&self, namespace: Namespace) -> Listing<'_> {
-        self.directories.list(namespace)
-    }
-
-    fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
-        self.directories.list_entries(namespace, prefix)
-    }
-}
-
-/// [`Withholder`]'s settings: the directories `Files` keeps, and what is kept from landing in them.
+/// How a [`Keeper`] keeps the saves: the directories of the native host's mount it stands before, what it keeps from
+/// landing in them, and how long after an append has landed it is answered.
 #[derive(Debug, Default, Plain)]
-#[kind(name = "aether.test.sessions.withhold_settings")]
+#[kind(name = "aether.test.sessions.keeper_settings")]
 #[settings]
-struct WithholdSettings {
+struct KeeperSettings {
     roots: FileRoots,
     withhold: Withhold,
+    append_millis: u64,
 }
 
-/// A root that serves the withholding storage in place of the one `Files` served, as it is listed after it.
-#[derive(Bound)]
-#[kind(name = "aether.test.sessions.withholder")]
-struct Withholder;
+/// What a [`Keeper`] is made from.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.test.sessions.keeper_config")]
+struct KeeperConfig {
+    directories: ActorRef<DirectoriesMount>,
+    withhold: Withhold,
+    append_millis: u64,
+}
 
-#[actor]
-impl Withholder {
-    fn begin(_: Unset) -> Result<Self, Fault> {
-        Ok(Self)
+/// One end of a write of a save whole or at its end, in the order the [`Keeper`] saw them.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+enum Kept {
+    /// It was asked.
+    Begun { path: FilePath },
+    /// It was answered.
+    Done { path: FilePath },
+}
+
+/// The mount of the saves, which stands before the native host's: it hands each request on to it and answers what it
+/// answered, but for a write its settings keep from landing, and an append, which it answers only some time after it
+/// has landed, so a writer that does not wait for it sends the next meanwhile. It keeps what became of every write.
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.keeper")]
+struct Keeper {
+    directories: ActorRef<DirectoriesMount>,
+    withhold: Withhold,
+    append_millis: u64,
+    kept: Vec<Kept>,
+    /// The writes it never answers.
+    stalled: Vec<Held<FileWritten>>,
+}
+
+/// What a [`Keeper`] keeps for a read it handed on, and in the kinds below for each other request that changes
+/// nothing or removes a file.
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_read")]
+struct PassingRead(Held<FileRead>);
+
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_range")]
+struct PassingRange(Held<RangeRead>);
+
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_stat")]
+struct PassingStat(Held<FileStat>);
+
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_removal")]
+struct PassingRemoval(Held<FileRemoved>);
+
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_list")]
+struct PassingList(Held<FilesListed>);
+
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_entries")]
+struct PassingEntries(Held<EntriesListed>);
+
+/// What a [`Keeper`] keeps for a write it handed on, or for one that has landed and is still to be answered.
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.passing_write")]
+struct PassingWrite {
+    held: Held<FileWritten>,
+    of: Passing,
+}
+
+/// What a [`Keeper`] hands on that is answered as written.
+#[derive(Debug, Bound)]
+enum Passing {
+    /// A write of the whole file at `path`.
+    Whole { path: FilePath },
+    /// An append to the file at `path`.
+    Append { path: FilePath },
+    /// A step of a staged write.
+    Staged,
+}
+
+/// What a [`Keeper`] keeps for an append that has landed, while it waits to answer it.
+#[derive(Bound)]
+#[kind(name = "aether.test.sessions.answering_append")]
+struct AnsweringAppend {
+    held: Held<FileWritten>,
+    path: FilePath,
+    written: FileWritten,
+}
+
+#[actor(depends(DirectoriesMount))]
+impl Keeper {
+    fn begin(config: KeeperConfig) -> Result<Self, Fault> {
+        let KeeperConfig { directories, withhold, append_millis } = config;
+
+        Ok(Self { directories, withhold, append_millis, kept: Vec::new(), stalled: Vec::new() })
+    }
+
+    #[request]
+    fn read(&mut self, read: MountRead, turn: &mut Turn<'_, Self>) -> Result<Later<FileRead>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&read, &PassingRead(held))?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn read_range(&mut self, read: MountReadRange, turn: &mut Turn<'_, Self>) -> Result<Later<RangeRead>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&read, &PassingRange(held))?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn stat(&mut self, stat: MountStat, turn: &mut Turn<'_, Self>) -> Result<Later<FileStat>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&stat, &PassingStat(held))?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn write(&mut self, write: MountWrite, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
+        let path = write.path.clone();
+        self.kept.push(Kept::Begun { path: path.clone() });
+        let bytes = turn.read(&write.bytes);
+        let (fate, of) = match write.how {
+            Writes::Whole => (self.withhold.whole(bytes), Passing::Whole { path }),
+            Writes::Append => (self.withhold.appended(bytes), Passing::Append { path }),
+        };
+        if fate == Fate::Refused {
+            return Ok(Reply::Now(FileWritten::Failed));
+        }
+        let (held, later) = turn.hold();
+        if fate == Fate::Stalled {
+            self.stalled.push(held);
+            return Ok(Reply::Later(later));
+        }
+        turn.to(self.directories).ask(&write, &PassingWrite { held, of })?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn remove(&mut self, remove: MountRemove, turn: &mut Turn<'_, Self>) -> Result<Later<FileRemoved>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&remove, &PassingRemoval(held))?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn list(&mut self, list: MountList, turn: &mut Turn<'_, Self>) -> Result<Later<FilesListed>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&list, &PassingList(held))?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn list_entries(
+        &mut self,
+        list: MountListEntries,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<EntriesListed>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&list, &PassingEntries(held))?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn open_staged(&mut self, open: MountOpenStaged, turn: &mut Turn<'_, Self>) -> Result<Later<FileWritten>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&open, &PassingWrite { held, of: Passing::Staged })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn write_staged(&mut self, part: MountWriteStaged, turn: &mut Turn<'_, Self>) -> Result<Later<FileWritten>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&part, &PassingWrite { held, of: Passing::Staged })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn commit_staged(
+        &mut self,
+        commit: MountCommitStaged,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<FileWritten>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&commit, &PassingWrite { held, of: Passing::Staged })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn discard_staged(
+        &mut self,
+        discard: MountDiscardStaged,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<FileWritten>, Fault> {
+        let (held, later) = turn.hold();
+        turn.to(self.directories).ask(&discard, &PassingWrite { held, of: Passing::Staged })?;
+
+        Ok(later)
+    }
+
+    #[answer]
+    fn was_read(
+        &mut self,
+        (answered, PassingRead(held)): (Answered<FileRead>, PassingRead),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.answer(held, &answer_or(answered, FileRead::Failed))?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn was_read_range(
+        &mut self,
+        (answered, PassingRange(held)): (Answered<RangeRead>, PassingRange),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.answer(held, &answer_or(answered, RangeRead::Failed))?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn was_stated(
+        &mut self,
+        (answered, PassingStat(held)): (Answered<FileStat>, PassingStat),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.answer(held, &answer_or(answered, FileStat::Failed))?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn was_removed(
+        &mut self,
+        (answered, PassingRemoval(held)): (Answered<FileRemoved>, PassingRemoval),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.answer(held, &answer_or(answered, FileRemoved::Failed))?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn was_listed(
+        &mut self,
+        (answered, PassingList(held)): (Answered<FilesListed>, PassingList),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.answer(held, &answer_or(answered, FilesListed::Failed))?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn were_entries_listed(
+        &mut self,
+        (answered, PassingEntries(held)): (Answered<EntriesListed>, PassingEntries),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.answer(held, &answer_or(answered, EntriesListed::Failed))?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn was_written(
+        &mut self,
+        (answered, PassingWrite { held, of }): (Answered<FileWritten>, PassingWrite),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let written = answer_or(answered, FileWritten::Failed);
+        match of {
+            Passing::Whole { path } => {
+                self.kept.push(Kept::Done { path });
+                turn.answer(held, &written)?;
+            }
+            Passing::Append { path } => {
+                let until = turn.now() + Duration::from_millis(self.append_millis);
+                turn.run(&Sleep { until }, &AnsweringAppend { held, path, written })?;
+            }
+            Passing::Staged => {
+                turn.answer(held, &written)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn has_waited(
+        &mut self,
+        (_, AnsweringAppend { held, path, written }): (Answered<Slept>, AnsweringAppend),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.kept.push(Kept::Done { path });
+        turn.answer(held, &written)?;
+
+        Ok(())
     }
 }
 
-impl Bootstrap<Headless> for Withholder {
-    const SECTION: &'static str = "withholder";
-    type Settings = WithholdSettings;
+/// What the native host's mount answered, or `failed` when it answered nothing.
+fn answer_or<A>(answered: Answered<A>, failed: A) -> A {
+    match answered {
+        Answered::Yes(answer) => answer,
+        Answered::No(_) => failed,
+    }
+}
+
+/// Bootstraps `Files` with its saves mounted through a [`Keeper`], and every other namespace on the native host's mount
+/// alone.
+struct KeptFiles;
+
+impl Boot<Headless> for KeptFiles {
+    type Root = Files;
+    const SECTION: &'static str = "files";
+    type Settings = KeeperSettings;
     type Needs = ();
     type Provides = ();
 
     async fn bootstrap(
-        WithholdSettings { roots, withhold }: WithholdSettings,
+        settings: KeeperSettings,
         (): (),
-        cx: &mut Bootstrapping<'_, Headless, Self>,
+        cx: &mut Bootstrapping<'_, Headless, Files>,
     ) -> Result<(), Unbuilt> {
-        let withholding = Withholding { directories: Directories::new(&roots, cx.blob_bytes()), withhold };
-        cx.serve(Service::<dyn Storage>::of(Arc::new(withholding)));
-        cx.begin(&(), Unset)?;
+        let KeeperSettings { roots, withhold, append_millis } = settings;
+        let config = DirectoriesConfig::new(&roots, cx.blob_bytes());
+        let directories = cx.begin_beside::<DirectoriesMount>(&(), config)?;
+        let keeper = cx.begin_beside::<Keeper>(&(), KeeperConfig { directories, withhold, append_millis })?;
+        let mounts = vec![
+            RegisterMount::of::<Assets>(MountCapabilities::of(Namespace::Assets), directories.protocol()),
+            RegisterMount::of::<Save>(MountCapabilities::of(Namespace::Save), keeper.protocol()),
+            RegisterMount::of::<Code>(MountCapabilities::of(Namespace::Code), directories.protocol()),
+            RegisterMount::of::<Cache>(MountCapabilities::of(Namespace::Cache), directories.protocol()),
+        ];
+        cx.begin(&(), FilesConfig::mounting(mounts))?;
 
         Ok(())
     }

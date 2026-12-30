@@ -1,5 +1,5 @@
-//! The host's storage, which the file capability's reads, stats, writes, and listings are done through: a service
-//! the host serves its jobs (ADR-0032, ADR-0034, ADR-0039, ADR-0054).
+//! A storage, which the file capability does what is asked of a namespace no mount is registered for through: a service
+//! a host serves its jobs (ADR-0032, ADR-0034, ADR-0039, ADR-0054).
 
 use crate::FileEntry;
 use aethereal_actor::{ServiceFuture, Spares, WallTime};
@@ -221,11 +221,9 @@ pub type Writing<'a> = ServiceFuture<'a, Result<(), Unwritten>>;
 /// A removal of a file, as its storage does it: done, or why it was not removed.
 pub type Removing<'a> = ServiceFuture<'a, Result<(), Unremoved>>;
 
-/// The host's storage, which the file capability's reads, ranged reads, stats, writes, removals, and listings are done
-/// through
-/// (ADR-0032, ADR-0039, ADR-0054): a directory for each namespace natively, and fetches relative to the page and the
-/// origin private file system in a browser. A host serves it into the services its runners hand every job (ADR-0034),
-/// and a host that serves none leaves every read, stat, write, removal, and listing unavailable.
+/// What the file capability reads, states, writes, removes, and lists the files of a namespace through when no mount is
+/// registered for it (ADR-0032, ADR-0039, ADR-0054). A host may serve one into the services its runners hand every job
+/// (ADR-0034). No host does, each mounting its namespaces: it stays for the fakes in tests, until they are mounts.
 ///
 /// A read, a stat, a write, a removal, or a listing never blocks the thread that polls it: a host whose work blocks does it on
 /// threads of its own, and wakes each once it is done.

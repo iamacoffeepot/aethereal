@@ -101,8 +101,8 @@ impl Mounts {
         Ok(backing)
     }
 
-    /// What serves `mount`, and what it allows: the actor registered for its kind first, then the host's storage for a
-    /// namespace, and none for any other.
+    /// What serves `mount`, and what it allows: the actor registered for its kind first, then the `Storage` served for
+    /// a namespace, and none for any other.
     fn serving(&self, mount: &Mount) -> Option<(Backing, MountCapabilities)> {
         if let Some(registered) = self.registered.get(&mount.kind()) {
             return Some((Backing::Mounted(registered.handler), registered.info.capabilities));

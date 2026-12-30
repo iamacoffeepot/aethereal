@@ -73,8 +73,8 @@ pub use hosted::Hosted;
 pub use serving::{Drawing, Serving};
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    Density, EventLoop, Fetching, FileUrls, Listening, Paging, Performance, RunningSettings, Started, Starting,
-    WindowsSettings, wasm_bindgen_futures,
+    BrowserMount, BrowserMountConfig, Density, EventLoop, FileUrls, Listening, Paging, Performance, RunningSettings,
+    Started, Starting, WindowsSettings, wasm_bindgen_futures,
 };
 
 use aethereal_actor::{Time, WallTime};

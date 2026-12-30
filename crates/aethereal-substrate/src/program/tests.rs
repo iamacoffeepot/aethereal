@@ -767,3 +767,41 @@ fn external_boot_adapter_preserves_root_ordering_provisions_and_sections() -> Ou
 
     Ok(())
 }
+
+/// Bootstraps the counter with a lamp beside it, which is refused when its settings give no light.
+struct LitCounter;
+
+impl<H: Host + Serves<Began>> Boot<H> for LitCounter {
+    type Root = Counter;
+    const SECTION: &'static str = "counter";
+    type Settings = SceneSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(settings: SceneSettings, (): (), cx: &mut Bootstrapping<'_, H, Counter>) -> Result<(), Unbuilt> {
+        let is_dark = Lit(settings.seconds).is_dark();
+        cx.begin_beside::<Lamp>(&(), Line { values: vec![settings.seconds], faults: is_dark })?;
+
+        begin(cx, Line { values: vec![settings.seconds + 1], faults: false })
+    }
+}
+
+#[test]
+fn a_root_begun_beside_another_stands_unlisted_and_its_refusal_is_its_bootstraps() -> Outcome {
+    // Catches a root begun beside another that never stands in the engine, or stands in the other's place; and one
+    // refused that lets the root it serves begin without it, or is blamed on no root the program lists.
+    let mut bench = Bench::program().root_by::<LitCounter>(SceneSettings { seconds: 4 }).build()?;
+
+    assert_eq!(root::<Lamp>(bench.engine()).map(|lamp| lamp.values.as_slice()), Some(&[4][..]));
+    assert_eq!(root::<Counter>(bench.engine()).map(|counter| counter.values.as_slice()), Some(&[5][..]));
+
+    let mut hosted = Served::default();
+    let dark = Bench::program().root_by::<LitCounter>(SceneSettings { seconds: 0 });
+    let refused = pollster::block_on(dark.settle()?.bootstrap(&mut hosted));
+    let Err(ProgramError::Root { root, why: Unbuilt::Refused(_) }) = refused else {
+        return Err("the lamp is refused as it begins".into());
+    };
+    assert_eq!((root, hosted.began), (Counter::NAME, Vec::new()));
+
+    Ok(())
+}
