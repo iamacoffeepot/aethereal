@@ -7,13 +7,13 @@ use aethereal_render::frame::{Frame, FrameId, Size};
 use aethereal_render::texture::{TextureFormat, TextureId};
 use aethereal_window::WindowId;
 
-/// Where a stage draws its picture. It is the same for as long as the stage stands.
+/// Where a stage draws its picture: on the same window, or in a texture of the same format, for as long as it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.stage_target")]
 pub enum StageTarget {
     /// The window's main frame, whose size it follows.
     Window(WindowId),
-    /// A texture of its own, of this size and format, which whoever is handed its id places in a picture of theirs
+    /// A texture of its own, of this size until a [`Resize`] and of this format, which whoever is handed its id places in a picture of theirs
     /// ([`OutputTexture`]). No window is touched. The renderer draws it from the stage's own list alone, so dressing of another
     /// root's shows on a window only. A size the GPU does not make leaves the stage dark.
     Texture { size: Size, format: TextureFormat },
@@ -25,15 +25,29 @@ pub enum StageTarget {
 #[kind(name = "ichor.render.output_texture")]
 pub struct OutputTexture;
 
-/// What [`OutputTexture`] is answered with.
+/// Asks [`Stage`](crate::Stage) to draw its picture into a texture of `size`. Answered with [`Output`]: the new texture,
+/// once all that stands is drawn there. The last is drawn until then, and after it stays as it was last drawn wherever
+/// it is placed, so whoever shows it changes to the new with no frame of nothing between.
+///
+/// While one size is made ready the last asked for alone waits after it, and whoever asked for one between is answered
+/// with the texture of the last. A size of no pixels, or one the renderer refuses, is answered with
+/// [`Output::Renderer`], and the picture stays as it was. A stage on a window follows its window's size, and answers
+/// with the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.resize")]
+pub struct Resize {
+    pub size: Size,
+}
+
+/// What [`OutputTexture`] and [`Resize`] are answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.output")]
 pub enum Output {
-    /// The texture, drawn anew at every `Render`. Its id stands for as long as the stage does.
+    /// The texture, drawn anew at every `Render`. Its id stands until a [`Resize`] is answered with another.
     Texture(TextureId),
     /// The stage draws on this window, and into no texture.
     Window(WindowId),
-    /// The renderer refused the stage its frames.
+    /// The renderer refused the stage its frames, or a [`Resize`] its size.
     Renderer,
 }
 

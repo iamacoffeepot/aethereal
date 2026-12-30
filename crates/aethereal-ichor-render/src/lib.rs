@@ -47,5 +47,5 @@ pub use passes::{
 };
 pub use performer::Performer;
 pub use share::{SceneBindings, Share, Shared};
-pub use stage::{Opens, Output, OutputTexture, Stage, StageConfig, StageSettings, StageTarget};
+pub use stage::{Opens, Output, OutputTexture, Resize, Stage, StageConfig, StageSettings, StageTarget};
 pub use wind::SetWind;

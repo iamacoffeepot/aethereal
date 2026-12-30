@@ -1,5 +1,5 @@
 use super::part::{Baking, read, terrain};
-use super::state::{Act, Fitting, Next, Sewn, Stitch, Underfoot, Wardrobe};
+use super::state::{Act, Fitting, Hanging, Next, Sewn, Stitch, Underfoot, Wardrobe};
 use super::{
     Floor, Footprint, GroundLaid, Perform, Performed, Performer, PerformerConfig, Piece, Role, Sewing, Vantage,
 };
@@ -10,7 +10,6 @@ use aethereal_ichor_rig::{Footing, Ground, Intent};
 use aethereal_ichor_sdf::{Heights, Terrain};
 use aethereal_math::Vec3;
 use aethereal_render::Renderer;
-use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::mesh::Meshed;
 use aethereal_render::placement::Placed;
 use aethereal_render::storage::Stored;
@@ -54,6 +53,7 @@ impl Performer {
             spare_nanos: 0,
             act: Act::Offstage,
             next: Next::Nothing,
+            hanging: Hanging::Settled,
             fittings: 0,
         }
     }
@@ -66,8 +66,7 @@ impl Performer {
             Err(refused) => return Ok(Reply::Now(Performed::Refused(refused))),
         };
 
-        let number = self.fittings;
-        self.fittings += 1;
+        let number = self.number();
         let sewing = Sewing { number, what: Piece::Bake };
         match baking {
             Baking::Form(bake) => turn.to(path::<Baker>(())).ask(&bake, &sewing)?,
@@ -88,6 +87,13 @@ impl Performer {
         Ok(Reply::Later(later))
     }
 
+    /// The number of the next fitting, or of the next move to another frame.
+    pub const fn number(&mut self) -> u64 {
+        let number = self.fittings;
+        self.fittings += 1;
+        number
+    }
+
     /// Lets go of what was being made, for something newer. A bake still under way is interrupted by the next one asked
     /// for, and what the renderer has yet to answer is released as it comes.
     fn supersede(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -100,7 +106,7 @@ impl Performer {
             turn.answer(fitting.held, &Performed::Refused(why))?;
         }
 
-        Ok(())
+        self.tell_restaged(turn)
     }
 
     pub fn handle_direct(&mut self, intent: Intent) {
@@ -112,19 +118,23 @@ impl Performer {
     }
 
     /// Swaps in what is ready, steps the rig, and writes the pose, all in one turn, so that nothing is drawn half
-    /// changed (ICDR-0001).
+    /// changed (ICDR-0001). What is ready in the stage's next frame waits for that one.
     pub fn handle_tick(&mut self, tick: &Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_settled = matches!(self.hanging, Hanging::Settled);
         match mem::replace(&mut self.next, Next::Nothing) {
-            Next::Fitting(fitting) if fitting.stitch == Stitch::Ready => self.swap(*fitting, tick, turn),
+            Next::Fitting(fitting) if is_settled && fitting.stitch == Stitch::Ready => {
+                self.swap(*fitting, tick.delta_nanos, turn)
+            }
             next => {
                 self.next = next;
-                self.step(tick);
+                self.step(tick.delta_nanos);
                 self.show(turn)
             }
         }
     }
 
-    fn swap(&mut self, fitting: Fitting, tick: &Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Swaps in `fitting`, and steps what is drawn then by `delta_nanos`.
+    pub fn swap(&mut self, fitting: Fitting, delta_nanos: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Fitting { held, mut part, wardrobe, terrain, .. } = fitting;
         let followed = match &self.act {
             Act::On { part: last, .. } => part.follow(last),
@@ -133,17 +143,15 @@ impl Performer {
         if let Err(refused) = followed {
             wardrobe.release(turn)?;
             turn.answer(held, &Performed::Refused(refused))?;
-            self.step(tick);
+            self.step(delta_nanos);
             return self.show(turn);
         }
         // New soles may be of another length, and a new rig was given no ground.
         part.replant(&self.underfoot);
 
-        let entries =
-            wardrobe.placements().into_iter().map(|placement| Entry::Draw { placement, pointer: Pointer::Ignores });
-        let drawn = DrawList { entries: entries.collect() };
+        let drawn = wardrobe.list();
         let last = mem::replace(&mut self.act, Act::On { part, wardrobe });
-        self.step(tick);
+        self.step(delta_nanos);
         self.show(turn)?;
         turn.to(path::<Renderer>(())).send(&drawn)?;
         if let Act::On { wardrobe, .. } = last {
@@ -158,9 +166,9 @@ impl Performer {
     }
 
     /// Runs the whole steps that have passed. What is not drawn is not stepped.
-    fn step(&mut self, tick: &Tick) {
+    fn step(&mut self, delta_nanos: u64) {
         if let Act::On { part, .. } = &mut self.act {
-            let nanos = self.spare_nanos.saturating_add(tick.delta_nanos);
+            let nanos = self.spare_nanos.saturating_add(delta_nanos);
             self.spare_nanos = part.step(nanos, &self.intent, &self.underfoot);
         }
     }
@@ -260,26 +268,31 @@ impl Performer {
         }
     }
 
-    /// Keeps what the renderer made for the fitting under way, and lets go of what it made for one that is no more.
+    /// Keeps what the renderer made for the fitting or the move under way, and lets go of what it made for one that is
+    /// no more.
     fn sewn(&mut self, sewing: Sewing, sewn: Sewn, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match &mut self.next {
-            Next::Fitting(fitting) if fitting.number == sewing.number => {
-                fitting.keep(sewing.what, sewn, &self.studio, turn)
+        let studio = self.placing_studio();
+        match (&mut self.next, &mut self.hanging) {
+            (Next::Fitting(fitting), _) if fitting.number == sewing.number => {
+                fitting.keep(sewing.what, sewn, &studio, turn)?;
             }
-            Next::Fitting(_) | Next::Nothing => {
+            (_, Hanging::Moving(moving)) if moving.number == sewing.number => moving.keep(sewing.what, sewn),
+            _ => {
                 turn.to(path::<Renderer>(())).send(&sewn.release())?;
-                Ok(())
             }
         }
+
+        self.tell_restaged(turn)
     }
 
     fn unsewn(&mut self, sewing: Sewing, why: &impl Debug, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.log(Level::Error, format_args!("{:?} was not made: {why:?}", sewing.what));
-        match &self.next {
-            Next::Fitting(fitting) if fitting.number == sewing.number => {
+        match (&self.next, &self.hanging) {
+            (Next::Fitting(fitting), _) if fitting.number == sewing.number => {
                 self.drop_fitting(CharacterRefused::Renderer, turn)
             }
-            Next::Fitting(_) | Next::Nothing => Ok(()),
+            (_, Hanging::Moving(moving)) if moving.number == sewing.number => self.strike(turn),
+            _ => Ok(()),
         }
     }
 }

@@ -658,7 +658,7 @@ pub struct SceneBindings {
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "ichor.render.stage_config")]
 pub struct StageConfig { pub target: StageTarget, pub mood: StorybookMood, pub look: Look }
-/// Where a stage draws its picture, the same for as long as it stands (ICDR-0004).
+/// Where a stage draws its picture: a window, or a texture of a size until a `Resize` (ICDR-0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.stage_target")]
 pub enum StageTarget { Window(WindowId), Texture { size: Size, format: TextureFormat } }
@@ -667,9 +667,13 @@ pub enum StageTarget { Window(WindowId), Texture { size: Size, format: TextureFo
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.output_texture")]
 pub struct OutputTexture;
+/// Asks `Stage` to draw its picture into a texture of `size`. Answered with `Output` once all is drawn there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.resize")]
+pub struct Resize { pub size: Size }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.output")]
-pub enum Output { Texture(TextureId), Window(WindowId), Renderer }   // `Renderer`: it refused the stage its frames
+pub enum Output { Texture(TextureId), Window(WindowId), Renderer }   // `Renderer`: it refused the stage its frames, or a `Resize` its size
 
 /// The passes of the stage's two frames, named by type.
 #[derive(Debug, Clone, Copy, Plain)]
