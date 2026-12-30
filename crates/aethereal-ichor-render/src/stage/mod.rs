@@ -7,6 +7,8 @@ mod host;
 #[cfg(feature = "host")]
 mod making;
 #[cfg(feature = "host")]
+mod resizing;
+#[cfg(feature = "host")]
 mod scene;
 mod state;
 mod target;
@@ -21,13 +23,13 @@ pub use making::{Effects, casts_frame, main_frame};
 pub use scene::air_block;
 
 pub use state::Studio;
-pub use target::{Output, OutputTexture, StageTarget};
+pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 
 #[cfg(feature = "host")]
 use crate::Performer;
-#[cfg(feature = "host")]
-use crate::performer::Performed;
 use crate::performer::{Footprint, GroundLaid};
+#[cfg(feature = "host")]
+use crate::performer::{Performed, Restaged};
 use crate::{
     Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Replace, Replaced, SetGround, SetMood,
     SetWind, Share, Shared, StorybookMood,
@@ -90,6 +92,8 @@ pub enum Fixture {
     DownWide,
     CastsFrame,
     MainFrame,
+    /// The main frame at another size.
+    ResizedFrame,
     /// The colour format of what the main frame ends on.
     EndFormat,
     InkedEffect,
@@ -111,6 +115,14 @@ pub enum Fixture {
 #[kind(name = "ichor.render.awaiting")]
 pub struct Awaiting {
     number: u64,
+}
+
+/// Which performer the stage asked to move to another frame, by its key, and in which round of asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.rehanging")]
+pub struct Rehanging {
+    round: u64,
+    key: u64,
 }
 
 /// What a program begins its [`Stage`] by.
@@ -145,10 +157,8 @@ impl Stage {
     }
 
     #[on]
-    fn tick(&mut self, tick: Tick) -> Result<(), Fault> {
-        self.handle_tick(&tick);
-
-        Ok(())
+    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_tick(&tick, turn)
     }
 
     #[on]
@@ -184,6 +194,11 @@ impl Stage {
     #[request]
     fn output_texture(&mut self, _: OutputTexture, turn: &mut Turn<'_, Self>) -> Result<Reply<Output>, Fault> {
         self.handle_output_texture(turn)
+    }
+
+    #[request]
+    fn resize(&mut self, resize: Resize, turn: &mut Turn<'_, Self>) -> Result<Reply<Output>, Fault> {
+        self.handle_resize(resize, turn)
     }
 
     #[tell]
@@ -239,6 +254,11 @@ impl Stage {
     #[answer]
     fn performed(&mut self, mail: (Answered<Performed>, Awaiting), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_performed(mail, turn)
+    }
+
+    #[answer]
+    fn restaged(&mut self, mail: (Answered<Restaged>, Rehanging), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_restaged(mail, turn)
     }
 
     #[answer]

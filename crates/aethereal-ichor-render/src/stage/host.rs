@@ -1,5 +1,5 @@
 use super::making::compose;
-use super::state::{Act, Asker, Company, Laying, Made, Order, Owed, Scene, Standing, Studio};
+use super::state::{Act, Asker, Company, Laying, Made, Order, Owed, Resizing, Scene, Standing, Studio};
 use super::target::Screen;
 use super::{Awaiting, Fixture, Opens, Output, Stage, StageConfig, StageSettings, StageTarget};
 use crate::performer::{
@@ -32,7 +32,7 @@ use core::mem;
 pub struct NoLook;
 
 /// The ground's own key among the performers. An entity's is the count of those before it, from 1.
-const GROUND: u64 = 0;
+pub const GROUND: u64 = 0;
 
 impl Asker {
     /// Answers with what came of it.
@@ -125,6 +125,7 @@ impl Company {
             return Ok(());
         };
         self.entities.push(Standing { entity, key, performer, is_drawn: false });
+        self.restage((key, performer), turn)?;
         self.list(turn)?;
         self.ask((key, performer), Costume::Character(Box::new(character)), Asker::Enter(entity, held), turn)
     }
@@ -154,6 +155,7 @@ impl Company {
                     return Ok(());
                 };
                 self.ground = Laying::Laid(performer);
+                self.restage((GROUND, performer), turn)?;
                 self.list(turn)?;
                 performer
             }
@@ -169,6 +171,7 @@ impl Company {
             scene.forget(standing.entity);
             turn.to(standing.performer).send(&Exit)?;
         }
+        self.resizing.forget(key);
         self.list(turn)?;
         for owed in self.owed.extract_if(.., |owed| owed.key == key) {
             owed.to.answer(Performed::Refused(CharacterRefused::Superseded), turn)?;
@@ -287,7 +290,7 @@ impl Stage {
     }
 
     /// Tells every entity where it is seen from, when that is no longer `last`.
-    fn tell_vantage(&self, last: Vantage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn tell_vantage(&self, last: Vantage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let vantage = self.scene.vantage();
         let Act::Standing(company) = &self.act else {
             return Ok(());
@@ -301,8 +304,10 @@ impl Stage {
         Ok(())
     }
 
-    pub fn handle_tick(&mut self, tick: &Tick) {
+    pub fn handle_tick(&mut self, tick: &Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.scene.pass(tick.delta_nanos);
+
+        self.swap_resized(turn)
     }
 
     /// Writes what the frame is seen and lit by. Everything `Tick` set off has run, so the lights and the soles are
@@ -382,7 +387,7 @@ impl Stage {
     }
 
     /// Does what `order` asks, or keeps it until the frames are made.
-    fn order(&mut self, order: Order, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn order(&mut self, order: Order, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let company = match &mut self.act {
             Act::Making { orders, .. } => {
                 orders.push(order);
@@ -398,6 +403,7 @@ impl Stage {
             Order::Ground(ground, held) => company.set_ground(ground, held, self.scene.vantage(), turn),
             Order::Share(held) => Ok(turn.answer(held, &Shared::Shared(company.bindings()))?),
             Order::Output(held) => Ok(turn.answer(held, &company.studio.screen.output())?),
+            Order::Resize(size, held) => company.resize(size, held, self.target, turn),
             Order::Direct(direct) => company.direct(&direct, turn),
         }
     }
@@ -558,6 +564,7 @@ impl Stage {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match (fixture, self.target, answered) {
+            (Fixture::ResizedFrame, _, answered) => self.framed_again(answered, turn),
             (Fixture::CastsFrame, _, Answered::Yes(Framed::Texture { frame, texture })) => {
                 self.made(fixture, Made::Casts { frame, texture }, turn)
             }
@@ -599,15 +606,17 @@ impl Stage {
             self.act = Act::Making { rigging, orders };
             return self.darken(Fixture::MainFrame, &"a fixture is missing", turn);
         };
-        self.act = Act::Standing(Company {
+        self.act = Act::Standing(Box::new(Company {
             studio,
+            rigging,
+            resizing: Resizing::Settled,
             floor: Floor::Level,
             ground: Laying::Bare,
             entities: Vec::new(),
             owed: Vec::new(),
             next_key: GROUND + 1,
             next_number: 0,
-        });
+        }));
         for order in orders {
             self.order(order, turn)?;
         }
@@ -636,7 +645,7 @@ fn refuse(order: Order, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
         Order::Leave(Leave { entity }, held) => turn.answer(held, &Left::Absent(entity))?,
         Order::Ground(_, held) => turn.answer(held, &Grounded::Refused(CharacterRefused::Renderer.into()))?,
         Order::Share(held) => turn.answer(held, &Shared::Renderer)?,
-        Order::Output(held) => turn.answer(held, &Output::Renderer)?,
+        Order::Output(held) | Order::Resize(_, held) => turn.answer(held, &Output::Renderer)?,
         Order::Direct(_) => {}
     }
 

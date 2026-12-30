@@ -12,7 +12,7 @@ use aethereal_actor::{ActorRef, Held};
 use aethereal_data::{Bound, Plain};
 use aethereal_ichor_rig::{Air, Wake, Wind};
 use aethereal_render::effect::MadeEffect;
-use aethereal_render::frame::FrameId;
+use aethereal_render::frame::{FrameId, Size};
 use aethereal_render::program::ProgramId;
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::storage::StorageId;
@@ -25,7 +25,7 @@ pub enum Act {
     /// They are asked for, and what was asked of the stage waits in its order.
     Making { rigging: Rigging, orders: Vec<Order> },
     /// They stand, and so do performers.
-    Standing(Company),
+    Standing(Box<Company>),
     /// The renderer refused one, as the log says, and nothing is ever drawn.
     Dark,
 }
@@ -39,6 +39,7 @@ pub enum Order {
     Ground(SetGround, Held<Grounded>),
     Share(Held<Shared>),
     Output(Held<Output>),
+    Resize(Size, Held<Output>),
     Direct(Direct),
 }
 
@@ -46,6 +47,9 @@ pub enum Order {
 #[derive(Bound)]
 pub struct Company {
     pub studio: Studio,
+    /// What the main frame is made of, to make it again at another size.
+    pub rigging: Rigging,
+    pub resizing: Resizing,
     pub floor: Floor,
     pub ground: Laying,
     pub entities: Vec<Standing>,
@@ -53,6 +57,39 @@ pub struct Company {
     /// The key of the next performer, and the number of the next thing asked of one.
     pub next_key: u64,
     pub next_number: u64,
+}
+
+/// Whether the main frame is being made at another size.
+#[derive(Bound)]
+pub enum Resizing {
+    Settled,
+    Moving(Box<Rebuild>),
+}
+
+/// The main frame at another size, beside the one that is drawn.
+#[derive(Bound)]
+pub struct Rebuild {
+    pub size: Size,
+    pub askers: Vec<Held<Output>>,
+    pub step: Step,
+    pub next: Wanted,
+}
+
+/// How far the new main frame has come.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub enum Step {
+    /// The renderer was asked for it.
+    Framing,
+    /// It is made, and the performers `awaited`, by their keys, have yet to place what they draw in it. With none it
+    /// waits for a `Tick` to be swapped in at.
+    Hanging { screen: Screen, round: u64, awaited: Vec<u64> },
+}
+
+/// The size asked for since.
+#[derive(Bound)]
+pub enum Wanted {
+    Nothing,
+    Size { size: Size, askers: Vec<Held<Output>> },
 }
 
 /// Whether the ground has a performer.
@@ -118,7 +155,7 @@ pub struct Turning {
     pub over_nanos: u64,
 }
 
-/// What a performer draws into and with: the stage's, and the same for as long as the stage stands.
+/// What a performer draws into and with: the stage's, and all but its screen the same for as long as the stage stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct Studio {
     pub screen: Screen,

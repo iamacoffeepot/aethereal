@@ -9,9 +9,10 @@ use aethereal_actor::{Bytes, Fault, Level, Refused, Turn, path};
 use aethereal_ichor_mesh::{BakedForm, Layer, Morphs, RestVertex};
 use aethereal_ichor_rig::Posed;
 use aethereal_math::Aabb;
+use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::frame::Frame;
 use aethereal_render::mesh::CreateMesh;
-use aethereal_render::placement::{Bind, Drawn, Join, Place, PlacementId, Resource};
+use aethereal_render::placement::{Bind, Drawn, Join, Place, Resource};
 use aethereal_render::storage::{CreateStorage, CreateZeroedStorage, StorageId, WriteStorage};
 use aethereal_render::uniforms::{CreateUniforms, UniformsId};
 use aethereal_render::{Release, Renderer};
@@ -66,12 +67,24 @@ impl Wardrobe {
         (0..).zip(&self.cuts)
     }
 
-    pub fn placements(&self) -> Vec<PlacementId> {
-        let placed = |(_, sewn): &(Piece, Sewn)| match sewn {
-            Sewn::Placement(id) => Some(*id),
+    /// What draws all of it.
+    pub fn list(&self) -> DrawList {
+        let drawn = |(_, sewn): &(Piece, Sewn)| match sewn {
+            Sewn::Placement(placement) => Some(Entry::Draw { placement: *placement, pointer: Pointer::Ignores }),
             Sewn::Mesh(_) | Sewn::Storage(_) | Sewn::Uniforms(_) => None,
         };
-        self.pieces.iter().filter_map(placed).collect()
+        DrawList { entries: self.pieces.iter().filter_map(drawn).collect() }
+    }
+
+    /// The placements of every part of it in the frames of `studio`.
+    pub fn places(&self, studio: &Studio) -> Vec<(Piece, Place)> {
+        self.cuts().filter_map(|(place, cut)| self.place(place, cut, studio)).flatten().collect()
+    }
+
+    /// Takes its placements out, for others to stand in their place.
+    pub fn unplace(&mut self) -> Vec<Sewn> {
+        let placed = self.pieces.extract_if(.., |(_, sewn)| matches!(sewn, Sewn::Placement(_)));
+        placed.map(|(_, sewn)| sewn).collect()
     }
 
     /// Lets go of all of it, what is drawn before what it is drawn from.
@@ -297,17 +310,38 @@ impl Fitting {
         let held = self.wardrobe.pieces.len();
         match self.stitch {
             Stitch::Sewing if held == sewn => {
-                let placing = self.wardrobe.cuts().filter_map(|(place, cut)| self.wardrobe.place(place, cut, studio));
-                let placing: Vec<_> = placing.flatten().collect();
-                for (what, place) in &placing {
-                    turn.to(path::<Renderer>(())).ask(place, &Sewing { number: self.number, what: *what })?;
-                }
-                self.stitch = Stitch::placing(placing.len());
+                self.place(studio, turn)?;
             }
             Stitch::Placing { left } => self.stitch = Stitch::placing(left as usize - 1),
             Stitch::Baking | Stitch::Sewing | Stitch::Ready => {}
         }
 
         Ok(())
+    }
+
+    /// Asks for its placements in the frames of `studio`.
+    fn place(&mut self, studio: &Studio, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+        let placing = self.wardrobe.places(studio);
+        for (what, place) in &placing {
+            turn.to(path::<Renderer>(())).ask(place, &Sewing { number: self.number, what: *what })?;
+        }
+        self.stitch = Stitch::placing(placing.len());
+
+        Ok(())
+    }
+
+    /// Lets go of its placements, if it has come so far, and asks for them again in the frames of `studio`. It takes
+    /// `number`, so those of the last still to be answered are released as they come.
+    pub fn place_again(&mut self, number: u64, studio: &Studio, turn: &mut Turn<'_, Performer>) -> Result<(), Fault> {
+        match self.stitch {
+            Stitch::Baking | Stitch::Sewing => return Ok(()),
+            Stitch::Placing { .. } | Stitch::Ready => {}
+        }
+        for placed in self.wardrobe.unplace() {
+            turn.to(path::<Renderer>(())).send(&placed.release())?;
+        }
+        self.number = number;
+
+        self.place(studio, turn)
     }
 }

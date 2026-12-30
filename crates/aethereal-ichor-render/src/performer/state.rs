@@ -1,6 +1,7 @@
 //! What a performer keeps from one turn to the next, which has one layout in every build (ADR-0006).
 
-use super::{Performed, Piece};
+use super::{Performed, Piece, Restaged};
+use crate::stage::Screen;
 use crate::{Likeness, Material};
 use aethereal_actor::{Bytes, Held};
 use aethereal_data::{Bound, Plain};
@@ -25,6 +26,33 @@ pub enum Act {
 pub enum Next {
     Nothing,
     Fitting(Box<Fitting>),
+}
+
+/// Whether it is moving to another frame.
+#[derive(Bound)]
+pub enum Hanging {
+    /// All it has placed joins its studio's frame.
+    Settled,
+    /// All it places joins the next frame, and what is drawn is still in the last.
+    Moving(Box<Moving>),
+}
+
+/// The placements of what is drawn now, made again in the next frame.
+#[derive(Bound)]
+pub struct Moving {
+    pub number: u64,
+    pub screen: Screen,
+    /// How many are asked for and not made.
+    pub left: u32,
+    pub placed: Vec<(Piece, Sewn)>,
+    pub telling: Telling,
+}
+
+/// Whether the stage was told that all of it is made.
+#[derive(Bound)]
+pub enum Telling {
+    Owed(Held<Restaged>),
+    Told,
 }
 
 /// The ground as feet ask it.

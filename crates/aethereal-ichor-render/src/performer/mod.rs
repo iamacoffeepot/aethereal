@@ -10,9 +10,11 @@ mod host;
 mod lens;
 #[cfg(feature = "host")]
 mod part;
+#[cfg(feature = "host")]
+mod restaging;
 mod state;
 
-use crate::stage::Studio;
+use crate::stage::{Screen, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
 #[cfg(feature = "host")]
 use aethereal_actor::{Answered, Beginning, Fault, Tick, Turn};
@@ -35,7 +37,7 @@ use aethereal_render::storage::Stored;
 use aethereal_render::uniforms::Uniformed;
 #[cfg(feature = "host")]
 pub use lens::Lens;
-use state::{Act, Next, Underfoot};
+use state::{Act, Hanging, Next, Underfoot};
 
 /// What a [`Performer`] begins with.
 #[derive(Debug, Clone, PartialEq, Bound)]
@@ -96,6 +98,33 @@ pub enum Performed {
     Refused(CharacterRefused),
 }
 
+/// Asks a performer to place all it draws in the frame of `screen` too, while it is drawn where it was. Answered with
+/// [`Restaged`] once it is placed, and followed by a [`Cue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.restage")]
+pub struct Restage {
+    pub screen: Screen,
+}
+
+/// What [`Restage`] is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.restaged")]
+pub enum Restaged {
+    Ready,
+    /// The renderer refused it a placement, and it stays where it was.
+    Refused,
+}
+
+/// Tells a performer what becomes of its last [`Restage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.cue")]
+pub enum Cue {
+    /// It is drawn in the new frame, from the `Tick` this is on the chain of.
+    Swap,
+    /// The new frame is given up, and it stays where it was.
+    Strike,
+}
+
 /// Tells a performer that its entity left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.exit")]
@@ -118,7 +147,7 @@ pub struct GroundLaid {
     pub terrain: Bytes,
 }
 
-/// Which fitting a bake, or a thing the renderer was asked for, is of.
+/// Which fitting, or which move to another frame, a bake or a thing the renderer was asked for is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.sewing")]
 pub struct Sewing {
@@ -158,7 +187,8 @@ pub struct Performer {
     spare_nanos: u64,
     act: Act,
     next: Next,
-    /// The number of the next fitting.
+    hanging: Hanging,
+    /// The number of the next fitting, or of the next move to another frame.
     fittings: u64,
 }
 
@@ -195,6 +225,16 @@ impl Performer {
         self.handle_vantage(vantage);
 
         Ok(())
+    }
+
+    #[request]
+    fn restage(&mut self, restage: Restage, turn: &mut Turn<'_, Self>) -> Result<Reply<Restaged>, Fault> {
+        self.handle_restage(restage, turn)
+    }
+
+    #[tell]
+    fn cue(&mut self, cue: Cue, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_cue(cue, turn)
     }
 
     #[tell]

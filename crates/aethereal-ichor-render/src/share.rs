@@ -20,7 +20,8 @@ pub enum Shared {
     Renderer,
 }
 
-/// What the shader package's `scene` binds in group 2, in this order. The ids stand for as long as the stage does.
+/// What the shader package's `scene` binds in group 2, in this order. The ids stand for as long as the
+/// stage does, but a texture's frame, which is another after a [`Resize`](crate::Resize).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct SceneBindings {
     /// The frame it joins, in the passes [`Census`](crate::Census), [`Surfaces`](crate::Surfaces), and
