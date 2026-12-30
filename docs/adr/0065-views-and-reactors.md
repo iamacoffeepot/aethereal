@@ -348,3 +348,7 @@ Reactors (singleton root, depends = [Journal])
 3. **PR 3 — Native Wasmtime executors & end-to-end integration tests (`aethereal-chassis-headless`):**
    - `WasmViewExecutor`, `WasmReactorExecutor`, and `Bootstrap<Headless> for Reactors` (sharing Wasmtime compile/cache/limiter helpers cleanly with `src/driver/`).
    - Real compiled `.wasm` view and reactor test bundles (`guests/view`, `guests/reactor`: two modules, as each macro writes its own `aethereal_alloc`, each built again with its second version for the upgrade tests) and end-to-end tests in `tests/reactor.rs` exercising the complete **`Journal → ViewRunner → Reactor → Driver (Program) → Transition → View → Query`** loop on disk SQLite, warm-and-swap View v1→v2 upgrade, restart idempotency, and `LoopLimit` / `OutOfFuel` / `OutOfMemory` / `OrphanStaged` faults.
+
+## Amendment: Native View/Reactor Executors & `Boot<H>` Relocation
+
+`WasmViewExecutor`, `WasmReactorExecutor`, `ViewSnapshotDirectory`, and `NativeReactors` (`impl<H: Serves<WorkerStack> + Serves<Service<dyn ViewSnapshotStore>>> Boot<H>`) now live in `aethereal-chassis-bloomery::host::reactors` (reusing `aethereal-chassis-headless::wasm` and `Program::root_by`, ADR-0029) so `aethereal-chassis-headless` and `aethereal-chassis-desktop` carry zero Bloomery dependencies.

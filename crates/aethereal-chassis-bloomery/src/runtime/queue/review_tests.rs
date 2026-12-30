@@ -6,14 +6,12 @@ use super::QueueBridge;
 use super::ReviewCardStore;
 use aethereal_acp::Acp;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
-use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, JournalSettings, ReadArtifact, Ref, Seq,
 };
-use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
-use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
+use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ReviewAudioCommand,
     ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageBusCommand, StageHubSnapshot,
@@ -118,13 +116,13 @@ fn boot_harness_on_journal(journal_root: String) -> Result<Harness<Headless>, Un
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
-            .root_with::<Reactors>(ReactorSettings::default())
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
+            .root_by::<crate::host::NativeReactors>(ReactorSettings::default())
             .root::<Processes>()
             .root::<Acp>()
             .root::<Mcp>()
-            .root::<AcpSessions>()
+            .root_by_default::<crate::host::NativeAcpSessions>()
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>()
             .root::<ReviewObserver>(),

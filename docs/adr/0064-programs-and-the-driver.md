@@ -392,3 +392,7 @@ Program-to-program sub-calls (`env.call`) are intentionally omitted from v1. Com
    - `WasmExecutor` implementing `Executor` (`consume_fuel`, `StoreLimits`, compiled-module LRU, detached `Send` stores), `Bootstrap<Headless> for Driver`, and integration tests compiling and running real `.wasm` program bundles (including traps, fuel exhaustion, lazy `env.read`, and `OrphanStaged`).
 4. **PR 4 — Layer 3 (`Sampled` capability relay and driver-native `Clock`):**
    - `Pure`/`Sampled` mode types and `Env<Sampled>` effects, the typed `Effect` trait, the driver's `ClockNow`/`ClockUntil`, the `EffectHandler` relay with `RegisterCapability`, and the `most_suspended_runs` budget, with harness tests and a real Wasmtime `clock-echo` run.
+
+## Amendment: Native `Executor` & `Boot<H>` Relocation
+
+`WasmExecutor` and `NativeDriver` (`impl<H: Serves<WorkerStack>> Boot<H>`) now live in `aethereal-chassis-bloomery::host::driver` (reusing the generic Wasmtime helpers in `aethereal-chassis-headless::wasm` and `Program::root_by`, ADR-0029) so `aethereal-chassis-headless` and `aethereal-chassis-desktop` carry zero Bloomery dependencies.

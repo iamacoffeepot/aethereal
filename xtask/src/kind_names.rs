@@ -570,6 +570,10 @@ fn collect_raw_kind_key_violations_under(root: &Path, workspace: &Path, violatio
             continue;
         };
         let relative = file.strip_prefix(workspace).unwrap_or(&file).display().to_string();
+        // The SQLite journal vault itself persists and hydrates `Entry::kind_key` columns directly.
+        if relative.starts_with("crates/aethereal-chassis-bloomery/src/host/journal/") {
+            continue;
+        }
         let mut visitor = RawKindKeyVisitor { found: false };
         for item in &parsed.items {
             if is_test_only_item(item) {

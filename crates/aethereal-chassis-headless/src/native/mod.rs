@@ -103,7 +103,7 @@ pub enum Launched<E> {
 /// assert!(headless.engine().is_idle());
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
-pub trait NativeLayers<H: Host, R, D>: Sized {
+pub trait NativeLayers<H: Host, R, D, B = R>: Sized {
     /// What `invocation` asks of the program named `name`: to run, with the command line's, the environment's, and
     /// the file's layers beneath those it has, or its help or description.
     ///
@@ -121,11 +121,12 @@ pub trait NativeLayers<H: Host, R, D>: Sized {
     /// the host's own error when the program did not run to its end.
     fn launch<I: 'static, O, W, L>(self, name: &str) -> Result<Launched<H::Exit>, LaunchError<H::Error>>
     where
-        R: Bootstraps<H, I> + Ordered<O> + Fits<W> + 'static,
+        R: Ordered<O> + Fits<W> + 'static,
+        B: Bootstraps<H, I> + 'static,
         D: RootList<R, L>;
 }
 
-impl<H: Host, R, D> NativeLayers<H, R, D> for Program<H, R, D> {
+impl<H: Host, R, D, B> NativeLayers<H, R, D, B> for Program<H, R, D, B> {
     fn read(self, name: &str, invocation: Invocation) -> Result<Invoked<Self>, NativeError> {
         let name = ProgramName::new(name)?;
         let parts = self.parts()?;
@@ -146,7 +147,8 @@ impl<H: Host, R, D> NativeLayers<H, R, D> for Program<H, R, D> {
     #[allow(clippy::print_stdout)] // What a person asked of the command line is printed for them to read.
     fn launch<I: 'static, O, W, L>(self, name: &str) -> Result<Launched<H::Exit>, LaunchError<H::Error>>
     where
-        R: Bootstraps<H, I> + Ordered<O> + Fits<W> + 'static,
+        R: Ordered<O> + Fits<W> + 'static,
+        B: Bootstraps<H, I> + 'static,
         D: RootList<R, L>,
     {
         let launched = match self.read(name, Invocation::of_process())? {

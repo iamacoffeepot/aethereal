@@ -1,8 +1,8 @@
 //! What makes a bundle's `.wasm` a program module the executor runs: its manifest, and a module that imports nothing
 //! and exports its memory and the three functions a run is driven through (ADR-0064, §5).
 
-use crate::wasm::{DiskCache, Export, Origin, check, refused};
 use aethereal_bloomery_program::read_manifest;
+use aethereal_chassis_headless::wasm::{DiskCache, Export, Origin, check, refused};
 use aethereal_data::Str;
 use wasmtime::{Engine, Module};
 

@@ -1,9 +1,11 @@
 //! What makes a bundle's `.wasm` a view module or a reactor module the executors run: its manifest, and a module that
 //! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
 
-use crate::wasm::{DiskCache, Export, Origin, check, check_optional_packed, check_optional_unit, refused};
 use aethereal_bloomery_reactor::{
     ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
+};
+use aethereal_chassis_headless::wasm::{
+    DiskCache, Export, Origin, check, check_optional_packed, check_optional_unit, refused,
 };
 use aethereal_data::Str;
 use std::sync::Arc;

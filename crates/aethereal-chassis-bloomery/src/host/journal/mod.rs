@@ -8,16 +8,15 @@ mod tables;
 mod tests;
 mod writer;
 
-use crate::Headless;
-use crate::blocking::{BlockingPool, Oneshot};
 use aethereal_actor::Service;
 use aethereal_bloomery_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging,
     VaultReadingStats, VaultTracing,
 };
+use aethereal_chassis_headless::{BlockingPool, Oneshot};
 use aethereal_data::{Digest, KindId};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
+use aethereal_substrate::{Boot, Bootstrapping, Serves, Unbuilt};
 use reader::{ReadWork, Reader};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -151,8 +150,14 @@ impl Vault for JournalDirectory {
     }
 }
 
-/// The journal on the headless host, as [`bootstrap_journal`] stands it up on every native host (ADR-0063).
-impl Bootstrap<Headless> for Journal {
+/// Native bootstrapper for [`Journal`] on any host serving [`Vault`] (ADR-0029, ADR-0063).
+pub struct NativeJournal;
+
+impl<H> Boot<H> for NativeJournal
+where
+    H: Serves<Service<dyn Vault>>,
+{
+    type Root = Journal;
     const SECTION: &'static str = "journal";
     type Settings = JournalSettings;
     type Needs = ();
@@ -161,7 +166,7 @@ impl Bootstrap<Headless> for Journal {
     async fn bootstrap(
         settings: JournalSettings,
         (): (),
-        cx: &mut Bootstrapping<'_, Headless, Self>,
+        cx: &mut Bootstrapping<'_, H, Journal>,
     ) -> Result<(), Unbuilt> {
         bootstrap_journal(&settings, cx)
     }

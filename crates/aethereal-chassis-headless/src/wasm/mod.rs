@@ -14,13 +14,13 @@ mod cache;
 mod disk_cache;
 mod engine;
 mod epoch;
-#[cfg(test)]
+#[cfg(any(test, feature = "harness"))]
 pub mod handmade;
 mod module;
 
 pub use boundary::{Boundary, Halt, HaltReason, Limiter, halt};
 pub use cache::Modules;
-#[cfg(test)]
+#[cfg(any(test, feature = "harness"))]
 pub use disk_cache::Scratch;
 pub use disk_cache::{DiskCache, MOST_CACHED_MODULES, Origin, compile, default_wasm_cache_dir};
 pub use engine::{

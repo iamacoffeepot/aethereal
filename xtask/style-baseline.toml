@@ -817,13 +817,13 @@ visibility = 0
 guards = 0
 actor_options = 3
 
-["crates/aethereal-chassis-headless/src/driver/executor.rs"]
+["crates/aethereal-chassis-bloomery/src/host/driver/executor.rs"]
 glued = 0
 visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-chassis-headless/src/driver/tests.rs"]
+["crates/aethereal-chassis-bloomery/src/host/driver/tests.rs"]
 glued = 0
 visibility = 0
 guards = 1
@@ -937,7 +937,7 @@ visibility = 6
 guards = 0
 actor_options = 0
 
-["crates/aethereal-chassis-headless/src/journal/writer.rs"]
+["crates/aethereal-chassis-bloomery/src/host/journal/writer.rs"]
 glued = 0
 visibility = 0
 guards = 1
@@ -979,19 +979,19 @@ visibility = 16
 guards = 0
 actor_options = 0
 
-["crates/aethereal-chassis-headless/src/reactors/reaction.rs"]
+["crates/aethereal-chassis-bloomery/src/host/reactors/reaction.rs"]
 glued = 0
 visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-chassis-headless/src/reactors/tests.rs"]
+["crates/aethereal-chassis-bloomery/src/host/reactors/tests.rs"]
 glued = 0
 visibility = 0
 guards = 2
 actor_options = 0
 
-["crates/aethereal-chassis-headless/src/reactors/view.rs"]
+["crates/aethereal-chassis-bloomery/src/host/reactors/view.rs"]
 glued = 0
 visibility = 1
 guards = 0
@@ -1081,7 +1081,7 @@ visibility = 0
 guards = 1
 actor_options = 0
 
-["crates/aethereal-chassis-headless/tests/journal.rs"]
+["crates/aethereal-chassis-bloomery/tests/journal.rs"]
 glued = 0
 visibility = 0
 guards = 1
@@ -1099,7 +1099,7 @@ visibility = 0
 guards = 3
 actor_options = 0
 
-["crates/aethereal-chassis-headless/tests/program.rs"]
+["crates/aethereal-chassis-bloomery/tests/program.rs"]
 glued = 0
 visibility = 0
 guards = 2

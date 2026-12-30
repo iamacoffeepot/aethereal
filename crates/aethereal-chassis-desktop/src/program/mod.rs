@@ -1,13 +1,9 @@
 //! The desktop as a program's host: its own section, the screen its roots bootstrap on, the ends it serves, and the
 //! window root and the renderer bootstrapped on it (ADR-0029).
 
-mod acp;
-mod driver;
 mod files;
-mod journal;
 mod link;
 mod processes;
-mod reactors;
 mod renderer;
 mod secrets;
 mod store;

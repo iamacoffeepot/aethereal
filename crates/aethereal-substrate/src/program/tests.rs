@@ -106,7 +106,7 @@ where
 #[kind(name = "test.program.lamp_settings")]
 #[settings]
 struct LampSettings {
-    brightness: u32,
+    seconds: u32,
 }
 
 /// The scene's settings, and its config.
@@ -166,7 +166,7 @@ impl<H: Host + Serves<Lit> + Serves<Began>> Bootstrap<H> for Lamp {
     type Provides = (Lit,);
 
     async fn bootstrap(settings: LampSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(Lit,), Unbuilt> {
-        let lit = Lit(settings.brightness);
+        let lit = Lit(settings.seconds);
         begin(cx, Line { values: vec![lit.0], faults: false })?;
         cx.serve(lit);
 
@@ -407,7 +407,7 @@ fn each_root_bootstraps_in_order_from_its_settings_and_what_earlier_roots_provid
     // Catches a layer that does not reach a root's section, a need handed another root's value or a value of the
     // wrong type, roots bootstrapped out of their order, and an end that does not reach the host.
     let program = program();
-    let code = layer(&program, &["lamp.brightness=7", "scene.seconds=3"])?;
+    let code = layer(&program, &["lamp.seconds=7", "scene.seconds=3"])?;
 
     let mut bench = program.layer(code).build()?;
 
@@ -516,7 +516,7 @@ fn the_programs_defaults_reach_their_sections_beneath_every_layer() -> Outcome {
     let program = Bench::program()
         .with_engine(EngineSettings { hops: 2, ..Default::default() })
         .with_running(BenchRunning { pace: 5 })
-        .root_with::<Lamp>(LampSettings { brightness: 7 })
+        .root_with::<Lamp>(LampSettings { seconds: 7 })
         .root::<Counter>()
         .root::<Keeper>()
         .root_with::<Scene>(SceneSettings { seconds: 3 });
@@ -641,7 +641,7 @@ fn bootstrapping_many_roots_keeps_a_constant_sized_future_and_order() -> Outcome
     );
 
     let bench = Bench::program()
-        .root_with::<Lamp>(LampSettings { brightness: 5 })
+        .root_with::<Lamp>(LampSettings { seconds: 5 })
         .root::<Step01>()
         .root::<Step02>()
         .root::<Step03>()
@@ -711,6 +711,57 @@ fn flat_provisions_bag_skips_unit_roots_and_preserves_shadowing_order() -> Outco
     let mut tuple_bag = provided::Provisions::default();
     <(u32, u32) as Provision<()>>::store_into((10, 20), &mut tuple_bag);
     assert_eq!(tuple_bag.get::<u32>(), 10, "leftmost element of a tuple shadows later elements of the same type");
+
+    Ok(())
+}
+
+#[test]
+fn external_boot_adapter_preserves_root_ordering_provisions_and_sections() -> Outcome {
+    struct ExternalLamp;
+
+    impl<H: Host + Serves<Lit> + Serves<Began>> Boot<H> for ExternalLamp {
+        type Root = Lamp;
+        const SECTION: &'static str = "lamp";
+        type Settings = SceneSettings;
+        type Needs = ();
+        type Provides = (Lit,);
+
+        async fn bootstrap(
+            settings: SceneSettings,
+            (): (),
+            cx: &mut Bootstrapping<'_, H, Lamp>,
+        ) -> Result<(Lit,), Unbuilt> {
+            let lit = Lit(settings.seconds);
+            begin(cx, Line { values: vec![lit.0], faults: false })?;
+            cx.serve(lit);
+
+            Ok((lit,))
+        }
+    }
+
+    struct ExternalCounter;
+
+    impl<H: Host + Serves<Began>> Boot<H> for ExternalCounter {
+        type Root = Counter;
+        const SECTION: &'static str = "counter";
+        type Settings = ();
+        type Needs = ();
+        type Provides = (Counted,);
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Counter>) -> Result<(Counted,), Unbuilt> {
+            begin(cx, Line { values: Vec::new(), faults: false })?;
+
+            Ok((Counted(7),))
+        }
+    }
+
+    // `Keeper` needs `(Counted, Lit)` provided by the two external `Boot` adapters, while `Ordered` checks `(Lamp, Counter)`.
+    let bench = Bench::program()
+        .root_by::<ExternalLamp>(SceneSettings { seconds: 9 })
+        .root_by_default::<ExternalCounter>()
+        .root::<Keeper>()
+        .build()?;
+    assert_eq!(bench.kept().began, [began::<Lamp>(&[9]), began::<Counter>(&[]), began::<Keeper>(&[7, 9])]);
 
     Ok(())
 }

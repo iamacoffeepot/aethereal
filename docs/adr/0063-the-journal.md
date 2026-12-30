@@ -251,3 +251,7 @@ Journal          singleton root, asked at path::<Journal>(()); native hosts only
 - **Prefix with the 8-byte `KindId` alone:** Eight bytes fewer to an artifact, and a reader with only the bytes could not tell another kind from an older layout of its own, so it could not say whether to rebuild the blob or refuse it.
 - **Key `Heads` by `(KindId, Symbol)`:** Would silently orphan existing heads whenever a kind adds or reshapes a field; keying by `(KindKey, Symbol)` with `HeadBinding::{Unset, Current, PriorLayout}` keeps heads intact across layout evolution.
 - **Support multiple independent journal units per engine from day one:** Adds per-unit blob silos, cross-unit routing, and per-unit storage plumbing on every caller; one mono-project journal with `Head` namespaces per subproject is strictly simpler and preserves one total order.
+
+## Amendment: Native `Vault` & `Boot<H>` Relocation
+
+`JournalDirectory`, `rusqlite`, and `NativeJournal` (`impl<H: Serves<Service<dyn Vault>>> Boot<H>`) now live in `aethereal-chassis-bloomery::host::journal` rather than `aethereal-chassis-headless` (using `aethereal-substrate::Boot` / `Program::root_by`, ADR-0029) so `aethereal-chassis-headless` and `aethereal-chassis-desktop` carry zero Bloomery or SQLite dependencies.

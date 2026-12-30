@@ -87,6 +87,10 @@ sabi-attention = { workspace = true }
 sabi-contracts = { workspace = true }
 # `plan_crate_graph` reads a crate's manifests from the tree as Cargo does (ADR-0071).
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# The native journal's ledger (ADR-0063): SQLite, built from its bundled source so no system library is assumed.
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
+# Native WebAssembly execution for Bloomery programs, views, and reactors (ADR-0064, ADR-0065).
+wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "gc", "gc-drc", "parallel-compilation", "pooling-allocator", "runtime"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
@@ -101,6 +105,22 @@ wat = "1"
 # The guest the build's tests hot-reload from a build's module, its types named here; its module is built by the build
 # script (ADR-0054, ADR-0071).
 aethereal-bloomery-reload = { path = "guests/reload" }
+# Native Bloomery test guests and harnesses moved from `aethereal-chassis-headless` (ADR-0064, ADR-0065, ADR-0070).
+aethereal-guest-program = { path = "guests/program" }
+aethereal-guest-reactor = { path = "guests/reactor" }
+aethereal-guest-view = { path = "guests/view" }
+aethereal-guest-session-program = { path = "guests/session-program" }
+aethereal-guest-session-reactor = { path = "guests/session-reactor" }
+aethereal-guest-session-view = { path = "guests/session-view" }
+aethereal-git = { path = "../aethereal-git" }
+aethereal-store = { path = "../aethereal-store" }
+wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
+pollster = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))'.dev-dependencies]
+libc = "0.2.190"
 
 [lints]
 workspace = true

@@ -5,9 +5,11 @@
 use super::epoch::{Cancelled, EpochCanceller, arm_epoch, ride_epochs};
 use super::module::{ALLOC, MEMORY};
 use aethereal_actor::Cancels;
-use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
+
+/// Maximum decode budget multiplier per written byte across the module boundary.
+const BYTES_PER_WRITTEN: usize = 16;
 
 /// An instance's store's own state: the bound its memory grows to, and whether a growth past it was refused.
 pub struct Limiter {

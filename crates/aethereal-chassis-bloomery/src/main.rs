@@ -34,14 +34,13 @@ mod native {
     use aethereal_acp::Acp;
     use aethereal_actor::{Beginning, Fault, Prepare, Render, Sleep, Tick, Turn, actor, path};
     use aethereal_audio::Audio;
-    use aethereal_bloomery_acp::{AcpSessions, AcpStack};
+    use aethereal_bloomery_acp::AcpStack;
     use aethereal_bloomery_build::BuildDriver;
     use aethereal_bloomery_effects::https::HttpsEffects;
     use aethereal_bloomery_effects::library::LibraryEffects;
     use aethereal_bloomery_effects::tools::ToolsEffects;
-    use aethereal_bloomery_journal::{Journal, JournalSettings};
-    use aethereal_bloomery_program::Driver;
-    use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
+    use aethereal_bloomery_journal::JournalSettings;
+    use aethereal_bloomery_reactor::ReactorSettings;
     use aethereal_bloomery_stage::{StageFrameUpdate, StageId, SubscribeFrameBridge};
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
@@ -241,20 +240,20 @@ mod native {
             .root::<Tls>()
             .root::<Http>()
             .root::<Secrets>()
-            .root_with::<Journal>(runtime.journal)
+            .root_by::<aethereal_chassis_bloomery::host::NativeJournal>(runtime.journal)
             .root::<GitRemote>()
             .root_with::<Wasi>(runtime.wasi)
             .root_with::<BuildDriver>(runtime.build)
             .root_with::<SabiSeed>(runtime.sabi)
-            .root_with::<Driver>(runtime.driver)
-            .root_with::<Reactors>(runtime.reactors)
+            .root_by::<aethereal_chassis_bloomery::host::NativeDriver>(runtime.driver)
+            .root_by::<aethereal_chassis_bloomery::host::NativeReactors>(runtime.reactors)
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
             .root::<Processes>()
             .root_with::<Acp>(runtime.acp)
             .root::<Mcp>()
-            .root_with::<AcpSessions>(runtime.acp_sessions)
+            .root_by::<aethereal_chassis_bloomery::host::NativeAcpSessions>(runtime.acp_sessions)
             .root_with::<AcpStack>(runtime.acp_stack)
             .root_with::<Link>(link)
             .root::<StageBus>()

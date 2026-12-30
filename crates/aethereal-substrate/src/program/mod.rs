@@ -15,7 +15,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-pub use bootstrap::{Bootstrap, Bootstrapping, FoundBy};
+pub use bootstrap::{Boot, Bootstrap, Bootstrapping, FoundBy};
 pub use error::{ProgramError, Reader, Unbuilt};
 pub use host::{Builds, Host, Serves};
 pub use listed::{BootstrapStep, Bootstraps, Composing, Stage};
@@ -26,6 +26,7 @@ pub use settings::{ENGINE, EngineSettings, RUNNING};
 use crate::{Engine, Setup};
 use aethereal_actor::{Cycle, Fits, Guests, JobList, JobType, Links, Ordered};
 use aethereal_data::Budget;
+use aethereal_data::Kind as _;
 use aethereal_data::config::{Configuration, FlagTable, Flags, Overlay, Parts, RootSettings};
 use core::marker::PhantomData;
 use core::time::Duration;
@@ -284,7 +285,7 @@ type FlagChange = Box<dyn for<'parts> Fn(Flags<'parts>) -> Flags<'parts>>;
 /// }
 /// ```
 #[must_use]
-pub struct Program<H: Host, R, D = ()> {
+pub struct Program<H: Host, R, D = (), B = R> {
     /// The engine's options, applied in the order they were set.
     options: Vec<EngineOption>,
     /// The program's defaults for the engine's section, beneath every layer: `EngineSettings`'s `Default` until the
@@ -302,6 +303,8 @@ pub struct Program<H: Host, R, D = ()> {
     listed: PhantomData<fn() -> (H, R)>,
     /// The root list, which the program is checked against as it is built and read as it is settled (ADR-0055).
     drawn: PhantomData<fn() -> D>,
+    /// Each listed root's bootstrapper, in the same order as `R` (ADR-0029).
+    bootstrappers: PhantomData<fn() -> B>,
 }
 
 impl<H: Host> Program<H, ()> {
@@ -316,6 +319,7 @@ impl<H: Host> Program<H, ()> {
             flags: Vec::new(),
             listed: PhantomData,
             drawn: PhantomData,
+            bootstrappers: PhantomData,
         }
     }
 
@@ -370,7 +374,7 @@ impl<H: Host> Program<H, ()> {
     }
 }
 
-impl<H: Host, R, D> Program<H, R, D> {
+impl<H: Host, R, D, B> Program<H, R, D, B> {
     /// The program with the root `A` listed after its roots so far, its settings starting from their kind's
     /// `Default`: it builds only when `H` bootstraps `A`, and only when `A`'s settings have a `Default`. A root whose
     /// settings have none is listed with [`root_with`](Self::root_with).
@@ -424,7 +428,7 @@ impl<H: Host, R, D> Program<H, R, D> {
     /// // `Show` has no `Default`: the program must give it, `.root_with::<Scene>(Show { port: 7000 })`.
     /// let program = Bench::program().root::<Scene>();
     /// ```
-    pub fn root<A>(self) -> Program<H, (A, R), D>
+    pub fn root<A>(self) -> Program<H, (A, R), D, (A, B)>
     where
         A: Bootstrap<H>,
         A::Settings: Default,
@@ -438,16 +442,43 @@ impl<H: Host, R, D> Program<H, R, D> {
     ///
     /// `.root_with::<Counter>(Counters { children, ..Default::default() })` gives the fields it has opinions on.
     #[allow(clippy::needless_pass_by_value, reason = "builder takes owned settings for ergonomic literals")]
-    pub fn root_with<A: Bootstrap<H>>(self, settings: A::Settings) -> Program<H, (A, R), D> {
-        let Self { options, engine, running, mut sections, layers, flags, listed: _, drawn } = self;
-        if A::Settings::SECTIONED {
-            let Ok(parts) = A::Settings::compose(Parts::new(), A::SECTION, &settings) else {
+    pub fn root_with<A: Bootstrap<H>>(self, settings: A::Settings) -> Program<H, (A, R), D, (A, B)> {
+        self.root_by::<A>(settings)
+    }
+
+    /// The program with the root `T::Root` listed after its roots so far, bootstrapped by `T` with its settings
+    /// starting from their kind's `Default` (ADR-0029).
+    pub fn root_by_default<T>(self) -> Program<H, (T::Root, R), D, (T, B)>
+    where
+        T: Boot<H>,
+        T::Settings: Default,
+    {
+        self.root_by::<T>(T::Settings::default())
+    }
+
+    /// The program with the root `T::Root` listed after its roots so far, bootstrapped by the external bootstrapper
+    /// `T` with its settings starting from `settings` (ADR-0029).
+    #[allow(clippy::needless_pass_by_value, reason = "builder takes owned settings for ergonomic literals")]
+    pub fn root_by<T: Boot<H>>(self, settings: T::Settings) -> Program<H, (T::Root, R), D, (T, B)> {
+        let Self { options, engine, running, mut sections, layers, flags, listed: _, drawn, bootstrappers: _ } = self;
+        if T::Settings::SECTIONED {
+            let Ok(parts) = T::Settings::compose(Parts::new(), T::SECTION, &settings) else {
                 unreachable!("an empty `Parts` never rejects the first section");
             };
-            sections.push(RootSection { name: A::SECTION, reader: Reader::Root(A::NAME), parts });
+            sections.push(RootSection { name: T::SECTION, reader: Reader::Root(T::Root::NAME), parts });
         }
 
-        Program { options, engine, running, sections, layers, flags, listed: PhantomData, drawn }
+        Program {
+            options,
+            engine,
+            running,
+            sections,
+            layers,
+            flags,
+            listed: PhantomData,
+            drawn,
+            bootstrappers: PhantomData,
+        }
     }
 
     /// The program with its root list `E` in place of its last: the roots its renderer draws, in draw order, at each
@@ -455,10 +486,10 @@ impl<H: Host, R, D> Program<H, R, D> {
     /// is the order they are made in. It builds only when each root it names is a singleton root the program lists,
     /// found as the roots' order is ([`RootList`]), and the renderer refuses, as it bootstraps, a root that never
     /// sends it a draw list.
-    pub fn draws<E>(self) -> Program<H, R, E> {
-        let Self { options, engine, running, sections, layers, flags, listed, drawn: _ } = self;
+    pub fn draws<E>(self) -> Program<H, R, E, B> {
+        let Self { options, engine, running, sections, layers, flags, listed, drawn: _, bootstrappers } = self;
 
-        Program { options, engine, running, sections, layers, flags, listed, drawn: PhantomData }
+        Program { options, engine, running, sections, layers, flags, listed, drawn: PhantomData, bootstrappers }
     }
 
     /// The program with the layer `overlay` beneath those given already: an earlier layer wins, and every layer wins
@@ -528,7 +559,8 @@ impl<H: Host, R, D> Program<H, R, D> {
     /// Why the program did not start, as [`ProgramError`] says, or did not run to its end, as the host's error says.
     pub fn run<I: 'static, O, W, L>(self) -> Result<H::Exit, H::Error>
     where
-        R: Bootstraps<H, I> + Ordered<O> + Fits<W> + 'static,
+        R: Ordered<O> + Fits<W> + 'static,
+        B: Bootstraps<H, I> + 'static,
         D: RootList<R, L>,
     {
         H::run(self.settle()?)
@@ -543,7 +575,8 @@ impl<H: Host, R, D> Program<H, R, D> {
     pub fn build<I: 'static, O, W, L>(self) -> Result<H, ProgramError>
     where
         H: Builds,
-        R: Bootstraps<H, I> + Ordered<O> + Fits<W> + 'static,
+        R: Ordered<O> + Fits<W> + 'static,
+        B: Bootstraps<H, I> + 'static,
         D: RootList<R, L>,
     {
         H::build(self.settle()?)
@@ -553,7 +586,7 @@ impl<H: Host, R, D> Program<H, R, D> {
     /// root list read.
     fn settle<I: 'static, L>(self) -> Result<Settled<H>, ProgramError>
     where
-        R: Bootstraps<H, I> + 'static,
+        B: Bootstraps<H, I> + 'static,
         D: RootList<R, L>,
     {
         let mut configuration = self.configuration()?;
@@ -561,7 +594,7 @@ impl<H: Host, R, D> Program<H, R, D> {
         let running = H::Running::take(&mut configuration, RUNNING)?;
 
         let mut steps = Vec::new();
-        R::collect_steps(&mut steps);
+        B::collect_steps(&mut steps);
 
         Ok(Settled { engine, running, options: self.options, configuration, steps, root_list: D::drawn() })
     }

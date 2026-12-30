@@ -20,6 +20,8 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod desk_tests;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod splash;

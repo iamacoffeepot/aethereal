@@ -11,7 +11,7 @@ use crate::runtime::release::bundled_programs_wasm;
 use aethereal_acp::protocol::{PermissionDecision, PermissionOption, PermissionRequest, RpcId};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_acp::{AcpSessions, PermissionPolicy, SessionStage};
+use aethereal_bloomery_acp::{PermissionPolicy, SessionStage};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, HeadRef, Journal,
     JournalSettings, ProjectId, ReadEntries, Ref, Seq, StageId as WorkspaceStageId, SwarmRunId,
@@ -20,7 +20,6 @@ use aethereal_bloomery_llm::{
     MediaRef, MediaType, SessionCancelled, SessionId, SessionOpened, ToolCallInput, ToolCallSettled, ToolName,
     UserPrompted,
 };
-use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{
     SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact, SwarmSubmitVerdict,
 };
@@ -99,12 +98,12 @@ fn build_swarm_harness(label: &str) -> Result<(Harness<Headless>, TempSwarmDir),
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
-            .root::<AcpSessions>()
+            .root_by_default::<crate::host::NativeAcpSessions>()
             .root::<StageBus>()
             .root::<SwarmDirector>(),
     )?;
@@ -1100,7 +1099,7 @@ fn source_tools_diff_branch_inspects_swarm_branch_read_only_without_mutating_mai
     use crate::runtime::SourceTools;
     use crate::runtime::release::bundled_views_wasm;
     use aethereal_bloomery_journal::{Head, Symbol};
-    use aethereal_bloomery_reactor::{ReactorSet, ReactorSettings, Reactors, View as _, ViewRef};
+    use aethereal_bloomery_reactor::{ReactorSet, ReactorSettings, View as _, ViewRef};
     use aethereal_bloomery_tree::{Name, Node as TreeNode};
     use aethereal_bloomery_views::{ACTIVE_REACTORS, BranchView};
     use aethereal_chassis_headless::FileRoots;
@@ -1130,8 +1129,8 @@ fn source_tools_diff_branch_inspects_swarm_branch_read_only_without_mutating_mai
             .with_guests(Arc::new(Runtime::default()))
             .root_with::<Files>(roots)
             .root::<Library>()
-            .root_with::<Journal>(journal_cfg)
-            .root_with::<Reactors>(reactors_cfg)
+            .root_by::<crate::host::NativeJournal>(journal_cfg)
+            .root_by::<crate::host::NativeReactors>(reactors_cfg)
             .root::<Tools>()
             .root::<Toolbox<(SourceTools,), Tools>>(),
     )?;
@@ -2083,11 +2082,11 @@ fn build_remote_acp_harness(dir: &TempSwarmDir) -> Result<Harness<Headless>, Unh
             .root::<Secrets>()
             .root::<Http>()
             .root::<Processes>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
             .root::<Mcp>()
             .root_with::<Acp>(AcpSettings::default())
-            .root_with::<AcpSessions>(acp_sessions_settings)
+            .root_by::<crate::host::NativeAcpSessions>(acp_sessions_settings)
             .root::<AcpStack>()
             .root::<StageBus>()
             .root::<SwarmDirector>()
@@ -2854,12 +2853,12 @@ fn build_swarm_harness_at(
     let mut harness = Harness::of(
         Headless::program()
             .root::<Tools>()
-            .root_with::<Journal>(journal)
-            .root::<Driver>()
+            .root_by::<crate::host::NativeJournal>(journal)
+            .root_by_default::<crate::host::NativeDriver>()
             .root::<Processes>()
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
-            .root_with::<AcpSessions>(acp_sessions)
+            .root_by::<crate::host::NativeAcpSessions>(acp_sessions)
             .root::<StageBus>()
             .root::<SwarmDirector>(),
     )?;

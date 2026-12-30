@@ -26,9 +26,7 @@ use aethereal_bloomery_programs::{
     ListBranches, MergeBranch, MergeHow, PlanCrateGraph, PublishBuild, RequestBuild, WaitForBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::to_bare;
-use aethereal_bloomery_reactor::{
-    ReactorSet, ReactorSettings, Reactors, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun,
-};
+use aethereal_bloomery_reactor::{ReactorSet, ReactorSettings, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun};
 use aethereal_bloomery_reload::{AskVersion, Greeter, GreeterConfig, Version};
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{
@@ -385,11 +383,11 @@ fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unhear
             .with_guests(Arc::new(Runtime::default()))
             .root_with::<Files>(dir.roots())
             .root::<Library>()
-            .root_with::<Journal>(journal)
+            .root_by::<crate::host::NativeJournal>(journal)
             .root_with::<Wasi>(WasiSettings::default())
             .root_with::<BuildDriver>(BuildDriverSettings::default())
             .root_with::<SabiSeed>(seed)
-            .root_with::<Reactors>(reactors)
+            .root_by::<crate::host::NativeReactors>(reactors)
             .root::<Tools>()
             .root::<Toolbox<(BuildTools, SourceTools), Tools>>(),
     )

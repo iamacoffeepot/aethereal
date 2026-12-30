@@ -46,6 +46,52 @@ pub trait Bootstrap<H: Host>: Root + Actor {
     ) -> impl Future<Output = Result<Self::Provides, Unbuilt>>;
 }
 
+/// How a root [`Self::Root`] bootstraps itself on the host `H`, decoupled from the root type so an external crate can
+/// supply a host-specific bootstrap without violating Rust's orphan rules (ADR-0029).
+///
+/// Every root that implements [`Bootstrap<H>`] implements `Boot<H>` with `Root = Self` automatically, so
+/// [`Program::root`](super::Program::root) and [`Program::root_with`](super::Program::root_with) work unchanged.
+pub trait Boot<H: Host>: 'static {
+    /// The root actor type this bootstrap stands up.
+    type Root: Root + Actor;
+    /// The section this root reads its settings from (ADR-0028).
+    const SECTION: &'static str;
+    /// Its settings: a settings kind, or `()` when it has none, which brings no section.
+    type Settings: RootSettings;
+    /// What it takes from roots bootstrapped before it: a tuple of types, each found among what they provided, and
+    /// handed to it as a clone.
+    type Needs;
+    /// What it gives roots bootstrapped after it: a tuple of values, `()` for none.
+    type Provides: 'static;
+
+    /// Stands [`Self::Root`] up from its settings and what it needs.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not, which stops the program as it is set up.
+    fn bootstrap(
+        settings: Self::Settings,
+        needs: Self::Needs,
+        cx: &mut Bootstrapping<'_, H, Self::Root>,
+    ) -> impl Future<Output = Result<Self::Provides, Unbuilt>>;
+}
+
+impl<H: Host, A: Bootstrap<H>> Boot<H> for A {
+    type Root = A;
+    const SECTION: &'static str = A::SECTION;
+    type Settings = A::Settings;
+    type Needs = A::Needs;
+    type Provides = A::Provides;
+
+    fn bootstrap(
+        settings: Self::Settings,
+        needs: Self::Needs,
+        cx: &mut Bootstrapping<'_, H, Self::Root>,
+    ) -> impl Future<Output = Result<Self::Provides, Unbuilt>> {
+        <A as Bootstrap<H>>::bootstrap(settings, needs, cx)
+    }
+}
+
 /// What one root's bootstrap reaches: the engine, to begin that root alone and make what its config carries, and the
 /// host's hosting, to give it ends (ADR-0029). It holds the stage the roots bootstrap on while this root does, and
 /// gives it back once it has.

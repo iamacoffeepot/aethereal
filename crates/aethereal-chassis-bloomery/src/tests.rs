@@ -261,8 +261,8 @@ impl Bootstrap<Bench> for aethereal_bloomery_program::Driver {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        let executor = aethereal_chassis_headless::WasmExecutor::new(&settings)
-            .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let executor =
+            crate::host::WasmExecutor::new(&settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
         let compiler = cx.hand(aethereal_bloomery_program::ProgramCompiler::new(Arc::new(executor)));
         cx.begin(&(), config.with_compiler(compiler))?;
 
@@ -282,9 +282,9 @@ impl Bootstrap<Bench> for aethereal_bloomery_reactor::Reactors {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        let views = aethereal_chassis_headless::WasmViewExecutor::new(&settings)
+        let views = crate::host::WasmViewExecutor::new(&settings)
             .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
-        let reactors = aethereal_chassis_headless::WasmReactorExecutor::new(&settings)
+        let reactors = crate::host::WasmReactorExecutor::new(&settings)
             .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
         let views = cx.hand(aethereal_bloomery_reactor::ViewCompiler::new(Arc::new(views)));
         let reactors = cx.hand(aethereal_bloomery_reactor::ReactorCompiler::new(Arc::new(reactors)));
@@ -693,4 +693,27 @@ pub fn pump_step(harness: &mut Harness<Bench>, duration: Duration) -> Vec<Presen
     }
 
     Vec::new()
+}
+
+#[test]
+fn a_desktop_program_listing_the_native_bloomery_roots_reads_its_flags() {
+    use crate::host::{NativeDriver, NativeJournal, NativeReactors};
+    use aethereal_chassis_desktop::Desktop;
+    use aethereal_http::Http;
+    use aethereal_secrets::Secrets;
+    use aethereal_substrate::Host as _;
+    use aethereal_tcp::Tcp;
+    use aethereal_tls::Tls;
+
+    let program = Desktop::program()
+        .root::<Tcp>()
+        .root::<Tls>()
+        .root::<Http>()
+        .root::<Secrets>()
+        .root_by_default::<NativeJournal>()
+        .root_by_default::<NativeDriver>()
+        .root_by_default::<NativeReactors>();
+    let flags = program.flag_table();
+
+    assert!(flags.is_ok(), "the program's flags are read: {flags:?}");
 }

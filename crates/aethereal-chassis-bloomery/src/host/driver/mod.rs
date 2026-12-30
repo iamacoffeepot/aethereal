@@ -9,24 +9,26 @@ mod tests;
 
 pub use executor::WasmExecutor;
 
-use crate::wasm::worker_stack;
-use crate::{Headless, WorkerStack};
 use aethereal_bloomery_program::{Driver, DriverSettings, ProgramCompiler};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
+use aethereal_chassis_headless::WorkerStack;
+use aethereal_chassis_headless::wasm::worker_stack;
+use aethereal_substrate::{Boot, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 
-/// The driver on the headless host, as [`bootstrap_driver`] stands it up on every native host (ADR-0064).
-impl Bootstrap<Headless> for Driver {
+/// Native bootstrapper for [`Driver`] on any host serving [`WorkerStack`] (ADR-0029, ADR-0064).
+pub struct NativeDriver;
+
+impl<H> Boot<H> for NativeDriver
+where
+    H: Serves<WorkerStack>,
+{
+    type Root = Driver;
     const SECTION: &'static str = "driver";
     type Settings = DriverSettings;
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap(
-        settings: DriverSettings,
-        (): (),
-        cx: &mut Bootstrapping<'_, Headless, Self>,
-    ) -> Result<(), Unbuilt> {
+    async fn bootstrap(settings: DriverSettings, (): (), cx: &mut Bootstrapping<'_, H, Driver>) -> Result<(), Unbuilt> {
         bootstrap_driver(&settings, cx)
     }
 }
