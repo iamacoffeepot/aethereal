@@ -10,14 +10,14 @@ use aethereal_bloomery_program::{EffectResult, Program, ResumeInput, Run, Step, 
 use aethereal_bloomery_programs::{
     AgentAction, AgentOutput, AgentSnapshotList, AgentSpawned, AgentTranscript, ApplyTreeEdits, BoardAction,
     BoardOutput, BuildPublished, BuildQueued, CommitWorkspace, ControlStageActorTool, CrateDeployed, DeployCrate,
-    DeployCrateProgram, DeployPin, DeployTarget, DiagnosticsOutput, DiagnosticsQuery, EnqueuePatch, FilePatch,
-    GitLinkAction, GitLinkOutput, HistoryOutput, HistoryQuery, InspectScreenInput, InspectScreenProgram,
-    InspectScreenReport, InspectTarget, ManageAgentsInput, ManageAgentsProgram, ManageBoardInput, ManageBoardProgram,
-    ManageGitLinksInput, ManageGitLinksProgram, OpenBuildUiSandbox, PatchEnqueued, PatchSubmitted, PlanCrateGraph,
-    PointerTarget, PublishBuild, ReadDiagnosticsInput, ReadDiagnosticsProgram, ReadHistoryInput, ReadHistoryProgram,
-    RequestBuild, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome, ScreenTestTarget, SearchTreeProgram,
-    SubmitMode, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TestScreenInput, TestScreenProgram,
-    TestScreenReport, TreeEditsApplied, WaitForBuild, WorkspaceCommitted,
+    DeployCrateProgram, DeployPin, DeployTarget, DescribeSabiBaseProgram, DiagnosticsOutput, DiagnosticsQuery,
+    EnqueuePatch, FilePatch, GitLinkAction, GitLinkOutput, HistoryOutput, HistoryQuery, InspectScreenInput,
+    InspectScreenProgram, InspectScreenReport, InspectTarget, ManageAgentsInput, ManageAgentsProgram, ManageBoardInput,
+    ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram, OpenBuildUiSandbox, PatchEnqueued, PatchSubmitted,
+    PlanCrateGraph, PointerTarget, PublishBuild, ReadDiagnosticsInput, ReadDiagnosticsProgram, ReadHistoryInput,
+    ReadHistoryProgram, RequestBuild, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome, ScreenTestTarget,
+    SearchTreeProgram, SubmitMode, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TestScreenInput,
+    TestScreenProgram, TestScreenReport, TreeEditsApplied, WaitForBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -155,12 +155,13 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         "test_screen",
         "read_diagnostics",
         "read_history",
+        "describe_sabi_base",
         "manage_board",
         "manage_agents",
         "manage_git_links",
     ];
     let offered_names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
-    assert_eq!(offered_names, expected_main, "Main session must expose the exact 13 verb-first tools");
+    assert_eq!(offered_names, expected_main, "Main session must expose the exact 14 verb-first tools");
 
     let workspace = SlotName::parse(WORKSPACE_SLOT).unwrap_or_else(|error| panic!("a slot: {error:?}"));
     for (name, program) in [
@@ -180,6 +181,7 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         ("search_tree", SearchTreeProgram::NAME),
         ("submit_patch", SubmitPatchProgram::NAME),
         ("manage_git_links", ManageGitLinksProgram::NAME),
+        ("describe_sabi_base", DescribeSabiBaseProgram::NAME),
     ] {
         let bound = offer(opened, name);
         assert_eq!(bound.program.name, program);
@@ -1124,7 +1126,8 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         emitted::<SessionOpened>(step).remove(0)
     };
 
-    let verb_prefixes = ["list_", "search_", "read_", "edit_", "diff_", "submit_", "inspect_", "test_", "manage_"];
+    let verb_prefixes =
+        ["list_", "search_", "read_", "edit_", "diff_", "submit_", "inspect_", "test_", "manage_", "describe_"];
 
     let opened = open_session(1, &agent_created);
     let names: Vec<&str> = opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
@@ -1139,9 +1142,10 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "test_screen",
         "read_diagnostics",
         "read_history",
+        "describe_sabi_base",
     ];
-    assert_eq!(names.len(), 10, "isolated agent sessions must receive exactly 10 tools");
-    assert_eq!(names, expected_core, "isolated project agents must receive the 10-tool verb-first core");
+    assert_eq!(names.len(), 11, "isolated agent sessions must receive exactly 11 tools");
+    assert_eq!(names, expected_core, "isolated project agents must receive the 11-tool verb-first core");
     for name in &names {
         assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }
@@ -1180,12 +1184,13 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         "test_screen",
         "read_diagnostics",
         "read_history",
+        "describe_sabi_base",
         "manage_board",
         "manage_agents",
         "manage_git_links",
     ];
-    assert_eq!(main_names.len(), 13, "Main sessions must receive exactly 13 tools");
-    assert_eq!(main_names, expected_main, "Main session must expose the exact 10+3 verb-first toolset");
+    assert_eq!(main_names.len(), 14, "Main sessions must receive exactly 14 tools");
+    assert_eq!(main_names, expected_main, "Main session must expose the exact 11+3 verb-first toolset");
     for name in &main_names {
         assert!(verb_prefixes.iter().any(|p| name.starts_with(p)), "tool `{name}` must start with a verb");
     }

@@ -2920,6 +2920,36 @@ fn stage_runtime_fault_surfaces_notice_and_unwedges_waiting_desk() -> Result<(),
 }
 
 #[test]
+fn a_blank_stage_s_prompt_starts_from_the_packed_crates_and_fills_in_its_own_pin() -> Result<(), Unheard> {
+    // Catches the starter naming a tool under a name no program has, a brace escape that leaves `{pin_label}` or `{{`
+    // in what the agent copies, and the person's own words lost behind the starter.
+    use crate::tests::program_with_guests;
+    use aethereal_bloomery_program::Program as _;
+    use aethereal_bloomery_programs::DescribeSabiBaseProgram;
+    use aethereal_bloomery_stage::{StageBus, StageBusCommand};
+
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 2);
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Piano") })?;
+    run(&mut harness, 3);
+
+    let state = harness.state(desk)?;
+    let outbound = state.outbound_request_text(&Str::from_static("Build piano"));
+    let program = DescribeSabiBaseProgram::NAME;
+    let tool = program.as_str().rsplit('.').next().unwrap_or_default();
+    assert!(outbound.contains(&format!("1. Call `{tool}` first")), "{outbound}");
+
+    let pin_label = state.active_stage_id().pin_label().expect("a project's stage has a pin label");
+    assert!(outbound.contains(&format!("`pin: {{ name: \"{pin_label}\", ")), "{outbound}");
+    assert!(!outbound.contains("{{") && !outbound.contains("}}"), "{outbound}");
+    assert!(outbound.ends_with("]\n\nBuild piano"), "{outbound}");
+
+    Ok(())
+}
+
+#[test]
 fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chrome() -> Result<(), Unheard> {
     // Catches blank-stage agent prompts asking for `layer: "Back"` (which bypassed `CorkBoard`'s `SetBoardViewport`
     // framing) and `LensStrip` staying visible over the top of a stage app when collapsing into full-bleed Play Mode.

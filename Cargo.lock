@@ -414,6 +414,7 @@ dependencies = [
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-reactors",
  "aethereal-bloomery-reload",
+ "aethereal-bloomery-sabi-base",
  "aethereal-bloomery-sandbox",
  "aethereal-bloomery-stage",
  "aethereal-bloomery-swarm",

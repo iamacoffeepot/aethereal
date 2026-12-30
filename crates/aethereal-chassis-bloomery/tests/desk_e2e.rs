@@ -300,6 +300,7 @@ fn handle_edit_prompt(
         "test_screen",
         "read_diagnostics",
         "read_history",
+        "describe_sabi_base",
         "manage_board",
         "manage_agents",
         "manage_git_links",

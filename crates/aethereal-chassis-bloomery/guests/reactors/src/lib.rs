@@ -4,10 +4,10 @@
 //! - On [`DeskRequested`], [`AgentCreated`] (with `initial_prompt`), or [`AgentPrompted`], it opens the session on its
 //!   isolated feature branch when needed, resolves any X-ray element `source` spans into inline ~15-line code snippets
 //!   (and style definitions) from the workspace Merkle tree, and emits [`UserPrompted`].
-//! - Every session (`Agent` and `Main`) receives the consolidated **10-tool verb-first core** (`list_tree`,
+//! - Every session (`Agent` and `Main`) receives the consolidated **11-tool verb-first core** (`list_tree`,
 //!   `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, `inspect_screen`, `test_screen`,
-//!   `read_diagnostics`, `read_history`), while `Main` adds **3 orchestrator tools** (`manage_board`, `manage_agents`,
-//!   `manage_git_links`) for **13 tools total**.
+//!   `read_diagnostics`, `read_history`, `describe_sabi_base`), while `Main` adds **3 orchestrator tools**
+//!   (`manage_board`, `manage_agents`, `manage_git_links`) for **14 tools total**.
 //! - On [`TurnCompleted`], [`SessionCancelled`], and [`SessionFaulted`], any uncommitted workspace edits are
 //!   checkpointed onto the session's feature branch — never mutating `engine/main` or `engine/deployed`.
 
@@ -25,9 +25,10 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    InspectScreenProgram, ManageAgentsProgram, ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram,
-    ReadDiagnosticsProgram, ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram,
-    SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TestScreenProgram,
+    DescribeSabiBaseInput, DescribeSabiBaseProgram, InspectScreenProgram, ManageAgentsProgram, ManageBoardProgram,
+    ManageGitLinksInput, ManageGitLinksProgram, ReadDiagnosticsProgram, ReadHistoryProgram, SearchTreeProgram,
+    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchOutput, SubmitPatchProgram,
+    TestScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
@@ -54,8 +55,8 @@ const CORE_SYSTEM_PROMPT: &str = concat!(
     "You are a coding agent inside Bloomery (Aethereal omni-application). Never call shell tools or `run_command` — ",
     "use Bloomery MCP tools exclusively. Never mutate `engine/main` or `engine/deployed`; all code changes enter ",
     "**Ready to Review** on your feature branch.\n\n",
-    "Core tools (10): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, ",
-    "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`.\n\n",
+    "Core tools (11): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `submit_patch`, ",
+    "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, `describe_sabi_base`.\n\n",
     "Fast editing & verification path:\n",
     "- If `[Viewport markup]` or `[X-ray source context]` already includes a code/style snippet, skip ",
     "`search_tree`/`read_file` and edit directly on Turn 1.\n",
@@ -87,7 +88,8 @@ const CORE_SYSTEM_PROMPT: &str = concat!(
     "`aethereal_bloomery_stage::stage!(MyStage);`, declare `#[actor(parent = Anywhere, key = u64, ",
     "with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]`, and call `stage::begin(&s, turn)?` / ",
     "`stage::publish(self, turn)?`. NEVER hardcode `STAGE_ID` or `ProjectId`.\n",
-    "- New screen (`crates/aethereal-chassis-bloomery/guests/<name>/`): `Cargo.toml` (`edition = \"2024\"`, ",
+    "- New screen (`crates/aethereal-chassis-bloomery/guests/<name>/`): call `describe_sabi_base` first for the packed ",
+    "crates and their `Cargo.toml` lines. `Cargo.toml` (`edition = \"2024\"`, ",
     "`crate-type = [\"cdylib\"]`, deps `aethereal-actor` (`features = [\"guest\"]`), `aethereal-data`, ",
     "`aethereal-render` (`default-features = false`), `aethereal-ui`). `src/lib.rs`: `#![forbid(unsafe_code)]`, ",
     "`#[cfg(aethereal_guest)] aethereal_actor::guest!(MyScreen);`, `#[derive(Bound, Portability)] ",
@@ -611,10 +613,10 @@ fn tool(name: &'static str) -> Result<ToolName, FaultError> {
 
 /// Which toolset an ACP session receives when opened by [`DeskReactor`].
 ///
-/// - [`SessionTools::Agent`]: Consolidated 10-tool verb-first core (full editing, building, screen observation,
-///   interactive sandbox testing, diagnostics, and Merkle history).
-/// - [`SessionTools::Main`]: Same 10-tool core plus 3 Studio orchestrator tools (`manage_board`, `manage_agents`,
-///   `manage_git_links`) = 13 tools total.
+/// - [`SessionTools::Agent`]: Consolidated 11-tool verb-first core (full editing, building, screen observation,
+///   interactive sandbox testing, diagnostics, Merkle history, and the crates packed for guests).
+/// - [`SessionTools::Main`]: Same 11-tool core plus 3 Studio orchestrator tools (`manage_board`, `manage_agents`,
+///   `manage_git_links`) = 14 tools total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionTools {
     Main,
@@ -644,7 +646,7 @@ fn build_acp_session(
         .slot(baseline_slot, tree)
         .map_err(|error| FaultError::new(text!("failed to declare baseline slot: {error:?}")))?;
 
-    // Shared 10-tool verb-first core (offered to both `Agent` and `Main` sessions).
+    // Shared 11-tool verb-first core (offered to both `Agent` and `Main` sessions).
     builder
         .offer::<ListTree>(tool("list_tree")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_tree: {error:?}")))?
@@ -694,6 +696,11 @@ fn build_acp_session(
     builder
         .offer::<ReadHistoryProgram>(tool("read_history")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer read_history: {error:?}")))?;
+    builder
+        .offer::<DescribeSabiBaseProgram>(tool("describe_sabi_base")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer describe_sabi_base: {error:?}")))?
+        .bind_input(field!(DescribeSabiBaseInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind describe_sabi_base input: {error:?}")))?;
 
     if mode == SessionTools::Main {
         offer_studio_main_tools(&mut builder, programs, &workspace, branch)?;

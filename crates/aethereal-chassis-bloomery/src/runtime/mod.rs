@@ -68,6 +68,8 @@ pub mod git;
 pub mod queue;
 pub mod reactors;
 pub mod release;
+#[cfg(test)]
+mod sabi_base;
 pub mod sandbox;
 pub mod source;
 pub mod storage;
