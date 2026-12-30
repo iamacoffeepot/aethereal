@@ -9,7 +9,7 @@ mod inspect;
 mod markup;
 
 pub use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
-pub use chrome::{DrawerDragHandle, GripHandle, GripState, NoState, ResizeHandle, TitlebarDrag, WindowResizeEdge};
+pub use chrome::{GripHandle, GripState, NoState, ResizeHandle, TitlebarDrag, WindowResizeEdge};
 pub use inspect::{HoveredInspect, InspectOverlay};
 pub use markup::MarkupCanvas;
 
@@ -46,7 +46,7 @@ pub enum StageCanvasAction {
     StrokeUp(Vec2),
 }
 
-/// Typed 2D drag events raised by [`GripHandle`] and [`DrawerDragHandle`].
+/// Typed 2D drag events raised by [`GripHandle`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.desk.drag_action")]
 pub enum DragAction {

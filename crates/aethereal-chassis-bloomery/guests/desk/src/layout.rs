@@ -1,17 +1,16 @@
 //! Window chrome, viewport/rail/drawer geometry, popover positioning, themes, and drag-resize handlers for [`Desk`].
 
-use crate::desk_state::{DockDrag, PlayModeSavedRails, VoidDrawerDrag, VoidDrawerPos};
+use crate::desk_state::{DockDrag, PlayModeSavedRails};
 use crate::items::RailSide;
 use crate::{Desk, TIP_DELAY_MILLIS};
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_desk_ui::canvas::{DockAnchor, DragAction, ResizeAction, ToolMode, WindowChromeAction};
 use aethereal_bloomery_desk_ui::marks;
-use aethereal_bloomery_desk_ui::state::{Placement, Visibility};
+use aethereal_bloomery_desk_ui::state::Placement;
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
 use aethereal_bloomery_desk_ui::thinking;
 use aethereal_bloomery_stage::StageRect;
 use aethereal_lattice::icons::Icon;
-use aethereal_math::Vec2;
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::Images;
 use aethereal_ui::prelude::*;

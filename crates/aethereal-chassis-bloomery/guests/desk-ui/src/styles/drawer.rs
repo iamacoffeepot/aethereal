@@ -1,9 +1,7 @@
 //! Slide-out drawer, worker and patch queue cards, X-ray readout, Sabi review cards, and file browser.
 
 use super::settings::{hover_tint, press_tint};
-use super::theme::{
-    STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface, };
-use aethereal_bloomery_stage::WorkerPhase;
+use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;

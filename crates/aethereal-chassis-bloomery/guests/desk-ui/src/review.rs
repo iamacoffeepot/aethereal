@@ -2,7 +2,7 @@
 //! with exact line numbers for Alt-click `:review/<file>:L<num>:` references, plus authentic Sabi Cost (`sabi-cost`)
 //! asymptotic complexity & proof summaries and Sabi Attention (`sabi-attention`) salience-ranked reviewer triage frames.
 
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch};
+use aethereal_bloomery_stage::QueuedPatch;
 use aethereal_data::{Str, text};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -125,10 +125,6 @@ pub struct ReviewDiffRow {
     pub collapsed: bool,
     /// File path this row belongs to (without `a/` or `b/` prefix).
     pub file_path: Str,
-    /// Added line count for file header badges.
-    pub added_count: u32,
-    /// Removed line count for file header badges.
-    pub removed_count: u32,
     /// Formatted `+N` badge label for file headers.
     pub added_label: Str,
     /// Formatted `-N` badge label for file headers.
@@ -270,12 +266,6 @@ pub fn parse_single_file_hunks(patch_text: &str) -> Vec<ParsedDiffLine> {
     lines
 }
 
-/// Flattens parsed files into renderable rows, hiding line rows for any file path present in `collapsed_files`.
-#[must_use]
-pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str]) -> Vec<ReviewDiffRow> {
-    build_collapsible_diff_rows_with_loaded(patch, collapsed_files, &BTreeMap::new())
-}
-
 /// Flattens parsed files into renderable rows, splicing any on-demand loaded per-file diffs from `loaded_files`
 /// and emitting inline loader/retry rows for omitted or truncated files not yet loaded.
 #[must_use]
@@ -307,8 +297,6 @@ pub fn build_collapsible_diff_rows_with_loaded(
             is_file_header: true,
             collapsed,
             file_path: file.path.clone(),
-            added_count,
-            removed_count,
             added_label: text!("+{added_count}"),
             removed_label: text!("-{removed_count}"),
             can_pin: false,
@@ -344,8 +332,6 @@ pub fn build_collapsible_diff_rows_with_loaded(
                 is_file_header: false,
                 collapsed: false,
                 file_path: file.path.clone(),
-                added_count,
-                removed_count,
                 added_label: Str::empty(),
                 removed_label: Str::empty(),
                 can_pin: false,
@@ -379,8 +365,6 @@ fn push_diff_line_row(
         is_file_header: false,
         collapsed: false,
         file_path: file_path.clone(),
-        added_count: 0,
-        removed_count: 0,
         added_label: Str::empty(),
         removed_label: Str::empty(),
         can_pin: line.line_number.is_some(),
@@ -504,27 +488,6 @@ pub fn patch_diff_totals(patch: &QueuedPatch) -> (u32, u32, u32) {
     (file_count, total_add, total_del)
 }
 
-/// Builds a concise Markdown executive summary for the PR-style Review header.
-#[must_use]
-pub fn build_review_markdown_summary(patch: &QueuedPatch) -> Str {
-    let (file_count, total_add, total_del) = patch_diff_totals(patch);
-    let merge_note = match patch.merge_status {
-        MergeStatus::Clean => "Clean merge against active branch",
-        MergeStatus::Overlaps => "**Overlaps** another queued patch — Main will reconcile before merge",
-    };
-    text!(
-        "{}
-
-- **Files:** {} touched (`+{}` / `-{}`)
-- **Merge:** {}",
-        patch.summary,
-        file_count,
-        total_add,
-        total_del,
-        merge_note
-    )
-}
-
 fn clean_diff_path(raw: &str) -> Option<Str> {
     let trimmed = raw.trim().split('\t').next().unwrap_or("").trim();
     if trimmed.is_empty() || trimmed == "/dev/null" {
@@ -604,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn review_summary_and_parsed_files_preserve_all_seven_files_when_diff_is_truncated() {
+    fn diff_totals_and_parsed_files_preserve_all_seven_files_when_diff_is_truncated() {
         // Catches large multi-file patches reporting `Files: 1 touched (+19 / -0)` when files 2..7 had their unified
         // hunks omitted for size.
         let mut diff_lines =
@@ -643,12 +606,6 @@ mod tests {
         };
 
         assert_eq!(patch_diff_totals(&patch), (7, 4500, 0));
-        let summary = build_review_markdown_summary(&patch);
-        assert!(
-            summary.as_str().contains("- **Files:** 7 touched (`+4500` / `-0`)"),
-            "got:
-{summary}"
-        );
         let parsed = parse_patch_files(&patch);
         assert_eq!(parsed.len(), 7, "all 7 files stay listed in Review");
         assert_eq!(parsed[0].added, 19);
@@ -693,7 +650,7 @@ mod tests {
         assert_eq!(parsed[1].completeness, DiffCompleteness::Omitted);
 
         // Unloaded state renders inline Load buttons for both truncated and omitted files.
-        let unloaded_rows = build_collapsible_diff_rows(&patch, &[]);
+        let unloaded_rows = build_collapsible_diff_rows_with_loaded(&patch, &[], &BTreeMap::new());
         let load_rows: Vec<&ReviewDiffRow> = unloaded_rows.iter().filter(|r| r.load_row.is_active()).collect();
         assert_eq!(load_rows.len(), 2);
         assert_eq!(load_rows[0].file_path.as_str(), "demo/main.rs");

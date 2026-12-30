@@ -65,10 +65,6 @@ impl OpenFile {
         matches!(self, Self::Open(_))
     }
 
-    pub const fn is_closed(&self) -> bool {
-        matches!(self, Self::Closed)
-    }
-
     pub fn close(&mut self) {
         *self = Self::Closed;
     }
@@ -143,18 +139,6 @@ impl ExpandedWorker {
             Self::None => None,
             Self::Worker(id) => Some(id),
         }
-    }
-
-    pub const fn is_expanded(self, id: u64) -> bool {
-        matches!(self, Self::Worker(open) if open == id)
-    }
-
-    pub fn toggle(&mut self, id: u64) {
-        *self = if self.is_expanded(id) {
-            Self::None
-        } else {
-            Self::Worker(id)
-        };
     }
 
     pub fn clear(&mut self) {
@@ -257,19 +241,6 @@ pub enum VoidDrawerPos {
     Placed(Vec2),
 }
 
-impl VoidDrawerPos {
-    pub const fn position(self) -> Option<Vec2> {
-        match self {
-            Self::Auto => None,
-            Self::Placed(pos) => Some(pos),
-        }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::Auto;
-    }
-}
-
 /// Active pointer drag offset while repositioning the floating Void drawer.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.desk.void_drawer_drag")]
@@ -277,19 +248,6 @@ pub enum VoidDrawerDrag {
     #[default]
     Idle,
     Dragging(Vec2),
-}
-
-impl VoidDrawerDrag {
-    pub const fn offset(self) -> Option<Vec2> {
-        match self {
-            Self::Idle => None,
-            Self::Dragging(offset) => Some(offset),
-        }
-    }
-
-    pub fn clear(&mut self) {
-        *self = Self::Idle;
-    }
 }
 
 /// Host window bound to [`crate::Desk`] when pinned onto a main window frame.
@@ -620,14 +578,6 @@ impl FollowedAgentSession {
         matches!(self, Self::Session(current) if current == session)
     }
 
-    #[must_use]
-    pub const fn session(&self) -> Option<&aethereal_bloomery_llm::SessionId> {
-        match self {
-            Self::None => None,
-            Self::Session(session) => Some(session),
-        }
-    }
-
     pub fn take(&mut self) -> Option<aethereal_bloomery_llm::SessionId> {
         match mem::take(self) {
             Self::None => None,
@@ -754,12 +704,6 @@ impl ProjectSwarmTabs {
     #[must_use]
     pub fn target_for_project(&self, project: StageId) -> Option<OpenSwarmTarget> {
         self.entries.iter().find(|item| item.project == project).map(|item| item.target)
-    }
-
-    /// Whether `project` currently has an open instanced Center `Swarm` tab.
-    #[must_use]
-    pub fn is_open(&self, project: StageId) -> bool {
-        self.target_for_project(project).is_some()
     }
 
     /// Promotes an open draft tab on `project` to its newly launched run id.
@@ -1088,12 +1032,6 @@ impl ProjectRenameState {
         matches!(self, Self::Editing { stage, .. } if *stage == project)
     }
 
-    /// Whether any project rename input is open.
-    #[must_use]
-    pub const fn is_editing(&self) -> bool {
-        matches!(self, Self::Editing { .. })
-    }
-
     /// Placeholder showing the existing project title while the clean draft is empty.
     #[must_use]
     pub fn placeholder(&self) -> Str {
@@ -1206,19 +1144,19 @@ mod scoping_and_undo_tests {
         let project_a = StageId::Project(ProjectId::new(1));
         let project_b = StageId::Project(ProjectId::new(2));
 
-        assert!(!tabs.is_open(StageId::Void));
-        assert!(!tabs.is_open(project_a));
+        assert!(tabs.target_for_project(StageId::Void).is_none());
+        assert!(tabs.target_for_project(project_a).is_none());
 
         tabs.open(project_a, OpenSwarmTarget::Draft(7));
         assert_eq!(tabs.target_for_project(project_a), Some(OpenSwarmTarget::Draft(7)));
-        assert!(!tabs.is_open(project_b));
-        assert!(!tabs.is_open(StageId::Void));
+        assert!(tabs.target_for_project(project_b).is_none());
+        assert!(tabs.target_for_project(StageId::Void).is_none());
 
         tabs.promote_draft_to_run(project_a, SwarmRunId::new(42));
         assert_eq!(tabs.target_for_project(project_a), Some(OpenSwarmTarget::Run(SwarmRunId::new(42))));
 
         tabs.close(project_a);
-        assert!(!tabs.is_open(project_a));
+        assert!(tabs.target_for_project(project_a).is_none());
     }
 
     #[test]

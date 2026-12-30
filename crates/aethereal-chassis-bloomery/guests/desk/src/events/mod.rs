@@ -8,18 +8,14 @@ mod review;
 use crate::CopiedCodeBlock;
 use crate::code::unpack_code_block_key;
 use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails, SettingsTab};
-use crate::items::{DrawerTab, EffortLevel, QueueFilter, RailSide, StageLens};
+use crate::items::{DrawerTab, QueueFilter, RailSide, StageLens};
 use crate::{BloomModalNode, Desk, DeskNode, ReviewStageNode};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_bundle::BundleMode;
-use aethereal_bloomery_desk_ui::canvas::{
-    DragAction, InspectAction, ResizeAction, StageCanvasAction, ToolMode, WindowChromeAction,
-};
+use aethereal_bloomery_desk_ui::canvas::{DragAction, InspectAction, ResizeAction, ToolMode, WindowChromeAction};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{
-    AgentId, AttentionVerdict, StageBusCommand, StageHibernationPolicy, StageId, SteeringCadence,
-};
+use aethereal_bloomery_stage::{AgentId, AttentionVerdict, StageHibernationPolicy, StageId, SteeringCadence};
 use aethereal_data::Str;
 use aethereal_ui::Copying;
 use aethereal_ui::EventData;
@@ -476,13 +472,6 @@ impl Desk {
     pub fn remove_queued_message(&mut self, id: u64) {
         self.queued_messages.retain(|item| item.id != id);
         self.focus_line();
-    }
-
-    pub fn cancel_worker(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if self.expanded_worker.is_expanded(id) {
-            self.expanded_worker.clear();
-        }
-        self.send_stage_command(&StageBusCommand::CancelWorker(id), turn)
     }
 
     pub fn typed(&mut self, text: String) {

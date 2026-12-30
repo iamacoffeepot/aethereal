@@ -100,7 +100,6 @@ fn audit_all_four_themes(
 
 fn verify_configure_jump_and_validation(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
     click_desk_node(harness, desk, DeskNode::files(FilesPaneNode::GitConfigureBtn))?;
-    assert!(!harness.state(desk)?.git_config_open(), "legacy cramped inline form must remain closed");
     assert!(harness.state(desk)?.settings_modal_open(), "Configure must open centered Settings modal");
     assert_eq!(harness.state(desk)?.settings_tab(), SettingsTab::GitRemotes);
     assert!(harness.state(desk)?.settings_git_editor_open(), "Configure must open Git remote editor for active branch");

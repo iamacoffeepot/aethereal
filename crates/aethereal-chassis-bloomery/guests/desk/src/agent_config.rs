@@ -2,9 +2,7 @@
 //! and full-stage `StageLens::History` browser logic for [`Desk`].
 
 use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
-use super::items::{
-    EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label,
-};
+use super::items::{EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label};
 use super::live::DeskModelQuery;
 use super::{Desk, ModelProbeStatus};
 use aethereal_actor::{Answered, Fault, Turn, path};
@@ -23,12 +21,6 @@ use aethereal_ui::prelude::{Border, Side, SvgSource};
 use core::mem;
 
 impl Desk {
-    /// Dynamic list of ACP provider profiles discovered from `Acp::ListProfiles` via `StageBus`.
-    #[must_use]
-    pub fn available_profiles(&self) -> &[Str] {
-        &self.stage_hub.available_profiles
-    }
-
     /// Caches live ACP-reported models for `profile` so new Draft tabs and subsequent sessions keep real provider
     /// model catalogs immediately without collapsing back to `Default`.
     pub fn cache_provider_models(&mut self, profile: &str, models: &[Str]) {
@@ -722,11 +714,6 @@ impl Desk {
         } else {
             "Auto-compact on hibernate: Off"
         }
-    }
-
-    #[must_use]
-    pub const fn history_filter(&self) -> HistoryFilter {
-        self.history_filter
     }
 
     #[must_use]

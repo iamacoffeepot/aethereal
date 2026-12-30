@@ -3,7 +3,7 @@
 use crate::Desk;
 use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
 use crate::items::{
-    DrawerTab, FileBranchItem, FileEntry, FileEntryRow, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
+    DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
     FileTreeRowAction, OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens,
     format_search_file_path, stage_display_name,
 };
@@ -16,7 +16,7 @@ use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerPhase};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{SearchTreeOutput, TextMatcher};
 use aethereal_bloomery_views::LinkStatus;
@@ -1282,11 +1282,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn is_files_drawer_open(&self) -> bool {
-        self.queue_open() && self.drawer_tab == DrawerTab::Files
-    }
-
-    #[must_use]
     pub fn file_branch_label(&self) -> Str {
         self.file_branch.clone()
     }
@@ -1321,30 +1316,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn file_entry_is_open(&self, name: &str, is_dir: bool) -> bool {
-        if is_dir {
-            return false;
-        }
-        let Some(open_path) = self.file_open.as_deref() else {
-            return false;
-        };
-        let mut full = String::new();
-        for (idx, (seg, _)) in self.file_dir_stack.iter().enumerate() {
-            if idx > 0 {
-                if !full.is_empty() {
-                    full.push('/');
-                }
-                full.push_str(seg.as_str());
-            }
-        }
-        if !full.is_empty() {
-            full.push('/');
-        }
-        full.push_str(name);
-        open_path == full
-    }
-
-    #[must_use]
     pub fn file_search_invalid_regex(&self) -> bool {
         self.drawer_cache.file_search_invalid_regex
     }
@@ -1356,7 +1327,7 @@ impl Desk {
         }
         let needle = self.file_search_query.as_str().trim();
         if !needle.is_empty() {
-            let shown = self.file_entries_view().len();
+            let shown = self.shown_file_count();
             let total = if self.file_branch_index.is_empty() {
                 self.file_entries.len()
             } else {
@@ -1367,42 +1338,19 @@ impl Desk {
         self.file_status.clone()
     }
 
-    #[must_use]
-    pub fn file_entries_view(&self) -> Vec<FileEntryRow> {
+    /// How many entries the filename filter leaves: of the whole branch once it is indexed, else of the open directory.
+    fn shown_file_count(&self) -> usize {
         let mut matcher = match FileSearchMatcher::compile(self.file_search_query.as_str(), self.file_search_regex) {
-            FileSearchCompile::Ready(matcher) => Some(matcher),
-            FileSearchCompile::Empty | FileSearchCompile::InvalidRegex => None,
+            FileSearchCompile::Ready(matcher) => matcher,
+            FileSearchCompile::Empty | FileSearchCompile::InvalidRegex => return self.file_entries.len(),
         };
-        if let Some(active_matcher) = &mut matcher {
-            if !self.file_branch_index.is_empty() {
-                let open_path = self.file_open.as_deref();
-                return self
-                    .file_branch_index
-                    .iter()
-                    .filter(|entry| active_matcher.is_match(entry.name.as_str()))
-                    .map(|entry| FileEntryRow {
-                        index: entry.index,
-                        name: format_search_file_path(entry.name.as_str()),
-                        is_dir: false,
-                        active: open_path == Some(entry.name.as_str()),
-                        icon: self.mark_entry_icon(entry.name.as_str(), false),
-                        icon_colour: self.entry_icon_colour(entry.name.as_str(), false),
-                    })
-                    .collect();
-            }
-        }
-        self.file_entries
-            .iter()
-            .filter(|entry| matcher.as_mut().is_none_or(|active| active.is_match(entry.name.as_str())))
-            .map(|entry| FileEntryRow {
-                index: entry.index,
-                name: entry.name.clone(),
-                is_dir: entry.is_dir,
-                active: self.file_entry_is_open(entry.name.as_str(), entry.is_dir),
-                icon: self.mark_entry_icon(entry.name.as_str(), entry.is_dir),
-                icon_colour: self.entry_icon_colour(entry.name.as_str(), entry.is_dir),
-            })
-            .collect()
+        let entries = if self.file_branch_index.is_empty() {
+            &self.file_entries
+        } else {
+            &self.file_branch_index
+        };
+
+        entries.iter().filter(|entry| matcher.is_match(entry.name.as_str())).count()
     }
 
     #[must_use]

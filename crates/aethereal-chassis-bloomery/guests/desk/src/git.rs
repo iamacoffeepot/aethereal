@@ -190,13 +190,6 @@ impl Desk {
         self.active_git_remote().is_some()
     }
 
-    /// Always returns `false` so the legacy cramped inline form inside `FilesPane` stays closed now that Git remote
-    /// configuration lives inside the centered `Settings -> Git Remotes` modal.
-    #[must_use]
-    pub const fn git_config_open(&self) -> bool {
-        false
-    }
-
     /// Primary target summary line (`host/repo · branch` or unconfigured hint).
     #[must_use]
     pub fn git_target_label(&self) -> Str {

@@ -54,10 +54,11 @@ use desk_state::{
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
-    DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem,
-    HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem, PatchItem, ProjectSearchResultRow, ProjectSidebarItem,
-    ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence,
-    RecordingSession, StageLens, ThinkingDot, ToolCallItem, };
+    DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem, HistoryPopoverItem,
+    ModelSubmenuItem, OpenFileTabItem, PatchItem, ProjectSearchResultRow, ProjectSidebarItem, QueueFilter,
+    QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens,
+    ThinkingDot, ToolCallItem,
+};
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskPatchFileDiff, DeskQuery, DeskStageMedia,
     DeskToolCall,
@@ -102,7 +103,7 @@ use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 use aethereal_window::{
     Closed, ControlsPlacement, Event as WindowEvent, Mode, ModeSet, PickedFile, ReadControlsPlacement,
-    Subscribe as WindowSubscribe, Window, WindowId, Windows,
+    Subscribe as WindowSubscribe, Window, Windows,
 };
 use core::time::Duration;
 
@@ -366,12 +367,6 @@ impl Desk {
         self.effort
     }
 
-    /// Active Void floating card snap anchor.
-    #[must_use]
-    pub const fn anchor(&self) -> DockAnchor {
-        self.anchor
-    }
-
     /// Active Stage Well lens (`Game` or `Review`).
     #[must_use]
     pub const fn active_lens(&self) -> StageLens {
@@ -399,28 +394,13 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn project_search_query(&self) -> &str {
-        self.project_search_query.as_str()
-    }
-
-    #[must_use]
     pub const fn project_search_regex_enabled(&self) -> bool {
         self.project_search_regex
     }
 
     #[must_use]
-    pub fn file_branch_index(&self) -> &[FileEntry] {
-        &self.file_branch_index
-    }
-
-    #[must_use]
     pub fn draft_agent_tabs(&self) -> &[DraftAgentTab] {
         &self.draft_agent_tabs
-    }
-
-    #[must_use]
-    pub fn open_agent_tabs(&self) -> &[OpenAgentTab] {
-        &self.open_agent_tabs
     }
 
     #[must_use]
@@ -568,11 +548,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub const fn open_agent_stage(&self) -> OpenAgentStage {
-        self.open_agent_stage
-    }
-
-    #[must_use]
     pub const fn agent_notice(&self) -> &AgentConnectionNotice {
         &self.agent_notice
     }
@@ -585,11 +560,6 @@ impl Desk {
     #[must_use]
     pub const fn pending_agent_config(&self) -> &PendingAgentConfig {
         &self.pending_agent_config
-    }
-
-    #[must_use]
-    pub fn history_search(&self) -> &str {
-        self.history_search.as_str()
     }
 
     /// Whether the unified Right Panel is currently showing a non-Chat workbench tab (`Queue` or `Files`).
@@ -656,12 +626,6 @@ impl Desk {
     #[must_use]
     pub const fn dock_drag_target(&self) -> Option<DockAnchor> {
         self.dock_drag.target()
-    }
-
-    /// Bound host window id when pinned onto a main window frame.
-    #[must_use]
-    pub const fn window_id(&self) -> Option<WindowId> {
-        self.window.id()
     }
 }
 

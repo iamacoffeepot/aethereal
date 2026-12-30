@@ -695,7 +695,6 @@ impl Desk {
                     title,
                     active,
                     disabled: is_rebuilding,
-                    expanded: false,
                     renaming,
                     show_divider_after,
                     can_archive,
@@ -704,8 +703,6 @@ impl Desk {
                     has_meta,
                     swarm_badge,
                     has_swarm_badge,
-                    subtabs: Vec::new(),
-                    agents: Vec::new(),
                 }
             })
             .collect()

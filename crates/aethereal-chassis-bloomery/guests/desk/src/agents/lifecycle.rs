@@ -1,6 +1,5 @@
 //! Agent switching, stage pop-out, detail fetching, ACP stream subscriptions, draft creation, and lifecycle actions.
 
-use crate::ChatPaneNode;
 use crate::desk_state::{
     ActiveAgent, AgentConnectionNotice, ComposerDraftKey, DraftAgentTab, FollowedAgentSession, InlineAgentRename,
     OpenAgentStage, OpenAgentTab, PendingAgentConfig, PendingDraftBind, SessionModelChoice,

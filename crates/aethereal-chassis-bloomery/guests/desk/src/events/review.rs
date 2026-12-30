@@ -5,7 +5,6 @@ use crate::desk_state::{MergingPatch, OpenReview};
 use crate::items::{DrawerTab, StageLens, stage_display_name};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::review;
-use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_data::Str;
 

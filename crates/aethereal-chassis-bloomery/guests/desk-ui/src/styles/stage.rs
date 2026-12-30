@@ -24,13 +24,6 @@ aethereal_ui::style! {
         justify_self: SelfAlign::Own(Alignment::Start),
         background: Colour::CLEAR,
     }
-    /// Quiet corner hint label inside a blank stage.
-    pub blank_stage_hint_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
-    }
     /// Contextual 32px Stage Well Lens Strip shown ONLY when a project has an open Code Review or Ephemeral Demo Lens.
     pub stage_lens_strip(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32) {
         width: Length::Pixels(width_pixels),

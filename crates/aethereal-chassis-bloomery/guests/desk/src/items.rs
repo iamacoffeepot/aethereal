@@ -6,7 +6,7 @@ use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{AgentId, StageId, StageState, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{AgentId, StageId, StageState};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{PickPin, PinSource, PinTarget, PinViewer, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
@@ -37,17 +37,6 @@ pub enum RailSide {
     Left,
 }
 
-impl RailSide {
-    /// Returns the opposite rail side.
-    #[must_use]
-    pub const fn flipped(self) -> Self {
-        match self {
-            Self::Right => Self::Left,
-            Self::Left => Self::Right,
-        }
-    }
-}
-
 /// Reasoning effort level cycled by the inline Model / Effort chip in the composer toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.effort_level")]
@@ -59,16 +48,6 @@ pub enum EffortLevel {
 }
 
 impl EffortLevel {
-    /// Advances to the next effort level (`Low -> Med -> High -> Low`).
-    #[must_use]
-    pub const fn cycled(self) -> Self {
-        match self {
-            Self::Low => Self::Med,
-            Self::Med => Self::High,
-            Self::High => Self::Low,
-        }
-    }
-
     /// Compact display label rendered inside the inline composer chip.
     #[must_use]
     pub const fn chip_label(self) -> &'static str {
@@ -169,17 +148,6 @@ pub struct FileBranchItem {
     pub active: bool,
 }
 
-/// View projection for one row in the Files tree with precomputed glyph, tint, and open-file highlight.
-#[derive(Debug, Clone)]
-pub struct FileEntryRow {
-    pub index: u64,
-    pub name: Str,
-    pub is_dir: bool,
-    pub active: bool,
-    pub icon: SvgSource,
-    pub icon_colour: Colour,
-}
-
 /// View projection for one instanced closable file tab inside the scrollable Center Stage lens strip.
 #[derive(Debug, Clone)]
 pub struct OpenFileTabItem {
@@ -276,14 +244,6 @@ pub struct FileSearchMatchItem {
     pub active: bool,
 }
 
-/// View projection for one nested workspace row underneath an expanded project in the left Projects Sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectSubtabItem {
-    pub key: u64,
-    pub label: Str,
-    pub active: bool,
-}
-
 /// View projection for one active project row inside the left Projects Sidebar.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools, reason = "flat declarative view! projection item")]
@@ -293,7 +253,6 @@ pub struct ProjectSidebarItem {
     pub title: Str,
     pub active: bool,
     pub disabled: bool,
-    pub expanded: bool,
     pub renaming: bool,
     pub show_divider_after: bool,
     pub can_archive: bool,
@@ -302,8 +261,6 @@ pub struct ProjectSidebarItem {
     pub has_meta: bool,
     pub swarm_badge: Str,
     pub has_swarm_badge: bool,
-    pub subtabs: Vec<ProjectSubtabItem>,
-    pub agents: Vec<SidebarAgentItem>,
 }
 
 /// One open tab inside the pure Chat Agent Tab Bar.
@@ -312,11 +269,9 @@ pub struct ProjectSidebarItem {
 pub struct AgentTabItem {
     pub key: u64,
     pub agent_id: u64,
-    pub is_draft: bool,
     pub is_main: bool,
     pub active: bool,
     pub can_close: bool,
-    pub is_archived: bool,
     pub show_more_btn: bool,
     pub can_manage_live: bool,
     pub can_rename: bool,
@@ -410,7 +365,6 @@ pub struct ReviewAttentionRow {
     pub override_reason: Str,
     pub override_blocks: Blocks,
     pub has_override_reason: bool,
-    pub detail_trail: Str,
     pub detail_blocks: Blocks,
     pub has_detail_trail: bool,
     pub verdict_helpful: bool,
@@ -827,30 +781,6 @@ pub fn tool_call_items(group: &ToolGroup) -> Vec<ToolCallItem> {
             }
         })
         .collect()
-}
-
-/// View projection for one agent entry inside the right chat switcher dropdown.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentSwitcherItem {
-    pub id: u64,
-    pub title: Str,
-    pub meta: Str,
-    pub has_meta: bool,
-    pub dot_colour: Colour,
-    pub active: bool,
-    pub pinned: bool,
-}
-
-/// View projection for one agent row in the left sidebar (under a project or under General/History).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SidebarAgentItem {
-    pub id: u64,
-    pub title: Str,
-    pub meta: Str,
-    pub has_meta: bool,
-    pub dot_colour: Colour,
-    pub active: bool,
-    pub archived: bool,
 }
 
 /// View projection for one compact clickable background agent card inside Main's chat dock.

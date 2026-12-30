@@ -1,6 +1,6 @@
 //! Project sidebar archive/restore/delete, undo toast, starter ideas, and in-place rename handlers for [`Desk`].
 
-use crate::desk_state::{ArchiveUndoToast, OpenAgentTab, OpenReview, ProjectRenameState};
+use crate::desk_state::{ArchiveUndoToast, OpenAgentTab, ProjectRenameState};
 use crate::items::{DrawerTab, StageLens};
 use crate::{Desk, DeskNode, ProjectsSidebarNode};
 use aethereal_actor::{Fault, Turn};
