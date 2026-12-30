@@ -2229,7 +2229,8 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
-    let strip_prefix = DeskNode::LensStrip(LensStripNode::StageLensStrip).path().format_str();
+    let tabs_track_prefix = DeskNode::LensStrip(LensStripNode::LensTabsTrack).path().format_str();
+    let launcher_path = DeskNode::LensStrip(LensStripNode::StagesLauncherBtn).path().format_str();
 
     let void_state = harness.state(desk)?;
     assert_eq!(void_state.active_lens(), StageLens::Empty);
@@ -2238,30 +2239,33 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
     let void_tabs: Vec<&str> = void_report
         .nodes
         .iter()
-        .filter(|node| node.path.as_str().starts_with(strip_prefix.as_str()) && node.interactive)
+        .filter(|node| node.path.as_str().starts_with(tabs_track_prefix.as_str()) && node.interactive)
         .map(|node| node.text.as_str())
         .collect();
     assert!(void_tabs.is_empty(), "Void lens strip must render 0 phantom tabs before any tab opens: {void_tabs:?}");
+    assert!(
+        void_report.nodes.iter().any(|node| node.path.as_str() == launcher_path.as_str() && node.interactive),
+        "Stages launcher button stays anchored in Void lens strip",
+    );
 
     report_demo_stages(&mut harness)?;
     let project_state = harness.state(desk)?;
     assert_eq!(project_state.active_lens(), StageLens::App);
     let project_report = project_state.ui.inspect(&InspectScreen::default());
-    let scroll_path = DeskNode::LensStrip(LensStripNode::LensTabsScroll).path().format_str();
     let project_tabs: Vec<&str> = project_report
         .nodes
         .iter()
-        .filter(|node| {
-            node.path.as_str().starts_with(strip_prefix.as_str())
-                && node.interactive
-                && node.path.as_str() != scroll_path.as_str()
-        })
+        .filter(|node| node.path.as_str().starts_with(tabs_track_prefix.as_str()) && node.interactive)
         .map(|node| node.text.as_str())
         .collect();
     assert_eq!(
         project_tabs,
         vec!["Pong", "×"],
         "Playable project auto-opens its closable App tab in the center tab bar",
+    );
+    assert!(
+        project_report.nodes.iter().any(|node| node.path.as_str() == launcher_path.as_str() && node.interactive),
+        "Stages launcher button stays anchored in project lens strip",
     );
 
     click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensAppTab).path())?;

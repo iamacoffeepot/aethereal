@@ -32,7 +32,7 @@ impl Desk {
     }
 
     pub fn toggle_stage_paused(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_on_void() {
+        if self.is_on_void() && !self.is_standalone_stage_tab_active() {
             return Ok(());
         }
         self.step_pending.clear();

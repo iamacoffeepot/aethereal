@@ -6,7 +6,7 @@ use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{AgentId, StageId, StageState};
+use aethereal_bloomery_stage::{AgentId, StageId, StageState, StageTabId};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{PickPin, PinSource, PinTarget, PinViewer, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
@@ -79,6 +79,8 @@ pub enum StageLens {
     Empty,
     /// Closable instanced runnable App tab showing the live Board-layer stage beneath its 42px contextual header bar.
     App,
+    /// Closable standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) backed by its own per-tab actor (ADR-0009).
+    StageTab(StageTabId),
     /// Interactive Center Stage Swarm Topology Map (`SwarmStage`).
     Swarm,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
@@ -100,6 +102,26 @@ pub struct AppActionItem {
     pub id: u64,
     /// Short human-readable label rendered inside the quiet hairline action button.
     pub label: Str,
+}
+
+/// View projection for one deployed standalone Stage entry in the `Stages ▾` launcher menu (Bloomery ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployedStageMenuItem {
+    /// Zero-based index into `StageViewerSnapshot::standalone_stages()`.
+    pub id: u64,
+    /// Static human-readable stage label (for example `"Pong"` or `"Particle Sandbox"`).
+    pub label: Str,
+}
+
+/// View projection for one open closable standalone Stage tab inside the center tab strip (Bloomery ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStageTabItem {
+    /// Monotonic `StageTabId.0` identifying this independent stage actor instance.
+    pub id: u64,
+    /// Tab title (disambiguated with `" 2"`, `" 3"` when multiple instances of the same stage are open).
+    pub label: Str,
+    /// Whether this standalone stage tab is currently focused in the center well.
+    pub active: bool,
 }
 
 /// Active content tab inside the generalized right-side Studio Drawer (`:desk/queue_drawer:`).

@@ -72,11 +72,12 @@ pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 pub use viewer::{
     AssetBundleKind, BuiltinViewer, FileExtension, MAX_ASSET_BUNDLE_KIND_BYTES, MAX_FILE_EXTENSION_BYTES,
     MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES,
-    MAX_VIEWER_STATE_BYTES, OfferViewers, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
+    MAX_VIEWER_STATE_BYTES, OfferViewers, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
     ProbeActiveViewerPin, ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
-    StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewer,
-    SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope,
-    ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetRef, ViewersOffered,
+    StageTabId, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
+    SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry,
+    ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
+    ViewerTargetRef, ViewersOffered,
 };
 
 use aethereal_actor::{
@@ -1270,7 +1271,11 @@ impl StageBus {
                 return Ok(());
             }
             self.unbound_stages.retain(|item| item.actor.id() != who.id() && item.path != actor_path);
-            self.unbound_stages.push(UnboundStageActor { path: actor_path, actor: who });
+            self.unbound_stages.push(UnboundStageActor { path: actor_path.clone(), actor: who });
+            if !self.viewer_bridges.references().is_empty() {
+                turn.to(&self.viewer_bridges)
+                    .send(&StageViewerEvent::StageAttached { actor: who, path: actor_path })?;
+            }
         }
         turn.to(who).send(&StageControl::SetActive(false))?;
         turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
@@ -1512,6 +1517,14 @@ impl StageBus {
                     path: attached.path.clone(),
                 })?;
             }
+            for unbound in &self.unbound_stages {
+                turn.to(who)
+                    .send(&StageViewerEvent::StageAttached { actor: unbound.actor, path: unbound.path.clone() })?;
+            }
+            for (path, report) in &self.pending_reports {
+                turn.to(who)
+                    .send(&StageViewerEvent::StageStateReported { path: path.clone(), report: report.clone() })?;
+            }
         }
         Ok(())
     }
@@ -1688,7 +1701,10 @@ impl StageBus {
         if let Some(&project) = self.actor_bindings.get(&actor_path) {
             return self.apply_guest_report(project, report, turn);
         }
-        self.pending_reports.insert(actor_path, report);
+        self.pending_reports.insert(actor_path.clone(), report.clone());
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageStateReported { path: actor_path, report })?;
+        }
         Ok(())
     }
 
@@ -1897,6 +1913,9 @@ impl StageBus {
         for removed in removed_paths {
             self.actor_bindings.remove(&removed);
             self.pending_reports.remove(&removed);
+            if !self.viewer_bridges.references().is_empty() {
+                turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageDetached { path: removed })?;
+            }
         }
         let dead_offer_paths: Vec<ActorPath> = self
             .pending_tool_offers
