@@ -64,7 +64,7 @@ pub enum BaseFreshness {
     Fresh,
     /// The bundle was built with another guest ABI than this binary's: guests built over it do not run here.
     AbiMismatch { bundle: AbiStamp, host: AbiStamp },
-    /// The bundle's sidecar is missing or records no complete `[abi]`, and there is no source directory to compare.
+    /// The bundle's sidecar is missing or records no whole `guest_abi_hash`, and there is no source directory to compare.
     MissingAbiMetadata,
     /// One or more workspace crates differ from (or are newer than) the bundle.
     Stale {

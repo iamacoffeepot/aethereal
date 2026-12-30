@@ -231,8 +231,8 @@ impl BaseFreshnessChecker {
             Some(BaseFreshness::MissingAbiMetadata) => turn.log(
                 Level::Warn,
                 format_args!(
-                    "Sabi base bundle `{}` records no guest ABI (no complete [abi] in its .sources.toml sidecar), so it \
-                     cannot be checked against this bloomery binary; run `cargo xtask pack-sabi-base` to refresh",
+                    "Sabi base bundle `{}` records no guest ABI (no whole guest_abi_hash under [abi] in its \
+                     .sources.toml sidecar), so it cannot be checked against this bloomery binary; run `cargo xtask pack-sabi-base` to refresh",
                     self.bundle_path,
                 ),
             ),
