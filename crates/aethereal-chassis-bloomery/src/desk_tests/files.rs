@@ -1,0 +1,639 @@
+//! End-to-end `UiSandbox`, `Journal`/`BranchView`, and native `SourceTools` (`search_tree` + `diff_branch`) tests
+//! for Desk's redesigned file flow:
+//! 1. Multi-file instanced Center tabs (no replacement, deduplication, neighbor focus on close, per-project isolation).
+//! 2. Scrollable `min_width` Center tab strip (`lens_tabs_scroll`) preserving readable widths with 10+ open file tabs.
+//! 3. `Tree | Search | Changed` modes (collapsible folder tree with small-project auto-expand vs collapsed `Void`,
+//!    project-wide literal & regex `search_tree` opening/jumping to exact lines, and `Changed` branch diffs).
+//! 4. Code-to-Chat `+` line pinning in `FileStage` attaching `path:line` + code snippet to the Chat composer.
+//! 5. Strict 4-theme (`Sumi`, `Obsidian`, `Kuro`, `Washi`) `Screen::inspect` layout/contrast verification.
+
+use super::{key, report_demo_stages, run};
+use crate::Desk;
+use crate::runtime::SourceTools;
+use crate::tests::{Bench, BenchRendererSettings, BenchWindowsSettings, TestHost, desk_of};
+use aethereal_acp::Acp;
+use aethereal_actor::{ActorRef, Answered, Prepare, Render, Services, Tick};
+use aethereal_bloomery_acp::AcpSessions;
+use aethereal_bloomery_desk::{
+    DeskNode, DrawerTab, FileStageNode, FilesPaneNode, FilesPanelMode, LensStripNode, ProjectsSidebarNode,
+    RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
+};
+use aethereal_bloomery_journal::memory::Memory;
+use aethereal_bloomery_journal::{
+    Append, Appended, Batch, Blob, Cause, GetHead, Head, HeadIs, Journal, Ref, Symbol, Vault,
+};
+use aethereal_bloomery_program::Driver;
+use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
+use aethereal_bloomery_stage::{ProjectId, StageBus, StageId};
+use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
+use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView};
+use aethereal_chassis_headless::guest::Runtime;
+use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
+use aethereal_library::Library;
+use aethereal_mcp::Mcp;
+use aethereal_process::Processes;
+use aethereal_render::Renderer;
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
+use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
+use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Toolbox, Tools};
+use aethereal_ui::{InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected};
+use aethereal_window::{ControlsPlacement, KeyEvent, Windows};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+fn inspect(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<ScreenInspected, Unheard> {
+    Ok(harness.state(desk)?.ui.inspect(&InspectScreen::default()))
+}
+
+fn send_sandbox(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    action: SandboxAction,
+) -> Result<aethereal_ui::SandboxInputApplied, Unheard> {
+    let asked = harness.ask(desk, &SandboxInput { action })?;
+    let Answered::Yes(applied) = harness.answer(asked)? else {
+        return Err(Unheard::Program(String::from("SandboxInput unanswered")));
+    };
+    run(harness, 2);
+    Ok(applied)
+}
+
+fn click_path(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, path: &str) -> Result<(), Unheard> {
+    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: Str::copy_str(path) })?;
+    assert!(applied.applied, "expected click on `{path}` to apply");
+    Ok(())
+}
+
+fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: DeskNode) -> Result<(), Unheard> {
+    click_path(harness, desk, node.path().format_str().as_str())
+}
+
+fn type_into_node(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    node: DeskNode,
+    value: &str,
+) -> Result<(), Unheard> {
+    click_desk_node(harness, desk, node)?;
+    let applied = send_sandbox(harness, desk, SandboxAction::TypeText { text: Str::copy_str(value) })?;
+    assert!(applied.applied, "expected TypeText `{value}` to apply");
+    Ok(())
+}
+
+fn click_button_containing(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    prefix: &str,
+    label_substr: &str,
+) -> Result<String, Unheard> {
+    let report = inspect(harness, desk)?;
+    let matched = report
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.path.starts_with(prefix) && node.interactive && !node.is_scroll && node.text.contains(label_substr)
+        })
+        .max_by_key(|node| node.path.len())
+        .map(|node| node.path.clone());
+    let Some(text_path) = matched else {
+        let preview: Vec<_> = report
+            .nodes
+            .iter()
+            .filter(|n| n.path.starts_with(prefix) && !n.text.is_empty())
+            .map(|n| format!("{}={:?}", n.path, n.text))
+            .collect();
+        return Err(Unheard::Program(format!(
+            "no node under `{prefix}` containing `{label_substr}`; candidates: {preview:?}"
+        )));
+    };
+    let applied = send_sandbox(harness, desk, SandboxAction::ClickPath { path: text_path.clone() })?;
+    assert!(applied.applied, "click on `{text_path}` (`{label_substr}`) did not apply");
+    Ok(text_path.to_string())
+}
+
+fn assert_clean_audit(report: &ScreenInspected, label: &str) {
+    let errors: Vec<_> = report.findings.iter().filter(|finding| finding.severity == LayoutSeverity::Error).collect();
+    assert!(errors.is_empty(), "{label}: expected zero Screen::inspect errors, got: {errors:?}");
+    let blends: Vec<_> =
+        report.findings.iter().filter(|finding| finding.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
+    assert!(blends.is_empty(), "{label}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
+}
+
+fn audit_all_four_themes(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, label: &str) -> Result<(), Unheard> {
+    let themes = [
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
+    ];
+    for (theme_name, theme_btn) in themes {
+        click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+        click_desk_node(harness, desk, DeskNode::settings(theme_btn))?;
+        key(
+            harness,
+            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+        )?;
+        run(harness, 2);
+        let report = inspect(harness, desk)?;
+        assert_clean_audit(&report, &format!("{theme_name} ({label})"));
+    }
+    Ok(())
+}
+
+fn program_with_source_tools(with_guests: bool) -> Result<Harness<Bench>, Unheard> {
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let mut builder = Bench::program().with_cycle::<(Tick, Prepare, Render)>().with_engine(settings);
+    if with_guests {
+        builder = builder.with_guests(Arc::new(Runtime::default()));
+    }
+    let built = builder
+        .root_with::<Windows>(BenchWindowsSettings { controls: ControlsPlacement::Right })
+        .root_with::<Renderer>(BenchRendererSettings { real_gpu: false })
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<aethereal_files::Files>()
+        .root::<Library>()
+        .root::<Driver>()
+        .root::<Reactors>()
+        .root::<Processes>()
+        .root::<Acp>()
+        .root::<Mcp>()
+        .root::<AcpSessions>()
+        .root::<StageBus>()
+        .root::<Toolbox<(SourceTools,), Tools>>()
+        .root::<TestHost>()
+        .draws::<(TestHost,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+
+    let mut harness = Harness::over(built)?;
+    let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 4);
+
+    Ok(harness)
+}
+
+enum BuildDir {
+    File(Vec<u8>),
+    Dir(BTreeMap<String, Self>),
+}
+
+fn stage_dir_recursive(batch: &mut Batch, entries: &BTreeMap<String, BuildDir>) -> Ref<Tree> {
+    let mut tree_entries = BTreeMap::new();
+    for (name, child) in entries {
+        let key = Name::parse(name.as_str()).expect("valid tree name");
+        match child {
+            BuildDir::File(bytes) => {
+                let blob_ref = batch.stage(&Blob(bytes.clone())).expect("stage file blob");
+                tree_entries.insert(key, Node::File(blob_ref));
+            }
+            BuildDir::Dir(sub) => {
+                let sub_ref = stage_dir_recursive(batch, sub);
+                tree_entries.insert(key, Node::Directory(sub_ref));
+            }
+        }
+    }
+    batch.stage(&Tree { entries: tree_entries }).expect("stage tree")
+}
+
+fn commit_branch_files(
+    harness: &mut Harness<Bench>,
+    branch: &str,
+    files: &[(&str, &str)],
+) -> Result<Ref<Tree>, Unheard> {
+    let mut root_map: BTreeMap<String, BuildDir> = BTreeMap::new();
+    for (path, content) in files {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut cursor = &mut root_map;
+        for (idx, seg) in parts.iter().enumerate() {
+            if idx + 1 == parts.len() {
+                cursor.insert(String::from(*seg), BuildDir::File(content.as_bytes().to_vec()));
+            } else {
+                let entry = cursor.entry(String::from(*seg)).or_insert_with(|| BuildDir::Dir(BTreeMap::new()));
+                let BuildDir::Dir(sub) = entry else {
+                    panic!("path conflict at {seg}");
+                };
+                cursor = sub;
+            }
+        }
+    }
+
+    let mut batch = Batch::new();
+    let tree_ref = stage_dir_recursive(&mut batch, &root_map);
+    let commit = Commit {
+        tree: tree_ref,
+        parents: Vec::new(),
+        message: text!("seed {branch}"),
+        author: Some(Str::from_static("test")),
+    };
+    let commit_ref = batch.stage(&commit).expect("stage commit");
+    let sym = Symbol::parse(branch).expect("valid branch symbol");
+    batch.event(&Head::<Commit>::new(sym).move_to(commit_ref).into_event(), Cause::Seed).expect("stage head move");
+
+    let journal = harness.root::<Journal>();
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("journal GetHead unanswered")));
+    };
+    let encoded = harness.put(to_bytes(&batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: encoded })?;
+    assert!(matches!(harness.answer(append_ask)?, Answered::Yes(Appended::Committed { .. })));
+    run(harness, 2);
+
+    Ok(tree_ref)
+}
+
+#[test]
+fn source_tools_accepts_direct_search_tree_input_over_vault() -> Result<(), Unheard> {
+    // Catches `SourceTools` refusing Desk's direct `SearchTreeInput` payload on the `"search_tree"` tool seam.
+    let mut harness = program_with_source_tools(false)?;
+    let tree = commit_branch_files(
+        &mut harness,
+        "project/1",
+        &[
+            ("Cargo.toml", "[package]\nname = \"slides\"\n"),
+            ("src/slide_deck.rs", "pub fn render_attention_slide() {\n    let tokens = 42;\n}\n"),
+            ("README.md", "# How LLMs Work\nAttention is all you need.\n"),
+        ],
+    )?;
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(Sheets { revision, tools: sheets }) = harness.answer(listed)? else {
+        return Err(Unheard::Program(String::from("ListTools unanswered")));
+    };
+    assert!(sheets.iter().any(|s| s.name.as_str() == "search_tree"), "SourceTools must offer search_tree");
+
+    let input = SearchTreeInput {
+        tree,
+        query: Str::from_static("attention"),
+        path: None,
+        glob: None,
+        regex: Some(false),
+        case_insensitive: Some(true),
+        context_lines: Some(0),
+        max_matches: Some(200),
+    };
+    let payload = harness.put(to_bytes(&input).expect("encode SearchTreeInput"))?;
+    let ask = harness.ask(
+        tools,
+        &CallTool { tool: Str::from_static("search_tree"), revision, input: payload, caller: Caller::Owner },
+    )?;
+    run(&mut harness, 3);
+    let Answered::Yes(Called::Output(bytes)) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("search_tree direct call did not return Output")));
+    };
+    let raw = harness.read(&bytes).expect("search_tree bytes readable");
+    let output = from_bytes::<SearchTreeOutput>(raw, &mut Budget::new(1 << 20)).expect("decode SearchTreeOutput");
+    assert_eq!(output.matches.len(), 2, "must find literal matches across both README.md and src/slide_deck.rs");
+    assert!(output.matches.iter().any(|m| m.path.as_str() == "README.md" && m.line == 2));
+    assert!(output.matches.iter().any(|m| m.path.as_str() == "src/slide_deck.rs" && m.line == 1));
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+fn mount_branch_view(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    use crate::runtime::ACTIVE_REACTORS;
+    use crate::runtime::release::bundled_views_wasm;
+    use aethereal_bloomery_reactor::{ReactorSet, ViewRef};
+
+    let journal = harness.root::<Journal>();
+    let reactors_actor = harness.root::<Reactors>();
+    let views_bytes = bundled_views_wasm().expect("bundled genesis views wasm");
+    let mut setup_batch = Batch::new();
+    let bundle = setup_batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm blob");
+    let mut reactors = ReactorSet::default();
+    reactors.views.insert(BranchView::NAME, ViewRef { bundle, name: BranchView::NAME });
+    let reactors_ref = setup_batch.stage(&reactors).expect("stage ReactorSet");
+    setup_batch.event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("journal GetHead unanswered")));
+    };
+    let encoded = harness.put(to_bytes(&setup_batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: encoded })?;
+    assert!(matches!(harness.answer(append_ask)?, Answered::Yes(Appended::Committed { .. })));
+
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&BranchQuery::All).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: BranchView::NAME, query })?;
+        Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+    })?;
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+fn wait_for_branch_heads(harness: &mut Harness<Bench>, required: &[&str]) -> Result<(), Unheard> {
+    let reactors_actor = harness.root::<Reactors>();
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&BranchQuery::All).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: BranchView::NAME, query })?;
+        let Answered::Yes(ViewQueried::Answer { payload, .. }) = h.answer(ask)? else {
+            return Ok(None);
+        };
+        let Some(raw) = h.read(&payload) else {
+            return Ok(None);
+        };
+        let Ok(snapshot) = from_bytes::<BranchSnapshot>(raw, &mut Budget::new(1 << 20)) else {
+            return Ok(None);
+        };
+        let ready = required.iter().all(|name| snapshot.heads.iter().any(|head| head.head.as_str() == *name));
+        Ok(ready.then_some(()))
+    })
+}
+
+#[cfg(feature = "bundled")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end multi-file tabs, Tree/Search/Changed, and line-pinning UI scenario"
+)]
+#[test]
+fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(), Unheard> {
+    // Catches single-file replacement regressions, duplicate tabs on re-open, wrong neighbor focus on close,
+    // broken per-project tab isolation, broken Tree auto-expand vs Void collapsed root, broken project-wide
+    // literal/regex `search_tree` line jump, broken Changed diff tabs, or broken `+` line-to-chat pinning.
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // Seed Void (`engine/main` & `engine/deployed`) with a nested workspace tree, and Project 1 with a small tree.
+    let _ = commit_branch_files(
+        &mut harness,
+        "engine/main",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/core\"]\n"),
+            ("README.md", "# Aethereal\nEngine workspace root.\n"),
+            ("crates/core/lib.rs", "pub fn engine_boot() {}\n"),
+        ],
+    )?;
+    let _ = commit_branch_files(
+        &mut harness,
+        "engine/deployed",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/core\"]\n"),
+            ("README.md", "# Aethereal\nEngine workspace root.\n"),
+            ("crates/core/lib.rs", "pub fn engine_boot() {}\n"),
+        ],
+    )?;
+    let _ = commit_branch_files(
+        &mut harness,
+        "project/1",
+        &[
+            ("Cargo.toml", "[package]\nname = \"how-llms-work\"\nversion = \"0.1.0\"\n"),
+            ("README.md", "# How LLMs Work\n\nSelf-attention layers route context across tokens.\n"),
+            (
+                "src/slide_deck.rs",
+                "pub fn render_title_slide() {}\n\npub fn render_attention_map(heads: u32) -> u32 {\n    heads * 64\n}\n",
+            ),
+            ("src/theme.rs", "pub const ACCENT_HEX: &str = \"#d67a93\";\n"),
+        ],
+    )?;
+    wait_for_branch_heads(&mut harness, &["engine/main", "engine/deployed", "project/1"])?;
+    run(&mut harness, 4);
+
+    // 1. Switch to Void and open Files -> root tree stays cleanly collapsed (`crates` is NOT auto-expanded).
+    let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Void")?;
+    run(&mut harness, 3);
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+    assert!(harness.state(desk)?.is_on_void());
+    assert!(!harness.state(desk)?.is_tree_dir_expanded("crates"), "Void must keep giant host trees collapsed at root");
+
+    // Open Cargo.toml on Void so we can verify per-project tab isolation when switching to Project 1.
+    let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "Cargo.toml")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 1);
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("Cargo.toml"));
+
+    // 2. Switch to Project 1 -> Void's Cargo.toml tab is isolated; Project 1 auto-expands its small tree (`<= 30`).
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    run(&mut harness, 6);
+    assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Project(ProjectId::new(1)));
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 0, "Project 1 starts with zero open file tabs");
+    assert!(harness.state(desk)?.is_tree_dir_expanded("src"), "Small user project (<= 30 entries) must auto-expand");
+
+    // Collapse `src` folder and confirm nested `slide_deck.rs` disappears, then re-expand `src`.
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "src")?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_tree_dir_expanded("src"), "clicking expanded folder collapses it");
+    assert!(!harness.state(desk)?.file_tree_rows().iter().any(|r| r.label.as_str() == "slide_deck.rs"));
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "src")?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_tree_dir_expanded("src"), "clicking collapsed folder re-expands it");
+    assert!(harness.state(desk)?.file_tree_rows().iter().any(|r| r.label.as_str() == "slide_deck.rs"));
+
+    // 3. Open 3 different files -> creates 3 distinct instanced tabs without replacing earlier ones!
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "Cargo.toml")?;
+    run(&mut harness, 4);
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "slide_deck.rs")?;
+    run(&mut harness, 4);
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "README.md")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 3, "opening 3 files must create 3 distinct tabs");
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("README.md"));
+    assert!(harness.state(desk)?.show_file_markdown_rendered(), "Markdown tab defaults to Rendered view");
+
+    // Clicking an already-open file (`Cargo.toml`) focuses its existing tab without duplicating!
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "Cargo.toml")?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 3, "re-opening Cargo.toml must never duplicate tab");
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("Cargo.toml"));
+
+    // 4. Switch to `Search` mode -> run real native literal & regex `search_tree` over Vault!
+    let mode_prefix = DeskNode::files(FilesPaneNode::FilesModeSegment).path().format_str();
+    click_button_containing(&mut harness, desk, mode_prefix.as_str(), "Search")?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.files_panel_mode(), FilesPanelMode::Search);
+
+    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::ProjectSearchInput), "attention")?;
+    run(&mut harness, 6);
+    assert_eq!(
+        harness.state(desk)?.project_search_match_count(),
+        2,
+        "native search_tree must return matches across README.md and src/slide_deck.rs",
+    );
+
+    // Enable regex (`.*`) and run regex query `fn\s+render_\w+`.
+    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::ProjectSearchClearBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::files(FilesPaneNode::ProjectSearchRegexBtn))?;
+    assert!(harness.state(desk)?.project_search_regex_enabled());
+    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::ProjectSearchInput), r"fn\s+render_\w+")?;
+    run(&mut harness, 6);
+    assert_eq!(
+        harness.state(desk)?.project_search_match_count(),
+        2,
+        "regex search_tree must find both render_title_slide and render_attention_map",
+    );
+
+    // Click line 3 match (`L3`) -> focuses existing `src/slide_deck.rs` tab and highlights line 3!
+    let results_prefix = DeskNode::files(FilesPaneNode::ProjectSearchResultsList).path().format_str();
+    click_button_containing(&mut harness, desk, results_prefix.as_str(), "L3")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("src/slide_deck.rs"));
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 3, "clicking search hit focuses existing tab");
+    assert!(
+        harness.state(desk)?.file_line_items().iter().any(|line| line.number == 3 && line.active_match),
+        "line 3 must be highlighted as active_match after jumping from Search",
+    );
+
+    // 5. Click `+` on a code line in FileStage -> pins file+line+snippet into active project's Chat composer!
+    let file_scroll_prefix = DeskNode::FileStage(FileStageNode::FileStageScroll).path().format_str();
+    click_button_containing(&mut harness, desk, file_scroll_prefix.as_str(), "+")?;
+    run(&mut harness, 3);
+    let pinned_state = harness.state(desk)?;
+    assert_eq!(pinned_state.drawer_tab, DrawerTab::Chat, "pinning a file line reveals Chat composer");
+    assert!(!pinned_state.pins.is_empty(), "clicking + must attach a pin to Desk::pins");
+    assert!(
+        pinned_state.state.draft().contains(":file/src/slide_deck.rs:L"),
+        "composer draft must contain pinned `:file/src/slide_deck.rs:L<num>:` token, got: {:?}",
+        pinned_state.state.draft(),
+    );
+    assert!(
+        pinned_state.pins[0].source.as_ref().is_some_and(|s| s.file.as_str() == "src/slide_deck.rs"),
+        "pin must carry typed ElementSource file path",
+    );
+
+    // 6. Switch back to Files -> `Changed` mode computes diff vs. engine/main and opens an instanced diff tab!
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    click_button_containing(&mut harness, desk, mode_prefix.as_str(), "Changed")?;
+    run(&mut harness, 6);
+    assert_eq!(harness.state(desk)?.files_panel_mode(), FilesPanelMode::Changed);
+    assert!(harness.state(desk)?.file_diff_vs_main_active());
+    assert!(!harness.state(desk)?.file_diff_entries().is_empty(), "Changed mode must list project/1 diffs vs main");
+    let diff_prefix = DeskNode::files(FilesPaneNode::FilesDiffList).path().format_str();
+    click_button_containing(&mut harness, desk, diff_prefix.as_str(), "slide_deck.rs")?;
+    run(&mut harness, 3);
+    assert_eq!(
+        harness.state(desk)?.open_file_tab_count(),
+        4,
+        "opening a Changed diff tab appends without replacing open normal file tabs",
+    );
+
+    // 7. Close the active tab -> focuses adjacent neighbor cleanly!
+    let tabs_prefix = DeskNode::LensStrip(LensStripNode::LensFileTabsRow).path().format_str();
+    let report_before_close = inspect(&mut harness, desk)?;
+    let close_buttons: Vec<_> = report_before_close
+        .nodes
+        .iter()
+        .filter(|n| n.path.starts_with(tabs_prefix.as_str()) && n.interactive && !n.is_scroll && n.text == "×")
+        .map(|n| n.path.clone())
+        .collect();
+    assert_eq!(close_buttons.len(), 4, "all 4 open file tabs must render closable × buttons");
+    click_path(&mut harness, desk, close_buttons[3].as_str())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 3);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::File, "closing active tab focuses neighbor file tab");
+
+    // 8. Switch back to Void -> Void's Cargo.toml tab is preserved intact!
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Void")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 1, "Void's open file tab must be restored");
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("Cargo.toml"));
+
+    // Switch back to Project 1 -> all 3 Project 1 file tabs are preserved intact!
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Pong")?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 3, "Project 1's 3 open file tabs must be restored");
+
+    audit_all_four_themes(&mut harness, desk, "multi-file tabs + Tree/Search/Changed + FileStage")?;
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn scrollable_center_tab_bar_preserves_min_width_with_ten_open_file_tabs() -> Result<(), Unheard> {
+    // Catches center file tabs shrinking below readable `min_width` (104px) or triggering layout overflow/clipping
+    // errors when 10 file tabs are opened simultaneously across all 4 themes.
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    let mut files: Vec<(String, String)> = Vec::new();
+    for idx in 1..=10 {
+        files.push((format!("module_{idx:02}.rs"), format!("pub fn step_{idx:02}() -> u32 {{ {idx} }}\n")));
+    }
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    let _ = commit_branch_files(&mut harness, "project/1", &refs)?;
+    let _ = commit_branch_files(&mut harness, "engine/main", &refs)?;
+    wait_for_branch_heads(&mut harness, &["project/1", "engine/main"])?;
+    run(&mut harness, 4);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 6);
+
+    let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
+    for idx in 1..=10 {
+        let name = format!("module_{idx:02}.rs");
+        click_button_containing(&mut harness, desk, tree_prefix.as_str(), name.as_str())?;
+        run(&mut harness, 3);
+    }
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 10, "all 10 distinct files must open as separate tabs");
+
+    let report = inspect(&mut harness, desk)?;
+    let scroll_path = DeskNode::LensStrip(LensStripNode::LensTabsScroll).path().format_str();
+    assert!(
+        report.nodes.iter().any(|n| n.path == scroll_path),
+        "instanced center tabs must mount inside horizontal Scroll (`lens_tabs_scroll`)",
+    );
+
+    let game_tab_path = DeskNode::LensStrip(LensStripNode::LensGameTab).path().format_str();
+    let game_tab = report.nodes.iter().find(|n| n.path == game_tab_path).expect("primary Canvas/Stage tab laid out");
+    assert!(game_tab.rect.width() >= 48.0, "primary Canvas/Stage tab must remain pinned and readable");
+
+    // Verify `lens_tabs_track` expands beyond the scroll viewport width so 10 tabs scroll horizontally at >= 104px each.
+    let scroll_node = report.nodes.iter().find(|n| n.path == scroll_path).expect("lens_tabs_scroll laid out");
+    let track_path = DeskNode::LensStrip(LensStripNode::LensTabsTrack).path().format_str();
+    let track_node = report.nodes.iter().find(|n| n.path == track_path).expect("lens_tabs_track laid out");
+    assert!(
+        track_node.rect.width() >= 10.0 * 104.0,
+        "10 instanced tabs must total at least 1040px wide inside track (got {}px, viewport {}px)",
+        track_node.rect.width(),
+        scroll_node.rect.width(),
+    );
+    assert!(
+        track_node.rect.width() > scroll_node.rect.width(),
+        "track ({}px) must exceed viewport ({}px) so horizontal Scroll engages instead of crushing tabs",
+        track_node.rect.width(),
+        scroll_node.rect.width(),
+    );
+
+    // Every interactive file tab button inside `lens_file_tabs_row` keeps readable width (>= 72px label button inside
+    // its >= 104px shell + 22px close button), and `Keeps::End` keeps the newest tab (`module_10.rs`) scrolled into view.
+    let row_prefix = DeskNode::LensStrip(LensStripNode::LensFileTabsRow).path().format_str();
+    let file_tab_buttons: Vec<_> = report
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.path.starts_with(row_prefix.as_str()) && n.interactive && !n.is_scroll && n.text.starts_with("module_")
+        })
+        .collect();
+    assert!(!file_tab_buttons.is_empty(), "visible file tabs must mount inside lens_file_tabs_row");
+    assert!(
+        file_tab_buttons.iter().any(|n| n.text.contains("module_10.rs")),
+        "Keeps::End must keep the newest 10th file tab visible at the end of the scrollable strip",
+    );
+    for btn in &file_tab_buttons {
+        assert!(
+            btn.rect.width() >= 72.0,
+            "file tab `{}` button crushed to {}px — min_width: 104px must preserve readable tab labels",
+            btn.text,
+            btn.rect.width(),
+        );
+    }
+
+    audit_all_four_themes(&mut harness, desk, "10 open file tabs in scrollable min_width center tab strip")?;
+    Ok(())
+}

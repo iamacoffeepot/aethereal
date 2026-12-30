@@ -2,8 +2,8 @@
 //! and Files `Diff vs. main` branch switcher state and `#[aethereal_ui::events]` handlers (Bloomery ADR-0006 Phase 2B).
 
 use crate::Desk;
-use crate::desk_state::{OpenFile, OpenSwarmTarget, ProjectSwarmTabs};
-use crate::items::{DrawerTab, StageLens};
+use crate::desk_state::{OpenSwarmTarget, ProjectSwarmTabs};
+use crate::items::{DrawerTab, StageLens, format_search_file_path};
 use crate::live::{DeskArtifactRead, DeskToolCall};
 use crate::review::OpenSwarmReview;
 use aethereal_actor::{Answered, Fault, Turn, path};
@@ -962,12 +962,17 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
 
-    /// Toggles `Diff vs. main` in the `Files` tab header (read-only, never mutates `engine/main`).
+    /// Toggles `Changed` mode in the `Files` panel (read-only, never mutates `engine/main`).
     pub fn toggle_file_diff_vs_main(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.file_can_diff_vs_main() {
             return Ok(());
         }
-        let next = !self.drawer_cache.swarm.file_diff_vs_main;
+        let next = self.files_panel_mode != crate::FilesPanelMode::Changed;
+        self.files_panel_mode = if next {
+            crate::FilesPanelMode::Changed
+        } else {
+            crate::FilesPanelMode::Tree
+        };
         self.drawer_cache.swarm.file_diff_vs_main = next;
         if next {
             self.request_branch_diff(turn)?;
@@ -977,22 +982,17 @@ impl Desk {
         Ok(())
     }
 
-    /// Opens one changed file from the read-only `Files` `Diff vs. main` list in the Center `FileStage` viewer.
+    /// Opens one changed file from the read-only `Files` `Changed` list as an instanced diff tab in `FileStage`.
     pub fn open_file_diff_entry(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
         let index = usize::try_from(key).unwrap_or(usize::MAX);
-        let Some(diff) = &self.drawer_cache.swarm.file_branch_diff else {
+        let found = self.drawer_cache.swarm.file_branch_diff.as_ref().and_then(|diff| {
+            diff.files.get(index).map(|file| (file.path.clone(), diff.base.clone(), file.diff_lines.clone()))
+        });
+        let Some((path, base, lines)) = found else {
             return Ok(());
         };
-        let Some(file) = diff.files.get(index) else {
-            return Ok(());
-        };
-        let label = text!("{} (diff vs. {})", file.path.as_str(), diff.base.as_str());
-        self.file_open = OpenFile::Open(label);
-        self.file_open_lines = file.diff_lines.clone();
-        self.file_markdown_rendered = false;
-        self.refresh_file_view_cache();
-        self.set_active_lens(StageLens::File, turn)?;
-        self.sync_stage_rect(turn)
+        let branch = self.file_branch.clone();
+        self.open_file_tab_with_lines(branch, path, lines, None, crate::OpenFileDiffMode::DiffVs { base }, turn)
     }
 }
 
@@ -2049,10 +2049,10 @@ impl Desk {
         !self.file_branch.is_empty() && self.file_branch.as_str() != "engine/main"
     }
 
-    /// Whether `Files` is currently displaying the read-only `Diff vs. main` view.
+    /// Whether `Files` is currently displaying the read-only `Changed` view against `engine/main`.
     #[must_use]
     pub fn file_diff_vs_main_active(&self) -> bool {
-        self.drawer_cache.swarm.file_diff_vs_main && self.file_can_diff_vs_main()
+        self.files_panel_mode == crate::FilesPanelMode::Changed && self.file_can_diff_vs_main()
     }
 
     /// Changed files returned by read-only `diff_branch` against `engine/main`.
@@ -2072,7 +2072,7 @@ impl Desk {
                 };
                 FileDiffEntryItem {
                     key: u64::try_from(idx).unwrap_or(0),
-                    path: file.path.clone(),
+                    path: format_search_file_path(file.path.as_str()),
                     badge: Str::from_static(file.status.badge()),
                     tone,
                     stats_label: text!("+{} -{}", file.added_lines, file.removed_lines),
@@ -2106,9 +2106,17 @@ impl Desk {
         self.file_branch = branch_name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.drawer_cache.file_tree.clear();
+        self.drawer_cache.project_search.clear_results();
         self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
-        self.drawer_cache.swarm.file_diff_vs_main = self.file_can_diff_vs_main();
+        let can_diff = self.file_can_diff_vs_main();
+        self.files_panel_mode = if can_diff {
+            crate::FilesPanelMode::Changed
+        } else {
+            crate::FilesPanelMode::Tree
+        };
+        self.drawer_cache.swarm.file_diff_vs_main = can_diff;
         self.drawer_cache.swarm.file_branch_diff = None;
         self.drawer_cache.swarm.file_diff_status = text!("Loading diff for {}…", branch_name.as_str());
 

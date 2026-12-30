@@ -168,6 +168,45 @@ pub struct FileEntryRow {
     pub icon_colour: Colour,
 }
 
+/// View projection for one instanced closable file tab inside the scrollable Center Stage lens strip.
+#[derive(Debug, Clone)]
+pub struct OpenFileTabItem {
+    pub id: u64,
+    pub label: Str,
+    pub active: bool,
+    pub icon: SvgSource,
+    pub icon_colour: Colour,
+}
+
+/// View projection for one collapsible tree or filename-filtered row inside the Files `Tree` mode.
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "flat declarative view! projection item")]
+pub struct FileTreeRow {
+    pub index: u64,
+    pub label: Str,
+    pub indent_pixels: f32,
+    pub is_dir: bool,
+    pub expanded: bool,
+    pub show_file_spacer: bool,
+    pub active: bool,
+    pub icon: SvgSource,
+    pub icon_colour: Colour,
+}
+
+/// View projection for one grouped file header or clickable match row inside the Files `Search` mode.
+#[derive(Debug, Clone)]
+pub struct ProjectSearchResultRow {
+    pub key: u64,
+    pub is_file_header: bool,
+    pub file_label: Str,
+    pub match_count_label: Str,
+    pub icon: SvgSource,
+    pub icon_colour: Colour,
+    pub line_label: Str,
+    pub snippet: Str,
+    pub active: bool,
+}
+
 /// View projection for one mounted cross-branch link row in the Files pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLinkRow {
@@ -635,9 +674,15 @@ pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
             let detail = element.detail.clone();
             (title, detail)
         }
-        PinTarget::Spot => {
-            (held.pin.label.clone(), text!("Spatial pin at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y))
-        }
+        PinTarget::Spot => held.source.as_ref().map_or_else(
+            || (held.pin.label.clone(), text!("Spatial pin at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y)),
+            |source| {
+                let raw_title = text!("{}:{}", source.file.as_str(), source.line);
+                let title = clamp_chip_label(raw_title.as_str(), 44);
+                let detail = held.snippet.clone().unwrap_or_else(|| held.pin.label.clone());
+                (title, detail)
+            },
+        ),
         PinTarget::Backdrop => {
             (held.pin.label.clone(), text!("Backdrop reference at ({:.0}, {:.0})px", held.pin.at.x, held.pin.at.y))
         }

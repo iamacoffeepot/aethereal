@@ -2,6 +2,7 @@
 //! through the first keys its screen declares, its own, as the window delivers a key that reaches them.
 
 mod chat;
+mod files;
 mod git;
 mod interactions;
 mod invariants;

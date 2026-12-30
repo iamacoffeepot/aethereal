@@ -7,6 +7,7 @@ pub use aethereal_bloomery_desk_ui::highlight::{HighlightTarget, TargetHighlight
 use super::Desk;
 use super::canvas::HoveredInspect;
 use super::xray::short_actor_segment;
+use crate::items::clamp_chip_label;
 use aethereal_bloomery_views::{ElementSource, InspectedElement, PickPin, PinSource, PinTarget, ScreenOf};
 use aethereal_data::{Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
@@ -29,6 +30,7 @@ pub struct HeldPin {
     pub pin: PickPin,
     pub anchor: Anchor,
     pub source: Option<ElementSource>,
+    pub snippet: Option<Str>,
 }
 
 /// The part of `laid` the screen shows: its border box cut to what clips it, none when nothing of it shows.
@@ -96,7 +98,7 @@ impl Desk {
     pub fn drop_spot(&mut self, at: Vec2) {
         let id = self.take_pin_id();
         let pin = PickPin { id, label: text!(":pin_{id}:"), at, target: PinTarget::Spot };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None, snippet: None });
     }
 
     /// Pins a GPU-picked [`HoveredInspect`] target into the composer as a compact chip token with full structured
@@ -126,7 +128,38 @@ impl Desk {
         let id = self.take_pin_id();
         let label = text!(":review/{short_path}:L{line_number}:");
         let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None });
+        let snippet = (!row.text.as_str().trim().is_empty()).then(|| clamp_chip_label(row.text.as_str().trim(), 120));
+        self.hold(HeldPin {
+            pin,
+            anchor: Anchor::Loose,
+            source: Some(ElementSource { file: row.file_path, line: line_number, style: None }),
+            snippet,
+        });
+    }
+
+    /// Pins one code line from the currently open file tab (`:file/<path>:L<num>:`) plus its snippet into the composer.
+    pub fn pin_open_file_line(&mut self, line_number: u64) -> bool {
+        let Some(open_path) = self.file_open.as_deref().map(Str::copy_str) else {
+            return false;
+        };
+        let found = self.drawer_cache.file_line_items.iter().find(|item| item.number == line_number).cloned();
+        let Some(line_item) = found else {
+            return false;
+        };
+        let line_u32 = u32::try_from(line_number).unwrap_or(u32::MAX);
+        let short_path = short_review_path(open_path.as_str());
+        let id = self.take_pin_id();
+        let label = text!(":file/{short_path}:L{line_u32}:");
+        let trimmed = line_item.text.as_str().trim();
+        let snippet = (!trimmed.is_empty()).then(|| clamp_chip_label(trimmed, 120));
+        let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
+        self.hold(HeldPin {
+            pin,
+            anchor: Anchor::Loose,
+            source: Some(ElementSource { file: open_path, line: line_u32, style: None }),
+            snippet,
+        });
+        true
     }
 
     /// Fallback when GPU picking finds nothing under the clicked pixel.
@@ -134,7 +167,7 @@ impl Desk {
         let id = self.take_pin_id();
         let label = text!(":backdrop_{id}:");
         let pin = PickPin { id, label, at, target: PinTarget::Backdrop };
-        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None });
+        self.hold(HeldPin { pin, anchor: Anchor::Loose, source: None, snippet: None });
     }
 
     /// The next pin's number, counted on from the last.
@@ -183,7 +216,7 @@ fn build_hovered_pin(id: u32, at: Vec2, scale: f32, hovered: &HoveredInspect, an
     };
     let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
 
-    HeldPin { pin, anchor, source }
+    HeldPin { pin, anchor, source, snippet: None }
 }
 
 /// Appends `token` cleanly at the end of `draft` with single-space separation so existing `:token:` spans stay intact.
