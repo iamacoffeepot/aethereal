@@ -359,31 +359,6 @@ pub struct ArchivedProjectItem {
     pub title: Str,
 }
 
-/// View projection for one stacked tool-call step row inside a Queue Pane worker card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerStepItem {
-    pub place: u64,
-    pub label: Str,
-    pub status: ToolStatus,
-    pub word: Str,
-}
-
-/// View projection for one in-flight background worker card inside the Queue Pane.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerItem {
-    pub id: u64,
-    pub stage_label: Str,
-    pub intent: Str,
-    pub phase: WorkerPhase,
-    pub failed: bool,
-    pub steps_title: Str,
-    pub steps: Vec<WorkerStepItem>,
-    pub stream_preview: Str,
-    pub has_stream_preview: bool,
-    pub elapsed_label: Str,
-    pub expanded: bool,
-}
-
 /// View projection for one queued patch card inside the Queue Pane.
 #[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -805,17 +780,6 @@ pub fn recording_chip_preview(seq: &RecordedSequence) -> (Str, Str) {
     (title, detail)
 }
 
-/// Concise worker lifecycle phase label.
-pub const fn worker_phase_label(phase: WorkerPhase) -> &'static str {
-    match phase {
-        WorkerPhase::Editing => "Editing",
-        WorkerPhase::Compiling => "Compiling",
-        WorkerPhase::Verifying => "Verifying",
-        WorkerPhase::Done => "Done",
-        WorkerPhase::Failed => "Failed",
-    }
-}
-
 /// Formats a compact queue activity count (`2w · 2r`, `1 working`, `2 ready`, or empty).
 pub fn format_activity_counts(worker_count: usize, patch_count: usize) -> Str {
     match (worker_count, patch_count) {
@@ -844,32 +808,6 @@ pub fn format_search_file_path(path: &str) -> Str {
     let tail_skip = dir_chars.saturating_sub(14);
     let tail: String = dir.chars().skip(tail_skip).collect();
     text!("{file_name} — {head}…{tail}")
-}
-
-/// Formats stacked tool-step rows for one worker card using Bloomery's `ToolStatus` semantics.
-pub fn worker_step_items(job: &WorkerJob) -> Vec<WorkerStepItem> {
-    let source_steps: Vec<Str> = if job.recent_steps.is_empty() && !job.detail.is_empty() {
-        vec![job.detail.clone()]
-    } else {
-        job.recent_steps.clone()
-    };
-    let last_index = source_steps.len().saturating_sub(1);
-    source_steps
-        .into_iter()
-        .enumerate()
-        .map(|(index, label)| {
-            let status = if index < last_index {
-                ToolStatus::Done
-            } else {
-                match job.phase {
-                    WorkerPhase::Done => ToolStatus::Done,
-                    WorkerPhase::Failed => ToolStatus::Failed,
-                    WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying => ToolStatus::Running,
-                }
-            };
-            WorkerStepItem { place: index as u64, label, status, word: Str::from_static(status.word()) }
-        })
-        .collect()
 }
 
 /// The rows of an open tool group's calls; `tool_name` clips them pixel-accurately with `Flow::MiddleEllipsis`.
@@ -933,14 +871,6 @@ pub struct AgentStageTimelineItem {
     pub body: Str,
     pub is_divider: bool,
     pub is_error: bool,
-}
-
-/// One dynamic provider or model option inside the composer config popover.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigOptionItem {
-    pub id: u64,
-    pub label: Str,
-    pub active: bool,
 }
 
 /// One provider choice row inside the composer provider popover, pairing an original monochrome geometric mark

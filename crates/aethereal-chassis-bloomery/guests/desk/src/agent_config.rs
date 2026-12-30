@@ -3,7 +3,7 @@
 
 use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
 use super::items::{
-    ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label,
+    EffortLevel, HistoryAgentItem, ModelSubmenuItem, ProviderOptionItem, StageLens, clamp_chip_label,
 };
 use super::live::DeskModelQuery;
 use super::{Desk, ModelProbeStatus};
@@ -27,16 +27,6 @@ impl Desk {
     #[must_use]
     pub fn available_profiles(&self) -> &[Str] {
         &self.stage_hub.available_profiles
-    }
-
-    #[must_use]
-    pub fn has_available_profiles(&self) -> bool {
-        !self.stage_hub.available_profiles.is_empty()
-    }
-
-    #[must_use]
-    pub fn has_available_models(&self) -> bool {
-        !self.effective_available_models().is_empty()
     }
 
     /// Caches live ACP-reported models for `profile` so new Draft tabs and subsequent sessions keep real provider
@@ -221,17 +211,6 @@ impl Desk {
         format_config_summary(profile.as_str(), model.as_str(), self.effort)
     }
 
-    /// Caption at the top of the composer config popover.
-    #[must_use]
-    pub fn effort_popover_caption(&self) -> Str {
-        let profile = self.effective_profile_name();
-        if profile.is_empty() {
-            Str::from_static("REASONING EFFORT")
-        } else {
-            text!("{} · REASONING EFFORT", provider_display_name(profile.as_str()).as_str().to_ascii_uppercase())
-        }
-    }
-
     #[must_use]
     pub const fn has_pending_config(&self) -> bool {
         self.pending_agent_config.is_queued()
@@ -272,30 +251,6 @@ impl Desk {
             .collect()
     }
 
-    /// Dynamic model options inside the composer config popover (`0` = Provider default, `1..` = effective models).
-    #[must_use]
-    pub fn model_picker_items(&self) -> Vec<ConfigOptionItem> {
-        let models = self.effective_available_models();
-        if models.is_empty() {
-            return Vec::new();
-        }
-        let current = self.effective_model_choice();
-        let mut items = Vec::with_capacity(models.len() + 1);
-        items.push(ConfigOptionItem {
-            id: 0,
-            label: Str::from_static("Provider default"),
-            active: self.selected_model == SessionModelChoice::ProviderDefault && current.as_str().is_none(),
-        });
-        for (idx, model) in models.iter().enumerate() {
-            items.push(ConfigOptionItem {
-                id: u64::try_from(idx + 1).unwrap_or(1),
-                label: model.clone(),
-                active: current.as_str() == Some(model.as_str()),
-            });
-        }
-        items
-    }
-
     /// Selects a provider profile by its picker index. Locked once an agent session has initialized.
     pub fn select_profile_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_active_provider_locked() {
@@ -313,26 +268,6 @@ impl Desk {
         } else {
             self.effective_model_choice()
         };
-        self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
-        self.settle_focus();
-        Ok(())
-    }
-
-    /// Selects a model by its picker index (`0` = provider default, `1..` = `effective_available_models()[id - 1]`).
-    pub fn select_model_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let models = self.effective_available_models();
-        let next_model = if index == 0 {
-            SessionModelChoice::ProviderDefault
-        } else {
-            let Some(idx) = usize::try_from(index.saturating_sub(1)).ok() else {
-                return Ok(());
-            };
-            let Some(model) = models.get(idx).cloned() else {
-                return Ok(());
-            };
-            SessionModelChoice::Explicit(model)
-        };
-        let profile = self.effective_profile_name();
         self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
         self.settle_focus();
         Ok(())
@@ -572,26 +507,6 @@ impl Desk {
         })
     }
 
-    /// Selects reasoning effort (`Low` / `Med` / `High`), updating any suffixed model variant cleanly.
-    pub fn select_effort_level(&mut self, effort: EffortLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.effort = effort;
-        let profile = self.effective_profile_name();
-        let current = self.effective_model_choice();
-        let model = match current.as_str() {
-            Some(raw) => {
-                let (base, _) = split_model_effort_suffix(raw);
-                self.model_families()
-                    .into_iter()
-                    .find(|family| family.base_id.as_str().eq_ignore_ascii_case(base))
-                    .map_or(current, |family| SessionModelChoice::Explicit(family.resolve_variant(effort)))
-            }
-            None => current,
-        };
-        self.apply_or_queue_config(profile, model, effort, turn)?;
-        self.settle_focus();
-        Ok(())
-    }
-
     /// Applies `(profile, model, effort)` immediately when idle, or queues it until the running turn settles.
     pub fn apply_or_queue_config(
         &mut self,
@@ -743,11 +658,6 @@ impl Desk {
     #[must_use]
     pub fn is_hibernation_off(&self) -> bool {
         self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::Off
-    }
-
-    #[must_use]
-    pub fn is_hibernation_5m(&self) -> bool {
-        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(300)
     }
 
     #[must_use]

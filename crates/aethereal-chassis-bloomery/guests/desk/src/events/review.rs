@@ -102,32 +102,6 @@ impl Desk {
         Ok(())
     }
 
-    pub fn file_browser_up_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.file_dir_stack.len() <= 1 {
-            return Ok(());
-        }
-        self.file_dir_stack.pop();
-        if let Some((label, tree)) = self.file_dir_stack.last().cloned() {
-            self.request_tree_artifact(label, tree, false, turn)?;
-        }
-        Ok(())
-    }
-
-    pub fn close_file_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let active_stage = self.active_stage_id();
-        if let Some(active_id) = self.drawer_cache.project_open_files.active_tab_id(active_stage) {
-            return self.close_file_tab_impl(active_id, turn);
-        }
-        self.file_open.close();
-        self.file_open_lines.clear();
-        self.refresh_file_view_cache();
-        if self.active_lens == StageLens::File {
-            let next = self.fallback_lens_after_close();
-            self.set_active_lens(next, turn)?;
-        }
-        self.sync_stage_rect(turn)
-    }
-
     pub fn select_file_branch_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
@@ -161,32 +135,6 @@ impl Desk {
             return self.request_file_browser_root(turn);
         }
         Ok(())
-    }
-
-    pub fn toggle_files_drawer_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_popovers();
-        if self.state.visibility() == Visibility::Minimized {
-            self.queue_open = true;
-            self.drawer_tab = DrawerTab::Files;
-            if self.file_dir_stack.is_empty() {
-                self.request_file_browser_root(turn)?;
-            }
-            return self.enter_direct_mode(turn);
-        }
-        if self.queue_open && self.drawer_tab == DrawerTab::Files {
-            self.queue_open = false;
-        } else {
-            self.queue_open = true;
-            self.drawer_tab = DrawerTab::Files;
-            if self.file_dir_stack.is_empty() {
-                self.request_file_browser_root(turn)?;
-            }
-        }
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn file_browser_open_impl(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_tree_row_clicked_impl(index, turn)
     }
 
     pub fn close_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

@@ -49,15 +49,6 @@ impl Desk {
         self.stage_hub.agents.iter().find(|agent| agent.id == id)
     }
 
-    /// Label shown on the active agent tab/switcher trigger.
-    #[must_use]
-    pub fn active_agent_title(&self) -> Str {
-        if let Some(draft) = self.active_draft_tab() {
-            return draft.title.clone();
-        }
-        self.active_agent_summary().map_or_else(|| Str::from_static("Main"), |agent| agent.title.clone())
-    }
-
     /// Status dot colour for the active agent in the right chat header.
     /// Unified status dot colour for `Main` across header, sidebar, and switcher dropdown.
     #[must_use]
@@ -67,14 +58,6 @@ impl Desk {
         } else {
             styles::chrome(self.theme).ink_muted
         }
-    }
-
-    #[must_use]
-    pub fn active_agent_dot_colour(&self) -> Colour {
-        if let Some(agent) = self.active_agent_summary() {
-            return self.agent_phase_colour(agent.phase);
-        }
-        self.main_agent_dot_colour()
     }
 
     /// Empty-state card heading tailored to the active project agent or Draft tab.
@@ -138,17 +121,7 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn agent_pin_glyph_colour(&self) -> Colour {
-        self.agent_bar_glyph_colour(self.active_agent_pinned())
-    }
-
-    #[must_use]
     pub fn agent_pop_glyph_colour(&self) -> Colour {
-        self.agent_bar_glyph_colour(false)
-    }
-
-    #[must_use]
-    pub fn agent_more_glyph_colour(&self) -> Colour {
         self.agent_bar_glyph_colour(false)
     }
 
@@ -179,24 +152,6 @@ impl Desk {
     pub fn active_agent_open_patch_id(&self) -> Option<u64> {
         let agent = self.active_agent_summary()?;
         self.stage_hub.patches.iter().find(|patch| patch.branch == agent.branch).map(|patch| patch.id)
-    }
-
-    /// Whether the active agent has an open Ready-to-Review patch chip (`→ Review #N`).
-    #[must_use]
-    pub fn show_active_agent_review_chip(&self) -> bool {
-        self.active_agent_open_patch_id().is_some()
-    }
-
-    /// Label for the active agent's open review patch chip.
-    #[must_use]
-    pub fn active_agent_review_chip_label(&self) -> Str {
-        self.active_agent_open_patch_id().map_or_else(Str::empty, |id| text!("→ Review #{id}"))
-    }
-
-    /// Whether the collapsible Agent History list in the left sidebar is open.
-    #[must_use]
-    pub fn show_agent_history_list(&self) -> bool {
-        self.agent_history_open && self.has_history_agents()
     }
 
     /// Whether the currently viewed chat tab has a live running turn.
@@ -250,12 +205,6 @@ impl Desk {
         }
     }
 
-    /// Whether the Pin (`📌`) and Pop (`⤢`) controls are enabled (shown for non-Main agents).
-    #[must_use]
-    pub fn show_active_agent_controls(&self) -> bool {
-        !self.active_agent.is_main()
-    }
-
     /// Whether the active non-Main agent is currently pinned.
     #[must_use]
     pub fn active_agent_pinned(&self) -> bool {
@@ -272,18 +221,6 @@ impl Desk {
     #[must_use]
     pub fn agent_rename_draft(&self) -> String {
         String::from(self.agent_rename.draft())
-    }
-
-    /// Label for the `Move to Project / General` menu item inside the `⋯` overflow menu.
-    #[must_use]
-    pub fn agent_rescope_menu_label(&self) -> Str {
-        let Some(agent) = self.active_agent_summary() else {
-            return Str::from_static("New Main Thread");
-        };
-        match &agent.scope {
-            StageAgentScope::General => text!("Move to {}", self.active_stage_id()),
-            StageAgentScope::Project(_) => Str::from_static("Move to General"),
-        }
     }
 
     /// Whether the degraded connection banner is visible in the right chat dock.
@@ -394,21 +331,6 @@ impl Desk {
             .collect()
     }
 
-    /// General-scope active agents listed in the left sidebar `AGENTS` section.
-    #[must_use]
-    pub fn general_sidebar_agents(&self) -> Vec<SidebarAgentItem> {
-        self.stage_hub
-            .agents
-            .iter()
-            .filter(|agent| {
-                agent.role != StageAgentRole::Main
-                    && agent.roster == StageAgentRoster::Active
-                    && agent.scope == StageAgentScope::General
-            })
-            .map(|agent| self.sidebar_agent_item(agent))
-            .collect()
-    }
-
     /// Recent + Archived agents listed under the left sidebar `History` footer toggle.
     #[must_use]
     pub fn history_sidebar_agents(&self) -> Vec<SidebarAgentItem> {
@@ -421,16 +343,6 @@ impl Desk {
             })
             .map(|agent| self.sidebar_agent_item(agent))
             .collect()
-    }
-
-    #[must_use]
-    pub fn has_history_agents(&self) -> bool {
-        !self.history_sidebar_agents().is_empty()
-    }
-
-    #[must_use]
-    pub fn agent_history_toggle_label(&self) -> Str {
-        text!("Agent History ({})", self.history_sidebar_agents().len())
     }
 
     fn sidebar_agent_item(&self, agent: &StageAgentSummary) -> SidebarAgentItem {

@@ -32,11 +32,6 @@ impl Desk {
         Ok(Ok(session))
     }
 
-    /// Pushes an explicit user-selected effort level to `AcpSessions` for the desk's session.
-    pub fn push_effort_level(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.push_session_config(turn)
-    }
-
     /// Pushes the active model and reasoning effort configuration to `AcpSessions` for Main's session.
     pub fn push_session_config(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {

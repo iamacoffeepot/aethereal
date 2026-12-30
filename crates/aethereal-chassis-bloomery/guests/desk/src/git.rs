@@ -196,19 +196,6 @@ impl Desk {
         false
     }
 
-    /// Label for the `Configure` button in the `Files` panel.
-    #[must_use]
-    pub const fn git_configure_toggle_label(&self) -> &'static str {
-        "Configure"
-    }
-
-    /// Compact link policy label shown in the `GIT REMOTE` header badge when configured.
-    #[must_use]
-    pub fn git_policy_badge_label(&self) -> &'static str {
-        let policy = self.active_git_remote().map_or(GitLinkPolicy::Refuse, |remote| remote.link_policy);
-        policy_badge_text(policy)
-    }
-
     /// Primary target summary line (`host/repo · branch` or unconfigured hint).
     #[must_use]
     pub fn git_target_label(&self) -> Str {
@@ -218,22 +205,10 @@ impl Desk {
         )
     }
 
-    /// Secondary sync status line shown when a remote is configured.
-    #[must_use]
-    pub fn git_status_label(&self) -> Str {
-        self.active_git_remote().map_or_else(Str::empty, format_remote_status)
-    }
-
     /// Whether `Pull` and `Push` are currently actionable for the active `Files` branch (configured and idle).
     #[must_use]
     pub fn git_can_sync(&self) -> bool {
         self.active_git_remote().is_some_and(|remote| !remote.is_busy())
-    }
-
-    /// Whether `Remove` is currently actionable for the active `Files` branch (configured and idle).
-    #[must_use]
-    pub fn git_can_remove(&self) -> bool {
-        self.git_can_sync()
     }
 
     /// Hover fill colour for persistent Git action buttons (`CLEAR` when disabled so disabled buttons stay quiet).
@@ -792,19 +767,6 @@ impl Desk {
         };
         self.drawer_cache.git_editor.clear_dismissed_error(head);
         self.send_stage_command(&StageBusCommand::Git(StageGitAction::Push { head, force: false }), turn)
-    }
-
-    /// Dispatches `StageBusCommand::Git(StageGitAction::Remove { head })` for the active `Files` branch.
-    pub fn trigger_git_remove_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.git_can_remove() {
-            return Ok(());
-        }
-        let Ok(head) = Symbol::parse(self.file_branch.as_str()) else {
-            return Ok(());
-        };
-        self.drawer_cache.git_editor.clear_dismissed_error(head);
-        self.drawer_cache.git_editor.reset_to_list();
-        self.send_stage_command(&StageBusCommand::Git(StageGitAction::Remove { head }), turn)
     }
 
     /// Dispatches `StageGitAction::Pull` for the configured remote card at `index`.

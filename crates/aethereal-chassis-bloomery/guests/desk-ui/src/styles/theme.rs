@@ -22,9 +22,6 @@ pub const PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS: f32 = 360.0;
 pub const SIDEBAR_WIDTH_PIXELS: f32 = 368.0;
 /// Logical pixel width of the compact outward-expanding right-side Studio Drawer.
 pub const QUEUE_PANE_WIDTH_PIXELS: f32 = 320.0;
-/// Logical pixel width of the expanded Studio Drawer when reviewing patches or inspecting files.
-pub const QUEUE_PANE_EXPANDED_WIDTH_PIXELS: f32 = 560.0;
-pub const EXPANDED_DOCK_WIDTH_PIXELS: f32 = SIDEBAR_WIDTH_PIXELS + QUEUE_PANE_WIDTH_PIXELS;
 /// Logical pixel width of the iconic floating Bloomery composer card and chat column on Void.
 pub const VOID_CARD_WIDTH_PIXELS: f32 = 580.0;
 /// Logical pixel width of the compact anchored Workspace Preferences popover panel.
@@ -686,17 +683,6 @@ fn washi_chrome() -> ChromePalette {
         blank_hint_bg: Colour { alpha: 0.88, ..rgb(247, 243, 237) },
         close_hover_bg: rgb(148, 27, 34),
         close_press_bg: rgb(118, 20, 26),
-    }
-}
-
-/// Colour of the 6px status dot for one background worker phase.
-#[must_use]
-pub fn worker_phase_dot_colour(phase: WorkerPhase, theme: WorkbenchTheme) -> Colour {
-    let palette = chrome(theme);
-    match phase {
-        WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying => palette.dot_working,
-        WorkerPhase::Done => palette.dot_ready,
-        WorkerPhase::Failed => palette.dot_danger,
     }
 }
 

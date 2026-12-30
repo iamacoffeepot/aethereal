@@ -965,26 +965,6 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
 
-    /// Toggles `Changed` mode in the `Files` panel (read-only, never mutates `engine/main`).
-    pub fn toggle_file_diff_vs_main(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.file_can_diff_vs_main() {
-            return Ok(());
-        }
-        let next = self.files_panel_mode != crate::FilesPanelMode::Changed;
-        self.files_panel_mode = if next {
-            crate::FilesPanelMode::Changed
-        } else {
-            crate::FilesPanelMode::Tree
-        };
-        self.drawer_cache.swarm.file_diff_vs_main = next;
-        if next {
-            self.request_branch_diff(turn)?;
-        } else {
-            self.drawer_cache.swarm.file_diff_status = Str::empty();
-        }
-        Ok(())
-    }
-
     /// Opens one changed file from the read-only `Files` `Changed` list as an instanced diff tab in `FileStage`.
     pub fn open_file_diff_entry(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
         let index = usize::try_from(key).unwrap_or(usize::MAX);
@@ -1910,19 +1890,6 @@ impl Desk {
                 active: selected == DRAFT_BLUEPRINT_CRYSTALLIZE,
             },
         ]
-    }
-
-    /// `SegmentedControl` options for the `DraftSwarmTab` starter blueprint picker.
-    #[must_use]
-    pub fn swarm_draft_blueprint_options(&self) -> SegmentItems {
-        [
-            SegmentItem::new(DRAFT_BLUEPRINT_FOUNDRY, Str::from_static("Foundry")),
-            SegmentItem::new(DRAFT_BLUEPRINT_COUNCIL, Str::from_static("Council")),
-            SegmentItem::new(DRAFT_BLUEPRINT_ATELIER, Str::from_static("Atelier")),
-            SegmentItem::new(DRAFT_BLUEPRINT_CRYSTALLIZE, Str::from_static("Crystallize")),
-        ]
-        .into_iter()
-        .collect()
     }
 
     /// Currently selected `DraftSwarmTab` blueprint segment id.

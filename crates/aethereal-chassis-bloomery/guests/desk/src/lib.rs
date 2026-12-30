@@ -54,11 +54,10 @@ use desk_state::{
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
-    ConfigOptionItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem,
+    DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem,
     HistoryPopoverItem, ModelSubmenuItem, OpenFileTabItem, PatchItem, ProjectSearchResultRow, ProjectSidebarItem,
     ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence,
-    RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
-};
+    RecordingSession, StageLens, ThinkingDot, ToolCallItem, };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskPatchFileDiff, DeskQuery, DeskStageMedia,
     DeskToolCall,
@@ -638,12 +637,6 @@ impl Desk {
     #[must_use]
     pub const fn ui_scale_percent(&self) -> u16 {
         self.ui_scale_percent
-    }
-
-    /// Expanded worker row id inside the Queue drawer, if any.
-    #[must_use]
-    pub const fn expanded_worker_id(&self) -> Option<u64> {
-        self.expanded_worker.id()
     }
 
     /// Live in-progress markup stroke on the annotation canvas, if any.

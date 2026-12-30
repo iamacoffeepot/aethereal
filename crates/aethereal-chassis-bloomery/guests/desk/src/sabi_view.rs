@@ -193,15 +193,6 @@ impl Desk {
         self.stage_hub.steering_cadence == SteeringCadence::PrePr
     }
 
-    #[must_use]
-    pub fn steering_cadence_hint(&self) -> &'static str {
-        match self.stage_hub.steering_cadence {
-            SteeringCadence::PerEdit => "Steers after individual file edits.",
-            SteeringCadence::PerCompile => "Steers at compile & patch submit checkpoints.",
-            SteeringCadence::PrePr => "Checks only before review / merge.",
-        }
-    }
-
     pub fn apply_steering_cadence(&mut self, cadence: SteeringCadence, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_hub.steering_cadence = cadence;
         self.send_stage_command(&StageBusCommand::SetSteeringCadence(cadence), turn)

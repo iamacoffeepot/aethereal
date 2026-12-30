@@ -184,13 +184,6 @@ aethereal_ui::style! {
         height: Length::Share(1.0),
         shrink: 0.0,
     }
-    /// Crisp 1px vertical separator rim along the edge of the Studio Dock or Queue Pane.
-    pub vertical_rim(colour: Colour) {
-        width: Length::Pixels(1.0),
-        height: Length::Share(1.0),
-        background: colour,
-        shrink: 0.0,
-    }
     /// Crisp 1px horizontal divider between functional zones.
     pub horizontal_rim(colour: Colour) {
         width: Length::Share(1.0),
@@ -255,12 +248,6 @@ aethereal_ui::style! {
         gap: if is_void { gap(0.0, 10.0) } else { gap(0.0, 0.0) },
         align_items: if is_void { Alignment::Center } else { Alignment::Stretch },
     }
-    pub stage_deck_summary_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
-    }
     /// Iconic centered Void Hanko blossom floating above the composer card when idle on Void.
     pub void_hero_blossom {
         width: Length::Pixels(VOID_HERO_STAMP),
@@ -292,32 +279,10 @@ aethereal_ui::style! {
         background: colour,
         shrink: 0.0,
     }
-    /// Subtle 5px circular indicator dot inside the slim 20px edge pull-tab.
-    pub edge_dot(colour: Colour) {
-        width: Length::Pixels(5.0),
-        height: Length::Pixels(5.0),
-        radius: 2.5,
-        background: colour,
-        shrink: 0.0,
-    }
     /// Right-aligned compact rail chrome controls (`Prefs`, `Collapse`, `[Q]` on far right).
     pub rail_chrome_cluster {
         gap: gap(4.0, 0.0),
         align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// Compact header pill button (`Q` / `Q · N`).
-    pub header_chip_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(24.0),
-        radius: 6.0,
-        padding: pad(7.0, 7.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { chrome(theme).btn_bg },
-        border: Border {
-            width: 1.0,
-            colour: if active { chrome(theme).accent_border } else { chrome(theme).btn_border },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
         shrink: 0.0,
     }
     /// Square icon-only header button for Preferences, matching `topbar_panel_toggle_btn` on dark themes.
@@ -357,13 +322,6 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
-    }
-    /// Label inside `header_chip_btn`.
-    pub header_chip_text(theme: WorkbenchTheme, active: bool) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_secondary },
-        text_flow: Flow::Unbroken,
     }
     /// Tight auto-sized Workspace Preferences popover holding Theme (`Sumi Dark`/`Washi Light`) and Dock Side.
     pub prefs_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
@@ -451,32 +409,6 @@ aethereal_ui::style! {
         height: Length::Share(1.0),
         align_items: Alignment::Stretch,
     }
-    /// Titlebar toggle button for the left Projects Sidebar (calm neutral active fill on dark, accent on Washi Light).
-    pub projects_sidebar_toggle_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(24.0),
-        radius: 6.0,
-        padding: pad(7.0, 7.0, 0.0, 0.0),
-        background: if is_light_theme(theme) {
-            if active { chrome(theme).accent_bg } else { chrome(theme).btn_bg }
-        } else if active {
-            chrome(theme).btn_bg
-        } else {
-            chrome(theme).header_bg
-        },
-        border: Border {
-            width: 1.0,
-            colour: if is_light_theme(theme) {
-                if active { chrome(theme).accent_border } else { chrome(theme).btn_border }
-            } else if active {
-                chrome(theme).input_border
-            } else {
-                chrome(theme).btn_border
-            },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
     /// Top header bar inside the left Projects Sidebar aligned to `STAGE_LENS_STRIP_HEIGHT_PIXELS`.
     pub projects_sidebar_header {
         width: Length::Share(1.0),
@@ -554,16 +486,6 @@ aethereal_ui::style! {
         gap: gap(2.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Expand/collapse chevron toggle button on a project row.
-    pub project_chevron_btn {
-        width: Length::Pixels(18.0),
-        height: Length::Pixels(20.0),
-        radius: 4.0,
-        background: Colour::CLEAR,
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
     /// Main clickable project label area filling the middle of `project_row_shell`.
     pub project_select_btn {
         grow: 1.0,
@@ -615,57 +537,6 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
-    }
-    /// Indented subtree wrapper under an expanded project holding a 1px vertical guide and its workspace subtabs.
-    pub project_subtabs_wrap {
-        width: Length::Share(1.0),
-        padding: pad(13.0, 4.0, 1.0, 3.0),
-        gap: gap(7.0, 0.0),
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    /// Vertical 1px guide line alongside nested project workspace rows.
-    pub project_subtab_guide(theme: WorkbenchTheme) {
-        width: Length::Pixels(1.0),
-        height: Length::Share(1.0),
-        background: chrome(theme).sidebar_rim,
-        shrink: 0.0,
-    }
-    /// Vertical list of nested workspace rows (`Game`, open `Review` tab, etc.) beneath a project.
-    pub project_subtabs_col {
-        grow: 1.0,
-        shrink: 1.0,
-        min_width: Length::Pixels(0.0),
-        gap: gap(0.0, 2.0),
-        align_items: Alignment::Stretch,
-    }
-    /// Clickable nested workspace row beneath an expanded project (borderless tinted selection).
-    pub project_subtab_btn(theme: WorkbenchTheme, active: bool) {
-        width: Length::Share(1.0),
-        height: Length::Pixels(23.0),
-        radius: 5.0,
-        padding: pad(7.0, 6.0, 0.0, 0.0),
-        gap: gap(5.0, 0.0),
-        background: if !active {
-            Colour::CLEAR
-        } else if is_light_theme(theme) {
-            Colour { alpha: 0.62, ..chrome(theme).accent_bg }
-        } else {
-            Colour { alpha: 0.55, ..chrome(theme).btn_bg }
-        },
-        border: Border { width: 0.0, colour: Colour::CLEAR },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Start,
-        shrink: 0.0,
-    }
-    /// Label inside `project_subtab_btn`.
-    pub project_subtab_text(theme: WorkbenchTheme, active: bool) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
-        shrink: 1.0,
-        min_width: Length::Pixels(0.0),
-        text_flow: Flow::Ellipsis,
     }
     /// Collapsible bottom `Archived (N)` section inside the left Projects Sidebar.
     pub projects_archived_footer {
@@ -972,11 +843,5 @@ aethereal_ui::style! {
         border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::SpaceBetween,
-    }
-    /// Drag-grip handle inside the floating Void-mode Studio Drawer header.
-    pub void_drawer_grip {
-        width: Length::Pixels(28.0),
-        height: Length::Pixels(22.0),
-        shrink: 0.0,
     }
 }

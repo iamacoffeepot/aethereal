@@ -152,17 +152,6 @@ impl Desk {
         self.select_model_and_effort_key(key, turn)
     }
 
-    pub fn toggle_project_expanded(&mut self, index: u64) {
-        let Some(stage_id) = self.project_entry_id(index) else {
-            return;
-        };
-        if let Some(pos) = self.expanded_projects.iter().position(|item| item == &stage_id) {
-            self.expanded_projects.remove(pos);
-        } else {
-            self.expanded_projects.push(stage_id);
-        }
-    }
-
     pub fn toggle_archived_section(&mut self) {
         if self.has_archived_projects() {
             self.archived_section_open = !self.archived_section_open;
@@ -183,18 +172,6 @@ impl Desk {
         self.soft_delete_archived_project_impl(turn, index)
     }
 
-    pub fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        self.select_project_subtab_impl(turn, key)
-    }
-
-    pub fn toggle_agent_history_section(&mut self) {
-        self.agent_history_open = !self.agent_history_open;
-    }
-
-    pub fn select_main_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.switch_active_agent(ActiveAgent::Main, turn)
-    }
-
     pub fn select_agent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         self.drawer_tab = DrawerTab::Chat;
@@ -202,13 +179,6 @@ impl Desk {
             self.enter_direct_mode(turn)?;
         }
         self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
-    }
-
-    pub fn pop_active_agent_to_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let ActiveAgent::Agent(agent_id) = self.active_agent {
-            self.pop_agent_to_stage(u64::from(agent_id.raw()), turn)?;
-        }
-        Ok(())
     }
 
     pub fn pop_agent_card_to_stage(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
@@ -240,14 +210,6 @@ impl Desk {
         self.create_new_agent(turn)
     }
 
-    pub fn toggle_agent_pin(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.toggle_active_agent_pin(turn)
-    }
-
-    pub fn start_rename_agent(&mut self) {
-        self.begin_rename_active_agent();
-    }
-
     #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
     pub fn typed_agent_rename(&mut self, value: String) {
         self.agent_rename.set_draft(Str::from_owned(value));
@@ -261,33 +223,12 @@ impl Desk {
         self.agent_rename.cancel();
     }
 
-    pub fn toggle_agent_scope(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.toggle_active_agent_scope(turn)
-    }
-
-    pub fn archive_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.archive_active_agent(turn)
-    }
-
     pub fn restore_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
         self.restore_and_open_agent(AgentId::new(u32::try_from(agent_id).unwrap_or(0)), turn)
     }
 
     pub fn recover_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.recover_active_agent(turn)
-    }
-
-    pub fn open_agent_review_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.open_active_agent_review(turn)
-    }
-
-    pub fn open_worker_chat(&mut self, turn: &mut Turn<'_, Self>, worker_id: u64) -> Result<(), Fault> {
-        let agent_id = AgentId::new(u32::try_from(worker_id).unwrap_or(0));
-        if self.stage_hub.agents.iter().any(|agent| agent.id == agent_id) {
-            self.drawer_tab = DrawerTab::Chat;
-            self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
-        }
-        Ok(())
     }
 
     pub fn set_ui_scale_percent(&mut self, percent: u16, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -365,35 +306,13 @@ impl Desk {
         self.record_review_verdict(index, AttentionVerdict::TasteOnly, turn)
     }
 
-    pub fn set_effort_high(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_effort_level(EffortLevel::High, turn)
-    }
-
-    pub fn set_effort_med(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_effort_level(EffortLevel::Med, turn)
-    }
-
-    pub fn set_effort_low(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_effort_level(EffortLevel::Low, turn)
-    }
-
     pub fn select_profile_option(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         self.select_profile_by_index(id, turn)
-    }
-
-    pub fn select_model_option(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.select_model_by_index(id, turn)
     }
 
     pub fn set_hibernation_off(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut next = self.runtime_settings();
         next.idle_hibernation = StageHibernationPolicy::Off;
-        self.update_runtime_settings(next, turn)
-    }
-
-    pub fn set_hibernation_5m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let mut next = self.runtime_settings();
-        next.idle_hibernation = StageHibernationPolicy::AfterSeconds(300);
         self.update_runtime_settings(next, turn)
     }
 
@@ -470,10 +389,6 @@ impl Desk {
 
     pub fn delete_history_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
         self.delete_agent_by_id(agent_id, turn)
-    }
-
-    pub fn toggle_file_markdown_mode(&mut self) {
-        self.file_markdown_rendered = !self.file_markdown_rendered;
     }
 
     pub fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -572,12 +487,6 @@ impl Desk {
         self.queue_filter = QueueFilter::CurrentProject;
     }
 
-    pub fn toggle_workers_section(&mut self) {
-        if self.has_filtered_workers() {
-            self.workers_section_open = !self.workers_section_open;
-        }
-    }
-
     pub fn toggle_patches_section(&mut self) {
         if self.has_filtered_patches() {
             self.patches_section_open = !self.patches_section_open;
@@ -605,21 +514,6 @@ impl Desk {
         self.request_file_browser_root(turn)
     }
 
-    pub fn file_browser_up(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.file_browser_up_impl(turn)
-    }
-
-    pub fn select_file_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.file_has_open_file() {
-            self.set_active_lens(StageLens::File, turn)?;
-        }
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn close_file_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_file_lens_impl(turn)
-    }
-
     pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         self.select_file_branch_impl(turn, index)
     }
@@ -642,35 +536,12 @@ impl Desk {
         self.refresh_file_search_cache();
     }
 
-    pub fn prev_file_search_match(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.step_file_search_match(-1, turn)
-    }
-
-    pub fn next_file_search_match(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.step_file_search_match(1, turn)
-    }
-
-    pub fn select_file_search_match(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        self.jump_to_file_search_match(idx, turn)
-    }
-
     pub fn sync_file_link(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         self.request_sync_branch_link(index, turn)
     }
 
     pub fn toggle_file_link_follow(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         self.request_toggle_branch_link_follow(index, turn)
-    }
-
-    pub fn toggle_files_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.toggle_files_drawer_impl(turn)
-    }
-
-    pub fn file_browser_open(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.file_browser_open_impl(turn, index)
     }
 
     pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -699,20 +570,6 @@ impl Desk {
 
     pub fn remove_attachment_chip(&mut self, encoded_id: u64) {
         self.remove_attachment_chip_impl(encoded_id);
-    }
-
-    pub fn toggle_queue_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_popovers();
-        if self.state.visibility() == Visibility::Minimized {
-            self.queue_open = true;
-            return self.enter_direct_mode(turn);
-        }
-        self.queue_open = !self.queue_open;
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn toggle_worker_expand(&mut self, id: u64) {
-        self.expanded_worker.toggle(id);
     }
 
     pub fn cancel_worker(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
@@ -894,10 +751,6 @@ impl Desk {
         Ok(())
     }
 
-    pub fn on_void_drawer_drag(&mut self, action: EventData<DragAction>) {
-        self.handle_void_drawer_drag(action);
-    }
-
     pub fn on_grip_drag(&mut self, action: EventData<DragAction>) {
         self.handle_grip_drag(action);
     }
@@ -912,14 +765,6 @@ impl Desk {
 
     pub fn on_rail_resize(&mut self, turn: &mut Turn<'_, Self>, action: EventData<ResizeAction>) -> Result<(), Fault> {
         self.handle_rail_resize(turn, action)
-    }
-
-    pub fn on_drawer_resize(
-        &mut self,
-        turn: &mut Turn<'_, Self>,
-        action: EventData<ResizeAction>,
-    ) -> Result<(), Fault> {
-        self.handle_drawer_resize(turn, action)
     }
 
     pub fn on_window_chrome(
@@ -1051,10 +896,6 @@ impl Desk {
         self.request_browse_export_output(turn)
     }
 
-    pub fn toggle_git_config(&mut self) {
-        self.toggle_git_config_impl();
-    }
-
     pub fn close_git_config(&mut self) {
         self.close_git_config_impl();
     }
@@ -1097,10 +938,6 @@ impl Desk {
 
     pub fn trigger_git_push(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.trigger_git_push_impl(turn)
-    }
-
-    pub fn trigger_git_remove(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.trigger_git_remove_impl(turn)
     }
 
     pub fn toggle_settings_modal(&mut self) {

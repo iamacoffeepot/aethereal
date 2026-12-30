@@ -217,12 +217,6 @@ impl Desk {
         }
     }
 
-    /// Whether any non-zero storage bucket exists for the proportional stacked bar.
-    #[must_use]
-    pub fn has_storage_bar_segments(&self) -> bool {
-        breakdown_buckets(&self.stage_hub.storage).iter().any(|(_, _, _, bytes)| *bytes > 0)
-    }
-
     /// Non-zero proportional segments for the horizontal stacked disk-usage bar.
     #[must_use]
     pub fn storage_bar_segments(&self) -> Vec<StorageBarSegmentItem> {

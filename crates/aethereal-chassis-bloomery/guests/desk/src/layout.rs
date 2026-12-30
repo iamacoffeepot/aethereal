@@ -204,11 +204,6 @@ impl Desk {
         }
     }
 
-    #[must_use]
-    pub fn desired_drawer_width_pixels(&self) -> f32 {
-        self.sidebar_width_pixels()
-    }
-
     /// Active logical width reserved by the Right Panel (`0px` when collapsed, independent of Projects Sidebar).
     #[must_use]
     pub fn dock_width_pixels(&self) -> f32 {
@@ -484,22 +479,6 @@ impl Desk {
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub const fn queue_pane_top_pixels(&self) -> f32 {
-        0.0
-    }
-
-    #[must_use]
-    pub fn void_drawer_height_pixels(&self) -> f32 {
-        let max_h = (self.viewport_height_pixels() - 84.0).clamp(220.0, 600.0);
-        if self.is_drawer_queue() && !self.has_active_workers() && !self.has_ready_patches() {
-            220.0_f32.min(max_h)
-        } else {
-            540.0_f32.min(max_h)
-        }
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
     pub fn reload_icon(&self) -> SvgSource {
         marks::reload()
     }
@@ -512,42 +491,6 @@ impl Desk {
     #[must_use]
     pub fn close_press_bg(&self) -> Colour {
         styles::chrome(self.theme).close_press_bg
-    }
-
-    pub fn handle_void_drawer_drag(&mut self, action: EventData<DragAction>) {
-        match action.0 {
-            DragAction::Reset => {
-                self.void_drawer_pos.reset();
-                self.void_drawer_drag.clear();
-            }
-            DragAction::Down(pt) => {
-                let cur_x = self.queue_pane_left_pixels();
-                let cur_y = self.queue_pane_top_pixels();
-                self.void_drawer_drag = VoidDrawerDrag::Dragging(Vec2::new(pt.x - cur_x, pt.y - cur_y));
-            }
-            DragAction::Move(pt) | DragAction::Up(pt) => {
-                if let Some(off) = self.void_drawer_drag.offset() {
-                    let max_x = (self.viewport_width_pixels() - self.queue_pane_width_pixels() - 12.0).max(12.0);
-                    let max_y = (self.viewport_height_pixels() - self.void_drawer_height_pixels() - 48.0).max(8.0);
-                    let pos =
-                        Vec2::new((pt.x - off.x).clamp(12.0, max_x).round(), (pt.y - off.y).clamp(8.0, max_y).round());
-                    self.void_drawer_pos = VoidDrawerPos::Placed(pos);
-                }
-                if matches!(action.0, DragAction::Up(_)) {
-                    self.void_drawer_drag.clear();
-                }
-            }
-        }
-    }
-
-    #[must_use]
-    pub fn show_queue_left_rim(&self) -> bool {
-        self.rail_side == RailSide::Right
-    }
-
-    #[must_use]
-    pub fn show_queue_right_rim(&self) -> bool {
-        self.rail_side == RailSide::Left
     }
 
     /// Logical left edge of the 368px Chat Rail: stays flush next to the Stage Well even when Queue Pane expands
@@ -567,31 +510,6 @@ impl Desk {
         self.sidebar_width_pixels()
     }
 
-    /// Logical left edge of the outward-expanding generalized Studio Drawer.
-    #[must_use]
-    pub fn queue_pane_left_pixels(&self) -> f32 {
-        let left_sidebar_w = self.projects_sidebar_width_pixels();
-        match self.rail_side {
-            RailSide::Right => self.rail_left_pixels() + self.sidebar_width_pixels(),
-            RailSide::Left => left_sidebar_w,
-        }
-    }
-
-    #[must_use]
-    pub fn titlebar_status_label(&self) -> Str {
-        if self.recording.active {
-            return text!("REC {}f · {}", self.recording.frames.len(), self.active_stage_title());
-        }
-        if self.state.waits() {
-            return text!("Working · {}", self.active_stage_title());
-        }
-        if self.is_on_void() {
-            Str::from_static("Void")
-        } else {
-            self.active_stage_title()
-        }
-    }
-
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
     pub fn projects_sidebar_icon(&self) -> SvgSource {
@@ -602,16 +520,6 @@ impl Desk {
     #[must_use]
     pub fn archive_icon(&self) -> SvgSource {
         marks::archive()
-    }
-
-    #[must_use]
-    pub fn projects_new_hover_bg(&self) -> Colour {
-        let palette = styles::chrome(self.theme);
-        if matches!(self.theme, WorkbenchTheme::Washi) {
-            palette.accent_bg
-        } else {
-            palette.btn_bg
-        }
     }
 
     #[must_use]
@@ -654,16 +562,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn projects_new_press_bg(&self) -> Colour {
-        let palette = styles::chrome(self.theme);
-        if matches!(self.theme, WorkbenchTheme::Washi) {
-            palette.btn_bg
-        } else {
-            palette.header_bg
-        }
-    }
-
-    #[must_use]
     pub fn projects_sidebar_tooltip(&self) -> &'static str {
         if self.projects_sidebar_open() {
             "Hide Projects sidebar"
@@ -683,29 +581,6 @@ impl Desk {
             styles::HANKO_VERMILION
         } else {
             styles::chrome(self.theme).dot_working
-        }
-    }
-
-    #[must_use]
-    pub fn show_titlebar_collapse_btn(&self) -> bool {
-        !self.is_on_void()
-    }
-
-    #[must_use]
-    pub fn titlebar_collapse_icon(&self) -> SvgSource {
-        if self.state.visibility() == Visibility::Minimized {
-            self.edge_handle_chevron()
-        } else {
-            self.collapse_rail_icon()
-        }
-    }
-
-    #[must_use]
-    pub fn titlebar_collapse_tooltip(&self) -> &'static str {
-        if self.state.visibility() == Visibility::Minimized {
-            "Open Studio dock (F1)"
-        } else {
-            "Minimize dock to Play mode (F1)"
         }
     }
 
@@ -941,12 +816,6 @@ impl Desk {
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn collapse_rail_icon(&self) -> SvgSource {
-        marks::panel_collapse(self.is_left_rail())
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
     pub fn mark_pop_out(&self) -> SvgSource {
         marks::pop_out()
     }
@@ -967,21 +836,6 @@ impl Desk {
     #[must_use]
     pub fn mark_history(&self) -> SvgSource {
         marks::history()
-    }
-
-    #[must_use]
-    pub fn right_panel_tooltip(&self) -> &'static str {
-        if self.right_panel_open() {
-            "Hide Right panel"
-        } else {
-            "Show Right panel"
-        }
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    #[must_use]
-    pub fn files_toggle_icon(&self) -> SvgSource {
-        marks::folder()
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
@@ -1165,36 +1019,6 @@ impl Desk {
             return Ok(());
         }
         self.sidebar_width = clamped_w;
-        self.sync_stage_rect(turn)
-    }
-
-    pub fn handle_drawer_resize(
-        &mut self,
-        turn: &mut Turn<'_, Self>,
-        action: EventData<ResizeAction>,
-    ) -> Result<(), Fault> {
-        let x = match action.0 {
-            ResizeAction::Reset => {
-                self.drawer_expanded = false;
-                self.drawer_width = styles::QUEUE_PANE_WIDTH_PIXELS;
-                return self.sync_stage_rect(turn);
-            }
-            ResizeAction::Down(x) | ResizeAction::Move(x) | ResizeAction::Up(x) => x,
-        };
-        let vw = self.viewport_width_pixels();
-        let left_sidebar_w = self.projects_sidebar_width_pixels();
-        let rail = self.sidebar_width_pixels();
-        let raw_width = match self.rail_side {
-            RailSide::Right => vw - x,
-            RailSide::Left => x - left_sidebar_w,
-        };
-        let max_drawer = (vw - left_sidebar_w - rail - 240.0).max(styles::QUEUE_PANE_WIDTH_PIXELS);
-        let clamped_w = raw_width.clamp(260.0, max_drawer).round();
-        if (self.drawer_width - clamped_w).abs() < 0.5 {
-            return Ok(());
-        }
-        self.drawer_width = clamped_w;
-        self.drawer_expanded = self.drawer_width >= 480.0;
         self.sync_stage_rect(turn)
     }
 

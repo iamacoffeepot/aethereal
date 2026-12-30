@@ -455,24 +455,6 @@ impl Desk {
         }
     }
 
-    /// Toggles pin stickiness on the currently active non-Main agent.
-    pub fn toggle_active_agent_pin(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent_id) = self.active_agent.agent_id() else {
-            return Ok(());
-        };
-        let pinned = !self.active_agent_pinned();
-        self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::SetPinned { agent_id, pinned }), turn)
-    }
-
-    /// Opens inline rename for the currently active non-Main agent.
-    pub fn begin_rename_active_agent(&mut self) {
-        let Some(agent) = self.active_agent_summary() else {
-            return;
-        };
-        self.agent_rename = InlineAgentRename::Editing { agent_id: agent.id, draft: agent.title.clone() };
-        self.ui.focus(&crate::DeskNode::chat(ChatPaneNode::AgentRenameInput).path());
-    }
-
     /// Computes the next unused sequential `Chat <N>` label for `project` without renaming existing tabs.
     #[must_use]
     pub fn next_sequential_draft_title(&self, project: StageId) -> Str {
@@ -524,38 +506,6 @@ impl Desk {
         }
     }
 
-    /// Toggles the active non-Main agent between `General` and the active project stage.
-    pub fn toggle_active_agent_scope(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent) = self.active_agent_summary() else {
-            return Ok(());
-        };
-        let next_scope = match &agent.scope {
-            StageAgentScope::General => match self.active_stage_id() {
-                StageId::Void => StageAgentScope::General,
-                StageId::Project(p) => StageAgentScope::Project(p),
-            },
-            StageAgentScope::Project(_) => StageAgentScope::General,
-        };
-        let action = StageAgentAction::Rescope { agent_id: agent.id, scope: next_scope };
-        self.send_stage_command(&StageBusCommand::Agent(action), turn)
-    }
-
-    /// Archives the active non-Main agent and switches to the active project's fallback chat.
-    pub fn archive_active_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent_id) = self.active_agent.agent_id() else {
-            return Ok(());
-        };
-        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
-        if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
-            summary.roster = StageAgentRoster::Archived;
-        }
-        self.send_stage_command(
-            &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived }),
-            turn,
-        )?;
-        self.switch_to_stage_fallback_agent(turn)
-    }
-
     /// Restores an archived/recent agent back to the Active bar and opens it in the right dock.
     pub fn restore_and_open_agent(&mut self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.send_stage_command(
@@ -582,14 +532,6 @@ impl Desk {
             } else {
                 self.query_agent_detail(agent_id, false, turn)?;
             }
-        }
-        Ok(())
-    }
-
-    /// Opens the active agent's open Ready-to-Review patch directly in `StageLens::Review`.
-    pub fn open_active_agent_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(patch_id) = self.active_agent_open_patch_id() {
-            self.open_patch_review(turn, patch_id)?;
         }
         Ok(())
     }

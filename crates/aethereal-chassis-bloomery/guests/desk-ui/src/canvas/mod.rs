@@ -154,12 +154,6 @@ impl DockAnchor {
         }
     }
 
-    /// Whether chat messages should flow BELOW the composer bar instead of rising above it.
-    #[must_use]
-    pub const fn chat_below(self) -> bool {
-        matches!(self, Self::TopCenter)
-    }
-
     /// Computes the nearest flex-grid anchor for logical pointer coordinate `pt` within viewport `(vw, vh)`.
     #[must_use]
     pub fn nearest(pt: Vec2, vw: f32, vh: f32) -> Self {

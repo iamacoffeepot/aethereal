@@ -34,21 +34,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn effort_is_high(&self) -> bool {
-        self.effort == EffortLevel::High
-    }
-
-    #[must_use]
-    pub fn effort_is_med(&self) -> bool {
-        self.effort == EffortLevel::Med
-    }
-
-    #[must_use]
-    pub fn effort_is_low(&self) -> bool {
-        self.effort == EffortLevel::Low
-    }
-
-    #[must_use]
     pub fn show_inline_undo_btn(&self) -> bool {
         self.can_undo_stroke()
     }
@@ -88,11 +73,6 @@ impl Desk {
         } else {
             "Send queued message now"
         }
-    }
-
-    #[must_use]
-    pub fn effort_label(&self) -> &'static str {
-        self.effort.chip_label()
     }
 
     #[must_use]

@@ -19,33 +19,6 @@ aethereal_ui::style! {
         background: palette.header_bg,
     }
 
-    /// Borderless switcher trigger (`[● Main ▾]`) that fills cleanly on hover.
-    pub agent_switcher_btn(theme: WorkbenchTheme, open: bool) {
-        let palette = chrome(theme);
-        let fill_bg = if open {
-            palette.btn_bg
-        } else {
-            Colour::CLEAR
-        };
-        height: 24,
-        padding: xy(8.0, 0.0),
-        gap: xy(0.0, 6.0),
-        align_items: Alignment::Center,
-        radius: 5,
-        background: fill_bg,
-    }
-
-    /// Active agent title inside the switcher trigger.
-    pub agent_switcher_title(theme: WorkbenchTheme) {
-        font: Font::Sans,
-        font_size: 12,
-        colour: chrome(theme).ink_primary,
-        max_width: 180,
-        shrink: 1,
-        min_width: 0,
-        text_flow: Flow::Ellipsis,
-    }
-
     /// Quiet 1px neutral hairline icon/text control inside the agent bar (`+`, history, pop-out).
     pub agent_bar_icon_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
@@ -390,18 +363,6 @@ pub fn active_agent_card_meta(theme: WorkbenchTheme) -> Style {
     }
 }
 
-/// Quiet uppercase section label inside the left sidebar (`AGENTS`, `RECENT`).
-#[must_use]
-pub fn sidebar_section_label(theme: WorkbenchTheme) -> Style {
-    Style {
-        padding: pad(10.0, 10.0, 8.0, 8.0),
-        font: Font::Sans,
-        font_size: 10.0,
-        colour: chrome(theme).ink_muted,
-        ..Style::default()
-    }
-}
-
 /// Full-stage `StageLens::Agent` container overlaid cleanly on the stage well.
 #[must_use]
 pub fn agent_stage_shell(theme: WorkbenchTheme, left: f32, width: f32, height: f32) -> Style {
@@ -558,18 +519,6 @@ pub fn history_agent_row_card(theme: WorkbenchTheme) -> Style {
 #[must_use]
 pub fn pending_config_badge_text(theme: WorkbenchTheme) -> Style {
     Style { font_size: 10.5, colour: chrome(theme).ink_muted, ..Style::default() }
-}
-
-/// Inset wrapper for the left sidebar `AGENTS` and `Agent History` sections so rows align with Projects.
-#[must_use]
-pub fn sidebar_agents_wrap() -> Style {
-    Style {
-        width: Length::Share(1.0),
-        padding: pad(6.0, 6.0, 4.0, 4.0),
-        gap: gap(0.0, 2.0),
-        align_items: Alignment::Stretch,
-        ..Style::default()
-    }
 }
 
 /// Stack wrapper around `history_search_input` allowing an overlaid placeholder when empty.

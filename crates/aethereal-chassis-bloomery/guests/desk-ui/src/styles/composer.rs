@@ -73,33 +73,11 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Compact mono stepper button (`+1`, `+5`, `+30`) inside Stage Deck.
-    pub transport_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(23.0),
-        radius: 5.0,
-        padding: pad(6.0, 6.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { chrome(theme).btn_bg },
-        border: Border {
-            width: 1.0,
-            colour: if active { chrome(theme).accent_border } else { chrome(theme).btn_border },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Label inside `transport_btn`.
+    /// Frame count label (`+1`, `+5`, `+30`) inside a Stage Deck step button.
     pub transport_text(theme: WorkbenchTheme, active: bool) {
         font: Font::Mono,
         font_size: 11.5,
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
-        text_flow: Flow::Unbroken,
-    }
-    /// Compact live tick readout (`T:42`) inside the single-row Stage Deck.
-    pub tick_readout_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_muted,
-        padding: pad(3.0, 2.0, 0.0, 0.0),
         text_flow: Flow::Unbroken,
     }
     /// Interactive Start / Stop `Rec` button inside Stage Deck.
@@ -115,18 +93,6 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
-    }
-    /// Inner row of `rec_btn`: 6px crimson dot + `Rec` / `Stop Rec (Nf)` label.
-    pub rec_btn_row {
-        gap: gap(4.0, 0.0),
-        align_items: Alignment::Center,
-    }
-    /// Label inside `rec_btn`.
-    pub rec_btn_text(theme: WorkbenchTheme, recording: bool) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: if recording { chrome(theme).stop_ink } else { chrome(theme).ink_secondary },
-        text_flow: Flow::Unbroken,
     }
     /// Wrapped row of per-item dismissible markup & recording chips (`:pin_7: [x]`, `Pen 1 [x]`, `Rec 4f [x]`).
     pub markup_chips_row {
@@ -180,17 +146,6 @@ aethereal_ui::style! {
         padding: pad(0.0, 2.0, 0.0, 0.0),
         align_items: Alignment::Center,
         gap: gap(4.0, 0.0),
-        shrink: 0.0,
-    }
-    /// Subtle inline Model / Effort chip (`Gemini · Med`) cycling Low / Med / High reasoning effort.
-    pub effort_chip_btn(theme: WorkbenchTheme) {
-        height: Length::Pixels(24.0),
-        radius: 6.0,
-        padding: pad(5.0, 5.0, 0.0, 0.0),
-        background: chrome(theme).btn_bg,
-        border: Border { width: 1.0, colour: chrome(theme).btn_border },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
         shrink: 0.0,
     }
     /// Provider selector hairline chip (`Antigravity`), unified with `model_effort_btn` at rest and quietly muted when locked.
@@ -292,13 +247,6 @@ aethereal_ui::style! {
         font: Font::Sans,
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
-    }
-    /// Label inside `effort_chip_btn`.
-    pub effort_chip_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
     }
     /// Inline pop-out paint drawer holding Pen/Arrow/Box icon buttons, separator, and 4 circular ink swatches.

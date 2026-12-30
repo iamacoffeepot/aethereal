@@ -195,33 +195,6 @@ impl Desk {
         Ok(())
     }
 
-    pub fn select_project_subtab_impl(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        let stage_index = key >> 32;
-        let patch_id = key & 0xffff_ffff;
-        let Some(stage_id) = self.project_entry_id(stage_index) else {
-            return Ok(());
-        };
-        if patch_id == 0 {
-            self.select_stage(stage_id, turn)?;
-            if self.is_on_playable_stage() {
-                self.open_app_tab_impl(turn)?;
-            } else {
-                let next = self.default_lens_for_active_stage();
-                self.set_active_lens(next, turn)?;
-                self.sync_stage_rect(turn)?;
-                self.settle_focus();
-            }
-            return Ok(());
-        }
-        self.select_stage(stage_id, turn)?;
-        self.open_review = OpenReview::Patch(patch_id);
-        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
-        self.refresh_review_view_cache();
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
-    }
-
     /// Starts in-place renaming directly on the project row with a clean empty draft showing the old title as placeholder.
     pub fn start_project_rename_impl(&mut self, index: u64) {
         let Ok(idx) = usize::try_from(index) else {
@@ -260,11 +233,6 @@ impl Desk {
     pub fn project_entry_id(&self, index: u64) -> Option<StageId> {
         let idx = usize::try_from(index).unwrap_or(usize::MAX);
         self.all_project_entries().into_iter().nth(idx).map(|(stage_id, _, _)| stage_id)
-    }
-
-    #[must_use]
-    pub fn is_renaming_project(&self) -> bool {
-        self.drawer_cache.project_rename.is_editing()
     }
 
     #[must_use]

@@ -16,20 +16,6 @@ pub enum DiffLineKind {
     Hunk,
 }
 
-/// Classifies one unified diff line for restrained syntax tinting.
-#[must_use]
-pub fn classify_diff_line(line: &str) -> DiffLineKind {
-    if line.starts_with("@@") || line.starts_with("--- ") || line.starts_with("+++ ") {
-        DiffLineKind::Hunk
-    } else if line.starts_with('+') {
-        DiffLineKind::Added
-    } else if line.starts_with('-') {
-        DiffLineKind::Removed
-    } else {
-        DiffLineKind::Context
-    }
-}
-
 /// Whether a parsed file section in `QueuedPatch.diff_lines` is complete or missing lines due to size/line caps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DiffCompleteness {
@@ -178,59 +164,6 @@ pub struct ParsedDiffLine {
     pub line_number: Option<u32>,
     pub gutter: Str,
     pub text: Str,
-}
-
-/// Asymptotic complexity bucket counts matching `sabi-cost` / `sabi-attention::cost_bridge::AsymptoticClass`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SabiCostDistribution {
-    pub constant: u32,
-    pub logarithmic: u32,
-    pub linear: u32,
-    pub super_linear: u32,
-    pub unproved: u32,
-}
-
-/// One per-function cost verification row mirroring `sabi_cost_ir::ledger::VerifiedSummary`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SabiCostFnRow {
-    pub index: u64,
-    pub fn_name: Str,
-    pub complexity_delta: Str,
-    pub alloc_summary: Str,
-    pub proof_method: Str,
-    pub regressed: bool,
-}
-
-/// Structured Sabi Cost summary for the active review patch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SabiCostReport {
-    pub headline: Str,
-    pub distribution: SabiCostDistribution,
-    pub functions: Vec<SabiCostFnRow>,
-}
-
-/// Salience-ranked reviewer frame mirroring `sabi_attention::model::AttentionFrame`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SabiAttentionFrameRow {
-    pub index: u64,
-    pub salience: u8,
-    pub is_defect: bool,
-    pub role_label: Str,
-    pub obligation_label: Str,
-    pub title: Str,
-    pub region: Str,
-    pub detail: Str,
-}
-
-/// Structured Sabi Attention triage report for the active review patch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SabiAttentionReport {
-    pub headline: Str,
-    pub defects: u32,
-    pub hotspots: u32,
-    pub discharged_by_cost: u32,
-    pub impact_cone_callers: u32,
-    pub frames: Vec<SabiAttentionFrameRow>,
 }
 
 /// Splits unified diff lines into per-file sections with real line numbers parsed from `@@ -old,n +new,m @@` hunks.

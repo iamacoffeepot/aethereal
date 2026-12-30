@@ -663,17 +663,6 @@ impl SessionModelChoice {
             Self::Explicit(model) => model.clone(),
         }
     }
-
-    /// Parses a wire model string into [`SessionModelChoice`].
-    #[must_use]
-    pub fn from_wire(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            Self::ProviderDefault
-        } else {
-            Self::Explicit(Str::copy_str(trimmed))
-        }
-    }
 }
 
 /// Live provider capabilities reported by `StreamEvent::SessionConnected` for the active chat.
@@ -1006,11 +995,6 @@ impl ProjectOpenFiles {
         }
 
         set.active_tab
-    }
-
-    /// Clears all open file tabs for `project`.
-    pub fn clear_for_project(&mut self, project: StageId) {
-        self.projects.retain(|item| item.project != project);
     }
 
     /// Returns all open file tabs for `project` in tab-bar order.

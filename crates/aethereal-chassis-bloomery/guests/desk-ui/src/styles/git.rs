@@ -15,14 +15,6 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// Header row pairing `GIT REMOTE`, link policy badge, spacer, and borderless `Configure` toggle.
-    pub git_remote_header_row {
-        width: Length::Share(1.0),
-        min_width: Length::Pixels(0.0),
-        gap: gap(6.0, 4.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
     /// Subtle monospace badge showing the configured `GitLinkPolicy` (`Refuse` / `Materialize` / `Skip`).
     pub git_policy_badge(theme: WorkbenchTheme) {
         height: Length::Pixels(18.0),
@@ -97,19 +89,7 @@ aethereal_ui::style! {
         colour: if enabled { palette.ink_primary } else { palette.disabled_ink },
         text_flow: Flow::Unbroken,
     }
-    /// Inline collapsible configuration form for URL, branch, secret name, author identity, and link policy.
-    pub git_config_form(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        min_width: Length::Pixels(0.0),
-        padding: pad(8.0, 8.0, 8.0, 8.0),
-        gap: gap(0.0, 6.0),
-        radius: 6.0,
-        background: chrome(theme).drawer_card_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    /// Labeled vertical field wrapper inside [`git_config_form`].
+    /// Labeled vertical field wrapper inside the Git remote form.
     pub git_field_group {
         width: Length::Share(1.0),
         min_width: Length::Pixels(0.0),
@@ -117,14 +97,14 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// Monospace uppercase caption for one input field inside [`git_config_form`].
+    /// Monospace uppercase caption for one input field inside the Git remote form.
     pub git_field_label(theme: WorkbenchTheme) {
         font: Font::Mono,
         font_size: 10.0,
         colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
     }
-    /// Single-line input field inside [`git_config_form`].
+    /// Single-line input field inside the Git remote form.
     pub git_field_input(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         min_width: Length::Pixels(0.0),
@@ -142,15 +122,6 @@ aethereal_ui::style! {
         width: Length::Share(1.0),
         min_width: Length::Pixels(0.0),
         align_items: Alignment::Start,
-        shrink: 0.0,
-    }
-    /// Footer row inside [`git_config_form`] holding borderless `Save` and `Cancel` buttons.
-    pub git_form_footer_row {
-        width: Length::Share(1.0),
-        min_width: Length::Pixels(0.0),
-        padding: pad(0.0, 0.0, 2.0, 0.0),
-        gap: gap(4.0, 4.0),
-        align_items: Alignment::Center,
         shrink: 0.0,
     }
 }
