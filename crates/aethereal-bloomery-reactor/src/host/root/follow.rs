@@ -234,7 +234,7 @@ impl Reactors {
         };
         let seq = entry.seq;
         turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: set.digest() }, &Fetching::Set { seq })?;
-        self.step = Step::Deploying { seq, stage: super::Deploying::Set };
+        self.step = Step::Deploying { seq, stage: super::Deploying::Set { reference: set.typed() } };
 
         Ok(())
     }

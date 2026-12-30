@@ -6,6 +6,7 @@
 //! host-side view/reactor runtime.
 
 use crate::depths::Depths;
+use crate::inspect::{InspectReactors, ReactorsSnapshot};
 use crate::mail::{
     DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewQueried,
 };
@@ -14,7 +15,7 @@ use crate::{
     ViewName, ViewRef,
 };
 use aethereal_actor::{ActorRef, Bytes, Given, Handle, Held, Later, actor};
-use aethereal_bloomery_journal::{Entry, Head, Lane, Seq, Symbol};
+use aethereal_bloomery_journal::{Entry, Head, Lane, Ref, Seq, Symbol};
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -132,6 +133,7 @@ pub struct Reactors {
     pub(crate) pending: VecDeque<Entry>,
     pub(crate) barrier: Seq,
     pub(crate) step: Step,
+    pub(crate) current_set: Option<Ref<ReactorSet>>,
     pub(crate) views: BTreeMap<ViewName, ViewSlot>,
     pub(crate) deployed: BTreeMap<ReactorName, Deployed>,
     pub(crate) bundles: BTreeMap<Digest, Bundle>,
@@ -185,7 +187,7 @@ pub enum Step {
 /// How far a deployment has been read.
 #[derive(Bound)]
 pub enum Deploying {
-    Set,
+    Set { reference: Option<Ref<ReactorSet>> },
     Bundles { set: ReactorSet, troubles: BTreeMap<Digest, Trouble>, config_troubles: BTreeMap<Digest, Trouble> },
 }
 
@@ -379,6 +381,11 @@ impl Reactors {
         self.handle_describe_reactor_bundle(describe, turn)
     }
 
+    #[request]
+    fn inspect_reactors(&mut self, _: InspectReactors) -> Result<ReactorsSnapshot, Fault> {
+        Ok(self.handle_inspect_reactors())
+    }
+
     #[cfg(feature = "host")]
     #[tell]
     fn advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -492,7 +499,7 @@ mod kind_tests {
         // host has none of.
         // Tripwire: the ids of `Reactors` and `ReactorConfig`, identical with `host` and with `mail` alone, which
         // `cargo xtask check` builds and tests both ways.
-        assert_eq!(u64::from_le_bytes(KindId::of::<Reactors>().plain_bytes()), 0x3b9f_45f8_35f2_19ba);
+        assert_eq!(u64::from_le_bytes(KindId::of::<Reactors>().plain_bytes()), 0xd9ce_5245_c0ca_3c0c);
         assert_eq!(u64::from_le_bytes(KindId::of::<ReactorConfig>().plain_bytes()), 0xb6bf_efad_b2e7_0c11);
     }
 }

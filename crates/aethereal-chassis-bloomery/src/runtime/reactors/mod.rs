@@ -1,0 +1,764 @@
+//! Live reactor/view introspection and hot-deploy tools (`inspect_reactors`, `deploy_reactors`) served by
+//! [`ReactorTools`].
+
+#[cfg(test)]
+mod tests;
+
+use crate::runtime::release::{ACTIVE_REACTORS, RELEASE_HEAD, TREE_PROGRAMS_KEY};
+use crate::runtime::source::linked_build;
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, GetHead, HeadIs, Journal, ReadArtifact, Ref, Seq,
+};
+use aethereal_bloomery_llm::ProgramBundleUpgraded;
+use aethereal_bloomery_program::{read_manifest, unpack};
+pub use aethereal_bloomery_programs::{DeployReactors, InspectReactorsTool, ReactorsDeployed};
+use aethereal_bloomery_reactor::{
+    DescribeReactorBundle, DescribeViewBundle, InspectReactors, QueryView, ReactorBundleDescribed,
+    ReactorBundleManifest, ReactorName, ReactorRef, ReactorSet, Reactors, ReactorsSnapshot, View, ViewBundleDescribed,
+    ViewBundleManifest, ViewName, ViewQueried, ViewRef, to_bare,
+};
+use aethereal_bloomery_views::{
+    BuildQuery, BuildSnapshot, BuildView, GenesisQuery, GenesisSnapshot, GenesisView, Release,
+};
+use aethereal_data::{Bound, Budget, FixedStr, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_tools::{Called, tools};
+use std::collections::BTreeMap;
+
+/// Maximum input bytes decoded for reactor management tool calls.
+const INPUT_BYTES: usize = 4096;
+
+/// Maximum bytes decoded for a view or reactor manifest returned by `Reactors`.
+const MANIFEST_BYTES: usize = 1 << 20;
+
+/// Maximum `HeadMoved` retries when appending an atomic reactor deployment batch.
+const MAX_APPEND_RETRIES: u8 = 3;
+
+/// Configuration for [`ReactorTools`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools_config")]
+pub struct ReactorToolsConfig;
+
+/// Ask context for `Reactors::InspectReactors`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.inspecting")]
+pub enum Inspecting {
+    /// Direct `inspect_reactors` tool call.
+    ToolCall { call: u64 },
+    /// Reading live `ReactorSet` ref during `deploy_reactors`.
+    DeployLiveSet { call: u64 },
+}
+
+/// Ask context for `Reactors::QueryView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.querying_view")]
+pub enum QueryingView {
+    /// Resolving completed build `.wasm` refs from `BuildView`.
+    Builds { call: u64 },
+    /// Reading active `Release` ref from `GenesisView`.
+    Genesis { call: u64 },
+}
+
+/// Ask context for `deploy_reactors` validating a view bundle manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.describing_views")]
+pub struct DescribingViews {
+    call: u64,
+}
+
+/// Ask context for `deploy_reactors` validating a reactor bundle manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.describing_reactors")]
+pub struct DescribingReactors {
+    call: u64,
+}
+
+/// Ask context for `deploy_reactors` reading an artifact from `Journal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.reading_artifact")]
+pub struct ReadingArtifact {
+    call: u64,
+    which: ArtifactSlot,
+}
+
+/// Which artifact a `Journal::ReadArtifact` fetch is loading for `deploy_reactors`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.artifact_slot")]
+pub enum ArtifactSlot {
+    ProgramsBlob,
+    ReactorSet,
+    Release,
+}
+
+/// Ask context for `deploy_reactors` reading `Journal::GetHead`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.reading_head")]
+pub struct ReadingHead {
+    call: u64,
+}
+
+/// Ask context for `deploy_reactors` committing its atomic `Journal::Append`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor_tools.appending")]
+pub struct AppendingDeploy {
+    call: u64,
+}
+
+/// In-flight state for one `deploy_reactors` call.
+#[derive(Bound)]
+struct PendingDeploy {
+    held: Held<Called>,
+    request: DeployReactors,
+    views_blob: Option<Ref<Blob>>,
+    reactors_blob: Option<Ref<Blob>>,
+    programs_blob: Option<Ref<Blob>>,
+    views_names: Vec<ViewName>,
+    reactors_names: Vec<ReactorName>,
+    live_set_ref: Option<Ref<ReactorSet>>,
+    release_ref: Option<Ref<Release>>,
+    current_set: Option<ReactorSet>,
+    current_release: Option<Release>,
+    retries: u8,
+    staged_batch: Option<PreparedCommit>,
+}
+
+/// Prepared atomic deploy batch held across `HeadMoved` retries.
+#[derive(Bound)]
+struct PreparedCommit {
+    batch_bytes: Vec<u8>,
+    reactors_set: Option<Ref<ReactorSet>>,
+    release: Option<Ref<Release>>,
+    programs_updated: bool,
+}
+
+/// Toolbox worker serving `inspect_reactors` and `deploy_reactors`.
+#[derive(Bound)]
+#[kind(name = "bloomery.reactor_tools")]
+pub struct ReactorTools {
+    inspections: BTreeMap<u64, Held<Called>>,
+    deploys: BTreeMap<u64, PendingDeploy>,
+    next: u64,
+}
+
+#[tools(host, async)]
+#[actor(parent = Anywhere, depends(Journal, Reactors))]
+impl ReactorTools {
+    fn begin(_: ReactorToolsConfig) -> Result<Self, Fault> {
+        Ok(Self { inspections: BTreeMap::new(), deploys: BTreeMap::new(), next: 0 })
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn inspect_reactors(&mut self, _: InspectReactorsTool, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let id = self.next;
+        self.next += 1;
+        let (held, later) = turn.hold();
+        turn.to(path::<Reactors>(())).ask(&InspectReactors, &Inspecting::ToolCall { call: id })?;
+        self.inspections.insert(id, held);
+
+        Ok(Reply::Later(later))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn deploy_reactors(&mut self, request: DeployReactors, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let mut seqs = Vec::new();
+        for seq in [request.views_build, request.reactors_build, request.programs_build].into_iter().flatten() {
+            let build = Seq::new(seq);
+            if !seqs.contains(&build) {
+                seqs.push(build);
+            }
+        }
+        if seqs.is_empty() {
+            return Ok(Reply::Now(Called::Refused(text!(
+                "deploy_reactors requires at least one of `views_build`, `reactors_build`, or `programs_build`"
+            ))));
+        }
+
+        let Ok(query_bytes) = to_bare(&BuildQuery::Builds(seqs)) else {
+            return Ok(Reply::Now(Called::Refused(text!("could not encode BuildView query"))));
+        };
+        let Ok(query) = turn.put(query_bytes) else {
+            return Ok(Reply::Now(Called::Refused(text!("could not store BuildView query blob"))));
+        };
+
+        let id = self.next;
+        self.next += 1;
+        let (held, later) = turn.hold();
+        turn.to(path::<Reactors>(()))
+            .ask(&QueryView { view: BuildView::NAME, query }, &QueryingView::Builds { call: id })?;
+        self.deploys.insert(
+            id,
+            PendingDeploy {
+                held,
+                request,
+                views_blob: None,
+                reactors_blob: None,
+                programs_blob: None,
+                views_names: Vec::new(),
+                reactors_names: Vec::new(),
+                live_set_ref: None,
+                release_ref: None,
+                current_set: None,
+                current_release: None,
+                retries: 0,
+                staged_batch: None,
+            },
+        );
+
+        Ok(Reply::Later(later))
+    }
+
+    #[answer]
+    fn inspected(
+        &mut self,
+        (answered, context): (Answered<ReactorsSnapshot>, Inspecting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match context {
+            Inspecting::ToolCall { call } => {
+                let Some(held) = self.inspections.remove(&call) else {
+                    return Ok(());
+                };
+                let called = match answered {
+                    Answered::Yes(snapshot) => Called::output(turn, to_bytes(&snapshot)?),
+                    Answered::No(why) => Called::Refused(text!("Reactors did not answer InspectReactors: {why:?}")),
+                };
+                turn.answer(held, &called)?;
+                Ok(())
+            }
+            Inspecting::DeployLiveSet { call } => self.handle_live_set_read(call, answered, turn),
+        }
+    }
+
+    #[answer]
+    fn view_queried(
+        &mut self,
+        (answered, context): (Answered<ViewQueried>, QueryingView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match context {
+            QueryingView::Builds { call } => self.handle_builds_queried(call, answered, turn),
+            QueryingView::Genesis { call } => self.handle_genesis_queried(call, answered, turn),
+        }
+    }
+
+    fn handle_builds_queried(
+        &mut self,
+        call: u64,
+        answered: Answered<ViewQueried>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        let snapshot: BuildSnapshot = match decode_view_answer::<BuildSnapshot>(answered, turn, "BuildView") {
+            Ok(snapshot) => snapshot,
+            Err(why) => {
+                turn.answer(pending.held, &Called::Refused(why))?;
+                return Ok(());
+            }
+        };
+
+        if let Some(seq) = pending.request.views_build {
+            match linked_build(&snapshot, Seq::new(seq)) {
+                Ok((blob, _)) => pending.views_blob = Some(blob),
+                Err(why) => {
+                    turn.answer(pending.held, &Called::Refused(text!("views_build #{seq}: {why}")))?;
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(seq) = pending.request.reactors_build {
+            match linked_build(&snapshot, Seq::new(seq)) {
+                Ok((blob, _)) => pending.reactors_blob = Some(blob),
+                Err(why) => {
+                    turn.answer(pending.held, &Called::Refused(text!("reactors_build #{seq}: {why}")))?;
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(seq) = pending.request.programs_build {
+            match linked_build(&snapshot, Seq::new(seq)) {
+                Ok((blob, _)) => pending.programs_blob = Some(blob),
+                Err(why) => {
+                    turn.answer(pending.held, &Called::Refused(text!("programs_build #{seq}: {why}")))?;
+                    return Ok(());
+                }
+            }
+        }
+
+        self.deploys.insert(call, pending);
+        self.advance_validation(call, turn)
+    }
+
+    #[answer]
+    fn views_described(
+        &mut self,
+        (answered, DescribingViews { call }): (Answered<ViewBundleDescribed>, DescribingViews),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        let manifest_bytes = match answered {
+            Answered::Yes(ViewBundleDescribed::Found { manifest }) => manifest,
+            Answered::Yes(ViewBundleDescribed::Missing) => {
+                turn.answer(pending.held, &Called::Refused(text!("views_build artifact blob missing from Journal")))?;
+                return Ok(());
+            }
+            Answered::Yes(ViewBundleDescribed::Invalid { detail }) => {
+                let reason = Str::copy_str(turn.read_utf8(&detail));
+                turn.answer(pending.held, &Called::Refused(text!("invalid views bundle: {reason}")))?;
+                return Ok(());
+            }
+            Answered::Yes(ViewBundleDescribed::Failed) => {
+                turn.answer(pending.held, &Called::Refused(text!("failed to read views bundle manifest")))?;
+                return Ok(());
+            }
+            Answered::No(why) => {
+                turn.answer(pending.held, &Called::Refused(text!("Reactors did not describe views bundle: {why:?}")))?;
+                return Ok(());
+            }
+        };
+
+        let mut budget = Budget::new(MANIFEST_BYTES);
+        let Ok(manifest) = from_bytes::<ViewBundleManifest>(turn.read(&manifest_bytes), &mut budget) else {
+            turn.answer(pending.held, &Called::Refused(text!("could not decode ViewBundleManifest")))?;
+            return Ok(());
+        };
+        if manifest.views.is_empty() {
+            turn.answer(pending.held, &Called::Refused(text!("views bundle declares no views")))?;
+            return Ok(());
+        }
+        pending.views_names = manifest.views.into_iter().map(|view| view.name).collect();
+        self.deploys.insert(call, pending);
+
+        self.advance_validation(call, turn)
+    }
+
+    #[answer]
+    fn reactors_described(
+        &mut self,
+        (answered, DescribingReactors { call }): (Answered<ReactorBundleDescribed>, DescribingReactors),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        let manifest_bytes = match answered {
+            Answered::Yes(ReactorBundleDescribed::Found { manifest }) => manifest,
+            Answered::Yes(ReactorBundleDescribed::Missing) => {
+                turn.answer(
+                    pending.held,
+                    &Called::Refused(text!("reactors_build artifact blob missing from Journal")),
+                )?;
+                return Ok(());
+            }
+            Answered::Yes(ReactorBundleDescribed::Invalid { detail }) => {
+                let reason = Str::copy_str(turn.read_utf8(&detail));
+                turn.answer(pending.held, &Called::Refused(text!("invalid reactors bundle: {reason}")))?;
+                return Ok(());
+            }
+            Answered::Yes(ReactorBundleDescribed::Failed) => {
+                turn.answer(pending.held, &Called::Refused(text!("failed to read reactors bundle manifest")))?;
+                return Ok(());
+            }
+            Answered::No(why) => {
+                turn.answer(
+                    pending.held,
+                    &Called::Refused(text!("Reactors did not describe reactors bundle: {why:?}")),
+                )?;
+                return Ok(());
+            }
+        };
+
+        let mut budget = Budget::new(MANIFEST_BYTES);
+        let Ok(manifest) = from_bytes::<ReactorBundleManifest>(turn.read(&manifest_bytes), &mut budget) else {
+            turn.answer(pending.held, &Called::Refused(text!("could not decode ReactorBundleManifest")))?;
+            return Ok(());
+        };
+        if manifest.reactors.is_empty() {
+            turn.answer(pending.held, &Called::Refused(text!("reactors bundle declares no reactors")))?;
+            return Ok(());
+        }
+        pending.reactors_names = manifest.reactors.into_iter().map(|reactor| reactor.name).collect();
+        self.deploys.insert(call, pending);
+
+        self.advance_validation(call, turn)
+    }
+
+    #[answer]
+    fn artifact_read(
+        &mut self,
+        (answered, ReadingArtifact { call, which }): (Answered<ArtifactRead>, ReadingArtifact),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        let payload = match answered {
+            Answered::Yes(ArtifactRead::Found { payload, .. }) => payload,
+            Answered::Yes(ArtifactRead::Missing) => {
+                turn.answer(pending.held, &Called::Refused(text!("artifact `{which:?}` missing from Journal")))?;
+                return Ok(());
+            }
+            Answered::Yes(ArtifactRead::Failed | ArtifactRead::Corrupt) => {
+                turn.answer(pending.held, &Called::Refused(text!("Journal failed reading artifact `{which:?}`")))?;
+                return Ok(());
+            }
+            Answered::No(why) => {
+                turn.answer(pending.held, &Called::Refused(text!("Journal did not answer ReadArtifact: {why:?}")))?;
+                return Ok(());
+            }
+        };
+
+        match which {
+            ArtifactSlot::ProgramsBlob => {
+                let Ok(Blob(wasm)) = unpack::<Blob>(turn.read(&payload)) else {
+                    turn.answer(pending.held, &Called::Refused(text!("could not decode programs_build Blob")))?;
+                    return Ok(());
+                };
+                match read_manifest(&wasm) {
+                    Ok(manifest) if !manifest.programs.is_empty() => {}
+                    Ok(_) => {
+                        turn.answer(pending.held, &Called::Refused(text!("programs bundle declares no programs")))?;
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        turn.answer(pending.held, &Called::Refused(text!("invalid programs bundle: {error}")))?;
+                        return Ok(());
+                    }
+                }
+                self.deploys.insert(call, pending);
+                self.start_state_read(call, turn)
+            }
+            ArtifactSlot::ReactorSet => {
+                let Ok(set) = unpack::<ReactorSet>(turn.read(&payload)) else {
+                    turn.answer(pending.held, &Called::Refused(text!("could not decode active ReactorSet")))?;
+                    return Ok(());
+                };
+                pending.current_set = Some(set);
+                let next_release = pending.release_ref;
+                self.deploys.insert(call, pending);
+                if let Some(release_ref) = next_release {
+                    turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: release_ref.digest() },
+                        &ReadingArtifact { call, which: ArtifactSlot::Release },
+                    )?;
+                    Ok(())
+                } else {
+                    self.request_head_and_commit(call, turn)
+                }
+            }
+            ArtifactSlot::Release => {
+                let Ok(release) = unpack::<Release>(turn.read(&payload)) else {
+                    turn.answer(pending.held, &Called::Refused(text!("could not decode active Release")))?;
+                    return Ok(());
+                };
+                let fallback_set = pending.current_set.is_none().then_some(release.reactors);
+                pending.current_release = Some(release);
+                self.deploys.insert(call, pending);
+                if let Some(set_ref) = fallback_set {
+                    turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: set_ref.digest() },
+                        &ReadingArtifact { call, which: ArtifactSlot::ReactorSet },
+                    )?;
+                    Ok(())
+                } else {
+                    self.request_head_and_commit(call, turn)
+                }
+            }
+        }
+    }
+
+    fn handle_live_set_read(
+        &mut self,
+        call: u64,
+        answered: Answered<ReactorsSnapshot>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(snapshot) => pending.live_set_ref = snapshot.reactor_set,
+            Answered::No(why) => {
+                turn.answer(pending.held, &Called::Refused(text!("Reactors did not answer InspectReactors: {why:?}")))?;
+                return Ok(());
+            }
+        }
+        self.deploys.insert(call, pending);
+
+        let Ok(query_bytes) = to_bare(&GenesisQuery::Current) else {
+            if let Some(pending) = self.deploys.remove(&call) {
+                turn.answer(pending.held, &Called::Refused(text!("could not encode GenesisView query")))?;
+            }
+            return Ok(());
+        };
+        let Ok(query) = turn.put(query_bytes) else {
+            if let Some(pending) = self.deploys.remove(&call) {
+                turn.answer(pending.held, &Called::Refused(text!("could not store GenesisView query blob")))?;
+            }
+            return Ok(());
+        };
+        turn.to(path::<Reactors>(()))
+            .ask(&QueryView { view: GenesisView::NAME, query }, &QueryingView::Genesis { call })?;
+
+        Ok(())
+    }
+
+    fn handle_genesis_queried(
+        &mut self,
+        call: u64,
+        answered: Answered<ViewQueried>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(ViewQueried::NotDeployed) => {
+                pending.release_ref = None;
+            }
+            other => match decode_view_answer::<GenesisSnapshot>(other, turn, "GenesisView") {
+                Ok(snapshot) => pending.release_ref = snapshot.release,
+                Err(why) => {
+                    turn.answer(pending.held, &Called::Refused(why))?;
+                    return Ok(());
+                }
+            },
+        }
+
+        let live_set_ref = pending.live_set_ref;
+        let release_ref = pending.release_ref;
+        self.deploys.insert(call, pending);
+
+        if let Some(set_ref) = live_set_ref {
+            turn.to(path::<Journal>(())).ask(
+                &ReadArtifact { digest: set_ref.digest() },
+                &ReadingArtifact { call, which: ArtifactSlot::ReactorSet },
+            )?;
+            Ok(())
+        } else if let Some(release_ref) = release_ref {
+            turn.to(path::<Journal>(())).ask(
+                &ReadArtifact { digest: release_ref.digest() },
+                &ReadingArtifact { call, which: ArtifactSlot::Release },
+            )?;
+            Ok(())
+        } else {
+            self.request_head_and_commit(call, turn)
+        }
+    }
+
+    #[answer]
+    fn head_read(
+        &mut self,
+        (answered, ReadingHead { call }): (Answered<HeadIs>, ReadingHead),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        let head = match answered {
+            Answered::Yes(HeadIs { head }) => head,
+            Answered::No(why) => {
+                turn.answer(pending.held, &Called::Refused(text!("Journal did not answer GetHead: {why:?}")))?;
+                return Ok(());
+            }
+        };
+
+        let prepared = match build_deploy_batch(&pending) {
+            Ok(prepared) => prepared,
+            Err(why) => {
+                turn.answer(pending.held, &Called::Refused(why))?;
+                return Ok(());
+            }
+        };
+        let Ok(batch) = turn.put(prepared.batch_bytes.clone()) else {
+            turn.answer(pending.held, &Called::Refused(text!("could not store deploy_reactors batch blob")))?;
+            return Ok(());
+        };
+        pending.staged_batch = Some(prepared);
+        self.deploys.insert(call, pending);
+
+        turn.to(path::<Journal>(())).ask(&Append { expect_head: head, batch }, &AppendingDeploy { call })?;
+        Ok(())
+    }
+
+    #[answer]
+    fn appended(
+        &mut self,
+        (answered, AppendingDeploy { call }): (Answered<Appended>, AppendingDeploy),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.deploys.remove(&call) else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(Appended::Committed { first, .. }) => {
+                let Some(prepared) = pending.staged_batch else {
+                    turn.answer(pending.held, &Called::Refused(text!("missing prepared deploy state")))?;
+                    return Ok(());
+                };
+                let outcome = ReactorsDeployed {
+                    seq: first,
+                    views_updated: pending.views_names,
+                    reactors_updated: pending.reactors_names,
+                    programs_updated: prepared.programs_updated,
+                    reactors_set: prepared.reactors_set,
+                    release: prepared.release,
+                };
+                let called = Called::output(turn, to_bytes(&outcome)?);
+                turn.answer(pending.held, &called)?;
+            }
+            Answered::Yes(Appended::HeadMoved { actual }) if pending.retries < MAX_APPEND_RETRIES => {
+                let batch_bytes = pending.staged_batch.as_ref().map(|prepared| prepared.batch_bytes.clone());
+                if let Some(batch_bytes) = batch_bytes {
+                    let Ok(batch) = turn.put(batch_bytes) else {
+                        turn.answer(
+                            pending.held,
+                            &Called::Refused(text!("could not store deploy_reactors batch blob")),
+                        )?;
+                        return Ok(());
+                    };
+                    pending.retries += 1;
+                    self.deploys.insert(call, pending);
+                    turn.to(path::<Journal>(()))
+                        .ask(&Append { expect_head: actual, batch }, &AppendingDeploy { call })?;
+                    return Ok(());
+                }
+                turn.answer(pending.held, &Called::Refused(text!("missing prepared deploy state for retry")))?;
+            }
+            Answered::Yes(other) => {
+                turn.answer(pending.held, &Called::Refused(text!("Journal refused deploy_reactors batch: {other:?}")))?;
+            }
+            Answered::No(why) => {
+                turn.answer(pending.held, &Called::Refused(text!("Journal did not answer Append: {why:?}")))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Drives sequential bundle manifest validation: views -> reactors -> programs -> live state read.
+    fn advance_validation(&mut self, call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(pending) = self.deploys.get(&call) else {
+            return Ok(());
+        };
+        if let Some(bundle) = pending.views_blob {
+            if pending.views_names.is_empty() {
+                turn.to(path::<Reactors>(())).ask(&DescribeViewBundle { bundle }, &DescribingViews { call })?;
+                return Ok(());
+            }
+        }
+        if let Some(bundle) = pending.reactors_blob {
+            if pending.reactors_names.is_empty() {
+                turn.to(path::<Reactors>(())).ask(&DescribeReactorBundle { bundle }, &DescribingReactors { call })?;
+                return Ok(());
+            }
+        }
+        if let Some(bundle) = pending.programs_blob {
+            turn.to(path::<Journal>(())).ask(
+                &ReadArtifact { digest: bundle.digest() },
+                &ReadingArtifact { call, which: ArtifactSlot::ProgramsBlob },
+            )?;
+            return Ok(());
+        }
+
+        self.start_state_read(call, turn)
+    }
+
+    /// Reads the live `ReactorSet` ref from `Reactors` before loading current `ReactorSet` / `Release` artifacts.
+    fn start_state_read(&mut self, call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Reactors>(())).ask(&InspectReactors, &Inspecting::DeployLiveSet { call })?;
+        Ok(())
+    }
+
+    /// Requests the current Journal head so the atomic deploy batch can be committed.
+    fn request_head_and_commit(&mut self, call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&GetHead, &ReadingHead { call })?;
+        Ok(())
+    }
+}
+
+/// Decodes a bare view query answer from `ViewQueried`.
+fn decode_view_answer<T: Plain>(
+    answered: Answered<ViewQueried>,
+    turn: &Turn<'_, ReactorTools>,
+    view_name: &str,
+) -> Result<T, Str> {
+    let payload = match answered {
+        Answered::Yes(ViewQueried::Answer { payload, .. }) => payload,
+        Answered::Yes(other) => return Err(text!("{view_name} query refused: {other:?}")),
+        Answered::No(why) => return Err(text!("Reactors did not answer {view_name} query: {why:?}")),
+    };
+    unpack::<T>(turn.read(&payload)).map_err(|why| text!("could not decode {view_name} snapshot: {why}"))
+}
+
+/// Constructs the atomic journal `Batch` merging updated views, reactors, and/or programs into `ACTIVE_REACTORS`
+/// and `RELEASE_HEAD`.
+fn build_deploy_batch(pending: &PendingDeploy) -> Result<PreparedCommit, Str> {
+    let mut batch = Batch::new();
+    let updating_reactors = pending.views_blob.is_some() || pending.reactors_blob.is_some();
+
+    let reactors_set = if updating_reactors {
+        let mut set = pending.current_set.clone().unwrap_or_default();
+        if let Some(bundle) = pending.views_blob {
+            for &name in &pending.views_names {
+                set.views.insert(name, ViewRef { bundle, name });
+            }
+        }
+        if let Some(bundle) = pending.reactors_blob {
+            for &name in &pending.reactors_names {
+                let config = set.reactors.get(&name).and_then(|existing| existing.config);
+                set.reactors.insert(name, ReactorRef { bundle, name, config });
+            }
+        }
+        let set_ref = batch.stage(&set).map_err(|error| text!("could not stage ReactorSet: {error}"))?;
+        batch
+            .event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed)
+            .map_err(|error| text!("could not append ACTIVE_REACTORS move: {error}"))?;
+        Some(set_ref)
+    } else {
+        None
+    };
+
+    let mut programs_updated = false;
+    let release = match (&pending.current_release, pending.programs_blob) {
+        (None, Some(_)) => {
+            return Err(text!("cannot deploy programs_build: no Release exists at `bloomery/release`"));
+        }
+        (Some(current), programs_blob) => {
+            let mut next = current.clone();
+            if let Some(set_ref) = reactors_set {
+                next.reactors = set_ref;
+            }
+            if let Some(new_programs) = programs_blob {
+                let Ok(key) = FixedStr::try_from(TREE_PROGRAMS_KEY) else {
+                    return Err(text!("invalid program key `{TREE_PROGRAMS_KEY}`"));
+                };
+                let old_programs = next.programs.insert(key, new_programs);
+                programs_updated = true;
+                if let Some(old_ref) = old_programs {
+                    if old_ref != new_programs {
+                        batch
+                            .event(&ProgramBundleUpgraded { from: old_ref, to: new_programs }, Cause::Seed)
+                            .map_err(|error| text!("could not append ProgramBundleUpgraded: {error}"))?;
+                    }
+                }
+            }
+            if next != *current {
+                let release_ref = batch.stage(&next).map_err(|error| text!("could not stage Release: {error}"))?;
+                batch
+                    .event(&RELEASE_HEAD.move_to(release_ref).into_event(), Cause::Seed)
+                    .map_err(|error| text!("could not append RELEASE_HEAD move: {error}"))?;
+                Some(release_ref)
+            } else {
+                None
+            }
+        }
+        (None, None) => None,
+    };
+
+    let batch_bytes = to_bytes(&batch).map_err(|error| text!("could not encode deploy_reactors batch: {error}"))?;
+    Ok(PreparedCommit { batch_bytes, reactors_set, release, programs_updated })
+}

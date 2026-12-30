@@ -157,7 +157,7 @@ impl Reactors {
     /// The set the entry at `seq` deployed was read: each bundle it names is read, and the deployment made once all
     /// are. A set that could not be read deploys nothing, the deployment before it standing.
     pub(super) fn set_read(&mut self, seq: Seq, read: ArtifactRead, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Step::Deploying { seq: deploying, stage: Deploying::Set } = self.step else {
+        let Step::Deploying { seq: deploying, stage: Deploying::Set { reference } } = self.step else {
             return Ok(());
         };
         if deploying != seq {
@@ -177,6 +177,9 @@ impl Reactors {
             self.step = Step::Idle;
             return Ok(());
         };
+        if let Some(reference) = reference {
+            self.current_set = Some(reference);
+        }
 
         let digests: BTreeSet<Digest> = set
             .views

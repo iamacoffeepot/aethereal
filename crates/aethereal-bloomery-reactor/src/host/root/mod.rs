@@ -22,7 +22,10 @@ use crate::reactors::{
     Form, HeldQuery, Outcome, Paging, PendingSpawn, Phase, Reactors, ReactorsDeclared, Serving, Startup, Step, Trouble,
     Version, ViewSlot, ViewsDeclared, Waiter, Warm,
 };
-use crate::{Cursors, ViewName, ViewRef};
+use crate::{
+    ActiveReactionPhase, ActiveReactionStatus, Cursors, ReactorRootPhase, ReactorRootStep, ReactorRuntimeStatus,
+    ReactorsSnapshot, ViewDeploymentStatus, ViewName, ViewRef, ViewRuntimeStatus, ViewWarmStatus,
+};
 use aethereal_actor::guard::Child;
 use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Stop, Turn, path};
 use aethereal_bloomery_journal::{
@@ -30,6 +33,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_data::{Digest, Plain};
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::vec::Vec;
 use core::mem;
 
 impl ViewSlot {
@@ -160,6 +164,7 @@ impl Reactors {
             pending: VecDeque::new(),
             barrier: Seq::ZERO,
             step: Step::Idle,
+            current_set: None,
             views: BTreeMap::new(),
             deployed: BTreeMap::new(),
             bundles: BTreeMap::new(),
@@ -210,6 +215,97 @@ impl Reactors {
         self.want_bundle(bundle.digest(), Waiter::DescribeReactors(held), turn)?;
 
         Ok(later)
+    }
+
+    /// Builds a live snapshot of deployed views, reactors, and active reactions without blocking.
+    pub(crate) fn handle_inspect_reactors(&self) -> ReactorsSnapshot {
+        let phase = match self.phase {
+            Phase::Folding => ReactorRootPhase::Folding,
+            Phase::Feeding => ReactorRootPhase::Feeding,
+            Phase::Stopping => ReactorRootPhase::Stopping,
+        };
+        let step = match &self.step {
+            Step::Idle => ReactorRootStep::Idle,
+            Step::Advancing { entry } => ReactorRootStep::Advancing { seq: entry.seq },
+            Step::Reacting { entry, queue, running } => ReactorRootStep::Reacting {
+                seq: entry.seq,
+                running: *running,
+                queued: u32::try_from(queue.len()).unwrap_or(u32::MAX),
+            },
+            Step::Deploying { seq, .. } => ReactorRootStep::Deploying { seq: *seq },
+        };
+        let views = self
+            .views
+            .iter()
+            .map(|(name, slot)| {
+                let deployed = match slot.deployed {
+                    Deployment::Active(view) => ViewDeploymentStatus::Active(view),
+                    Deployment::Retiring(view) => ViewDeploymentStatus::Retiring(view),
+                    Deployment::Retired => ViewDeploymentStatus::Retired,
+                };
+                let serving = match slot.live {
+                    Serving::Nothing => None,
+                    Serving::View(view) => Some(view),
+                };
+                let warm = match slot.warm {
+                    Warm::Settled => ViewWarmStatus::Settled,
+                    Warm::Warming(view) => ViewWarmStatus::Warming(view),
+                    Warm::Warmed(view) => ViewWarmStatus::Warmed(view),
+                    Warm::Swapping(view) => ViewWarmStatus::Swapping(view),
+                };
+                ViewRuntimeStatus {
+                    name: *name,
+                    deployed,
+                    serving,
+                    warm,
+                    reached_seq: slot.reached,
+                    lag_entries: self.barrier.value().saturating_sub(slot.reached.value()),
+                }
+            })
+            .collect();
+        let reactors = self
+            .deployed
+            .iter()
+            .map(|(name, deployed)| {
+                let (waiting_cutover, waiting_views) = match &deployed.cutover {
+                    Cutover::Settled => (None, Vec::new()),
+                    Cutover::Waiting { next, views } => (Some(next.reference), views.iter().copied().collect()),
+                };
+                ReactorRuntimeStatus {
+                    name: *name,
+                    live: deployed.live.reference,
+                    ready: matches!(deployed.live.form, Form::Ready { .. }),
+                    activated_seq: deployed.activated,
+                    waiting_cutover,
+                    waiting_views,
+                }
+            })
+            .collect();
+        let active_reactions = self
+            .reactions
+            .values()
+            .map(|active| ActiveReactionStatus {
+                reactor: active.reactor,
+                seq: active.seq,
+                state: match active.state {
+                    ActiveState::Compiling => ActiveReactionPhase::Compiling,
+                    ActiveState::Running { .. } => ActiveReactionPhase::Running,
+                    ActiveState::Committing => ActiveReactionPhase::Committing,
+                },
+            })
+            .collect();
+
+        ReactorsSnapshot {
+            reactor_set: self.current_set,
+            phase,
+            read_seq: self.read,
+            barrier_seq: self.barrier,
+            pending_entries: u32::try_from(self.pending.len()).unwrap_or(u32::MAX),
+            step,
+            views,
+            reactors,
+            active_reactions,
+        }
     }
 
     /// The log moved on: it is read up to its new head.
