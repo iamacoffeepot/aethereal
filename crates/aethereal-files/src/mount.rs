@@ -1,11 +1,14 @@
 //! What names a set of files the file capability serves, and what a mount says of itself (ADR-0032).
 
 use aethereal_data::{
-    Bare, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, FilePath, Key, Kind, KindKey, KindName,
-    Plain, Reader, Schema, SchemaNodes, Shape, Writer, from_bytes, to_bytes,
+    Bare, Boundary, Budget, Decode, DecodeError, Element, Encode, EncodeError, FilePath, Json, JsonError, Key, Kind,
+    KindKey, KindName, Plain, Reader, Schema, SchemaNodes, Shape, Writer, from_bytes, from_json, to_bytes,
 };
 use std::error::Error;
 use std::fmt;
+
+/// The most bytes reading a mount's target from JSON may take. A target is a name of a few bytes.
+pub const MOUNT_PARAMS_BYTES: usize = 64 * 1024;
 
 /// A set of files: the kind that names what serves it, and the target within that, a value of the kind as its plain
 /// bytes (ADR-0032). `Bucket { name: "a" }` and `Bucket { name: "b" }` are two mounts of one kind, which one actor
@@ -246,6 +249,17 @@ impl MountInfo {
     #[must_use]
     pub fn of<T: Kind>(capabilities: MountCapabilities) -> Self {
         Self { kind: T::KEY, name: T::NAME, schema: SchemaNodes::of(&T::SHAPE), capabilities }
+    }
+
+    /// The mount of the kind whose target `params` states, by the kind's schema.
+    ///
+    /// # Errors
+    ///
+    /// Why `params` is no value of the schema, or that it takes more than [`MOUNT_PARAMS_BYTES`] to read.
+    pub fn mount(&self, params: &Json) -> Result<Mount, JsonError> {
+        let target = from_json(&self.schema, params.as_str(), &mut Budget::new(MOUNT_PARAMS_BYTES))?;
+
+        Ok(Mount { kind: self.kind, target: Target(target) })
     }
 }
 

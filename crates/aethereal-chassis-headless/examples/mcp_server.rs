@@ -1,5 +1,5 @@
-//! An MCP server on this machine with two tools, `read_file` and `write_file`, for a client or a measure to reach
-//! (ADR-0037, ADR-0039). It serves MCP through a stack of its own on the loopback (ADR-0035), every request on it the
+//! An MCP server on this machine with three tools, `list_mounts`, `read_file`, and `write_file`, for a client or a
+//! measure to reach (ADR-0037, ADR-0039). It serves MCP through a stack of its own on the loopback (ADR-0035), every request on it the
 //! owner's. It runs no cycle: its sockets wake it as they are ready, and it sleeps between requests (ADR-0033).
 //!
 //! Run with `cargo run --release -p aethereal-chassis-headless --example mcp_server -- --set mcp_stack.port=8890
@@ -9,7 +9,7 @@ use aethereal_actor::{Answer, Answered, Fault, Level, Receives, Turn};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
 use aethereal_data::Bound;
-use aethereal_files::{Files, ReadTool, WriteTool};
+use aethereal_files::{Files, ListMountsTool, ReadTool, WriteTool};
 use aethereal_http::stack::{Binding, Listened, Serving, StackSettings};
 use aethereal_mcp::{MarkOwner, Mcp, McpRoutes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
@@ -70,7 +70,7 @@ fn main() -> ExitCode {
         .root::<Tcp>()
         .root::<Mcp>()
         .root::<Files>()
-        .root::<Toolbox<(ReadTool, WriteTool), Mcp>>()
+        .root::<Toolbox<(ListMountsTool, ReadTool, WriteTool), Mcp>>()
         .root_with::<McpStack>(stack)
         .launch("aethereal_mcp");
     match launched {

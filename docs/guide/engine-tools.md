@@ -15,6 +15,7 @@ when listing more than 8 (`Toolbox<((A, B, C, D, E, F, G, H), (I, J)), Tools>`).
 | `LogsTool` | `aethereal-tools` | `actor_logs`, `read_recent` | *(none)* |
 | `EngineStatsTool` | `aethereal-tools` | `engine_stats` | *(none)* |
 | `TuningTool<L>` | `aethereal-tools` | `list_tuning`, `tune` | Every root in `L` (each implementing `Tunable`) |
+| `ListMountsTool` | `aethereal-files` (`tools`) | `list_mounts` | `Files` |
 | `ReadTool` | `aethereal-files` (`tools`) | `read_file` | `Files` |
 | `WriteTool` | `aethereal-files` (`tools`) | `write_file` | `Files` |
 | `LibraryTool` | `aethereal-library` (`tools`) | `publish`, `upgrades` | `Library` |

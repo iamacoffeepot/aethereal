@@ -10,7 +10,8 @@
 //!
 //! Each names a set of files by a [`Mount`], a kind and a target of it. An actor that speaks [`FileMount`] serves a
 //! kind of mount once it is registered with a [`RegisterMount`], and `Files` asks it what is asked of those mounts; a
-//! mount no actor is registered for is unavailable. Every host serves four, [`Assets`], [`Save`], [`Code`], and
+//! mount no actor is registered for is unavailable. An actor that knows a kind of mount only by name, as an agent does,
+//! finds the kinds with a [`ListMounts`] and names a mount of one with a [`ResolveMount`]. Every host serves four, [`Assets`], [`Save`], [`Code`], and
 //! [`Cache`], from an actor in its own crate, which reads directories natively, and fetches relative to the page and
 //! the origin private file system in a browser. It bootstraps the root with them in its config ([`FilesConfig::new`]),
 //! so they are served from the root's first turn on. [`MemoryMount`] serves any kind of mount from memory, on every
@@ -35,10 +36,10 @@ pub use files::{Files, FilesConfig};
 pub use list::{EntriesListed, FileEntry, FilesListed, ListEntries, ListFiles, Unlisted};
 pub use manifest::Manifest;
 pub use memory::{MemoryFile, MemoryMount, MemoryMountConfig};
-pub use mount::{Assets, Cache, Code, Mount, MountCapabilities, MountDecodeError, MountInfo, Save};
+pub use mount::{Assets, Cache, Code, MOUNT_PARAMS_BYTES, Mount, MountCapabilities, MountDecodeError, MountInfo, Save};
 pub use protocol::{
-    FileMount, ListMounts, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountRegistered, MountUnregistered,
-    MountWriteStaged, MountsListed, RegisterMount, UnregisterMount,
+    FileMount, ListMounts, MountCommitStaged, MountDiscardStaged, MountOpenStaged, MountRegistered, MountResolved,
+    MountUnregistered, MountWriteStaged, MountsListed, RegisterMount, ResolveMount, UnregisterMount,
 };
 pub use read::{ByteRange, FileRead, Part, RangeRead, ReadFile, ReadRange, Unread};
 pub use remove::{FileRemoved, RemoveFile, Unremoved};
@@ -47,6 +48,8 @@ pub use staging::{CommitStaged, DiscardStaged, OpenStaged, StagedOpened, WritePa
 pub use stat::{FileStat, StatFile};
 #[cfg(feature = "tools")]
 pub use tool::{
-    BuiltIn, Calling, FileContents, ReadText, ReadTool, ReadToolConfig, TextFile, WriteTool, WriteToolConfig,
+    FileContents, FileEncoding, FileWrittenOutput, HostReader, ListMountsTool, ListMountsToolConfig, MountInput,
+    MountListOutput, MountListing, ReadFileInput, ReadTool, ReadToolConfig, WriteContent, WriteFileInput, WriteTool,
+    WriteToolConfig,
 };
 pub use write::{FileWritten, Unwritten, WriteFile, Writes};

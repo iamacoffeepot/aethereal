@@ -2,8 +2,8 @@
 //! time, until it is unregistered or ends (ADR-0032).
 
 use super::*;
-use crate::{CommitStaged, DiscardStaged, MountCommitStaged, MountInfo, MountWriteStaged, WritePart};
-use aethereal_data::{Budget, Schema, SchemaNodes, Str, text};
+use crate::{CommitStaged, DiscardStaged, MountCommitStaged, MountInfo, MountWriteStaged, Save, WritePart};
+use aethereal_data::{Budget, Json, KindName, Schema, SchemaNodes, Str, text};
 use aethereal_substrate::harness::Requested;
 use std::time::Duration;
 
@@ -539,4 +539,63 @@ fn a_mount_whose_actor_ends_answers_what_was_asked_of_it_and_is_served_no_longer
     // through, its file held for good, and a kind that stays taken by an actor that has ended.
     ends_in_flight(End::Close)?;
     ends_in_flight(End::Fail)
+}
+
+/// What the root answers of the mount of the kind named `kind` whose target is `params`.
+fn resolved(harness: &mut Harness<Bench>, kind: KindName, params: &str) -> Result<MountResolved, Unheard> {
+    let files = harness.root::<Files>();
+    let Ok(params) = Json::parse(params, &mut Budget::for_json(params)) else {
+        panic!("the test's params are JSON: {params}");
+    };
+    let asked = harness.ask(files, &ResolveMount { kind, params })?;
+    let Answered::Yes(resolved) = harness.answer(asked)? else {
+        panic!("the root answers what a mount resolves to");
+    };
+
+    Ok(resolved)
+}
+
+#[test]
+fn a_mount_named_by_its_kind_s_name_and_params_is_the_one_its_type_makes() -> Result<(), Unheard> {
+    // Catches a target written otherwise than its type writes it, so the mount an agent names is another set of files
+    // than the one an actor does, and one kind's capabilities answered for another's.
+    let mut harness = over(&[], ROOMY)?;
+    let mount = harness.root::<MemoryMount>();
+    register::<Bucket>(&mut harness, OPEN, mount.protocol())?;
+
+    for params in ["null", "{}"] {
+        let assets = MountResolved::Resolved { mount: Mount::assets(), capabilities: MountCapabilities::READ_ONLY };
+        assert_eq!(resolved(&mut harness, KindName::new("aether.files.assets"), params)?, assets);
+        let save = MountResolved::Resolved { mount: Mount::save(), capabilities: MountCapabilities::WRITTEN };
+        assert_eq!(resolved(&mut harness, KindName::new("aether.files.save"), params)?, save);
+    }
+    let one = MountResolved::Resolved { mount: bucket("one"), capabilities: OPEN };
+    assert_eq!(resolved(&mut harness, Bucket::NAME, r#"{ "bucket": "one" }"#)?, one);
+
+    Ok(())
+}
+
+#[test]
+fn a_mount_that_does_not_resolve_says_what_would() -> Result<(), Unheard> {
+    // Catches a target short of a field made into a mount no handler can read, a refusal that does not name the field
+    // at fault, and an unknown kind refused without the ones there are.
+    let (mut harness, mount) = mounted()?;
+    register::<Bucket>(&mut harness, OPEN, mount.protocol())?;
+    register::<Save>(&mut harness, OPEN, mount.protocol())?;
+
+    for (params, names) in
+        [("null", "bucket"), ("{}", "bucket"), (r#"{"bucket":7}"#, "bucket"), (r#"{"pail":"a"}"#, "bucket")]
+    {
+        let refused = resolved(&mut harness, Bucket::NAME, params)?;
+        let is_named = matches!(&refused, MountResolved::InvalidParams(why) if why.contains(names));
+        assert!(is_named, "{params:?}: {refused:?}");
+    }
+    let extra = resolved(&mut harness, Save::NAME, r#"{"slot":1}"#)?;
+    assert!(matches!(&extra, MountResolved::InvalidParams(why) if why.contains("slot")), "{extra:?}");
+    let kind = KindName::new("aether.files.nowhere");
+    let available = vec![Save::NAME, Bucket::NAME];
+    let unknown = MountResolved::UnknownMount { kind: kind.clone(), available };
+    assert_eq!(resolved(&mut harness, kind, "{}")?, unknown);
+
+    Ok(())
 }

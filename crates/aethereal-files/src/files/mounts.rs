@@ -2,10 +2,10 @@
 
 use crate::{
     EntriesListed, FileMount, FileRemoved, FileWritten, FilesListed, Mount, MountCapabilities, MountInfo,
-    MountRegistered, MountUnregistered, RegisterMount, StagedOpened,
+    MountRegistered, MountResolved, MountUnregistered, RegisterMount, ResolveMount, StagedOpened,
 };
 use aethereal_actor::{ErasedActorRef, ProtocolRef};
-use aethereal_data::{Bound, KindKey};
+use aethereal_data::{Bound, Json, KindKey, text};
 use std::collections::BTreeMap;
 
 /// A kind of mount registered: what it is, and the actor that serves it.
@@ -68,6 +68,26 @@ impl Mounts {
         infos.sort_by(|first, second| first.name.cmp(&second.name));
 
         infos
+    }
+
+    /// The mount `resolve` names, by its kind's name and its target as JSON, with what it allows.
+    pub fn resolve(&self, resolve: ResolveMount) -> MountResolved {
+        let ResolveMount { kind, params } = resolve;
+        let named = self.registered.values().find(|registered| registered.info.name == kind);
+        let Some(RegisteredMount { info, .. }) = named else {
+            let available = self.infos().into_iter().map(|info| info.name).collect();
+            return MountResolved::UnknownMount { kind, available };
+        };
+        let params = if params.as_str() == "null" {
+            Json::empty_object()
+        } else {
+            params
+        };
+
+        match info.mount(&params) {
+            Ok(mount) => MountResolved::Resolved { mount, capabilities: info.capabilities },
+            Err(error) => MountResolved::InvalidParams(text!("{error}")),
+        }
     }
 
     /// The actor that reads the files of `mount`, which every mount served allows.

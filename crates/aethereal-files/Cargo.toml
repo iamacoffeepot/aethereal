@@ -13,7 +13,8 @@ tools = ["dep:aethereal-tools"]
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
-aethereal-data = { path = "../aethereal-data" }
+# A mount's target is read from JSON by its kind's schema, for whoever knows the kind only by name (ADR-0032).
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
 aethereal-tools = { path = "../aethereal-tools", optional = true }
 
 [dev-dependencies]

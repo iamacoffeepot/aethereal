@@ -7,9 +7,9 @@ mod tests;
 use crate::staged::StagedConfig;
 use crate::{
     EntriesListed, FileMount, FileRead, FileRemoved, FileStat, FileWritten, FilesListed, ListEntries, ListFiles,
-    ListMounts, Mount, MountDiscardStaged, MountOpenStaged, MountRegistered, MountUnregistered, MountsListed,
-    OpenStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile, Staged, StagedOpened, StatFile,
-    UnregisterMount, WriteFile, Writes,
+    ListMounts, Mount, MountDiscardStaged, MountOpenStaged, MountRegistered, MountResolved, MountUnregistered,
+    MountsListed, OpenStaged, RangeRead, ReadFile, ReadRange, RegisterMount, RemoveFile, ResolveMount, Staged,
+    StagedOpened, StatFile, UnregisterMount, WriteFile, Writes,
 };
 use aethereal_actor::{
     ActorRef, Actors, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Forwarded, Held, How, ProtocolRef,
@@ -185,6 +185,11 @@ impl Files {
     #[request]
     fn list_mounts(&mut self, _: ListMounts) -> Result<MountsListed, Fault> {
         Ok(MountsListed { mounts: self.mounts.infos() })
+    }
+
+    #[request]
+    fn resolve_mount(&mut self, resolve: ResolveMount) -> Result<MountResolved, Fault> {
+        Ok(self.mounts.resolve(resolve))
     }
 
     #[request]

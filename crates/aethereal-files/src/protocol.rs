@@ -6,7 +6,7 @@ use crate::{
     WriteFile,
 };
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
-use aethereal_data::{Bound, FilePath, Kind, KindKey, KindName, Plain, SchemaNodes};
+use aethereal_data::{Bound, FilePath, Json, Kind, KindKey, KindName, Plain, SchemaNodes, Str};
 
 /// What an actor that serves a kind of mount speaks: [`Files`](crate::Files) asks it each request of a mount of a kind
 /// it is registered for, as `Files` was asked it, and it answers with what became of the file (ADR-0032). A staged
@@ -154,4 +154,38 @@ pub struct ListMounts;
 pub struct MountsListed {
     /// The kinds.
     pub mounts: Vec<MountInfo>,
+}
+
+/// Name the mount of the kind `kind` whose target `params` states as JSON: asked of [`Files`](crate::Files), and
+/// answered a [`MountResolved`]. It is for an asker that knows the kind only by name, as an agent does; one that has the
+/// kind's type makes its mount with [`Mount::of`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.resolve_mount")]
+pub struct ResolveMount {
+    /// The kind's name, as [`MountInfo::name`] gives it.
+    pub kind: KindName,
+    /// The target, a value of [`MountInfo::schema`]: `{}` or `null` for a kind with no fields.
+    pub params: Json,
+}
+
+/// What became of a [`ResolveMount`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.files.mount_resolved")]
+pub enum MountResolved {
+    /// The mount, and what it allows.
+    Resolved {
+        /// The mount.
+        mount: Mount,
+        /// What its kind allows.
+        capabilities: MountCapabilities,
+    },
+    /// No kind of that name is registered.
+    UnknownMount {
+        /// The name asked for.
+        kind: KindName,
+        /// Each kind registered, in the order of their names.
+        available: Vec<KindName>,
+    },
+    /// The target is no value of the kind's schema, and why.
+    InvalidParams(Str),
 }

@@ -2,7 +2,7 @@
 //! (ADR-0053).
 
 use crate::{Output, ToolInput, ToolOutput, ToolScope, ToolSpec};
-use aethereal_actor::{Bytes, ProtocolRef, Turn, protocol};
+use aethereal_actor::{Anyone, Bytes, ProtocolRef, Turn, protocol};
 use aethereal_data::config::{Declared, Flagged, Suggested};
 use aethereal_data::{Bound, Json, Plain, Schema, SchemaNodes, Str, text};
 
@@ -51,7 +51,8 @@ pub enum Called {
 impl Called {
     /// The output whose bytes, a value of the tool's output schema, are `bytes`, put in `turn`: refused, for the agent
     /// to read, when the engine has no room to hold it (ADR-0014). A buffer the turn handed out is put without a copy.
-    pub fn output<A>(turn: &mut Turn<'_, A>, bytes: Vec<u8>) -> Self {
+    /// The turn is of either color, as a tool's blocking child may answer the call its tool forwards it (ADR-0072).
+    pub fn output<A, M>(turn: &mut Turn<'_, A, Anyone, M>, bytes: Vec<u8>) -> Self {
         turn.put(bytes).map_or_else(|_| Self::Refused(text!("the engine had no room to hold the output")), Self::Output)
     }
 
