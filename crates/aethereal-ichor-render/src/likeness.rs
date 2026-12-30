@@ -11,6 +11,7 @@ pub const MOST_WASHES: usize = 3;
 /// The numbers a character's skin, hair, and eyes are painted by. A woman is a row of these and never a branch of a
 /// shader. Lengths are in the metres of her [`Canvas`], but for a tattoo's, which are in widths of her eye.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "ichor.render.likeness")]
 pub struct Likeness {
     pub canvas: Canvas,
     pub face: Face,

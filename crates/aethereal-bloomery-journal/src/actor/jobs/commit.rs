@@ -114,7 +114,8 @@ fn check(bytes: &[u8], config: JournalConfig) -> Result<Checked, Appended> {
     let events_described = events.iter().all(|event| is_described((event.kind_key(), event.kind_id())));
     let artifacts_true = artifacts.iter().all(|artifact| {
         let reference = artifact.reference();
-        let is_named = framing::address(reference.kind_id(), artifact.payload()) == reference.digest();
+        let is_named =
+            framing::address(reference.kind_key(), reference.kind_id(), artifact.payload()) == reference.digest();
 
         is_named && is_described((reference.kind_key(), reference.kind_id()))
     });

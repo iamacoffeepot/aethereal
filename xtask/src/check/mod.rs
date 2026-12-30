@@ -82,6 +82,8 @@ const GUEST_NAMED_LINT: &[&str] = &[
     "-p",
     "aethereal-wasi",
     "-p",
+    "aethereal-ichor-asset",
+    "-p",
     "aethereal-ichor-mesh",
     "-p",
     "aethereal-ichor-render",

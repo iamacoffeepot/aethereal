@@ -65,7 +65,7 @@ pub fn decode_tool_result(
     if !(same_key && same_id) {
         return Err(ToolDecodeError::WrongKind { kind_key: result_ref.kind_key(), kind_id: result_ref.kind_id() });
     }
-    if framing::address(result.kind_id, result_bytes) != result_ref.digest() {
+    if framing::address(result.kind_key, result.kind_id, result_bytes) != result_ref.digest() {
         return Err(ToolDecodeError::WrongBytes);
     }
 

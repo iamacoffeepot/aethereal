@@ -283,7 +283,7 @@ fn an_append_commits_its_artifacts_and_entries_and_moves_the_head() -> Result<()
 
 /// The digest of the text artifact of `text`.
 fn text_digest(text: Str) -> Digest {
-    framing::address(KindId::of::<Text>(), &to_bytes(&Text(text)).unwrap_or_default())
+    framing::address(Text::KEY, KindId::of::<Text>(), &to_bytes(&Text(text)).unwrap_or_default())
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn an_erased_artifact_commits_and_its_citations_are_held_as_a_typed_ones_are() -
     assert!(matches!(append(&mut harness, Seq::new(1), &batch)?, Appended::Committed { .. }));
     assert_eq!(
         staged.typed::<Report>().map(|typed| typed.digest()),
-        Some(framing::address(KindId::of::<Report>(), &to_bytes(&report)?))
+        Some(framing::address(Report::KEY, KindId::of::<Report>(), &to_bytes(&report)?))
     );
     assert_eq!(artifact(&mut harness, staged.digest())?, found(&report));
 
@@ -421,7 +421,7 @@ fn an_erased_artifact_holding_references_everywhere_commits_as_its_typed_value_d
     let mut harness = over(Memory::default(), roomy())?;
     let appended = append(&mut harness, Seq::ZERO, &batch)?;
     assert!(matches!(appended, Appended::Committed { .. }), "{appended:?}");
-    let digest = framing::address(KindId::of::<Linked>(), &to_bytes(&value)?);
+    let digest = framing::address(Linked::KEY, KindId::of::<Linked>(), &to_bytes(&value)?);
     assert_eq!(artifact(&mut harness, digest)?, found(&value));
 
     Ok(())
@@ -542,7 +542,7 @@ fn staged_bytes_and_text_are_kept_once_and_read_back() -> Result<(), Unheard> {
     assert_eq!(kept, blob);
     assert_eq!(
         blob.typed::<Blob>().map(|blob| blob.digest()),
-        Some(framing::address(KindId::of::<Blob>(), &to_bytes(&Blob(b"raw".to_vec()))?))
+        Some(framing::address(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(b"raw".to_vec()))?))
     );
     assert_eq!(note.typed::<Text>().map(|note| note.digest()), Some(text_digest(text!("text"))));
     assert_eq!(artifact(&mut harness, blob.digest())?, found(&Blob(b"raw".to_vec())));
@@ -573,14 +573,14 @@ fn a_staged_artifact_is_cited_by_a_later_append() -> Result<(), Unheard> {
 fn an_artifact_whose_bytes_changed_on_the_vault_is_corrupt() -> Result<(), Unheard> {
     // Catches a read that trusts the vault's bytes, so rotted bytes or another kind's are read as the artifact.
     let payload = to_bytes(&Blob(b"raw".to_vec()))?;
-    let digest = framing::address(KindId::of::<Blob>(), &payload);
-    let mut rotted = framing::frame(KindId::of::<Blob>(), &payload);
+    let digest = framing::address(Blob::KEY, KindId::of::<Blob>(), &payload);
+    let mut rotted = framing::frame(Blob::KEY, KindId::of::<Blob>(), &payload);
     rotted[framing::PREFIX_BYTES + 4] ^= 1;
     let blob = Stored { kind_key: Blob::KEY, kind_id: KindId::of::<Blob>(), framed: rotted };
     let retyped = Stored {
         kind_key: Text::KEY,
         kind_id: KindId::of::<Text>(),
-        framed: framing::frame(KindId::of::<Blob>(), &payload),
+        framed: framing::frame(Blob::KEY, KindId::of::<Blob>(), &payload),
     };
 
     for stored in [blob, retyped] {

@@ -53,7 +53,7 @@ impl Holdings {
     /// Keeps `artifact`'s framed bytes under its digest, which it computes, and its schema unless it has it: answers
     /// whether it did not hold it before.
     fn keep(&mut self, schema: KindSchema, payload: &[u8]) -> Kept {
-        let framed = framing::frame(schema.kind_id, payload);
+        let framed = framing::frame(schema.kind_key, schema.kind_id, payload);
         let digest = Digest::of(&framed);
         let fresh = !self.artifacts.contains_key(&digest);
         self.artifacts.entry(digest).or_insert(Stored { kind_key: schema.kind_key, kind_id: schema.kind_id, framed });

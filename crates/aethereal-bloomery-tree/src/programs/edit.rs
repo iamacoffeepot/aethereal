@@ -355,7 +355,7 @@ mod vault_edit {
                 return Err(FaultError::new(text!("missing artifact {digest} in vault")));
             }
         };
-        let payload = framing::verify(&stored.framed, digest, KindId::of::<T>())
+        let payload = framing::verify(&stored.framed, digest, T::KEY, KindId::of::<T>())
             .map_err(|_| FaultError::new(text!("corrupt or mismatched artifact {digest} in vault")))?;
 
         from_bytes::<T>(payload, &mut Budget::new(VAULT_DECODE_BUDGET_BYTES))

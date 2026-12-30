@@ -38,7 +38,7 @@ impl Batch {
     /// Adds `value` as an artifact, and returns the reference to it: an event or artifact added after it may cite it.
     pub fn stage<K: Kind + Encode<Journaled>>(&mut self, value: &K) -> Result<Ref<K>, EncodeError> {
         let (payload, citations) = journaled(value)?;
-        let reference = Ref::from_digest(framing::address(KindId::of::<K>(), &payload));
+        let reference = Ref::from_digest(framing::address(K::KEY, KindId::of::<K>(), &payload));
         self.artifacts.push(StagedArtifact { reference: reference.erase(), payload, citations });
         self.describe::<K>();
         Ok(reference)
@@ -49,12 +49,13 @@ impl Batch {
     /// the kind's schema and bytes but not its Rust type, as a reactor staging the input of a program it was not built
     /// with does (ADR-0065).
     ///
-    /// The batch computes the artifact's digest itself, from its kind's id and `payload`, so an artifact staged here is
-    /// named exactly as one staged from its Rust type with the same bytes is. `citations` are what the bytes cite, in the
-    /// order they hold them, as staging the value from its Rust type cites them: the schema marks each reference as a
-    /// link (ADR-0003), so the batch walks `payload` by it and holds each citation to the reference at its place, a
-    /// [`Ref`] by its kind's key and digest and an [`ErasedRef`] whole, with none left over. That each cited artifact is
-    /// kept, and of the kind it is cited as, the journal checks when it appends the batch, as it does for any artifact.
+    /// The batch computes the artifact's digest itself, from its kind's key and id and `payload`, so an artifact staged
+    /// here is named exactly as one staged from its Rust type with the same bytes is. `citations` are what the bytes
+    /// cite, in the order they hold them, as staging the value from its Rust type cites them: the schema marks each
+    /// reference as a link (ADR-0003), so the batch walks `payload` by it and holds each citation to the reference at
+    /// its place, a [`Ref`] by its kind's key and digest and an [`ErasedRef`] whole, with none left over. That each
+    /// cited artifact is kept, and of the kind it is cited as, the journal checks when it appends the batch, as it does
+    /// for any artifact.
     ///
     /// # Errors
     ///
@@ -97,8 +98,11 @@ impl Batch {
             return Err(StageErasedError::Citations { position });
         }
 
-        let reference =
-            ErasedRef::from_parts(schema.kind_key, schema.kind_id, framing::address(schema.kind_id, &payload));
+        let reference = ErasedRef::from_parts(
+            schema.kind_key,
+            schema.kind_id,
+            framing::address(schema.kind_key, schema.kind_id, &payload),
+        );
         self.artifacts.push(StagedArtifact { reference, payload, citations });
         self.schemas.entry(schema.kind_id).or_insert(schema);
         Ok(reference)
@@ -209,8 +213,8 @@ impl Error for StageErasedError {
 
 /// An artifact a [`Batch`] holds: its reference, its plain payload, and what it cites (ADR-0063).
 ///
-/// The payload is not framed: the journal's store frames it with the kind's id and computes the digest again, so the
-/// bytes it keeps are named by what it computed itself.
+/// The payload is not framed: the journal's store frames it with the kind's key and id and computes the digest again,
+/// so the bytes it keeps are named by what it computed itself.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct StagedArtifact {
     reference: ErasedRef,
@@ -237,10 +241,10 @@ impl StagedArtifact {
         &self.citations
     }
 
-    /// Its framed bytes, as a vault keeps them: its kind's id, then its payload.
+    /// Its framed bytes, as a vault keeps them: its kind's key and id, then its payload.
     #[must_use]
     pub fn framed(&self) -> Vec<u8> {
-        framing::frame(self.reference.kind_id(), &self.payload)
+        framing::frame(self.reference.kind_key(), self.reference.kind_id(), &self.payload)
     }
 }
 
@@ -328,7 +332,8 @@ mod tests {
         let Ok(Built { batch, blob, .. }) = built() else {
             panic!("the batch is built");
         };
-        let framed = framing::frame(KindId::of::<Blob>(), &to_bytes(&Blob(vec![1, 2, 3])).unwrap_or_default());
+        let framed =
+            framing::frame(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(vec![1, 2, 3])).unwrap_or_default());
         assert_eq!(blob.digest(), Digest::of(&framed));
         assert_eq!(batch.artifacts()[0].reference(), blob.erase());
     }
