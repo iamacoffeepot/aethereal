@@ -2,7 +2,7 @@
 //!
 //! The text is a view of the bytes of ADR-0002 for people and tools;
 //! mail between actors stays bytes. Each shape has one JSON form,
-//! 64-bit integers are strings, and both walks follow the schema.
+//! 64-bit integers are written as strings, and both walks follow the schema.
 
 mod build;
 mod compact;

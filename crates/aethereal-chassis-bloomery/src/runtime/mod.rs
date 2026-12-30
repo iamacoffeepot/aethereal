@@ -74,6 +74,8 @@ pub mod storage;
 pub mod swarm;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tool_inputs;
 
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
@@ -270,16 +272,32 @@ impl RuntimeSettings {
 /// Custom `agy` agent name written beneath `acp_sessions.working_dir` to strip built-in shell and edit tools.
 pub const BLOOMERY_ACP_AGENT: &str = "bloomery";
 
-/// Contents of `.agents/agents/bloomery.md` stripping built-in shell/edit tools while preserving `read_file` for
-/// lazy MCP tool schema discovery.
-const BLOOMERY_ACP_AGENT_MD: &str = "---\n\
-name: bloomery\n\
-description: Bloomery MCP-only agent with built-in shell and local filesystem edit tools removed\n\
-tools:\n\
-  - read_file\n\
-mainAgent: true\n\
----\n\
-You are running inside Bloomery. Use only Bloomery MCP tools (`mcp_bloomery_*`).\n";
+/// Contents of `.agents/agents/bloomery.md` stripping built-in shell/edit tools while preserving `read_file`, which
+/// `agy` reads a lazily loaded MCP tool's schema with. The shapes of the core tools are written out, so an agent that loads
+/// them lazily, or meets a nested argument, calls them without looking a schema up.
+const BLOOMERY_ACP_AGENT_MD: &str = r#"---
+name: bloomery
+description: Bloomery MCP-only agent with built-in shell and local filesystem edit tools removed
+tools:
+  - read_file
+mainAgent: true
+---
+You are running inside Bloomery. Use only Bloomery MCP tools (`mcp_bloomery_*`).
+
+Between major phases (research, edit, build, verify), post a one-line milestone note before you go on.
+
+Core tools take these arguments, when the session offers them. Call them directly, without reading schema files or Bloomery's source first. A nested argument is a JSON object or array, never a JSON-encoded string, and an id is a plain integer.
+- `list_tree`: `{"path":"crates","recursive":false}`
+- `search_tree`: `{"query":"fn main","path":"crates","glob":"*.rs"}`
+- `read_file`: `{"path":"src/lib.rs","start_line":1,"end_line":120}`
+- `edit_file`: `{"path":"src/lib.rs","edit":{"Replace":{"old":"a","new":"b","replace_all":false}}}`
+- `submit_patch`: `{"branch":"branch/fix","mode":"CheckOnly","edits":[{"path":"src/lib.rs","edit":{"Write":{"content":"..."}}}]}`
+- `test_screen`: `{"target":{"Build":{"build":1370,"kind":"bloomery.pong"}},"steps":[{"Inspect":{}},{"Capture":{}}]}`
+- `read_diagnostics`: `{"query":{"RecentEvents":{"level":"Warn","most":20}}}`
+- `read_history`: `{"query":{"Log":{"limit":5}}}`
+
+`submit_patch` commits to the branch its description names; `mode` is `CheckOnly`, `Preview`, or `Submit`. `test_screen` also targets `{"Live":{"screen":"desk"}}` and `{"Sandbox":{"sandbox_id":10}}`.
+"#;
 
 /// Default `agy` ACP profile configured for Bloomery's restricted `bloomery` custom agent.
 #[must_use]

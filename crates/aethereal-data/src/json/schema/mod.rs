@@ -27,8 +27,8 @@ struct Walk<'budget> {
 /// The JSON Schema, draft 2020-12, of the forms ADR-0007 gives `schema`; the text written is charged to `budget`.
 ///
 /// A value `from_json` reads always meets it. The reverse holds but for what JSON Schema cannot say here: that a
-/// 64-bit integer or a map's integer key is in range, that a float fits its width, and that an integer is written
-/// without a fraction or an exponent, as `1.0` meets `integer`.
+/// 64-bit integer's string of digits or a map's integer key is in range, that a float fits its width, and that an
+/// integer is written without a fraction or an exponent, as `1.0` meets `integer`.
 ///
 /// Each node is written where it is used, so a schema that shares nodes can write far more than it holds. The budget
 /// is what bounds that.
@@ -122,13 +122,24 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Writes an integer: a number within its width, or a string of digits when wide.
+    /// Writes an integer: a number within its width, or, when wide, a number small enough to be exact or a string of
+    /// digits.
     fn integer(&mut self, kind: Integer) {
         let wide = integer::is_wide(kind);
         if wide {
+            self.out.push_str("{\"anyOf\":[");
+            self.number(kind);
+            self.out.push(',');
             self.digits(kind);
+            self.out.push_str("]}");
             return;
         }
+
+        self.number(kind);
+    }
+
+    /// Writes a number within the bounds `kind` is read from one in.
+    fn number(&mut self, kind: Integer) {
         let (least, most) = bounds(kind);
         self.out.push_str("{\"type\":\"integer\",\"minimum\":");
         self.out.push_str(&least.to_string());
@@ -324,8 +335,11 @@ impl Walk<'_> {
     }
 }
 
-/// The least and most an integer written as a number holds. The two written as strings have no bounds here.
+/// The least and most an integer is read from a number as: its width's, or for the two 64-bit kinds, which a string of
+/// digits states past it, [`integer::MOST_EXACT`].
 fn bounds(kind: Integer) -> (i64, i64) {
+    const MOST_EXACT: i64 = integer::MOST_EXACT.cast_signed();
+
     match kind {
         Integer::U8 => (0, i64::from(u8::MAX)),
         Integer::U16 => (0, i64::from(u16::MAX)),
@@ -333,8 +347,8 @@ fn bounds(kind: Integer) -> (i64, i64) {
         Integer::I8 => (i64::from(i8::MIN), i64::from(i8::MAX)),
         Integer::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
         Integer::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
-        Integer::U64 => (0, i64::MAX),
-        Integer::I64 => (i64::MIN, i64::MAX),
+        Integer::U64 => (0, MOST_EXACT),
+        Integer::I64 => (-MOST_EXACT, MOST_EXACT),
     }
 }
 

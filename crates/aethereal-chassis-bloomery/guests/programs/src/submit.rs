@@ -284,7 +284,16 @@ pub struct SubmitPatchProgram;
 
 impl Program for SubmitPatchProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
-    const DOC: &'static str = "Apply optional inline `edits`, infer `crate_dir` when omitted, commit to `branch`,                                compile via Sabi, and according to `mode` either check compile diagnostics                                (`CheckOnly`), run an offscreen layout/contrast audit (`Preview`), or diff against                                `engine/main` and enqueue into Ready to Review (`Submit`, default). Never mutates                                `engine/main`; preserves edits in the workspace on `BuildFailed` for retry.";
+    const DOC: &'static str = "Apply optional inline `edits`, infer `crate_dir` when omitted, commit to `branch`, \
+                               compile via Sabi, and by `mode` check compile diagnostics (`CheckOnly`), run an \
+                               offscreen layout/contrast audit (`Preview`), or diff against `engine/main` and enqueue \
+                               into Ready to Review (`Submit`, default). Never mutates `engine/main`; keeps edits in \
+                               the workspace on `BuildFailed` for retry. `edits` is a JSON array (never a \
+                               JSON-encoded string) of `path` and `edit`, each `edit` shaped as in `edit_file`: \
+                               `Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, or the bare string `\"Delete\"`. \
+                               Examples: \
+                               `{\"branch\":\"branch/fix\",\"mode\":\"CheckOnly\",\"edits\":[{\"path\":\"src/lib.rs\",\"edit\":{\"Replace\":{\"old\":\"a\",\"new\":\"b\",\"replace_all\":false}}}]}`; \
+                               `{\"branch\":\"branch/fix\",\"edits\":[{\"path\":\"src/new.rs\",\"edit\":{\"Write\":{\"content\":\"...\"}}},{\"path\":\"src/old.rs\",\"edit\":\"Delete\"}]}`.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = SubmitPatch;

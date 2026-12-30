@@ -14,6 +14,7 @@ use crate::{ConfiguredThoughtLevel, Token};
 use aethereal_acp::protocol::{
     AgentProfileName, ClientCapabilities, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams, McpHeader,
     McpServer, NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened, SetSessionConfigOptionParams,
+    ToolLoading,
 };
 use aethereal_acp::{
     Acp, Initialize, LoadSession, NewSession, OpenConnection, OpenRemoteConnection, Opened, SetSessionConfigOption,
@@ -161,6 +162,7 @@ impl AcpSession {
                 name: text!("{SERVER_NAME}"),
                 url,
                 headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer {bearer}") }],
+                loading: ToolLoading::Upfront,
             };
             return self.open(vec![server], turn);
         }
@@ -228,6 +230,7 @@ impl AcpSession {
             name: text!("{SERVER_NAME}"),
             url,
             headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer {bearer}") }],
+            loading: ToolLoading::Upfront,
         };
 
         self.open(vec![server], turn)
