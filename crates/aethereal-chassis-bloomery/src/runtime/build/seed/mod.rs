@@ -11,12 +11,14 @@
 //!                                                   ─ Stage × blobs, Append { toolchain, base, head moves } ─> Journal
 //! ```
 
+mod abi;
 mod freshness;
 mod source;
 #[cfg(test)]
 pub mod tests;
 
-pub use freshness::{BaseFreshness, check_base_freshness};
+pub use abi::{AbiDifference, AbiStamp};
+pub use freshness::{BaseFreshness, FreshnessSource, check_base_freshness};
 
 pub use source::{
     BaseSource, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SetSource, ToolchainSource,
@@ -175,20 +177,21 @@ pub enum SabiSeedPrepared {
 #[kind(name = "bloomery.sabi_seed.preparer_config")]
 pub struct SabiSeedPreparerConfig;
 
-/// Asks [`SabiSeed`] to run a non-blocking freshness check of its configured libraries bundle against `source_dir`.
+/// Asks [`SabiSeed`] to run a non-blocking freshness check of its configured libraries bundle against this binary's
+/// guest ABI and `source`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.check_freshness")]
 pub struct CheckBaseFreshness {
-    /// Local workspace source directory (`--boot.source-dir`).
-    pub source_dir: Str,
+    /// The local workspace sources to compare too, when the launch names any.
+    pub source: FreshnessSource,
 }
 
-/// Configuration for [`BaseFreshnessChecker`]: the bundle file and local workspace source directory to compare.
+/// Configuration for [`BaseFreshnessChecker`]: the bundle file and what to compare it with.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.sabi_seed.freshness_checker_config")]
 pub struct BaseFreshnessCheckerConfig {
     bundle_path: Str,
-    source_dir: Str,
+    source: FreshnessSource,
 }
 
 /// Trigger message sent to [`BaseFreshnessChecker`] so the check runs on its blocking turn off the step thread.
@@ -196,52 +199,78 @@ pub struct BaseFreshnessCheckerConfig {
 #[kind(name = "bloomery.sabi_seed.run_freshness_check")]
 pub struct RunFreshnessCheck;
 
-/// Blocking child of [`SabiSeed`] that verifies the configured prebuilt base bundle against `--boot.source-dir` off
-/// the step thread and logs a warning if stale (ADR-0072).
+/// Blocking child of [`SabiSeed`] that verifies the configured prebuilt base bundle against this binary's guest ABI and
+/// `--boot.source-dir` off the step thread, and logs an error for another ABI or a warning if stale (ADR-0072).
 #[derive(Debug, Plain)]
 #[kind(name = "bloomery.sabi_seed.freshness_checker")]
 pub struct BaseFreshnessChecker {
     bundle_path: Str,
-    source_dir: Str,
+    source: FreshnessSource,
 }
 
 #[actor(blocking, parent = SabiSeed)]
 impl BaseFreshnessChecker {
     fn begin(config: BaseFreshnessCheckerConfig) -> Result<Self, Fault> {
-        Ok(Self { bundle_path: config.bundle_path, source_dir: config.source_dir })
+        Ok(Self { bundle_path: config.bundle_path, source: config.source })
     }
 
     #[tell]
     fn run(&mut self, _: RunFreshnessCheck, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         turn.close();
-        let bundle = Path::new(self.bundle_path.as_str());
-        let source = Path::new(self.source_dir.as_str());
-        if let Some(BaseFreshness::Stale { crates, via_sidecar }) = check_base_freshness(bundle, source) {
-            let preview_limit = 8;
-            let shown = crates.iter().take(preview_limit).cloned().collect::<Vec<_>>().join(", ");
-            let suffix = if crates.len() > preview_limit {
-                format!(", and {} more", crates.len() - preview_limit)
-            } else {
-                String::new()
-            };
-            let method = if via_sidecar {
-                "digest mismatch against .sources.toml"
-            } else {
-                "workspace files newer than bundle (no .sources.toml sidecar)"
-            };
-            turn.log(
+        let bundle_path = Path::new(self.bundle_path.as_str());
+        match check_base_freshness(bundle_path, self.source.directory()) {
+            Some(BaseFreshness::AbiMismatch { bundle, host }) => turn.log(
+                Level::Error,
+                format_args!(
+                    "Sabi base bundle `{}` was built with another guest ABI than this bloomery binary: {}; guests built \
+                     over it will not load; run `cargo xtask pack-sabi-base` from this binary's commit to rebuild it",
+                    self.bundle_path,
+                    AbiDifference { bundle: &bundle, host: &host },
+                ),
+            ),
+            Some(BaseFreshness::MissingAbiMetadata) => turn.log(
                 Level::Warn,
                 format_args!(
-                    "Sabi base bundle `{}` is stale relative to `{}` ({method}) for {} crate(s): {shown}{suffix}; \
-                     run `cargo xtask pack-sabi-base` to refresh",
+                    "Sabi base bundle `{}` records no guest ABI (no complete [abi] in its .sources.toml sidecar), so it \
+                     cannot be checked against this bloomery binary; run `cargo xtask pack-sabi-base` to refresh",
                     self.bundle_path,
-                    self.source_dir,
-                    crates.len(),
                 ),
-            );
+            ),
+            Some(BaseFreshness::Stale { crates, via_sidecar }) => self.warn_stale(&crates, via_sidecar, turn),
+            Some(BaseFreshness::Fresh) | None => {}
         }
 
         Ok(())
+    }
+}
+
+impl BaseFreshnessChecker {
+    /// Logs the workspace crates the bundle is stale for, the first few by name.
+    fn warn_stale(&self, crates: &[String], via_sidecar: bool, turn: &mut BlockingTurn<'_, Self>) {
+        let preview_limit = 8;
+        let shown = crates.iter().take(preview_limit).cloned().collect::<Vec<_>>().join(", ");
+        let suffix = if crates.len() > preview_limit {
+            format!(", and {} more", crates.len() - preview_limit)
+        } else {
+            String::new()
+        };
+
+        let method = if via_sidecar {
+            "digest mismatch against .sources.toml"
+        } else {
+            "workspace files newer than bundle (no crate digests in a .sources.toml sidecar)"
+        };
+
+        turn.log(
+            Level::Warn,
+            format_args!(
+                "Sabi base bundle `{}` is stale relative to `{}` ({method}) for {} crate(s): {shown}{suffix}; run \
+                 `cargo xtask pack-sabi-base` to refresh",
+                self.bundle_path,
+                self.source,
+                crates.len(),
+            ),
+        );
     }
 }
 
@@ -480,14 +509,14 @@ impl SabiSeed {
         Ok(Self { stage: SeedStage::Preparing, settled: SettledRefs::Unset, waiters: Vec::new(), libraries_bundle })
     }
 
-    /// Runs a lightweight non-blocking freshness check of the configured prebuilt libraries bundle against
-    /// `source_dir` on a background blocking child.
+    /// Runs a lightweight non-blocking freshness check of the configured prebuilt libraries bundle against this binary's
+    /// guest ABI and the check's `source` on a background blocking child.
     #[tell]
     fn check_freshness(&mut self, check: CheckBaseFreshness, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let LibrariesBundle::Path(bundle_path) = self.libraries_bundle.clone() else {
             return Ok(());
         };
-        let config = BaseFreshnessCheckerConfig { bundle_path, source_dir: check.source_dir };
+        let config = BaseFreshnessCheckerConfig { bundle_path, source: check.source };
         if let Ok(checker) = turn.spawn::<BaseFreshnessChecker>(&(), config) {
             turn.to(checker).send(&RunFreshnessCheck)?;
         }

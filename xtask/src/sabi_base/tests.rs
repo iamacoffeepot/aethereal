@@ -3,8 +3,13 @@
 use super::LEFT_OUT;
 use super::graph::{Described, GraphCrate, GraphMacro, describe, patch};
 use super::pack::{Bundle, Store, gzip, libraries, packed_sets};
+use super::sidecar::{AbiStamp, render};
+use aethereal_actor::Fault;
+use aethereal_actor::records::{ItemHead, OutHead};
+use aethereal_data::KindId;
 use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Module, Object, Ref, SourceTree, frame};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
@@ -410,4 +415,33 @@ fn workspace_source_digests_resolves_staged_crates_and_proc_macros_back_to_works
         first["crates/aethereal-ui"], after_edit["crates/aethereal-ui"],
         "edits to real workspace crate change digest even when staged copy is untouched"
     );
+}
+
+#[test]
+fn a_sidecar_records_the_abi_beside_the_crates_under_the_names_bloomery_reads() {
+    // Catches the two heads' sizes swapped, a kind id written in another byte order or cut to a TOML integer's 63 bits,
+    // and `[crates]` moved or renamed, which older Bloomery builds read.
+    let digests = BTreeMap::from([(String::from("crates/sample"), String::from("abc123"))]);
+    let text = render(&AbiStamp::WORKSPACE, &digests).unwrap_or_else(|failure| panic!("{}", failure.message()));
+
+    let fault = u64::from_le_bytes(KindId::of::<Fault>().plain_bytes());
+    // Tripwire: the sidecar's text, whose names and forms Bloomery's seed reads in a crate this one does not build.
+    let expected = format!(
+        "[abi]\nfault_kind_id = \"0x{fault:016x}\"\nitem_head_bytes = {}\nout_head_bytes = {}\n\n\
+         [crates]\n\"crates/sample\" = \"abc123\"\n",
+        ItemHead::BYTES,
+        OutHead::BYTES,
+    );
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn a_sidecar_of_no_workspace_crates_records_the_abi_and_no_crates_table() {
+    // Catches the ABI left unwritten when nothing was fingerprinted, and an empty `[crates]`, which Bloomery would take
+    // for a bundle whose every crate is fresh.
+    let text = render(&AbiStamp::WORKSPACE, &BTreeMap::new()).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    let table: toml::Table = text.parse().unwrap_or_else(|error| panic!("the sidecar reads: {error}"));
+
+    assert!(table.contains_key("abi"));
+    assert!(!table.contains_key("crates"));
 }

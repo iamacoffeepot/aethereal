@@ -14,7 +14,7 @@ use self::rebuild::{
 use self::restore::ActiveRestore;
 use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
 use super::asked::Asked as _;
-use super::build::{CheckBaseFreshness, SabiSeed, SabiSeedReady};
+use super::build::{CheckBaseFreshness, FreshnessSource, SabiSeed, SabiSeedReady};
 use super::bundle::ImportBloom;
 use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
@@ -433,9 +433,11 @@ impl<D: DefaultPins> Boot<D> {
     fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
         turn.to(path::<StageBus>(())).send(&SubscribeProjectRoster)?;
-        if let Some(GenesisSource::Directory(source_dir)) = &config.genesis {
-            turn.to(path::<SabiSeed>(())).send(&CheckBaseFreshness { source_dir: source_dir.clone() })?;
-        }
+        let source = match &config.genesis {
+            Some(GenesisSource::Directory(source_dir)) => FreshnessSource::Directory(source_dir.clone()),
+            _ => FreshnessSource::Standalone,
+        };
+        turn.to(path::<SabiSeed>(())).send(&CheckBaseFreshness { source })?;
 
         Ok(Self {
             stage: Stage::WaitingBoard,

@@ -10,6 +10,7 @@
 
 mod graph;
 mod pack;
+mod sidecar;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,7 @@ use crate::failure::Failure;
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::{default_workspace_filter, import_archive, snapshot_directory};
 use pack::{Bundle, Store, code_of, gzip, libraries, packed_sets, write_file};
+use sidecar::AbiStamp;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -47,7 +49,7 @@ const STALE_WORK_FILES: [&str; 3] = ["build-graph.json", "base-graph.json", "pip
 /// never reused across workspace edits.
 const STALE_WORK_DIRS: [&str; 6] = ["out", "macros", "sources", "stage", "build-scripts", "target"];
 
-/// File suffix appended to the packed bundle path for the workspace crate source-digest sidecar.
+/// File suffix appended to the packed bundle path for its sidecar of the guest ABI and workspace crate digests.
 const SOURCES_SIDECAR_SUFFIX: &str = ".sources.toml";
 
 /// What `cargo xtask pack-sabi-base` was asked.
@@ -153,19 +155,11 @@ pub fn run(request: &Request) -> Result<(), Failure> {
         );
     }
     let source_digests = workspace_source_digests(root(), &described.crates, &described.proc_macros)?;
-    if !source_digests.is_empty() {
-        let sidecar = sources_sidecar_path(&request.out);
-        let mut crates_table = toml::Table::new();
-        for (path, digest) in &source_digests {
-            crates_table.insert(path.clone(), toml::Value::String(digest.clone()));
-        }
-        let mut root_table = toml::Table::new();
-        root_table.insert(String::from("crates"), toml::Value::Table(crates_table));
-        let rendered =
-            toml::to_string_pretty(&root_table).map_err(|error| Failure::new(format_args!("sidecar: {error}")))?;
-        write_file(&sidecar, rendered.as_bytes())?;
-        println!("fingerprint crates={} out={}", source_digests.len(), sidecar.display());
-    }
+    let sidecar_path = sources_sidecar_path(&request.out);
+    let rendered = sidecar::render(&AbiStamp::WORKSPACE, &source_digests)?;
+    write_file(&sidecar_path, rendered.as_bytes())?;
+    println!("fingerprint crates={} out={}", source_digests.len(), sidecar_path.display());
+
     let proc_macros = set.libraries.iter().filter(|library| code_of(library) == "proc-macro").count();
     println!(
         "packed libraries={} proc_macros={proc_macros} artifacts={} raw_bytes={} bytes={} set={} out={}",
@@ -315,7 +309,8 @@ pub fn clean_work_dir(work: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Sidecar path beside `bundle_out` holding per-crate workspace source digests (`<bundle>.sources.toml`).
+/// Sidecar path beside `bundle_out` (`<bundle>.sources.toml`), holding its guest ABI and per-crate workspace source
+/// digests.
 pub fn sources_sidecar_path(bundle_out: &Path) -> PathBuf {
     let mut name = OsString::from(bundle_out.as_os_str());
     name.push(SOURCES_SIDECAR_SUFFIX);

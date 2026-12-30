@@ -1,13 +1,21 @@
 //! What a seed reads from Sabi's layouts, and what it lays down.
 
 use super::*;
+use aethereal_actor::{Entry as LogEntry, Seated};
 use aethereal_bloomery_build::lay_base;
+use aethereal_bloomery_journal::JournalSettings;
+use aethereal_chassis_headless::Headless;
 use aethereal_data::Digest;
+use aethereal_data::Kind as _;
+use aethereal_substrate::InlineBlocking;
+use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sabi_contracts::{CrateMetadata, Library, LibraryCode, LibrarySet, Module, frame, reference};
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::{env, fs, process};
 
 /// A library `name` whose metadata is `metadata`, with no objects, and the framed metadata it cites.
@@ -221,4 +229,193 @@ fn a_sysroot_and_a_libraries_bundle_lay_one_base_layer_the_same_on_every_load() 
     assert_eq!(laid.base.sysroot_crate_names(), [text!("alloc"), text!("core")]);
     let seeded = seeded(None, Some(laid)).unwrap_or_else(|error| panic!("it seeds: {error}"));
     assert_eq!(seeded.base, first.base, "the bundles lay what the sets do");
+}
+
+/// A prebuilt libraries bundle on the disk for one test, in a directory named for it, removed when dropped.
+struct PackedBase(PathBuf);
+
+#[allow(clippy::disallowed_methods, reason = "the tests lay a bundle, its sidecar, and workspace sources on the disk")]
+impl PackedBase {
+    fn new(test: &str) -> Self {
+        let dir = env::temp_dir().join(format!("aethereal-bloomery-freshness-{}-{test}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the directory is made: {error}"));
+        let (set, artifacts) = prebuilt();
+        let base = Self(dir);
+        fs::write(base.bundle(), gzip(&bundle(set, &artifacts))).unwrap_or_else(|error| panic!("it writes: {error}"));
+
+        base
+    }
+
+    fn bundle(&self) -> PathBuf {
+        self.0.join("base.bundle.gz")
+    }
+
+    /// Lays `sidecar` beside the bundle, as `cargo xtask pack-sabi-base` does.
+    fn with_sidecar(self, sidecar: &str) -> Self {
+        fs::write(self.0.join("base.bundle.gz.sources.toml"), sidecar)
+            .unwrap_or_else(|error| panic!("the sidecar is written: {error}"));
+
+        self
+    }
+
+    /// The settings that seed the bundle over a sysroot.
+    fn settings(&self) -> SabiSeedSettings {
+        let (set, artifacts) = sysroot();
+        let sysroot_path = self.0.join("sysroot.bundle");
+        fs::write(&sysroot_path, bundle(set, &artifacts)).unwrap_or_else(|error| panic!("it writes: {error}"));
+
+        SabiSeedSettings {
+            sysroot_bundle: sysroot_path.display().to_string(),
+            libraries_bundle: self.bundle().display().to_string(),
+            ..SabiSeedSettings::default()
+        }
+    }
+}
+
+impl Drop for PackedBase {
+    #[allow(clippy::disallowed_methods, reason = "the test removes the directory it made")]
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The `[abi]` table `cargo xtask pack-sabi-base` writes for `abi` (a test oracle of its text).
+fn abi_table(abi: &AbiStamp) -> String {
+    format!(
+        "[abi]\nfault_kind_id = \"0x{:016x}\"\nitem_head_bytes = {}\nout_head_bytes = {}\n",
+        abi.fault_kind_id, abi.item_head_bytes, abi.out_head_bytes,
+    )
+}
+
+/// This host's ABI with each of its fields changed in turn, with the field's name.
+fn other_abis() -> [(&'static str, AbiStamp); 3] {
+    let host = AbiStamp::HOST;
+
+    [
+        ("out_head_bytes", AbiStamp { out_head_bytes: host.out_head_bytes - 8, ..host }),
+        ("item_head_bytes", AbiStamp { item_head_bytes: host.item_head_bytes + 8, ..host }),
+        ("fault_kind_id", AbiStamp { fault_kind_id: !host.fault_kind_id, ..host }),
+    ]
+}
+
+#[test]
+fn standalone_freshness_passes_a_bundle_of_this_abi_and_names_each_field_another_differs_in() {
+    // Catches a launch with no source directory checking nothing, a field left out of the comparison or read as
+    // another's, and a report that names a field that agrees.
+    let host = AbiStamp::HOST;
+    let base = PackedBase::new("standalone").with_sidecar(&abi_table(&host));
+    assert_eq!(check_base_freshness(&base.bundle(), None), Some(BaseFreshness::Fresh));
+
+    let fields = other_abis().map(|(field, _)| field);
+    let mut base = base;
+    for (field, abi) in other_abis() {
+        base = base.with_sidecar(&abi_table(&abi));
+        let checked = check_base_freshness(&base.bundle(), None);
+        assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }), "{field}");
+
+        let difference = AbiDifference { bundle: &abi, host: &host }.to_string();
+        let named: Vec<&str> = fields.into_iter().filter(|field| difference.contains(field)).collect();
+        assert_eq!(named, [field], "{difference}");
+    }
+}
+
+#[test]
+fn standalone_freshness_reports_a_bundle_whose_sidecar_is_missing_or_records_no_whole_abi() {
+    // Catches an older bundle passed in silence, or refused as another ABI, when it says nothing of its ABI, and a
+    // sidecar that does not read, or records part of the ABI, taken as one that agrees.
+    let mut base = PackedBase::new("unrecorded");
+    let missing = Some(BaseFreshness::MissingAbiMetadata);
+    assert_eq!(check_base_freshness(&base.bundle(), None), missing, "no sidecar");
+
+    let partial = format!("[abi]\nout_head_bytes = {}\n", AbiStamp::HOST.out_head_bytes);
+    for sidecar in ["[crates]\n\"crates/sample\" = \"00\"\n", partial.as_str(), "[abi"] {
+        base = base.with_sidecar(sidecar);
+        assert_eq!(check_base_freshness(&base.bundle(), None), missing, "{sidecar}");
+    }
+
+    let absent = base.0.join("absent.bundle.gz");
+    assert_eq!(check_base_freshness(&absent, None), None, "a bundle that is not there is the seed's to report");
+}
+
+#[test]
+fn freshness_with_a_source_directory_checks_the_abi_before_the_crates() {
+    // Catches the ABI skipped in dev mode or reported only once the crates are fresh, a matching ABI ending the check
+    // before the crates are compared, and a source directory that is not there hiding a missing ABI.
+    let crates = "\n[crates]\n\"crates/sample\" = \"00\"\n";
+    let host = AbiStamp::HOST;
+    let stale = Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: true });
+    let mut base = PackedBase::new("dev-mode").with_sidecar(&(abi_table(&host) + crates));
+    assert_eq!(check_base_freshness(&base.bundle(), Some(&base.0)), stale);
+
+    for (field, abi) in other_abis() {
+        base = base.with_sidecar(&(abi_table(&abi) + crates));
+        let checked = check_base_freshness(&base.bundle(), Some(&base.0));
+        assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }), "{field}");
+    }
+
+    base = base.with_sidecar(crates);
+    assert_eq!(check_base_freshness(&base.bundle(), Some(&base.0)), stale, "an older sidecar's crates still compare");
+
+    let absent = base.0.join("absent");
+    let checked = check_base_freshness(&base.bundle(), Some(&absent));
+    assert_eq!(checked, Some(BaseFreshness::MissingAbiMetadata), "no source directory to compare");
+}
+
+/// What the freshness checker logs of `base` when [`SabiSeed`] is asked to check it against `source`.
+fn checker_log(base: &PackedBase, source: FreshnessSource) -> Result<Vec<(Level, String)>, Unheard> {
+    let journal = JournalSettings { root: base.0.join("journal").display().to_string(), ..JournalSettings::default() };
+    let program =
+        Headless::program().root_by::<crate::host::NativeJournal>(journal).root_with::<SabiSeed>(base.settings());
+    let mut harness = Harness::of(program)?;
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    let seed = harness.root::<SabiSeed>();
+    harness.tell(seed, &CheckBaseFreshness { source })?;
+
+    let checker = harness.wait_until(|harness| {
+        let turned = Steps::engine(harness.host()).take_turned();
+        let ran = turned.into_iter().find(|turned| *turned.path.last().kind() == BaseFreshnessChecker::NAME);
+        Ok(ran.map(|turned| turned.actor))
+    })?;
+    harness.settle_blocking();
+
+    Ok(lines(&mut harness, checker))
+}
+
+/// The lines `actor` logged.
+fn lines(harness: &mut Harness<Headless>, actor: Seated) -> Vec<(Level, String)> {
+    let line = |entry: &LogEntry| match entry {
+        LogEntry::Line { level, text } => Some((*level, text.clone())),
+        _ => None,
+    };
+
+    Steps::engine(harness.host()).log(actor).filter_map(line).collect()
+}
+
+#[test]
+fn sabi_seed_logs_another_abi_as_an_error_and_an_unrecorded_or_stale_base_as_a_warning() -> Result<(), Unheard> {
+    // Catches a check whose finding is dropped before it is logged, an ABI mismatch logged as lightly as a stale crate,
+    // and a message that leaves out the bundle or the command that mends it.
+    let (_, other) = other_abis()[0];
+    let base = PackedBase::new("logged-mismatch").with_sidecar(&abi_table(&other));
+    let mismatch = checker_log(&base, FreshnessSource::Standalone)?;
+    let [(Level::Error, text)] = mismatch.as_slice() else {
+        panic!("one error is logged: {mismatch:?}");
+    };
+    for part in [base.bundle().display().to_string().as_str(), "out_head_bytes", "cargo xtask pack-sabi-base"] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+
+    let base = PackedBase::new("logged-unrecorded");
+    let unrecorded = checker_log(&base, FreshnessSource::Standalone)?;
+    assert!(matches!(unrecorded.as_slice(), [(Level::Warn, _)]), "{unrecorded:?}");
+
+    let stale = abi_table(&AbiStamp::HOST) + "\n[crates]\n\"crates/sample\" = \"00\"\n";
+    let base = PackedBase::new("logged-stale").with_sidecar(&stale);
+    let directory = FreshnessSource::Directory(Str::copy_str(&base.0.display().to_string()));
+    let logged = checker_log(&base, directory)?;
+    assert!(matches!(logged.as_slice(), [(Level::Warn, _)]), "{logged:?}");
+    assert_eq!(checker_log(&base, FreshnessSource::Standalone)?, [], "its ABI matches, and no sources are compared");
+
+    Ok(())
 }
