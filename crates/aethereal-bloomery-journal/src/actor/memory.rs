@@ -3,21 +3,39 @@
 
 use crate::{
     ArtifactKindStats, Blob, Cause, Decision, Entry, EntryPage, ErasedRef, Found, HeadMoved, Kept, KindSchema, Seq,
-    StagedArtifact, StagedEvent, Stored, Symbol, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats, VaultStats,
-    VaultTracing,
+    StagedArtifact, StagedEvent, Stored, StoredStat, Symbol, Unkept, Vault, VaultAppending, VaultDescribing,
+    VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats,
+    VaultStating, VaultStatingMany, VaultStats, VaultTracing,
 };
 use aethereal_data::{Budget, Digest, Kind, KindId, KindKey, Str, frame_bytes, from_bytes};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::vec::Vec;
 
+/// An artifact a [`Memory`] keeps, with when it first did.
+struct Shelved {
+    stored: Stored,
+    recorded_at_millis: u64,
+}
+
+impl Shelved {
+    /// What a stat of it answers.
+    fn stat(&self) -> StoredStat {
+        StoredStat {
+            kind_key: self.stored.kind_key,
+            kind_id: self.stored.kind_id,
+            framed_bytes: u64::try_from(self.stored.framed.len()).unwrap_or(u64::MAX),
+            recorded_at_millis: self.recorded_at_millis,
+        }
+    }
+}
+
 /// What a [`Memory`] keeps: the log, each artifact by its digest, what each artifact that cites any cites, in order, by
 /// its digest, and each schema by its kind's id.
 #[derive(Default)]
 struct Holdings {
     entries: Vec<Entry>,
-    artifacts: BTreeMap<Digest, Stored>,
+    artifacts: BTreeMap<Digest, Shelved>,
     citations: BTreeMap<Digest, Vec<ErasedRef>>,
     schemas: BTreeMap<KindId, KindSchema>,
 }
@@ -42,9 +60,11 @@ impl Memory {
     }
 
     /// A vault that holds `stored` under `digest`, whatever its bytes are: as a disk that rotted, or a file changed
-    /// behind the vault, leaves one.
+    /// behind the vault, leaves one. It says it kept it at the Unix epoch.
     #[must_use]
     pub fn rotted(digest: Digest, stored: Stored) -> Self {
+        let stored = Shelved { stored, recorded_at_millis: 0 };
+
         Self { kept: Mutex::new(Holdings { artifacts: BTreeMap::from([(digest, stored)]), ..Holdings::default() }) }
     }
 }
@@ -52,14 +72,25 @@ impl Memory {
 impl Holdings {
     /// Keeps `artifact`'s framed bytes under its digest, which it computes, and its schema unless it has it: answers
     /// whether it did not hold it before.
-    fn keep(&mut self, schema: KindSchema, payload: &[u8]) -> Kept {
+    fn keep(&mut self, schema: KindSchema, payload: &[u8], recorded_at_millis: u64) -> Kept {
         let framed = frame_bytes(schema.kind_key, schema.kind_id, payload);
         let digest = Digest::of(&framed);
         let fresh = !self.artifacts.contains_key(&digest);
-        self.artifacts.entry(digest).or_insert(Stored { kind_key: schema.kind_key, kind_id: schema.kind_id, framed });
+        let stored = Stored { kind_key: schema.kind_key, kind_id: schema.kind_id, framed };
+        self.artifacts.entry(digest).or_insert(Shelved { stored, recorded_at_millis });
         self.schemas.entry(schema.kind_id).or_insert(schema);
 
         Kept { digest, fresh }
+    }
+
+    /// The artifact `digest` names, as it is kept.
+    fn stored(&self, digest: Digest) -> Found<Stored> {
+        self.artifacts.get(&digest).map_or(Found::Missing, |shelved| Found::Found(shelved.stored.clone()))
+    }
+
+    /// What is recorded of the artifact `digest` names.
+    fn stat(&self, digest: Digest) -> Found<StoredStat> {
+        self.artifacts.get(&digest).map_or(Found::Missing, |shelved| Found::Found(shelved.stat()))
     }
 
     /// What `events` and `artifacts` cite that is not kept, here or among `artifacts`, as the kind it is cited as.
@@ -69,7 +100,7 @@ impl Holdings {
         let cited =
             events.iter().flat_map(StagedEvent::citations).chain(artifacts.iter().flat_map(StagedArtifact::citations));
         for &target in cited {
-            let held = self.artifacts.get(&target.digest()).map(|stored| stored.kind_id);
+            let held = self.artifacts.get(&target.digest()).map(|shelved| shelved.stored.kind_id);
             let Some(actual) = held.or_else(|| staged.get(&target.digest()).copied()) else {
                 return Some(Decision::DanglingRef { target });
             };
@@ -97,8 +128,8 @@ impl Vault for Memory {
         VaultFuture::ready(Ok(head))
     }
 
-    fn stage(&self, schema: KindSchema, payload: Vec<u8>, _: u64) -> VaultKeeping<'_> {
-        let kept = self.kept().keep(schema, &payload);
+    fn stage(&self, schema: KindSchema, payload: Vec<u8>, recorded_at_millis: u64) -> VaultKeeping<'_> {
+        let kept = self.kept().keep(schema, &payload, recorded_at_millis);
 
         VaultFuture::ready(Ok(kept))
     }
@@ -135,7 +166,7 @@ impl Vault for Memory {
 
             let framed = artifact.framed();
             let stored = Stored { kind_key: reference.kind_key(), kind_id: reference.kind_id(), framed };
-            kept.artifacts.insert(reference.digest(), stored);
+            kept.artifacts.insert(reference.digest(), Shelved { stored, recorded_at_millis });
             if !artifact.citations().is_empty() {
                 kept.citations.insert(reference.digest(), artifact.citations().to_vec());
             }
@@ -162,17 +193,28 @@ impl Vault for Memory {
     }
 
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_> {
-        let found = self.kept().artifacts.get(&digest).cloned().map_or(Found::Missing, Found::Found);
+        let found = self.kept().stored(digest);
 
         VaultFuture::ready(Ok(found))
     }
 
     fn read_artifacts(&self, digests: Vec<Digest>) -> VaultFetchingMany<'_> {
         let kept = self.kept();
-        let found = digests
-            .into_iter()
-            .map(|digest| kept.artifacts.get(&digest).cloned().map_or(Found::Missing, Found::Found))
-            .collect();
+        let found = digests.into_iter().map(|digest| kept.stored(digest)).collect();
+        drop(kept);
+
+        VaultFuture::ready(Ok(found))
+    }
+
+    fn stat_artifact(&self, digest: Digest) -> VaultStating<'_> {
+        let found = self.kept().stat(digest);
+
+        VaultFuture::ready(Ok(found))
+    }
+
+    fn stat_artifacts(&self, digests: Vec<Digest>) -> VaultStatingMany<'_> {
+        let kept = self.kept();
+        let found = digests.into_iter().map(|digest| kept.stat(digest)).collect();
         drop(kept);
 
         VaultFuture::ready(Ok(found))
@@ -231,7 +273,7 @@ impl Vault for Memory {
         let mut artifact_owners: BTreeMap<Digest, Str> = BTreeMap::new();
         for (parent_digest, cited_list) in &kept.citations {
             if let Some(parent) = kept.artifacts.get(parent_digest) {
-                if let Some(schema) = kept.schemas.get(&parent.kind_id) {
+                if let Some(schema) = kept.schemas.get(&parent.stored.kind_id) {
                     let owner = Str::copy_str(schema.name.as_str());
                     for cited in cited_list {
                         artifact_owners
@@ -250,7 +292,7 @@ impl Vault for Memory {
         let mut artifact_count: u64 = 0;
         let mut artifact_bytes: u64 = 0;
         let mut by_kind: BTreeMap<Str, (u64, u64)> = BTreeMap::new();
-        for (digest, stored) in &kept.artifacts {
+        for (digest, Shelved { stored, .. }) in &kept.artifacts {
             let size = u64::try_from(stored.framed.len()).unwrap_or(u64::MAX);
             artifact_count = artifact_count.saturating_add(1);
             artifact_bytes = artifact_bytes.saturating_add(size);
@@ -324,6 +366,14 @@ impl Vault for Broken {
     }
 
     fn read_artifacts(&self, _: Vec<Digest>) -> VaultFetchingMany<'_> {
+        VaultFuture::ready(Err(Unkept))
+    }
+
+    fn stat_artifact(&self, _: Digest) -> VaultStating<'_> {
+        VaultFuture::ready(Err(Unkept))
+    }
+
+    fn stat_artifacts(&self, _: Vec<Digest>) -> VaultStatingMany<'_> {
         VaultFuture::ready(Err(Unkept))
     }
 

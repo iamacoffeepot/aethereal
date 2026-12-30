@@ -4,8 +4,8 @@
 //! there, the tree is read, and the step is run again, so no operation is written a second time for reading in parts.
 
 use super::call::{Batched, Call, Failure, Tip, Work};
+use super::measure::Measured;
 use crate::runtime::source::Cache;
-use aethereal_actor::WallTime;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, ErasedRef, Head, Ref, Symbol};
 use aethereal_bloomery_tree::{
     Commit, LinksFollowed, MemoryError, Node, Tree, TreeError, TreePath, TreeRead, list, lookup, lookup_raw, remove,
@@ -14,10 +14,6 @@ use aethereal_bloomery_tree::{
 use aethereal_data::{Digest, EncodeError, FilePath, Kind, KindId, Plain, Str, text, to_bytes};
 use aethereal_files::{FileEntry, Part, Writes};
 use std::collections::BTreeMap;
-
-/// The most blobs a listing measures at once, each read whole, as the journal says how large an artifact is only by
-/// answering it.
-const MOST_MEASURED: usize = 16;
 
 /// An artifact a call reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -28,8 +24,6 @@ pub enum Wanted {
     Tree(Ref<Tree>),
     /// A file's bytes.
     Blob(Ref<Blob>),
-    /// How many bytes a file holds, its bytes let go of once counted.
-    Size(Ref<Blob>),
 }
 
 impl Wanted {
@@ -38,7 +32,7 @@ impl Wanted {
         match self {
             Self::Commit(commit) => commit.digest(),
             Self::Tree(tree) => tree.digest(),
-            Self::Blob(blob) | Self::Size(blob) => blob.digest(),
+            Self::Blob(blob) => blob.digest(),
         }
     }
 }
@@ -49,8 +43,8 @@ pub enum Answer {
     File(Vec<u8>),
     /// A range of one.
     Part(Part),
-    /// How many bytes one holds.
-    Size(u64),
+    /// How large one is, and when it was kept.
+    Measured(Measured),
     /// Every file's path.
     Paths(Vec<FilePath>),
     /// The files beneath a prefix.
@@ -63,8 +57,12 @@ pub enum Answer {
 pub enum Next {
     /// It reads these.
     Read(Vec<Wanted>),
+    /// It asks what the journal recorded of these.
+    Measure(Vec<Ref<Blob>>),
     /// It is answered.
     Answer(Answer),
+    /// Its staged write opens.
+    Open,
     /// It came to nothing.
     Fail(Failure),
     /// It appends this batch, newly made.
@@ -77,6 +75,8 @@ pub enum Next {
 enum Stop {
     /// It needs these read first.
     Unread(Vec<Wanted>),
+    /// It needs these measured first.
+    Unmeasured(Vec<Ref<Blob>>),
     /// It cannot be done.
     Failed(Failure),
 }
@@ -85,6 +85,7 @@ impl From<Stop> for Next {
     fn from(stop: Stop) -> Self {
         match stop {
             Stop::Unread(wanted) => Self::Read(wanted),
+            Stop::Unmeasured(blobs) => Self::Measure(blobs),
             Stop::Failed(failure) => Self::Fail(failure),
         }
     }
@@ -124,7 +125,7 @@ impl Call {
     }
 
     fn stepped(&mut self, tip: Tip, most_file_bytes: u64) -> Result<Next, Stop> {
-        let Self { branch, work, cache, sizes, .. } = self;
+        let Self { branch, work, cache, measured, .. } = self;
         let answer = match work {
             Work::Read { path, .. } => {
                 let root = root(cache, tip)?;
@@ -139,8 +140,8 @@ impl Call {
             Work::Stat { path, .. } => {
                 let root = root(cache, tip)?;
                 let blob = file(cache, root, path)?;
-                let size = sizes.get(&blob).copied();
-                Answer::Size(size.ok_or_else(|| Stop::Unread(vec![Wanted::Size(blob)]))?)
+                let found = measured.get(&blob).copied();
+                Answer::Measured(found.ok_or_else(|| Stop::Unmeasured(vec![blob]))?)
             }
             Work::List { .. } => {
                 let root = root(cache, tip)?;
@@ -153,12 +154,20 @@ impl Call {
             Work::ListEntries { prefix, .. } => {
                 let root = root(cache, tip)?;
                 let files = files_beneath(cache, root, prefix.as_ref())?;
-                Answer::Entries(entries(files, sizes, prefix.as_ref())?)
+                Answer::Entries(entries(files, measured, prefix.as_ref())?)
             }
             Work::Write { path, bytes, how, .. } => {
                 return written(cache, *branch, tip, path, bytes, *how, most_file_bytes);
             }
             Work::Remove { path, .. } => return removed(cache, *branch, tip, path),
+            Work::OpenStaged { path, .. } => {
+                // A branch not set holds nothing a write may not replace.
+                if let Tip::At(_) = tip {
+                    let root = root(cache, tip)?;
+                    replaced(cache, root, path)?;
+                }
+                return Ok(Next::Open);
+            }
         };
 
         Ok(Next::Answer(answer))
@@ -255,27 +264,27 @@ fn distinct(mut wanted: Vec<Wanted>) -> Vec<Wanted> {
 }
 
 /// The entries of `files`, found beneath `prefix`, but for those the walk of any mount leaves out
-/// ([`FileEntry::path_of`]). A tree keeps no time, so each says the epoch, as one the host knows no time of does.
+/// ([`FileEntry::path_of`]). A tree keeps no time, so each says when the journal first kept its blob.
 fn entries(
     files: Vec<(TreePath, Ref<Blob>)>,
-    sizes: &BTreeMap<Ref<Blob>, u64>,
+    measured: &BTreeMap<Ref<Blob>, Measured>,
     prefix: Option<&TreePath>,
 ) -> Result<Vec<FileEntry>, Stop> {
     let mut entries = Vec::new();
-    let mut unread = Vec::new();
+    let mut unmeasured = Vec::new();
     for (path, blob) in files {
         let Some(path) = walked(prefix, &path) else {
             continue;
         };
-        match sizes.get(&blob) {
-            Some(bytes) => entries.push(FileEntry { path, bytes: *bytes, modified: WallTime::ZERO }),
-            None => unread.push(Wanted::Size(blob)),
+        match measured.get(&blob) {
+            Some(&Measured { bytes, modified }) => entries.push(FileEntry { path, bytes, modified }),
+            None => unmeasured.push(blob),
         }
     }
-    if !unread.is_empty() {
-        let mut unread = distinct(unread);
-        unread.truncate(MOST_MEASURED);
-        return Err(Stop::Unread(unread));
+    if !unmeasured.is_empty() {
+        unmeasured.sort_unstable();
+        unmeasured.dedup();
+        return Err(Stop::Unmeasured(unmeasured));
     }
 
     Ok(FileEntry::in_order(entries))
@@ -290,6 +299,17 @@ fn walked(prefix: Option<&TreePath>, path: &TreePath) -> Option<FilePath> {
     }
 
     reached
+}
+
+/// The file a write at `path` in `root` replaces, or none where nothing is: refused where it lands on no file.
+fn replaced(cache: &Cache, root: Ref<Tree>, path: &TreePath) -> Result<Option<Node>, Stop> {
+    let held = lookup_raw(cache, root, path)?;
+    match held {
+        Some(Node::File(_) | Node::Executable(_)) | None => Ok(held),
+        Some(Node::Link(_)) => Err(Stop::Failed(Failure::ReadOnly)),
+        // A write never puts a file in place of a directory, or of a symbolic link.
+        Some(Node::Directory(_) | Node::Symlink(_)) => Err(Stop::Failed(Failure::Failed)),
+    }
 }
 
 /// Writes `bytes` to the file at `path` as `how` says, in a commit on `branch`: the first of a branch not set.
@@ -311,13 +331,10 @@ fn written(
             root
         }
     };
-    let held = lookup_raw(cache, root, path)?;
+    let held = replaced(cache, root, path)?;
     let before = match (&held, how) {
         (Some(Node::File(blob) | Node::Executable(blob)), Writes::Append) => contents(cache, *blob)?.0.as_slice(),
-        (Some(Node::File(_) | Node::Executable(_)) | None, _) => &[],
-        (Some(Node::Link(_)), _) => return Err(Stop::Failed(Failure::ReadOnly)),
-        // A write never puts a file in place of a directory, or of a symbolic link.
-        (Some(Node::Directory(_) | Node::Symlink(_)), _) => return Err(Stop::Failed(Failure::Failed)),
+        _ => &[],
     };
     let whole = [before, bytes].concat();
     let fits = u64::try_from(whole.len()).is_ok_and(|count| count <= most_file_bytes);

@@ -46,9 +46,9 @@ mod native {
     use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, HostWriteTool, JournalMount, MOST_BLOB_BYTES,
-        QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools, StorageBridge,
-        StorageBridgeSettings, SwarmDirector, ViewerBridge, ViewerBridgeSettings,
+        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, HostWriteTool, JournalMount, JournalMountSettings,
+        MOST_BLOB_BYTES, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools,
+        StorageBridge, StorageBridgeSettings, SwarmDirector, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -253,7 +253,6 @@ mod native {
             .root_with::<SabiSeed>(runtime.sabi)
             .root_by::<NativeDriver>(runtime.driver)
             .root_by::<NativeReactors>(runtime.reactors)
-            .root::<JournalMount>()
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()
             .root::<LibraryEffects>()
@@ -296,9 +295,12 @@ mod native {
                 let sabi = SabiSeedSettings::take(&mut config, "sabi")?;
                 let storage = StorageBridgeSettings::from_resolved(&journal, &wasi, &reactors, &sabi);
                 let viewer = ViewerBridgeSettings::from_journal(&journal);
-                Launched::Ran(
-                    ready.root_with::<StorageBridge>(storage).root_with::<ViewerBridge<StudioPins>>(viewer).run()?,
-                )
+                let mount = JournalMountSettings::from_journal(&journal);
+                let program = ready
+                    .root_with::<JournalMount>(mount)
+                    .root_with::<StorageBridge>(storage)
+                    .root_with::<ViewerBridge<StudioPins>>(viewer);
+                Launched::Ran(program.run()?)
             }
             Invoked::Help(text) | Invoked::Describe(text) => {
                 println!("{text}");

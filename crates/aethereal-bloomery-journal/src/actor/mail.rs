@@ -189,6 +189,56 @@ pub enum ArtifactsRead {
     Failed,
 }
 
+/// Say what kind the artifact `digest` names is of, how large it is, and when it was kept, without reading it: asked
+/// of [`Journal`](crate::Journal), and answered an [`ArtifactStat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.stat_artifact")]
+pub struct StatArtifact {
+    /// The digest of its framed bytes.
+    pub digest: Digest,
+}
+
+/// What became of a [`StatArtifact`]: what the journal recorded of the artifact as it kept it. No byte of the artifact
+/// is read, so none is checked: one whose bytes rotted is found here, and corrupt only to a [`ReadArtifact`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.artifact_stat")]
+pub enum ArtifactStat {
+    /// The artifact is kept.
+    Found {
+        /// The key of its kind.
+        kind_key: KindKey,
+        /// The id of its kind, the layout its payload is written in.
+        kind_id: KindId,
+        /// How many plain bytes it holds, as many as the payload a [`ReadArtifact`] answers.
+        payload_bytes: u64,
+        /// When the journal first kept it, in milliseconds after the Unix epoch: kept again, it says the same.
+        recorded_at_millis: u64,
+    },
+    /// The journal keeps no artifact of that digest.
+    Missing,
+    /// The host serves no vault, or could not read what it recorded, or recorded fewer bytes than any artifact holds.
+    Failed,
+}
+
+/// Say of every artifact in `digests`, in one batch, what a [`StatArtifact`] says of one: asked of
+/// [`Journal`](crate::Journal), and answered an [`ArtifactsStat`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.stat_artifacts")]
+pub struct StatArtifacts {
+    /// The digests of the artifacts' framed bytes, in order.
+    pub digests: Vec<Digest>,
+}
+
+/// What became of a [`StatArtifacts`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.artifacts_stat")]
+pub enum ArtifactsStat {
+    /// One [`ArtifactStat`] per requested digest, in the order asked.
+    Read { items: Vec<ArtifactStat> },
+    /// The host serves no vault, or the batch could not be read.
+    Failed,
+}
+
 /// Read what the artifact `digest` names cites: asked of [`Journal`](crate::Journal), and answered an
 /// [`ArtifactCitationsRead`]. A reader that walks the graph of artifacts asks it for each, without reading the artifact
 /// or holding its kind's Rust type or schema.

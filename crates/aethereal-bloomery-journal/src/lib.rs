@@ -54,12 +54,13 @@ mod samples;
 pub use actor::memory;
 #[cfg(feature = "actor")]
 pub use actor::{
-    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactKindStats, ArtifactRead, ArtifactsRead, Decision,
-    EntriesRead, EntryPage, Followed, Follower, Found, GetHead, HeadIs, Journal, JournalConfig, JournalSettings,
-    JournalSync, Kept, Landed, Lane, Listen, NextRead, PassedOver, ReadArtifact, ReadArtifactCitations, ReadArtifacts,
-    ReadEntries, ReadSchema, ReadStats, SchemaRead, Stage, StagePayload, Staged, StatsRead, Stored, Unfoldable,
-    Unfollowed, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany,
-    VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultReadingStats, VaultStats, VaultTracing,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactKindStats, ArtifactRead, ArtifactStat, ArtifactsRead,
+    ArtifactsStat, Decision, EntriesRead, EntryPage, Followed, Follower, Found, GetHead, HeadIs, Journal,
+    JournalConfig, JournalSettings, JournalSync, Kept, Landed, Lane, Listen, NextRead, PassedOver, ReadArtifact,
+    ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, ReadStats, SchemaRead, Stage, StagePayload, Staged,
+    StatArtifact, StatArtifacts, StatsRead, Stored, StoredStat, Unfoldable, Unfollowed, Unkept, Unopened, Vault,
+    VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
+    VaultPaging, VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing,
 };
 pub use batch::{BYTES_PER_WRITTEN, Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};

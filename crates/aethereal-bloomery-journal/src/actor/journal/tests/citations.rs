@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::{KindSchema, StagedArtifact, StagedEvent, VaultAppending, VaultDescribing, VaultFetching};
-use crate::{VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing};
+use crate::{
+    VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultStating, VaultStatingMany,
+    VaultTracing,
+};
 
 /// What the journal answered a read of what an artifact cites.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,7 +153,7 @@ fn a_staged_leaf_cites_nothing_and_an_unknown_digest_is_missing() -> Result<(), 
 
 /// A vault that opens on an empty log, but whose host cannot reach its storage for anything else, as [`Broken`]
 /// cannot.
-struct Unreadable;
+pub struct Unreadable;
 
 impl Vault for Unreadable {
     fn open(&self) -> VaultOpening<'_> {
@@ -182,6 +185,14 @@ impl Vault for Unreadable {
 
     fn read_artifacts(&self, digests: Vec<Digest>) -> VaultFetchingMany<'_> {
         Broken.read_artifacts(digests)
+    }
+
+    fn stat_artifact(&self, digest: Digest) -> VaultStating<'_> {
+        Broken.stat_artifact(digest)
+    }
+
+    fn stat_artifacts(&self, digests: Vec<Digest>) -> VaultStatingMany<'_> {
+        Broken.stat_artifacts(digests)
     }
 
     fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {

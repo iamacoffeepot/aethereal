@@ -12,7 +12,7 @@ use aethereal_actor::Service;
 use aethereal_bloomery_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
     VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging,
-    VaultReadingStats, VaultTracing,
+    VaultReadingStats, VaultStating, VaultStatingMany, VaultTracing,
 };
 use aethereal_chassis_headless::{BlockingPool, Oneshot};
 use aethereal_data::{Digest, KindId};
@@ -128,6 +128,18 @@ impl Vault for JournalDirectory {
     fn read_artifacts(&self, digests: Vec<Digest>) -> VaultFetchingMany<'_> {
         let (done, asked) = Oneshot::pair();
         self.readers.submit(ReadWork::Artifacts { digests, done });
+        answered(asked)
+    }
+
+    fn stat_artifact(&self, digest: Digest) -> VaultStating<'_> {
+        let (done, asked) = Oneshot::pair();
+        self.readers.submit(ReadWork::Stat { digest, done });
+        answered(asked)
+    }
+
+    fn stat_artifacts(&self, digests: Vec<Digest>) -> VaultStatingMany<'_> {
+        let (done, asked) = Oneshot::pair();
+        self.readers.submit(ReadWork::StatMany { digests, done });
         answered(asked)
     }
 

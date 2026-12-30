@@ -4,13 +4,15 @@
 mod tests;
 
 use crate::actor::jobs::{
-    Commit, Committed, Committing, Describe, Describing, Fetch, FetchMany, Fetching, FetchingMany, Keep, Keeping, Open,
-    Opened, Opening, Page, Paging, ReadingStats, Stats, Trace, Tracing,
+    Commit, Committed, Committing, Describe, Describing, Fetch, FetchMany, Fetching, FetchingMany, Keep, Keeping,
+    Measure, MeasureMany, Measuring, MeasuringMany, Open, Opened, Opening, Page, Paging, ReadingStats, Stats, Trace,
+    Tracing,
 };
 use crate::{
-    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, BYTES_PER_WRITTEN, EntriesRead,
-    Entry, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries,
-    ReadSchema, ReadStats, SchemaRead, Seq, Stage, StagePayload, Staged, StatsRead,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactStat, ArtifactsRead, ArtifactsStat,
+    BYTES_PER_WRITTEN, EntriesRead, Entry, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact, ReadArtifactCitations,
+    ReadArtifacts, ReadEntries, ReadSchema, ReadStats, SchemaRead, Seq, Stage, StagePayload, Staged, StatArtifact,
+    StatArtifacts, StatsRead,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Ended, Fault, Held, Later, Level, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, to_bytes};
@@ -22,7 +24,7 @@ use core::mem;
 /// The journal: one append-only log of typed events, the content-addressed artifacts they cite, and the schema of every
 /// kind either is written as, kept through its host's [`Vault`](crate::Vault) (ADR-0063). An actor asks it at its
 /// typed path, `path::<Journal>(())`: [`GetHead`], [`Stage`], [`Append`], [`ReadEntries`], [`ReadArtifact`],
-/// [`ReadArtifactCitations`], and [`ReadSchema`]; and tells it [`Listen`] to be told [`Advanced`] each time the log moves on.
+/// [`StatArtifact`], [`ReadArtifactCitations`], and [`ReadSchema`]; and tells it [`Listen`] to be told [`Advanced`] each time the log moves on.
 ///
 /// It opens its vault as it begins, holding what it is asked until it has, in the order asked. It runs one append at a
 /// time, in the order asked, so an append built against the head another moves is refused as stale rather than raced;
@@ -58,6 +60,8 @@ enum Ask {
     ReadEntries { held: Held<EntriesRead>, read: ReadEntries },
     ReadArtifact { held: Held<ArtifactRead>, digest: Digest },
     ReadArtifacts { held: Held<ArtifactsRead>, digests: Vec<Digest> },
+    StatArtifact { held: Held<ArtifactStat>, digest: Digest },
+    StatArtifacts { held: Held<ArtifactsStat>, digests: Vec<Digest> },
     ReadArtifactCitations { held: Held<ArtifactCitationsRead>, digest: Digest },
     ReadSchema { held: Held<SchemaRead>, kind_id: KindId },
     ReadStats { held: Held<StatsRead> },
@@ -171,6 +175,10 @@ struct Ledger {
     fetches: BTreeMap<u64, Held<ArtifactRead>>,
     /// The batched reads of artifacts it holds, each by the number of the job it ran for it.
     fetches_many: BTreeMap<u64, Held<ArtifactsRead>>,
+    /// The stats of artifacts it holds, each by the number of the job it ran for it.
+    measures: BTreeMap<u64, Held<ArtifactStat>>,
+    /// The batched stats of artifacts it holds, each by the number of the job it ran for it.
+    measures_many: BTreeMap<u64, Held<ArtifactsStat>>,
     /// The reads of what artifacts cite it holds, each by the number of the job it ran for it.
     traces: BTreeMap<u64, Held<ArtifactCitationsRead>>,
     /// The reads of schemas it holds, each by the number of the job it ran for it.
@@ -193,6 +201,8 @@ impl Ledger {
             pages: BTreeMap::new(),
             fetches: BTreeMap::new(),
             fetches_many: BTreeMap::new(),
+            measures: BTreeMap::new(),
+            measures_many: BTreeMap::new(),
             traces: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             stats_reads: BTreeMap::new(),
@@ -248,6 +258,20 @@ impl Ledger {
                 let number = self.number();
                 turn.run(&FetchMany { digests }, &FetchingMany { number })?;
                 self.fetches_many.insert(number, held);
+            }
+            Ask::StatArtifact { held, digest } => {
+                let number = self.number();
+                turn.run(&Measure { digest }, &Measuring { number })?;
+                self.measures.insert(number, held);
+            }
+            Ask::StatArtifacts { held, digests } => {
+                if digests.is_empty() {
+                    turn.answer(held, &ArtifactsStat::Read { items: Vec::new() })?;
+                    return Ok(());
+                }
+                let number = self.number();
+                turn.run(&MeasureMany { digests }, &MeasuringMany { number })?;
+                self.measures_many.insert(number, held);
             }
             Ask::ReadArtifactCitations { held, digest } => {
                 let number = self.number();
@@ -391,6 +415,30 @@ impl Journal {
     ) -> Result<Later<ArtifactsRead>, Fault> {
         let (held, later) = turn.hold();
         self.take(Ask::ReadArtifacts { held, digests }, turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn stat_artifact(
+        &mut self,
+        StatArtifact { digest }: StatArtifact,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ArtifactStat>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(Ask::StatArtifact { held, digest }, turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn stat_artifacts(
+        &mut self,
+        StatArtifacts { digests }: StatArtifacts,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ArtifactsStat>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(Ask::StatArtifacts { held, digests }, turn)?;
 
         Ok(later)
     }
@@ -575,6 +623,42 @@ impl Journal {
             Answered::No(_) => ArtifactsRead::Failed,
         };
         turn.answer(held, &read)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn measured(
+        &mut self,
+        (answered, Measuring { number }): (Answered<ArtifactStat>, Measuring),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.open().and_then(|open| open.measures.remove(&number)) else {
+            return Ok(());
+        };
+        let stat = match answered {
+            Answered::Yes(stat) => stat,
+            Answered::No(_) => ArtifactStat::Failed,
+        };
+        turn.answer(held, &stat)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn measured_many(
+        &mut self,
+        (answered, MeasuringMany { number }): (Answered<ArtifactsStat>, MeasuringMany),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.open().and_then(|open| open.measures_many.remove(&number)) else {
+            return Ok(());
+        };
+        let stat = match answered {
+            Answered::Yes(stat) => stat,
+            Answered::No(_) => ArtifactsStat::Failed,
+        };
+        turn.answer(held, &stat)?;
 
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! What a call of the mount asks, where it stands, and how whoever asked it is answered.
 
 use super::JournalMount;
+use super::measure::Measured;
 use super::step::Answer;
 use crate::runtime::source::Cache;
 use aethereal_actor::{Bytes, Fault, Held, Turn};
@@ -92,13 +93,42 @@ answers! {
 /// What a call asks of the branch's files, with whoever asked it.
 #[derive(Bound)]
 pub enum Work {
-    Read { held: Held<FileRead>, path: TreePath },
-    ReadRange { held: Held<RangeRead>, path: TreePath, range: ByteRange },
-    Stat { held: Held<FileStat>, path: TreePath },
-    List { held: Held<FilesListed> },
-    ListEntries { held: Held<EntriesListed>, prefix: Option<TreePath> },
-    Write { held: Held<FileWritten>, path: TreePath, bytes: Vec<u8>, how: Writes },
-    Remove { held: Held<FileRemoved>, path: TreePath },
+    Read {
+        held: Held<FileRead>,
+        path: TreePath,
+    },
+    ReadRange {
+        held: Held<RangeRead>,
+        path: TreePath,
+        range: ByteRange,
+    },
+    Stat {
+        held: Held<FileStat>,
+        path: TreePath,
+    },
+    List {
+        held: Held<FilesListed>,
+    },
+    ListEntries {
+        held: Held<EntriesListed>,
+        prefix: Option<TreePath>,
+    },
+    Write {
+        held: Held<FileWritten>,
+        path: TreePath,
+        bytes: Vec<u8>,
+        how: Writes,
+    },
+    Remove {
+        held: Held<FileRemoved>,
+        path: TreePath,
+    },
+    /// Whether a staged write of `path` may open, as the one `number` names.
+    OpenStaged {
+        held: Held<FileWritten>,
+        number: u64,
+        path: TreePath,
+    },
 }
 
 /// Where a branch's head points.
@@ -143,8 +173,8 @@ pub struct Call {
     pub stage: Stage,
     /// The commits, trees, and blobs it has read.
     pub cache: Cache,
-    /// How many bytes each blob it only measures holds.
-    pub sizes: BTreeMap<Ref<Blob>, u64>,
+    /// What the journal recorded of each blob it only measures.
+    pub measured: BTreeMap<Ref<Blob>, Measured>,
     /// The change it appends.
     pub batched: Batched,
 }
@@ -157,7 +187,7 @@ impl Call {
             work,
             stage: Stage::Placing,
             cache: Cache::default(),
-            sizes: BTreeMap::new(),
+            measured: BTreeMap::new(),
             batched: Batched::Nothing,
         }
     }
@@ -170,7 +200,7 @@ impl Call {
             Work::Stat { held, .. } => turn.answer(held, &failure.into())?,
             Work::List { held } => turn.answer(held, &failure.into())?,
             Work::ListEntries { held, .. } => turn.answer(held, &failure.into())?,
-            Work::Write { held, .. } => turn.answer(held, &failure.into())?,
+            Work::Write { held, .. } | Work::OpenStaged { held, .. } => turn.answer(held, &failure.into())?,
             Work::Remove { held, .. } => turn.answer(held, &failure.into())?,
         }
 
@@ -195,8 +225,8 @@ impl Call {
                     turn.put(part.bytes).map_or(RangeRead::Failed, |bytes| RangeRead::Read { bytes, total_bytes });
                 turn.answer(held, &read)?;
             }
-            (Work::Stat { held, .. }, Answer::Size(bytes)) => {
-                turn.answer(held, &FileStat::Found { bytes, modified: None })?;
+            (Work::Stat { held, .. }, Answer::Measured(Measured { bytes, modified })) => {
+                turn.answer(held, &FileStat::Found { bytes, modified: Some(modified) })?;
             }
             (Work::List { held }, Answer::Paths(paths)) => turn.answer(held, &FilesListed::Listed { paths })?,
             (Work::ListEntries { held, .. }, Answer::Entries(entries)) => {
