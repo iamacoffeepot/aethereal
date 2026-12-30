@@ -116,7 +116,7 @@ pub enum Stitch {
     Placing {
         left: u32,
     },
-    /// It waits for a `Tick` to be swapped in at.
+    /// It waits for an `Advance` to be swapped in at.
     Ready,
 }
 

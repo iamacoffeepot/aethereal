@@ -1,10 +1,10 @@
 use super::part::{Baking, read, terrain};
 use super::state::{Act, Fitting, Hanging, Next, Sewn, Stitch, Underfoot, Wardrobe};
 use super::{
-    Floor, Footprint, GroundLaid, Perform, Performed, Performer, PerformerConfig, Piece, Role, Sewing, Vantage,
+    Advance, Floor, Footprint, GroundLaid, Perform, Performed, Performer, PerformerConfig, Piece, Role, Sewing, Vantage,
 };
 use crate::{CharacterRefused, EntityLights};
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Reply, Tick, Turn, path};
+use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Reply, Turn, path};
 use aethereal_ichor_mesh::{BakeRefused, Baked, Baker};
 use aethereal_ichor_rig::{Footing, Ground, Intent};
 use aethereal_ichor_sdf::{Heights, Terrain};
@@ -41,7 +41,6 @@ impl Floor {
 
 impl Performer {
     pub fn handle_begin(config: &PerformerConfig, turn: &mut Beginning<'_, Self>) -> Self {
-        turn.subscribe::<Tick>();
         let underfoot = config.floor.read(|terrain| read(turn.read(terrain)));
 
         Self {
@@ -118,23 +117,24 @@ impl Performer {
     }
 
     /// Swaps in what is ready, steps the rig, and writes the pose, all in one turn, so that nothing is drawn half
-    /// changed (ICDR-0001). What is ready in the stage's next frame waits for that one.
-    pub fn handle_tick(&mut self, tick: &Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// changed (ICDR-0001). None of it waits for time to pass, so who enters a paused stage is seen at once. What is
+    /// ready in the stage's next frame waits for that one.
+    pub fn handle_advance(&mut self, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_settled = matches!(self.hanging, Hanging::Settled);
         match mem::replace(&mut self.next, Next::Nothing) {
             Next::Fitting(fitting) if is_settled && fitting.stitch == Stitch::Ready => {
-                self.swap(*fitting, tick.delta_nanos, turn)
+                self.swap(*fitting, advance, turn)
             }
             next => {
                 self.next = next;
-                self.step(tick.delta_nanos);
+                self.step(advance);
                 self.show(turn)
             }
         }
     }
 
-    /// Swaps in `fitting`, and steps what is drawn then by `delta_nanos`.
-    pub fn swap(&mut self, fitting: Fitting, delta_nanos: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Swaps in `fitting`, and moves what is drawn then on by `advance`.
+    pub fn swap(&mut self, fitting: Fitting, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Fitting { held, mut part, wardrobe, terrain, .. } = fitting;
         let followed = match &self.act {
             Act::On { part: last, .. } => part.follow(last),
@@ -143,7 +143,7 @@ impl Performer {
         if let Err(refused) = followed {
             wardrobe.release(turn)?;
             turn.answer(held, &Performed::Refused(refused))?;
-            self.step(delta_nanos);
+            self.step(advance);
             return self.show(turn);
         }
         // New soles may be of another length, and a new rig was given no ground.
@@ -151,7 +151,7 @@ impl Performer {
 
         let drawn = wardrobe.list();
         let last = mem::replace(&mut self.act, Act::On { part, wardrobe });
-        self.step(delta_nanos);
+        self.step(advance);
         self.show(turn)?;
         turn.to(path::<Renderer>(())).send(&drawn)?;
         if let Act::On { wardrobe, .. } = last {
@@ -166,9 +166,9 @@ impl Performer {
     }
 
     /// Runs the whole steps that have passed. What is not drawn is not stepped.
-    fn step(&mut self, delta_nanos: u64) {
+    fn step(&mut self, advance: Advance) {
         if let Act::On { part, .. } = &mut self.act {
-            let nanos = self.spare_nanos.saturating_add(delta_nanos);
+            let nanos = self.spare_nanos.saturating_add(advance.delta_nanos);
             self.spare_nanos = part.step(nanos, &self.intent, &self.underfoot);
         }
     }
@@ -190,7 +190,8 @@ impl Performer {
         Ok(())
     }
 
-    /// The ground was swapped: every foot is set on the new one at once, whether or not this `Tick` was handled yet.
+    /// The ground was swapped: every foot is set on the new one at once, whether or not this `Tick`'s `Advance` was
+    /// handled yet.
     pub fn handle_floor(&mut self, floor: &Floor, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.underfoot = floor.read(|terrain| read(turn.read(terrain)));
         if let Act::On { part, .. } = &mut self.act {

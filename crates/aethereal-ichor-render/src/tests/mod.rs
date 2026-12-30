@@ -1,6 +1,7 @@
 //! The stage as it is drawn, on a GPU where the machine has one.
 
 mod air;
+mod clock;
 mod company;
 mod compute;
 mod expressions;

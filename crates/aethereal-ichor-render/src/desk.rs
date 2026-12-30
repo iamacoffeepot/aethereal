@@ -4,7 +4,8 @@
 use crate::stage::Stage;
 use crate::{
     Character, Direct, Enter, Entered, EntityId, Grounded, Leave, Left, Likeness, Look, Material, Mount, Opens, Output,
-    OutputTexture, Replace, Replaced, SetGround, SetMood, SetWind, StageSettings, StorybookMood,
+    OutputTexture, Replace, Replaced, SetGround, SetMood, SetTimeScale, SetWind, StageSettings, StepStage,
+    StorybookMood,
 };
 use aethereal_actor::{Answered, Prepare, Render, Requests, Tick};
 use aethereal_data::{Plain, text, to_bytes};
@@ -366,6 +367,18 @@ impl Studio {
     pub fn blow(&mut self, wind: Wind) -> Result<(), Unheard> {
         let stage = self.harness.root::<Stage>();
         self.harness.tell(stage, &SetWind { wind })
+    }
+
+    /// Has the stage's time go at `scale` of the engine's.
+    pub fn pace(&mut self, scale: f32) -> Result<(), Unheard> {
+        let stage = self.harness.root::<Stage>();
+        self.harness.tell(stage, &SetTimeScale { scale })
+    }
+
+    /// Has the stage's time go on by `delta_nanos` at the next cycle.
+    pub fn step(&mut self, delta_nanos: u64) -> Result<(), Unheard> {
+        let stage = self.harness.root::<Stage>();
+        self.harness.tell(stage, &StepStage { delta_nanos })
     }
 
     /// Has `entity` do as `intent` says from now on.

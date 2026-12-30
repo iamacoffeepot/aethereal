@@ -13,6 +13,9 @@ use aethereal_math::{Quat, Vec3};
 /// The most steps one frame takes. What is past them is let go, so that a stall is not answered by a longer one.
 const MOST_STEPS: u64 = 8;
 
+/// The most time that a performer runs whole, whatever it has left from before.
+pub const MOST_ADVANCED_NANOS: u64 = MOST_STEPS * STEP_NANOS;
+
 /// How many bytes a document may take as it is read, for each it has.
 const READ_BYTES_PER_BYTE: usize = 16;
 

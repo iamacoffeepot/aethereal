@@ -14,7 +14,7 @@ ICDR-0001 leaves the wind to a record of its own, and asks that hair in the rig 
 - **The wind carries its gusts.** Each wave keeps a direction of its own in the world, and its phase goes on by how far the wind went across it. A wind that turns about therefore turns where the crests go, and makes no place jump. Gusts laid along the wind itself would be swept over a far place in one frame as it turned.
   - A gust never blows backward: the waves' shares sum to one, and a wind's `gusts` is at most 1.
   - A wind blows at most 40 m/s, a hurricane's. One that is faster, or not a number, is logged and dropped, as the phases it would carry on never come back from what is not finite.
-- **Time is the stage's `Tick`.** Easing and phase are worked out exactly over a tick, so the air is the same at any frame rate.
+- **Time is the stage's own**, which it takes from each `Tick` at its scale (ICDR-0001), so a paused stage's air stands still. Easing and phase are worked out exactly over a tick, so the air is the same at any frame rate.
 - **A wake is a line and not a point**: from where a body is to a tail that follows it with a lag of 0.35 s. How fast its air goes is the line's length over the lag, so one place kept from frame to frame gives the wake its length, its strength, and its dying away. It drags the air along and pushes it aside, to 0.9 m from the line.
   - The stage feeds each entity's from the `Footprint` its performer already tells, so nothing is asked of an author and no mail is added. The eight fastest are sent. A body under 0.15 m/s has none, so that a breath stirs no grass.
   - A wake does not know how high a place is. Someone on a bridge would stir what grows beneath it.

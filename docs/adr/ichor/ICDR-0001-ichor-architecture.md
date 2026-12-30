@@ -485,7 +485,7 @@ pub enum RigRefused {
 }
 ```
 
-- **The rig is stepped, never timed.** A step is always `STEP_NANOS`. Whoever owns the rig adds up each `Tick`'s `delta_nanos` (ADR-0020), runs the whole steps it holds, and draws `between` the last two with what is left. The same calls in the same order, each intent, push, and `replant` at its step, give the same bits, whatever the frame rate. A frame runs at most eight steps and drops the rest, so a stall is not answered by a longer one.
+- **The rig is stepped, never timed.** A step is always `STEP_NANOS`. Whoever owns the rig adds up the time it is told has passed, runs the whole steps it holds, and draws `between` the last two with what is left. The same calls in the same order, each intent, push, and `replant` at its step, give the same bits, whatever the frame rate. A frame runs at most eight steps and drops the rest, so a stall is not answered by a longer one.
 - **What the rig is stepped with is finite, and its caller sees to it.** `Rig::new` checks the documents and where the character is to stand. An intent or a push comes many times a second from someone who waits for no answer, so whoever takes it from outside drops a bad one, as `Stage` does. A finite one may be of any size: the rig holds a velocity and a push to a bound that its own record sets. A `facing` of no length turns the character nowhere, and a weight is held between 0 and 1.
 - **The rig is a value and not an actor.** `Rig` is plain, so a replay, a rollback, and a move onto new code (ADR-0054) each carry it as bytes.
 - **A palette entry takes a rest position straight to the world.** The inverse of the rest pose is already in it, so a shader holds one move for each bone and no bind matrices.
@@ -556,6 +556,16 @@ pub struct SetMood { pub mood: StorybookMood, pub over_nanos: u64 }
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "ichor.render.set_wind")]
 pub struct SetWind { pub wind: Wind }   // of the rig's crate, whose `Air` it moves
+
+/// Told to `Stage`: how fast its time goes beside the engine's, 1 as it opens and 0 to pause it.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "ichor.render.set_time_scale")]
+pub struct SetTimeScale { pub scale: f32 }
+
+/// Told to `Stage`: moves its time on by exactly so much at the next `Tick`, beside what its scale lets pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "ichor.render.step_stage")]
+pub struct StepStage { pub delta_nanos: u64 }
 
 /// Told to `Stage`: where the scene is seen from.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -785,7 +795,13 @@ impl Pass for Compose {}
   #[actor(parent = Stage, key = u64, depends(Renderer, Baker))]                   Performer  one for each entity
   ```
 
-  `Stage` owns the frames, the programs, the mood, the camera, the lights, and the air, and its draw list calls each performer. The ground has a performer too, of key 0, so that one actor's code bakes, places, and swaps whatever is drawn. `Performer` owns what is one entity's: its meshes, its material rows, its palette and delta storage, its uniform block, its placements, and its `Rig`. It steps the rig at `Tick` and writes the palette, which is handled before `Render` (ADR-0020).
+  `Stage` owns the frames, the programs, the mood, the camera, the lights, the air, and its time, and its draw list calls each performer. The ground has a performer too, of key 0, so that one actor's code bakes, places, and swaps whatever is drawn. `Performer` owns what is one entity's: its meshes, its material rows, its palette and delta storage, its uniform block, its placements, and its `Rig`. It steps the rig at each `Advance`, which the stage tells it at `Tick`, and writes the palette, which is handled before `Render` (ADR-0020).
+- **A stage has a time of its own, which it hands to its performers.** The stage alone subscribes to `Tick`. It works out how much of the tick passes on it, moves the air on by that, and tells every performer in an `Advance`. So one picture is slowed, paused, or stepped while the interface around it, its camera, and other stages go on. `Pacer` (ADR-0045) holds the whole program, and draws nothing while it does; a stage's scale works on whatever `Tick`s it lets through.
+  - At a scale of 1 a tick's `delta_nanos` is passed on as it is. At any other the part of a nanosecond left over is kept for the next tick, so slow motion never falls behind. The rig still takes whole steps, and is drawn between two of them, so nothing it does is less stable for being slow.
+  - **An `Advance` is told at every `Tick`, of no time while the stage is paused.** A performer swaps in what is ready at it, so who enters a paused stage is seen at once, and it chooses its fineness by where it is now seen from.
+  - The turn to a mood goes by the engine's time, as the camera does: it is how the scene is looked at. The air goes by the stage's, so a wind told in a pause is taken up after it. An intent is held in the same way.
+  - **A `StepStage` is owed until the next `Tick`.** What is told between two stages is on no chain that `Prepare` waits for, so performers told at once could be drawn in a new pose under the lights and soles of the last. Several owed at one `Tick` add up. All of a step is run, in parts of at most the eight rig steps that a performer takes at a time, since it was chosen and is no stall. Ten seconds is the most that may be owed, as it is all run in one frame.
+  - A scale that is negative or not finite, and a step past the most, is logged and dropped.
 - **An entity is reached through `Stage`, by its `EntityId`.** A performer's key is a count and not the entity's number, since a key is spent when its actor ends and an entity that left may enter again. So `Intent` crosses inside `Direct`, and no one outside learns a performer's path. An intent for an entity that is not there is logged and dropped.
 - **There is a camera from the first frame, and never a broken one.** `StageConfig` holds the first `Look`, and one that is bad there refuses the stage as it begins. A bad `Look` told later is logged, and the last stands. Bad is a number not finite, a rotation of no length, a near plane not above 0 or not short of the far, or an angle not between 0 and π. A `Direct` whose intent has a number not finite is treated alike, so none reaches a rig.
 - **An entity is changed by `Replace` and removed by `Leave`; `Enter` only makes one.** An `Enter` for an entity held, or for 0, is answered `Taken`, so two authors cannot take one number unawares.
@@ -798,7 +814,7 @@ impl Pass for Compose {}
   - The intent held is kept as it is. It names its expressions, so it and every `Direct` after it mean the same of the new form as of the old, and whoever inhabits the entity need not be told that its form changed.
 - **The stage's ground is what feet stand on.** `SetGround` brings a `Terrain`. The stage has its performer bake it and draw it as entity 0, and hands the same bytes to every performer, each of which reads them with `Heights` and steps its rig over that. Until a ground is set, the ground is the level plane at height 0, and nothing is drawn for it.
   - **It is swapped at a `Tick` too, and every foot in the same frame.** The new mesh, rows, and placement are made beside the old. At the first `Tick` after the last of them is made, one turn of the ground's performer sends its list with the new placement in place of the old, releases the old, and tells the stage, which tells every performer the new bytes on the same chain.
-  - **A performer told new ground replants.** It calls `Rig::replant`, writes its palette and block again, and tells the stage its lights again. The stage and the performers are sent `Tick` alike, so a performer has most often stepped over the old ground already, and what it writes now takes the place of what it wrote then. If it has not, it replants first and then steps over the new. In either order all of it is on `Tick`'s chain, which `Render` waits for, so no frame has the new ground under feet posed on the old.
+  - **A performer told new ground replants.** It calls `Rig::replant`, writes its palette and block again, and tells the stage its lights again. The stage tells the ground's performer and every other to advance in one turn, so a performer has most often stepped over the old ground already, and what it writes now takes the place of what it wrote then. If it has not, it replants first and then steps over the new. In either order all of it is on `Tick`'s chain, which `Render` waits for, so no frame has the new ground under feet posed on the old.
   - A performer is given the ground that is drawn as it begins, and one whose entity is not drawn yet only keeps what it is told, and replants on it at its first list.
   - A `SetGround` refused leaves the ground as it was, and a newer one takes the place of one that bakes or waits, which is answered `Superseded`.
 - **What casts a shadow is the stage's to draw.** `Casts` ends on a texture, so it is drawn from its maker's list alone. The world therefore enters in two ways:
@@ -813,10 +829,11 @@ impl Pass for Compose {}
 | From | To | What | As |
 |---|---|---|---|
 | author, guest, tool | `Stage` | `Enter`, `Replace`, `Leave`, `SetGround`, each answered | mail, its documents blobs |
-| author, guest, tool | `Stage` | `SetMood`, `SetWind`, `Look` | mail |
+| author, guest, tool | `Stage` | `SetMood`, `SetWind`, `Look`, `SetTimeScale`, `StepStage` | mail |
 | player or agent | `Stage`, then the entity's `Performer` | `Direct`, then the `Intent` in it | mail |
 | `Performer`, `Stage` | `Baker` | `Bake`, `BakeGround`, answered with `Baked` | mail, its bytes blobs |
 | `Stage` | `Performer` | the bytes of the `Terrain` it stands on | a kind private to `render`, holding a blob, as the performer begins and at each swap |
+| `Stage` | `Performer` | how much of its time passed | `Advance`, a kind private to `render`, at each `Tick` |
 | `Heights` | extraction, `Rig` | `facet`, `Ground` | a call |
 | `Performer` | `Stage` | `EntityLights` | mail |
 | dressing | `Stage` | `Share`, answered with `Shared` | mail |
@@ -894,7 +911,8 @@ No oracle is met by this record: each is met by the crate that proves it.
 - **Every world actor joining every pass by itself.** The engine draws a texture frame from its maker's list, so the world would stand in the light and cast no shadow, with no refusal to say why.
 - **`Casts` as a pass of the window's frame.** Any root could then join it, and its depth could be read as depth. Its size would be the window's, so a small page would have coarse shadows and a golden scene would change with its window.
 - **One material table for the scene, kept by the stage.** Storage has one size for life (ADR-0023), so the table would need a capacity, a refusal when it is full, and a rule for the gaps that entities leave. A `Replace` would hold two sets of its rows, and would need the stage's turn as well as the performer's.
-- **The stage handing `Tick` on to its performers**, the new ground told first. A performer would then always step after it. It would still have to replant, as a frame is drawn between two steps and the first was taken on the old ground, and a frame may hold no whole step at all.
+- **Every performer subscribing to `Tick` itself.** Each would then need the stage's scale, its pause, and its steps told to it, and one that entered or was told late would part from the others and from the air.
+- **Holding performers back until the new ground is told**, so that each steps after it. It would still have to replant, as a frame is drawn between two steps and the first was taken on the old ground, and a frame may hold no whole step at all.
 - **Ink's weight in the alpha of `Surfaces`.** It costs no shading in `Census`, and it is mixed with what is behind on the very pixels that are inked.
 - **`Enter` on a held entity as an edit.** Two authors who took one number would each redraw the other's character, and neither would be told.
 - **Sorted veils.** An order for each camera and each triangle, and still wrong where two cross.

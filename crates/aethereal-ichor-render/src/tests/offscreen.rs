@@ -6,6 +6,7 @@ use crate::performer::{Cue, Performer, Restage};
 use crate::{Entered, EntityId, Medium, Output, Resize, SceneBindings, Share, Shared, Stage};
 use aethereal_actor::{ActorRef, Actors, Answered, Render};
 use aethereal_data::{Decode, Kind, KindId};
+use aethereal_ichor_rig::Intent;
 use aethereal_math::Vec3;
 use aethereal_render::Release;
 use aethereal_render::draw_list::DrawList;
@@ -188,6 +189,48 @@ fn a_texture_resized_shows_what_a_stage_begun_at_that_size_does() -> Result<(), 
     assert!(apart.is_some_and(|(most, _)| most <= 1), "{apart:?}");
 
     assert_eq!(kept(&resized.turned()), kept(&begun.turned()));
+
+    Ok(())
+}
+
+#[test]
+fn a_paused_stage_is_resized_and_nobody_in_it_moves() -> Result<(), Unheard> {
+    // Catches a swap that waits for the stage's own time to pass, whose asker is never answered, and one that moves her
+    // on by the engine's time or draws her in the last frame's shape.
+    let mut resized = Studio::offscreen(SMALL, TextureFormat::Rgba8Srgb)?;
+    let mut begun = Studio::offscreen(WIDE, TextureFormat::Rgba8Srgb)?;
+    for studio in [&mut resized, &mut begun] {
+        enter(studio)?;
+        studio.direct(1, Intent { velocity: Vec3::X, facing: Vec3::X, ..Intent::REST })?;
+        (0..30).for_each(|_| studio.pass(FRAME));
+        studio.pace(0.0)?;
+        studio.pass(FRAME);
+    }
+    let first = output(&mut resized)?;
+    let before = resized.stage()?.scene.footprints.clone();
+    assert_eq!(before.len(), 1, "she stands there, a step half taken");
+
+    let second = resize(&mut resized, WIDE)?.texture();
+    assert!(second.is_some() && second != first);
+    assert_eq!(output(&mut resized)?, second);
+    let scene = &resized.stage()?.scene;
+    assert_eq!((scene.width, scene.height), (WIDE.width, WIDE.height));
+    assert_eq!(scene.footprints, before);
+
+    if draws() {
+        let (Some(second), Some(texture)) = (second, output(&mut begun)?) else {
+            panic!("a stage in a texture hands it out");
+        };
+        let wide = resized.picture_in(second)?;
+        assert_eq!(wide.0.len(), pixels(WIDE));
+        assert!(!is_blank(&wide), "she is drawn in the new frame");
+        let apart = begun.picture_in(texture)?.most_apart(&wide);
+        assert!(apart.is_some_and(|(most, _)| most <= 1), "as a stage of that size paused there: {apart:?}");
+    }
+
+    resized.pace(1.0)?;
+    (0..10).for_each(|_| resized.pass(FRAME));
+    assert_ne!(resized.stage()?.scene.footprints, before, "she walks on");
 
     Ok(())
 }

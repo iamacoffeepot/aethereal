@@ -3,6 +3,8 @@
 #[cfg(feature = "host")]
 mod block;
 #[cfg(feature = "host")]
+mod clock;
+#[cfg(feature = "host")]
 mod host;
 #[cfg(feature = "host")]
 mod making;
@@ -32,7 +34,7 @@ use crate::performer::{Footprint, GroundLaid};
 use crate::performer::{Performed, Restaged};
 use crate::{
     Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Replace, Replaced, SetGround, SetMood,
-    SetWind, Share, Shared, StorybookMood,
+    SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
 };
 #[cfg(feature = "host")]
 use aethereal_actor::{Answered, Beginning, Fault, Prepare, Tick, Turn};
@@ -55,7 +57,7 @@ use aethereal_render::uniforms::Uniformed;
 use aethereal_window::Event;
 #[cfg(feature = "host")]
 use aethereal_window::Window;
-use state::{Act, Scene};
+use state::{Act, Clock, Scene};
 
 /// What [`Stage`] begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -69,13 +71,14 @@ pub struct StageConfig {
     pub look: Look,
 }
 
-/// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, and its lights. Each entity, and the
+/// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, its lights, and its time. Each entity, and the
 /// ground, is drawn by a [`Performer`] it calls.
 #[derive(Bound)]
 #[kind(name = "ichor.render.stage")]
 pub struct Stage {
     target: StageTarget,
     pub scene: Scene,
+    pub clock: Clock,
     act: Act,
 }
 
@@ -216,6 +219,20 @@ impl Stage {
     #[tell]
     fn set_wind(&mut self, set: SetWind, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_set_wind(set, turn);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn set_time_scale(&mut self, set: SetTimeScale, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_time_scale(set, turn);
+
+        Ok(())
+    }
+
+    #[tell]
+    fn step_stage(&mut self, step: StepStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_step_stage(step, turn);
 
         Ok(())
     }

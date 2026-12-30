@@ -71,8 +71,18 @@ impl Scene {
         self.height = height.max(1);
     }
 
-    pub fn pass(&mut self, nanos: u64) {
+    /// Turns the mood on by `nanos` of the engine's time, whatever the stage's own does.
+    pub const fn dim(&mut self, nanos: u64) {
         self.mood.since_nanos = self.mood.since_nanos.saturating_add(nanos);
+    }
+
+    /// Moves the air on by `nanos` of the stage's time.
+    pub fn pass(&mut self, nanos: u64) {
+        // Easing over no time still rounds, and a paused stage would do it at every frame.
+        if nanos == 0 {
+            return;
+        }
+
         self.air.pass(nanos, self.wind);
         // Where each went is what it told as the last frame was made ready: a wake is a frame late, and trails by far
         // more.
