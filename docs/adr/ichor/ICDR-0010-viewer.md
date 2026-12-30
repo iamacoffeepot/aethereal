@@ -11,13 +11,13 @@ Two programs will: an editor, which reads and writes, and a file viewer in Bloom
 
 What decides the shape:
 
-- **A guest links no renderer** (ADR-0059). Both programs may be guests, so the viewer has to be built without a stage's host side.
+- **A guest runs its own stage, and links no renderer** (ICDR-0001, ADR-0059). Both programs may be guests, so the viewer is built without a `host` feature, and must not take the stage for a root of the program.
 - **A subview belongs to one screen's type, and a part to none** (ADR-0056: Parts). A part holds state, is placed in any screen's markup, and sends no mail: what its holder should hear, it hands up.
 - **A widget hears of the pointer, the wheel, and the keys, and not of its own layout.** A screen reads where a node was laid out with `Screen::laid`, one layout behind.
 
 ## Decision
 
-**`aethereal-ichor-viewer` is two parts, `Viewport` and `Inspector`, over a plain `ViewerState`. Each control hands up the one `StageCommand` it stands for, and the screen that holds the part sends it.** The crate is `no_std`, and its `host` feature is needed only by a program that also runs the stage.
+**`aethereal-ichor-viewer` is two parts, `Viewport` and `Inspector`, over a plain `ViewerState`. Each control hands up the one `StageCommand` it stands for, and the screen that holds the part sends it.** The crate is `no_std`, and its `host` feature is needed only by a program that has the stage as a native root.
 
 ```text
 Viewport    the picture, the camera's bar over it, and playback's beneath
@@ -28,9 +28,9 @@ Inspector   a Viewport beside a drawer of assets
 
 ### 1. What a program does to hold one
 
-It depends on `Stage`, and does four things:
+It holds the `ActorRef<Stage>` of a stage it spawned, or that was handed to it, and does four things:
 
-- It places the part, and gives each `StageCommand` that is handed up to `driver::send`.
+- It places the part, and gives each `StageCommand` that is handed up to `driver::send`, with that reference.
 - Once a tick it sends what `advance` and `laid_out` answer, if anything.
 - It handles two answers, `(Output, Fitting)` and `(Grounded, Laying)`, by handing them to `ViewerState::fitted` and `ViewerState::grounded`.
 - Once its character is entered, it calls `frame` with what bounds it, and sends each command of `opening`.
@@ -60,6 +60,7 @@ An `Inspector` also hands up `Open`, with an asset's bundle. Its holder reads th
 
 ## Consequences
 
+- A guest built by Bloomery spawns a `Stage` on a texture, with a `Baker` of its own, and shows it in a viewer. The chassis it runs on names nothing of Ichor.
 - An editor places a bare `Viewport` between panels of its own. A read-only viewer places an `Inspector`, and has a drawer and a status with nothing more written.
 - A new canvas size is asked for a frame after the layout, and shown a few frames later.
 - A character goes straight ahead, on ground that reaches a kilometre each way. At a run that is some four minutes.

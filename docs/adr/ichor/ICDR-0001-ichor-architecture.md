@@ -34,7 +34,14 @@ What early lookdev on SDF characters and creatures found: materials coded as a f
 | `aethereal-ichor-rig` | yes | `sdf` | `data`, `math` | `RigSpec`, `Rig`, `DualQuat`, `Ground`, the fixed step |
 | `aethereal-ichor-render` | no | `sdf`, `mesh`, `rig` | `data`, `math`, `actor`, `render`, `window` | material rows, moods, passes, WESL, `Stage` and `Performer` |
 
-Every crate has `#![forbid(unsafe_code)]` and builds for `wasm32-unknown-unknown` as a host. A crate enters the workspace with the change that implements it (ADR-0001), so this record adds none. `sdf` and `rig` use `alloc` and no feature that turns `std` on, so a guest links them as they are. `mesh` and `render` are split as `aethereal-render` is: without their default `host` feature they are their kinds and their actors as markers (ADR-0059: `run(with = "host")`).
+Every crate has `#![forbid(unsafe_code)]` and builds for `wasm32-unknown-unknown` as a host. A crate enters the workspace with the change that implements it (ADR-0001), so this record adds none. `sdf` and `rig` use `alloc` and no feature that turns `std` on, so a guest links them as they are.
+
+**`Stage`, `Performer`, `Baker`, and `BakeWorker` run in a guest on `wasm32` as they do natively.** They hold ids, references, and plain state, and draw by mail to `Renderer`, so nothing in them is a host's. The default `host` feature of `mesh` and `render` adds only what makes them roots of a native or a browser's program: `impl Bootstrap`, with the substrate it is written against, the shader package that dressing links, and the desk the tests draw at. So a project that Bloomery builds as a `.bloom`, or a library pack loaded into one, stands up its own stage and baker, and `aethereal-chassis-bloomery` holds no Ichor code.
+
+- **A guest lists every actor it runs:** `guest!(Mine, Stage, Performer, Baker, BakeWorker)`. One it leaves out is looked for among the host's own, and its spawn is refused.
+- **Each of them says how it is upgraded** (ADR-0054), as every actor a guest lists has to: its state is `#[upgrade(required)]`, and a bake under way is `#[upgrade(reset)]`.
+- **What a worker keeps between two slabs is `Ephemeral`, and not a resource**, which no guest can keep (ADR-0010). It is written as nothing, so a worker that is moved begins its bake again from the document that comes with every slab.
+- **The programs are linked by the build script into WGSL text, for every target.** It takes `aethereal_render::shaders::PACKAGE` by that crate's feature `shaders`, which brings no GPU, and a guest links neither `wesl` nor `wesl-core`.
 
 A distance is in metres and says so in its name, an angle is in radians, and space is ADR-0005's. A character stands at the origin of its rest space, facing `+Z`, toward the viewer.
 
@@ -352,17 +359,17 @@ pub const MOST_DROPPED_WEIGHT: f32 = 1.0 / 512.0;
 - **A triangle has one material.** An id cannot be interpolated, so the baker splits the vertices along a border between two materials, at one position with one set of weights, and no crack can open.
 - **Each layer is a mesh of its own**, since a placement draws a whole mesh (ADR-0023) and each layer is drawn with other fixed state. `vertices` and `indices` go into `CreateMesh` as they are.
 - **Extraction is a plain function of a field, done in slabs.** The crate's core takes a `Field` and a `Detail`, advances a slab at a time, and names no actor, so tests and tools call it directly.
-- **`Baker` is a root, and `BakeWorker` is its blocking child, one for each bake:**
+- **`Baker` is a root or anyone's child, and `BakeWorker` is its blocking child, one for each bake:**
 
   ```text
-  #[actor(spawns(BakeWorker))]                             Baker       handles Bake and BakeGround, holds the request
+  #[actor(parent = Anywhere, spawns(BakeWorker))]          Baker       handles Bake and BakeGround, holds the request
   #[actor(blocking, parent = Baker, key = u64)]            BakeWorker  one slab a turn, its partial mesh its state
   ```
 
-  The baker is a root so that `mesh` names no actor above it: an actor's type names its parent, and the actor that wants the mesh lives in `render`. It holds the document and sends it with each slab it asks for, as a blocking turn reads only the blobs its own mail pins (ADR-0072: `Snapshot`). An asker has one `Bake` and one `BakeGround` at a time. When it ends, or asks for a newer one of the same kind, the baker interrupts the worker and tells it to stop.
+  The baker stands `Anywhere` (ADR-0022), so `mesh` names no actor above it, and the actor that wants the mesh lives in `render`. An actor that may stand anywhere has no path its type says, so it is asked through a reference: its bootstrap provides one to the roots after it, and whoever spawns it holds one. It holds the document and sends it with each slab it asks for, as a blocking turn reads only the blobs its own mail pins (ADR-0072: `Snapshot`). An asker has one `Bake` and one `BakeGround` at a time. When it ends, or asks for a newer one of the same kind, the baker interrupts the worker and tells it to stop.
 - **A program states the pace of its slabs, because one rule does not fit both hosts:**
   - `Eager` asks for the next slab as the last is answered. A native host runs each on its crew, and what a blocking turn lands begins a chain of its own (ADR-0020, ADR-0072), so no frame waits for a bake.
-  - `EachTick` asks for at most one slab a `Tick`, and a program in a browser is set up with it. A browser's chassis steps until the engine is idle within each animation frame (`run_until_idle`), and runs a blocking turn inline. Slabs asked for eagerly would all run in one frame, and the page would stand still for the whole bake however finely it was cut. `slab_cells` bounds what one slab adds to a frame. At 0 no bake would end, so the baker refuses that as it begins.
+  - `EachTick` asks for at most one slab a `Tick`, and a program in a browser is set up with it, as is a baker that a stage stands up in a host of one thread. A browser's chassis steps until the engine is idle within each animation frame (`run_until_idle`), and runs a blocking turn inline. Slabs asked for eagerly would all run in one frame, and the page would stand still for the whole bake however finely it was cut. `slab_cells` bounds what one slab adds to a frame. At 0 no bake would end, so the baker refuses that as it begins.
   - The baker handles `Tick`, so it stands only in a program whose cycle holds it (ADR-0020). A tool without one calls the extraction directly.
 - **The same document bakes to the same bytes on every host.** The crate uses only `f32` arithmetic, `libm`, and integers. It calls no `mul_add` and no `f32` method of `std` that reaches a platform library, never takes an order from a hash map, and numbers vertices by cell. `BakedForm::key` is the digest of the document's bytes, the detail, and the baker's revision, so a bake can be kept and found again.
 
@@ -665,9 +672,13 @@ pub struct SceneBindings {
     pub air: UniformsId,          // the moving air: its wind, its gusts, and its wakes (ICDR-0007)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Bound)]
 #[kind(name = "ichor.render.stage_config")]
-pub struct StageConfig { pub target: StageTarget, pub mood: StorybookMood, pub look: Look }
+pub struct StageConfig { pub target: StageTarget, pub mood: StorybookMood, pub look: Look, pub baker: BakerSource }
+/// Which `Baker` a stage and its performers ask: one of the stage's own, which ends with it, or one that stands already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "ichor.render.baker_source")]
+pub enum BakerSource { Owned(BakerConfig), At(ActorRef<Baker>) }   // by default `Owned`, of the default config
 /// Where a stage draws its picture: a window, or a texture of a size until a `Resize` (ICDR-0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.render.stage_target")]
@@ -791,11 +802,15 @@ impl Pass for Compose {}
 - **Two actors draw:**
 
   ```text
-  #[actor(depends(Renderer, Baker), spawns(Performer))]                           Stage      a root
-  #[actor(parent = Stage, key = u64, depends(Renderer, Baker))]                   Performer  one for each entity
+  #[actor(parent = Anywhere, depends(Renderer, Window), spawns(Baker, Performer))]  Stage      a root, or anyone's child
+  #[actor(parent = Stage, key = u64, depends(Renderer))]                            Performer  one for each entity
   ```
 
   `Stage` owns the frames, the programs, the mood, the camera, the lights, the air, and its time, and its draw list calls each performer. The ground has a performer too, of key 0, so that one actor's code bakes, places, and swaps whatever is drawn. `Performer` owns what is one entity's: its meshes, its material rows, its palette and delta storage, its uniform block, its placements, and its `Rig`. It steps the rig at each `Advance`, which the stage tells it at `Tick`, and writes the palette, which is handled before `Render` (ADR-0020).
+- **A stage stands wherever it is wanted.** An actor spawns one beneath itself, and several stand in one engine, each with its own frames, entities, camera, and time.
+  - **A stage in a texture is drawn wherever it stands**, as a texture's frame is walked from its maker's list (ADR-0055), so no program lists it. A stage on a window is drawn only where the program's root list, or its parent's list, calls it.
+  - **There is one beneath each parent.** Its key is `()`, since only an actor of that key can be among a program's `.draws`, so an actor that shows two stages has a child to hold each.
+  - **`BakerSource` says who bakes, and a performer is handed the reference as it begins.** There is no case for "the program's root baker": what may stand anywhere has no typed path, and no root is looked up by its name (ADR-0059). As a root, the stage's bootstrap needs the `ActorRef<Baker>` that the baker's provides, and begins with `At`, so a program still lists `.root::<Baker>().root::<Stage>()`.
 - **A stage has a time of its own, which it hands to its performers.** The stage alone subscribes to `Tick`. It works out how much of the tick passes on it, moves the air on by that, and tells every performer in an `Advance`. So one picture is slowed, paused, or stepped while the interface around it, its camera, and other stages go on. `Pacer` (ADR-0045) holds the whole program, and draws nothing while it does; a stage's scale works on whatever `Tick`s it lets through.
   - At a scale of 1 a tick's `delta_nanos` is passed on as it is. At any other the part of a nanosecond left over is kept for the next tick, so slow motion never falls behind. The rig still takes whole steps, and is drawn between two of them, so nothing it does is less stable for being slow.
   - **An `Advance` is told at every `Tick`, of no time while the stage is paused.** A performer swaps in what is ready at it, so who enters a paused stage is seen at once, and it chooses its fineness by where it is now seen from.
@@ -822,7 +837,7 @@ impl Pass for Compose {}
   - **Dressing**, which is lit and shadowed and casts nothing: grass, water, and sky are roots of the world's own. One asks `Stage` with `Share`, held until the frames are made, and makes placements that join `Census`, `Surfaces`, or `Veils` of `SceneBindings::frame` by type, with programs that import the package `aethereal_ichor_render` and bind what `SceneBindings` names. Those ids stand for as long as the stage does. A texture's frame is drawn from its maker's list alone, so only a stage on a window has dressing that is drawn. The frame of `Casts` is not handed out: a join to it from another root would be accepted and never drawn.
   - Dressing writes 0 in `Census`, which is lineless and does not glow, keeping grass and distant vistas uninked. It owns the edges it is in front of, so it takes no ink from what it covers, and it still hides a veil behind it.
 - **What `Share` hands out is bound in group 2**, as group 0 is what a program reads of its frame's targets. `Surfaces` reads `Census` and its depth there, to drop what is hidden and to paint by what lies beside, so a program that joins `Surfaces` declares the same two `reads`.
-- **A dressing root is a sibling of `Stage` in the program's root list, and depends on it:** `.root::<Stage>().root::<Meadow>()`, `.draws::<(Stage, Meadow, Overlay)>()`. Either order of the two draws the same picture: `Census` and `Surfaces` test depth, and `Veils` is a sum.
+- **A dressing root is a sibling of `Stage` in the program's root list, and is handed its reference:** its bootstrap needs the `ActorRef<Stage>` that the stage's provides, so it is listed after it, `.root::<Stage>().root::<Meadow>()`, `.draws::<(Stage, Meadow, Overlay)>()`. Either order of the two draws the same picture: `Census` and `Surfaces` test depth, and `Veils` is a sum.
 
 ### What crosses, and how
 
@@ -846,6 +861,7 @@ impl Pass for Compose {}
 
 | Oracle | Crate | Proven by |
 |---|---|---|
+| A guest's own stage and baker draw | `render` | a `wasm32` guest that spawns a stage, in a program with no Ichor root: its picture read back beside a native stage's |
 | M1 same bytes on native and `wasm32` | `mesh` | one digest, pinned with a `// Tripwire:`, checked by a native test and by a `wasm32` guest the test runs |
 | M1 weights sum to one, C¹ gradient | `sdf`, `mesh` | random forms for the sum; the slope's jump shrinking with the step across a joint |
 | M1 no frame waits for a bake | `mesh` | `Eager`: the harness holds the worker's turn away while cycles run to `Render`. `EachTick`: with turns run inline, one slab at most between two `Tick`s |
@@ -880,6 +896,7 @@ No oracle is met by this record: each is met by the crate that proves it.
 
 - `sdf`, then `mesh` and `rig` in either order or at once, then `render`. A change inside one crate that keeps these types touches no other.
 - A guest can write, check, and send a whole character with `sdf` and `rig` alone, and link neither the baker nor the renderer.
+- A guest can also run all of Ichor, in a program that lists no more than a `Renderer` and the windows. It bakes on `wasm32` to the same bytes, and a program that has a native baker may still hand its guests that one by `At`.
 - A form is a value, so it can be compared, saved, hashed, and tuned like any other, and an edit is one `Replace`.
 - A landmark does not follow the ground. `replant` moves nothing without legs, and no mail moves an entity, so after a `SetGround` that changes the heights beneath a tree, the tree floats or is sunk until its author sends `Leave` and `Enter`. That bakes it again, and it is missing while it bakes. A mail that places an entity anew can be added beside `Replace` when an editor of the ground wants one.
 - A landmark placed twice is baked and uploaded twice. A grove needs instances, below.

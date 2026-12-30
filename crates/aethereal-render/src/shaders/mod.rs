@@ -143,7 +143,7 @@
 //! place and, as `end`, the count. The browser example `indirect` compacts its items in the three passes above, and
 //! draws them by the count.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod tests;
 
 /// The workgroup size of `scan` and `compact`, `WORKGROUP_SIZE` in the shader, for the program's side of a dispatch:

@@ -1,4 +1,4 @@
-//! The host/GPU side of the renderer (ADR-0021): device ownership, resource tables, shader packaging, window surfaces,
+//! The host/GPU side of the renderer (ADR-0021): device ownership, resource tables, window surfaces,
 //! TrueType reading & MSDF generation, marks read from SVG (ADR-0061), validation, and the host `Renderer` actor
 //! implementation.
 
@@ -12,7 +12,6 @@ pub mod mapping;
 pub mod mark;
 pub mod picking;
 pub mod renderer;
-pub mod shaders;
 pub mod surface;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub mod test_gpu;

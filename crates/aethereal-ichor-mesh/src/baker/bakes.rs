@@ -1,28 +1,15 @@
+//! How the baker answers what it is asked.
+
 use super::worker::{BakeSlab, BakeWorker, BakeWorkerConfig, Slabbed};
 use super::{Bake, BakeGround, Baker, BakerConfig, Baking, Document, Pace, Slab, Slabbing};
 use crate::{BakeRefused, Baked};
 use aethereal_actor::{Answered, Beginning, Ended, Fault, Reply, Spawn, Tick, Turn};
 use aethereal_data::Plain;
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 
 /// Why a baker does not begin: a slab of no cells would never end a bake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "ichor.mesh.no_cells")]
 pub struct NoCells;
-
-/// Begins the baker with what its settings say. A browser's program lists it with [`Pace::EachTick`].
-impl<H: Host> Bootstrap<H> for Baker {
-    const SECTION: &'static str = "ichor_mesh";
-    type Settings = BakerConfig;
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap(config: BakerConfig, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), config)?;
-
-        Ok(())
-    }
-}
 
 impl Baker {
     pub fn handle_begin(config: BakerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {

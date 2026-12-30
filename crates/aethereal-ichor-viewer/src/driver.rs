@@ -1,6 +1,6 @@
 //! What a viewer has its stage do, and the mail that says so.
 
-use aethereal_actor::{Answer, DependsOn, Fault, Receives, Turn, path};
+use aethereal_actor::{ActorRef, Answer, Fault, Receives, Turn};
 use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_ichor_render::{
     Direct, Grounded, Look, Material, Medium, Output, Resize, SetGround, SetMood, SetTimeScale, SetWind, Stage,
@@ -64,23 +64,24 @@ pub struct GroundNotPut {
     pub why: Str,
 }
 
-/// Mails the program's `Stage` what `command` says.
+/// Mails `stage` what `command` says: a program's root, as its bootstrap handed it over, or a stage that the sender or
+/// its parent spawned.
 ///
-/// The sender depends on `Stage`, and handles what two of the commands are answered with: an `Output` with its
+/// The sender handles what two of the commands are answered with: an `Output` with its
 /// [`Fitting`], and a `Grounded` with its [`Laying`].
-pub fn send<A, I>(command: &StageCommand, turn: &mut Turn<'_, A>) -> Result<(), Fault>
+pub fn send<A>(stage: ActorRef<Stage>, command: &StageCommand, turn: &mut Turn<'_, A>) -> Result<(), Fault>
 where
-    A: DependsOn<Stage, I> + Receives<Answer<Output, Fitting>> + Receives<Answer<Grounded, Laying>>,
+    A: Receives<Answer<Output, Fitting>> + Receives<Answer<Grounded, Laying>>,
 {
     // The ground's document is put as a blob before the turn is borrowed to write to the stage.
     if let StageCommand::Ground { is_shown } = *command {
         let ground = floor(turn, is_shown)?;
-        turn.to(path::<Stage>(())).ask(&ground, &Laying { is_shown })?;
+        turn.to(stage).ask(&ground, &Laying { is_shown })?;
 
         return Ok(());
     }
 
-    let mut stage = turn.to(path::<Stage>(()));
+    let mut stage = turn.to(stage);
     match command {
         StageCommand::Look(look) => stage.send(look)?,
         StageCommand::TimeScale(scale) => stage.send(scale)?,

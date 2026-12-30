@@ -1,16 +1,17 @@
-//! Links the stage's shaders in `shaders/` with the renderer's shared pieces, and packages them as the WESL package
-//! `aethereal_ichor_render` for the build scripts of programs that draw into the stage (ADR-0030, ICDR-0001).
+//! Links the stage's shaders in `shaders/` with the renderer's shared pieces, so that every build of the crate holds
+//! them as text, a guest's too. With the `host` feature it also packages them as the WESL package
+//! `aethereal_ichor_render` for the build scripts of programs that draw into the stage (ADR-0030, ICDR-0001), and with
+//! `bundled` it compiles the guest whose stage a test draws.
 
+#![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
+
+use aethereal_render::shaders::PACKAGE;
+use std::error::Error;
+use wesl::Compiler;
 #[cfg(feature = "host")]
-use {
-    aethereal_render::shaders::PACKAGE,
-    std::error::Error,
-    wesl::{Compiler, PackageBuilder},
-    wesl_core::StaticPackage,
-};
+use {wesl::PackageBuilder, wesl_core::StaticPackage};
 
 /// The modules that hold a program's or an effect's entry points.
-#[cfg(feature = "host")]
 const PROGRAMS: [&str; 10] =
     ["casts", "census", "surfaces", "veils", "inked", "glare", "soften", "glow", "halo", "compose"];
 
@@ -19,7 +20,6 @@ const PROGRAMS: [&str; 10] =
 static PIECES: StaticPackage =
     StaticPackage { crate_name: "aethereal_render", root: PACKAGE.root, dependencies: PACKAGE.dependencies };
 
-#[cfg(feature = "host")]
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=shaders");
     let mut compiler = Compiler::default();
@@ -28,13 +28,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         compiler.compile(format!("shaders/{program}.wesl"))?.write_artifact(program);
     }
 
+    #[cfg(feature = "host")]
     PackageBuilder::new("aethereal_ichor_render")
         .add_package(&PIECES)
         .scan_root("shaders")?
         .validate()?
         .build_artifact()?;
+
+    let guest = aethereal_guest_build::build_crate_if_bundled(
+        "guests/stage/Cargo.toml",
+        "aethereal_guest_ichor_stage",
+        &["shaders", "../aethereal-render/shaders"],
+    );
+    if let Some(wasm) = guest {
+        println!("cargo::rustc-env=AETHEREAL_GUEST_ICHOR_STAGE={}", wasm.display());
+    }
+
     Ok(())
 }
-
-#[cfg(not(feature = "host"))]
-fn main() {}

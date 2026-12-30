@@ -47,6 +47,7 @@ const PANE: Size = Size { width: 1100, height: 720 };
 #[derive(Bound)]
 #[kind(name = "ichor.viewer.test.booth")]
 pub struct Booth {
+    stage: ActorRef<Stage>,
     shows: Shows,
 }
 
@@ -60,14 +61,16 @@ enum Shows {
 #[kind(name = "ichor.viewer.test.framing")]
 pub struct Framing;
 
-/// What a booth begins with: nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// What a booth begins with: the stage it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "ichor.viewer.test.curtain")]
-pub struct Curtain;
+pub struct Curtain {
+    stage: ActorRef<Stage>,
+}
 
-#[actor(depends(Renderer, Stage), spawns(Pane))]
+#[actor(depends(Renderer), spawns(Pane))]
 impl Booth {
-    fn begin(_: Curtain, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    fn begin(curtain: Curtain, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let interface = PassSpec::of::<Interface>(Does::Draw {
             into: vec![Attachment::clear(Onto::End)],
             depth: DepthUse::Off,
@@ -80,7 +83,7 @@ impl Booth {
         };
         turn.to(path::<Renderer>(())).ask(&frame, &Framing)?;
 
-        Ok(Self { shows: Shows::Nothing })
+        Ok(Self { stage: curtain.stage, shows: Shows::Nothing })
     }
 
     #[answer]
@@ -88,7 +91,7 @@ impl Booth {
         let Answered::Yes(Framed::Texture { frame, texture }) = answered else {
             return Ok(());
         };
-        let Ok(pane) = turn.spawn::<Pane>(&(), PaneConfig { frame }) else {
+        let Ok(pane) = turn.spawn::<Pane>(&(), PaneConfig { stage: self.stage, frame }) else {
             return Ok(());
         };
 
@@ -103,19 +106,24 @@ impl Booth {
 impl Bootstrap<Easel> for Booth {
     const SECTION: &'static str = "booth";
     type Settings = ();
-    type Needs = ();
+    type Needs = (ActorRef<Stage>,);
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Easel, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), Curtain)?;
+    async fn bootstrap(
+        (): (),
+        (stage,): (ActorRef<Stage>,),
+        cx: &mut Bootstrapping<'_, Easel, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), Curtain { stage })?;
 
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
 #[kind(name = "ichor.viewer.test.pane_config")]
 pub struct PaneConfig {
+    stage: ActorRef<Stage>,
     frame: FrameId,
 }
 
@@ -123,6 +131,7 @@ pub struct PaneConfig {
 #[derive(Bound)]
 #[kind(name = "ichor.viewer.test.pane")]
 pub struct Pane {
+    stage: ActorRef<Stage>,
     pub inspector: Inspector,
     /// The bundles that were asked for, in order.
     pub opened: Vec<Str>,
@@ -146,7 +155,7 @@ impl Controls for Pane {}
 impl Pane {
     fn heard(&mut self, turn: &mut Turn<'_, Self>, out: InspectorOut) -> Result<(), Fault> {
         match out {
-            InspectorOut::Stage(command) => send(&command, turn),
+            InspectorOut::Stage(command) => send(self.stage, &command, turn),
             InspectorOut::Open { bundle } => {
                 self.opened.push(bundle);
 
@@ -166,7 +175,7 @@ pub fn canvas() -> KeyPath {
     canvas_at(&viewport_at(&inspector_at()))
 }
 
-#[actor(parent = Booth, depends(Stage), with(aethereal_ui::screen))]
+#[actor(parent = Booth, with(aethereal_ui::screen))]
 impl Pane {
     fn begin(config: PaneConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
@@ -184,7 +193,9 @@ impl Pane {
             origin: AssetOrigin::Local,
         }]);
 
-        Ok(Self { inspector, opened: Vec::new(), palette: Palette::of(Theme::Lichen, Opacity::Solid), ui })
+        let palette = Palette::of(Theme::Lichen, Opacity::Solid);
+
+        Ok(Self { stage: config.stage, inspector, opened: Vec::new(), palette, ui })
     }
 
     #[on]
@@ -192,7 +203,7 @@ impl Pane {
         let laid = self.inspector.laid_out(&self.ui, &inspector_at());
         let advanced = self.inspector.viewport_mut().advance(tick.delta_nanos);
         for command in [laid, advanced].into_iter().flatten() {
-            send(&command, turn)?;
+            send(self.stage, &command, turn)?;
         }
 
         Ok(())
@@ -219,7 +230,7 @@ impl Pane {
         let state = self.inspector.viewport_mut().state_mut();
         let _: StageCommand = state.frame(BOUNDS);
         for command in state.opening() {
-            send(&command, turn)?;
+            send(self.stage, &command, turn)?;
         }
 
         Ok(())

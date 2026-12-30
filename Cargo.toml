@@ -140,6 +140,7 @@ exclude = [
     "crates/aethereal-chassis-headless/guests/session-view",
     "crates/aethereal-chassis-headless/guests/view",
     "crates/aethereal-ichor-mesh/guests/bake",
+    "crates/aethereal-ichor-render/guests/stage",
     "fuzz",
     "tools/analyse-bloomery",
 ]

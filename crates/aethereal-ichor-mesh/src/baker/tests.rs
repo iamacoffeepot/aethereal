@@ -6,7 +6,7 @@ use crate::{
     BakeRefused, Baked, Detail, FormBake, Layer, Level, MeshPart, NO_FLOW, Piece, Progress, Sculpt, SculptRefused,
     SculptVertex, pack_direction,
 };
-use aethereal_actor::{ActorRef, Answered, Fault, Refused, Render, Tick, Turn, Unanswered, actor, path};
+use aethereal_actor::{ActorRef, Answered, Fault, Refused, Render, Tick, Turn, Unanswered, actor};
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_ichor_sdf::{
     Bone, BoneId, Form, MaterialId, NodeId, Paint, Parent, RigidPose, SdfNode, Shape, Skeleton, Solid, Terrain,
@@ -228,6 +228,7 @@ struct PasserBy;
 #[derive(Bound)]
 #[kind(name = "aether.test.ichor.ask_for")]
 struct AskFor {
+    baker: ActorRef<Baker>,
     bake: Bake,
 }
 
@@ -241,7 +242,7 @@ struct Leave;
 #[kind(name = "aether.test.ichor.waiting")]
 struct Waiting;
 
-#[actor(depends(Baker))]
+#[actor]
 impl PasserBy {
     fn begin(passer_by: Self) -> Result<Self, Fault> {
         Ok(passer_by)
@@ -249,7 +250,7 @@ impl PasserBy {
 
     #[tell]
     fn ask(&mut self, asked: AskFor, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        turn.to(path::<Baker>(())).ask(&asked.bake, &Waiting)?;
+        turn.to(asked.baker).ask(&asked.bake, &Waiting)?;
         Ok(())
     }
 
@@ -273,7 +274,7 @@ fn a_bake_ends_with_its_asker() -> Result<(), Unheard> {
     harness.settle();
     let passer_by = harness.root::<PasserBy>();
     let form = harness.put(to_bytes(&ball(0.1))?)?;
-    harness.tell(passer_by, &AskFor { bake: Bake { form, sculpts: Vec::new(), detail: DETAIL } })?;
+    harness.tell(passer_by, &AskFor { baker, bake: Bake { form, sculpts: Vec::new(), detail: DETAIL } })?;
     harness.settle();
     let worker = harness.state(baker)?.baking[0].worker;
 

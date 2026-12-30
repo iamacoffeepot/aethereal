@@ -1,44 +1,39 @@
-//! The root that owns a picture (ICDR-0001, ICDR-0004).
+//! What owns a picture (ICDR-0001, ICDR-0004).
 
 #[cfg(feature = "host")]
-mod host;
+mod bootstrap;
+mod run;
 mod state;
 mod target;
 
-#[cfg(feature = "host")]
-pub use host::{Block, picked};
-#[cfg(all(test, feature = "host"))]
-pub use host::{Effects, air_block, casts_frame, main_frame};
+pub use run::{Block, picked};
+#[cfg(test)]
+pub use run::{Effects, air_block, casts_frame, main_frame};
 pub use state::Studio;
 pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 
-use crate::performer::{Footprint, GroundLaid};
+use crate::performer::{Footprint, GroundLaid, Performed, Restaged};
 use crate::{
-    Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Replace, Replaced, SetGround, SetMood,
-    SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
+    Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Performer, Replace, Replaced, SetGround,
+    SetMood, SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
 };
-use aethereal_actor::{Reply, actor};
+use aethereal_actor::{
+    ActorRef, Answered, Anywhere, Beginning, Fault, Portability, Prepare, Reply, Tick, Turn, Upgrades, actor,
+};
 use aethereal_data::{Bound, Plain};
-use aethereal_render::frame::Size;
+use aethereal_ichor_mesh::{Baker, BakerConfig};
+use aethereal_render::Renderer;
+use aethereal_render::effect::Effected;
+use aethereal_render::frame::{Framed, Shaped, Size};
+use aethereal_render::program::Programmed;
+use aethereal_render::storage::Stored;
 use aethereal_render::texture::TextureFormat;
-use aethereal_window::Event;
+use aethereal_render::uniforms::Uniformed;
+use aethereal_window::{Event, Window};
 use state::{Act, Clock, Scene};
-#[cfg(feature = "host")]
-use {
-    crate::Performer,
-    crate::performer::{Performed, Restaged},
-    aethereal_actor::{Answered, Beginning, Fault, Prepare, Tick, Turn},
-    aethereal_render::Renderer,
-    aethereal_render::effect::Effected,
-    aethereal_render::frame::{Framed, Shaped},
-    aethereal_render::program::Programmed,
-    aethereal_render::storage::Stored,
-    aethereal_render::uniforms::Uniformed,
-    aethereal_window::Window,
-};
 
 /// What [`Stage`] begins with.
-#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Bound)]
 #[kind(name = "ichor.render.stage_config")]
 pub struct StageConfig {
     /// Where its picture is drawn.
@@ -47,16 +42,45 @@ pub struct StageConfig {
     pub mood: StorybookMood,
     /// Where it is first seen from. A stage given a bad one does not begin.
     pub look: Look,
+    /// Who bakes its forms and its ground.
+    pub baker: BakerSource,
 }
 
-/// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, its lights, and its time. Each entity, and the
-/// ground, is drawn by a [`Performer`] it calls.
-#[derive(Bound)]
+/// Which [`Baker`] a [`Stage`] asks for its meshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "ichor.render.baker_source")]
+pub enum BakerSource {
+    /// One of its own, which it stands up beneath itself and which ends with it. A host with one thread wants
+    /// [`Pace::EachTick`](aethereal_ichor_mesh::Pace::EachTick).
+    Owned(BakerConfig),
+    /// One that stands already, such as a program's root or one that several stages share.
+    At(ActorRef<Baker>),
+}
+
+impl Default for BakerSource {
+    fn default() -> Self {
+        Self::Owned(BakerConfig::default())
+    }
+}
+
+/// Owns a picture, a window's or a texture's: its frames and programs, its mood, its camera, its lights, and its time.
+/// Each entity, and the ground, is drawn by a [`Performer`] it calls.
+///
+/// It is a root, or any actor's child, one beneath each, and is asked through a reference held, as it stands in no one
+/// place. In a texture it draws wherever it stands, as a texture frame is drawn from its maker's list (ADR-0055). On a
+/// window it is drawn only where the program's root list or its parent's list calls it.
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.render.stage")]
 pub struct Stage {
+    #[upgrade(required)]
     target: StageTarget,
+    #[upgrade(required)]
+    baker: ActorRef<Baker>,
+    #[upgrade(required)]
     pub scene: Scene,
+    #[upgrade(required)]
     pub clock: Clock,
+    #[upgrade(required)]
     act: Act,
 }
 
@@ -126,7 +150,7 @@ pub enum Opens {
     Offscreen { size: Size, format: TextureFormat },
 }
 
-#[actor(depends(Renderer, Window), spawns(Performer), run(with = "host"))]
+#[actor(parent = Anywhere, depends(Renderer, Window), spawns(Baker, Performer))]
 impl Stage {
     fn begin(config: StageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Self::handle_begin(&config, turn)

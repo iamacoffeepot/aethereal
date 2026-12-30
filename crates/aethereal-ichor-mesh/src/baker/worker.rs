@@ -6,8 +6,8 @@ use crate::{
     BakeRefused, Baked, BakedForm, BakedLevel, BakedPart, Detail, FormBake, GroundBake, MeshPart, Morphs, Progress,
     SculptBake, SculptPart, Span,
 };
-use aethereal_actor::{Beginning, BlockingTurn, Fault, Handle, Refused, Resource, actor};
-use aethereal_data::{Bound, Budget, Digest, Plain, from_bytes};
+use aethereal_actor::{BlockingTurn, Fault, Portability, Refused, Upgrades, actor};
+use aethereal_data::{Bound, Budget, Digest, Ephemeral, Plain, from_bytes};
 use aethereal_ichor_sdf::{BoneId, Form, Terrain};
 use aethereal_math::Aabb;
 use core::mem;
@@ -52,9 +52,10 @@ pub enum Slabbed {
 }
 
 /// The mesh as far as it is made.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub enum Making {
     /// The document has not been read: it is in the first slab, apart from the steps.
+    #[default]
     Unread,
     /// The form, and then each sculpt it wears.
     Form {
@@ -66,25 +67,28 @@ pub enum Making {
     Ground(Box<GroundBake>),
 }
 
-impl Resource for Making {}
-
-/// Makes one bake, and closes.
-#[derive(Bound)]
+/// Makes one bake for a [`Baker`], and closes.
+///
+/// The mesh so far is in its state and not a resource, as a guest keeps none (ADR-0010). It is not plain data, so a
+/// worker moved onto new code begins its bake again, from the document its next slab carries.
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "ichor.mesh.bake_worker")]
 pub struct BakeWorker {
+    #[upgrade(required)]
     slab_cells: u32,
-    making: Handle<Making>,
+    #[upgrade(reset)]
+    making: Ephemeral<Making>,
 }
 
 #[actor(blocking, parent = Baker, key = u64)]
 impl BakeWorker {
-    fn begin(config: BakeWorkerConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        Ok(Self { slab_cells: config.slab_cells, making: turn.keep(Making::Unread)? })
+    fn begin(config: BakeWorkerConfig) -> Result<Self, Fault> {
+        Ok(Self { slab_cells: config.slab_cells, making: Ephemeral::default() })
     }
 
     #[request]
     fn slab(&mut self, slab: BakeSlab, turn: &mut BlockingTurn<'_, Self>) -> Result<Slabbed, Fault> {
-        let slabbed = match self.advance(&slab.document, turn)? {
+        let slabbed = match self.advance(&slab.document, turn) {
             Ok(Progress::More) => return Ok(Slabbed::More),
             Ok(Progress::Done) => self.finish(&slab.document, turn)?,
             Err(refused) => Baked::Refused(refused),
@@ -96,40 +100,29 @@ impl BakeWorker {
 }
 
 impl BakeWorker {
-    fn advance(
-        &mut self,
-        document: &Document,
-        turn: &mut BlockingTurn<'_, Self>,
-    ) -> Result<Result<Progress, BakeRefused>, Fault> {
-        if matches!(turn.open(&mut self.making)?, Making::Unread) {
-            match document.read(turn) {
-                Ok(read) => *turn.open(&mut self.making)? = read,
-                Err(refused) => return Ok(Err(refused)),
-            }
+    fn advance(&mut self, document: &Document, turn: &BlockingTurn<'_, Self>) -> Result<Progress, BakeRefused> {
+        if matches!(*self.making, Making::Unread) {
+            *self.making = document.read(turn)?;
         }
 
         let mut left = self.slab_cells;
         while left > 0 {
             if turn.is_cancelled() {
-                return Ok(Err(BakeRefused::Interrupted));
+                return Err(BakeRefused::Interrupted);
             }
             let cells = left.min(CELLS_PER_LOOK);
-            // It is out of its place while it reads, as the turn is what it reads the files by.
-            let mut making = mem::replace(turn.open(&mut self.making)?, Making::Unread);
-            let advanced = making.advance(cells, document, turn);
-            *turn.open(&mut self.making)? = making;
-            match advanced {
-                Ok(Progress::More) => left -= cells,
-                ended => return Ok(ended),
+            if self.making.advance(cells, document, turn)? == Progress::Done {
+                return Ok(Progress::Done);
             }
+            left -= cells;
         }
 
-        Ok(Ok(Progress::More))
+        Ok(Progress::More)
     }
 
     /// The finished meshes as blobs, or why there are none.
     fn finish(&mut self, document: &Document, turn: &mut BlockingTurn<'_, Self>) -> Result<Baked, Fault> {
-        let made = match mem::replace(turn.open(&mut self.making)?, Making::Unread).finish() {
+        let made = match mem::take(&mut *self.making).finish() {
             Ok(made) => made,
             Err(refused) => return Ok(Baked::Refused(refused)),
         };

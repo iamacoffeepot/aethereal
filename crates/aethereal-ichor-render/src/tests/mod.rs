@@ -17,4 +17,5 @@ mod pictures;
 mod sitters;
 mod skin;
 mod soles;
+mod spawned;
 mod worn;
