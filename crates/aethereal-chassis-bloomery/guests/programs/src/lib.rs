@@ -19,7 +19,9 @@ mod deploy;
 mod history;
 mod inspect;
 mod links;
+mod list;
 mod reactors;
+mod read;
 mod sandbox;
 mod search;
 mod steer;
@@ -50,7 +52,9 @@ pub use inspect::{
     ReadDiagnosticsInput, ReadDiagnosticsProgram,
 };
 pub use links::{GitLinkAction, GitLinkOutput, ManageGitLinksInput, ManageGitLinksProgram};
+pub use list::ListTreeProgram;
 pub use reactors::{DeployReactors, InspectReactorsTool, ReactorsDeployed};
+pub use read::ReadFileProgram;
 pub use sandbox::{
     CaptureUiSandboxProgram, ControlStageActorTool, InspectUiSandboxProgram, OpenBuildUiSandbox,
     OpenBuildUiSandboxProgram, PointerTarget, SandboxStageCommand, ScreenTestStep, ScreenTestStepOutcome,
@@ -75,8 +79,8 @@ pub use swarm::{
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
-    aethereal_bloomery_tree::programs::ListTree,
-    aethereal_bloomery_tree::programs::ReadFile,
+    ListTreeProgram,
+    ReadFileProgram,
     aethereal_bloomery_tree::programs::EditFile,
     SteeredEditFileProgram,
     aethereal_bloomery_tree::programs::DiffTrees,

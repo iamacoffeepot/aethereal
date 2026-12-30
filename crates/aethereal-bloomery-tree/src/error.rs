@@ -1,6 +1,7 @@
 //! Why a tree operation failed (ADR-0068).
 
 use crate::TreePath;
+use crate::link::MOST_NESTED_LINKS;
 use aethereal_bloomery_journal::Symbol;
 use alloc::boxed::Box;
 use core::error::Error;
@@ -37,6 +38,11 @@ pub enum TreeError<E> {
     PathTooLong {
         /// The bytes of the path.
         length: usize,
+    },
+    /// A walk met a cross-branch link nested past the 16 one walk follows.
+    TooManyLinks {
+        /// The path of the link.
+        path: TreePath,
     },
     /// A mutation tried to write, edit, move, or delete at or beneath a read-only cross-branch link.
     ReadOnlyLink {
@@ -76,6 +82,9 @@ impl<E: fmt::Display> fmt::Display for TreeError<E> {
             Self::Exists { path } => write!(f, "something is already at {path}"),
             Self::MoveIntoItself { from, to } => write!(f, "{from} cannot be moved to {to}, at or beneath itself"),
             Self::PathTooLong { length } => write!(f, "a path of {length} bytes is longer than 1024"),
+            Self::TooManyLinks { path } => {
+                write!(f, "{path} is a cross-branch link nested past the {MOST_NESTED_LINKS} a walk follows")
+            }
             Self::ReadOnlyLink { path, link_path, head } => {
                 write!(f, "path '{path}' is inside read-only link '{link_path}' from '{head}'")
             }

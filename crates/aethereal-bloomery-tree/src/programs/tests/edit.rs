@@ -1,12 +1,12 @@
 //! `EditFile`, run over a stock.
 
-use super::{Builder, Sample, Stock};
+use super::{Builder, Sample, Stock, listing, one_file, reading};
 use crate::SymlinkTarget;
 use crate::programs::{
-    ChangeStatus, DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, EntryKind, FileEdit, ListTree,
-    ListTreeInput, ListedEntry, ReadFile, ReadFileInput, TextEdit,
+    ChangeStatus, DiffTrees, DiffTreesInput, DirectoryPath, EditFile, EditFileInput, EditFileOutput, EntryKind,
+    FileEdit, ListTree, ListTreeInput, ListedEntry, ReadFile, TextEdit,
 };
-use crate::samples::path;
+use crate::samples::{name, path};
 use aethereal_bloomery_journal::Ref;
 use aethereal_data::{Str, text};
 use alloc::vec;
@@ -19,14 +19,12 @@ fn edited(stock: &mut Stock, tree: Ref<crate::Tree>, at: &str, edit: FileEdit) -
 
 /// Numbered text of the file at `at` in `tree`.
 fn text_at(stock: &mut Stock, tree: Ref<crate::Tree>, at: &str) -> Result<Str, Str> {
-    stock
-        .run::<ReadFile>(&ReadFileInput { tree, path: path(at), start_line: None, end_line: None })
-        .map(|read| read.content)
+    stock.run::<ReadFile>(&reading(tree, at)).map(|read| one_file(read).content)
 }
 
 /// The entry at `at` in `tree`, if any.
 fn entry_at(stock: &mut Stock, tree: Ref<crate::Tree>, at: &str) -> Option<ListedEntry> {
-    let input = ListTreeInput { tree, path: None, recursive: true, max_depth: None, glob: None, max_entries: None };
+    let input = ListTreeInput { recursive: Some(true), ..listing(tree) };
     stock.run::<ListTree>(&input).ok()?.entries.into_iter().find(|entry| entry.path == path(at))
 }
 
@@ -271,14 +269,7 @@ fn deleting_the_last_file_prunes_its_directories_and_stages_the_empty_root() {
 
     let empty = Builder::new().directory([]);
     assert_eq!(deleted.new_tree, empty);
-    let listed = stock.run::<ListTree>(&ListTreeInput {
-        tree: deleted.new_tree,
-        path: None,
-        recursive: true,
-        max_depth: None,
-        glob: None,
-        max_entries: None,
-    });
+    let listed = stock.run::<ListTree>(&ListTreeInput { recursive: Some(true), ..listing(deleted.new_tree) });
     assert_eq!(listed.map(|listed| listed.entries), Ok(Vec::new()));
     let diffed = stock.run::<DiffTrees>(&DiffTreesInput {
         base: root,
@@ -315,30 +306,30 @@ mod link_tests {
     use crate::{BranchLink, LinkTarget, Node, Tree};
     use aethereal_bloomery_journal::{Ref, Symbol};
 
-    /// Builds a stock holding `assets/wren` (tree link), `assets/hero.sculpt` (blob link), and local `world.rs`.
+    /// Builds a stock holding `assets/zephyr` (tree link), `assets/hero.sculpt` (blob link), and local `world.rs`.
     fn linked_stock() -> (Stock, Ref<Tree>, Symbol) {
         let head = Symbol::new("project/character-atelier");
         let mut built = Builder::new();
         let shader = built.file(b"fn fs_main() -> vec4<f32> {\n    return vec4<f32>(1.0);\n}\n");
-        let sculpt = built.file(b"wren-sculpt-v1\n");
-        let wren_dir = built.directory([("shader.wgsl", shader), ("wren.sculpt", sculpt.clone())]);
+        let sculpt = built.file(b"zephyr-sculpt-v1\n");
+        let zephyr_dir = built.directory([("shader.wgsl", shader), ("zephyr.sculpt", sculpt.clone())]);
         let Node::File(sculpt_blob) = sculpt else {
             panic!("sculpt is a file");
         };
 
         let dir_link = BranchLink {
-            target: LinkTarget::Tree(wren_dir),
+            target: LinkTarget::Tree(zephyr_dir),
             head,
-            source_path: Some(path("exports/wren")),
+            source_path: Some(path("exports/zephyr")),
             follow: true,
         };
         let file_link = BranchLink {
             target: LinkTarget::Blob(sculpt_blob),
             head,
-            source_path: Some(path("exports/wren/wren.sculpt")),
+            source_path: Some(path("exports/zephyr/zephyr.sculpt")),
             follow: false,
         };
-        let assets = built.directory([("hero.sculpt", Node::Link(file_link)), ("wren", Node::Link(dir_link))]);
+        let assets = built.directory([("hero.sculpt", Node::Link(file_link)), ("zephyr", Node::Link(dir_link))]);
         let world_rs = built.file(b"pub fn tick() {}\n");
         let root = built.directory([("assets", Node::Directory(assets)), ("world.rs", world_rs)]);
 
@@ -350,53 +341,31 @@ mod link_tests {
         // Catches ReadFile, ListTree, and SearchTree failing to traverse LinkTarget::Tree or LinkTarget::Blob links.
         let (mut stock, root, head) = linked_stock();
 
-        let read_shader = stock.run::<ReadFile>(&ReadFileInput {
-            tree: root,
-            path: path("assets/wren/shader.wgsl"),
-            start_line: None,
-            end_line: None,
-        });
-        assert!(read_shader.as_ref().is_ok_and(|out| out.content.contains("fn fs_main()")));
+        let read_shader =
+            stock.run::<ReadFile>(&reading(root, "assets/zephyr/shader.wgsl")).map(|read| one_file(read).content);
+        assert!(read_shader.as_ref().is_ok_and(|out| out.contains("fn fs_main()")));
 
-        let read_hero = stock.run::<ReadFile>(&ReadFileInput {
-            tree: root,
-            path: path("assets/hero.sculpt"),
-            start_line: None,
-            end_line: None,
-        });
-        assert!(read_hero.as_ref().is_ok_and(|out| out.content.contains("wren-sculpt-v1")));
+        let read_zephyr =
+            stock.run::<ReadFile>(&reading(root, "assets/hero.sculpt")).map(|read| one_file(read).content);
+        assert!(read_zephyr.as_ref().is_ok_and(|out| out.contains("zephyr-sculpt-v1")));
 
-        let listed_wren = stock
-            .run::<ListTree>(&ListTreeInput {
-                tree: root,
-                path: Some(path("assets/wren")),
-                recursive: false,
-                max_depth: None,
-                glob: None,
-                max_entries: None,
-            })
+        let listed_zephyr = stock
+            .run::<ListTree>(&ListTreeInput { path: Some(DirectoryPath::At(path("assets/zephyr"))), ..listing(root) })
             .expect("list inside linked directory");
         assert_eq!(
-            listed_wren.entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>(),
-            vec![path("assets/wren/shader.wgsl"), path("assets/wren/wren.sculpt")]
+            listed_zephyr.entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>(),
+            vec![path("assets/zephyr/shader.wgsl"), path("assets/zephyr/zephyr.sculpt")]
         );
 
         let listed_assets = stock
-            .run::<ListTree>(&ListTreeInput {
-                tree: root,
-                path: Some(path("assets")),
-                recursive: false,
-                max_depth: None,
-                glob: None,
-                max_entries: None,
-            })
+            .run::<ListTree>(&ListTreeInput { path: Some(DirectoryPath::At(path("assets"))), ..listing(root) })
             .expect("list mount parent");
         assert!(matches!(listed_assets.entries[1].kind, EntryKind::Link { head: h, follow: true, .. } if h == head));
 
         let searched = stock
             .run::<SearchTree>(&SearchTreeInput {
                 tree: root,
-                query: Str::from_static("wren-sculpt-v1"),
+                query: Str::from_static("zephyr-sculpt-v1"),
                 path: None,
                 glob: None,
                 regex: None,
@@ -407,8 +376,48 @@ mod link_tests {
             .expect("search through links");
         assert_eq!(
             searched.matches.iter().map(|hit| hit.path.clone()).collect::<Vec<_>>(),
-            vec![path("assets/hero.sculpt"), path("assets/wren/wren.sculpt")]
+            vec![path("assets/hero.sculpt"), path("assets/zephyr/zephyr.sculpt")]
         );
+    }
+
+    #[test]
+    fn a_cycle_of_links_ends_every_walk_with_an_error() {
+        // Catches a walk of a store whose links lead back to where they are mounted that follows them until its paths
+        // no longer fit, or one that will not follow a link again where it is asked for by name.
+        let mut built = Builder::new();
+        let note = built.file(b"note");
+        let looped = built.directory([("note.txt", note.clone())]);
+        let link = BranchLink {
+            target: LinkTarget::Tree(looped),
+            head: Symbol::new("branch/looped"),
+            source_path: None,
+            follow: false,
+        };
+        let mut stock = Stock::of(&built.into_batch());
+        stock.forge(looped, &Tree::new([(name("loop"), Node::Link(link)), (name("note.txt"), note)].into()));
+
+        let beneath = |links: usize| ["loop/".repeat(links).as_str(), "note.txt"].concat();
+        let deep = stock.run::<ReadFile>(&reading(looped, &beneath(16))).map(|read| one_file(read).content);
+        assert_eq!(deep, Ok(text!("1 | note")));
+        let refused = Err(text!("{}loop is a cross-branch link nested past the 16 a walk follows", "loop/".repeat(16)));
+        let deeper = stock.run::<ReadFile>(&reading(looped, &beneath(17))).map(|read| one_file(read).content);
+        assert_eq!(deeper, refused);
+
+        let shallow = stock.run::<ListTree>(&ListTreeInput { max_depth: Some(3), ..listing(looped) });
+        assert_eq!(shallow.map(|listed| listed.total_seen), Ok(6));
+        let whole = stock.run::<ListTree>(&ListTreeInput { recursive: Some(true), ..listing(looped) });
+        assert_eq!(whole.map(|listed| listed.entries.len()), refused.clone().map(|_: Str| 0));
+        let searched = stock.run::<SearchTree>(&SearchTreeInput {
+            tree: looped,
+            query: text!("note"),
+            path: None,
+            glob: None,
+            regex: None,
+            case_insensitive: None,
+            context_lines: None,
+            max_matches: None,
+        });
+        assert_eq!(searched.map(|found| found.matches.len()), refused.map(|_: Str| 0));
     }
 
     #[test]
@@ -416,15 +425,14 @@ mod link_tests {
         // Catches EditFile allowing Write, Replace, Delete, or Move into or over a read-only cross-branch link.
         let (mut stock, root, _) = linked_stock();
 
-        let expected =
-            "path 'assets/wren/shader.wgsl' is inside read-only link 'assets/wren' from 'project/character-atelier'";
+        let expected = "path 'assets/zephyr/shader.wgsl' is inside read-only link 'assets/zephyr' from 'project/character-atelier'";
         for edit in [
             FileEdit::Write { content: Str::from_static("hacked") },
             FileEdit::Replace { old: Str::from_static("1.0"), new: Str::from_static("0.0"), replace_all: false },
             FileEdit::Delete,
         ] {
             let refused =
-                stock.run::<EditFile>(&EditFileInput { tree: root, path: path("assets/wren/shader.wgsl"), edit });
+                stock.run::<EditFile>(&EditFileInput { tree: root, path: path("assets/zephyr/shader.wgsl"), edit });
             assert_eq!(refused, Err(Str::from_static(expected)));
         }
 
@@ -443,12 +451,12 @@ mod link_tests {
         let refused_move_into = stock.run::<EditFile>(&EditFileInput {
             tree: root,
             path: path("world.rs"),
-            edit: FileEdit::Move { to: path("assets/wren/world.rs") },
+            edit: FileEdit::Move { to: path("assets/zephyr/world.rs") },
         });
         assert_eq!(
             refused_move_into,
             Err(Str::from_static(
-                "path 'assets/wren/world.rs' is inside read-only link 'assets/wren' from 'project/character-atelier'"
+                "path 'assets/zephyr/world.rs' is inside read-only link 'assets/zephyr' from 'project/character-atelier'"
             ))
         );
     }

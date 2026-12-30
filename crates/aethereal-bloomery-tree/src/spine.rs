@@ -1,5 +1,6 @@
 //! The directories a path walks through, from the root down, and the new spine written back up them (ADR-0068).
 
+use crate::link::LinksFollowed;
 use crate::{LinkTarget, Name, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite};
 use aethereal_bloomery_journal::Ref;
 use alloc::vec::Vec;
@@ -44,7 +45,8 @@ pub enum Walk {
 
 /// Walks from `root` to the directory that holds `path`'s entry, through each segment but the last.
 ///
-/// The walk is a loop over the path's segments, at most 512 of a 1024-byte path, holding each directory it passes.
+/// The walk is a loop over the path's segments, at most 512 of a 1024-byte path, holding each directory it passes, and
+/// follows at most [`MOST_NESTED_LINKS`](crate::link::MOST_NESTED_LINKS) links.
 pub fn walk<S: TreeRead>(
     store: &S,
     root: Ref<Tree>,
@@ -58,15 +60,19 @@ pub fn walk<S: TreeRead>(
         return Ok(Walk::Reached(Spine { ancestors, holder }));
     };
 
+    let mut links = LinksFollowed::default();
     for (index, name) in parent.names().enumerate() {
         let child = match holder.get(&name) {
             Some(Node::Directory(tree)) => store.read_tree(*tree).map_err(TreeError::Store)?,
-            Some(Node::Link(link)) => match link_mode {
+            Some(node @ Node::Link(link)) => match link_mode {
                 LinkMode::Refuse => {
                     return Err(TreeError::read_only_link(path.clone(), path.ancestor(index + 1), link.head));
                 }
                 LinkMode::Follow => match link.target {
-                    LinkTarget::Tree(tree) => store.read_tree(tree).map_err(TreeError::Store)?,
+                    LinkTarget::Tree(tree) => {
+                        links = links.entering(node, &path.ancestor(index + 1))?;
+                        store.read_tree(tree).map_err(TreeError::Store)?
+                    }
                     LinkTarget::Blob(_) => return Err(TreeError::NotADirectory { path: path.ancestor(index + 1) }),
                 },
             },

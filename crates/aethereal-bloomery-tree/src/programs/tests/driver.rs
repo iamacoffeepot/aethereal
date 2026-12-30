@@ -2,10 +2,10 @@
 //! out, every compiler's blocking turn pumped as the test settles, and an executor that replays each run through its
 //! program's [`Run`] (ADR-0036, ADR-0064, ADR-0072).
 
-use super::Sample;
+use super::{Sample, listing, one_file, reading};
 use crate::Tree;
 use crate::programs::{
-    DiffTrees, DiffTreesInput, EditFile, EditFileInput, FileEdit, ListTree, ListTreeInput, ReadFile, ReadFileInput,
+    DiffTrees, DiffTreesInput, DirectoryPath, EditFile, EditFileInput, FileEdit, ListTree, ListTreeInput, ReadFile,
 };
 use crate::samples::path;
 use aethereal_actor::{Answered, Cancels, Service, Services, WallTime};
@@ -319,13 +319,8 @@ fn an_edit_commits_a_tree_the_journal_holds_whole_which_later_runs_read() -> Res
     let new_tree: Tree = engine.artifact(edited.new_tree)?;
     assert_eq!(new_tree.len(), 5);
 
-    let request = engine.request::<ReadFile>(&ReadFileInput {
-        tree: edited.new_tree,
-        path: path("docs/notes/today.md"),
-        start_line: None,
-        end_line: None,
-    })?;
-    assert_eq!(engine.result::<ReadFile>(request)?.content, text!("1 | today"));
+    let request = engine.request::<ReadFile>(&reading(edited.new_tree, "docs/notes/today.md"))?;
+    assert_eq!(one_file(engine.result::<ReadFile>(request)?).content, text!("1 | today"));
     let request = engine.request::<DiffTrees>(&DiffTreesInput {
         base: sample.root,
         target: edited.new_tree,
@@ -346,14 +341,8 @@ fn a_tree_programs_result_is_reused_for_the_same_input() -> Result<(), Unheard> 
     // sampled.
     let sample = Sample::new();
     let mut engine = Engine::holding(&sample)?;
-    let input = ListTreeInput {
-        tree: sample.root,
-        path: Some(path("src")),
-        recursive: true,
-        max_depth: None,
-        glob: None,
-        max_entries: None,
-    };
+    let input =
+        ListTreeInput { path: Some(DirectoryPath::At(path("src"))), recursive: Some(true), ..listing(sample.root) };
     let first = engine.request::<ListTree>(&input)?;
     let again = engine.request::<ListTree>(&input)?;
 

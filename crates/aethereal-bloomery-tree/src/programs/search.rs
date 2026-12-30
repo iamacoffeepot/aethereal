@@ -4,8 +4,11 @@ use super::fetched::Fetched;
 use super::glob::matches_glob;
 use super::lines::{iter_lines, line_spans};
 use super::{BLOB_BATCH_SIZE, fault, text_blob};
+#[cfg(feature = "vault")]
+use crate::MemoryError;
 use crate::diff::child;
-use crate::{LinkTarget, MemoryError, Node, Tree, TreePath, TreeRead, list, lookup};
+use crate::link::LinksFollowed;
+use crate::{LinkTarget, Node, Tree, TreeError, TreePath, TreeRead, list, lookup};
 use aethereal_bloomery_journal::{Blob, Ref};
 #[cfg(feature = "vault")]
 use aethereal_bloomery_journal::{Found, Stored, Vault};
@@ -517,6 +520,50 @@ fn decode_vault_entry<T: Kind + Plain>(digest: aethereal_data::Digest, found: Fo
         .map_err(|error| FaultError::new(text!("failed to decode vault artifact {digest}: {error}")))
 }
 
+/// A directory whose entries a search has yet to scan.
+struct Scanned {
+    /// Where it is, from the tree's root: none for the root.
+    path: Option<TreePath>,
+    /// Its tree.
+    tree: Ref<Tree>,
+    /// The links followed from the top of the search to it.
+    links: LinksFollowed,
+}
+
+impl Scanned {
+    /// The directory a search begins at.
+    fn top(path: Option<TreePath>, tree: Ref<Tree>) -> Self {
+        Self { path, tree, links: LinksFollowed::default() }
+    }
+}
+
+/// Adds each file of the directories of `level` that `glob` matches to `candidates`, reading through links, and answers
+/// with every directory beneath them.
+fn expand<S: TreeRead>(
+    store: &S,
+    level: Vec<Scanned>,
+    glob: Option<&str>,
+    candidates: &mut Vec<(TreePath, Ref<Blob>)>,
+) -> Result<Vec<Scanned>, TreeError<S::Error>> {
+    let mut beneath = Vec::new();
+    for scanned in level {
+        let directory = store.read_tree(scanned.tree).map_err(TreeError::Store)?;
+        for (name, node) in directory.entries {
+            let path = child(scanned.path.as_ref(), &name)?;
+            if let Some(tree) = node.readable_tree() {
+                let links = scanned.links.entering(&node, &path)?;
+                beneath.push(Scanned { path: Some(path), tree, links });
+            } else if let Some(blob) = node.readable_blob() {
+                if glob.is_none_or(|pattern| matches_glob(pattern, &path)) {
+                    candidates.push((path, blob));
+                }
+            }
+        }
+    }
+
+    Ok(beneath)
+}
+
 /// Walks the Merkle tree in `vault` under `scope`, returning all candidate `(path, blob)` files matching `glob` in
 /// deterministic path order.
 #[cfg(feature = "vault")]
@@ -528,7 +575,7 @@ async fn collect_candidates_in_vault(
 ) -> Result<Vec<(TreePath, Ref<Blob>)>, FaultError> {
     let mut fetched = VaultTrees::new();
     let mut candidates = Vec::new();
-    let mut level: Vec<(Option<TreePath>, Ref<Tree>)> = Vec::new();
+    let mut level: Vec<Scanned> = Vec::new();
 
     if let Some(target_path) = scope {
         fetched.fetch_path(vault, root, target_path.parent().as_ref()).await?;
@@ -545,7 +592,7 @@ async fn collect_candidates_in_vault(
             }
             Some(Node::Directory(dir)) => {
                 fetched.fetch(vault, dir).await?;
-                level.push((Some(target_path.clone()), dir));
+                level.push(Scanned::top(Some(target_path.clone()), dir));
             }
             Some(Node::Link(link)) => match link.target {
                 LinkTarget::Blob(blob) => {
@@ -556,43 +603,20 @@ async fn collect_candidates_in_vault(
                 }
                 LinkTarget::Tree(dir) => {
                     fetched.fetch(vault, dir).await?;
-                    level.push((Some(target_path.clone()), dir));
+                    level.push(Scanned::top(Some(target_path.clone()), dir));
                 }
             },
         }
     } else {
         fetched.fetch(vault, root).await?;
         let _ = list(&fetched, root, None).map_err(fault)?;
-        level.push((None, root));
+        level.push(Scanned::top(None, root));
     }
 
     while !level.is_empty() {
-        let mut next_dirs = Vec::new();
-        for (dir_path, dir_ref) in level {
-            let directory = fetched.read_tree(dir_ref).map_err(fault)?;
-            for (name, node) in directory.entries {
-                let entry_path = child::<MemoryError>(dir_path.as_ref(), &name).map_err(fault)?;
-                match node {
-                    Node::File(blob) | Node::Executable(blob) => {
-                        if glob.is_none_or(|pattern| matches_glob(pattern, &entry_path)) {
-                            candidates.push((entry_path, blob));
-                        }
-                    }
-                    Node::Directory(sub) => next_dirs.push((Some(entry_path), sub)),
-                    Node::Link(link) => match link.target {
-                        LinkTarget::Blob(blob) => {
-                            if glob.is_none_or(|pattern| matches_glob(pattern, &entry_path)) {
-                                candidates.push((entry_path, blob));
-                            }
-                        }
-                        LinkTarget::Tree(sub) => next_dirs.push((Some(entry_path), sub)),
-                    },
-                    Node::Symlink(_) => {}
-                }
-            }
-        }
+        let next_dirs = expand(&fetched, level, glob, &mut candidates).map_err(fault)?;
         if !next_dirs.is_empty() {
-            fetched.fetch_all(vault, next_dirs.iter().map(|(_, sub)| *sub)).await?;
+            fetched.fetch_all(vault, next_dirs.iter().map(|dir| dir.tree)).await?;
         }
         level = next_dirs;
     }
@@ -610,7 +634,7 @@ async fn collect_candidates(
 ) -> Result<Vec<(TreePath, Ref<Blob>)>, FaultError> {
     let mut fetched = Fetched::new();
     let mut candidates = Vec::new();
-    let mut level: Vec<(Option<TreePath>, Ref<Tree>)> = Vec::new();
+    let mut level: Vec<Scanned> = Vec::new();
 
     if let Some(target_path) = scope {
         fetched.fetch_path(env, root, target_path.parent().as_ref()).await?;
@@ -627,7 +651,7 @@ async fn collect_candidates(
             }
             Some(Node::Directory(dir)) => {
                 fetched.fetch(env, dir).await?;
-                level.push((Some(target_path.clone()), dir));
+                level.push(Scanned::top(Some(target_path.clone()), dir));
             }
             Some(Node::Link(link)) => match link.target {
                 LinkTarget::Blob(blob) => {
@@ -638,43 +662,20 @@ async fn collect_candidates(
                 }
                 LinkTarget::Tree(dir) => {
                     fetched.fetch(env, dir).await?;
-                    level.push((Some(target_path.clone()), dir));
+                    level.push(Scanned::top(Some(target_path.clone()), dir));
                 }
             },
         }
     } else {
         fetched.fetch(env, root).await?;
         let _ = list(&fetched, root, None).map_err(fault)?;
-        level.push((None, root));
+        level.push(Scanned::top(None, root));
     }
 
     while !level.is_empty() {
-        let mut next_dirs = Vec::new();
-        for (dir_path, dir_ref) in level {
-            let directory = fetched.read_tree(dir_ref).map_err(fault)?;
-            for (name, node) in directory.entries {
-                let entry_path = child::<MemoryError>(dir_path.as_ref(), &name).map_err(fault)?;
-                match node {
-                    Node::File(blob) | Node::Executable(blob) => {
-                        if glob.is_none_or(|pattern| matches_glob(pattern, &entry_path)) {
-                            candidates.push((entry_path, blob));
-                        }
-                    }
-                    Node::Directory(sub) => next_dirs.push((Some(entry_path), sub)),
-                    Node::Link(link) => match link.target {
-                        LinkTarget::Blob(blob) => {
-                            if glob.is_none_or(|pattern| matches_glob(pattern, &entry_path)) {
-                                candidates.push((entry_path, blob));
-                            }
-                        }
-                        LinkTarget::Tree(sub) => next_dirs.push((Some(entry_path), sub)),
-                    },
-                    Node::Symlink(_) => {}
-                }
-            }
-        }
+        let next_dirs = expand(&fetched, level, glob, &mut candidates).map_err(fault)?;
         if !next_dirs.is_empty() {
-            fetched.fetch_all(env, next_dirs.iter().map(|(_, sub)| *sub)).await?;
+            fetched.fetch_all(env, next_dirs.iter().map(|dir| dir.tree)).await?;
         }
         level = next_dirs;
     }
