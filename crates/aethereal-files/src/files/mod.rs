@@ -22,7 +22,7 @@ use crate::{
     WriteFile, Writes,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Bytes, Due, Ended, ErasedActorRef, Fault, Held, How, Reply, Spawn, Turn, actor,
+    ActorRef, Answered, Beginning, Bytes, Due, Ended, ErasedActorRef, Fault, Held, How, Reply, Spawn, Turn, actor,
 };
 use aethereal_data::{Bound, FilePath, Key, KindKey, Plain};
 use mounts::{Mounts, Refused};
@@ -43,12 +43,13 @@ use std::mem;
 ///
 /// A namespace is one [`Mount`], and an actor names any other as it names those, with a [`MountRead`] and the requests
 /// beside it. It serves a mount through the actor registered for its kind with a [`RegisterMount`], which it asks each
-/// request the mount allows, or for a namespace none is registered for through the host's storage, by a job. A mount
-/// nothing serves is `Unavailable`. It watches each actor registered, and once one ends serves none of its mounts.
+/// request the mount allows, or for a namespace none is registered for through a [`Storage`](crate::Storage), by a job.
+/// A mount nothing serves is `Unavailable`. It watches each actor registered, and once one ends serves none of its
+/// mounts.
 ///
 /// It runs one change of a file at a time, a write, a removal, or a staged write, which counts as one from its opening
 /// until it ends: one asked of a file while another of it runs waits until that one is answered, or the staged write
-/// has ended, so a file's changes land in the order they were asked, whichever of its threads a host would finish first
+/// has ended, so a file's changes land in the order they were asked, whichever of its workers a host would finish first
 /// (ADR-0032, ADR-0039). A staged write open stands beneath it as a [`Staged`], which it watches.
 #[derive(Bound)]
 #[kind(name = "aether.files")]
@@ -78,10 +79,27 @@ pub struct Files {
     next: u64,
 }
 
-/// What the file capability is made from: nothing, its host's storage being the host's.
-#[derive(Debug, Default, PartialEq, Eq, Plain)]
+/// What the file capability is made from: the mounts it serves from its first turn on.
+#[derive(Debug, Bound)]
 #[kind(name = "aether.files.config")]
-pub struct FilesConfig;
+pub struct FilesConfig {
+    /// The mounts its host serves, each through an actor begun before it.
+    mounts: Vec<RegisterMount>,
+}
+
+impl FilesConfig {
+    /// The capability serving `mounts` from its first turn on: no request reaches it before they are registered, as
+    /// one could if each were asked for by mail.
+    #[must_use]
+    pub const fn mounting(mounts: Vec<RegisterMount>) -> Self {
+        Self { mounts }
+    }
+}
+
+/// The config that mounts nothing, for a host whose namespaces are the [`Storage`](crate::Storage) it serves, and
+/// written as a value of its own name: it goes when `Storage` does.
+#[expect(non_upper_case_globals, reason = "a host that serves a `Storage` names its config as the value `FilesConfig`")]
+pub const FilesConfig: FilesConfig = FilesConfig::mounting(Vec::new());
 
 /// What the file capability keeps for a read it runs: which request it was run for.
 #[derive(Debug, PartialEq, Eq, Plain)]
@@ -180,9 +198,20 @@ pub struct ScanningEntries {
 
 #[actor(spawns(Staged))]
 impl Files {
-    fn begin(_: FilesConfig) -> Result<Self, Fault> {
+    /// Serves each mount its config names, watched, as one registered by a request is. Two of one kind fail it.
+    fn begin(config: FilesConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let mut mounts = Mounts::default();
+        for register in config.mounts {
+            let handler = register.handler;
+            let registered = mounts.register(register);
+            if registered != MountRegistered::Registered {
+                return Err(Fault::new(&registered)?);
+            }
+            turn.watch(handler);
+        }
+
         Ok(Self {
-            mounts: Mounts::default(),
+            mounts,
             waiting: BTreeMap::new(),
             parts: BTreeMap::new(),
             stats: BTreeMap::new(),

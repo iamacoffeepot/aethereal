@@ -12,7 +12,7 @@ mod program;
 pub use crate::canvas::Density;
 pub use crate::jobs::EventLoop;
 pub use clock::Performance;
-pub use files::{Fetching, FileUrls};
+pub use files::{BrowserMount, BrowserMountConfig, FileUrls};
 pub use listening::Listening;
 pub use program::{Paging, RunningSettings, Started, Starting, WindowsSettings};
 /// The futures crate an async `#[wasm_bindgen]` export names, for a page to point the macro at.

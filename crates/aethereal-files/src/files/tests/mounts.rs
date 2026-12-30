@@ -8,7 +8,9 @@ use crate::{
 };
 use aethereal_actor::{Beginning, ProtocolRef};
 use aethereal_data::{Budget, Kind, Schema, SchemaNodes, Str, text};
-use aethereal_substrate::harness::{Asked, Jobbed, Requested};
+use aethereal_substrate::Engine;
+use aethereal_substrate::harness::{Asked, Bench, Jobbed, Requested};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 /// A mount of the test's own: the files of one bucket.
@@ -317,6 +319,49 @@ fn part(harness: &mut Harness<Desk>, staged: ActorRef<Staged>, bytes: &[u8]) -> 
 const WRITTEN: Answered<FileWritten> = Answered::Yes(FileWritten::Written);
 const FAILED: Answered<FileWritten> = Answered::Yes(FileWritten::Failed);
 const UNAVAILABLE: Answered<FileWritten> = Answered::Yes(FileWritten::Unavailable);
+
+/// An engine with nothing on it, to begin the root on from a config of the test's own.
+fn bare() -> Result<Harness<Bench>, Unheard> {
+    Harness::bare(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 20, 0).ready())
+}
+
+#[test]
+fn a_mount_in_the_config_is_served_from_the_first_turn_and_forgotten_once_its_actor_ends() -> Result<(), Unheard> {
+    // Catches a config's mounts dropped, so a request in the first step is unavailable, a namespace left out of what a
+    // host mounts, and a mount from the config never watched, so what is asked of it once it ends is never refused.
+    let mut harness = bare()?;
+    harness.add_root::<MemoryMount>(&(), Pace::AtOnce)?;
+    let mount = harness.root::<MemoryMount>();
+    harness.add_root::<Files>(&(), FilesConfig::mounting(RegisterMount::namespaces(mount.protocol())))?;
+    let files = harness.root::<Files>();
+
+    let namespaces = [Namespace::Assets, Namespace::Save, Namespace::Code, Namespace::Cache];
+    let missing = namespaces.map(|namespace| ReadFile { namespace, path: checked("none") });
+    let asked = missing.iter().map(|read| harness.ask(files, read)).collect::<Result<Vec<_>, _>>()?;
+    for (answered, read) in harness.answers(asked)?.into_iter().zip(&missing) {
+        assert!(matches!(answered, Answered::Yes(FileRead::Missing)), "{:?} is served", read.namespace);
+    }
+
+    harness.tell(mount, &End::Close)?;
+    harness.settle();
+    let asked = harness.ask(files, &ListMounts)?;
+    assert_eq!(harness.answer(asked)?, Answered::Yes(MountsListed { mounts: Vec::new() }));
+
+    Ok(())
+}
+
+#[test]
+fn a_config_with_two_mounts_of_one_kind_is_refused() -> Result<(), Unheard> {
+    // Catches a second mount of a kind that replaces the first, or is dropped, with nothing said to whoever wrote it.
+    let mut harness = bare()?;
+    harness.add_root::<MemoryMount>(&(), Pace::AtOnce)?;
+    let handler = harness.root::<MemoryMount>().protocol();
+    let twice = vec![RegisterMount::of::<Bucket>(OPEN, handler), RegisterMount::of::<Bucket>(OPEN, handler)];
+
+    assert!(harness.add_root::<Files>(&(), FilesConfig::mounting(twice)).is_err());
+
+    Ok(())
+}
 
 #[test]
 fn a_kind_is_registered_once_listed_as_it_was_and_unregistered_by_its_own_handler() -> Result<(), Unheard> {

@@ -61,12 +61,12 @@ impl<S: ?Sized + Send + Sync + 'static> Service<S> { pub fn of(service: Arc<S>) 
 impl<S: ?Sized + Send + Sync + 'static> Serves<Service<S>> for Headless { .. }
 
 // a capability's bootstrap on a host
-cx.serve(Service::<dyn Storage>::of(Arc::new(Directories::new(&roots))));
+cx.serve(Service::<dyn Storage>::of(Arc::new(storage)));
 ```
 
 - **A host implements `Serves<Service<S>>` once, for every `S`.** Its serving keeps a `Services`, and adds each service a root serves. **No capability has a hosting type and a `Serves` impl of its own** (a `FileHosting`, `Serves<FileHosting>`, `Serving::files`).
 - **The ends a host drives itself keep their own `Serves` impls:** the window's `Hosting` and the renderer's `Drawing` (ADR-0024, ADR-0021). These are not services a job reaches. They are fronts the host's event loop works through, and a host that cannot drive one should fail to build when a root serves it.
-- **A host's crate still implements each service it can,** and writes each capability's bootstrap on it (ADR-0029). That is where host-specific code belongs: `Directories` in the native host's crate, and the browser's fetching in the browser's. Only the core's plumbing stops naming capabilities.
+- **A host's crate still implements each service it can,** and writes each capability's bootstrap on it (ADR-0029). That is where host-specific code belongs. A service one host's crate alone names, such as the browser's `Fetching` behind its files' mount (ADR-0032), is keyed by its own type and private to that crate. Only the core's plumbing stops naming capabilities.
 
 **What moves:**
 

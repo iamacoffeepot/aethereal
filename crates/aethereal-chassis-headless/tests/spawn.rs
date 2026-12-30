@@ -703,8 +703,8 @@ fn hash_path(hash: Digest) -> FilePath {
     path
 }
 
-/// What `publish`, called on engine `engine` through the hub's `call_tool`, answers of `paths` in its `Code`: its
-/// record, read back from the JSON the hub converted it to.
+/// What `publish`, called on engine `engine` through the hub's `call_tool`, answers of `paths` in its `Code` once its
+/// library has opened: its record, read back from the JSON the hub converted it to.
 fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>) -> Result<PublishRecord, Unheard> {
     let budget = &mut Budget::new(WALK_BYTES);
     let publish = Publish { paths };
@@ -713,8 +713,21 @@ fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>)
     let Ok(input) = written else {
         panic!("the publish writes as JSON");
     };
-    let calling = called(harness, "call_tool", &EngineCall { engine, tool: text!("publish"), input })?;
-    let EngineAnswer { output } = output(harness, calling);
+    let call = EngineCall { engine, tool: text!("publish"), input };
+    let mut calling = called(harness, "call_tool", &call);
+    // An engine links before it has sent its tools, and before its library has read its `Code`: until both are done the
+    // publish is refused.
+    waiting::until(BUDGET, || {
+        let is_opening = calling.as_ref().is_ok_and(|calling| {
+            refuses(calling, "has not sent its tools yet") || refuses(calling, "still publishing `Code`")
+        });
+        if is_opening {
+            calling = called(harness, "call_tool", &call);
+        }
+
+        !is_opening
+    });
+    let EngineAnswer { output } = output(harness, calling?);
     let read = from_json(&SchemaNodes::of(&PublishRecord::SHAPE), output.as_str(), &mut Budget::new(WALK_BYTES));
     let record = read.ok().and_then(|bytes| from_bytes(&bytes, &mut Budget::new(WALK_BYTES)).ok());
     let Some(record) = record else {

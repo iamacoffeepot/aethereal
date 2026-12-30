@@ -43,7 +43,7 @@ pub mod waiting;
 
 pub use blocking::{BlockingPool, Deliver, Errand, Lost, Oneshot};
 pub use clock::{Monotonic, WallClock};
-pub use files::{Directories, FileRoots};
+pub use files::{DirectoriesConfig, DirectoriesMount, FileRoots, bootstrap_files};
 pub use jobs::{BlockingTask, MOST_BESIDE_THREADS, Poller, Runners};
 pub use link::{NoRandomness, SystemRandomness};
 #[cfg(not(target_arch = "wasm32"))]
