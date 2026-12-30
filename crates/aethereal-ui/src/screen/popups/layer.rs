@@ -259,9 +259,8 @@ pub fn lift(
     } else if matches!(popper.layer.opens, Opens::Pressed { .. } | Opens::Secondary { .. } | Opens::Hovered { .. }) {
         out.layers.dismiss_outside(screen);
     }
-    let first = anchor(node.path);
     let mut content_bounds: Option<Rect2> = None;
-    for child in node.children.iter().filter(|child| *flat[**child].path != first) {
+    for child in node.children.iter().filter(|child| !popper.is_anchor(node.path, flat[**child].path)) {
         let child_laid = boxes[*child].rect;
         let placed = place(placed_against, child_laid.size(), popper.side(), screen);
         around.lift(*child, child_laid.min - placed, screen);
@@ -369,6 +368,9 @@ fn union_rect(lhs: Rect2, rhs: Rect2) -> Rect2 {
 /// The first place in `flat` past the anchor of the popup `node` at `at`, `ends` the first place past each node's
 /// descendants: where what the popup lists over its anchor is listed. Past the popup itself when it has no anchor.
 pub fn past_anchor(node: &Flat<'_>, flat: &[Flat<'_>], ends: &[usize], at: usize) -> usize {
+    if !node.node.widget().anchored() {
+        return at + 1;
+    }
     let first = anchor(node.path);
     let held = node.children.iter().find(|child| *flat[**child].path == first);
 

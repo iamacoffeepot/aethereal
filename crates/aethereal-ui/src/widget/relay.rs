@@ -151,6 +151,10 @@ where
         self.inner.scrim()
     }
 
+    fn anchored(&self) -> bool {
+        self.inner.anchored()
+    }
+
     fn tip(&self, state: &[u8]) -> Tip {
         self.inner.tip(state)
     }

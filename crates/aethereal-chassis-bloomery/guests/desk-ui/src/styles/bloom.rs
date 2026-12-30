@@ -5,12 +5,6 @@ use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
 
-/// Translucent dark scrim behind centered `.bloom` import/export and capability review modals.
-const MODAL_SCRIM_DARK: Colour = Colour { red: 0.01, green: 0.01, blue: 0.015, alpha: 0.62 };
-
-/// Translucent warm scrim behind centered `.bloom` modals in light theme.
-const MODAL_SCRIM_LIGHT: Colour = Colour { red: 0.08, green: 0.07, blue: 0.06, alpha: 0.34 };
-
 /// Modal width in logical pixels.
 const BLOOM_MODAL_WIDTH_PIXELS: f32 = 540.0;
 
@@ -140,24 +134,6 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
-    }
-
-    /// Click-outside scrim button filling the entire viewport behind the centered `.bloom` dialog card.
-    pub bloom_modal_scrim(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        height: Length::Share(1.0),
-        background: if theme.is_dark() { MODAL_SCRIM_DARK } else { MODAL_SCRIM_LIGHT },
-        border: Border { width: 0.0, colour: Colour::CLEAR },
-        radius: 0.0,
-    }
-
-    /// Centered wrapper holding the elevated `.bloom` modal card above the scrim.
-    pub bloom_modal_center {
-        width: Length::Share(1.0),
-        height: Length::Share(1.0),
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        padding: pad(24.0, 24.0, 24.0, 24.0),
     }
 
     /// Elevated `.bloom` modal surface aligned with `aethereal-lattice` (`RADIUS_MODAL_PIXELS` + `Shadow::POPUP`).

@@ -1430,7 +1430,9 @@ fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: 
         return RestFallback::Done;
     }
     if !defaulted {
-        if element.is("Popup") {
+        if element.is("Modal") {
+            add("dismiss", quote_spanned!(span=> ::aethereal_ui::Raises::Nothing));
+        } else if element.is("Popup") {
             add("scrim", quote_spanned!(span=> ::core::option::Option::None));
         } else if element.is("Scroll") {
             add("scrollbar", quote_spanned!(span=> ::aethereal_ui::widgets::Scrollbar::Reserve));

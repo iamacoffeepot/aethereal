@@ -21,13 +21,13 @@
 mod tests;
 
 use super::input::Heard;
-use super::popups::spans;
+use super::popups::{popper, spans};
 use super::{Fresh, Last, Screen, Worked, flat_of, parents};
 use crate::edit::{Edit, boundary};
 use crate::fonts::Asker;
 use crate::table::{Dragging, Focus, Made, Mark, Selection};
 use crate::tree::{Flat, KeyPath, Shape, Tree};
-use crate::widget::{Arrange, Built, Reads, Selected, Selects, contains};
+use crate::widget::{Arrange, Built, Reads, Selected, Selects};
 use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use core::iter;
@@ -75,8 +75,7 @@ fn scoped(flat: &[Flat<'_>]) -> Vec<Scoped> {
     for (at, node) in flat.iter().enumerate() {
         let widget = node.node.widget();
         let parent = &flat[parents[at]];
-        let popped = matches!(parent.node.widget().arrange(), Arrange::Popup(_));
-        let content = popped && contains(parent.path, node.path);
+        let content = popper(parent.node.widget()).is_some_and(|popper| popper.contains(parent.path, node.path));
         let rooted = at == 0;
         let outer = if rooted || content {
             Around::default()

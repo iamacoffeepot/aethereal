@@ -3,10 +3,10 @@
 use super::settings_storage;
 use crate::Desk;
 use crate::styles::{
-    WorkbenchTheme, bloom_modal_center, bloom_primary_btn, bloom_primary_btn_text, compact_glyph_slot,
-    dropdown_caption, git_action_row, git_field_group, git_field_input, git_field_label, git_policy_badge,
-    git_policy_badge_text, git_policy_segment_wrap, git_remote_status_text, git_remote_summary, git_remote_target_text,
-    horizontal_rim, prefs_option_btn, prefs_option_row, prefs_option_text, settings_close_btn, settings_content_body,
+    WorkbenchTheme, bloom_primary_btn, bloom_primary_btn_text, compact_glyph_slot, dropdown_caption, git_action_row,
+    git_field_group, git_field_input, git_field_label, git_policy_badge, git_policy_badge_text,
+    git_policy_segment_wrap, git_remote_status_text, git_remote_summary, git_remote_target_text, horizontal_rim,
+    prefs_option_btn, prefs_option_row, prefs_option_text, settings_close_btn, settings_content_body,
     settings_content_scroll, settings_empty_card, settings_git_card, settings_git_card_title,
     settings_git_card_top_row, settings_git_form_card, settings_git_form_footer, settings_git_half_col,
     settings_git_head_chip, settings_git_head_chip_text, settings_git_head_picker_row, settings_git_list,
@@ -24,15 +24,12 @@ use aethereal_ui::prelude::*;
 
 aethereal_ui::subview! { SettingsModal for Desk, ui,
     Column {
-        name: settings_modal_overlay,
-        style: bloom_modal_center,
-        Column {
-            name: settings_modal_card,
-            style: settings_modal_card(
-                self.theme,
-                self.settings_modal_width_pixels(),
-                self.settings_modal_height_pixels(),
-            ),
+        name: settings_modal_card,
+        style: settings_modal_card(
+            self.theme,
+            self.settings_modal_width_pixels(),
+            self.settings_modal_height_pixels(),
+        ),
             Row { style: settings_modal_header,
                 Column { style: settings_modal_title_group,
                     Text { style: settings_modal_title(self.theme), "Settings" }
@@ -557,5 +554,4 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                 }
             }
         }
-    }
 }

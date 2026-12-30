@@ -72,9 +72,17 @@ fn verify_popovers_and_tabs_for_theme(
     // 1. Docked Chat + Projects Sidebar open.
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} docked chat"));
 
-    // 2. Centered Settings modal: opens with clean elevation/contrast, stays open on card click, dismisses on scrim AND Escape.
+    // 2. Centered Settings modal: opens with native non-hovering scrim, stays open on card click, dismisses on scrim AND Escape.
     click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
     assert!(harness.state(desk)?.settings_modal_open(), "{theme_label}: Settings modal must open");
+    assert!(
+        harness.state(desk)?.ui.has_modal_scrim(&DeskNode::SettingsModalLayer.path()),
+        "{theme_label}: Settings modal must render via native Modal scrim",
+    );
+    assert!(
+        harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::SettingsModalLayer.path()),
+        "{theme_label}: Settings modal must expose native Modal backdrop",
+    );
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} Settings modal open"));
 
     // Clicking outside the centered card on the dimmed backdrop scrim dismisses the Settings modal.
@@ -192,10 +200,13 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
     );
     assert_clean_audit(&modal_report, "Import .bloom modal");
     let modal_scope = DeskNode::BloomModal(BloomModalNode::BloomModalOverlay).path();
-    assert_eq!(
-        harness.state(desk)?.ui.focus_trap(),
-        Some(&modal_scope),
-        "Import .bloom modal must activate Screen::trap_focus_within"
+    assert!(
+        harness.state(desk)?.ui.has_modal_scrim(&DeskNode::BloomModalLayer.path()),
+        "Import .bloom modal must render via native Modal scrim",
+    );
+    assert!(
+        harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::BloomModalLayer.path()),
+        "Import .bloom modal must expose native Modal backdrop",
     );
     for _ in 0..6 {
         send_sandbox(
@@ -221,7 +232,10 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
             .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
         "Escape must close Import .bloom modal",
     );
-    assert_eq!(harness.state(desk)?.ui.focus_trap(), None, "closing modal must clear focus trap");
+    assert!(
+        !harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::BloomModalLayer.path()),
+        "closing Import .bloom modal must immediately drop native Modal backdrop",
+    );
 
     // Re-open and verify Cancel button also closes it cleanly.
     click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;

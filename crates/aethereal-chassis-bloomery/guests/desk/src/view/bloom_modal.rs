@@ -3,19 +3,17 @@
 use crate::Desk;
 use crate::styles::{
     bloom_audit_list, bloom_audit_row, bloom_audit_scroll, bloom_browse_btn, bloom_browse_btn_text, bloom_cap_badge,
-    bloom_cap_badge_text, bloom_footer_row, bloom_modal_body_text, bloom_modal_card, bloom_modal_center,
-    bloom_modal_header_row, bloom_modal_subtitle, bloom_modal_title, bloom_mode_badge, bloom_mode_badge_text,
-    bloom_path_input, bloom_path_row, bloom_primary_btn, bloom_primary_btn_text, bloom_row_primary,
-    bloom_row_secondary, bloom_secondary_btn, bloom_secondary_btn_text, bloom_section_label, bloom_status_text,
-    bloom_summary_box, bloom_summary_text, bloom_trust_banner, bloom_trust_banner_text, queue_inline_x_btn,
-    remove_x_text, spacer,
+    bloom_cap_badge_text, bloom_footer_row, bloom_modal_body_text, bloom_modal_card, bloom_modal_header_row,
+    bloom_modal_subtitle, bloom_modal_title, bloom_mode_badge, bloom_mode_badge_text, bloom_path_input, bloom_path_row,
+    bloom_primary_btn, bloom_primary_btn_text, bloom_row_primary, bloom_row_secondary, bloom_secondary_btn,
+    bloom_secondary_btn_text, bloom_section_label, bloom_status_text, bloom_summary_box, bloom_summary_text,
+    bloom_trust_banner, bloom_trust_banner_text, queue_inline_x_btn, remove_x_text, spacer,
 };
 use aethereal_ui::prelude::*;
 
 aethereal_ui::subview! { BloomModal for Desk, ui,
-    Column {
+    Stack {
         name: bloom_modal_overlay,
-        style: bloom_modal_center,
             Column {
                 name: bloom_import_card,
                 show: self.bloom_modal_is_import_prompt(),

@@ -100,7 +100,6 @@ use crate::tree::{
 };
 use crate::widget::{
     Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, ShadowDraw, VisualTransform, anchor,
-    anchors,
 };
 use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, Time, path};
 use aethereal_data::{Bound, Ephemeral, Plain, Str};
@@ -943,17 +942,34 @@ impl Screen {
     }
 
     /// Whether a full-viewport modal scrim draw layer is currently listed for the popup at `path`.
-    #[cfg(test)]
     #[must_use]
     pub fn has_modal_scrim(&self, path: &KeyPath) -> bool {
         self.listing.iter().any(|item| matches!(item, Listed::Draw(key) if key.path == *path && key.layer == u32::MAX))
     }
 
     /// Whether a modal backdrop hit entry is currently listed for the popup at `path`.
-    #[cfg(test)]
     #[must_use]
     pub fn has_modal_backdrop(&self, path: &KeyPath) -> bool {
         self.listing.iter().any(|item| *item == Listed::Backdrop(path.clone()))
+    }
+
+    /// The draw-list entry index of the modal backdrop for `path`, if listed.
+    #[cfg(test)]
+    #[must_use]
+    pub fn backdrop_entry(&self, path: &KeyPath) -> Option<u32> {
+        let listed = Listed::Backdrop(path.clone());
+        self.listing.iter().position(|entry| *entry == listed).and_then(|at| u32::try_from(at).ok())
+    }
+
+    /// Pointer behavior of the listed modal backdrop hit entry for `path`, if any.
+    #[cfg(test)]
+    #[must_use]
+    pub fn backdrop_pointer(&self, path: &KeyPath) -> Option<Pointer> {
+        let index = self.listing.iter().position(|item| *item == Listed::Backdrop(path.clone()))?;
+        match self.listed.get(index) {
+            Some(Entry::Hit { pointer, .. }) => Some(pointer.clone()),
+            _ => None,
+        }
     }
 
     /// Whether the popup at `path` is currently open.
@@ -1661,8 +1677,15 @@ fn placed(
         let children = flat[node].children;
         let flowing = match flat[node].node.widget().arrange() {
             Arrange::Popup(_) => {
-                let anchor = anchor(flat[node].path);
-                children.iter().position(|child| *flat[*child].path == anchor).map_or(&[][..], |at| &children[at..=at])
+                if !flat[node].node.widget().anchored() {
+                    &[][..]
+                } else {
+                    let anchor = anchor(flat[node].path);
+                    children
+                        .iter()
+                        .position(|child| *flat[*child].path == anchor)
+                        .map_or(&[][..], |at| &children[at..=at])
+                }
             }
             Arrange::Flex(_) | Arrange::Grid | Arrange::Stack | Arrange::Scroll(_) | Arrange::Leaf => children,
         };
@@ -1826,12 +1849,12 @@ impl Standing {
             Grip::Dragging { .. } | Grip::Pressed { .. } | Grip::Loose => Dragged::Not,
         };
         let widget = node.node.widget();
-        let is_popup = popper(widget).is_some();
+        let popped = popper(widget);
         let passive = widget.pointer(state) == Pointer::Ignores;
         let on_self = reached.iter().any(|hit| {
             *hit == *node.path
-                || if is_popup {
-                    anchors(node.path, hit)
+                || if let Some(popper) = popped {
+                    popper.anchors(node.path, hit)
                 } else {
                     node.path.holds(hit)
                 }

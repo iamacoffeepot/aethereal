@@ -1067,9 +1067,20 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
 
     // Clicking the dimmed backdrop scrim dismisses the centered Settings modal cleanly.
-    click(&mut harness, &DeskNode::SettingsModalScrim.path())?;
+    assert!(
+        harness.state(desk)?.ui.has_modal_scrim(&DeskNode::SettingsModalLayer.path()),
+        "Settings modal must render through native Modal scrim",
+    );
+    let click_scrim = harness.ask(
+        desk,
+        &aethereal_ui::SandboxInput {
+            action: aethereal_ui::SandboxAction::ClickAt { at: aethereal_math::Vec2::new(16.0, 16.0) },
+        },
+    )?;
+    let _ = harness.answer(click_scrim)?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.prefs_menu_open());
+    assert!(!harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::SettingsModalLayer.path()));
 
     // On Dock Left, collapsing latches the 20x56px handle flush against Left edge (`min.x == 0.0`).
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;

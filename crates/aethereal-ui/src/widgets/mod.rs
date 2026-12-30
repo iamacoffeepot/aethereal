@@ -7,6 +7,7 @@ mod button;
 mod containers;
 mod image;
 mod lightbox;
+mod modal;
 mod picture;
 mod popup;
 mod press;
@@ -33,6 +34,7 @@ pub use lightbox::{
     LightboxCanvas, LightboxCanvasState, LightboxFitMode, LightboxFrame, LightboxItem, LightboxLayer, LightboxState,
     clamp_pan_to_stage, clamp_zoom, displayed_size, max_pan_extent, sanitize_pan,
 };
+pub use modal::Modal;
 pub use picture::{Picture, PictureFit};
 pub use popup::{Opened, Popped, Popup, Trigger};
 pub use press::Press;

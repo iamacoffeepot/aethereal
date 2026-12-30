@@ -176,6 +176,14 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
         None
     }
 
+    /// Whether a popup widget's first child (`Segment::Place(0)`) is an inline anchor rather than top-layer content.
+    ///
+    /// Defaults to `true` for anchored popups and tooltips; anchorless modals return `false` so every child starting
+    /// at `Segment::Place(0)` stands in the modal's top layer.
+    fn anchored(&self) -> bool {
+        true
+    }
+
     /// Where it stands with the pointer, as `state` stands: for a widget that arranges its children as a popup opened
     /// by the pointer resting on its anchor, [`Opens::Rested`].
     fn tip(&self, state: &Self::State) -> Tip {
@@ -502,6 +510,8 @@ pub trait Built: Debug + Send {
     fn shut(&self, state: &mut Vec<u8>);
     /// Optional full-viewport scrim tint drawn behind an open modal popup's content.
     fn scrim(&self) -> Option<Colour>;
+    /// Whether a popup widget's first child (`Segment::Place(0)`) is an inline anchor rather than top-layer content.
+    fn anchored(&self) -> bool;
     /// Where it stands with the pointer, its state read from `state`.
     fn tip(&self, state: &[u8]) -> Tip;
     /// Keeps `tip` as where it stands with the pointer, its state read from and written back to `state`.
@@ -652,6 +662,10 @@ impl<W: Widget> Built for W {
 
     fn scrim(&self) -> Option<Colour> {
         Widget::scrim(self)
+    }
+
+    fn anchored(&self) -> bool {
+        Widget::anchored(self)
     }
 
     fn tip(&self, state: &[u8]) -> Tip {
