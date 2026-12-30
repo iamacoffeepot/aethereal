@@ -50,7 +50,7 @@ impl Library {
         let handle = match answered {
             Answered::Yes(CodeCompiled::Compiled { compiled }) => turn.take(compiled)?,
             Answered::Yes(CodeCompiled::Unfit { why }) => {
-                turn.log(Level::Error, format_args!("staged module is no module this engine runs: {why:?}"));
+                turn.log(Level::Error, format_args!("staged module is no module this engine runs: {why}"));
                 turn.answer(held, &BytesStaged::Unfit)?;
 
                 return Ok(());
@@ -67,7 +67,7 @@ impl Library {
             Ok(kinds) if kinds.is_empty() => BytesStaged::MakesNothing,
             Ok(kinds) => BytesStaged::Staged { kinds },
             Err(unfit) => {
-                turn.log(Level::Error, format_args!("staged module is no module this engine runs: {unfit:?}"));
+                turn.log(Level::Error, format_args!("staged module is no module this engine runs: {unfit}"));
 
                 BytesStaged::Unfit
             }

@@ -33,8 +33,8 @@ use crate::wasm::{DiskCache, GUEST_MAX_WASM_STACK_BYTES, compile, guest_engine};
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, DeclaredRef, Guests, Holds, Hosted, Instances,
-    Level, Reads, Refused, Runs, Unfit,
+    ABI_SECTION, Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, DeclaredRef, GUEST_ABI_HASH,
+    GUEST_EXPORTS, Guests, Holds, Hosted, Instances, Level, Reads, Refused, Runs, Unfit, guest_abi_hash,
 };
 use aethereal_data::Digest;
 use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, Str, to_bytes};
@@ -206,14 +206,16 @@ impl Runtime {
     fn compile_module(&self, bytes: &[u8]) -> Result<(InstancePre<Lending>, Vec<Made>), Unfit> {
         let (module, _) = compile(&self.engine, self.disk.as_ref(), bytes)
             .map_err(|error| Unfit::Uncompiled(Str::from_args(format_args!("{error}"))))?;
-        let section = declared_section(bytes).ok_or(Unfit::Undeclared)?;
+        // Read from the module's own bytes, whether they were compiled now or loaded from the disk cache, and before
+        // anything else it says, which a module of another ABI may say otherwise.
+        let guest = guest_abi_hash(custom_section(bytes, ABI_SECTION));
+        if guest != Some(GUEST_ABI_HASH) {
+            return Err(Unfit::AbiMismatch { guest, host: GUEST_ABI_HASH });
+        }
+        let section = custom_section(bytes, section::NAME).ok_or(Unfit::Undeclared)?;
         let mut budget = Budget::new(1 << 20);
         let made = section::read(section, &mut budget)?;
-        let exports = ["memory", "aethereal_inbox", "aethereal_out", "aethereal_begin", "aethereal_take_in"];
-        let more = ["aethereal_take_out", "aethereal_turns", "aethereal_pins", "aethereal_end", "aethereal_drop"];
-        let more = more.into_iter().chain(["aethereal_read_limit", "aethereal_holders", "aethereal_upgrade"]);
-        let more = more.chain(["aethereal_take_over", "aethereal_reread"]);
-        for export in exports.into_iter().chain(more) {
+        for &export in GUEST_EXPORTS {
             let has = module.get_export(export).is_some();
             if !has {
                 return Err(Unfit::Unexported(Str::from_static(export)));
@@ -454,11 +456,11 @@ fn absent(old: &SchemaNodes, new: &SchemaNodes) -> Vec<String> {
         .collect()
 }
 
-/// The bytes of the `aethereal.declared` section of the module `bytes`, when it has one.
-fn declared_section(bytes: &[u8]) -> Option<&[u8]> {
+/// What the first custom section named `name` of the module `bytes` holds, when it has one.
+fn custom_section<'b>(bytes: &'b [u8], name: &str) -> Option<&'b [u8]> {
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         if let Ok(wasmparser::Payload::CustomSection(custom)) = payload
-            && custom.name() == section::NAME
+            && custom.name() == name
         {
             return Some(custom.data());
         }

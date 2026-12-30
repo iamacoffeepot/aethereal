@@ -30,7 +30,7 @@ mod tools;
 pub use archive::{BloomBundle, BundleError, DEFAULT_MAX_BLOOM_BYTES, MAGIC, pack_bloom, unpack_bloom};
 pub use inspect::{BloomInspection, CapabilityTier, DeclaredActor, DeclaredCapability};
 #[cfg(feature = "inspect")]
-pub use inspect::{InspectError, REQUIRED_GUEST_EXPORTS, inspect_bloom, inspect_wasm};
+pub use inspect::{InspectError, inspect_bloom, inspect_wasm};
 pub use manifest::{
     BloomEntry, BloomLayer, BloomManifest, BloomVersion, BloomViewerEntry, BloomViewerMatcher, BundleMode,
     CURRENT_FORMAT_VERSION, MAX_THUMBNAIL_SVG_BYTES, MAX_VIEWER_HELPERS, MAX_VIEWER_MATCHERS, MAX_VIEWERS,

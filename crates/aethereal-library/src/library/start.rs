@@ -111,7 +111,7 @@ impl Library {
 
                 return self.open(&modules, compiled, deferred, turn);
             }
-            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why}"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
         let Stage::Compiling(CompilingStart { modules, compilers, compiled, deferred }) =
@@ -160,7 +160,7 @@ impl Library {
                 Ok(kinds) => kinds,
                 Err(unfit) => {
                     Self::discard_all(compiled, turn)?;
-                    let why = format!("`{}` in `Code` is no module this engine runs: {unfit:?}", module.path);
+                    let why = format!("`{}` in `Code` is no module this engine runs: {unfit}", module.path);
                     return self.stop(turn, &why, deferred);
                 }
             };

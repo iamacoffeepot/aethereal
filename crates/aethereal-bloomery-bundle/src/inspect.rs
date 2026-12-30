@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "inspect")]
 use crate::archive::BloomBundle;
 #[cfg(feature = "inspect")]
-use aethereal_actor::section;
+use aethereal_actor::{ABI_SECTION, GUEST_ABI_HASH, GUEST_EXPORTS, Unfit, guest_abi_hash, section};
 #[cfg(feature = "inspect")]
 use aethereal_bloomery_tree::archive::ArchiveEntry;
 #[cfg(feature = "inspect")]
@@ -22,26 +22,6 @@ use alloc::collections::BTreeSet;
 use core::error::Error;
 #[cfg(feature = "inspect")]
 use core::fmt;
-
-/// Every export the Aethereal guest ABI requires a valid guest `.wasm` module to expose.
-#[cfg(feature = "inspect")]
-pub const REQUIRED_GUEST_EXPORTS: &[&str] = &[
-    "memory",
-    "aethereal_inbox",
-    "aethereal_out",
-    "aethereal_begin",
-    "aethereal_take_in",
-    "aethereal_take_out",
-    "aethereal_turns",
-    "aethereal_pins",
-    "aethereal_end",
-    "aethereal_drop",
-    "aethereal_read_limit",
-    "aethereal_holders",
-    "aethereal_upgrade",
-    "aethereal_take_over",
-    "aethereal_reread",
-];
 
 /// Risk classification of a host root or capability declared in a guest's `aethereal.declared` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
@@ -105,6 +85,9 @@ pub struct BloomInspection {
 pub enum InspectError {
     /// The bytes failed WebAssembly binary validation.
     InvalidWasm(Str),
+    /// The module was built against another guest ABI than this host's: `guest` is the hash its `aethereal.abi` custom
+    /// section holds, none when the section is missing or holds no hash.
+    AbiMismatch { guest: Option<u64>, host: u64 },
     /// The module does not carry an `aethereal.declared` custom section.
     MissingDeclaredSection,
     /// The `aethereal.declared` custom section could not be decoded or failed layout verification.
@@ -120,6 +103,9 @@ impl fmt::Display for InspectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidWasm(detail) => write!(f, "invalid WebAssembly module: {detail}"),
+            Self::AbiMismatch { guest, host } => {
+                fmt::Display::fmt(&Unfit::AbiMismatch { guest: *guest, host: *host }, f)
+            }
             Self::MissingDeclaredSection => f.write_str("guest module lacks required 'aethereal.declared' section"),
             Self::InvalidDeclaredSection(detail) => write!(f, "invalid 'aethereal.declared' section: {detail}"),
             Self::MissingExport(name) => write!(f, "guest module is missing required export '{name}'"),
@@ -133,24 +119,29 @@ impl fmt::Display for InspectError {
 #[cfg(feature = "inspect")]
 impl Error for InspectError {}
 
-/// Statically validates `wasm` bytes without instantiating Wasmtime, checking required guest exports and decoding
-/// every actor and host capability from the `aethereal.declared` custom section.
+/// Statically validates `wasm` bytes without instantiating Wasmtime, checking the guest ABI it was built against and
+/// its required exports, and decoding every actor and host capability from the `aethereal.declared` custom section.
 ///
 /// # Errors
 ///
-/// Returns [`InspectError`] if the bytes are not valid WebAssembly, miss a required export, or have a missing or
-/// malformed `aethereal.declared` section.
+/// Returns [`InspectError`] if the bytes are not valid WebAssembly, were built against another guest ABI, miss
+/// a required export, or have a missing or malformed `aethereal.declared` section.
 #[cfg(feature = "inspect")]
 pub fn inspect_wasm(wasm: &[u8]) -> Result<(Vec<DeclaredActor>, Vec<DeclaredCapability>), InspectError> {
     wasmparser::Validator::new()
         .validate_all(wasm)
         .map_err(|error| InspectError::InvalidWasm(Str::from_args(format_args!("{error}"))))?;
 
+    let mut abi_bytes: Option<&[u8]> = None;
     let mut declared_bytes: Option<&[u8]> = None;
     let mut exports: BTreeSet<&str> = BTreeSet::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         let payload = payload.map_err(|error| InspectError::InvalidWasm(Str::from_args(format_args!("{error}"))))?;
         match payload {
+            wasmparser::Payload::CustomSection(custom) if custom.name() == ABI_SECTION => {
+                // The first, as the host that runs the module reads it.
+                abi_bytes.get_or_insert(custom.data());
+            }
             wasmparser::Payload::CustomSection(custom) if custom.name() == section::NAME => {
                 declared_bytes = Some(custom.data());
             }
@@ -165,7 +156,13 @@ pub fn inspect_wasm(wasm: &[u8]) -> Result<(Vec<DeclaredActor>, Vec<DeclaredCapa
         }
     }
 
-    for &required in REQUIRED_GUEST_EXPORTS {
+    // Before the exports and the declaration, which a module of another ABI may state otherwise.
+    let guest = guest_abi_hash(abi_bytes);
+    if guest != Some(GUEST_ABI_HASH) {
+        return Err(InspectError::AbiMismatch { guest, host: GUEST_ABI_HASH });
+    }
+
+    for &required in GUEST_EXPORTS {
         if !exports.contains(required) {
             return Err(InspectError::MissingExport(required));
         }
