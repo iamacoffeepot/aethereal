@@ -6,8 +6,7 @@
 //! kind of the reference it asked by, and reads the bytes as that kind.
 
 use crate::ProgramName;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{Batch, ErasedRef};
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Batch, ErasedRef};
 use aethereal_data::{Budget, DecodeError, KindId, KindKey, Plain, Str, from_bytes};
 use alloc::vec::Vec;
 

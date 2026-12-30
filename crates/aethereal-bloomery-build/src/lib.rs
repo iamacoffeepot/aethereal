@@ -49,7 +49,7 @@ pub use vocabulary::{
     DepTarget, EnvVar, GraphError, Order, PrebuiltLibrary, SabiBlob, SabiToolchain, StepCompleted, StepFailed,
 };
 
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, DecodeError, Plain, from_bytes};
 
 /// The `T` that the plain bytes `bytes` are, read within the journal's budget for what a value read back allocates.

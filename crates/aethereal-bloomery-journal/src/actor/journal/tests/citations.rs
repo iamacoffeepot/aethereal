@@ -78,7 +78,7 @@ impl Graph {
 
     /// The digest of `value`'s artifact.
     fn digest<K: Kind + Plain>(value: &K) -> Result<Digest, EncodeError> {
-        Ok(framing::address(K::KEY, KindId::of::<K>(), &to_bytes(value)?))
+        Ok(framed_digest(K::KEY, KindId::of::<K>(), &to_bytes(value)?))
     }
 
     /// What the linked value cites, field by field in the order it is written: a set and a map in their keys' order,
@@ -207,11 +207,11 @@ fn a_vault_that_cannot_read_fails_the_read_of_citations() -> Result<(), Unheard>
 fn a_read_of_citations_asked_while_the_vault_opens_is_answered_once_it_has() -> Result<(), Unheard> {
     // Catches a read of citations dropped while the journal opens, or answered before its vault is open, as missing.
     let payload = to_bytes(&Blob(b"raw".to_vec()))?;
-    let digest = framing::address(Blob::KEY, KindId::of::<Blob>(), &payload);
+    let digest = framed_digest(Blob::KEY, KindId::of::<Blob>(), &payload);
     let stored = Stored {
         kind_key: Blob::KEY,
         kind_id: KindId::of::<Blob>(),
-        framed: framing::frame(Blob::KEY, KindId::of::<Blob>(), &payload),
+        framed: frame_bytes(Blob::KEY, KindId::of::<Blob>(), &payload),
     };
     let runner = Arc::new(Holding::over(Memory::rotted(digest, stored), vec![KindId::of::<Open>()]));
     let mut harness = running(Arc::clone(&runner), roomy())?;

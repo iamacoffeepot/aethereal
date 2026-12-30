@@ -1,11 +1,19 @@
 //! `Batch`: events and artifacts written at the journal boundary, ready to append together (ADR-0063).
 
-use crate::{Cause, Citations, Entry, ErasedRef, Journaled, KindSchema, Ref, Seq, framing};
-use aethereal_data::{Budget, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Writer};
+use crate::{Cause, Citations, Entry, ErasedRef, Journaled, KindSchema, Ref, Seq};
+use aethereal_data::{
+    Budget, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Writer, frame_bytes, framed_digest,
+};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
+
+/// How many bytes a value read back from its plain bytes may allocate for each byte it is written in: a value in memory
+/// is larger than its bytes by a bounded factor (a count of 4 bytes stands for a vector of 24, an erased reference of 48
+/// is one of 48), and no factor of the journal's types reaches this. A batch's reader and a program's are budgeted by
+/// it (ADR-0063, ADR-0064).
+pub const BYTES_PER_WRITTEN: usize = 16;
 
 /// Events and artifacts to append in one transaction, each written from its Rust type or checked against its kind's
 /// schema (ADR-0063).
@@ -38,7 +46,7 @@ impl Batch {
     /// Adds `value` as an artifact, and returns the reference to it: an event or artifact added after it may cite it.
     pub fn stage<K: Kind + Encode<Journaled>>(&mut self, value: &K) -> Result<Ref<K>, EncodeError> {
         let (payload, citations) = journaled(value)?;
-        let reference = Ref::from_digest(framing::address(K::KEY, KindId::of::<K>(), &payload));
+        let reference = Ref::from_digest(framed_digest(K::KEY, KindId::of::<K>(), &payload));
         self.artifacts.push(StagedArtifact { reference: reference.erase(), payload, citations });
         self.describe::<K>();
         Ok(reference)
@@ -79,7 +87,7 @@ impl Batch {
 
         // A step for each value the bytes hold, and every value takes a byte but those of a run stepped over at once,
         // which the same factor a read of them is budgeted by covers.
-        let mut budget = Budget::new(payload.len().saturating_add(1).saturating_mul(framing::BYTES_PER_WRITTEN));
+        let mut budget = Budget::new(payload.len().saturating_add(1).saturating_mul(BYTES_PER_WRITTEN));
         let mut position = 0;
         schema.schema.validate_links(&payload, &mut budget, |kind, written| {
             let Some(citation) = citations.get(position) else {
@@ -101,7 +109,7 @@ impl Batch {
         let reference = ErasedRef::from_parts(
             schema.kind_key,
             schema.kind_id,
-            framing::address(schema.kind_key, schema.kind_id, &payload),
+            framed_digest(schema.kind_key, schema.kind_id, &payload),
         );
         self.artifacts.push(StagedArtifact { reference, payload, citations });
         self.schemas.entry(schema.kind_id).or_insert(schema);
@@ -244,7 +252,7 @@ impl StagedArtifact {
     /// Its framed bytes, as a vault keeps them: its kind's key and id, then its payload.
     #[must_use]
     pub fn framed(&self) -> Vec<u8> {
-        framing::frame(self.reference.kind_key(), self.reference.kind_id(), &self.payload)
+        frame_bytes(self.reference.kind_key(), self.reference.kind_id(), &self.payload)
     }
 }
 
@@ -302,8 +310,8 @@ impl StagedEvent {
 mod tests {
     use super::*;
     use crate::samples::{Count, Linked, Report, erased, reference};
-    use crate::{Blob, Head, HeadMoved, Symbol, Text, framing};
-    use aethereal_data::{Digest, Kind, Plain, text, to_bytes};
+    use crate::{Blob, Head, HeadMoved, Symbol, Text};
+    use aethereal_data::{Digest, Kind, Plain, frame_bytes, text, to_bytes};
     use alloc::vec;
 
     /// A built batch, with the references its staging returned.
@@ -332,8 +340,7 @@ mod tests {
         let Ok(Built { batch, blob, .. }) = built() else {
             panic!("the batch is built");
         };
-        let framed =
-            framing::frame(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(vec![1, 2, 3])).unwrap_or_default());
+        let framed = frame_bytes(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(vec![1, 2, 3])).unwrap_or_default());
         assert_eq!(blob.digest(), Digest::of(&framed));
         assert_eq!(batch.artifacts()[0].reference(), blob.erase());
     }

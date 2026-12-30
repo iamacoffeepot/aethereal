@@ -5,8 +5,7 @@ use crate::verify::is_reserved_event;
 use crate::{
     ConfigForm, Emission, EmissionSet, Reactor, ReactorName, Subscription, SubscriptionSet, View, ViewName, ViewSet,
 };
-use aethereal_bloomery_journal::KindSchema;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, KindSchema};
 use aethereal_bloomery_program::{WasmError, read_wasm_section};
 use aethereal_data::{Budget, DecodeError, IntoKinds, Plain, Str, from_bytes};
 use alloc::collections::BTreeSet;

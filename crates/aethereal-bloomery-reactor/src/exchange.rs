@@ -4,8 +4,7 @@
 //! A round trip posts what it asks to the exchange and waits there; nothing wakes the future but its runner polling it
 //! again once it has written the answer in, so its waker does nothing.
 
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{ErasedRef, Journaled, Ref};
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, ErasedRef, Journaled, Ref};
 use aethereal_bloomery_program::{FetchedBatch, ReadBatch, ReadError, decode};
 use aethereal_data::{Bare, Budget, Decode, DecodeError, Encode, EncodeError, Kind, Reader, Writer};
 use alloc::rc::Rc;

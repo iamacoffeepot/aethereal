@@ -3,8 +3,7 @@
 
 use crate::run::{Ask, Exchange, Wants};
 use crate::{FaultError, FetchedBatch, ProgramMode, Pure, ReadBatch, ResumeInput, Step};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{Batch, ErasedRef, Journaled, Ref};
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Batch, ErasedRef, Journaled, Ref};
 use aethereal_data::{Budget, Decode, DecodeError, Encode, EncodeError, Kind, Reader};
 use alloc::rc::Rc;
 use alloc::vec::Vec;

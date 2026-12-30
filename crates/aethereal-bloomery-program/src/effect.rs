@@ -7,7 +7,7 @@
 
 use crate::run::Wants;
 use crate::{EffectCall, EffectResult, EffectSet, Env, FaultError, ListsEffect, ResumeInput, Sampled, unpack};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_data::{
     Bare, Budget, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Plain, Reader, Writer, text,
     to_bytes,

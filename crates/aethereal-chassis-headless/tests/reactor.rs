@@ -6,10 +6,9 @@
 
 use aethereal_actor::{ActorRef, Answered, Table};
 use aethereal_bloomery_effects::lifecycle::Booted;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal, JournalSettings,
-    Journaled, ReadEntries, Ref, Seq, Symbol,
+    Append, Appended, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, Journal,
+    JournalSettings, Journaled, ReadEntries, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_program::{Driver, DriverSettings, Requested, Transition, decode};
 use aethereal_bloomery_reactor::section::{reactor, view};

@@ -19,7 +19,7 @@ use crate::reactors::Reactors;
 mod tests;
 
 use aethereal_actor::{Actor, Guard, Refused, Turn, TurnMode, Utf8};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, DecodeError, Plain, Str, from_bytes};
 
 pub use compiler::{

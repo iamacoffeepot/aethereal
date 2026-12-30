@@ -5,7 +5,7 @@
 use super::epoch::{Cancelled, EpochCanceller, arm_epoch, ride_epochs};
 use super::module::{ALLOC, MEMORY};
 use aethereal_actor::Cancels;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
 

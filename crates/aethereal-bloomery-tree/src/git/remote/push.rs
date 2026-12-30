@@ -13,8 +13,7 @@ use crate::git::wire::{
 };
 use crate::{BlobWrite, Commit, CommitWrite, LinkTarget, MemoryStore, Node, Tree, TreeWrite, commit_range};
 use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Fault, actor, path};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, Blob, Journal, ReadArtifacts, Ref};
+use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, BYTES_PER_WRITTEN, Blob, Journal, ReadArtifacts, Ref};
 use aethereal_data::{Bound, Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text};
 use aethereal_http::{Client, Connect, Connected, Fetched, Http};
 use aethereal_tcp::Shut;

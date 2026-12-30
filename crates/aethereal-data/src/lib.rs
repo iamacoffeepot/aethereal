@@ -51,8 +51,8 @@ pub use file_path::FilePath;
 pub use fixed_str::{FixedStr, TooLong};
 pub use fnv::Fnv;
 pub use frame::{
-    FrameError, KIND_PREFIX_BYTES, KindHead, frame_bytes, from_framed_bytes, peek_kind, to_framed_bytes, unframe_bytes,
-    unframe_kind,
+    FrameError, KIND_PREFIX_BYTES, KindHead, VerifyError, frame_bytes, framed_digest, from_framed_bytes, peek_kind,
+    to_framed_bytes, unframe_bytes, unframe_kind, verify_framed,
 };
 #[cfg(feature = "json")]
 pub use json::escape::write as write_json_string;

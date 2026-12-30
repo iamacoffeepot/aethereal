@@ -1,9 +1,9 @@
 //! The job that appends a batch, checked, to the log (ADR-0063).
 
 use crate::Decision as Decided;
-use crate::{Appended, Batch, JournalConfig, KindSchema, Seq, StagedArtifact, StagedEvent, Vault, framing};
+use crate::{Appended, BYTES_PER_WRITTEN, Batch, JournalConfig, KindSchema, Seq, StagedArtifact, StagedEvent, Vault};
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
-use aethereal_data::{Bound, Budget, KindId, KindKey, Plain, from_bytes, to_bytes};
+use aethereal_data::{Bound, Budget, KindId, KindKey, Plain, framed_digest, from_bytes, to_bytes};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
@@ -86,7 +86,7 @@ struct Checked {
 /// schema it holds that describes it, and every artifact named by the digest of its own framed bytes. The bounds are
 /// checked before its shape, so a batch too large is answered so whatever else is wrong with it.
 fn check(bytes: &[u8], config: JournalConfig) -> Result<Checked, Appended> {
-    let mut budget = Budget::new(bytes.len().saturating_mul(framing::BYTES_PER_WRITTEN));
+    let mut budget = Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN));
     let batch = from_bytes::<Batch>(bytes, &mut budget).map_err(|_| Appended::Malformed)?;
     let (artifacts, events, schemas) = batch.into_parts();
 
@@ -115,7 +115,7 @@ fn check(bytes: &[u8], config: JournalConfig) -> Result<Checked, Appended> {
     let artifacts_true = artifacts.iter().all(|artifact| {
         let reference = artifact.reference();
         let is_named =
-            framing::address(reference.kind_key(), reference.kind_id(), artifact.payload()) == reference.digest();
+            framed_digest(reference.kind_key(), reference.kind_id(), artifact.payload()) == reference.digest();
 
         is_named && is_described((reference.kind_key(), reference.kind_id()))
     });

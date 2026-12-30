@@ -8,10 +8,10 @@ use crate::diff::child;
 use crate::{LinkTarget, MemoryError, Node, Tree, TreePath, TreeRead, list, lookup};
 use aethereal_bloomery_journal::{Blob, Ref};
 #[cfg(feature = "vault")]
-use aethereal_bloomery_journal::{Found, Stored, Vault, framing};
+use aethereal_bloomery_journal::{Found, Stored, Vault};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
 #[cfg(feature = "vault")]
-use aethereal_data::{Budget, Kind, KindId, from_bytes};
+use aethereal_data::{Budget, Kind, KindId, from_bytes, verify_framed};
 use aethereal_data::{Plain, Str, text};
 use alloc::boxed::Box;
 #[cfg(feature = "vault")]
@@ -510,7 +510,7 @@ fn decode_vault_entry<T: Kind + Plain>(digest: aethereal_data::Digest, found: Fo
         Found::Found(stored) => stored,
         Found::Missing => return Err(FaultError::new(text!("missing artifact {digest} in vault"))),
     };
-    let payload = framing::verify(&stored.framed, digest, T::KEY, KindId::of::<T>())
+    let payload = verify_framed(&stored.framed, digest, T::KEY, KindId::of::<T>())
         .map_err(|_| FaultError::new(text!("corrupt or mismatched artifact {digest} in vault")))?;
 
     from_bytes::<T>(payload, &mut Budget::new(VAULT_DECODE_BUDGET_BYTES))

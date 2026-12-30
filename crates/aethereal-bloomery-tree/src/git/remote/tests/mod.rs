@@ -9,11 +9,10 @@ use super::{GitRemote, GitRemoteConfig, RemoteTarget};
 use crate::git::GitOid;
 use crate::git::wire::{MAX_DATA_BYTES, PktLine, Service, read_pkt_line, write_flush, write_pkt_line};
 use aethereal_actor::{Actor, ActorRef, Answered, Declared, Root, Services, Table};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, EntriesRead, Entry, Journal, JournalConfig, ReadArtifact, ReadEntries, Ref,
-    Seq, Vault,
+    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, EntriesRead, Entry, Journal, JournalConfig, ReadArtifact,
+    ReadEntries, Ref, Seq, Vault,
 };
 use aethereal_data::{ActorPath, Budget, Kind, KindId, PathSegment, Plain, Str, bounded, from_bytes, to_bytes};
 use aethereal_http::{HeaderName, Http, HttpSettings, Peer, SecretAuth};

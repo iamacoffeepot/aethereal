@@ -6,9 +6,9 @@ use super::blobs::Blobs;
 use super::tables::{DATABASE, INLINE_BLOB_LIMIT_BYTES, LOCK, TABLES, head, plain, sql};
 use crate::blocking::Deliver;
 use aethereal_bloomery_journal::{
-    Cause, Decision, Entry, JournalSync, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, framing,
+    Cause, Decision, Entry, JournalSync, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept,
 };
-use aethereal_data::{Digest, KindId, KindKey, to_bytes};
+use aethereal_data::{Digest, KIND_PREFIX_BYTES, KindId, KindKey, frame_bytes, to_bytes};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -142,7 +142,7 @@ impl OpenWriter {
     /// has it: small artifacts are stored inline in the database transaction, larger ones are written to `blobs/` first,
     /// answered fresh when the record is new.
     fn stage(&mut self, schema: &KindSchema, payload: &[u8], recorded_at_millis: u64) -> Result<Kept, Unkept> {
-        let framed = framing::frame(schema.kind_key, schema.kind_id, payload);
+        let framed = frame_bytes(schema.kind_key, schema.kind_id, payload);
         let digest = Digest::of(&framed);
         let inline = if framed.len() <= INLINE_BLOB_LIMIT_BYTES {
             Some(framed.as_slice())
@@ -177,7 +177,7 @@ impl OpenWriter {
             return Ok(Decision::HeadMoved { actual: self.head });
         }
         for artifact in artifacts {
-            let size_bytes = framing::PREFIX_BYTES + artifact.payload().len();
+            let size_bytes = KIND_PREFIX_BYTES + artifact.payload().len();
             if size_bytes > INLINE_BLOB_LIMIT_BYTES {
                 self.blobs.write(artifact.reference().digest(), &artifact.framed())?;
             }
@@ -263,7 +263,7 @@ fn record_appended(
     }
     for artifact in artifacts {
         let reference = artifact.reference();
-        let size_bytes = framing::PREFIX_BYTES + artifact.payload().len();
+        let size_bytes = KIND_PREFIX_BYTES + artifact.payload().len();
         let (kind_key, kind_id) = (reference.kind_key(), reference.kind_id());
         let fresh = keep_artifact(&appending, reference.digest(), kind_key, kind_id, size_bytes, recorded_at_millis)?;
         if fresh && size_bytes <= INLINE_BLOB_LIMIT_BYTES {

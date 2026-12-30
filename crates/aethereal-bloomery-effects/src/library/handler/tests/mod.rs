@@ -9,9 +9,11 @@ use crate::driving::{add_driver, fault, result, run, run_staged, settle};
 use crate::library::{PublishHolder, PublishModulesRequest, PublishOutcome, PublishedModule};
 use aethereal_actor::{ActorRef, Answered, Guests, Services, Table, Unanswered};
 use aethereal_bloomery_journal::memory::Memory;
-use aethereal_bloomery_journal::{Batch, Blob, Journal, JournalConfig, Seq, Stored, Text, Vault, framing};
+use aethereal_bloomery_journal::{Batch, Blob, Journal, JournalConfig, Seq, Stored, Text, Vault};
 use aethereal_bloomery_program::{EffectCall, EffectHandler, FaultReason, HandleEffect};
-use aethereal_data::{ActorPath, Digest, Kind, KindId, KindName, PathSegment, text, to_bytes};
+use aethereal_data::{
+    ActorPath, Digest, Kind, KindId, KindName, PathSegment, frame_bytes, framed_digest, text, to_bytes,
+};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_library::harness::{
     BARE, FIRST_LAMP, FirstLamp, Flick, NativeModules, SECOND_LAMP, SHADE, Shade, UNFIT, Watch, Watcher,
@@ -158,14 +160,14 @@ fn bytes_the_journal_keeps_that_are_not_the_blob_named_are_corrupt() -> Result<(
     let rotted_bytes = Stored {
         kind_key: Blob::KEY,
         kind_id: KindId::of::<Blob>(),
-        framed: framing::frame(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(FIRST_LAMP.to_vec()))?),
+        framed: frame_bytes(Blob::KEY, KindId::of::<Blob>(), &to_bytes(&Blob(FIRST_LAMP.to_vec()))?),
     };
     let unreadable_payload = vec![0xff];
-    let unreadable = framing::address(Blob::KEY, KindId::of::<Blob>(), &unreadable_payload);
+    let unreadable = framed_digest(Blob::KEY, KindId::of::<Blob>(), &unreadable_payload);
     let unreadable_bytes = Stored {
         kind_key: Blob::KEY,
         kind_id: KindId::of::<Blob>(),
-        framed: framing::frame(Blob::KEY, KindId::of::<Blob>(), &unreadable_payload),
+        framed: frame_bytes(Blob::KEY, KindId::of::<Blob>(), &unreadable_payload),
     };
 
     for (digest, stored) in [(rotted, rotted_bytes), (unreadable, unreadable_bytes)] {

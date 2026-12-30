@@ -311,9 +311,9 @@ mod vault_edit {
     use crate::{
         MemoryError, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite, find_enclosing_link, lookup, remove, write,
     };
-    use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Stored, Vault, framing};
+    use aethereal_bloomery_journal::{Batch, Blob, Found, Ref, Stored, Vault};
     use aethereal_bloomery_program::FaultError;
-    use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text};
+    use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, verify_framed};
     use alloc::collections::btree_map::Entry;
     use alloc::collections::{BTreeMap, BTreeSet};
     use alloc::vec;
@@ -355,7 +355,7 @@ mod vault_edit {
                 return Err(FaultError::new(text!("missing artifact {digest} in vault")));
             }
         };
-        let payload = framing::verify(&stored.framed, digest, T::KEY, KindId::of::<T>())
+        let payload = verify_framed(&stored.framed, digest, T::KEY, KindId::of::<T>())
             .map_err(|_| FaultError::new(text!("corrupt or mismatched artifact {digest} in vault")))?;
 
         from_bytes::<T>(payload, &mut Budget::new(VAULT_DECODE_BUDGET_BYTES))

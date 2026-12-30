@@ -6,8 +6,7 @@ mod wasm;
 pub use wasm::{WasmError, read_wasm_section};
 
 use crate::{Mode, Program, ProgramName};
-use aethereal_bloomery_journal::KindSchema;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, KindSchema};
 use aethereal_data::{Budget, DecodeError, KindKey, Plain, Str, from_bytes};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;

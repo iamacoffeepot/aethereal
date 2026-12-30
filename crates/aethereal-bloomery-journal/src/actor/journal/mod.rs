@@ -8,9 +8,9 @@ use crate::actor::jobs::{
     Opened, Opening, Page, Paging, Trace, Tracing,
 };
 use crate::{
-    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, EntriesRead, Entry, GetHead,
-    HeadIs, JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema,
-    SchemaRead, Seq, Stage, StagePayload, Staged, framing,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, BYTES_PER_WRITTEN, EntriesRead,
+    Entry, GetHead, HeadIs, JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries,
+    ReadSchema, SchemaRead, Seq, Stage, StagePayload, Staged,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Ended, Fault, Held, Later, Level, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, to_bytes};
@@ -486,7 +486,7 @@ impl Journal {
             Answered::Yes(Committed::Committed { first, head, entries }) => {
                 if let Some(entries) = entries {
                     let raw = turn.read(&entries);
-                    let mut budget = Budget::new(raw.len().saturating_mul(framing::BYTES_PER_WRITTEN));
+                    let mut budget = Budget::new(raw.len().saturating_mul(BYTES_PER_WRITTEN));
                     if let Ok(decoded) = from_bytes::<Vec<Entry>>(raw, &mut budget) {
                         open.tail.push_committed(decoded);
                     } else {
