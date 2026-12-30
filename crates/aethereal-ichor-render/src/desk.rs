@@ -217,16 +217,25 @@ impl Studio {
     }
 
     fn begun(stage: StageSettings) -> Result<Self, Unheard> {
-        let settings = EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 30, ..EngineSettings::default() };
         let program = Easel::program()
             .with_cycle::<(Tick, Prepare, Render)>()
-            .with_engine(settings)
+            .with_engine(Self::engine())
             .root::<Windows>()
             .root::<Renderer>()
             .root::<Baker>()
             .root_with::<Stage>(stage)
             .draws::<(Stage,)>();
-        let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+        Self::over(program.build().map_err(|error| Unheard::Program(error.to_string()))?)
+    }
+
+    /// Room for a character's documents and what is baked of them.
+    #[must_use]
+    pub fn engine() -> EngineSettings {
+        EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 30, ..EngineSettings::default() }
+    }
+
+    /// The stage of `built`, a program that lists what [`Studio::open`] does and roots of its own beside it.
+    pub fn over(built: Easel) -> Result<Self, Unheard> {
         let mut harness = Harness::over(built)?;
         Steps::engine(harness.host()).record_turns();
         harness.settle_blocking();

@@ -1,0 +1,39 @@
+[package]
+name = "aethereal-ichor-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A viewer of Ichor's characters to place in a screen: a camera to orbit, playback, and the stage's picture beneath its controls (ICDR-0010)"
+
+[features]
+# The assets that a search of Bloomery's trees finds, listed as the inspector shows them (ICDR-0009).
+bloomery = ["aethereal-ichor-asset/bloomery"]
+# The stage itself, for a program that runs what it views. Without it the crate only writes the stage its mail, so a
+# guest links no renderer.
+host = ["aethereal-ichor-render/host"]
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-ichor-asset = { path = "../aethereal-ichor-asset", default-features = false }
+aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-render = { path = "../aethereal-ichor-render", default-features = false }
+aethereal-ichor-rig = { path = "../aethereal-ichor-rig" }
+aethereal-ichor-sdf = { path = "../aethereal-ichor-sdf" }
+aethereal-lattice = { path = "../aethereal-lattice" }
+aethereal-math = { path = "../aethereal-math" }
+aethereal-render = { path = "../aethereal-render", default-features = false }
+aethereal-ui = { path = "../aethereal-ui" }
+aethereal-window = { path = "../aethereal-window", default-features = false }
+libm = { workspace = true }
+
+# The tests draw the viewer over a stage on whatever Vulkan adapter the machine has, and skip where there is none.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-ichor-render = { path = "../aethereal-ichor-render", features = ["harness"] }
+# A texture's id, made up.
+aethereal-render = { path = "../aethereal-render", features = ["testing"] }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true

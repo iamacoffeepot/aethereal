@@ -77,6 +77,7 @@ fn the_sabi_base_holds_the_desk_s_libraries_and_ichor_s() {
         "aethereal-ichor-render",
         "aethereal-ichor-rig",
         "aethereal-ichor-sdf",
+        "aethereal-ichor-viewer",
     ];
     let missing: Vec<&str> = named.into_iter().filter(|name| !graph.reaches(name)).collect();
 

@@ -155,6 +155,7 @@ fn browser_host_runs_only_when_browser_echo_or_guest_named_crates_are_affected()
     let workspace = loaded();
 
     assert!(!run_browser(&selected(&workspace, &["crates/aethereal-ui/src/lib.rs"])));
+    assert!(!run_browser(&selected(&workspace, &["crates/aethereal-lattice/src/lib.rs"])));
     assert!(!run_browser(&selected(&workspace, &["crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs"])));
     assert!(!run_browser(&selected(&workspace, &["docs/adr/0001-entry.md"])));
 
@@ -162,5 +163,6 @@ fn browser_host_runs_only_when_browser_echo_or_guest_named_crates_are_affected()
     assert!(run_browser(&selected(&workspace, &["crates/aethereal-data/src/lib.rs"])));
     assert!(run_browser(&selected(&workspace, &["crates/aethereal-chassis-headless/guests/echo/src/lib.rs"])));
     assert!(run_browser(&selected(&workspace, &["crates/aethereal-ichor-mesh/src/lib.rs"])));
+    assert!(run_browser(&selected(&workspace, &["crates/aethereal-ichor-viewer/src/lib.rs"])));
     assert!(run_browser(&selected(&workspace, &[".github/workflows/ci.yml"])));
 }
