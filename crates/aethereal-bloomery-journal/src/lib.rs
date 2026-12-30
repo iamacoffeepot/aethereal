@@ -2,11 +2,12 @@
 //! artifacts, and the pure folds over it.
 //!
 //! An artifact is a kind's plain bytes behind its [`KindKey`](aethereal_data::KindKey) and
-//! [`KindId`](aethereal_data::KindId), [`framed`](framing), and named by the [`Digest`](aethereal_data::Digest) of
-//! those framed bytes. A [`Ref<K>`] names one by its digest, typed by its kind, and an [`ErasedRef`] names one with its
-//! kind's key and id beside the digest. Every reference a value holds, at any depth, reports itself to the
-//! [`Journaled`] boundary's writer as the value is encoded, so a [`Batch`] collects what each event and artifact cites
-//! in the one pass that writes its bytes. [`Blob`] and [`Text`] are the artifacts of raw bytes and UTF-8 text.
+//! [`KindId`](aethereal_data::KindId), [framed](aethereal_data::frame_bytes), and named by the
+//! [`Digest`](aethereal_data::Digest) of those framed bytes. A [`Ref<K>`] names one by its digest, typed by its kind,
+//! and an [`ErasedRef`] names one with its kind's key and id beside the digest. Every reference a value holds, at any
+//! depth, reports itself to the [`Journaled`] boundary's writer as the value is encoded, so a [`Batch`] collects what
+//! each event and artifact cites in the one pass that writes its bytes. [`Blob`] and [`Text`] are the artifacts of raw
+//! bytes and UTF-8 text.
 //!
 //! A [`Head<K>`] is a named, mutable pointer to an artifact of kind `K`: moving it is the event [`HeadMoved`], made
 //! only from a [`Move<K>`], so a head of one kind never points at another. Each [`Entry`] of the ledger is one event at
@@ -41,7 +42,6 @@ mod boundary;
 mod dispatch;
 mod entry;
 mod fold;
-pub mod framing;
 mod head;
 mod ids;
 mod leaf;
@@ -59,7 +59,7 @@ pub use actor::{
     Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany,
     VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
-pub use batch::{Batch, StageErasedError, StagedArtifact, StagedEvent};
+pub use batch::{BYTES_PER_WRITTEN, Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};
 pub use dispatch::{DispatchOutcome, EntryDispatch};
 pub use entry::{Cause, Entry, KindSchema, Seq};

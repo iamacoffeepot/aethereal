@@ -5,9 +5,9 @@ use crate::Cause;
 use crate::{
     Decision, Entry, EntryPage, ErasedRef, Found, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Stored, Unkept,
     Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
-    VaultPaging, VaultTracing, framing,
+    VaultPaging, VaultTracing,
 };
-use aethereal_data::{Digest, KindId};
+use aethereal_data::{Digest, KindId, frame_bytes};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::vec::Vec;
@@ -53,7 +53,7 @@ impl Holdings {
     /// Keeps `artifact`'s framed bytes under its digest, which it computes, and its schema unless it has it: answers
     /// whether it did not hold it before.
     fn keep(&mut self, schema: KindSchema, payload: &[u8]) -> Kept {
-        let framed = framing::frame(schema.kind_key, schema.kind_id, payload);
+        let framed = frame_bytes(schema.kind_key, schema.kind_id, payload);
         let digest = Digest::of(&framed);
         let fresh = !self.artifacts.contains_key(&digest);
         self.artifacts.entry(digest).or_insert(Stored { kind_key: schema.kind_key, kind_id: schema.kind_id, framed });

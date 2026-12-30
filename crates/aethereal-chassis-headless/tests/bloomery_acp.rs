@@ -19,10 +19,9 @@ use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, AcpTurnTelemetry, Refusal,
     StreamEvent, SubscribeStream, defaults,
 };
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, HeadMoved, Journal,
-    JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Symbol,
+    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
+    HeadMoved, Journal, JournalSettings, Journaled, ReadArtifact, ReadEntries, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_llm::{
     AgentProfileName, BuilderError, MediaRef, MediaType, SessionAnswer, SessionBuilder, SessionCancelled,

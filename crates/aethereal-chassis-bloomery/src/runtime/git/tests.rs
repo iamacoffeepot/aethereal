@@ -4,11 +4,10 @@
 
 use super::GitBridge;
 use aethereal_actor::{Actor, ActorRef, Answered, Declared, Root, Services, Table};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalConfig, ReadArtifact,
-    ReadEntries, Ref, Seq, Symbol, Vault,
+    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal,
+    JournalConfig, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_stage::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteStatus, GitSyncDirection,

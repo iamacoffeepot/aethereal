@@ -12,8 +12,7 @@ use crate::wire::{
     ViewRestoreReply, ViewSnapshotReply,
 };
 use crate::{ReactorRun, ViewName, ViewRun};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{Entry, Seq};
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Entry, Seq};
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use alloc::vec::Vec;
 

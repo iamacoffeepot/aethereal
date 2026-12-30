@@ -6,12 +6,12 @@ use aethereal_actor::Answered;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Causes, EntriesRead, Entry, GetHead, Head, HeadBinding, HeadIs,
     Heads, Journal, JournalSettings, JournalSync, Journaled, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref,
-    SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text, framing,
+    SchemaRead, Seq, Stage, StagePayload, Staged, Symbol, Text,
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{
-    Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, from_bytes, text,
-    to_bytes,
+    Budget, Digest, Encode, FieldBytes, Kind, KindId, NamedFields, NamedSchema, Plain, Schema, framed_digest,
+    from_bytes, text, to_bytes,
 };
 use aethereal_substrate::Host;
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -285,7 +285,7 @@ fn what_is_kept_is_read_back_after_a_restart() -> Result<(), Unheard> {
     assert_eq!(artifact(&mut harness, staged_blob.digest())?, found(&Blob(b"raw".to_vec())));
     assert_eq!(artifact(&mut harness, staged_text.digest())?, found(&Text(text!("text"))));
     assert_eq!(artifact(&mut harness, blob.digest())?, found(&Blob(b"bytes".to_vec())));
-    let notes = framing::address(Text::KEY, KindId::of::<Text>(), &to_bytes(&Text(text!("notes")))?);
+    let notes = framed_digest(Text::KEY, KindId::of::<Text>(), &to_bytes(&Text(text!("notes")))?);
     assert_eq!(
         artifact(&mut harness, report.digest())?,
         found(&Report { blob, notes: vec![reference::<Text>(notes)] })

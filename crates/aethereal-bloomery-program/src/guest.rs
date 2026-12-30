@@ -8,7 +8,7 @@
 use crate::Program;
 use crate::section::Declared;
 use crate::{ResumeInput, Run, StartRequest, Step};
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use alloc::vec::Vec;
 

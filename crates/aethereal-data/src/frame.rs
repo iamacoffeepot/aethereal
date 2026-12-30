@@ -9,8 +9,12 @@
 //! The key names the kind and the id its layout (ADR-0006), so a reader with only the bytes tells a blob of another
 //! kind, [`FrameError::WrongKind`], from one of its own kind under another layout, [`FrameError::OutdatedLayout`].
 //! [`peek_kind`] reads the head alone.
+//!
+//! A blob named by its content is named by [`framed_digest`], the [`Digest`] of the whole blob. The head binds the
+//! kind's name and layout into it, so two kinds whose payloads happen to match are two blobs, and [`verify_framed`]
+//! checks both the digest and the kind of a blob from its bytes alone.
 
-use crate::{Budget, DecodeError, EncodeError, Kind, KindId, KindKey, Plain, from_bytes, to_bytes};
+use crate::{Budget, DecodeError, Digest, EncodeError, Kind, KindId, KindKey, Plain, from_bytes, to_bytes};
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -58,6 +62,12 @@ pub fn frame_bytes(kind_key: KindKey, kind_id: KindId, payload: &[u8]) -> Vec<u8
     framed
 }
 
+/// The digest that names the blob [`frame_bytes`] makes of `payload`: that of its head and payload together.
+#[must_use]
+pub fn framed_digest(kind_key: KindKey, kind_id: KindId, payload: &[u8]) -> Digest {
+    Digest::of(&frame_bytes(kind_key, kind_id, payload))
+}
+
 /// The blob that holds `value`: its kind, then its plain bytes.
 ///
 /// # Errors
@@ -97,6 +107,24 @@ pub fn unframe_bytes(framed: &[u8], expected_key: KindKey, expected_id: KindId) 
 /// As [`unframe_bytes`].
 pub fn unframe_kind<K: Kind>(framed: &[u8]) -> Result<&[u8], FrameError> {
     unframe_bytes(framed, K::KEY, KindId::of::<K>())
+}
+
+/// The payload of the blob `framed`, once its digest is `digest` and its head is that of `kind_key` and `kind_id`.
+///
+/// The digest is checked first: bytes whose digest is right were written as they are, so a head that is short or names
+/// another kind is the caller's expectation that is wrong, not the bytes.
+///
+/// # Errors
+///
+/// [`VerifyError::DigestMismatch`] when the bytes are not those `digest` names, and [`VerifyError::Frame`] as
+/// [`unframe_bytes`].
+pub fn verify_framed(framed: &[u8], digest: Digest, kind_key: KindKey, kind_id: KindId) -> Result<&[u8], VerifyError> {
+    let actual = Digest::of(framed);
+    if actual != digest {
+        return Err(VerifyError::DigestMismatch { expected: digest, actual });
+    }
+
+    Ok(unframe_bytes(framed, kind_key, kind_id)?)
 }
 
 /// The value the blob `framed` holds; what it allocates is charged to `budget`.
@@ -175,6 +203,39 @@ impl Error for FrameError {}
 impl From<DecodeError> for FrameError {
     fn from(error: DecodeError) -> Self {
         Self::Decode(error)
+    }
+}
+
+/// Why a framed blob is not the one its digest and kind were expected to name (ADR-0063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    /// The bytes' digest is not the one expected: they were changed, or are another blob's.
+    DigestMismatch {
+        /// The digest expected.
+        expected: Digest,
+        /// The digest of the bytes.
+        actual: Digest,
+    },
+    /// The bytes are those the digest names, and are not framed as the kind expected.
+    Frame(FrameError),
+}
+
+impl fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DigestMismatch { expected, actual } => {
+                write!(f, "typed blob: digest is {actual}, expected {expected}")
+            }
+            Self::Frame(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for VerifyError {}
+
+impl From<FrameError> for VerifyError {
+    fn from(error: FrameError) -> Self {
+        Self::Frame(error)
     }
 }
 
@@ -264,5 +325,55 @@ mod tests {
         let framed = to_framed_bytes(&note()).unwrap_or_default();
         let read = from_framed_bytes::<Note>(&framed, &mut Budget::new(1));
         assert_eq!(read, Err(FrameError::Decode(DecodeError::BudgetExceeded { requested: 2, remaining: 1 })));
+    }
+
+    #[test]
+    fn a_digest_names_the_kind_with_the_payload() {
+        // Catches a digest of the payload alone, under which two kinds of one layout share a name, and one that is not
+        // the digest of the blob as it is kept.
+        let payload = to_bytes(&note()).unwrap_or_default();
+        let digest = framed_digest(Note::KEY, KindId::of::<Note>(), &payload);
+        assert_eq!(digest, Digest::of(&to_framed_bytes(&note()).unwrap_or_default()));
+        assert_ne!(digest, framed_digest(Rest::KEY, KindId::of::<Rest>(), &payload));
+    }
+
+    #[test]
+    fn verify_returns_the_payload_of_the_expected_blob() {
+        // Catches a verifier that hands back the head with the payload, or refuses bytes that are right.
+        let framed = to_framed_bytes(&OlderNote { pitch: 7 }).unwrap_or_default();
+        let verified = verify_framed(&framed, Digest::of(&framed), OlderNote::KEY, KindId::of::<OlderNote>());
+        assert_eq!(verified, Ok(&[7, 0, 0, 0][..]));
+    }
+
+    #[test]
+    fn verify_refuses_changed_bytes_before_it_reads_their_head() {
+        // Catches a verifier that trusts the head without hashing what follows it, and one that reads the head first
+        // and reports damage to it as another kind.
+        let framed = to_framed_bytes(&note()).unwrap_or_default();
+        let digest = Digest::of(&framed);
+        for position in [0, KIND_PREFIX_BYTES] {
+            let mut changed = framed.clone();
+            changed[position] ^= 1;
+            let mismatch = VerifyError::DigestMismatch { expected: digest, actual: Digest::of(&changed) };
+            assert_eq!(verify_framed(&changed, digest, Note::KEY, KindId::of::<Note>()), Err(mismatch));
+        }
+    }
+
+    #[test]
+    fn verify_refuses_another_kind_and_another_layout_of_the_same_one() {
+        // Catches a verifier that checks the digest and never the kind the caller expects to read the payload as, or
+        // that checks its key and id against each other's place.
+        let framed = to_framed_bytes(&note()).unwrap_or_default();
+        let digest = Digest::of(&framed);
+        let wrong = FrameError::WrongKind { expected: Rest::KEY, found: Note::KEY };
+        assert_eq!(verify_framed(&framed, digest, Rest::KEY, KindId::of::<Rest>()), Err(VerifyError::Frame(wrong)));
+
+        let outdated = FrameError::OutdatedLayout {
+            kind: Note::KEY,
+            expected: KindId::of::<OlderNote>(),
+            found: KindId::of::<Note>(),
+        };
+        let older = verify_framed(&framed, digest, OlderNote::KEY, KindId::of::<OlderNote>());
+        assert_eq!(older, Err(VerifyError::Frame(outdated)));
     }
 }

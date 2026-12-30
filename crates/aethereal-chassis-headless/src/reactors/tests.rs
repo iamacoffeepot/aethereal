@@ -6,8 +6,7 @@ use super::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
 use crate::wasm::handmade::{self, Function};
 use crate::wasm::{Origin, Scratch};
 use aethereal_actor::Uncancellable;
-use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{Batch, Cause, Entry, Journaled, Seq};
+use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Batch, Cause, Entry, Journaled, Seq};
 use aethereal_bloomery_program::decode;
 use aethereal_bloomery_reactor::section::{reactor, view};
 use aethereal_bloomery_reactor::{

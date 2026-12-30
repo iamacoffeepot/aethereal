@@ -1,9 +1,9 @@
 //! The jobs that read one or many artifacts, checking their bytes as they do (ADR-0063).
 
 use crate::actor::vault::{Found, Stored};
-use crate::{ArtifactRead, ArtifactsRead, Vault, framing};
+use crate::{ArtifactRead, ArtifactsRead, Vault};
 use aethereal_actor::{Fault, Job, Runner, Running};
-use aethereal_data::{Digest, Plain};
+use aethereal_data::{Digest, Plain, verify_framed};
 use alloc::vec::Vec;
 
 /// Reads the artifact `digest` names from the host's vault, checks its framed bytes against `digest` and the kind the
@@ -88,7 +88,7 @@ impl Job for FetchMany {
 
 /// Verifies `stored` against `digest` and puts its verified payload as a blob.
 fn verify_and_put(digest: Digest, Stored { kind_key, kind_id, framed }: Stored, job: &mut Running) -> ArtifactRead {
-    let Ok(payload) = framing::verify(&framed, digest, kind_key, kind_id) else {
+    let Ok(payload) = verify_framed(&framed, digest, kind_key, kind_id) else {
         return ArtifactRead::Corrupt;
     };
 
