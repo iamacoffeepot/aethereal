@@ -70,7 +70,7 @@ impl EngineStatsTool {
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn engine_stats(&mut self, read: ReadEngineStats, turn: &mut Turn<'_, Self>) -> Result<EngineFigures, ToolError> {
+    fn engine_stats(read: ReadEngineStats, turn: &mut Turn<'_, Self>) -> Result<EngineFigures, ToolError> {
         let EngineStats::Read(figures) = turn.engine_stats() else {
             return Err(ToolError::refused(text!(
                 "`{}` runs where no engine's figures are read",

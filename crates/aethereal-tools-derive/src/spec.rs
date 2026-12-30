@@ -85,23 +85,18 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         LitStr::new(&snake, ident.span())
     });
 
-    let doc_lit = match attrs.doc {
-        Some(doc) => doc,
-        None => {
-            let doc = extract_doc(&input.attrs).ok_or_else(|| {
-                syn::Error::new(
-                    input.ident.span(),
-                    "`#[derive(ToolSpec)]` requires a `///` doc comment or `#[tool(doc = \"...\")]`",
-                )
-            })?;
-            LitStr::new(&doc, input.span())
-        }
-    };
+    let written_doc = attrs.doc.or_else(|| {
+        let doc = extract_doc(&input.attrs)?;
+        Some(LitStr::new(&doc, input.span()))
+    });
+    let doc_lit = written_doc.ok_or_else(|| {
+        syn::Error::new(
+            input.ident.span(),
+            "`#[derive(ToolSpec)]` requires a `///` doc comment or `#[tool(doc = \"...\")]`",
+        )
+    })?;
 
-    let input_ty = match attrs.input {
-        Some(ty) => quote!(#ty),
-        None => quote!(Self),
-    };
+    let input_ty = attrs.input.map_or_else(|| quote!(Self), |ty| quote!(#ty));
 
     Ok(quote! {
         impl #impl_generics ::aethereal_tools::ToolSpec for #ident #ty_generics #where_clause {

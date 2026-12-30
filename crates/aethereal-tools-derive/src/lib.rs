@@ -41,5 +41,5 @@ pub fn derive_tool_spec(input: TokenStream) -> TokenStream {
 pub fn tools(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as tools::BlockArgs);
     let item = parse_macro_input!(item as ItemImpl);
-    tools::expand(args, item).unwrap_or_else(syn::Error::into_compile_error).into()
+    tools::expand(&args, item).unwrap_or_else(syn::Error::into_compile_error).into()
 }

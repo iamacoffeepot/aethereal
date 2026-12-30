@@ -68,7 +68,7 @@ impl DescribeHubTool {
     }
 
     #[tool(spec)]
-    fn describe_hub(&self, _: DescribeHub) -> HubBuild {
+    fn describe_hub(_: DescribeHub) -> HubBuild {
         HubBuild { source: Source::built(), link_revision: REVISION }
     }
 }

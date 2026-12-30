@@ -249,7 +249,7 @@ impl LogsTool {
 
     /// Answers `actor_logs` by writing directly into a pre-sized turn buffer.
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn actor_logs(&mut self, read: ReadLog, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
+    fn actor_logs(read: ReadLog, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
         let since = read.since.unwrap_or(0);
         let filter = read.filter();
         let planned = plan(turn.logged(&read.actor).since(since), &filter);
@@ -267,7 +267,7 @@ impl LogsTool {
 
     /// Answers `read_recent`: what every actor logged from the step its input names on (ADR-0053).
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn read_recent(&mut self, read: ReadRecent, turn: &mut Turn<'_, Self>) -> RecentLog {
+    fn read_recent(read: ReadRecent, turn: &mut Turn<'_, Self>) -> RecentLog {
         recent_answered(turn.recent(read.since.unwrap_or(0)), &read.filter())
     }
 }
