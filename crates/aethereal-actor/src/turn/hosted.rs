@@ -1,6 +1,6 @@
 //! A turn a host runs for an actor whose code runs where the engine cannot see it: a guest (ADR-0015).
 
-use super::{Closing, Owing, Replying, Seat, Stood, Turning, Why};
+use super::{Closing, Interrupt, Owing, Replying, Seat, Stood, Turning, Why};
 use crate::records::Staging;
 use crate::resource::{Reach, Resources};
 use crate::{
@@ -336,10 +336,13 @@ impl<'a> Hosted<'a> {
         // A reply or an answer to a held request goes to its asker, which is handed it as what became of its request:
         // the engine checks its kind against the request, and not against what the asker lists (ADR-0017). Any other
         // send is of a kind its receiver lists, as a native send's build checks (ADR-0059). An actor the table no
-        // longer holds has ended, and its mail is dropped where it would be handed over.
+        // longer holds has ended, and its mail is dropped where it would be handed over. No receiver lists an
+        // interrupt, as a blocking actor's stand-in reads it in its code's place (ADR-0072).
         let answers = matches!(request, Request::Replies | Request::Answers { .. });
-        let lists = answers || self.seat.declared_at(to.id).is_none_or(|receiver| receiver.lists(kind));
-        if !lists {
+        let takes =
+            |receiver: DeclaredRef| receiver.lists(kind) || self.interrupts(by, kind, &request, receiver.is_blocking());
+        let is_taken = answers || self.receiver(to.id).is_none_or(takes);
+        if !is_taken {
             return Err(FalseSend);
         }
         // Most mail refers to no blob, and is written with nothing kept beside it.
@@ -375,6 +378,23 @@ impl<'a> Hosted<'a> {
         };
 
         Ok(())
+    }
+
+    /// Whether the mail of `kind` that `by` sends, which is to a request what `request` says, is an interrupt a native
+    /// turn could have sent, to a receiver that is blocking or not: a tell from the actor's own turn of an item, of a
+    /// sync type, to a blocking actor, as [`Turn::interrupt`](crate::Doing::interrupt) builds for no other. Whether the
+    /// sender is the receiver's parent is the receiver's stand-in's to read, as it is natively: it drops an interrupt
+    /// from any other actor with a warning (ADR-0072). Kept out of line, as only mail its receiver does not list is
+    /// asked of.
+    #[cold]
+    #[inline(never)]
+    fn interrupts(&self, by: Seated, kind: KindId, request: &Request, is_to_blocking: bool) -> bool {
+        let is_interrupt = kind == KindId::of::<Interrupt>();
+        let is_tell = matches!(request, Request::Not);
+        let is_own_turn = by == self.seat.me && matches!(self.source, Source::Item(_));
+        let is_sync = !self.seat.declared.is_blocking();
+
+        is_interrupt && is_tell && is_own_turn && is_sync && is_to_blocking
     }
 
     /// Holds the guest to `claim`, what its code claims it did with a resource in this turn, or in the `begin` of a
@@ -935,6 +955,12 @@ impl<'a> Hosted<'a> {
         let spawned = || self.spawned.iter().find(|child| child.me.id == id).map(|child| child.declared.clone());
 
         self.seat.declared_here(id).or_else(spawned)
+    }
+
+    /// What the type of the actor `id` stands for declares, for a send to it: as [`Self::declared_here`] holds it, or
+    /// as the table does. Nothing when it has ended.
+    fn receiver(&self, id: ActorId) -> Option<DeclaredRef> {
+        self.declared_here(id).or_else(|| self.seat.table.declared(id))
     }
 
     /// Asks the engine to answer the item this turn handles `Unreadable` when it is a request, and otherwise to drop

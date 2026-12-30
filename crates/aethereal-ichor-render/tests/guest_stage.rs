@@ -3,9 +3,9 @@
 
 use aethereal_actor::{ActorRef, Answered, Prepare, Render, Tick};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::text;
+use aethereal_data::{text, to_bytes};
 use aethereal_guest_ichor_stage::{Depart, FindStage, Showman, StageFound};
-use aethereal_ichor_mesh::{BakerConfig, Pace};
+use aethereal_ichor_mesh::{Bake, BakeRefused, Baked, Baker, BakerConfig, Detail, Pace};
 use aethereal_ichor_render::desk::{Easel, HEIGHT, Picture, Studio, WIDTH, draws};
 use aethereal_ichor_render::{
     BakerSource, Close, Enter, Entered, EntityId, Look, Material, Medium, OutputTexture, Replace, Replaced, Stage,
@@ -19,11 +19,12 @@ use aethereal_math::Vec3;
 use aethereal_render::Renderer;
 use aethereal_render::frame::Size;
 use aethereal_render::texture::{TextureFormat, TextureId};
-use aethereal_substrate::Host;
-use aethereal_substrate::harness::{Steps, Turned, Unheard};
+use aethereal_substrate::harness::{Asked, Bench, Harness, Steps, Turned, Unheard};
+use aethereal_substrate::{Engine, Host};
 use aethereal_window::Windows;
 use core::time::Duration;
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// The guest the build script built.
@@ -214,6 +215,43 @@ fn a_guests_stage_ends_with_the_actor_that_showed_it() -> Result<(), Unheard> {
     turns.extend(studio.turned());
 
     assert_eq!(living(&mut studio, &turns), BTreeSet::new());
+
+    Ok(())
+}
+
+/// Asks `baker` for the egg's meshes, each for the same asker, so that a newer one takes the place of the last.
+fn bake(harness: &mut Harness<Bench>, baker: ActorRef<Baker>) -> Result<Asked<Baked>, Unheard> {
+    let form = harness.put(to_bytes(&egg())?)?;
+    harness.ask(baker, &Bake { form, sculpts: Vec::new(), detail: Detail { cell_meters: 0.05, halvings: 1 } })
+}
+
+#[test]
+fn a_guests_baker_told_to_bake_anew_interrupts_its_worker_and_bakes_on() -> Result<(), Unheard> {
+    // Catches a guest's baker brought down as it interrupts the worker of a bake that a newer one takes the place of,
+    // as one is by a viewer that picks another character while the last still bakes: every bake after it is unanswered.
+    let engine = Engine::new(NonZeroUsize::MIN, 1024, 1 << 20, 1 << 24, 0);
+    let mut engine = engine.with_cycle::<(Tick, Render)>().with_guests(Arc::new(Runtime::default())).ready();
+    let Ok(code) = engine.put_code(GUEST.to_vec()) else {
+        panic!("the guest is fit to run");
+    };
+    engine.add_root_from::<Baker>(&code, &(), &BakerConfig { pace: Pace::Eager, slab_cells: 512 })?;
+    let mut harness = Harness::bare(engine)?;
+    let baker = harness.root::<Baker>();
+
+    let first = bake(&mut harness, baker)?;
+    harness.settle();
+    let away = harness.host().engine().blocking_in_flight().len();
+    let second = bake(&mut harness, baker)?;
+    harness.settle();
+    let third = bake(&mut harness, baker)?;
+    harness.settle_blocking();
+
+    assert_eq!(away, 1, "the first bake's slab is in flight as the second is asked for");
+    for replaced in [first, second] {
+        assert_eq!(harness.answer(replaced)?, Answered::Yes(Baked::Refused(BakeRefused::Interrupted)));
+    }
+    let made = harness.answer(third)?;
+    assert!(matches!(made, Answered::Yes(Baked::Made(_))), "the last bake is made: {made:?}");
 
     Ok(())
 }

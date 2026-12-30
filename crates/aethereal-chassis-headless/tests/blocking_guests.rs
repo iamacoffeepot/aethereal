@@ -4,7 +4,8 @@
 //! between its turns, its publish's group waiting while one is in flight (ADR-0054).
 //!
 //! The echo guest makes the blocking actors: a grinder, which sums rounds and spins for good when told to, a hasty
-//! grinder whose type sets a deadline, and a turncoat, sync in the echo's first build and blocking in its second.
+//! grinder whose type sets a deadline, a warden, the sync parent of a grinder, and a turncoat, sync in the echo's first
+//! build and blocking in its second.
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{
@@ -246,6 +247,74 @@ fn an_engine_dropped_while_a_guest_spins_stops_it_and_its_host_goes() -> Result<
 
     drop(harness);
 
+    Ok(())
+}
+
+/// The grinder `warden` stood up beneath itself, as it answers when it is asked.
+fn guarded<H: Steps>(
+    harness: &mut Harness<H>,
+    warden: ActorRef<echo::Warden>,
+) -> Result<ActorRef<echo::Grinder>, Unheard> {
+    let asked = harness.ask(warden, &echo::FindGrinder)?;
+    match harness.answer(asked)? {
+        Answered::Yes(echo::Guarded { grinder }) => Ok(grinder),
+        Answered::No(why) => panic!("the warden lives, and answers: {why:?}"),
+    }
+}
+
+#[test]
+fn a_guest_that_interrupts_its_blocking_child_ends_it_and_lives_on() -> Result<(), Unheard> {
+    // Catches a guest's `turn.interrupt` its host refuses as mail the child does not list, which ends the guest and
+    // everything it was asked; one let through that stops nothing, so the child spins on and holds the crew's one
+    // thread; and a guest ended as it interrupts a child that has ended already.
+    let (mut engine, code) = engine_with_echo()?;
+    engine.add_root_from::<echo::Warden>(&code, &(), &echo::GrinderConfig)?;
+    engine.add_root_from::<echo::Grinder>(&code, &(), &echo::GrinderConfig)?;
+    let mut harness = on_the_crew(engine)?;
+    let (warden, sibling) = (harness.root::<echo::Warden>(), harness.root::<echo::Grinder>());
+    let grinder = guarded(&mut harness, warden)?;
+    let spun = harness.ask(grinder, &echo::Spin)?;
+    in_flight(&mut harness, grinder)?;
+
+    harness.tell(warden, &echo::Halt { grinder })?;
+    let spun = harness.answer(spun)?;
+    let freed = harness.ask(sibling, &echo::Grind { rounds: 6 })?;
+    let freed = harness.answer(freed)?;
+    harness.tell(warden, &echo::Halt { grinder })?;
+    let still_guarded = guarded(&mut harness, warden)?;
+
+    assert!(matches!(spun, Answered::No(Unanswered::Ended)), "the request in flight is answered as ended");
+    let ground = echo::Ground { version: 1, grinds: 1, rounds: 6, cancelled: false };
+    assert_eq!(freed, Answered::Yes(ground), "the crew's one thread is free for the next blocking turn");
+    assert_eq!(still_guarded.seated(), grinder.seated(), "the warden is the one that stood the grinder up");
+    Ok(())
+}
+
+#[test]
+fn a_guest_that_interrupts_a_blocking_actor_not_its_child_stops_nothing_and_lives_on() -> Result<(), Unheard> {
+    // Catches a guest that stops another actor's child, which only its parent may; and one ended for asking, where a
+    // native actor's ask is dropped with a warning (ADR-0072).
+    let (mut engine, code) = engine_with_echo()?;
+    engine.add_root_from::<echo::Warden>(&code, &(), &echo::GrinderConfig)?;
+    engine.add_root_from::<echo::Grinder>(&code, &(), &echo::GrinderConfig)?;
+    let mut harness = Harness::bare(engine)?;
+    let (warden, stranger) = (harness.root::<echo::Warden>(), harness.root::<echo::Grinder>());
+    let own = guarded(&mut harness, warden)?;
+    let away = harness.ask(stranger, &echo::Grind { rounds: 8 })?;
+    harness.settle();
+
+    harness.tell(warden, &echo::Halt { grinder: stranger })?;
+    harness.settle();
+    let cancelled: Vec<bool> =
+        harness.host().engine().blocking_in_flight().iter().map(|flight| flight.cancelled).collect();
+    harness.settle_blocking();
+    let ground = harness.answer(away)?;
+    let still_guarded = guarded(&mut harness, warden)?;
+
+    assert_eq!(cancelled, [false], "a stranger's interrupt stops nothing");
+    let expected = echo::Ground { version: 1, grinds: 1, rounds: 8, cancelled: false };
+    assert_eq!(ground, Answered::Yes(expected), "its turn in flight answers");
+    assert_eq!(still_guarded.seated(), own.seated(), "the warden lives on");
     Ok(())
 }
 
