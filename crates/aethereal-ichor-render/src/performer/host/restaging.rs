@@ -1,8 +1,8 @@
 //! How a performer moves to another frame: a placement joins the frame it was made for (ADR-0023), so all of them are
 //! made again beside those that are drawn, and stand in their place in one turn (ICDR-0004).
 
-use super::state::{Act, Hanging, Moving, Next, Sewn, Stitch, Telling};
-use super::{Advance, Cue, Performer, Piece, Restage, Restaged, Sewing};
+use crate::performer::state::{Act, Hanging, Moving, Next, Sewn, Stitch, Telling};
+use crate::performer::{Advance, Cue, Performer, Piece, Restage, Restaged, Sewing};
 use crate::stage::Studio;
 use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_render::Renderer;

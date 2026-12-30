@@ -1,63 +1,41 @@
 //! The root that owns a picture (ICDR-0001, ICDR-0004).
 
 #[cfg(feature = "host")]
-mod block;
-#[cfg(feature = "host")]
-mod clock;
-#[cfg(feature = "host")]
 mod host;
-#[cfg(feature = "host")]
-mod making;
-#[cfg(feature = "host")]
-mod resizing;
-#[cfg(feature = "host")]
-mod scene;
 mod state;
 mod target;
 
 #[cfg(feature = "host")]
-pub use block::Block;
-#[cfg(feature = "host")]
-pub use making::picked;
+pub use host::{Block, picked};
 #[cfg(all(test, feature = "host"))]
-pub use making::{Effects, casts_frame, main_frame};
-#[cfg(all(test, feature = "host"))]
-pub use scene::air_block;
-
+pub use host::{Effects, air_block, casts_frame, main_frame};
 pub use state::Studio;
 pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 
-#[cfg(feature = "host")]
-use crate::Performer;
 use crate::performer::{Footprint, GroundLaid};
-#[cfg(feature = "host")]
-use crate::performer::{Performed, Restaged};
 use crate::{
     Direct, Enter, Entered, EntityLights, Grounded, Leave, Left, Look, Mount, Replace, Replaced, SetGround, SetMood,
     SetTimeScale, SetWind, Share, Shared, StepStage, StorybookMood,
 };
-#[cfg(feature = "host")]
-use aethereal_actor::{Answered, Beginning, Fault, Prepare, Tick, Turn};
 use aethereal_actor::{Reply, actor};
 use aethereal_data::{Bound, Plain};
-#[cfg(feature = "host")]
-use aethereal_render::Renderer;
-#[cfg(feature = "host")]
-use aethereal_render::effect::Effected;
 use aethereal_render::frame::Size;
-#[cfg(feature = "host")]
-use aethereal_render::frame::{Framed, Shaped};
-#[cfg(feature = "host")]
-use aethereal_render::program::Programmed;
-#[cfg(feature = "host")]
-use aethereal_render::storage::Stored;
 use aethereal_render::texture::TextureFormat;
-#[cfg(feature = "host")]
-use aethereal_render::uniforms::Uniformed;
 use aethereal_window::Event;
-#[cfg(feature = "host")]
-use aethereal_window::Window;
 use state::{Act, Clock, Scene};
+#[cfg(feature = "host")]
+use {
+    crate::Performer,
+    crate::performer::{Performed, Restaged},
+    aethereal_actor::{Answered, Beginning, Fault, Prepare, Tick, Turn},
+    aethereal_render::Renderer,
+    aethereal_render::effect::Effected,
+    aethereal_render::frame::{Framed, Shaped},
+    aethereal_render::program::Programmed,
+    aethereal_render::storage::Stored,
+    aethereal_render::uniforms::Uniformed,
+    aethereal_window::Window,
+};
 
 /// What [`Stage`] begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]

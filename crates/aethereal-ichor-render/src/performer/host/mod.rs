@@ -1,4 +1,14 @@
-use super::part::{Baking, read, terrain};
+//! What runs a performer.
+
+mod fineness;
+mod fitting;
+mod lens;
+mod part;
+mod restaging;
+
+pub use lens::Lens;
+pub use part::MOST_ADVANCED_NANOS;
+
 use super::state::{Act, Fitting, Hanging, Next, Sewn, Stitch, Underfoot, Wardrobe};
 use super::{
     Advance, Floor, Footprint, GroundLaid, Perform, Performed, Performer, PerformerConfig, Piece, Role, Sewing, Vantage,
@@ -16,6 +26,7 @@ use aethereal_render::storage::Stored;
 use aethereal_render::uniforms::Uniformed;
 use core::fmt::Debug;
 use core::mem;
+use part::{Baking, read, terrain};
 
 impl Ground for Underfoot {
     fn under(&self, foot: Vec3) -> Footing {

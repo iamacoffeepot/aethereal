@@ -1,9 +1,9 @@
 //! The stage's frames, effects, and programs, asked for as it begins (ICDR-0001: What is drawn, in order).
 
 use super::scene::{AIR_BYTES, CASTS_SIDE, LIGHTS_BYTES, SCENE_BYTES};
-use super::state::{Made, Rigging, Studio};
-use super::target::Screen;
-use super::{Fixture, Stage, StageTarget};
+use crate::stage::state::{Made, Rigging, Studio};
+use crate::stage::target::Screen;
+use crate::stage::{Fixture, Stage, StageTarget};
 use crate::{
     Casts, Census, Compose, Glare, Glow, GlowAcross, GlowAcrossWide, GlowDown, Halo, Inked, SoftenAcross, SoftenDown,
     Surfaces, Veils, layout, shaders,

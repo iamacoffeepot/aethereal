@@ -1,45 +1,30 @@
 //! What draws one entity, or the ground (ICDR-0001, ICDR-0004).
 
 #[cfg(feature = "host")]
-mod fineness;
-#[cfg(feature = "host")]
-mod fitting;
-#[cfg(feature = "host")]
 mod host;
-#[cfg(feature = "host")]
-mod lens;
-#[cfg(feature = "host")]
-mod part;
-#[cfg(feature = "host")]
-mod restaging;
 mod state;
+
+#[cfg(feature = "host")]
+pub use host::{Lens, MOST_ADVANCED_NANOS};
 
 use crate::stage::{Screen, Studio};
 use crate::{CharacterRefused, EntityId, Material, Stage};
-#[cfg(feature = "host")]
-use aethereal_actor::{Answered, Beginning, Fault, Turn};
 use aethereal_actor::{Bytes, Reply, actor};
 use aethereal_data::{Bound, Plain};
-#[cfg(feature = "host")]
-use aethereal_ichor_mesh::{Baked, Baker};
 use aethereal_ichor_rig::{Contact, Intent};
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_math::{Aabb, Vec3};
-#[cfg(feature = "host")]
-use aethereal_render::Renderer;
-#[cfg(feature = "host")]
-use aethereal_render::mesh::Meshed;
-#[cfg(feature = "host")]
-use aethereal_render::placement::Placed;
-#[cfg(feature = "host")]
-use aethereal_render::storage::Stored;
-#[cfg(feature = "host")]
-use aethereal_render::uniforms::Uniformed;
-#[cfg(feature = "host")]
-pub use lens::Lens;
-#[cfg(feature = "host")]
-pub use part::MOST_ADVANCED_NANOS;
 use state::{Act, Hanging, Next, Underfoot};
+#[cfg(feature = "host")]
+use {
+    aethereal_actor::{Answered, Beginning, Fault, Turn},
+    aethereal_ichor_mesh::{Baked, Baker},
+    aethereal_render::Renderer,
+    aethereal_render::mesh::Meshed,
+    aethereal_render::placement::Placed,
+    aethereal_render::storage::Stored,
+    aethereal_render::uniforms::Uniformed,
+};
 
 /// What a [`Performer`] begins with.
 #[derive(Debug, Clone, PartialEq, Bound)]

@@ -1,7 +1,7 @@
 //! Which of its levels each part is drawn at (ICDR-0004).
 
-use super::Vantage;
-use super::state::Cut;
+use crate::performer::Vantage;
+use crate::performer::state::Cut;
 use aethereal_ichor_mesh::BakedLevel;
 use aethereal_ichor_rig::Posed;
 use aethereal_math::{Aabb, Vec3};

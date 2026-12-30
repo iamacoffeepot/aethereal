@@ -1,10 +1,10 @@
 //! What a frame is lit and seen by, and the bytes the shaders read it as.
 
 use super::Block;
-use super::state::{Scene, Trail, Turning};
 use crate::light::{MOST_LIGHTS, MOST_SOLES};
 use crate::mood::Palette;
 use crate::performer::{Footprint, Vantage};
+use crate::stage::state::{Scene, Trail, Turning};
 use crate::{EntityId, EntityLights, LocalLight, Look, Mount, SetMood, StorybookMood};
 use aethereal_ichor_rig::{Air, Contact, GUST_WAVES, MOST_WAKES, WAKE_REACH_METERS, Wake, Wind};
 use aethereal_math::{Aabb, Mat4, Quat, Vec3};

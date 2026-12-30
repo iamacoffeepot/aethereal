@@ -128,10 +128,12 @@ impl Likeness {
         hair: Mane { own_hue: 0.0, brow_hue: 0.0, dove: 0.0, snow: 0.0 },
         tattoo: [Wash::NONE; MOST_WASHES],
     };
+}
 
+#[cfg(feature = "host")]
+impl Likeness {
     /// Whether the shaders can paint by it: every number finite, every share from 0 to 1, and nothing that is divided
     /// by at 0 or below it.
-    #[cfg(feature = "host")]
     pub fn is_sound(&self) -> bool {
         let Self { canvas, face, skin, hair, tattoo } = self;
         let shares = [skin.told, skin.blush, skin.groove_light, skin.bloom, skin.moles];
@@ -144,7 +146,6 @@ impl Likeness {
     }
 
     /// Its numbers as the shaders' `Likeness` is laid out: four to a vector.
-    #[cfg(feature = "host")]
     fn numbers(&self) -> Vec<f32> {
         let Self { canvas, face, skin, hair, tattoo } = self;
         let mut numbers = Vec::from(canvas.foot.to_array());
@@ -164,7 +165,6 @@ impl Likeness {
         numbers
     }
 
-    #[cfg(feature = "host")]
     pub fn write(&self, block: &mut Block) {
         block.floats(&self.numbers());
     }
