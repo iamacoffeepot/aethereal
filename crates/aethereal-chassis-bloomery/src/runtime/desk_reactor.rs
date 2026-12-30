@@ -2626,6 +2626,7 @@ fn desk_requested_remote_user_stage_pin_resolves_remote_guest_crate_rather_than_
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one agent session followed from its creation to the writes it is refused")]
 fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_foreign_writes() {
     use aethereal_bloomery_journal::{ProjectId, StageId};
     use aethereal_bloomery_llm::{AgentProfileName, FieldName, SessionOpened, SlotDecl, SlotName};
@@ -2760,8 +2761,7 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
         };
         assert!(
             fault.as_str().contains("this agent owns only `branch/desk-agent-9`"),
-            "unexpected refusal message for `{forbidden}`: {}",
-            fault
+            "unexpected refusal message for `{forbidden}`: {fault}"
         );
     }
 
@@ -2782,7 +2782,6 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
     };
     assert!(
         link_fault.as_str().contains("spawn another agent for a separate branch"),
-        "unexpected create_branch refusal: {}",
-        link_fault
+        "unexpected create_branch refusal: {link_fault}"
     );
 }

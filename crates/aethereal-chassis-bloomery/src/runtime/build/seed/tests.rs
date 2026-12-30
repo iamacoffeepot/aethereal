@@ -271,7 +271,7 @@ impl PackedBase {
 }
 
 /// The `[abi]` table `cargo xtask pack-sabi-base` writes for `abi` (a test oracle of its text).
-fn abi_table(abi: &AbiStamp) -> String {
+fn abi_table(abi: AbiStamp) -> String {
     format!("[abi]\nguest_abi_hash = \"0x{:016x}\"\n", abi.guest_abi_hash)
 }
 
@@ -287,11 +287,11 @@ fn standalone_freshness_passes_a_bundle_of_this_abi_and_refuses_one_whose_hash_d
     // Catches a launch with no source directory checking nothing, a hash cut short at either end before it is compared,
     // and a report that gives the bundle's hash as the host's.
     let host = AbiStamp::HOST;
-    let mut base = PackedBase::new("standalone").with_sidecar(&abi_table(&host));
+    let mut base = PackedBase::new("standalone").with_sidecar(&abi_table(host));
     assert_eq!(check_base_freshness(&base.bundle(), None), Some(BaseFreshness::Fresh));
 
     for abi in other_abis() {
-        base = base.with_sidecar(&abi_table(&abi));
+        base = base.with_sidecar(&abi_table(abi));
         let checked = check_base_freshness(&base.bundle(), None);
         assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }));
     }
@@ -335,11 +335,11 @@ fn freshness_with_a_source_directory_checks_the_abi_before_the_crates() {
     let crates = "\n[crates]\n\"crates/sample\" = \"00\"\n";
     let host = AbiStamp::HOST;
     let stale = Some(BaseFreshness::Stale { crates: vec![String::from("crates/sample")], via_sidecar: true });
-    let mut base = PackedBase::new("dev-mode").with_sidecar(&(abi_table(&host) + crates));
+    let mut base = PackedBase::new("dev-mode").with_sidecar(&(abi_table(host) + crates));
     assert_eq!(check_base_freshness(&base.bundle(), Some(base.0.root())), stale);
 
     for abi in other_abis() {
-        base = base.with_sidecar(&(abi_table(&abi) + crates));
+        base = base.with_sidecar(&(abi_table(abi) + crates));
         let checked = check_base_freshness(&base.bundle(), Some(base.0.root()));
         assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }));
     }
@@ -390,7 +390,7 @@ fn sabi_seed_logs_another_abi_as_an_error_and_an_unrecorded_or_stale_base_as_a_w
     // Catches a check whose finding is dropped before it is logged, an ABI mismatch logged as lightly as a stale crate,
     // and a message that leaves out the bundle or the command that mends it.
     let [other, _] = other_abis();
-    let base = PackedBase::new("logged-mismatch").with_sidecar(&abi_table(&other));
+    let base = PackedBase::new("logged-mismatch").with_sidecar(&abi_table(other));
     let mismatch = checker_log(&base, FreshnessSource::Standalone)?;
     let [(Level::Error, text)] = mismatch.as_slice() else {
         panic!("one error is logged: {mismatch:?}");
@@ -403,7 +403,7 @@ fn sabi_seed_logs_another_abi_as_an_error_and_an_unrecorded_or_stale_base_as_a_w
     let unrecorded = checker_log(&base, FreshnessSource::Standalone)?;
     assert!(matches!(unrecorded.as_slice(), [(Level::Warn, _)]), "{unrecorded:?}");
 
-    let stale = abi_table(&AbiStamp::HOST) + "\n[crates]\n\"crates/sample\" = \"00\"\n";
+    let stale = abi_table(AbiStamp::HOST) + "\n[crates]\n\"crates/sample\" = \"00\"\n";
     let base = PackedBase::new("logged-stale").with_sidecar(&stale);
     let directory = FreshnessSource::Directory(Str::copy_str(&base.0.setting()));
     let logged = checker_log(&base, directory)?;

@@ -2066,7 +2066,8 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
     assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
     let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
-    assert!((scaled_rect.y - 111.0 * 1.15).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
+    let scaled_y = 111.0 * 1.15;
+    assert!((scaled_rect.y - scaled_y).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
     click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale100Btn).path())?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
@@ -3477,6 +3478,7 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one desk walked through opening, closing, and every theme")]
 fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_audit() -> Result<(), Unheard> {
     use aethereal_bloomery_stage::{ProjectId, StageAction, StageBus, StageBusCommand, StageId, StageRect};
     use aethereal_ui::InspectScreen;

@@ -164,10 +164,12 @@ fn a_missed_module_is_found_in_its_directory_and_other_misses_name_the_likest_en
     let file = built.file(b"x");
     let module = built.directory([("mod.rs", file.clone())]);
     let plain = built.directory([("a.rs", file.clone())]);
-    let names = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs"];
-    let [a, b, c, d, e, f, g] = names.map(|name| (name, file.clone()));
-    let views = ("view.rs", file.clone());
-    let src = built.directory([a, b, c, d, e, f, g, views, ("foo", Node::Directory(module))]);
+    let names = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "view.rs", "foo"];
+    let entries = names.map(|name| match name {
+        "foo" => (name, Node::Directory(module)),
+        _ => (name, file.clone()),
+    });
+    let src = built.directory(entries);
     let root = built.directory([("plain", Node::Directory(plain)), ("src", Node::Directory(src))]);
     let mut stock = Stock::of(&built.into_batch());
     let mut miss = |at: &str| read_in(&mut stock, &reading(root, at)).map(|read| read.content);

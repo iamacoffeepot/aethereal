@@ -270,15 +270,13 @@ impl Desk {
     #[must_use]
     pub fn file_view_as_button_label(&self) -> Str {
         let selected = self.active_file_viewer_kind();
-        let name = if let Some(resolved) = self.active_resolved_file_viewer() {
-            resolved
-                .candidates
-                .iter()
-                .find(|candidate| candidate.kind == selected)
-                .map_or_else(|| format_viewer_kind(&selected, &self.stage_hub.viewer.registered), |c| c.label.clone())
-        } else {
-            format_viewer_kind(&selected, &self.stage_hub.viewer.registered)
-        };
+        let candidate = self
+            .active_resolved_file_viewer()
+            .and_then(|resolved| resolved.candidates.iter().find(|candidate| candidate.kind == selected));
+        let name = candidate.map_or_else(
+            || format_viewer_kind(&selected, &self.stage_hub.viewer.registered),
+            |candidate| candidate.label.clone(),
+        );
         text!("View as: {} ▾", name.as_str())
     }
 
@@ -441,7 +439,7 @@ impl Desk {
     /// hits, deadlines, or deleted drafts.
     pub fn on_viewer_pin_probed(&mut self, answered: Answered<ProbePinReply>, ctx: DeskViewerPinProbe) {
         if let Answered::Yes(ProbePinReply { context: Some(context) }) = answered {
-            let _ = self.enrich_viewer_pin(ctx.pin_id, ctx.viewer_kind, ctx.path, context);
+            let _ = self.enrich_viewer_pin(ctx.pin_id, ctx.viewer_kind, ctx.path, &context);
         }
     }
 

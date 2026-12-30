@@ -262,7 +262,7 @@ mod tests {
         let Ok(written) = to_bytes(&(mount.clone(), 7_u8)) else {
             panic!("a mount encodes");
         };
-        assert_eq!(from_bytes::<(Mount, u8)>(&written, &mut Budget::new(1 << 10)), Ok((mount.clone(), 7)));
+        assert_eq!(from_bytes::<(Mount, u8)>(&written, &mut Budget::new(1 << 10)), Ok((mount, 7)));
         let refused = from_bytes::<(Mount, u8)>(&written, &mut Budget::new(1));
         assert!(matches!(refused, Err(DecodeError::BudgetExceeded { .. })), "a target is read within the budget");
         let empty = Mount::unit::<Shelf>().decode::<Shelf>(&mut Budget::new(1 << 10));

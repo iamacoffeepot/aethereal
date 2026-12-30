@@ -1677,14 +1677,14 @@ fn placed(
         let children = flat[node].children;
         let flowing = match flat[node].node.widget().arrange() {
             Arrange::Popup(_) => {
-                if !flat[node].node.widget().anchored() {
-                    &[][..]
-                } else {
+                if flat[node].node.widget().anchored() {
                     let anchor = anchor(flat[node].path);
                     children
                         .iter()
                         .position(|child| *flat[*child].path == anchor)
                         .map_or(&[][..], |at| &children[at..=at])
+                } else {
+                    &[][..]
                 }
             }
             Arrange::Flex(_) | Arrange::Grid | Arrange::Stack | Arrange::Scroll(_) | Arrange::Leaf => children,
@@ -1852,12 +1852,7 @@ impl Standing {
         let popped = popper(widget);
         let passive = widget.pointer(state) == Pointer::Ignores;
         let on_self = reached.iter().any(|hit| {
-            *hit == *node.path
-                || if let Some(popper) = popped {
-                    popper.anchors(node.path, hit)
-                } else {
-                    node.path.holds(hit)
-                }
+            *hit == *node.path || popped.map_or_else(|| node.path.holds(hit), |popper| popper.anchors(node.path, hit))
         });
         let on = on_self || (passive && parent_hovered);
         let hovered = if on {

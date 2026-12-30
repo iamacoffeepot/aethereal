@@ -510,6 +510,67 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
+    /// Tells the stage bus what the board answered for `pin`, and answers whether the pin stands on the rebuilt module.
+    fn settle_rebuilt_pin(
+        &self,
+        pin: &RestoredPin,
+        rebuild: &PendingStageRebuild,
+        answered: Answered<BoardReply>,
+        turn: &mut Turn<'_, Self>,
+    ) -> bool {
+        match answered {
+            Answered::Yes(BoardReply::Pinned(pinned)) => {
+                turn.log(
+                    Level::Info,
+                    format_args!(
+                        "rebuilt and pinned stage `{}` (kind={}, layer={:?})",
+                        pinned.name.key(),
+                        pinned.kind,
+                        pinned.layer
+                    ),
+                );
+                if pinned.layer == PinLayer::Board {
+                    let _ =
+                        turn.to(path::<StageBus>(())).send(&BindStageActor { actor: pinned.actor, stage: pin.stage });
+                }
+                Self::register_restored_board_stage(pin.stage, pinned.layer, turn);
+                true
+            }
+            Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {
+                turn.log(
+                    Level::Info,
+                    format_args!("rebuilt stage pin `{}` is already pinned; head updated live", pin.name.key()),
+                );
+                let layer = resolve_stage_pin_layer(&pin.name, Some(pin.layer)).unwrap_or(PinLayer::Board);
+                Self::register_restored_board_stage(pin.stage, layer, turn);
+                true
+            }
+            Answered::Yes(BoardReply::Refused(why)) if self.is_helper_refusal(&pin.kind, why.as_str()) => {
+                turn.log(
+                    Level::Info,
+                    format_args!("`{}` is a helper actor of its bundle, not a stage: {why}", pin.kind),
+                );
+                Self::send_upgrade_notice(StageUpgradeState::Ready { stage: pin.stage }, turn);
+                false
+            }
+            other => {
+                let detail = text!("could not pin rebuilt stage `{}` ({}): {other:?}", pin.name.key(), pin.kind);
+                turn.log(Level::Warn, format_args!("{detail}"));
+                Self::send_upgrade_notice(
+                    StageUpgradeState::Failed {
+                        stage: pin.stage,
+                        kind: Str::copy_str(pin.kind.as_str()),
+                        branch: rebuild.branch.clone(),
+                        crate_dir: rebuild.crate_dir.clone(),
+                        diagnostics: detail,
+                    },
+                    turn,
+                );
+                false
+            }
+        }
+    }
+
     /// Handles `CorkBoard::PinScreen` for a freshly rebuilt stage pin and persists a refreshed [`StagePinned`] event.
     pub fn handle_rebuild_pinned(
         &mut self,
@@ -539,60 +600,7 @@ impl<D: DefaultPins> Boot<D> {
             return Ok(());
         }
 
-        let pinned_ok = match answered {
-            Answered::Yes(BoardReply::Pinned(pinned)) => {
-                turn.log(
-                    Level::Info,
-                    format_args!(
-                        "rebuilt and pinned stage `{}` (kind={}, layer={:?})",
-                        pinned.name.key(),
-                        pinned.kind,
-                        pinned.layer
-                    ),
-                );
-                if pinned.layer == PinLayer::Board {
-                    let _ = turn
-                        .to(path::<StageBus>(()))
-                        .send(&BindStageActor { actor: pinned.actor, stage: current.stage });
-                }
-                Self::register_restored_board_stage(current.stage, pinned.layer, turn);
-                true
-            }
-            Answered::Yes(BoardReply::Refused(why)) if why.as_str().contains("already pinned") => {
-                turn.log(
-                    Level::Info,
-                    format_args!("rebuilt stage pin `{}` is already pinned; head updated live", current.name.key()),
-                );
-                let layer = resolve_stage_pin_layer(&current.name, Some(current.layer)).unwrap_or(PinLayer::Board);
-                Self::register_restored_board_stage(current.stage, layer, turn);
-                true
-            }
-            Answered::Yes(BoardReply::Refused(why)) if self.is_helper_refusal(&current.kind, why.as_str()) => {
-                turn.log(
-                    Level::Info,
-                    format_args!("`{}` is a helper actor of its bundle, not a stage: {why}", current.kind),
-                );
-                Self::send_upgrade_notice(StageUpgradeState::Ready { stage: current.stage }, turn);
-                false
-            }
-            other => {
-                let detail =
-                    text!("could not pin rebuilt stage `{}` ({}): {other:?}", current.name.key(), current.kind);
-                turn.log(Level::Warn, format_args!("{detail}"));
-                Self::send_upgrade_notice(
-                    StageUpgradeState::Failed {
-                        stage: current.stage,
-                        kind: Str::copy_str(current.kind.as_str()),
-                        branch: rebuild.branch.clone(),
-                        crate_dir: rebuild.crate_dir.clone(),
-                        diagnostics: detail,
-                    },
-                    turn,
-                );
-                false
-            }
-        };
-
+        let pinned_ok = self.settle_rebuilt_pin(&current, &rebuild, answered, turn);
         if !pinned_ok {
             return self.pump_rebuild_pins(generation, tools_revision, rebuild, rebuilt_modules, remaining, turn);
         }

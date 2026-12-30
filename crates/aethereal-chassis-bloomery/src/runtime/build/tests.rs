@@ -1322,6 +1322,7 @@ fn commit_atelier_revision(
 
 #[test]
 #[cfg(feature = "bundled")]
+#[allow(clippy::too_many_lines, reason = "one journal followed end to end, each step on the state the last left")]
 fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
     // End-to-end two-project Studio Arc S1 test (`project/character-atelier` -> `project/world-director`).
     use aethereal_bloomery_tree::{LinkTarget, TreePath};
@@ -1454,6 +1455,7 @@ fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
 
 #[test]
 #[cfg(feature = "bundled")]
+#[allow(clippy::too_many_lines, reason = "one journal asked for every write an owned branch allows and refuses")]
 fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
     use aethereal_bloomery_tree::TreePath;
     use aethereal_bloomery_views::{LinkBranch, OwnedBranch, SyncLink, UnlinkBranch};

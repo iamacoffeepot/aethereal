@@ -396,10 +396,9 @@ impl Desk {
 
     #[must_use]
     pub fn show_file_plain_lines(&self) -> bool {
-        self.file_has_open_file()
-            && !self.is_actor_file_viewer_active()
-            && !self.is_hex_file_viewer_active()
-            && !(self.file_is_markdown() && self.file_markdown_rendered)
+        let is_other_viewer = self.is_actor_file_viewer_active() || self.is_hex_file_viewer_active();
+        let is_rendered_markdown = self.file_is_markdown() && self.file_markdown_rendered;
+        self.file_has_open_file() && !is_other_viewer && !is_rendered_markdown
     }
 
     /// Plain-English 1-line guidance checkpoint description shown in Settings.

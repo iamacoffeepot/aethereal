@@ -766,11 +766,10 @@ impl StageBus {
     }
 
     fn active_frame_pin_update(&self) -> StageFrameUpdate {
-        if let Some(pin) = self.viewer.active_pin() {
-            StageFrameUpdate::SetActiveViewerPin(pin.clone())
-        } else {
-            StageFrameUpdate::SetActivePin(self.active_board_pin())
-        }
+        self.viewer.active_pin().map_or_else(
+            || StageFrameUpdate::SetActivePin(self.active_board_pin()),
+            |pin| StageFrameUpdate::SetActiveViewerPin(pin.clone()),
+        )
     }
 
     fn snapshot(&self) -> StageHubSnapshot {
@@ -1127,6 +1126,16 @@ impl StageBus {
             self.sync_active_stages(turn)?;
         }
         self.broadcast_snapshot(turn)
+    }
+
+    /// Follows the box the desk gives the stage, and tells whoever draws or views it.
+    fn set_stage_rect(&mut self, rect: Option<StageRect>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stage_rect = StageRectState::from_option(rect);
+        turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetRect(rect))?;
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::ViewportChanged(rect))?;
+        }
+        Ok(())
     }
 
     fn set_active_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1705,11 +1714,7 @@ impl StageBus {
                 self.rename_stage(id, &title, turn)?;
             }
             StageBusCommand::SetStageRect(rect) => {
-                self.stage_rect = StageRectState::from_option(rect);
-                turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetRect(rect))?;
-                if !self.viewer_bridges.references().is_empty() {
-                    turn.to(&self.viewer_bridges).send(&StageViewerEvent::ViewportChanged(rect))?;
-                }
+                self.set_stage_rect(rect, turn)?;
             }
             StageBusCommand::SetPaused(paused) => {
                 self.set_active_stage_paused(paused, turn)?;

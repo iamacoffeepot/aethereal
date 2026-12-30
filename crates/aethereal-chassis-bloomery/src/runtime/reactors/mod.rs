@@ -429,7 +429,7 @@ impl ReactorTools {
                     }
                 }
                 self.deploys.insert(call, pending);
-                self.start_state_read(call, turn)
+                Self::start_state_read(call, turn)
             }
             ArtifactSlot::ReactorSet => {
                 let Ok(set) = unpack::<ReactorSet>(turn.read(&payload)) else {
@@ -446,7 +446,7 @@ impl ReactorTools {
                     )?;
                     Ok(())
                 } else {
-                    self.request_head_and_commit(call, turn)
+                    Self::request_head_and_commit(call, turn)
                 }
             }
             ArtifactSlot::Release => {
@@ -464,7 +464,7 @@ impl ReactorTools {
                     )?;
                     Ok(())
                 } else {
-                    self.request_head_and_commit(call, turn)
+                    Self::request_head_and_commit(call, turn)
                 }
             }
         }
@@ -545,7 +545,7 @@ impl ReactorTools {
             )?;
             Ok(())
         } else {
-            self.request_head_and_commit(call, turn)
+            Self::request_head_and_commit(call, turn)
         }
     }
 
@@ -664,17 +664,17 @@ impl ReactorTools {
             return Ok(());
         }
 
-        self.start_state_read(call, turn)
+        Self::start_state_read(call, turn)
     }
 
     /// Reads the live `ReactorSet` ref from `Reactors` before loading current `ReactorSet` / `Release` artifacts.
-    fn start_state_read(&mut self, call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn start_state_read(call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Reactors>(())).ask(&InspectReactors, &Inspecting::DeployLiveSet { call })?;
         Ok(())
     }
 
     /// Requests the current Journal head so the atomic deploy batch can be committed.
-    fn request_head_and_commit(&mut self, call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn request_head_and_commit(call: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).ask(&GetHead, &ReadingHead { call })?;
         Ok(())
     }
@@ -746,14 +746,14 @@ fn build_deploy_batch(pending: &PendingDeploy) -> Result<PreparedCommit, Str> {
                     }
                 }
             }
-            if next != *current {
+            if next == *current {
+                None
+            } else {
                 let release_ref = batch.stage(&next).map_err(|error| text!("could not stage Release: {error}"))?;
                 batch
                     .event(&RELEASE_HEAD.move_to(release_ref).into_event(), Cause::Seed)
                     .map_err(|error| text!("could not append RELEASE_HEAD move: {error}"))?;
                 Some(release_ref)
-            } else {
-                None
             }
         }
         (None, None) => None,

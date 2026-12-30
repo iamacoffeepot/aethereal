@@ -527,8 +527,7 @@ fn journal_sync_full_commits_small_and_large_artifacts_and_reopens() -> Result<(
     let (small_batch, small_report, small_blob) = reported(b"strict-small");
     let (large_batch, large_report, large_blob) = reported(&large);
 
-    let mut harness =
-        Harness::of(Headless::program().root_by::<aethereal_chassis_bloomery::host::NativeJournal>(settings.clone()))?;
+    let mut harness = Harness::of(Headless::program().root_by::<NativeJournal>(settings.clone()))?;
     assert!(matches!(append(&mut harness, Seq::ZERO, &small_batch)?, Appended::Committed { .. }));
     assert!(matches!(append(&mut harness, Seq::new(1), &large_batch)?, Appended::Committed { .. }));
     assert!(!dir.blob(small_blob.digest()).exists(), "small blob stays inline under Full sync");

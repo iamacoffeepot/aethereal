@@ -19,7 +19,7 @@ impl AbiStamp {
     pub const WORKSPACE: Self = Self { guest_abi_hash: GUEST_ABI_HASH };
 
     /// Its table: the hash in hex, as its 64 bits do not fit a TOML integer.
-    fn table(&self) -> toml::Table {
+    fn table(self) -> toml::Table {
         let hash = self.guest_abi_hash;
         let mut table = toml::Table::new();
         table.insert(String::from("guest_abi_hash"), toml::Value::String(format!("{hash:#018x}")));
@@ -29,7 +29,7 @@ impl AbiStamp {
 }
 
 /// The sidecar's text: `[abi]`, then `[crates]` when any workspace crate was packed.
-pub fn render(abi: &AbiStamp, crate_digests: &BTreeMap<String, String>) -> Result<String, Failure> {
+pub fn render(abi: AbiStamp, crate_digests: &BTreeMap<String, String>) -> Result<String, Failure> {
     let mut root = toml::Table::new();
     root.insert(String::from("abi"), toml::Value::Table(abi.table()));
     if !crate_digests.is_empty() {

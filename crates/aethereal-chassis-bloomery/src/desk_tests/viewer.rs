@@ -29,6 +29,7 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{KindKey, KindName, Str};
+use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{
     InspectScreen, KeyPath, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected,
@@ -180,7 +181,7 @@ struct ViewerProbeConfig;
 #[kind(name = "bloomery.desk_tests.viewer_probe")]
 struct ViewerProbe {
     actions: Vec<StageViewerAction>,
-    probe_points: Vec<aethereal_math::Vec2>,
+    probe_points: Vec<Vec2>,
 }
 
 #[aethereal_actor::actor(depends(StageBus))]
@@ -377,6 +378,10 @@ fn settings_file_viewers_tab_renders_registered_viewers_clears_defaults_and_audi
 
 #[cfg(feature = "bundled")]
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one desk and journal followed end to end, each step on the state the last left"
+)]
 fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Result<(), Unheard> {
     use crate::runtime::ACTIVE_REACTORS;
     use crate::runtime::release::bundled_views_wasm;
@@ -515,18 +520,17 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     run(&mut harness, 3);
 
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
-    let local_dx = 120.0_f32;
-    let local_dy = 80.0_f32;
+    let local = Vec2::new(120.0, 80.0);
     click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PinBtn))?;
     let canvas_entry =
         harness.state(desk)?.ui.hit_entry(&DeskNode::MarkupCanvas.path()).expect("MarkupCanvas hit entry");
-    click_at(&mut harness, canvas_entry, actor_stage_rect.x + local_dx, actor_stage_rect.y + local_dy)?;
+    click_at(&mut harness, canvas_entry, actor_stage_rect.x + local.x, actor_stage_rect.y + local.y)?;
     run(&mut harness, 8);
 
     let probed_points = harness.state(viewer_probe)?.probe_points.clone();
     assert_eq!(probed_points.len(), 1, "dropping :pin_1: inside actor viewport must probe the viewer once");
-    assert!((probed_points[0].x - local_dx).abs() < 1.0, "expected local x={local_dx}, got {}", probed_points[0].x);
-    assert!((probed_points[0].y - local_dy).abs() < 1.0, "expected local y={local_dy}, got {}", probed_points[0].y);
+    assert!((probed_points[0].x - local.x).abs() < 1.0, "expected local x={}, got {}", local.x, probed_points[0].x);
+    assert!((probed_points[0].y - local.y).abs() < 1.0, "expected local y={}, got {}", local.y, probed_points[0].y);
     let pin_viewers = harness.state(desk)?.picked_pin_viewers();
     assert_eq!(pin_viewers.len(), 1, "dropped :pin_1: must be enriched with semantic ViewerPin context");
     assert_eq!(pin_viewers[0].viewer.path.as_str(), "assets/wren.sculpt");
@@ -594,7 +598,6 @@ fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety()
     use aethereal_bloomery_desk::pin_chip_preview;
     use aethereal_bloomery_stage::PinContext;
     use aethereal_bloomery_views::{PickPin, PinTarget, PinViewer, ViewerPin, format_markup_prompt};
-    use aethereal_math::Vec2;
 
     // Catches broken Desk pin enrichment, missing PinContext.summary in composer chip tooltips, missing structured
     // Viewer :pin_N: fields in Chat prompts, or stale-reply mutation after a user deletes `:pin_1:`.

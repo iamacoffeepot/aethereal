@@ -119,7 +119,7 @@ impl Desk {
 
     /// Enriches a previously dropped spatial pin (`pin_id`) with semantic [`PinContext`] returned by an active file
     /// viewer actor. Returns `false` if the pin was already deleted from the draft before the reply landed.
-    pub fn enrich_viewer_pin(&mut self, pin_id: u32, viewer_kind: KindName, path: Str, context: PinContext) -> bool {
+    pub fn enrich_viewer_pin(&mut self, pin_id: u32, viewer_kind: KindName, path: Str, context: &PinContext) -> bool {
         let sanitized = context.sanitized();
         if sanitized.summary.is_empty() && sanitized.fields.is_empty() {
             return false;

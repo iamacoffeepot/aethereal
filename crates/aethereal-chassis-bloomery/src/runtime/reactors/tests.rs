@@ -184,6 +184,10 @@ fn wait_views_caught_up(harness: &mut Harness<Headless>) -> Result<ReactorsSnaps
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one live set followed through its deployments, each step on the state the last left"
+)]
 fn inspect_and_deploy_reactors_validates_and_updates_live_set_and_release() -> Result<(), Unheard> {
     let Some(views_wasm) = bundled_views_wasm() else {
         return Ok(());
