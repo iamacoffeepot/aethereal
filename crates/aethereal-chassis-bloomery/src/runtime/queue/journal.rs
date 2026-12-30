@@ -6,14 +6,13 @@ use super::artifacts::{
 use super::fold::{extract_runtime_fault, needs_build_sabi_artifacts};
 use super::sabi::SabiEvaluation;
 use super::{
-    ArtifactContext, INPUT_BYTES, MAX_ANCESTRY_HOPS, PatchRecord, PendingEnqueue, ProfilesQuery, QueueBridge,
-    ReadingQueueSchema, SCAN_PAGE_ENTRIES, Scanning, ViewCheck, actions, agents, diff, review,
+    ArtifactContext, INPUT_BYTES, JournalHead, MAX_ANCESTRY_HOPS, PatchRecord, PendingEnqueue, ProfilesQuery,
+    QueueBridge, ViewCheck, actions, agents, diff, review,
 };
 use aethereal_acp::ProfileList;
-use aethereal_actor::{Answered, Fault, Held, Turn, path};
+use aethereal_actor::{Answered, Fault, Held, Level, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, DispatchOutcome, EntriesRead, Entry, HeadRef, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
-    SchemaRead, Seq, StageId,
+    ArtifactRead, DispatchOutcome, Followed, HeadRef, Journal, ReadArtifact, Ref, Seq, StageId, Unfollowed,
 };
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ViewQueried;
@@ -23,108 +22,43 @@ use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
 use aethereal_data::{Budget, Str, from_bytes, to_bytes};
 use aethereal_tools::Called;
 use core::mem;
-use std::collections::BTreeMap;
 
 impl QueueBridge {
-    pub fn handle_entries_read(
-        &mut self,
-        (answered, context): (Answered<EntriesRead>, Scanning),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        if let Scanning::CatchupBuild { call } = context {
-            return self.on_catchup_build_scan(answered, call, turn);
+    /// The journal answered a read of the log: what it brought is folded, and the log is read on.
+    pub fn handle_read(&mut self, read: Result<(), Unfollowed>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Err(error) = read {
+            turn.log(Level::Error, format_args!("the queue bridge cannot follow the log: {error}"));
         }
-        self.scanning = false;
-        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
-            return Ok(());
-        };
-        let bytes = turn.read(&entries);
-        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
-            return Ok(());
-        };
-        let mut dirty = false;
-        let mut live_faults = Vec::new();
-        let mut schemas_to_fetch = Vec::new();
-        let schemas = mem::take(&mut *self.schemas);
-        for entry in &page {
-            self.scan_cursor = self.scan_cursor.max(entry.seq);
-            let live = self.initial_scan_settled;
-            let (changed, missing) = self.apply_entry_with_schemas(entry, &schemas);
-            if changed {
-                dirty = true;
-            }
-            let fault_outcome = if live {
-                extract_runtime_fault(entry, &schemas)
-            } else {
-                DispatchOutcome::Unmatched
-            };
-            let missing = missing.or_else(|| fault_outcome.needs_schema());
-            if let DispatchOutcome::Handled(fault) = fault_outcome {
-                live_faults.push(fault);
-            }
-            if let Some(kind_id) = missing {
-                let queued = self.pending_schema_entries.entry(kind_id).or_default();
-                if queued.is_empty() {
-                    schemas_to_fetch.push(kind_id);
-                }
-                queued.push((entry.clone(), live));
-            }
-        }
-        *self.schemas = schemas;
-        for kind_id in schemas_to_fetch {
-            turn.to(path::<Journal>(())).ask(&ReadSchema { kind_id }, &ReadingQueueSchema { kind_id })?;
-        }
-        if self.scan_cursor >= head {
-            self.initial_scan_settled = true;
-        }
-        if dirty {
-            self.sync_stage_bus(turn)?;
-        }
-        for fault in live_faults {
-            turn.to(path::<StageBus>(())).send(&fault)?;
-        }
-        if self.scan_cursor < head || self.pending_scan {
-            self.pending_scan = false;
-            self.pump_scan(turn)?;
-        }
-        Ok(())
-    }
 
-    pub fn handle_schema_read(
-        &mut self,
-        (answered, ReadingQueueSchema { kind_id }): (Answered<SchemaRead>, ReadingQueueSchema),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(buffered) = self.pending_schema_entries.remove(&kind_id) else {
-            return Ok(());
-        };
-        let Answered::Yes(SchemaRead::Found(found)) = answered else {
-            return Ok(());
-        };
-        self.schemas.insert(kind_id, found.schema);
-        let schemas = mem::take(&mut *self.schemas);
         let mut dirty = false;
         let mut live_faults = Vec::new();
-        for (entry, live) in &buffered {
-            let (changed, _) = self.apply_entry_with_schemas(entry, &schemas);
-            if changed {
-                dirty = true;
-            }
-            if *live {
-                if let DispatchOutcome::Handled(fault) = extract_runtime_fault(entry, &schemas) {
-                    live_faults.push(fault);
+        let mut follower = mem::take(&mut self.follower);
+        let passed = follower.fold(|Followed { entry, schemas, is_live }| {
+            if is_live {
+                match extract_runtime_fault(entry, schemas) {
+                    DispatchOutcome::Unmatched => {}
+                    DispatchOutcome::Handled(fault) => live_faults.push(fault),
+                    DispatchOutcome::NeedsSchema(kind_id) => return DispatchOutcome::NeedsSchema(kind_id),
+                    DispatchOutcome::Fault(error) => return DispatchOutcome::Fault(error),
                 }
             }
+            let outcome = self.apply_entry_with_schemas(entry, schemas);
+            dirty |= matches!(outcome, DispatchOutcome::Handled(true));
+            outcome
+        });
+        self.follower = follower;
+
+        for entry in passed {
+            turn.log(Level::Error, format_args!("the queue bridge cannot fold the log: {entry}"));
         }
-        *self.schemas = schemas;
         if dirty {
             self.sync_stage_bus(turn)?;
         }
         for fault in live_faults {
             turn.to(path::<StageBus>(())).send(&fault)?;
         }
-        Ok(())
+
+        self.follow(turn)
     }
 
     pub fn handle_view_queried(
@@ -258,57 +192,30 @@ impl QueueBridge {
         Ok(())
     }
 
-    fn on_catchup_build_scan(
-        &mut self,
-        answered: Answered<EntriesRead>,
-        call: u64,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let head = match answered {
-            Answered::Yes(EntriesRead::Read { entries, head }) => {
-                let bytes = turn.read(&entries);
-                let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
-                let mut dirty = false;
-                if let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) {
-                    for entry in &page {
-                        self.scan_cursor = self.scan_cursor.max(entry.seq);
-                        if self.apply_entry_with_schemas(entry, &BTreeMap::new()).0 {
-                            dirty = true;
-                        }
-                    }
-                }
-                if dirty {
-                    self.sync_stage_bus(turn)?;
-                }
-                head
+    /// Goes on with each call whose build's analysis is folded, and once the log is read as far as it goes, with those
+    /// whose build has none.
+    fn resume_analyses(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for call in mem::take(&mut self.analyses_awaited) {
+            let Some(build) = self.calls.get(&call).and_then(PendingEnqueue::build_seq) else {
+                continue;
+            };
+            if let Some(step) = self.sabi.analyse_step(build) {
+                let req = ReadArtifact { digest: step.result.digest() };
+                turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call })?;
+                continue;
             }
-            _ => self.scan_cursor,
-        };
-
-        let Some(pending) = self.calls.remove(&call) else {
-            return Ok(());
-        };
-        let Some(build) = pending.build_seq() else {
-            return Ok(());
-        };
-
-        if let Some(step) = self.sabi.analyse_step(build) {
-            self.calls.insert(call, pending);
-            let req = ReadArtifact { digest: step.result.digest() };
-            turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call })?;
-            return Ok(());
+            if !self.follower.is_rested() {
+                self.analyses_awaited.push(call);
+                continue;
+            }
+            if let Some(pending) = self.calls.remove(&call) {
+                let empty = BuildSabiArtifacts::default();
+                self.sabi.cache_build_artifacts(build, empty.clone());
+                self.finish_call_with_artifacts(pending, &empty, turn)?;
+            }
         }
 
-        if self.scan_cursor < head {
-            self.calls.insert(call, pending);
-            let req = ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES };
-            turn.to(path::<Journal>(())).ask(&req, &Scanning::CatchupBuild { call })?;
-            return Ok(());
-        }
-
-        let empty = BuildSabiArtifacts::default();
-        self.sabi.cache_build_artifacts(build, empty.clone());
-        self.finish_call_with_artifacts(pending, &empty, turn)
+        Ok(())
     }
 
     fn on_analyse_result_read(
@@ -393,17 +300,10 @@ impl QueueBridge {
             return self.finish_call_with_artifacts(pending, &cached, turn);
         }
 
-        if let Some(step) = self.sabi.analyse_step(build) {
-            self.calls.insert(call, pending);
-            let req = ReadArtifact { digest: step.result.digest() };
-            turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call })?;
-            return Ok(());
-        }
-
         self.calls.insert(call, pending);
-        let req = ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES };
-        turn.to(path::<Journal>(())).ask(&req, &Scanning::CatchupBuild { call })?;
-        Ok(())
+        self.analyses_awaited.push(call);
+        self.follower.check();
+        self.follow(turn)
     }
 
     fn finish_call_with_artifacts(
@@ -571,15 +471,13 @@ impl QueueBridge {
         Ok(())
     }
 
-    pub fn pump_scan(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.scanning {
-            self.pending_scan = true;
-            return Ok(());
+    /// Asks for what the follower reads next, and goes on with the calls that waited for what it folded.
+    pub fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(next) = self.follower.next_read() {
+            next.ask(&mut turn.to(path::<Journal>(())), &JournalHead::Startup)?;
         }
-        self.scanning = true;
-        turn.to(path::<Journal>(()))
-            .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &Scanning::Live)?;
-        Ok(())
+
+        self.resume_analyses(turn)
     }
 
     pub fn handle_profiles_listed(

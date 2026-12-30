@@ -6,8 +6,7 @@
 use crate::runtime::release::bundled_programs_wasm;
 use crate::runtime::swarm::federation::pinned_mount_to_branch_link;
 use crate::runtime::swarm::{
-    AppendState, QuerySwarmDirector, ScanState, StartSwarmRun, StartupPhase, SwarmCommandAck, SwarmDirector,
-    SwarmDirectorSnapshot,
+    AppendState, QuerySwarmDirector, StartSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorSnapshot,
 };
 use aethereal_acp::{
     Acp, AcpSettings, LoopbackRemoteAcp, LoopbackRemoteAcpStack, LoopbackRemoteConfig, QueryLoopbackRemote,
@@ -582,11 +581,10 @@ fn settle_director(harness: &mut Harness<Headless>) {
         if let Ok(state) = harness.state(director) {
             return state.pending_appends.is_empty()
                 && state.append_state == AppendState::Idle
-                && state.scan_state == ScanState::Idle
+                && state.follower.is_rested()
                 && state.deferred_effects.is_empty()
                 && !state.genesis_loading()
-                && state.waiting_acks.is_empty()
-                && !matches!(state.startup_phase, StartupPhase::ReadingHead);
+                && state.waiting_acks.is_empty();
         }
         false
     });
