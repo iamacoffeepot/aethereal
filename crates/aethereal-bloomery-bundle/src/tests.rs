@@ -9,6 +9,7 @@ use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_data::{Digest, KindName, text};
 use alloc::vec;
+use alloc::vec::Vec;
 
 fn sample_manifest(mode: BundleMode) -> BloomManifest {
     BloomManifest {
@@ -27,6 +28,7 @@ fn sample_manifest(mode: BundleMode) -> BloomManifest {
         },
         crate_dir: text!("."),
         thumbnail_svg: Some(text!("<svg viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\"/></svg>")),
+        viewers: Vec::new(),
     }
 }
 
@@ -430,4 +432,80 @@ fn bloom_bundle_round_trips_trees_containing_branch_links_in_slim_and_materializ
     let unpacked_standalone =
         unpack_bloom(&packed_standalone, DEFAULT_MAX_BLOOM_BYTES).expect("unpack standalone .bloom");
     assert_eq!(unpacked_standalone, standalone_bundle);
+}
+
+#[test]
+fn manifest_viewers_validate_and_collect_non_stage_kinds() {
+    // Catches invalid viewer labels/matchers, duplicate viewer kinds, or missing helper_kinds in non_stage_kinds.
+    use crate::{BloomViewerEntry, BloomViewerMatcher};
+
+    let mut manifest = sample_manifest(BundleMode::Hybrid);
+    manifest.viewers = vec![
+        BloomViewerEntry {
+            actor_kind: KindName::new("ichor.viewer.character"),
+            label: text!("3D Character"),
+            matchers: vec![BloomViewerMatcher::AssetBundle(text!("character"))],
+            supports_probe_pin: true,
+            helper_kinds: vec![KindName::new("ichor.render.stage"), KindName::new("ichor.performer")],
+        },
+        BloomViewerEntry {
+            actor_kind: KindName::new("ichor.viewer.sculpt"),
+            label: text!("3D Sculpt"),
+            matchers: vec![
+                BloomViewerMatcher::Kind(KindName::new("ichor.mesh.sculpt_contents")),
+                BloomViewerMatcher::Extension(text!("sculpt")),
+            ],
+            supports_probe_pin: true,
+            helper_kinds: vec![KindName::new("ichor.render.stage")],
+        },
+    ];
+    assert!(manifest.validate().is_ok());
+
+    let non_stage = manifest.non_stage_kinds();
+    assert_eq!(
+        non_stage,
+        vec![
+            KindName::new("ichor.performer"),
+            KindName::new("ichor.render.stage"),
+            KindName::new("ichor.viewer.character"),
+            KindName::new("ichor.viewer.sculpt"),
+        ]
+    );
+
+    let mut duplicate = manifest.clone();
+    duplicate.viewers[1].actor_kind = KindName::new("ichor.viewer.character");
+    assert_eq!(duplicate.validate(), Err(ManifestError::DuplicateViewerActorKind));
+
+    let mut empty_matchers = manifest.clone();
+    empty_matchers.viewers[0].matchers.clear();
+    assert_eq!(empty_matchers.validate(), Err(ManifestError::EmptyViewerMatchers));
+
+    let mut bad_ext = manifest;
+    bad_ext.viewers[1].matchers = vec![BloomViewerMatcher::Extension(text!(".SCULPT"))];
+    assert_eq!(bad_ext.validate(), Err(ManifestError::InvalidViewerMatcher));
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn bloom_toml_viewers_round_trip() {
+    // Catches bloom.toml [[viewers]] parse/render drift for kind, asset_bundle, extension, and helper_kinds fields.
+    use crate::fs::{parse_bloom_toml, render_bloom_toml};
+    use crate::{BloomViewerEntry, BloomViewerMatcher};
+
+    let mut manifest = sample_manifest(BundleMode::Hybrid);
+    manifest.viewers = vec![BloomViewerEntry {
+        actor_kind: KindName::new("ichor.viewer.character"),
+        label: text!("3D Model"),
+        matchers: vec![
+            BloomViewerMatcher::AssetBundle(text!("character")),
+            BloomViewerMatcher::Kind(KindName::new("ichor.mesh.sculpt_contents")),
+            BloomViewerMatcher::Extension(text!("sculpt")),
+        ],
+        supports_probe_pin: true,
+        helper_kinds: vec![KindName::new("ichor.render.stage"), KindName::new("ichor.performer")],
+    }];
+
+    let rendered = render_bloom_toml(&manifest);
+    let parsed = parse_bloom_toml(&rendered).expect("rendered bloom.toml parses cleanly");
+    assert_eq!(parsed, manifest);
 }

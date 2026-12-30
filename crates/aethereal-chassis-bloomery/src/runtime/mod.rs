@@ -76,6 +76,7 @@ pub mod swarm;
 mod tests;
 #[cfg(test)]
 mod tool_inputs;
+pub mod viewer;
 
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
@@ -99,6 +100,7 @@ pub use swarm::{
     StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorConfig, SwarmDirectorSnapshot,
     SwarmNotification, SwarmOutboundArtifactRequest, SwarmQueuedPatch, SwarmRunViewState, SwarmSlotBinding,
 };
+pub use viewer::{ViewerBridge, ViewerBridgeConfig, ViewerBridgeSettings};
 
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{AcpSettings, AgentProfile};

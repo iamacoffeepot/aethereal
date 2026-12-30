@@ -345,6 +345,7 @@ dependencies = [
  "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-data",
+ "aethereal-math",
  "aethereal-substrate",
  "aethereal-tools",
  "aethereal-ui",

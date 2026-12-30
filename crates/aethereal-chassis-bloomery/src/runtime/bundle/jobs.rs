@@ -361,6 +361,7 @@ pub fn builtin_screen_manifest(name: &str) -> Option<BloomManifest> {
         entry: BloomEntry { pin_name: Str::copy_str(pin), actor_kind: KindName::parse(kind)?, layer },
         crate_dir: text!("."),
         thumbnail_svg: None,
+        viewers: Vec::new(),
     })
 }
 

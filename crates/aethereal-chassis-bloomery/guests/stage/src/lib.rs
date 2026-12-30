@@ -16,6 +16,7 @@ mod storage;
 mod swarm;
 mod tools;
 mod upgrade;
+mod viewer;
 
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
 pub use agent::{
@@ -61,12 +62,21 @@ pub use tools::{
     UnsubscribeStageTools, WithdrawStageTools,
 };
 pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
+pub use viewer::{
+    AssetBundleKind, BuiltinViewer, FileExtension, MAX_ASSET_BUNDLE_KIND_BYTES, MAX_FILE_EXTENSION_BYTES,
+    MAX_VIEWER_STATE_BYTES, OfferViewers, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbePin,
+    ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageViewerAction,
+    StageViewerEvent, StageViewerSnapshot, StageViewerSync, SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot,
+    ViewerActor, ViewerCandidate, ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher,
+    ViewerOrigin, ViewerSlotKey, ViewerSpec, ViewerTargetRef, ViewersOffered,
+};
 
 use aethereal_actor::{
     Beginning, Conforms, Ended, Fault, Held, ProtocolRef, Reply, Speaks, Subscribers, Turn, actor, protocol,
 };
 use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
+use aethereal_ui::PinName;
 use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -319,6 +329,7 @@ pub struct StageHubSnapshot {
     pub storage: StageStorageSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
+    pub viewer: StageViewerSnapshot,
 }
 
 impl Default for StageHubSnapshot {
@@ -336,6 +347,7 @@ impl Default for StageHubSnapshot {
             swarm: StageSwarmSnapshot::default(),
             storage: StageStorageSnapshot::default(),
             project_roster: Vec::new(),
+            viewer: StageViewerSnapshot::default(),
         }
     }
 }
@@ -444,6 +456,7 @@ pub enum StageBusCommand {
     Agent(StageAgentAction),
     Git(StageGitAction),
     Swarm(StageSwarmAction),
+    Viewer(StageViewerAction),
     /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
     RefreshStorageStats,
     /// Dismisses a failed stage-upgrade notice for `stage` so it stays hidden across Desk reloads.
@@ -479,6 +492,7 @@ pub struct AllocateProjectId {
 pub enum StageFrameUpdate {
     SetRect(Option<StageRect>),
     SetActivePin(StageId),
+    SetActiveViewerPin(PinName),
 }
 
 /// User queue/review commands forwarded from [`StageBus`] to the host `QueueBridge`.
@@ -577,6 +591,7 @@ type GitBridgeHearing = (StageGitAction,);
 type SwarmBridgeHearing = (StageSwarmAction,);
 type StorageBridgeHearing = (StageStorageAction,);
 type RosterHearing = (ProjectRosterChanged,);
+type ViewerBridgeHearing = (StageViewerEvent,);
 
 /// Current stage viewport rectangle tracked by [`StageBus`].
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -636,6 +651,15 @@ struct PendingToolOffer {
     worker: ProtocolRef<Tooling>,
 }
 
+/// One live pinned file viewer actor connected via [`SubscribeViewer`].
+#[derive(Bound)]
+#[kind(name = "bloomery.stage.attached_viewer")]
+struct AttachedViewer {
+    pin_name: PinName,
+    actor: ProtocolRef<ViewerActor>,
+    path: ActorPath,
+}
+
 /// Root pub-sub coordinator connecting `Desk`, hosted stages, and `CorkBoard` framing.
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bus")]
@@ -655,6 +679,8 @@ pub struct StageBus {
     swarm_bridges: Subscribers<SwarmBridgeHearing>,
     storage_bridges: Subscribers<StorageBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
+    viewer_bridges: Subscribers<ViewerBridgeHearing>,
+    attached_viewers: Vec<AttachedViewer>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: StageId,
     stage_rect: StageRectState,
@@ -668,6 +694,7 @@ pub struct StageBus {
     git_remotes: Vec<StageGitRemoteStatus>,
     swarm: StageSwarmSnapshot,
     storage: StageStorageSnapshot,
+    viewer: StageViewerSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
@@ -691,6 +718,14 @@ impl StageBus {
         }
     }
 
+    fn active_frame_pin_update(&self) -> StageFrameUpdate {
+        if let Some(pin) = self.viewer.active_pin() {
+            StageFrameUpdate::SetActiveViewerPin(pin.clone())
+        } else {
+            StageFrameUpdate::SetActivePin(self.active_board_pin())
+        }
+    }
+
     fn snapshot(&self) -> StageHubSnapshot {
         StageHubSnapshot {
             active_stage: self.active_stage,
@@ -709,6 +744,7 @@ impl StageBus {
                 .iter()
                 .map(|(&project, &state)| ProjectRosterChanged { project, state })
                 .collect(),
+            viewer: self.viewer.clone(),
         }
     }
 
@@ -861,7 +897,11 @@ impl StageBus {
     }
 
     fn sync_active_stages(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let target = self.active_stage.project();
+        let target = if self.viewer.active_pin().is_some() {
+            None
+        } else {
+            self.active_stage.project()
+        };
         for bound in &mut self.bound_stages {
             let should_be_active = target == Some(bound.stage);
             if bound.last_active_sent != should_be_active {
@@ -887,7 +927,7 @@ impl StageBus {
     }
 
     fn upsert_stage_state(&mut self, mut state: StageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let prev_pin = self.active_board_pin();
+        let prev_pin = self.active_frame_pin_update();
         if let Some(project) = state.id.project() {
             self.next_blank_stage = self.next_blank_stage.max(project.next());
             self.reserved_projects.remove(&project);
@@ -901,9 +941,9 @@ impl StageBus {
             self.stage_states.push(state);
             self.stage_states.sort_by_key(|item| item.id);
         }
-        let next_pin = self.active_board_pin();
+        let next_pin = self.active_frame_pin_update();
         if next_pin != prev_pin {
-            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(next_pin))?;
+            turn.to(&self.frame_bridges).send(&next_pin)?;
         }
         self.broadcast_snapshot(turn)
     }
@@ -948,7 +988,10 @@ impl StageBus {
             is_blank: true,
         });
         self.active_stage = id;
-        turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(StageId::Void))?;
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(id))?;
+        }
+        turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
         self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
     }
@@ -1030,7 +1073,10 @@ impl StageBus {
                 state.active = state.id == id;
             }
             self.active_stage = id;
-            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(StageId::Project(project)))?;
+            if !self.viewer_bridges.references().is_empty() {
+                turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(id))?;
+            }
+            turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
             self.sync_active_stages(turn)?;
         }
         self.broadcast_snapshot(turn)
@@ -1064,8 +1110,10 @@ impl StageBus {
         for state in &mut self.stage_states {
             state.active = state.id == target;
         }
-        let board_pin = self.active_board_pin();
-        turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(target))?;
+        }
+        turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
         self.sync_active_stages(turn)?;
         self.broadcast_snapshot(turn)
     }
@@ -1108,6 +1156,8 @@ impl StageBus {
             swarm_bridges: Subscribers::new(),
             storage_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
+            viewer_bridges: Subscribers::new(),
+            attached_viewers: Vec::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: StageId::Void,
             stage_rect: StageRectState::Unlaid,
@@ -1121,6 +1171,7 @@ impl StageBus {
             git_remotes: Vec::new(),
             swarm: StageSwarmSnapshot::default(),
             storage: StageStorageSnapshot::default(),
+            viewer: StageViewerSnapshot::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
@@ -1318,7 +1369,7 @@ impl StageBus {
     ) -> Result<(), Fault> {
         let who = *turn.from();
         if self.frame_bridges.subscribe(turn, who) {
-            turn.to(who).send(&StageFrameUpdate::SetActivePin(self.active_board_pin()))?;
+            turn.to(who).send(&self.active_frame_pin_update())?;
             turn.to(who).send(&StageFrameUpdate::SetRect(self.stage_rect.as_option()))?;
         }
         Ok(())
@@ -1384,6 +1435,103 @@ impl StageBus {
     fn sync_storage(&mut self, sync: StageStorageSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.storage = sync.snapshot;
         self.broadcast_snapshot(turn)
+    }
+
+    #[tell]
+    fn subscribe_viewer_bridge(
+        &mut self,
+        _: SubscribeViewerBridge,
+        turn: &mut Turn<'_, Self, Speaks<ViewerBridgeHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        if self.viewer_bridges.subscribe(turn, who) {
+            turn.to(who).send(&StageViewerEvent::ActiveStageChanged(self.active_stage))?;
+            turn.to(who).send(&StageViewerEvent::ViewportChanged(self.stage_rect.as_option()))?;
+            for attached in &self.attached_viewers {
+                turn.to(who).send(&StageViewerEvent::Attached {
+                    pin_name: attached.pin_name.clone(),
+                    actor: attached.actor,
+                    path: attached.path.clone(),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_viewer(&mut self, sync: StageViewerSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prev_pin = self.active_frame_pin_update();
+        self.viewer = sync.snapshot;
+        let next_pin = self.active_frame_pin_update();
+        if next_pin != prev_pin {
+            turn.to(&self.frame_bridges).send(&next_pin)?;
+        }
+        self.sync_active_stages(turn)?;
+        self.broadcast_snapshot(turn)
+    }
+
+    #[tell]
+    fn subscribe_viewer(
+        &mut self,
+        msg: SubscribeViewer,
+        turn: &mut Turn<'_, Self, Speaks<ViewerActor>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let Some(actor_path) = turn.path_of(who.into()) else {
+            return Ok(());
+        };
+        turn.watch(who);
+        self.attached_viewers
+            .retain(|item| item.actor.id() != who.id() && item.path != actor_path && item.pin_name != msg.pin_name);
+        self.attached_viewers.push(AttachedViewer {
+            pin_name: msg.pin_name.clone(),
+            actor: who,
+            path: actor_path.clone(),
+        });
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::Attached {
+                pin_name: msg.pin_name,
+                actor: who,
+                path: actor_path,
+            })?;
+        }
+        Ok(())
+    }
+
+    #[tell]
+    fn save_viewer_state(&mut self, state: SaveViewerState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if turn.read(&state.state).len() > MAX_VIEWER_STATE_BYTES {
+            return Ok(());
+        }
+        let sender = *turn.from();
+        let Some(actor_path) = turn.path_of(sender) else {
+            return Ok(());
+        };
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::SaveState { actor_path, state })?;
+        }
+        Ok(())
+    }
+
+    #[request]
+    fn offer_viewers(&mut self, offer: OfferViewers, turn: &mut Turn<'_, Self>) -> Result<ViewersOffered, Fault> {
+        let sender = *turn.from();
+        let Some(actor_path) = turn.path_of(sender) else {
+            return Ok(ViewersOffered::Refused(Str::from_static("viewer offer sender identity is unavailable")));
+        };
+        for spec in &offer.specs {
+            if spec.label.as_str().trim().is_empty() {
+                return Ok(ViewersOffered::Refused(Str::from_static("viewer spec label must not be empty")));
+            }
+            if spec.matchers.is_empty() {
+                return Ok(ViewersOffered::Refused(Str::from_static("viewer spec must declare at least one matcher")));
+            }
+        }
+        let count = u32::try_from(offer.specs.len()).unwrap_or(u32::MAX);
+        if !self.viewer_bridges.references().is_empty() {
+            turn.to(&self.viewer_bridges).send(&StageViewerEvent::Offered { actor_path, specs: offer.specs })?;
+        }
+        Ok(ViewersOffered::Accepted { count })
     }
 
     #[tell]
@@ -1481,6 +1629,9 @@ impl StageBus {
             StageBusCommand::SetStageRect(rect) => {
                 self.stage_rect = StageRectState::from_option(rect);
                 turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetRect(rect))?;
+                if !self.viewer_bridges.references().is_empty() {
+                    turn.to(&self.viewer_bridges).send(&StageViewerEvent::ViewportChanged(rect))?;
+                }
             }
             StageBusCommand::SetPaused(paused) => {
                 self.set_active_stage_paused(paused, turn)?;
@@ -1532,6 +1683,11 @@ impl StageBus {
             }
             StageBusCommand::Swarm(action) => {
                 self.dispatch_swarm_action(&action, turn)?;
+            }
+            StageBusCommand::Viewer(action) => {
+                if !self.viewer_bridges.references().is_empty() {
+                    turn.to(&self.viewer_bridges).send(&StageViewerEvent::Action(action))?;
+                }
             }
             StageBusCommand::RefreshStorageStats => {
                 if !self.storage_bridges.references().is_empty() {
@@ -1692,13 +1848,30 @@ impl StageBus {
         self.swarm_bridges.ended(&ended);
         self.storage_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
+        self.viewer_bridges.ended(&ended);
+        let mut detached_paths = Vec::new();
+        self.attached_viewers.retain(|item| {
+            if item.actor.id() == gone {
+                detached_paths.push(item.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !self.viewer_bridges.references().is_empty() {
+            for path in detached_paths {
+                turn.to(&self.viewer_bridges).send(&StageViewerEvent::Detached { path })?;
+            }
+        }
         self.stage_tools.ended(&ended, turn)
     }
 }
 
 const _: () = {
     const fn assert_stage_bus_conforms_to_stage_guest<T: Conforms<StageGuest>>() {}
+    const fn assert_stage_bus_conforms_to_viewer_guest<T: Conforms<ViewerGuest>>() {}
     assert_stage_bus_conforms_to_stage_guest::<StageBus>();
+    assert_stage_bus_conforms_to_viewer_guest::<StageBus>();
 };
 
 #[cfg(feature = "host")]

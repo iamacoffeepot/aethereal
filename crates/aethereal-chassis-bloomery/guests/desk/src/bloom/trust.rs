@@ -237,6 +237,7 @@ impl Desk {
                 },
                 crate_dir: text!("."),
                 thumbnail_svg: None,
+                viewers: Vec::new(),
             },
             wasm_bytes: 342_512,
             wasm_digest: None,

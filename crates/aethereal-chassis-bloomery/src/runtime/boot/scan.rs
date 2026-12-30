@@ -143,6 +143,8 @@ pub struct JournalScanState {
     pub build_requests: BTreeMap<Seq, BuildSourceOrigin>,
     pub module_origins: BTreeMap<Ref<Blob>, BuildSourceOrigin>,
     pub module_trees: BTreeMap<Ref<Blob>, Ref<Tree>>,
+    /// Viewer screen and helper actor kinds that must never be recovered as standalone project stages (ADR-0007).
+    pub non_stage_kinds: BTreeSet<KindName>,
 }
 
 impl JournalScanState {
@@ -165,12 +167,29 @@ impl JournalScanState {
         }
     }
 
+    /// Marks viewer screen and helper actor kinds so legacy cold-boot recovery never turns them into phantom project
+    /// stages in the sidebar (Bloomery ADR-0007).
+    pub fn exclude_non_stage_kinds<I: IntoIterator<Item = KindName>>(&mut self, kinds: I) {
+        self.non_stage_kinds.extend(kinds);
+    }
+
     /// Computes the deployed user-stage module groups to publish into `Library` and pin onto `CorkBoard` on cold
     /// restart, with the projects put away set apart. Empty on freshly seeded genesis journals.
     #[must_use]
     pub fn build_restore_plan(&self, default_screens: &[PinnedScreen]) -> RestorePlan {
+        self.build_restore_plan_excluding(default_screens, &BTreeSet::new())
+    }
+
+    /// Same as [`Self::build_restore_plan`], additionally excluding `extra_non_stage_kinds` (viewer screens and their
+    /// helper actors exported in `guest!(...)`, Bloomery ADR-0007).
+    #[must_use]
+    pub fn build_restore_plan_excluding(
+        &self,
+        default_screens: &[PinnedScreen],
+        extra_non_stage_kinds: &BTreeSet<KindName>,
+    ) -> RestorePlan {
         let mut plan = RestorePlan::default();
-        for group in self.restorable_groups(default_screens) {
+        for group in self.restorable_groups(default_screens, extra_non_stage_kinds) {
             let (shelved, kept): (Vec<RestoredPin>, Vec<RestoredPin>) =
                 group.pins.iter().cloned().partition(|pin| self.is_put_away(pin.stage));
             if shelved.is_empty() || !kept.is_empty() {
@@ -201,7 +220,11 @@ impl JournalScanState {
     }
 
     /// Every deployed module group with the pins it supplies, whichever projects are put away.
-    fn restorable_groups(&self, default_screens: &[PinnedScreen]) -> Vec<RestoredStageGroup> {
+    fn restorable_groups(
+        &self,
+        default_screens: &[PinnedScreen],
+        extra_non_stage_kinds: &BTreeSet<KindName>,
+    ) -> Vec<RestoredStageGroup> {
         let mut groups: Vec<RestoredStageGroup> = Vec::new();
         let mut covered_kinds: BTreeSet<KindName> = BTreeSet::new();
         let mut used_names: BTreeSet<Str> =
@@ -260,8 +283,17 @@ impl JournalScanState {
             return groups;
         }
 
+        let entry_kinds: Vec<&KindName> = self
+            .legacy_entry_kinds(&deployed.kinds)
+            .into_iter()
+            .filter(|kind| !self.non_stage_kinds.contains(*kind) && !extra_non_stage_kinds.contains(*kind))
+            .collect();
+        if entry_kinds.is_empty() {
+            return groups;
+        }
+
         let mut pins = Vec::new();
-        for kind in self.legacy_entry_kinds(&deployed.kinds) {
+        for kind in entry_kinds {
             if default_screens.iter().any(|screen| &screen.kind == kind) {
                 continue;
             }
@@ -624,5 +656,32 @@ mod tests {
         assert_eq!(pinned_kinds(&plan), ["bloomery.right"]);
         assert_eq!(plan.shelved.keys().copied().collect::<Vec<_>>(), [ProjectId::new(1)]);
         assert_eq!(plan.shelved[&ProjectId::new(1)].pins[0].kind.as_str(), "bloomery.left");
+    }
+
+    #[test]
+    fn build_restore_plan_excludes_viewer_and_helper_kinds_from_legacy_recovery() {
+        // Catches single-actor viewer bundles or hinted viewer screens being recovered as phantom projects in the
+        // sidebar even when present in `deployed.kinds`.
+        let mut viewer_only = legacy_deploy(&["ichor.viewer.character"]);
+        viewer_only.exclude_non_stage_kinds([KindName::new("ichor.viewer.character")]);
+        assert!(viewer_only.build_restore_plan(&[]).groups.is_empty());
+
+        let mut mixed = legacy_deploy(&["bloomery.pong", "ichor.viewer.character", "ichor.render.stage"]);
+        for (name, kind) in [("project-1", "bloomery.pong"), ("viewer-0", "ichor.viewer.character")] {
+            mixed.legacy_pin_hints.push(LegacyPinHint {
+                name: PinName::new(name),
+                kind: Some(KindName::new(kind)),
+                layer: None,
+                at: None,
+            });
+        }
+        mixed.exclude_non_stage_kinds([KindName::new("ichor.viewer.character"), KindName::new("ichor.render.stage")]);
+
+        let plan = mixed.build_restore_plan(&[]);
+        assert_eq!(pinned_kinds(&plan), ["bloomery.pong"]);
+
+        let extra = BTreeSet::from([KindName::new("bloomery.pong")]);
+        let empty_plan = mixed.build_restore_plan_excluding(&[], &extra);
+        assert!(empty_plan.groups.is_empty());
     }
 }

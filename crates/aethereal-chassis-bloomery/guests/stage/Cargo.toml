@@ -16,6 +16,7 @@ aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
 aethereal-bloomery-swarm = { path = "../../../aethereal-bloomery-swarm", default-features = false }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["git"] }
 aethereal-data = { path = "../../../aethereal-data" }
+aethereal-math = { path = "../../../aethereal-math" }
 aethereal-substrate = { path = "../../../aethereal-substrate", optional = true }
 aethereal-tools = { path = "../../../aethereal-tools", default-features = false, features = ["mail"] }
 aethereal-ui = { path = "../../../aethereal-ui" }

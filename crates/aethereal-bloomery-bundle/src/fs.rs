@@ -5,7 +5,8 @@
 
 use crate::archive::{BloomBundle, BundleError, DEFAULT_MAX_BLOOM_BYTES, pack_bloom, unpack_bloom};
 use crate::manifest::{
-    BloomEntry, BloomLayer, BloomManifest, BloomVersion, BundleMode, CURRENT_FORMAT_VERSION, ManifestError,
+    BloomEntry, BloomLayer, BloomManifest, BloomVersion, BloomViewerEntry, BloomViewerMatcher, BundleMode,
+    CURRENT_FORMAT_VERSION, ManifestError,
 };
 use aethereal_bloomery_tree::archive::{
     ArchiveError, default_workspace_filter, materialize_archive, snapshot_directory,
@@ -147,6 +148,7 @@ pub fn parse_bloom_toml(text: &str) -> Result<BloomManifest, FsBundleError> {
         },
         crate_dir: Str::copy_str(crate_dir),
         thumbnail_svg,
+        viewers: parse_viewers(&table)?,
     };
     manifest.validate()?;
 
@@ -177,13 +179,143 @@ pub fn render_bloom_toml(manifest: &BloomManifest) -> String {
     push_kv(&mut out, "actor_kind", manifest.entry.actor_kind.as_str());
     push_kv(&mut out, "layer", manifest.entry.layer.as_str());
 
+    for viewer in &manifest.viewers {
+        out.push_str("\n[[viewers]]\n");
+        push_kv(&mut out, "actor_kind", viewer.actor_kind.as_str());
+        push_kv(&mut out, "label", viewer.label.as_str());
+        if viewer.supports_probe_pin {
+            out.push_str("supports_probe_pin = true\n");
+        }
+        if !viewer.helper_kinds.is_empty() {
+            out.push_str("helper_kinds = [");
+            for (index, helper) in viewer.helper_kinds.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                push_escaped_str(&mut out, helper.as_str());
+            }
+            out.push_str("]\n");
+        }
+        out.push_str("matchers = [");
+        for (index, matcher) in viewer.matchers.iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            match matcher {
+                BloomViewerMatcher::Kind(kind) => {
+                    out.push_str("{ kind = ");
+                    push_escaped_str(&mut out, kind.as_str());
+                    out.push_str(" }");
+                }
+                BloomViewerMatcher::AssetBundle(bundle) => {
+                    out.push_str("{ asset_bundle = ");
+                    push_escaped_str(&mut out, bundle.as_str());
+                    out.push_str(" }");
+                }
+                BloomViewerMatcher::Extension(ext) => {
+                    out.push_str("{ extension = ");
+                    push_escaped_str(&mut out, ext.as_str());
+                    out.push_str(" }");
+                }
+            }
+        }
+        out.push_str("]\n");
+    }
+
     out
 }
 
-/// Writes one escaped TOML string key/value pair line.
-fn push_kv(out: &mut String, key: &str, value: &str) {
-    out.push_str(key);
-    out.push_str(" = \"");
+/// Parses optional `[[viewers]]` entries from a `bloom.toml` root table.
+fn parse_viewers(table: &toml::Table) -> Result<Vec<BloomViewerEntry>, FsBundleError> {
+    let Some(raw_viewers) = table.get("viewers") else {
+        return Ok(Vec::new());
+    };
+    let entries = raw_viewers
+        .as_array()
+        .ok_or_else(|| FsBundleError::Toml(String::from("'viewers' must be an array of tables ([[viewers]])")))?;
+    let mut viewers = Vec::with_capacity(entries.len());
+    for (idx, value) in entries.iter().enumerate() {
+        let viewer_table =
+            value.as_table().ok_or_else(|| FsBundleError::Toml(format!("viewers[{idx}] must be a table")))?;
+        let actor_kind_raw = required_str(viewer_table, "actor_kind")?;
+        let actor_kind = KindName::parse(actor_kind_raw)
+            .ok_or_else(|| FsBundleError::Toml(format!("invalid viewers[{idx}].actor_kind '{actor_kind_raw}'")))?;
+        let label = required_str(viewer_table, "label")?;
+        let supports_probe_pin = match viewer_table.get("supports_probe_pin") {
+            None => false,
+            Some(flag) => flag
+                .as_bool()
+                .ok_or_else(|| FsBundleError::Toml(format!("viewers[{idx}].supports_probe_pin must be a boolean")))?,
+        };
+        let mut helper_kinds = Vec::new();
+        if let Some(helpers_val) = viewer_table.get("helper_kinds") {
+            let helpers = helpers_val
+                .as_array()
+                .ok_or_else(|| FsBundleError::Toml(format!("viewers[{idx}].helper_kinds must be an array")))?;
+            for (h_idx, helper) in helpers.iter().enumerate() {
+                let raw = helper.as_str().ok_or_else(|| {
+                    FsBundleError::Toml(format!("viewers[{idx}].helper_kinds[{h_idx}] must be a string"))
+                })?;
+                let parsed = KindName::parse(raw).ok_or_else(|| {
+                    FsBundleError::Toml(format!("invalid viewers[{idx}].helper_kinds[{h_idx}] '{raw}'"))
+                })?;
+                helper_kinds.push(parsed);
+            }
+        }
+        let matchers_arr = viewer_table
+            .get("matchers")
+            .and_then(toml::Value::as_array)
+            .ok_or_else(|| FsBundleError::Toml(format!("missing array field 'viewers[{idx}].matchers'")))?;
+        let mut matchers = Vec::with_capacity(matchers_arr.len());
+        for (m_idx, matcher_val) in matchers_arr.iter().enumerate() {
+            let matcher_table = matcher_val
+                .as_table()
+                .ok_or_else(|| FsBundleError::Toml(format!("viewers[{idx}].matchers[{m_idx}] must be a table")))?;
+            let kind_opt = matcher_table.get("kind");
+            let bundle_opt = matcher_table.get("asset_bundle");
+            let ext_opt = matcher_table.get("extension");
+            let field_count =
+                usize::from(kind_opt.is_some()) + usize::from(bundle_opt.is_some()) + usize::from(ext_opt.is_some());
+            if field_count != 1 || matcher_table.len() != 1 {
+                return Err(FsBundleError::Toml(format!(
+                    "viewers[{idx}].matchers[{m_idx}] must specify exactly one of 'kind', 'asset_bundle', or 'extension'"
+                )));
+            }
+            if let Some(val) = kind_opt {
+                let raw = val.as_str().ok_or_else(|| {
+                    FsBundleError::Toml(format!("viewers[{idx}].matchers[{m_idx}].kind must be a string"))
+                })?;
+                let parsed = KindName::parse(raw).ok_or_else(|| {
+                    FsBundleError::Toml(format!("invalid viewers[{idx}].matchers[{m_idx}].kind '{raw}'"))
+                })?;
+                matchers.push(BloomViewerMatcher::Kind(parsed));
+            } else if let Some(val) = bundle_opt {
+                let raw = val.as_str().ok_or_else(|| {
+                    FsBundleError::Toml(format!("viewers[{idx}].matchers[{m_idx}].asset_bundle must be a string"))
+                })?;
+                matchers.push(BloomViewerMatcher::AssetBundle(Str::copy_str(&raw.trim().to_ascii_lowercase())));
+            } else if let Some(val) = ext_opt {
+                let raw = val.as_str().ok_or_else(|| {
+                    FsBundleError::Toml(format!("viewers[{idx}].matchers[{m_idx}].extension must be a string"))
+                })?;
+                let normalized = raw.strip_prefix('.').unwrap_or(raw).to_ascii_lowercase();
+                matchers.push(BloomViewerMatcher::Extension(Str::copy_str(&normalized)));
+            }
+        }
+        viewers.push(BloomViewerEntry {
+            actor_kind,
+            label: Str::copy_str(label),
+            matchers,
+            supports_probe_pin,
+            helper_kinds,
+        });
+    }
+    Ok(viewers)
+}
+
+/// Writes one escaped TOML quoted string literal.
+fn push_escaped_str(out: &mut String, value: &str) {
+    out.push('"');
     for ch in value.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
@@ -194,7 +326,15 @@ fn push_kv(out: &mut String, key: &str, value: &str) {
             other => out.push(other),
         }
     }
-    out.push_str("\"\n");
+    out.push('"');
+}
+
+/// Writes one escaped TOML string key/value pair line.
+fn push_kv(out: &mut String, key: &str, value: &str) {
+    out.push_str(key);
+    out.push_str(" = ");
+    push_escaped_str(out, value);
+    out.push('\n');
 }
 
 /// Packs a project directory containing `bloom.toml` (plus an optional prebuilt `.wasm` byte slice) into a
