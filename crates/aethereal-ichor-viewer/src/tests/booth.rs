@@ -281,7 +281,7 @@ impl Showing {
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut studio = Studio::over(built)?;
         for _ in 0..4 {
-            studio.cycle(FRAME);
+            studio.pass(FRAME);
         }
 
         let booth = studio.harness.root::<Booth>();
@@ -314,7 +314,7 @@ impl Showing {
     /// Runs frames until what was asked is laid out, resized, and drawn.
     pub fn settle(&mut self) {
         for _ in 0..10 {
-            self.studio.cycle(FRAME);
+            self.studio.pass(FRAME);
         }
     }
 

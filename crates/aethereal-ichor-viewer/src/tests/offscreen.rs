@@ -141,10 +141,10 @@ fn a_paused_figure_moves_by_steps_alone() -> Result<(), Unheard> {
     let mut showing = Showing::with_figure()?;
     showing.press(LocomotionMode::Walk.label())?;
     for _ in 0..30 {
-        showing.studio.cycle(FRAME);
+        showing.studio.pass(FRAME);
     }
     let before = showing.studio.soles()?;
-    showing.studio.cycle(FRAME);
+    showing.studio.pass(FRAME);
     assert_ne!(showing.studio.soles()?, before, "it walks");
 
     showing.press("Pause")?;
@@ -180,7 +180,7 @@ fn the_camera_keeps_up_with_a_figure_that_goes() -> Result<(), Unheard> {
     for mode in [LocomotionMode::Run, LocomotionMode::Walk, LocomotionMode::Run, LocomotionMode::Idle] {
         showing.press(mode.label())?;
         for _ in 0..120 {
-            showing.studio.cycle(FRAME);
+            showing.studio.pass(FRAME);
         }
         let soles = showing.studio.soles()?;
         let middle = soles.iter().map(|sole| (sole.heel.z + sole.toe.z) * 0.5).sum::<f32>() / 2.0;

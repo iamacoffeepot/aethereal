@@ -38,24 +38,22 @@ fn a_mood_begins_where_the_last_one_stood_and_ends_where_it_is_told_to() -> Resu
         turn(&mut studio, mood)?;
         let first = studio.picture()?;
         assert!(apart(&before, &first) <= 1, "{mood:?}: {} of 255 as no time passes", apart(&before, &first));
-        studio.cycle(Duration::from_millis(1));
+        studio.pass(Duration::from_millis(1));
         let soon = studio.picture()?;
         assert!(apart(&first, &soon) <= 2, "{mood:?}: {} of 255 in a millisecond", apart(&first, &soon));
-        (0..5).for_each(|_| studio.cycle(Duration::from_millis(100)));
+        (0..5).for_each(|_| studio.pass(Duration::from_millis(100)));
         let half = studio.picture()?;
         assert!(apart(&first, &half) > 20, "{mood:?} turns");
     }
 
     // One cycle passes a quarter of a second at the most.
-    (0..5).for_each(|_| studio.cycle(Duration::from_millis(98)));
+    (0..5).for_each(|_| studio.pass(Duration::from_millis(98)));
     let nearly = studio.picture()?;
-    (0..5).for_each(|_| studio.cycle(Duration::from_millis(100)));
+    (0..5).for_each(|_| studio.pass(Duration::from_millis(100)));
     let last = studio.picture()?;
     assert!(apart(&nearly, &last) <= 2, "it arrives by a step of {}", apart(&nearly, &last));
-    let mut at_once = ball_before_paper()?;
-    at_once.mount(mount)?;
-    at_once.light(StorybookMood::CandlelitEmber)?;
-    assert_eq!(apart(&last, &at_once.picture()?), 0);
+    studio.light(StorybookMood::CandlelitEmber)?;
+    assert_eq!(apart(&last, &studio.picture()?), 0);
 
     Ok(())
 }
@@ -170,9 +168,26 @@ fn each_sheet_is_torn_in_a_place_of_its_own() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let moods = [StorybookMood::MorningAtelierPaper, StorybookMood::CandlelitEmber];
+    let mut studio = Studio::open()?;
+    studio.mount(Mount::Portrait {
+        head: Vec3::Y * 2.0,
+        foot_meters: 1.0,
+        canvas_meters: 1.0,
+        chinks: Chinks::Painted,
+    })?;
+    let mut sheets = Vec::new();
+    for mood in moods {
+        studio.light(mood)?;
+        sheets.push(studio.picture()?);
+    }
+    let dark = Material { base: Vec3::splat(0.004), ..figure::plain(Medium::Cloth)[0] };
+    let wall = studio.character(&figure::slab(Vec3::new(1.5, 1.5, 0.02), 0.0), &figure::still(), &[dark])?;
+    studio.enter(1, Vec3::Y, wall)?;
     let mut torn = Vec::new();
-    for mood in [StorybookMood::MorningAtelierPaper, StorybookMood::CandlelitEmber] {
-        let [painted, sheet] = dark_wall_run_out(mood)?;
+    for (mood, sheet) in moods.into_iter().zip(sheets) {
+        studio.light(mood)?;
+        let painted = studio.picture()?;
         let is_full = |column: u32, row: u32| {
             brightness(&painted, column, row) < brightness(&sheet, column, HEIGHT - 40).mul_add(0.3, 12.0)
         };
@@ -195,27 +210,34 @@ const SIDES: [(Vec3, Vec3); 4] = [
 
 /// How bright the middle of a hole of 28 millimetres is, a metre up and close to, with a bar of cloth along each of
 /// `walled`, before a sitter whose head is `head_meters` up.
-fn hole(chinks: Chinks, head_meters: f32, walled: &[(Vec3, Vec3)]) -> Result<f32, Unheard> {
+fn hole_frame(walled: &[(Vec3, Vec3)]) -> Form {
     let paint = Paint { material: MaterialId(0), pigment: [0; 4], ink: 0.0 };
     let bar = |(side, half_extents_meters): (Vec3, Vec3)| {
         let at = RigidPose { translation: side * 0.074, ..RigidPose::IDENTITY };
         let shape = Shape::RoundBox { at, half_extents_meters, round_meters: 0.004 };
         SdfNode::Shape { shape, paint, bone: BoneId(0) }
     };
-    let frame = Form {
+    Form {
         nodes: walled.iter().copied().map(bar).collect(),
         solids: (0..).map(NodeId).map(Solid::new).take(walled.len()).collect(),
         ..figure::ball(0.1)
-    };
+    }
+}
 
+fn hole_studio() -> Result<Studio, Unheard> {
     let mut studio = Studio::open()?;
-    studio.mount(Mount::Portrait { head: Vec3::Y * head_meters, foot_meters: 0.0, canvas_meters: 1.0, chinks })?;
     studio.see_from(Look {
         eye: RigidPose { translation: Vec3::new(0.0, 1.0, 1.0), ..RigidPose::IDENTITY },
         vertical_radians: 0.4,
         ..Look::default()
     })?;
-    let frame = studio.character(&frame, &figure::still(), &figure::plain(Medium::Cloth))?;
+    Ok(studio)
+}
+
+fn hole(studio: &mut Studio, chinks: Chinks, head_meters: f32, walled: &[(Vec3, Vec3)]) -> Result<f32, Unheard> {
+    studio.mount(Mount::Portrait { head: Vec3::Y * head_meters, foot_meters: 0.0, canvas_meters: 1.0, chinks })?;
+    studio.leave(1)?;
+    let frame = studio.character(&hole_frame(walled), &figure::still(), &figure::plain(Medium::Cloth))?;
     studio.enter(1, Vec3::Y, frame)?;
     Ok(brightness(&studio.picture()?, WIDTH / 2, HEIGHT / 2))
 }
@@ -226,12 +248,19 @@ fn a_chink_is_painted_over_but_beside_what_leaves_it_white() -> Result<(), Unhea
     if !draws() {
         return Ok(());
     }
+    let mut studio = hole_studio()?;
+    let frame = studio.character(&hole_frame(&SIDES), &figure::still(), &figure::plain(Medium::Cloth))?;
+    studio.enter(1, Vec3::Y, frame)?;
+    let mut seen = |chinks: Chinks| -> Result<f32, Unheard> {
+        studio.mount(Mount::Portrait { head: Vec3::Y * 1.4, foot_meters: 0.0, canvas_meters: 1.0, chinks })?;
+        Ok(brightness(&studio.picture()?, WIDTH / 2, HEIGHT / 2))
+    };
     let (own, others) = (MaterialId(0), [MaterialId(1), MaterialId(2)]);
-    let painted = hole(Chinks::Painted, 1.4, &SIDES)?;
-    let beside_none = hole(Chinks::WhiteBeside(others), 1.4, &SIDES)?;
+    let painted = seen(Chinks::Painted)?;
+    let beside_none = seen(Chinks::WhiteBeside(others))?;
     assert!(painted < 140.0 && (beside_none - painted).abs() < 1.0, "{painted} and {beside_none} of 255");
     for walls in [[own, others[0]], [others[0], own]] {
-        let left = hole(Chinks::WhiteBeside(walls), 1.4, &SIDES)?;
+        let left = seen(Chinks::WhiteBeside(walls))?;
         assert!(left > 200.0, "{left} of 255 beside {walls:?}");
     }
 
@@ -244,12 +273,13 @@ fn open_paper_is_left_beside_her_head_and_where_nothing_walls_it_in() -> Result<
     if !draws() {
         return Ok(());
     }
+    let mut studio = hole_studio()?;
     // A head is 1.19 of her canvas's metres up, and chinks are painted from 0.90 down.
-    let beside_her_head = hole(Chinks::Painted, 1.1, &SIDES)?;
+    let beside_her_head = hole(&mut studio, Chinks::Painted, 1.1, &SIDES)?;
     assert!(beside_her_head > 200.0, "{beside_her_head} of 255 a tenth of a metre below the middle of her head");
 
     for open in [&SIDES[1..], &SIDES[..3], &SIDES[..2]] {
-        let left = hole(Chinks::Painted, 1.4, open)?;
+        let left = hole(&mut studio, Chinks::Painted, 1.4, open)?;
         assert!(left > 200.0, "{left} of 255 with {} sides walled", open.len());
     }
 

@@ -206,7 +206,7 @@ fn two_spawned_stages_keep_their_own_pictures_and_their_own_time() -> Result<(),
     assert!(changed(&before.0, &before.1) > 5_000, "each is seen from where its own camera is");
 
     for _ in 0..40 {
-        studio.cycle(FRAME);
+        studio.pass(FRAME);
     }
     let after = (studio.picture_in(paused_in)?, studio.picture_in(running_in)?);
     assert_eq!(after.0.most_apart(&before.0).map(|(most, _)| most), Some(0), "she stands where time does");

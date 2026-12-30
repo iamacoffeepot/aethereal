@@ -144,6 +144,8 @@ jobs:
           NEXTEST_PROFILE: ci
           # Forbid GPU tests from silently skipping if lavapipe breaks or goes missing on the runner.
           AETHEREAL_REQUIRE_GPU: "1"
+          # Cap Mesa lavapipe rasterizer threads so parallel nextest workers do not oversubscribe cores.
+          LP_NUM_THREADS: "2"
           # Share compiled Wasmtime `.cwasm` modules across nextest test processes within this runner.
           AETHEREAL_WASM_CACHE_DIR: ${{ github.workspace }}/target/wasm-test-cache
       - name: sccache stats

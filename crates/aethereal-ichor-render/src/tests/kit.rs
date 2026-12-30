@@ -1,7 +1,7 @@
 //! What a sitter wears that is glass, brass, or enamel, and the light that glasses throw on their wearer (ICDR-0004).
 
 use super::figure;
-use super::media::{plain, shown};
+use super::media::{plain, shown, shown_on};
 use super::pictures::keep;
 use crate::desk::{Picture, Studio, draws, pixel};
 use crate::{Look, Material, Medium, StorybookMood};
@@ -12,13 +12,13 @@ use aethereal_substrate::harness::Unheard;
 use std::time::Duration;
 
 /// What a pane shows of a ball of `medium` and the paper about it in `mood`, and what is there without the pane.
-fn through(glass: Vec3, medium: Medium, mood: StorybookMood) -> Result<[Picture; 2], Unheard> {
+fn through(studio: &mut Studio, glass: Vec3, medium: Medium, mood: StorybookMood) -> Result<[Picture; 2], Unheard> {
     let with = figure::pane_before_a_ball();
     let without = Form { ribbons: Vec::new(), ..with.clone() };
     let materials = [plain(medium), Material { base: glass, ..plain(Medium::Glass) }];
-    let picture = |form: &Form| {
-        let mut studio = Studio::open()?;
+    let mut picture = |form: &Form| {
         studio.light(mood)?;
+        studio.leave(1)?;
         let thing = studio.character(form, &figure::still(), &materials)?;
         studio.enter(1, Vec3::Y, thing)?;
         studio.picture()
@@ -39,8 +39,9 @@ fn a_lens_takes_its_own_colour_from_what_is_behind_and_more_above() -> Result<()
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     for (glass, takes_green) in [(ROSE, true), (Vec3::new(0.72, 0.93, 0.61), false)] {
-        let [with, without] = through(glass, Medium::Cloth, StorybookMood::MorningAtelierPaper)?;
+        let [with, without] = through(&mut studio, glass, Medium::Cloth, StorybookMood::MorningAtelierPaper)?;
         let kept = |up: f32| {
             let [seen, behind] = [&with, &without].map(|picture| picture.about(on_pane(0.0, up)));
             [seen.x / behind.x, seen.y / behind.y]
@@ -61,9 +62,10 @@ fn a_lens_shines_on_the_side_of_the_key() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     // The morning's key is up to the left, and the moon up to the right.
     for (mood, side) in [(StorybookMood::MorningAtelierPaper, -1.0), (StorybookMood::MoonlitDream, 1.0)] {
-        let [with, _] = through(ROSE, Medium::Cloth, mood)?;
+        let [with, _] = through(&mut studio, ROSE, Medium::Cloth, mood)?;
         let light = |across: f32, up: f32| {
             let seen = with.about(on_pane(across * 0.80, up * 0.80));
             (seen.x + seen.y + seen.z) / 3.0
@@ -84,8 +86,9 @@ fn an_eye_stays_itself_behind_a_lens() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
-    let kept = |medium| -> Result<f32, Unheard> {
-        let [with, without] = through(ROSE, medium, StorybookMood::MorningAtelierPaper)?;
+    let mut studio = Studio::open()?;
+    let mut kept = |medium| -> Result<f32, Unheard> {
+        let [with, without] = through(&mut studio, ROSE, medium, StorybookMood::MorningAtelierPaper)?;
         let [seen, behind] = [with, without].map(|picture| picture.about(on_pane(0.0, 0.0)));
         Ok((seen.y / seen.x) / (behind.y / behind.x))
     };
@@ -122,9 +125,10 @@ fn enamel_that_has_colour_is_glossy_and_leatherette_is_not() -> Result<(), Unhea
     if !draws() {
         return Ok(());
     }
-    let glint = |base: Vec3| -> Result<f32, Unheard> {
+    let mut studio = Studio::open()?;
+    let mut glint = |base: Vec3| -> Result<f32, Unheard> {
         let enamel = Material { base, ..plain(Medium::Enamel) };
-        let picture = shown(&figure::ball(0.3), enamel, StorybookMood::MorningAtelierPaper)?;
+        let picture = shown_on(&mut studio, &figure::ball(0.3), enamel, StorybookMood::MorningAtelierPaper)?;
         let at = |facing: Vec3| picture.about(pixel(&Look::default(), Vec3::Y + facing.normalize() * 0.3)).x;
         // Half of the way from the eye to the key, and as far to the key's other side.
         Ok(at(Vec3::new(-0.26, 0.43, 0.87)) - at(Vec3::new(-0.62, 0.70, 0.36)))
@@ -146,8 +150,9 @@ fn a_lens_shines_in_the_colour_of_the_key() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
-    let blue = |mood: StorybookMood| -> Result<f32, Unheard> {
-        let [with, _] = through(ROSE, Medium::Cloth, mood)?;
+    let mut studio = Studio::open()?;
+    let mut blue = |mood: StorybookMood| -> Result<f32, Unheard> {
+        let [with, _] = through(&mut studio, ROSE, Medium::Cloth, mood)?;
         let key = toward_key(mood);
         let aside = Vec3::new(key.x, key.y, 0.0).normalize() * 0.80;
         let seen = with.about(on_pane(aside.x, aside.y));
@@ -165,8 +170,9 @@ fn a_lens_has_an_echo_across_from_its_shine() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     for mood in [StorybookMood::MorningAtelierPaper, StorybookMood::MoonlitDream] {
-        let [with, _] = through(ROSE, Medium::Cloth, mood)?;
+        let [with, _] = through(&mut studio, ROSE, Medium::Cloth, mood)?;
         let key = toward_key(mood);
         let across = Vec3::new(-key.x, -key.y, 0.0).normalize() * 0.84;
         let light = |turned: f32| {
@@ -251,24 +257,21 @@ fn brass_has_a_small_cream_glint_halfway_to_the_key() -> Result<(), Unheard> {
 }
 
 /// How bright a ball of `medium` is where it faces the key, with a slab before the light, of what it is without.
-fn left_in_shadow(medium: Medium, base: Vec3) -> Result<f32, Unheard> {
+fn left_in_shadow(studio: &mut Studio, medium: Medium, base: Vec3) -> Result<f32, Unheard> {
     let mood = StorybookMood::GoldenRembrandt;
     let key = toward_key(mood);
     let facing = (Vec3::Z + key * 0.6).normalize();
-    let mut bright = Vec::new();
-    for is_shaded in [false, true] {
-        let mut studio = Studio::open()?;
-        studio.light(mood)?;
-        let ball = studio.character(&figure::ball(0.3), &figure::still(), &[Material { base, ..plain(medium) }])?;
-        studio.enter(1, Vec3::Y, ball)?;
-        if is_shaded {
-            let slab = figure::ball(0.12);
-            let slab = studio.character(&slab, &figure::still(), &[plain(Medium::Stone)])?;
-            studio.enter(2, Vec3::Y + facing * 0.3 + mood.palette().key_toward.normalize() * 0.55, slab)?;
-        }
-        bright.push(studio.picture()?.about(pixel(&Look::default(), Vec3::Y + facing * 0.3)).x);
-    }
-    Ok(bright[1] / bright[0])
+    studio.light(mood)?;
+    studio.leave(1)?;
+    studio.leave(2)?;
+    let ball = studio.character(&figure::ball(0.3), &figure::still(), &[Material { base, ..plain(medium) }])?;
+    studio.enter(1, Vec3::Y, ball)?;
+    let lit = studio.picture()?.about(pixel(&Look::default(), Vec3::Y + facing * 0.3)).x;
+    let slab = figure::ball(0.12);
+    let slab = studio.character(&slab, &figure::still(), &[plain(Medium::Stone)])?;
+    studio.enter(2, Vec3::Y + facing * 0.3 + mood.palette().key_toward.normalize() * 0.55, slab)?;
+    let shaded = studio.picture()?.about(pixel(&Look::default(), Vec3::Y + facing * 0.3)).x;
+    Ok(shaded / lit)
 }
 
 #[test]
@@ -277,8 +280,9 @@ fn a_shadow_falls_on_brass_and_enamel() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
-    let brass = left_in_shadow(Medium::Brass, BRASS)?;
-    let enamel = left_in_shadow(Medium::Enamel, Vec3::new(0.03, 0.06, 0.30))?;
+    let mut studio = Studio::open()?;
+    let brass = left_in_shadow(&mut studio, Medium::Brass, BRASS)?;
+    let enamel = left_in_shadow(&mut studio, Medium::Enamel, Vec3::new(0.03, 0.06, 0.30))?;
     assert!(brass < 0.97 && enamel < 0.93, "a shadow leaves {brass} of brass, and {enamel} of enamel");
 
     Ok(())
@@ -294,8 +298,9 @@ fn brass_is_dark_in_its_grooves() -> Result<(), Unheard> {
     // Beads that lie in one another by an eighth of their radius.
     let half_meters = 0.0525;
     let string = figure::beads(&[-2.0, -1.0, 0.0, 1.0, 2.0].map(|bead: f32| Vec3::X * (bead * 2.0 * half_meters)));
-    let left = |medium: Medium| -> Result<f32, Unheard> {
-        let beads = shown(&string, Material { base: BRASS, ..plain(medium) }, mood)?;
+    let mut studio = Studio::open()?;
+    let mut left = |medium: Medium| -> Result<f32, Unheard> {
+        let beads = shown_on(&mut studio, &string, Material { base: BRASS, ..plain(medium) }, mood)?;
         let at = |along: f32, out: f32| beads.about(pixel(&Look::default(), Vec3::new(along, 1.0, out))).x;
         Ok(at(half_meters, 0.029) / at(0.0, 0.06))
     };
@@ -340,6 +345,8 @@ fn a_lens_throws_its_colour_and_its_wires_shade_along_the_key() -> Result<(), Un
     let mood = StorybookMood::MorningAtelierPaper;
     let key = toward_key(mood);
     let without = Form { ribbons: Vec::new(), ..figure::lens_before_a_ball() };
+    let mut studio = Studio::open()?;
+    studio.light(mood)?;
     let mut pictures = Vec::new();
     for (glass, yaw, is_second) in
         [(ROSE, 0.0_f32, false), (ROSE, -0.6, true), (Vec3::new(0.61, 0.93, 0.72), 0.0, false)]
@@ -350,9 +357,8 @@ fn a_lens_throws_its_colour_and_its_wires_shade_along_the_key() -> Result<(), Un
             with.ribbons.reverse();
         }
         let materials = [plain(Medium::Skin), Material { base: glass, ..plain(Medium::Glass) }];
-        let picture = |form: &Form| {
-            let mut studio = Studio::open()?;
-            studio.light(mood)?;
+        let mut picture = |form: &Form| {
+            studio.leave(1)?;
             let thing = studio.character(form, &figure::still(), &materials)?;
             studio.enter_turned(1, Vec3::Y, yaw, thing)?;
             studio.see_from(near)?;
@@ -402,16 +408,17 @@ fn the_light_of_a_lens_goes_with_the_head_that_wears_it() -> Result<(), Unheard>
         ..figure::still()
     };
     let materials = [plain(Medium::Skin), Material { base: ROSE, ..plain(Medium::Glass) }];
-    let picture = |form: &Form| {
-        let mut studio = Studio::open()?;
-        studio.light(mood)?;
+    let mut studio = Studio::open()?;
+    studio.light(mood)?;
+    studio.see_from(near)?;
+    let mut picture = |form: &Form| {
+        studio.leave(1)?;
         let thing = studio.character(form, &rig, &materials)?;
         studio.enter(1, Vec3::Y, thing)?;
         let gaze = Gaze::At(Vec3::Y + Quat::from_axis_angle(Vec3::Y, yaw) * Vec3::Z * 5.0);
         studio.direct(1, Intent { gaze, ..Intent::REST })?;
         // A second, in which a look that comes half of the way in 30 milliseconds is there.
         (0..60).for_each(|_| studio.pass(Duration::from_micros(16_667)));
-        studio.see_from(near)?;
         studio.picture()
     };
     let seen = [picture(&with)?, picture(&without)?];

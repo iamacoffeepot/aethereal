@@ -438,6 +438,10 @@ fn run_job(job: Job, scope: &Scope) -> Result<(), Failure> {
     for step in job.steps(scope)? {
         let mut invocation = cargo::command();
         invocation.args(step.args);
+        if job == Job::Test && std::env::var_os("LP_NUM_THREADS").is_none() {
+            // Cap Mesa lavapipe rasterizer threads so parallel nextest workers do not oversubscribe cores.
+            invocation.env("LP_NUM_THREADS", "2");
+        }
         for (key, value) in &step.env {
             invocation.env(key, value);
         }

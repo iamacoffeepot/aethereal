@@ -84,4 +84,6 @@ jobs:
         env:
           NEXTEST_PROFILE: ci
           AETHEREAL_REQUIRE_GPU: "1"
+          # Cap Mesa lavapipe rasterizer threads so parallel nextest workers do not oversubscribe cores.
+          LP_NUM_THREADS: "2"
           AETHEREAL_WASM_CACHE_DIR: ${{ github.workspace }}/target/wasm-test-cache

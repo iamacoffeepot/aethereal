@@ -12,7 +12,13 @@ use core::f32::consts::PI;
 /// One thing of one material, a metre up, in `mood`.
 pub fn shown(form: &Form, material: Material, mood: StorybookMood) -> Result<Picture, Unheard> {
     let mut studio = Studio::open()?;
+    shown_on(&mut studio, form, material, mood)
+}
+
+/// One thing of one material, a metre up, in `mood`, drawn on an open `studio`.
+pub fn shown_on(studio: &mut Studio, form: &Form, material: Material, mood: StorybookMood) -> Result<Picture, Unheard> {
     studio.light(mood)?;
+    studio.leave(1)?;
     let thing = studio.character(form, &figure::still(), &[material])?;
     studio.enter(1, Vec3::Y, thing)?;
     studio.picture()
@@ -28,9 +34,10 @@ fn skin_turns_from_the_light_by_blushing() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     let ball = figure::ball(0.3);
-    let skin = shown(&ball, plain(Medium::Skin), StorybookMood::MorningAtelierPaper)?;
-    let stone = shown(&ball, plain(Medium::Stone), StorybookMood::MorningAtelierPaper)?;
+    let skin = shown_on(&mut studio, &ball, plain(Medium::Skin), StorybookMood::MorningAtelierPaper)?;
+    let stone = shown_on(&mut studio, &ball, plain(Medium::Stone), StorybookMood::MorningAtelierPaper)?;
     let redness = |picture: &Picture, facing: Vec3| {
         let colour = picture.about(pixel(&Look::default(), Vec3::Y + facing.normalize() * 0.3));
         colour.x / colour.y
@@ -63,8 +70,10 @@ fn clear_glass_has_the_highlight_of_opaque_glass() -> Result<(), Unheard> {
     };
     let profile: Vec<Vec2> = (0..=16).map(bowed).collect();
     let rose = |medium, cover| Material { roughness: 0.3, cover, base: Vec3::new(0.5, 0.1, 0.15), ..plain(medium) };
-    let lens =
-        |surface, material| shown(&figure::sheet(profile.clone(), surface), material, StorybookMood::MoonlitDream);
+    let mut studio = Studio::open()?;
+    let mut lens = |surface, material| {
+        shown_on(&mut studio, &figure::sheet(profile.clone(), surface), material, StorybookMood::MoonlitDream)
+    };
     let opaque = lens(Surface::Opaque, rose(Medium::Gloss, 0.0))?;
     let matte = lens(Surface::Opaque, rose(Medium::Cloth, 0.0))?;
     let mut pictures = vec![matte, opaque];
@@ -90,10 +99,11 @@ fn what_glows_blooms_past_its_edge() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     let ball = figure::ball(0.15);
     let glowing = Material { emission: Vec3::splat(6.0), ..plain(Medium::Stone) };
-    let lit = shown(&ball, glowing, StorybookMood::MoonlitDream)?;
-    let unlit = shown(&ball, plain(Medium::Stone), StorybookMood::MoonlitDream)?;
+    let lit = shown_on(&mut studio, &ball, glowing, StorybookMood::MoonlitDream)?;
+    let unlit = shown_on(&mut studio, &ball, plain(Medium::Stone), StorybookMood::MoonlitDream)?;
     // Three centimetres out from it, where nothing but paper is.
     let beside = pixel(&Look::default(), Vec3::new(0.18, 1.0, 0.0));
     let brighter = (lit.about(beside) - unlit.about(beside)).x;
@@ -115,7 +125,7 @@ fn the_worlds_own_stone_lays_no_halo() -> Result<(), Unheard> {
     studio.light(StorybookMood::GoldenRembrandt)?;
     let sheet = studio.picture()?.about(beside);
     let white = Material { base: Vec3::splat(0.9), ..plain(Medium::Stone) };
-    let stone = shown(&figure::ball(0.3), white, StorybookMood::GoldenRembrandt)?.about(beside);
+    let stone = shown_on(&mut studio, &figure::ball(0.3), white, StorybookMood::GoldenRembrandt)?.about(beside);
     let apart = (stone - sheet).length();
     assert!(apart < 0.5, "{apart} of 255 from the bare sheet");
 
@@ -142,8 +152,9 @@ fn cloth_is_shaded_by_its_broad_form_and_not_by_each_fold() -> Result<(), Unhear
     let across = (0_u8..=112).map(|step| f32::from(step).mul_add(0.00625, -0.35));
     let folds = across.zip(deep).map(|(across, deep)| Vec2::new(across, deep));
     let sheet = figure::sheet(folds.collect(), Surface::Opaque);
-    let cloth = contrast(&shown(&sheet, plain(Medium::Cloth), StorybookMood::GoldenRembrandt)?);
-    let gloss = contrast(&shown(&sheet, plain(Medium::Gloss), StorybookMood::GoldenRembrandt)?);
+    let mut studio = Studio::open()?;
+    let cloth = contrast(&shown_on(&mut studio, &sheet, plain(Medium::Cloth), StorybookMood::GoldenRembrandt)?);
+    let gloss = contrast(&shown_on(&mut studio, &sheet, plain(Medium::Gloss), StorybookMood::GoldenRembrandt)?);
     assert!(cloth < gloss * 0.5, "cloth varies by {cloth}, and what is shaded by its own normals by {gloss}");
 
     Ok(())
@@ -155,9 +166,11 @@ fn moonlight_rims_what_takes_it_and_keeps_to_the_edge() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
     let ball = figure::ball(0.3);
-    let bare = shown(&ball, plain(Medium::Stone), StorybookMood::MoonlitDream)?;
-    let rimmed = shown(&ball, Material { rim: 1.0, ..plain(Medium::Stone) }, StorybookMood::MoonlitDream)?;
+    let bare = shown_on(&mut studio, &ball, plain(Medium::Stone), StorybookMood::MoonlitDream)?;
+    let rimmed =
+        shown_on(&mut studio, &ball, Material { rim: 1.0, ..plain(Medium::Stone) }, StorybookMood::MoonlitDream)?;
     let gained = |facing: Vec3| {
         let spot = pixel(&Look::default(), Vec3::Y + facing.normalize() * 0.3);
         (rimmed.about(spot) - bare.about(spot)).z
@@ -177,9 +190,10 @@ fn a_sheet_is_lit_alike_from_either_side() -> Result<(), Unheard> {
     }
     let flat = vec![Vec2::new(-0.35, 0.0), Vec2::ZERO, Vec2::new(0.35, 0.0)];
     let sheet = figure::sheet(flat, Surface::Opaque);
+    let mut studio = Studio::open()?;
     let mut lit = Vec::new();
     for yaw in [0.0, PI] {
-        let mut studio = Studio::open()?;
+        studio.leave(1)?;
         let sheet = studio.character(&sheet, &figure::still(), &[plain(Medium::Stone)])?;
         studio.enter_turned(1, Vec3::Y, yaw, sheet)?;
         lit.push(studio.picture()?.about(pixel(&Look::default(), Vec3::Y)));
@@ -203,9 +217,10 @@ fn a_veil_hides_what_is_behind_it_by_its_cover() -> Result<(), Unheard> {
     let mood = StorybookMood::MorningAtelierPaper;
     let middle = pixel(&Look::default(), Vec3::Y);
     let dark = Material { base: Vec3::splat(0.02), ..plain(Medium::Cloth) };
-    let paper = shown(&flat(Surface::Veil), Material { cover: 0.0, ..dark }, mood)?.about(middle).y;
-    let hidden = |cover: f32| -> Result<f32, Unheard> {
-        Ok(paper - shown(&flat(Surface::Veil), Material { cover, ..dark }, mood)?.about(middle).y)
+    let mut studio = Studio::open()?;
+    let paper = shown_on(&mut studio, &flat(Surface::Veil), Material { cover: 0.0, ..dark }, mood)?.about(middle).y;
+    let mut hidden = |cover: f32| -> Result<f32, Unheard> {
+        Ok(paper - shown_on(&mut studio, &flat(Surface::Veil), Material { cover, ..dark }, mood)?.about(middle).y)
     };
     let (thin, half, thick) = (hidden(0.1)?, hidden(0.5)?, hidden(0.9)?);
     assert!(thin > 2.0 && half > thin * 2.0 && thick > half * 1.3, "hides {thin}, {half}, and {thick} of 255");
@@ -219,11 +234,12 @@ fn a_leaf_with_the_sun_behind_it_glows() -> Result<(), Unheard> {
     if !draws() {
         return Ok(());
     }
+    let mut studio = Studio::open()?;
+    // The lowest key there is, so that it stands behind an upright leaf.
+    studio.light(StorybookMood::CandlelitEmber)?;
     let mut seen = Vec::new();
     for medium in [Medium::Foliage, Medium::Stone] {
-        let mut studio = Studio::open()?;
-        // The lowest key there is, so that it stands behind an upright leaf.
-        studio.light(StorybookMood::CandlelitEmber)?;
+        studio.leave(1)?;
         let leaf = studio.character(&flat(Surface::Opaque), &figure::still(), &[plain(medium)])?;
         studio.enter_turned(1, Vec3::Y, 0.9, leaf)?;
         seen.push(studio.picture()?.about(pixel(&Look::default(), Vec3::Y)));

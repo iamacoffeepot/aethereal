@@ -124,7 +124,10 @@ fn pictures(studio: &mut Studio, stage: ActorRef<Stage>) -> Result<(Picture, Pic
     let character = studio.character(&egg(), &still(), &[STONE])?;
     let asked = studio.harness.ask(stage, &Enter { entity: EntityId(1), at: RigidPose::IDENTITY, character })?;
     for _ in 0..BAKING_FRAMES {
-        studio.cycle(FRAME);
+        if studio.harness.is_answered(&asked) {
+            break;
+        }
+        studio.pass(FRAME);
     }
     assert_eq!(studio.hear(asked)?, Answered::Yes(Entered::Entered(EntityId(1))));
 
