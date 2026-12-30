@@ -60,8 +60,8 @@ pub enum Handed {
     /// after the head, and then the last `context` of them the context the receiver kept for it (ADR-0017).
     Answer { kind: KindId, request: u64, context: u32, due: Due },
     /// What the engine says of the receiver's request of the count `request`, answered with a kind `answer` names and
-    /// filed due as `due` says, which went unanswered: an [`Unanswered`](crate::Unanswered)'s bytes after the head, and
-    /// then the last `context` of them the context the receiver kept for it (ADR-0017).
+    /// filed due as `due` says, which went unanswered: an [`Unanswered`]'s bytes after the head, and then the
+    /// last `context` of them the context the receiver kept for it (ADR-0017).
     Unanswered { answer: KindId, request: u64, context: u32, due: Due },
     /// The watched actor ended so.
     Ended(Gone),

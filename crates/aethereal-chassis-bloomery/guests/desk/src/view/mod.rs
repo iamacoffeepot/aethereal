@@ -258,7 +258,7 @@ impl DeskNode {
         Self::RightPanel(RightPanelNode::ChatPane(ChatPaneNode::Composer(node)))
     }
 
-    /// Constructs a [`DeskNode`] inside the contextual 42px runnable [`AppStage`](stage::AppStage) header bar.
+    /// Constructs a [`DeskNode`] inside the contextual 42px runnable `AppStage` header bar.
     #[must_use]
     pub const fn app_stage(node: AppStageNode) -> Self {
         Self::AppStage(node)

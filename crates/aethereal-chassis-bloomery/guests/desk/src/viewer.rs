@@ -390,8 +390,9 @@ impl Desk {
     }
 
     /// When an actor file viewer with `supports_probe_pin` is active and `viewport_point` lies inside its viewport
-    /// rectangle, asks `StageBus` -> `ViewerBridge` -> active viewer actor for semantic [`PinContext`] with a bounded
-    /// deadline so the already-dropped `:pin_N:` enriches in-place without stalling the UI.
+    /// rectangle, asks `StageBus` -> `ViewerBridge` -> active viewer actor for semantic
+    /// [`PinContext`](aethereal_bloomery_stage::PinContext) with a bounded deadline so the already-dropped `:pin_N:`
+    /// enriches in-place without stalling the UI.
     pub fn maybe_probe_active_viewer_pin(
         &mut self,
         pin_id: u32,
