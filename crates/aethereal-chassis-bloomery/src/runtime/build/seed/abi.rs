@@ -1,50 +1,45 @@
 //! The guest ABI a prebuilt libraries bundle was built with, read from its sidecar and compared with this host's
 //! (ADR-0071).
 
-use aethereal_actor::Fault;
-use aethereal_actor::records::{ItemHead, OutHead};
-use aethereal_data::KindId;
+use aethereal_actor::GUEST_ABI_HASH;
 use std::fmt;
 
 /// What a guest and its host must agree on, as `cargo xtask pack-sabi-base` records it in the sidecar's `[abi]` table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiStamp {
-    /// How many bytes the head of a guest's out buffer is.
-    pub out_head_bytes: u64,
-    /// How many bytes the head of an inbox item is.
-    pub item_head_bytes: u64,
-    /// The 64 bits of the kind id of a turn's fault.
-    pub fault_kind_id: u64,
+    /// The [`GUEST_ABI_HASH`] of the guest SDK in the bundle.
+    pub guest_abi_hash: u64,
 }
 
 impl AbiStamp {
     /// The ABI this binary runs guests with.
-    pub const HOST: Self = Self {
-        out_head_bytes: OutHead::BYTES as u64,
-        item_head_bytes: ItemHead::BYTES as u64,
-        fault_kind_id: u64::from_le_bytes(KindId::of::<Fault>().plain_bytes()),
-    };
+    pub const HOST: Self = Self { guest_abi_hash: GUEST_ABI_HASH };
 
-    /// The stamp a sidecar's `[abi]` table holds: none when the table or any of its fields is missing or does not read.
+    /// The stamp a sidecar's `[abi]` table holds: none when the table or its hash is missing or does not read.
     #[must_use]
     pub fn read(sidecar: &toml::Table) -> Option<Self> {
         let abi = sidecar.get("abi")?.as_table()?;
-        let fault_kind_id = abi.get("fault_kind_id")?.as_str()?.strip_prefix("0x")?;
+        let guest_abi_hash = hash(abi.get("guest_abi_hash")?.as_str()?)?;
 
-        Some(Self {
-            out_head_bytes: count(abi, "out_head_bytes")?,
-            item_head_bytes: count(abi, "item_head_bytes")?,
-            fault_kind_id: u64::from_str_radix(fault_kind_id, 16).ok()?,
-        })
+        Some(Self { guest_abi_hash })
     }
 }
 
-/// The count `abi` holds under `field`.
-fn count(abi: &toml::Table, field: &str) -> Option<u64> {
-    u64::try_from(abi.get(field)?.as_integer()?).ok()
+/// The hash `text` writes as `0x` and 16 hex digits: none for text of any other form.
+fn hash(text: &str) -> Option<u64> {
+    let digits = text.strip_prefix("0x")?;
+
+    // `from_str_radix` alone also reads a sign, and a hash cut short.
+    let is_whole = digits.len() == 16;
+    let is_hex = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+    if !is_whole || !is_hex {
+        return None;
+    }
+
+    u64::from_str_radix(digits, 16).ok()
 }
 
-/// Displays each field a bundle's stamp and the host's differ in, with both values.
+/// Displays the hash of a bundle's stamp beside the host's.
 #[derive(Debug, Clone, Copy)]
 pub struct AbiDifference<'a> {
     pub bundle: &'a AbiStamp,
@@ -53,23 +48,8 @@ pub struct AbiDifference<'a> {
 
 impl fmt::Display for AbiDifference<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { bundle, host } = self;
-        let counts = [
-            ("out_head_bytes", bundle.out_head_bytes, host.out_head_bytes),
-            ("item_head_bytes", bundle.item_head_bytes, host.item_head_bytes),
-        ];
-        let mut separator = "";
-        for (field, bundle, host) in counts {
-            if bundle != host {
-                write!(f, "{separator}{field} bundle={bundle} host={host}")?;
-                separator = ", ";
-            }
-        }
-        if bundle.fault_kind_id != host.fault_kind_id {
-            let (bundle, host) = (bundle.fault_kind_id, host.fault_kind_id);
-            write!(f, "{separator}fault_kind_id bundle={bundle:#018x} host={host:#018x}")?;
-        }
+        let (bundle, host) = (self.bundle.guest_abi_hash, self.host.guest_abi_hash);
 
-        Ok(())
+        write!(f, "guest_abi_hash bundle={bundle:#018x} host={host:#018x}")
     }
 }

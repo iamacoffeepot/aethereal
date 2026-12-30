@@ -4,9 +4,7 @@ use super::LEFT_OUT;
 use super::graph::{Described, GraphCrate, GraphMacro, describe, patch};
 use super::pack::{Bundle, Store, gzip, libraries, packed_sets};
 use super::sidecar::{AbiStamp, render};
-use aethereal_actor::Fault;
-use aethereal_actor::records::{ItemHead, OutHead};
-use aethereal_data::KindId;
+use aethereal_actor::GUEST_ABI_HASH;
 use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Module, Object, Ref, SourceTree, frame};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -419,20 +417,19 @@ fn workspace_source_digests_resolves_staged_crates_and_proc_macros_back_to_works
 
 #[test]
 fn a_sidecar_records_the_abi_beside_the_crates_under_the_names_bloomery_reads() {
-    // Catches the two heads' sizes swapped, a kind id written in another byte order or cut to a TOML integer's 63 bits,
-    // and `[crates]` moved or renamed, which older Bloomery builds read.
+    // Catches a stamp of something other than the guest SDK's own hash, the hash cut to a TOML integer's 63 bits or
+    // written without its leading zeros, which Bloomery refuses, and `[crates]` moved or renamed.
     let digests = BTreeMap::from([(String::from("crates/sample"), String::from("abc123"))]);
     let text = render(&AbiStamp::WORKSPACE, &digests).unwrap_or_else(|failure| panic!("{}", failure.message()));
 
-    let fault = u64::from_le_bytes(KindId::of::<Fault>().plain_bytes());
     // Tripwire: the sidecar's text, whose names and forms Bloomery's seed reads in a crate this one does not build.
-    let expected = format!(
-        "[abi]\nfault_kind_id = \"0x{fault:016x}\"\nitem_head_bytes = {}\nout_head_bytes = {}\n\n\
-         [crates]\n\"crates/sample\" = \"abc123\"\n",
-        ItemHead::BYTES,
-        OutHead::BYTES,
-    );
+    let expected =
+        format!("[abi]\nguest_abi_hash = \"0x{GUEST_ABI_HASH:016x}\"\n\n[crates]\n\"crates/sample\" = \"abc123\"\n");
     assert_eq!(text, expected);
+
+    let short = render(&AbiStamp { guest_abi_hash: 0xAB }, &BTreeMap::new());
+    let short = short.unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_eq!(short, "[abi]\nguest_abi_hash = \"0x00000000000000ab\"\n");
 }
 
 #[test]

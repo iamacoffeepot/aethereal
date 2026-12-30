@@ -282,54 +282,54 @@ impl Drop for PackedBase {
 
 /// The `[abi]` table `cargo xtask pack-sabi-base` writes for `abi` (a test oracle of its text).
 fn abi_table(abi: &AbiStamp) -> String {
-    format!(
-        "[abi]\nfault_kind_id = \"0x{:016x}\"\nitem_head_bytes = {}\nout_head_bytes = {}\n",
-        abi.fault_kind_id, abi.item_head_bytes, abi.out_head_bytes,
-    )
+    format!("[abi]\nguest_abi_hash = \"0x{:016x}\"\n", abi.guest_abi_hash)
 }
 
-/// This host's ABI with each of its fields changed in turn, with the field's name.
-fn other_abis() -> [(&'static str, AbiStamp); 3] {
-    let host = AbiStamp::HOST;
+/// This host's ABI with the lowest bit of its hash changed, then the highest.
+fn other_abis() -> [AbiStamp; 2] {
+    let host = AbiStamp::HOST.guest_abi_hash;
 
-    [
-        ("out_head_bytes", AbiStamp { out_head_bytes: host.out_head_bytes - 8, ..host }),
-        ("item_head_bytes", AbiStamp { item_head_bytes: host.item_head_bytes + 8, ..host }),
-        ("fault_kind_id", AbiStamp { fault_kind_id: !host.fault_kind_id, ..host }),
-    ]
+    [1, 1 << 63].map(|bit| AbiStamp { guest_abi_hash: host ^ bit })
 }
 
 #[test]
-fn standalone_freshness_passes_a_bundle_of_this_abi_and_names_each_field_another_differs_in() {
-    // Catches a launch with no source directory checking nothing, a field left out of the comparison or read as
-    // another's, and a report that names a field that agrees.
+fn standalone_freshness_passes_a_bundle_of_this_abi_and_refuses_one_whose_hash_differs_in_any_bit() {
+    // Catches a launch with no source directory checking nothing, a hash cut short at either end before it is compared,
+    // and a report that gives the bundle's hash as the host's.
     let host = AbiStamp::HOST;
-    let base = PackedBase::new("standalone").with_sidecar(&abi_table(&host));
+    let mut base = PackedBase::new("standalone").with_sidecar(&abi_table(&host));
     assert_eq!(check_base_freshness(&base.bundle(), None), Some(BaseFreshness::Fresh));
 
-    let fields = other_abis().map(|(field, _)| field);
-    let mut base = base;
-    for (field, abi) in other_abis() {
+    for abi in other_abis() {
         base = base.with_sidecar(&abi_table(&abi));
         let checked = check_base_freshness(&base.bundle(), None);
-        assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }), "{field}");
-
-        let difference = AbiDifference { bundle: &abi, host: &host }.to_string();
-        let named: Vec<&str> = fields.into_iter().filter(|field| difference.contains(field)).collect();
-        assert_eq!(named, [field], "{difference}");
+        assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }));
     }
+
+    let bundle = AbiStamp { guest_abi_hash: 0xAB };
+    let host = AbiStamp { guest_abi_hash: 0xCD };
+    let difference = AbiDifference { bundle: &bundle, host: &host }.to_string();
+    assert_eq!(difference, "guest_abi_hash bundle=0x00000000000000ab host=0x00000000000000cd");
 }
 
 #[test]
 fn standalone_freshness_reports_a_bundle_whose_sidecar_is_missing_or_records_no_whole_abi() {
     // Catches an older bundle passed in silence, or refused as another ABI, when it says nothing of its ABI, and a
-    // sidecar that does not read, or records part of the ABI, taken as one that agrees.
+    // sidecar that does not read, or whose hash is not `0x` and 16 hex digits, taken as one that records an ABI.
     let mut base = PackedBase::new("unrecorded");
     let missing = Some(BaseFreshness::MissingAbiMetadata);
     assert_eq!(check_base_freshness(&base.bundle(), None), missing, "no sidecar");
 
-    let partial = format!("[abi]\nout_head_bytes = {}\n", AbiStamp::HOST.out_head_bytes);
-    for sidecar in ["[crates]\n\"crates/sample\" = \"00\"\n", partial.as_str(), "[abi"] {
+    let unread = [
+        "[crates]\n\"crates/sample\" = \"00\"\n",
+        "[abi",
+        "[abi]\n",
+        "[abi]\nguest_abi_hash = 171\n",
+        "[abi]\nguest_abi_hash = \"00000000000000ab\"\n",
+        "[abi]\nguest_abi_hash = \"0xab\"\n",
+        "[abi]\nguest_abi_hash = \"0x+0000000000000ab\"\n",
+    ];
+    for sidecar in unread {
         base = base.with_sidecar(sidecar);
         assert_eq!(check_base_freshness(&base.bundle(), None), missing, "{sidecar}");
     }
@@ -348,10 +348,10 @@ fn freshness_with_a_source_directory_checks_the_abi_before_the_crates() {
     let mut base = PackedBase::new("dev-mode").with_sidecar(&(abi_table(&host) + crates));
     assert_eq!(check_base_freshness(&base.bundle(), Some(&base.0)), stale);
 
-    for (field, abi) in other_abis() {
+    for abi in other_abis() {
         base = base.with_sidecar(&(abi_table(&abi) + crates));
         let checked = check_base_freshness(&base.bundle(), Some(&base.0));
-        assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }), "{field}");
+        assert_eq!(checked, Some(BaseFreshness::AbiMismatch { bundle: abi, host }));
     }
 
     base = base.with_sidecar(crates);
@@ -396,13 +396,13 @@ fn lines(harness: &mut Harness<Headless>, actor: Seated) -> Vec<(Level, String)>
 fn sabi_seed_logs_another_abi_as_an_error_and_an_unrecorded_or_stale_base_as_a_warning() -> Result<(), Unheard> {
     // Catches a check whose finding is dropped before it is logged, an ABI mismatch logged as lightly as a stale crate,
     // and a message that leaves out the bundle or the command that mends it.
-    let (_, other) = other_abis()[0];
+    let [other, _] = other_abis();
     let base = PackedBase::new("logged-mismatch").with_sidecar(&abi_table(&other));
     let mismatch = checker_log(&base, FreshnessSource::Standalone)?;
     let [(Level::Error, text)] = mismatch.as_slice() else {
         panic!("one error is logged: {mismatch:?}");
     };
-    for part in [base.bundle().display().to_string().as_str(), "out_head_bytes", "cargo xtask pack-sabi-base"] {
+    for part in [base.bundle().display().to_string().as_str(), "guest_abi_hash", "cargo xtask pack-sabi-base"] {
         assert!(text.contains(part), "{part} in {text}");
     }
 
