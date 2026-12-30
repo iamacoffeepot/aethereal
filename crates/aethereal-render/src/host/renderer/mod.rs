@@ -1,6 +1,7 @@
 //! The renderer: the root that owns the GPU, makes what actors ask it for, and draws each frame (ADR-0021).
 
 mod bundle;
+mod cache;
 mod frames;
 mod groups;
 mod marks;
@@ -102,6 +103,7 @@ pub struct Kept {
     lists: Lists,
     reads: HashMap<u64, Reading>,
     samplers: HashMap<SamplerKey, wgpu::Sampler>,
+    pipelines: cache::PipelineCache,
     frames: Weighed<Walk>,
     order: Vec<u64>,
     /// The dispatches not run: each writes a storage another writes in a frame it is in no order with.
@@ -270,6 +272,7 @@ impl Kept {
             lists: Lists::new(roots),
             reads: HashMap::new(),
             samplers: HashMap::new(),
+            pipelines: cache::PipelineCache::default(),
             frames: Weighed::default(),
             order: Vec::new(),
             held: Vec::new(),

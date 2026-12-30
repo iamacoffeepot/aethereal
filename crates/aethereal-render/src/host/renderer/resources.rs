@@ -1,6 +1,9 @@
 //! Creating, updating, and releasing GPU resources (meshes, textures, programs, buffers).
 
-use super::pipelines::{STORAGE_USAGE, compute_pipeline, effect_pipeline, pipeline, upload, validated};
+use super::cache::{ComputePipelineKey, DrawPipelineKey, EffectPipelineKey};
+use super::pipelines::{
+    STORAGE_USAGE, compute_pipeline_with_module, effect_pipeline_with_modules, pipeline_with_module, upload, validated,
+};
 use super::placing::{Drawing, Length};
 use super::render::log_held;
 use super::text::Opened;
@@ -8,7 +11,7 @@ use super::{Kept, Release, Renderer};
 use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::effect::{CreateEffect, Effected, MadeEffect, Read};
 use crate::host::check::compute::{self, Array};
-use crate::host::check::effect;
+use crate::host::check::effect::{self, COVER};
 use crate::host::check::instances;
 use crate::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
 
@@ -67,6 +70,7 @@ pub(super) enum Origin {
 
 /// A program on the GPU: its pipeline, with what its stages read, what it binds, the layout of each group it binds in,
 /// and the shape it draws into.
+#[derive(Clone)]
 pub(super) struct Program {
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(super) stages: Stages,
@@ -79,6 +83,7 @@ pub(super) struct Program {
 /// first group when it reads any, the layout of each group it binds in, the size of its
 /// workgroups, which a dispatch counts the workgroups it runs by, and the storage it binds that ends in an array whose
 /// length is its buffer's, which a dispatch for each element counts the elements of (ADR-0026).
+#[derive(Clone)]
 pub(super) struct Compute {
     pub(super) pipeline: wgpu::ComputePipeline,
     pub(super) bindings: Vec<Binding>,
@@ -98,6 +103,7 @@ pub enum PickingGroup {
 }
 
 /// What a program's stages read.
+#[derive(Clone)]
 pub(super) enum Stages {
     /// It draws placements: vertices laid out as `layout`, what `instances` says once per instance, and the targets of
     /// the pass it joins as `reads` says, bound in its first group when it reads any, binding the picking step as
@@ -326,30 +332,144 @@ impl Renderer {
         Ok(())
     }
 
+    /// Resolves a draw [`Program`] through [`Kept::pipelines`](super::Kept), returning `(program, compiled_shader)`
+    /// where `compiled_shader` is `false` on a full pipeline cache hit.
+    pub(super) fn build_program(
+        &mut self,
+        create: &CreateProgram,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Result<(Program, bool), ProgramRefused>, Fault> {
+        // Copied out of the store, as a mesh's bytes are: the GPU is opened through the turn.
+        let bytes = turn.read(&create.wgsl).to_vec();
+        let key = DrawPipelineKey::new(bytes.clone(), create);
+        if let Some(cached) = turn.open(&mut self.kept)?.pipelines.get_draw(&key) {
+            return Ok(Ok((cached, false)));
+        }
+
+        let limits = turn.open(&mut self.gpu)?.device().limits();
+        let checked = program::source(&bytes).and_then(|wgsl| program::check(create, wgsl, &limits));
+        let wgsl = match checked {
+            Ok(wgsl) => wgsl,
+            Err(why) => return Ok(Err(why)),
+        };
+
+        let (picking, cached_module) = {
+            let kept = turn.open(&mut self.kept)?;
+            (kept.picker.layout().clone(), kept.pipelines.get_shader(&wgsl))
+        };
+        let gpu = turn.open(&mut self.gpu)?;
+        let built = validated(gpu.device(), || pipeline_with_module(gpu, create, &wgsl, cached_module, &picking));
+        let (made, compiled_module) = match built {
+            Ok(built) => built,
+            Err(message) => return Ok(Err(ProgramRefused::Invalid { message: Str::from_owned(message) })),
+        };
+
+        let kept = turn.open(&mut self.kept)?;
+        if let Some(module) = compiled_module {
+            kept.pipelines.insert_shader(wgsl, module);
+        }
+        kept.pipelines.insert_draw(key, made.clone());
+
+        Ok(Ok((made, true)))
+    }
+
+    /// Resolves a full-screen effect [`Program`] through [`Kept::pipelines`](super::Kept), caching both the shared
+    /// cover vertex shader and the fragment shader/pipeline.
+    pub(super) fn build_effect(
+        &mut self,
+        create: &CreateEffect,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Result<(Program, bool), ProgramRefused>, Fault> {
+        let bytes = turn.read(&create.wgsl).to_vec();
+        let key = EffectPipelineKey::new(bytes.clone(), create);
+        if let Some(cached) = turn.open(&mut self.kept)?.pipelines.get_effect(&key) {
+            return Ok(Ok((cached, false)));
+        }
+
+        let limits = turn.open(&mut self.gpu)?.device().limits();
+        let checked = program::source(&bytes).and_then(|wgsl| effect::check(create, wgsl, &limits).map(|()| wgsl));
+        let wgsl = match checked {
+            Ok(wgsl) => wgsl,
+            Err(why) => return Ok(Err(why)),
+        };
+
+        let (cached_cover, cached_module) = {
+            let kept = turn.open(&mut self.kept)?;
+            (kept.pipelines.get_shader(COVER), kept.pipelines.get_shader(wgsl))
+        };
+        let gpu = turn.open(&mut self.gpu)?;
+        let built = validated(gpu.device(), || {
+            effect_pipeline_with_modules(gpu.device(), create, wgsl, cached_cover, cached_module)
+        });
+        let (made, compiled_cover, compiled_module) = match built {
+            Ok(built) => built,
+            Err(message) => return Ok(Err(ProgramRefused::Invalid { message: Str::from_owned(message) })),
+        };
+
+        let kept = turn.open(&mut self.kept)?;
+        if let Some(cover) = compiled_cover {
+            kept.pipelines.insert_shader(String::from(COVER), cover);
+        }
+        if let Some(module) = compiled_module {
+            kept.pipelines.insert_shader(String::from(wgsl), module);
+        }
+        kept.pipelines.insert_effect(key, made.clone());
+
+        Ok(Ok((made, true)))
+    }
+
+    /// Resolves a [`Compute`] pipeline through [`Kept::pipelines`](super::Kept), returning `(compute, compiled_shader)`
+    /// where `compiled_shader` is `false` on a full pipeline cache hit.
+    pub(super) fn build_compute(
+        &mut self,
+        create: &CreateCompute,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Result<(Compute, bool), ProgramRefused>, Fault> {
+        let bytes = turn.read(&create.wgsl).to_vec();
+        let key = ComputePipelineKey::new(bytes.clone(), create);
+        if let Some(cached) = turn.open(&mut self.kept)?.pipelines.get_compute(&key) {
+            return Ok(Ok((cached, false)));
+        }
+
+        let limits = turn.open(&mut self.gpu)?.device().limits();
+        let checked = program::source(&bytes).and_then(|wgsl| Ok((wgsl, compute::check(create, wgsl, &limits)?)));
+        let (wgsl, checked) = match checked {
+            Ok(checked) => checked,
+            Err(why) => return Ok(Err(why)),
+        };
+
+        let cached_module = turn.open(&mut self.kept)?.pipelines.get_shader(wgsl);
+        let gpu = turn.open(&mut self.gpu)?;
+        let built = validated(gpu.device(), || {
+            compute_pipeline_with_module(gpu.device(), create, wgsl, checked, cached_module)
+        });
+        let (made, compiled_module) = match built {
+            Ok(built) => built,
+            Err(message) => return Ok(Err(ProgramRefused::Invalid { message: Str::from_owned(message) })),
+        };
+
+        let kept = turn.open(&mut self.kept)?;
+        if let Some(module) = compiled_module {
+            kept.pipelines.insert_shader(String::from(wgsl), module);
+        }
+        kept.pipelines.insert_compute(key, made.clone());
+
+        Ok(Ok((made, true)))
+    }
+
     pub(crate) fn handle_create_program(
         &mut self,
         create: &CreateProgram,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Programmed, Fault> {
-        // Copied out of the store, as a mesh's bytes are: the GPU is opened through the turn.
-        let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.gpu)?.device().limits();
-        let checked = program::source(&bytes).and_then(|wgsl| program::check(create, wgsl, &limits));
-        let wgsl = match checked {
-            Ok(wgsl) => wgsl,
+        let (made, compiled_shader) = match self.build_program(create, turn)? {
+            Ok(built) => built,
             Err(why) => return Ok(Programmed::Refused(why)),
         };
-
-        let picking = turn.open(&mut self.kept)?.picker.layout().clone();
-        let gpu = turn.open(&mut self.gpu)?;
-        let made = match validated(gpu.device(), || pipeline(gpu, create, &wgsl, &picking)) {
-            Ok(made) => made,
-            Err(message) => {
-                return Ok(Programmed::Refused(ProgramRefused::Invalid { message: Str::from_owned(message) }));
-            }
-        };
         let id = self.made(turn, |kept, id, maker| kept.programs.keep(id, maker, made))?;
-        self.log_gpu_errors(turn)?;
+        if compiled_shader {
+            self.log_gpu_errors(turn)?;
+        }
 
         Ok(Programmed::Made(ProgramId { id }))
     }
@@ -359,23 +479,14 @@ impl Renderer {
         create: &CreateCompute,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Computed, Fault> {
-        let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.gpu)?.device().limits();
-        let checked = program::source(&bytes).and_then(|wgsl| Ok((wgsl, compute::check(create, wgsl, &limits)?)));
-        let (wgsl, checked) = match checked {
-            Ok(checked) => checked,
+        let (made, compiled_shader) = match self.build_compute(create, turn)? {
+            Ok(built) => built,
             Err(why) => return Ok(Computed::Refused(why)),
         };
-
-        let gpu = turn.open(&mut self.gpu)?;
-        let made = match validated(gpu.device(), || compute_pipeline(gpu.device(), create, wgsl, checked)) {
-            Ok(made) => made,
-            Err(message) => {
-                return Ok(Computed::Refused(ProgramRefused::Invalid { message: Str::from_owned(message) }));
-            }
-        };
         let id = self.made(turn, |kept, id, maker| kept.computes.keep(id, maker, made))?;
-        self.log_gpu_errors(turn)?;
+        if compiled_shader {
+            self.log_gpu_errors(turn)?;
+        }
 
         Ok(Computed::Made(ComputeId { id }))
     }
@@ -590,23 +701,14 @@ impl Renderer {
         create: CreateEffect,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Effected, Fault> {
-        let bytes = turn.read(&create.wgsl).to_vec();
-        let limits = turn.open(&mut self.gpu)?.device().limits();
-        let checked = program::source(&bytes).and_then(|wgsl| effect::check(&create, wgsl, &limits).map(|()| wgsl));
-        let wgsl = match checked {
-            Ok(wgsl) => wgsl,
+        let (made, compiled_shader) = match self.build_effect(&create, turn)? {
+            Ok(built) => built,
             Err(why) => return Ok(Effected::Refused(why)),
         };
-
-        let gpu = turn.open(&mut self.gpu)?;
-        let made = match validated(gpu.device(), || effect_pipeline(gpu.device(), &create, wgsl)) {
-            Ok(made) => made,
-            Err(message) => {
-                return Ok(Effected::Refused(ProgramRefused::Invalid { message: Str::from_owned(message) }));
-            }
-        };
         let id = self.made(turn, |kept, id, maker| kept.programs.keep(id, maker, made))?;
-        self.log_gpu_errors(turn)?;
+        if compiled_shader {
+            self.log_gpu_errors(turn)?;
+        }
 
         Ok(Effected::Made(MadeEffect { program: ProgramId { id }, reads: create.reads }))
     }

@@ -69,12 +69,31 @@ pub(super) fn immediate<T>(future: impl Future<Output = T>) -> Option<T> {
 
 /// The pipeline `create` asks for, of `wgsl`, the WGSL its blob holds with the picking step added, drawing into passes
 /// of its shape, binding the step's group through `picking` after its own, made from what its check let through.
+#[cfg(test)]
 pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &wgpu::BindGroupLayout) -> Program {
+    pipeline_with_module(gpu, create, wgsl, None, picking).0
+}
+
+/// Builds a draw [`Program`] reusing `cached_module` when provided, returning any newly compiled [`wgpu::ShaderModule`]
+/// so the caller can cache it only after GPU validation succeeds.
+pub(super) fn pipeline_with_module(
+    gpu: &Gpu,
+    create: &CreateProgram,
+    wgsl: &str,
+    cached_module: Option<wgpu::ShaderModule>,
+    picking: &wgpu::BindGroupLayout,
+) -> (Program, Option<wgpu::ShaderModule>) {
     let device = gpu.device();
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
+    let (module, compiled_module) = match cached_module {
+        Some(module) => (module, None),
+        None => {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+            (module.clone(), Some(module))
+        }
+    };
     let mut groups = groups(device, &create.bindings, wgpu::ShaderStages::VERTEX_FRAGMENT);
     // One that reads targets binds them in its first group, where it lists nothing; one that reads none keeps it.
     if !create.reads.is_empty() {
@@ -144,7 +163,7 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
         PickingGroup::Bound(program::picking_group(create))
     };
 
-    Program {
+    let made = Program {
         pipeline,
         stages: Stages::Draws {
             layout: create.layout.clone(),
@@ -155,7 +174,9 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
         bindings: create.bindings.clone(),
         groups,
         shape: create.shape,
-    }
+    };
+
+    (made, compiled_module)
 }
 
 /// The fragment stage for `create`, writing `targets`: none for a vertex-only depth pass whose fragment entry is empty.
@@ -207,15 +228,40 @@ const fn cull_mode(cull: Cull) -> Option<wgpu::Face> {
 /// its fragment stage, drawing into targets of its shape, reading its targets in its first group, empty when it reads
 /// none, and binding what it lists in the groups after, of the WGSL `wgsl` its blob holds; made from what its check
 /// let through.
+#[cfg(test)]
 pub(super) fn effect_pipeline(device: &wgpu::Device, create: &CreateEffect, wgsl: &str) -> Program {
-    let cover = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(COVER.into()),
-    });
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
+    effect_pipeline_with_modules(device, create, wgsl, None, None).0
+}
+
+/// Builds a full-screen effect [`Program`] reusing `cached_cover` and `cached_module` when provided, returning any
+/// newly compiled cover or fragment [`wgpu::ShaderModule`] so the caller caches them only after validation succeeds.
+pub(super) fn effect_pipeline_with_modules(
+    device: &wgpu::Device,
+    create: &CreateEffect,
+    wgsl: &str,
+    cached_cover: Option<wgpu::ShaderModule>,
+    cached_module: Option<wgpu::ShaderModule>,
+) -> (Program, Option<wgpu::ShaderModule>, Option<wgpu::ShaderModule>) {
+    let (cover, compiled_cover) = match cached_cover {
+        Some(module) => (module, None),
+        None => {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(COVER.into()),
+            });
+            (module.clone(), Some(module))
+        }
+    };
+    let (module, compiled_module) = match cached_module {
+        Some(module) => (module, None),
+        None => {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+            (module.clone(), Some(module))
+        }
+    };
     let mut groups = groups(device, &create.bindings, wgpu::ShaderStages::VERTEX_FRAGMENT);
     first_reads(&mut groups, read_layout(device, &create.reads, wgpu::ShaderStages::FRAGMENT));
     let bound: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(Some).collect();
@@ -252,27 +298,48 @@ pub(super) fn effect_pipeline(device: &wgpu::Device, create: &CreateEffect, wgsl
         cache: None,
     });
 
-    Program {
+    let made = Program {
         pipeline,
         stages: Stages::Effect { reads: create.reads.clone() },
         bindings: create.bindings.clone(),
         groups,
         shape: create.shape,
-    }
+    };
+
+    (made, compiled_cover, compiled_module)
 }
 
 /// The pipeline of the compute program `create` asks for, of the WGSL `wgsl` its blob holds, with what its check read
 /// of its shader, made from what its check let through.
+#[cfg(test)]
 pub(super) fn compute_pipeline(
     device: &wgpu::Device,
     create: &CreateCompute,
     wgsl: &str,
     checked: compute::Checked,
 ) -> Compute {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
+    compute_pipeline_with_module(device, create, wgsl, checked, None).0
+}
+
+/// Builds a [`Compute`] pipeline reusing `cached_module` when provided, returning any newly compiled
+/// [`wgpu::ShaderModule`] so the caller caches it only after validation succeeds.
+pub(super) fn compute_pipeline_with_module(
+    device: &wgpu::Device,
+    create: &CreateCompute,
+    wgsl: &str,
+    checked: compute::Checked,
+    cached_module: Option<wgpu::ShaderModule>,
+) -> (Compute, Option<wgpu::ShaderModule>) {
+    let (module, compiled_module) = match cached_module {
+        Some(module) => (module, None),
+        None => {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+            (module.clone(), Some(module))
+        }
+    };
     let mut groups = groups(device, &create.bindings, wgpu::ShaderStages::COMPUTE);
     // One that reads targets binds them in its first group, as a draw program does.
     if !create.reads.is_empty() {
@@ -293,14 +360,16 @@ pub(super) fn compute_pipeline(
         cache: None,
     });
 
-    Compute {
+    let made = Compute {
         pipeline,
         bindings: create.bindings.clone(),
         reads: create.reads.clone(),
         groups,
         workgroup: checked.workgroup,
         arrays: checked.arrays,
-    }
+    };
+
+    (made, compiled_module)
 }
 
 /// The layout of the group a pass's targets are read in, as `reads` says, the first at binding 0, by the stage

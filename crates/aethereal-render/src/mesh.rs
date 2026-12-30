@@ -68,7 +68,7 @@ impl FullscreenQuad {
 
 /// How a mesh's vertices are laid out: how many bytes each takes, and each attribute a program's vertex stage reads
 /// of it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.vertex_layout")]
 pub struct VertexLayout {
     pub stride: u32,
@@ -106,7 +106,7 @@ impl VertexLayout {
 }
 
 /// One attribute of a vertex: the location a vertex stage reads it at, its format, and where in the vertex it lies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.attribute")]
 pub struct Attribute {
     pub location: u32,
@@ -115,7 +115,7 @@ pub struct Attribute {
 }
 
 /// The format of a vertex attribute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.vertex_format")]
 pub enum VertexFormat {
     Float32,

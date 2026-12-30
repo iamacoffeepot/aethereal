@@ -108,7 +108,7 @@ impl CreateProgram {
 }
 
 /// What a program's vertex stage reads once per instance (ADR-0023).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.per_instance")]
 pub enum PerInstance {
     /// Nothing: it is drawn a count of times, reading only its vertices.
@@ -119,7 +119,7 @@ pub enum PerInstance {
 }
 
 /// One thing a program binds: where, by its group and its binding in the group, and what.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.binding")]
 pub struct Binding {
     pub group: u32,
@@ -172,7 +172,7 @@ impl Binding {
 }
 
 /// What a program binds at one place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.binding_kind")]
 pub enum BindingKind {
     /// A uniform block of `bytes`, at least what the shader reads of it.
@@ -197,7 +197,7 @@ pub enum BindingKind {
 }
 
 /// How a shader binds a storage buffer: what a program says it does with it is what its shader declares (ADR-0026).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.access")]
 pub enum Access {
     /// It only reads it, `var<storage, read>`.
@@ -208,7 +208,7 @@ pub enum Access {
 
 /// What a program fixes as it is made: how each colour target blends and writes, how it tests depth, which faces it
 /// culls, and whether its alpha is its coverage. It draws triangles, counter-clockwise in front.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.fixed")]
 pub struct Fixed {
     pub targets: TargetStates,
@@ -237,7 +237,7 @@ impl Fixed {
 }
 
 /// Which colour channels a fragment stage writes to a colour target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Plain)]
 #[kind(name = "aether.render.colour_write_mask")]
 pub enum ColourWriteMask {
     /// Writes red, green, blue, and alpha (`wgpu::ColorWrites::ALL`).
@@ -248,7 +248,7 @@ pub enum ColourWriteMask {
 }
 
 /// Blend mode and colour-write mask for one colour target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.target_state")]
 pub struct TargetState {
     pub blend: Blend,
@@ -279,7 +279,7 @@ impl TargetState {
 }
 
 /// Per-target blend modes and colour-write masks for a program's colour attachments (ADR-0021, ADR-0025).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.target_states")]
 pub enum TargetStates {
     /// Applies one [`TargetState`] uniformly to every colour target in the pass's [`Shape`].
@@ -325,7 +325,7 @@ impl TargetStates {
 }
 
 /// What share of a pixel's samples a program's fragment covers (ADR-0021).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.coverage")]
 pub enum Coverage {
     /// The samples its triangle covers.
@@ -336,7 +336,7 @@ pub enum Coverage {
 }
 
 /// How a program's colour is laid over what is drawn already.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.blend")]
 pub enum Blend {
     /// It replaces it.
@@ -354,7 +354,7 @@ pub enum Blend {
 
 /// Hardware polygon depth bias applied when rasterising into a depth target, such as a shadow map to avoid shadow
 /// acne.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.depth_bias")]
 pub struct DepthBias {
     /// Constant depth offset added to each fragment in units of the depth format's minimum resolvable difference.
@@ -394,7 +394,7 @@ impl DepthBias {
 }
 
 /// How a fragment's depth is compared against what is already in the depth target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.depth_compare")]
 pub enum DepthCompare {
     /// Passes when the fragment is strictly nearer (`<`).
@@ -408,7 +408,7 @@ pub enum DepthCompare {
 }
 
 /// How a program tests and writes depth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.depth")]
 pub enum Depth {
     /// It neither tests nor writes it (`Always`, no write).
@@ -464,7 +464,7 @@ impl Depth {
 }
 
 /// Which faces of its triangles a program does not draw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.cull")]
 pub enum Cull {
     None,

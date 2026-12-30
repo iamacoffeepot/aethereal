@@ -75,7 +75,7 @@ impl CreateEffect {
 
 /// What an effect, a draw program, or a compute program reads of a target, and how its shader declares it. A target of
 /// four samples is read as its resolved one, and a depth of four samples is never read (ADR-0025).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.read")]
 pub enum Read {
     /// A target of floats or normalised bytes, `texture_2d<f32>`.
