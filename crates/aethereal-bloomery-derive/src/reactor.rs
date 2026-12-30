@@ -6,7 +6,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, FnArg, GenericArgument, ImplItem, ImplItemFn, ItemImpl, LitStr, PathArguments, Token, Type};
 
-pub(crate) struct ViewArgs {
+pub struct ViewArgs {
     name: LitStr,
     doc: Option<LitStr>,
     query: Type,
@@ -69,7 +69,7 @@ impl Parse for ViewArgs {
     }
 }
 
-pub(crate) struct ReactorArgs {
+pub struct ReactorArgs {
     name: LitStr,
     doc: Option<LitStr>,
     reads: Option<Type>,
@@ -242,7 +242,7 @@ fn tuple_type(items: &[TokenStream2]) -> TokenStream2 {
     }
 }
 
-pub(crate) fn expand_view(args: ViewArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
+pub fn expand_view(args: ViewArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
     if impl_block.trait_.is_some() {
         return Err(syn::Error::new(impl_block.span(), "`#[view]` belongs on an inherent `impl MyView { ... }` block"));
     }
@@ -352,7 +352,7 @@ pub(crate) fn expand_view(args: ViewArgs, mut impl_block: ItemImpl) -> syn::Resu
     })
 }
 
-pub(crate) fn expand_reactor(args: ReactorArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
+pub fn expand_reactor(args: ReactorArgs, mut impl_block: ItemImpl) -> syn::Result<TokenStream2> {
     if impl_block.trait_.is_some() {
         return Err(syn::Error::new(
             impl_block.span(),
