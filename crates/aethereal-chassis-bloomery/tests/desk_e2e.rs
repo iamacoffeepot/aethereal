@@ -498,6 +498,7 @@ fn seed_genesis(harness: &mut Harness<Headless>) -> Result<Ref<Commit>, Unheard>
         ReleaseVersion::current(),
         &programs,
         &BTreeMap::new(),
+        &BTreeMap::new(),
         bundled_views_wasm(),
         bundled_reactors_wasm(),
         1_000,

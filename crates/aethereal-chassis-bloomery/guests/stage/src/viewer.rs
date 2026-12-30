@@ -6,7 +6,7 @@
 //! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
 //! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
 
-use crate::StageRect;
+use crate::{StageManifest, StageRect};
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_bloomery_journal::{Blob, HeadRef, ProjectId, Ref, StageId};
 use aethereal_bloomery_tree::{Tree, TreePath};
@@ -507,6 +507,8 @@ pub struct ViewerActiveSlot {
 #[kind(name = "bloomery.viewer.stage_snapshot")]
 pub struct StageViewerSnapshot {
     pub revision: u64,
+    /// Deployed stages decoded from `StageSet` (`ACTIVE_STAGES`) `bloomery.stages` custom sections (ADR-0009).
+    pub stages: Vec<StageManifest>,
     pub registered: Vec<ViewerSpec>,
     pub defaults: Vec<ViewerDefaultEntry>,
     pub active_slot: Option<ViewerActiveSlot>,
@@ -518,6 +520,11 @@ impl StageViewerSnapshot {
     #[must_use]
     pub fn active_pin(&self) -> Option<&PinName> {
         self.active_slot.as_ref().map(|slot| &slot.pin_name)
+    }
+
+    /// Returns all deployed standalone stages (`type Input = ()`) ready to launch from Desk's Stages menu.
+    pub fn standalone_stages(&self) -> impl Iterator<Item = &StageManifest> {
+        self.stages.iter().filter(|stage| stage.is_standalone())
     }
 }
 

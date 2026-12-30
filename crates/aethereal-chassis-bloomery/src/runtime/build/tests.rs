@@ -1645,3 +1645,77 @@ fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
 
     Ok(())
 }
+
+#[test]
+#[cfg(feature = "bundled")]
+fn publish_build_updates_active_stages_head_and_preserves_existing_bundles() -> Result<(), Unheard> {
+    // Catches `SourceTools::publish_build` dropping `bloomery.stages` modules from `stages/active`, failing to
+    // preserve previously deployed `StageSet` entries, or failing to update `ACTIVE_STAGES` atomically with
+    // `BuildDeployed` (Bloomery ADR-0009 Phase 2).
+    use crate::runtime::release::bundled_pong_wasm;
+    use aethereal_bloomery_journal::{EntriesRead, Entry, HeadMoved, ReadArtifact, ReadEntries};
+    use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+    use aethereal_data::{Budget, FixedStr, from_bytes};
+
+    let dir = Dir::new("deploy-stage-set");
+    let mut harness = engine(&dir, dir.seed())?;
+    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    let Source { main, tree, .. } = deploy_and_stage_app(&mut harness)?;
+    overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+
+    // Seed an existing `StageSet` entry at `ACTIVE_STAGES` to prove `publish_build` merges rather than clobbers.
+    let existing_key = FixedStr::<64>::try_from("existing-stage").expect("existing key");
+    let mut seed_batch = Batch::new();
+    let existing_blob = seed_batch.stage(&Blob(b"existing-stage-wasm".to_vec()))?;
+    let mut initial_set = StageSet::default();
+    initial_set.bundles.insert(existing_key, existing_blob);
+    let initial_set_ref = seed_batch.stage(&initial_set)?;
+    seed_batch.event(&ACTIVE_STAGES.move_to(initial_set_ref).into_event(), Cause::Seed)?;
+    commit(&mut harness, &seed_batch)?;
+
+    // Build and deploy the real compiled `Pong` `.wasm` (which embeds `bloomery.stages`).
+    let pong_wasm = bundled_pong_wasm().expect("bundled pong wasm");
+    link_into_place(&mut harness, pong_wasm)?;
+    let (build, status) = built(&mut harness, tree, app_graph())?;
+    let BuildStatus::Completed { wasm: pong_ref, .. } = status else {
+        panic!("expected completed build, got {status:?}");
+    };
+    deploy(&mut harness, at(MAIN_SOURCE), &[build], false)?.unwrap_or_else(|why| panic!("stage build deploys: {why}"));
+
+    // Scan journal entries for the latest `ACTIVE_STAGES` head move and read its `StageSet` artifact.
+    let journal = harness.root::<Journal>();
+    let asked_entries = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 1024 })?;
+    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked_entries)? else {
+        panic!("journal ReadEntries must answer");
+    };
+    let entry_bytes = harness.read(&entries).expect("read entries").to_vec();
+    let mut budget = Budget::new(entry_bytes.len().saturating_mul(4).max(1 << 20));
+    let log: Vec<Entry> = from_bytes(&entry_bytes, &mut budget).expect("decode entries");
+    let empty_schemas = BTreeMap::new();
+    let mut latest_stages = None;
+    for entry in &log {
+        let _ = entry.dispatch(&empty_schemas).on(|moved: HeadMoved| {
+            if moved.symbol == ACTIVE_STAGES.symbol() {
+                if let Some(stage_set_ref) = moved.to.typed::<StageSet>() {
+                    latest_stages = Some(stage_set_ref);
+                }
+            }
+        });
+    }
+    let latest_stages = latest_stages.expect("ACTIVE_STAGES head must be moved by publish_build");
+    assert_ne!(latest_stages, initial_set_ref, "ACTIVE_STAGES must advance past the seeded StageSet");
+
+    let asked_art = harness.ask(journal, &ReadArtifact { digest: latest_stages.digest() })?;
+    let Answered::Yes(aethereal_bloomery_journal::ArtifactRead::Found { payload, .. }) = harness.answer(asked_art)?
+    else {
+        panic!("updated StageSet artifact must be readable");
+    };
+    let payload_bytes = harness.read(&payload).expect("read StageSet payload").to_vec();
+    let mut sb = Budget::new(payload_bytes.len().saturating_mul(4).max(1 << 16));
+    let updated: StageSet = from_bytes(&payload_bytes, &mut sb).expect("decode updated StageSet");
+    let app_key = FixedStr::<64>::try_from("app").expect("app key");
+    assert_eq!(updated.bundles.get(&existing_key).copied(), Some(existing_blob));
+    assert_eq!(updated.bundles.get(&app_key).copied(), Some(pong_ref));
+    let _ = main;
+    Ok(())
+}

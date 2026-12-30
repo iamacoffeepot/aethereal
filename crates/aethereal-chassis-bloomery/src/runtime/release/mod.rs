@@ -16,6 +16,7 @@ use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
 use aethereal_bloomery_llm::{ProgramBundleUpgraded, SessionReactor, SessionView};
 use aethereal_bloomery_reactor::{Reactor, ReactorRef, ReactorSet, View, ViewRef};
 use aethereal_bloomery_reactors::DeskReactor;
+use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet, read_stage_manifest};
 use aethereal_bloomery_tree::archive::{
     DEFAULT_MAX_ARCHIVE_BYTES, TreeArchive, default_workspace_filter, import_archive, snapshot_directory,
     unpack_archive,
@@ -84,6 +85,12 @@ pub const fn bundled_backdrop_wasm() -> Option<&'static [u8]> {
         None
     }
 }
+
+/// Stage bundle key under which Bloomery's bundled `Pong` stage is recorded in [`StageSet`].
+pub const PONG_STAGE_KEY: &str = "aethereal-bloomery-pong";
+
+/// Stage bundle key under which Bloomery's bundled `Sandbox` stage is recorded in [`StageSet`].
+pub const SANDBOX_STAGE_KEY: &str = "aethereal-bloomery-sandbox";
 
 /// Returns the compiled Pong game screen `.wasm` module (`Pong`), when built with `bundled`.
 #[must_use]
@@ -195,6 +202,10 @@ pub struct PrepareBundledRefresh {
     pub current_release: Option<Release>,
     /// Current `ACTIVE_REACTORS` target digest in the journal, when set.
     pub current_active: Option<Digest>,
+    /// Current [`StageSet`] artifact referenced by [`ACTIVE_STAGES`], when readable.
+    pub current_stages: Option<StageSet>,
+    /// Current [`ACTIVE_STAGES`] target digest in the journal, when set.
+    pub current_active_stages: Option<Digest>,
     /// Semantic version of the running native Bloomery binary.
     pub version: ReleaseVersion,
     /// Wall-clock timestamp carried on the [`Booted`] event committed alongside the refresh.
@@ -205,7 +216,7 @@ pub struct PrepareBundledRefresh {
 #[derive(Debug, Bound)]
 #[kind(name = "bloomery.boot.bundled_refresh_prepared")]
 pub enum BundledRefreshPrepared {
-    /// The journal's [`RELEASE_HEAD`] and [`ACTIVE_REACTORS`] already match this binary's bundled guests.
+    /// The journal's [`RELEASE_HEAD`], [`ACTIVE_REACTORS`], and [`ACTIVE_STAGES`] already match this binary's bundled guests.
     UpToDate,
     /// Ready to stage `blobs` and atomically update stale heads + emit [`ProgramBundleUpgraded`] + [`Booted`].
     Refresh {
@@ -213,6 +224,7 @@ pub enum BundledRefreshPrepared {
         batch: Bytes,
         refreshed_release: bool,
         refreshed_reactors: bool,
+        refreshed_stages: bool,
         upgraded_programs: u32,
     },
     /// Preparing the refresh batch failed.
@@ -244,14 +256,40 @@ fn build_bundled_reactors(
     Ok(reactors)
 }
 
+/// Builds the bundled [`StageSet`] and staged `.wasm` blobs from `stages_wasm`, validating every module's
+/// `bloomery.stages` and `aethereal.declared` custom sections (Bloomery ADR-0009) while preserving any non-bundled
+/// entries already present in `existing`.
+fn build_bundled_stages(
+    store: &mut MemoryStore,
+    blobs: &mut Vec<LandedBlob>,
+    stages_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
+    existing: Option<&StageSet>,
+) -> Result<StageSet, GenesisError> {
+    let mut stages = existing.cloned().unwrap_or_default();
+    for (name, bytes) in stages_wasm {
+        let _ = read_stage_manifest(bytes).map_err(|error| {
+            GenesisError::new(text!("bundled stage `{}` failed manifest validation: {error}", name.as_str()))
+        })?;
+        let reference = store.write_blob(&Blob(bytes.clone())).map_err(|error| GenesisError::new(text!("{error}")))?;
+        if stages.bundles.get(name).copied() != Some(reference) {
+            blobs.push(LandedBlob { reference, bytes: bytes.clone() });
+            stages.bundles.insert(*name, reference);
+        }
+    }
+    Ok(stages)
+}
+
 /// Inputs describing the current journal heads and the running binary's bundled guest `.wasm` artifacts.
 #[derive(Debug)]
 pub struct BundledRefreshInput<'a> {
     pub current_release: Option<&'a Release>,
     pub current_active_reactors: Option<Digest>,
+    pub current_stages: Option<&'a StageSet>,
+    pub current_active_stages: Option<Digest>,
     pub version: ReleaseVersion,
     pub programs_wasm: &'a BTreeMap<FixedStr<64>, Vec<u8>>,
     pub screens_wasm: &'a BTreeMap<FixedStr<64>, Vec<u8>>,
+    pub stages_wasm: &'a BTreeMap<FixedStr<64>, Vec<u8>>,
     pub views_wasm: Option<&'a [u8]>,
     pub reactors_wasm: Option<&'a [u8]>,
     pub started_millis: u64,
@@ -263,9 +301,11 @@ pub struct PreparedBundledRefresh {
     pub blobs: Vec<LandedBlob>,
     pub batch: Batch,
     pub reactors: Option<Ref<ReactorSet>>,
+    pub stages: Option<Ref<StageSet>>,
     pub release: Option<Ref<Release>>,
     pub refreshed_release: bool,
     pub refreshed_reactors: bool,
+    pub refreshed_stages: bool,
     pub upgraded_programs: u32,
 }
 
@@ -292,6 +332,16 @@ pub fn prepare_bundled_refresh(
     };
     let refreshed_reactors =
         reactors_ref.is_some_and(|reference| input.current_active_reactors != Some(reference.digest()));
+
+    let mut stage_blobs = Vec::new();
+    let stages = build_bundled_stages(&mut store, &mut stage_blobs, input.stages_wasm, input.current_stages)?;
+    let has_stages = !stages.bundles.is_empty();
+    let stages_ref = if has_stages {
+        Some(probe.stage(&stages).map_err(|error| GenesisError::new(text!("{error}")))?)
+    } else {
+        None
+    };
+    let refreshed_stages = stages_ref.is_some_and(|reference| input.current_active_stages != Some(reference.digest()));
 
     let mut blobs_to_stage = Vec::new();
     let mut upgraded_program_bundles: Vec<(Ref<Blob>, Ref<Blob>)> = Vec::new();
@@ -329,7 +379,7 @@ pub fn prepare_bundled_refresh(
     }
 
     let refreshed_release = updated_release.is_some();
-    if !refreshed_reactors && !refreshed_release {
+    if !refreshed_reactors && !refreshed_release && !refreshed_stages {
         return Ok(None);
     }
 
@@ -339,6 +389,13 @@ pub fn prepare_bundled_refresh(
     };
     if refreshed_reactors || release_reactors_changed {
         for blob in reactor_blobs {
+            if !blobs_to_stage.iter().any(|existing| existing.reference == blob.reference) {
+                blobs_to_stage.push(blob);
+            }
+        }
+    }
+    if refreshed_stages {
+        for blob in stage_blobs {
             if !blobs_to_stage.iter().any(|existing| existing.reference == blob.reference) {
                 blobs_to_stage.push(blob);
             }
@@ -358,6 +415,15 @@ pub fn prepare_bundled_refresh(
                 .map_err(|error| GenesisError::new(text!("{error}")))?;
         }
     }
+    let staged_stages = if has_stages && refreshed_stages {
+        let reference = batch.stage(&stages).map_err(|error| GenesisError::new(text!("{error}")))?;
+        batch
+            .event(&ACTIVE_STAGES.move_to(reference).into_event(), Cause::Seed)
+            .map_err(|error| GenesisError::new(text!("{error}")))?;
+        Some(reference)
+    } else {
+        stages_ref
+    };
     let staged_release = if let Some(next_release) = updated_release {
         let reference = batch.stage(&next_release).map_err(|error| GenesisError::new(text!("{error}")))?;
         batch
@@ -381,9 +447,11 @@ pub fn prepare_bundled_refresh(
         blobs: blobs_to_stage,
         batch,
         reactors: staged_reactors,
+        stages: staged_stages,
         release: staged_release,
         refreshed_release,
         refreshed_reactors,
+        refreshed_stages,
         upgraded_programs,
     }))
 }
@@ -428,11 +496,13 @@ impl Error for GenesisError {}
 /// # Errors
 ///
 /// [`GenesisError`] when importing `archive` or encoding any artifact fails.
+#[allow(clippy::too_many_arguments, reason = "genesis accepts distinct bundled guest artifact maps")]
 pub fn prepare_genesis_from_archive(
     archive: &TreeArchive,
     version: ReleaseVersion,
     programs_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
     screens_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
+    stages_wasm: &BTreeMap<FixedStr<64>, Vec<u8>>,
     views_wasm: Option<&[u8]>,
     reactors_wasm: Option<&[u8]>,
     started_millis: u64,
@@ -466,6 +536,7 @@ pub fn prepare_genesis_from_archive(
     }
 
     let reactors = build_bundled_reactors(&mut store, &mut blobs, views_wasm, reactors_wasm)?;
+    let stages = build_bundled_stages(&mut store, &mut blobs, stages_wasm, None)?;
 
     let reactors_ref = batch.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?;
     let release_value = Release { version, source: commit, programs, screens, reactors: reactors_ref };
@@ -487,6 +558,12 @@ pub fn prepare_genesis_from_archive(
     if !reactors.views.is_empty() || !reactors.reactors.is_empty() {
         batch
             .event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed)
+            .map_err(|error| GenesisError::new(text!("{error}")))?;
+    }
+    if !stages.bundles.is_empty() {
+        let stages_ref = batch.stage(&stages).map_err(|error| GenesisError::new(text!("{error}")))?;
+        batch
+            .event(&ACTIVE_STAGES.move_to(stages_ref).into_event(), Cause::Seed)
             .map_err(|error| GenesisError::new(text!("{error}")))?;
     }
     batch.event(&Booted { started_millis }, Cause::Seed).map_err(|error| GenesisError::new(text!("{error}")))?;
@@ -541,10 +618,13 @@ impl GenesisPreparer {
         };
         let mut programs = BTreeMap::new();
         let mut screens = BTreeMap::new();
+        let mut stages = BTreeMap::new();
         let (views_wasm, reactors_wasm) = if req.include_bundled_shell {
             insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
             insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
+            insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
+            insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
         } else {
             (None, None)
@@ -554,6 +634,7 @@ impl GenesisPreparer {
             req.version,
             &programs,
             &screens,
+            &stages,
             views_wasm,
             reactors_wasm,
             req.started_millis,
@@ -596,16 +677,22 @@ impl GenesisPreparer {
     ) -> Result<BundledRefreshPrepared, Fault> {
         let mut programs = BTreeMap::new();
         let mut screens = BTreeMap::new();
+        let mut stages = BTreeMap::new();
         insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
         insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
         insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
+        insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
+        insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
 
         let input = BundledRefreshInput {
             current_release: req.current_release.as_ref(),
             current_active_reactors: req.current_active,
+            current_stages: req.current_stages.as_ref(),
+            current_active_stages: req.current_active_stages,
             version: req.version,
             programs_wasm: &programs,
             screens_wasm: &screens,
+            stages_wasm: &stages,
             views_wasm: bundled_views_wasm(),
             reactors_wasm: bundled_reactors_wasm(),
             started_millis: req.started_millis,
@@ -626,6 +713,7 @@ impl GenesisPreparer {
             batch: batch_val,
             refreshed_release,
             refreshed_reactors,
+            refreshed_stages,
             upgraded_programs,
             ..
         } = prepared;
@@ -654,7 +742,14 @@ impl GenesisPreparer {
         };
         turn.close();
 
-        Ok(BundledRefreshPrepared::Refresh { blobs, batch, refreshed_release, refreshed_reactors, upgraded_programs })
+        Ok(BundledRefreshPrepared::Refresh {
+            blobs,
+            batch,
+            refreshed_release,
+            refreshed_reactors,
+            refreshed_stages,
+            upgraded_programs,
+        })
     }
 }
 
@@ -716,11 +811,13 @@ mod tests {
         let reactors = b"reactors-wasm";
         let version = ReleaseVersion::parse("0.1.0").expect("valid version");
 
+        let stages = BTreeMap::new();
         let genesis = prepare_genesis_from_archive(
             &TreeArchive::new(),
             version,
             &old_programs,
             &screens,
+            &stages,
             Some(old_views),
             Some(reactors),
             100,
@@ -737,9 +834,12 @@ mod tests {
         let matching = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: Some(&current_release),
             current_active_reactors: Some(current_release.reactors.digest()),
+            current_stages: None,
+            current_active_stages: None,
             version,
             programs_wasm: &old_programs,
             screens_wasm: &screens,
+            stages_wasm: &stages,
             views_wasm: Some(old_views),
             reactors_wasm: Some(reactors),
             started_millis: 200,
@@ -751,15 +851,19 @@ mod tests {
             blobs: prog_blobs,
             refreshed_release,
             refreshed_reactors,
+            refreshed_stages: _,
             upgraded_programs,
             release: new_release_ref,
             ..
         } = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: Some(&current_release),
             current_active_reactors: Some(current_release.reactors.digest()),
+            current_stages: None,
+            current_active_stages: None,
             version,
             programs_wasm: &new_programs,
             screens_wasm: &screens,
+            stages_wasm: &stages,
             views_wasm: Some(old_views),
             reactors_wasm: Some(reactors),
             started_millis: 300,
@@ -781,9 +885,12 @@ mod tests {
         } = prepare_bundled_refresh(&BundledRefreshInput {
             current_release: Some(&current_release),
             current_active_reactors: Some(current_release.reactors.digest()),
+            current_stages: None,
+            current_active_stages: None,
             version,
             programs_wasm: &new_programs,
             screens_wasm: &screens,
+            stages_wasm: &stages,
             views_wasm: Some(new_views),
             reactors_wasm: Some(reactors),
             started_millis: 400,
@@ -794,5 +901,92 @@ mod tests {
         assert!(both_reactors);
         assert_eq!(both_blobs.len(), 3);
         assert_ne!(upgraded_reactors_ref, Some(current_release.reactors));
+    }
+
+    #[cfg(feature = "bundled")]
+    #[test]
+    fn prepare_genesis_and_refresh_seed_active_stages_and_preserve_user_deployed_bundles() {
+        // Catches genesis omitting `ACTIVE_STAGES` or a host upgrade clobbering user-deployed stage bundles in
+        // `StageSet` when refreshing bundled Pong/Sandbox stages (Bloomery ADR-0009 Phase 2).
+        use super::{PONG_STAGE_KEY, SANDBOX_STAGE_KEY, bundled_pong_wasm, bundled_sandbox_wasm};
+        use aethereal_bloomery_journal::Blob;
+        use aethereal_bloomery_stage::StageSet;
+
+        let pong_key = FixedStr::<64>::try_from(PONG_STAGE_KEY).expect("pong key");
+        let sandbox_key = FixedStr::<64>::try_from(SANDBOX_STAGE_KEY).expect("sandbox key");
+        let custom_key = FixedStr::<64>::try_from("custom-viewer").expect("custom key");
+        let pong_bytes = bundled_pong_wasm().expect("bundled pong").to_vec();
+        let sandbox_bytes = bundled_sandbox_wasm().expect("bundled sandbox").to_vec();
+        let initial_stages = BTreeMap::from([(pong_key, pong_bytes.clone())]);
+        let full_stages = BTreeMap::from([(pong_key, pong_bytes), (sandbox_key, sandbox_bytes)]);
+        let version = ReleaseVersion::parse("0.1.0").expect("valid version");
+
+        let genesis = prepare_genesis_from_archive(
+            &TreeArchive::new(),
+            version,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &initial_stages,
+            None,
+            None,
+            100,
+        )
+        .expect("genesis with bundled pong stage prepares");
+
+        let seeded_set_entry = genesis
+            .batch
+            .artifacts()
+            .iter()
+            .find_map(|staged| {
+                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
+                    .then(|| {
+                        aethereal_bloomery_program::unpack::<StageSet>(staged.payload())
+                            .ok()
+                            .map(|set| (staged.reference(), set))
+                    })
+                    .flatten()
+            })
+            .expect("StageSet artifact staged in genesis batch");
+        assert!(seeded_set_entry.1.bundles.contains_key(&pong_key));
+
+        let mut with_custom = seeded_set_entry.1;
+        let custom_blob_ref =
+            aethereal_bloomery_journal::Batch::new().stage(&Blob(b"custom-wasm".to_vec())).expect("stage custom blob");
+        with_custom.bundles.insert(custom_key, custom_blob_ref);
+
+        let refreshed = prepare_bundled_refresh(&BundledRefreshInput {
+            current_release: None,
+            current_active_reactors: None,
+            current_stages: Some(&with_custom),
+            current_active_stages: Some(seeded_set_entry.0.digest()),
+            version,
+            programs_wasm: &BTreeMap::new(),
+            screens_wasm: &BTreeMap::new(),
+            stages_wasm: &full_stages,
+            views_wasm: None,
+            reactors_wasm: None,
+            started_millis: 200,
+        })
+        .expect("stage refresh prepares")
+        .expect("adding bundled sandbox stage triggers ACTIVE_STAGES refresh");
+        assert!(refreshed.refreshed_stages);
+
+        let upgraded_set: StageSet = refreshed
+            .batch
+            .artifacts()
+            .iter()
+            .find_map(|staged| {
+                (staged.reference().kind_key() == <StageSet as aethereal_data::Kind>::KEY)
+                    .then(|| aethereal_bloomery_program::unpack::<StageSet>(staged.payload()).ok())
+                    .flatten()
+            })
+            .expect("updated StageSet staged in refresh batch");
+        assert!(upgraded_set.bundles.contains_key(&pong_key));
+        assert!(upgraded_set.bundles.contains_key(&sandbox_key));
+        assert_eq!(
+            upgraded_set.bundles.get(&custom_key).copied(),
+            Some(custom_blob_ref),
+            "bundled stage refresh must preserve user-deployed stage bundles"
+        );
     }
 }

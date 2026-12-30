@@ -158,13 +158,11 @@ pub struct OpenFileTabItem {
     pub icon_colour: Colour,
 }
 
-/// First-class runnable app or typed asset bundle action recognized for one `Files` tree row (Bloomery ADR-0008).
+/// First-class typed asset bundle action recognized for one `Files` tree row (Bloomery ADR-0008, ADR-0009).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileTreeRowAction {
     #[default]
     None,
-    /// Directory containing `bloom.toml` or a `bloom.toml` manifest itself (`Run`).
-    RunApp,
     /// Directory containing `asset.json` (`Open`).
     OpenBundle,
 }
@@ -175,7 +173,6 @@ impl FileTreeRowAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::None => "",
-            Self::RunApp => "Run",
             Self::OpenBundle => "Open",
         }
     }

@@ -637,11 +637,11 @@ fn scrollable_center_tab_bar_preserves_min_width_with_ten_open_file_tabs() -> Re
 }
 
 #[test]
-fn files_tree_recognizes_bloom_toml_apps_and_asset_json_bundles_with_inline_run_open_actions_and_four_theme_audit()
+fn files_tree_recognizes_asset_json_bundles_with_inline_open_action_and_treats_bloom_toml_as_plain_text()
 -> Result<(), Unheard> {
-    // Catches broken `bloom.toml` runnable app detection (`Run`), broken `asset.json` bundle detection (`Open`),
-    // broken folder expand/collapse chevron clicks beside inline action buttons, or inline action buttons clipping or
-    // overflowing narrow rows across all 4 themes (Bloomery ADR-0008 Phase C).
+    // Catches regressions reintroducing `bloom.toml` runnable app detection (`Run`), broken `asset.json` bundle
+    // detection (`Open`), broken folder expand/collapse chevron clicks beside inline action buttons, or inline action
+    // buttons clipping or overflowing narrow rows across all 4 themes (Bloomery ADR-0008, ADR-0009).
     let mut harness = program_with_source_tools(true)?;
     mount_branch_view(&mut harness)?;
     report_demo_stages(&mut harness)?;
@@ -683,25 +683,23 @@ layer = "board"
     harness.settle_blocking();
     run(&mut harness, 6);
 
-    // 1. Verify `guests/pong` directory (contains `bloom.toml`) gets `Run`, `guests/pong/bloom.toml` gets `Run`,
-    //    and `assets/wren` directory (contains `asset.json`) gets `Open` while `README.md` has none.
+    // 1. Verify `assets/wren` directory (contains `asset.json`) gets inline `Open`, while `guests/pong`,
+    //    `guests/pong/bloom.toml`, and `README.md` have no inline action (ADR-0009 retires `bloom.toml` overloading).
     let rows = harness.state(desk)?.file_tree_rows();
     let pong_dir_row = rows.iter().find(|r| r.is_dir && r.label.as_str() == "pong").expect("pong dir row");
-    assert!(pong_dir_row.show_inline_action, "pong dir containing bloom.toml must expose inline Run button");
-    assert_eq!(pong_dir_row.inline_action_label.as_str(), "Run");
+    assert!(!pong_dir_row.show_inline_action, "bloom.toml dirs must not expose Run inline button");
 
     let bloom_file_row = rows.iter().find(|r| !r.is_dir && r.label.as_str() == "bloom.toml").expect("bloom.toml row");
-    assert!(bloom_file_row.show_inline_action, "bloom.toml file row must expose inline Run button");
-    assert_eq!(bloom_file_row.inline_action_label.as_str(), "Run");
+    assert!(!bloom_file_row.show_inline_action, "bloom.toml file row must be treated as plain text");
 
     let wren_dir_row = rows.iter().find(|r| r.is_dir && r.label.as_str() == "wren").expect("wren dir row");
     assert!(wren_dir_row.show_inline_action, "wren dir containing asset.json must expose inline Open button");
     assert_eq!(wren_dir_row.inline_action_label.as_str(), "Open");
 
     let readme_row = rows.iter().find(|r| !r.is_dir && r.label.as_str() == "README.md").expect("README.md row");
-    assert!(!readme_row.show_inline_action, "plain files must not show Run/Open inline buttons");
+    assert!(!readme_row.show_inline_action, "plain files must not show Open inline buttons");
 
-    // 2. Strict 4-theme audit of the `Files` tree with inline `Run` and `Open` buttons visible.
+    // 2. Strict 4-theme audit of the `Files` tree with inline `Open` button visible.
     let themes = [
         ("Sumi", SettingsModalNode::ThemeSumiBtn),
         ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
@@ -716,24 +714,24 @@ layer = "board"
         click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
         run(&mut harness, 2);
         let report = inspect(&mut harness, desk)?;
-        assert_clean_audit(&report, &format!("Files tree inline Run/Open buttons ({name})"));
+        assert_clean_audit(&report, &format!("Files tree inline Open button ({name})"));
     }
 
-    // 3. Clicking the `pong` folder row still toggles its expand/collapse chevron cleanly without losing `Run`.
+    // 3. Clicking `bloom.toml` opens it as a plain UTF-8 text tab.
     let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
-    let was_expanded = pong_dir_row.expanded;
-    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "pong")?;
-    run(&mut harness, 3);
-    let toggled_rows = harness.state(desk)?.file_tree_rows();
-    let pong_after_toggle = toggled_rows.iter().find(|r| r.is_dir && r.label.as_str() == "pong").expect("pong dir");
-    assert_ne!(pong_after_toggle.expanded, was_expanded, "clicking folder row must still toggle chevron");
-    assert!(pong_after_toggle.show_inline_action, "collapsed bloom.toml folder retains its inline Run button");
-
-    // 4. Clicking inline `Run` on the collapsed `pong` folder opens `guests/pong/bloom.toml` as a closable center tab.
-    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "Run")?;
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "bloom.toml")?;
     run(&mut harness, 6);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
     assert_eq!(harness.state(desk)?.file_open_path(), Some("guests/pong/bloom.toml"));
+
+    // 4. Clicking the `wren` folder row toggles its expand/collapse chevron while retaining its inline `Open` button.
+    let was_expanded = wren_dir_row.expanded;
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "wren")?;
+    run(&mut harness, 3);
+    let toggled_rows = harness.state(desk)?.file_tree_rows();
+    let wren_after_toggle = toggled_rows.iter().find(|r| r.is_dir && r.label.as_str() == "wren").expect("wren dir");
+    assert_ne!(wren_after_toggle.expanded, was_expanded, "clicking folder row must still toggle chevron");
+    assert!(wren_after_toggle.show_inline_action, "collapsed asset.json folder retains its inline Open button");
 
     // 5. Clicking inline `Open` on the `wren` asset bundle folder opens `assets/wren` as a second closable center tab
     //    with `asset.json` loaded for raw fallback.

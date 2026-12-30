@@ -55,14 +55,15 @@ pub use cache::Cache;
 use super::asked::Asked;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, Head, Journal, ReadArtifact, Ref, Seq, Symbol,
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, HeadMoved, Journal, ReadArtifact,
+    ReadEntries, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_programs::{
     ApplyTreeEdits, BranchMerged, BuildPublished, CommitWorkspace, CreateBranch, DeployTarget, ListBranches,
     MergeBranch, MergeHow, NativeSearchTree, PublishBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
-use aethereal_bloomery_stage::DiffBranch;
+use aethereal_bloomery_stage::{ACTIVE_STAGES, DiffBranch, StageManifestError, StageSet, read_stage_manifest};
 use aethereal_bloomery_tree::programs::SearchTreeInput;
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
@@ -70,7 +71,7 @@ use aethereal_bloomery_views::{
     DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, PROJECT_PREFIX, Release, SyncLink,
     UPSTREAM_SOURCE, UnlinkBranch,
 };
-use aethereal_data::{Bare, Bound, Budget, Encode, KindName, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bare, Bound, Budget, Encode, FixedStr, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use core::fmt::{Display, Write as _};
@@ -120,6 +121,15 @@ enum Wanted {
     Module(u32),
     /// The release a rollback deploys the screens of.
     Release(Ref<Release>),
+    /// The active [`StageSet`] artifact read before merging deployed stage bundles.
+    StageSet(Ref<StageSet>),
+}
+
+/// What the tools keep for scanning `HeadMoved` entries to locate [`ACTIVE_STAGES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.source_tools.scanning_stages")]
+pub struct ScanningStages {
+    call: u64,
 }
 
 /// What the tools keep for a deploy's publish: which call it answers.
@@ -249,6 +259,10 @@ enum DeployStage {
     Fetching { plan: Plan, fetched: BTreeMap<u32, Bytes> },
     /// Asking the library to publish the modules as one group.
     Publishing { plan: Plan },
+    /// Scanning the journal head log to locate the latest [`ACTIVE_STAGES`] head before updating it.
+    ScanningStages { plan: Plan, publish: u64, kinds: Vec<KindName> },
+    /// Reading the current [`StageSet`] artifact before merging newly deployed stage bundles.
+    ReadingStageSet { plan: Plan, publish: u64, kinds: Vec<KindName>, reference: Ref<StageSet> },
 }
 
 /// What a deploy found coherent: the commit, the tree all its builds were compiled from, and each build's module; or,
@@ -259,6 +273,12 @@ struct Plan {
     tree: Ref<Tree>,
     builds: Vec<Seq>,
     modules: Vec<Ref<Blob>>,
+    /// Parallel crate target key for each module in `modules`, used as the [`StageSet`] bundle key when a module
+    /// exports a `bloomery.stages` custom section.
+    targets: Vec<FixedStr<64>>,
+    /// Validated `(bundle_key, wasm_blob)` entries discovered while fetching `modules` whose `.wasm` carries a
+    /// non-empty `bloomery.stages` custom section.
+    stage_bundles: Vec<(FixedStr<64>, Ref<Blob>)>,
     promote: bool,
     /// The commit `engine/main` pointed at as the deploy began.
     main: Option<Ref<Commit>>,
@@ -290,6 +310,10 @@ pub struct SourceTools {
     /// The log's head as the journal last told it: an append is made against it, and made again against the head the
     /// journal answers when another writer moved it.
     head: Seq,
+    /// Journal entry cursor for incremental [`ACTIVE_STAGES`] head scanning.
+    stages_cursor: Seq,
+    /// Latest [`ACTIVE_STAGES`] target observed up to `stages_cursor`.
+    active_stages: Option<Ref<StageSet>>,
 }
 
 /// What a call of the branch tool named `tool` asks for, read from its `input`, or why it is refused.
@@ -380,7 +404,7 @@ fn work_of(tool: &str, input: &[u8]) -> Result<Work, Str> {
 #[actor(parent = Anywhere, depends(Journal, Reactors, Library))]
 impl SourceTools {
     fn begin(_: SourceToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO })
+        Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO, stages_cursor: Seq::ZERO, active_stages: None })
     }
 
     /// Reads the call's input and asks `BranchView` where the heads point, holding the call until it is answered.
@@ -450,7 +474,16 @@ impl SourceTools {
                 let plan = turn
                     .view_answer::<BuildView>(answered)
                     .and_then(|snapshot| deploy::coherent(&snapshot, &builds))
-                    .map(|(tree, modules)| Plan { commit, tree, builds, modules, promote: request.promote, main });
+                    .map(|deploy::CoherentBuilds { tree, modules, targets }| Plan {
+                        commit,
+                        tree,
+                        builds,
+                        modules,
+                        targets,
+                        stage_bundles: Vec::new(),
+                        promote: request.promote,
+                        main,
+                    });
                 match plan {
                     Ok(plan) => {
                         let stage = DeployStage::Tracing { plan, cache: Cache::default(), walk: vec![commit] };
@@ -514,6 +547,7 @@ impl SourceTools {
             Wanted::Commit(_) | Wanted::Tree(_) | Wanted::Blob(_) => self.kept(call, wanted, answered, turn),
             Wanted::Module(index) => self.fetched(call, index, answered, turn),
             Wanted::Release(release) => self.shipped(call, release, answered, turn),
+            Wanted::StageSet(reference) => self.stage_set_read(call, reference, answered, turn),
         }
     }
 
@@ -550,7 +584,20 @@ impl SourceTools {
                 plan.promote
             ),
         );
-        let recorded = deployed(&plan, publish, kinds);
+        if !plan.stage_bundles.is_empty() {
+            turn.to(path::<Journal>(()))
+                .ask(&ReadEntries { since: self.stages_cursor, limit: 256 }, &ScanningStages { call })?;
+            let request = PublishBuild {
+                target: DeployTarget::Commit(plan.commit),
+                builds: plan.builds.clone(),
+                promote: plan.promote,
+            };
+            let stage = DeployStage::ScanningStages { plan, publish, kinds };
+            self.calls.insert(call, Pending { held, work: Work::Deploying { request, stage } });
+            return Ok(());
+        }
+
+        let recorded = deployed(&plan, publish, kinds, None);
         let (batch, output) = match recorded {
             Ok(recorded) => recorded,
             Err(why) => {
@@ -560,6 +607,64 @@ impl SourceTools {
         };
 
         self.append(call, held, batch, output, turn)
+    }
+
+    /// Scans `HeadMoved` entries for [`ACTIVE_STAGES`] after publishing stage modules so the updated [`StageSet`]
+    /// preserves every other deployed bundle.
+    #[answer]
+    fn stages_scanned(
+        &mut self,
+        (answered, ScanningStages { call }): (Answered<EntriesRead>, ScanningStages),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, request, plan, publish, kinds) = match self.calls.remove(&call) {
+            Some(Pending {
+                held,
+                work: Work::Deploying { request, stage: DeployStage::ScanningStages { plan, publish, kinds } },
+            }) => (held, request, plan, publish, kinds),
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
+            return refuse(held, &text!("the modules are live, but `stages/active` could not be scanned"), turn);
+        };
+        self.head = self.head.max(head);
+        let bytes = turn.read(&entries);
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(1 << 20));
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
+            return refuse(held, &text!("the modules are live, but the journal head scan could not be decoded"), turn);
+        };
+        let empty_schemas = BTreeMap::new();
+        for entry in &page {
+            if entry.seq > self.stages_cursor {
+                self.stages_cursor = entry.seq;
+            }
+            let _ = entry.dispatch(&empty_schemas).on(|moved: HeadMoved| {
+                if moved.symbol == ACTIVE_STAGES.symbol() {
+                    if let Some(stage_set_ref) = moved.to.typed::<StageSet>() {
+                        self.active_stages = Some(stage_set_ref);
+                    }
+                }
+            });
+        }
+        if !page.is_empty() && self.stages_cursor < head {
+            turn.to(path::<Journal>(()))
+                .ask(&ReadEntries { since: self.stages_cursor, limit: 256 }, &ScanningStages { call })?;
+            let stage = DeployStage::ScanningStages { plan, publish, kinds };
+            self.calls.insert(call, Pending { held, work: Work::Deploying { request, stage } });
+            return Ok(());
+        }
+        if let Some(reference) = self.active_stages {
+            let reading = Reading { call, wanted: Wanted::StageSet(reference) };
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: reference.digest() }, &reading)?;
+            let stage = DeployStage::ReadingStageSet { plan, publish, kinds, reference };
+            self.calls.insert(call, Pending { held, work: Work::Deploying { request, stage } });
+            return Ok(());
+        }
+        self.record_deploy_with_stage_set(call, held, &plan, publish, kinds, StageSet::default(), turn)
     }
 
     /// What became of an append: answered once committed, made again when another writer moved the log, and refused
@@ -659,7 +764,7 @@ impl SourceTools {
             Wanted::Blob(blob) => {
                 turn.artifact::<Blob>(blob.digest(), answered).map(|read| cache.keep_blob(blob, read))
             }
-            Wanted::Module(_) | Wanted::Release(_) => Ok(()),
+            Wanted::Module(_) | Wanted::Release(_) | Wanted::StageSet(_) => Ok(()),
         };
         if let Err(why) = kept {
             return refuse(pending.held, &why, turn);
@@ -709,7 +814,7 @@ impl SourceTools {
         answered: Answered<ArtifactRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let (held, request, plan, mut fetched) = match self.calls.remove(&call) {
+        let (held, request, mut plan, mut fetched) = match self.calls.remove(&call) {
             Some(Pending {
                 held,
                 work: Work::Deploying { request, stage: DeployStage::Fetching { plan, fetched } },
@@ -720,13 +825,33 @@ impl SourceTools {
             }
             None => return Ok(()),
         };
-        let Some(wasm) = usize::try_from(index).ok().and_then(|index| plan.modules.get(index).copied()) else {
+        let Ok(slot) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(wasm) = plan.modules.get(slot).copied() else {
             return Ok(());
         };
         let module = match turn.artifact::<Blob>(wasm.digest(), answered) {
             Ok(Blob(module)) => module,
             Err(why) => return refuse(held, &deploy_refused(text!("a build's module: {why}")), turn),
         };
+        match read_stage_manifest(&module) {
+            Ok(manifest) if !manifest.stages.is_empty() => {
+                if let Some(&target) = plan.targets.get(slot) {
+                    if !target.as_str().is_empty() {
+                        plan.stage_bundles.push((target, wasm));
+                    }
+                }
+            }
+            Ok(_) | Err(StageManifestError::MissingSection) => {}
+            Err(why) => {
+                return refuse(
+                    held,
+                    &deploy_refused(text!("a module's `bloomery.stages` section is invalid: {why}")),
+                    turn,
+                );
+            }
+        }
         let Ok(module) = turn.put(module) else {
             return refuse(held, &deploy_refused(text!("the engine had no room to hold a module")), turn);
         };
@@ -744,6 +869,69 @@ impl SourceTools {
         }
 
         Ok(())
+    }
+
+    /// The journal read the current [`StageSet`] artifact at [`ACTIVE_STAGES`]: merges newly deployed stage bundles
+    /// and commits the deploy + `stages/active` head move atomically.
+    fn stage_set_read(
+        &mut self,
+        call: u64,
+        reference: Ref<StageSet>,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, plan, publish, kinds) = match self.calls.remove(&call) {
+            Some(Pending {
+                held,
+                work:
+                    Work::Deploying {
+                        stage: DeployStage::ReadingStageSet { plan, publish, kinds, reference: expected },
+                        ..
+                    },
+            }) if expected == reference => (held, plan, publish, kinds),
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let stage_set = match turn.artifact::<StageSet>(reference.digest(), answered) {
+            Ok(stage_set) => stage_set,
+            Err(why) => {
+                return refuse(
+                    held,
+                    &text!("the modules are live, but `stages/active` could not be read: {why}"),
+                    turn,
+                );
+            }
+        };
+        self.record_deploy_with_stage_set(call, held, &plan, publish, kinds, stage_set, turn)
+    }
+
+    /// Merges `plan.stage_bundles` into `stage_set` and commits the deploy + [`ACTIVE_STAGES`] move in one batch.
+    #[allow(clippy::too_many_arguments, reason = "deploy completion merges stage set into atomic batch")]
+    fn record_deploy_with_stage_set(
+        &mut self,
+        call: u64,
+        held: Held<Called>,
+        plan: &Plan,
+        publish: u64,
+        kinds: Vec<KindName>,
+        mut stage_set: StageSet,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        for &(key, blob_ref) in &plan.stage_bundles {
+            stage_set.bundles.insert(key, blob_ref);
+        }
+        let recorded = deployed(plan, publish, kinds, Some(&stage_set));
+        let (batch, output) = match recorded {
+            Ok(recorded) => recorded,
+            Err(why) => {
+                let why = text!("the modules are live, but the deploy could not be recorded: {why}");
+                return refuse(held, &why, turn);
+            }
+        };
+        self.append(call, held, batch, output, turn)
     }
 
     /// Steps `pending` until it waits on what it asked, or is answered.
@@ -1125,8 +1313,14 @@ fn step_deploy(
 }
 
 /// The batch a published deploy appends, and what it answers: [`BuildDeployed`], `engine/deployed`'s move to the
-/// commit, and with `promote` `engine/main`'s.
-fn deployed(plan: &Plan, publish: u64, kinds: Vec<KindName>) -> Result<(Vec<u8>, Vec<u8>), Str> {
+/// commit, with `promote` `engine/main`'s, and when any deployed module carries `bloomery.stages`, the updated
+/// [`StageSet`] and [`ACTIVE_STAGES`] head move.
+fn deployed(
+    plan: &Plan,
+    publish: u64,
+    kinds: Vec<KindName>,
+    stage_set: Option<&StageSet>,
+) -> Result<(Vec<u8>, Vec<u8>), Str> {
     let record = BuildDeployed {
         commit: plan.commit,
         tree: plan.tree,
@@ -1141,6 +1335,10 @@ fn deployed(plan: &Plan, publish: u64, kinds: Vec<KindName>) -> Result<(Vec<u8>,
     batch.event(&DEPLOYED_SOURCE.move_to(plan.commit).into_event(), Cause::Seed).map_err(unstaged)?;
     if plan.promote {
         batch.event(&MAIN_SOURCE.move_to(plan.commit).into_event(), Cause::Seed).map_err(unstaged)?;
+    }
+    if let Some(stage_set) = stage_set {
+        let stages_ref = batch.stage(stage_set).map_err(unstaged)?;
+        batch.event(&ACTIVE_STAGES.move_to(stages_ref).into_event(), Cause::Seed).map_err(unstaged)?;
     }
     let output = BuildPublished {
         commit: plan.commit,
