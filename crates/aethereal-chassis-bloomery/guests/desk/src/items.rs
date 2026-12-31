@@ -69,7 +69,7 @@ impl EffortLevel {
     }
 }
 
-/// Active Center Well lens: Empty Workspace (0 tabs open) or a closable instanced App, Swarm, Review, Agent,
+/// Active Center Well lens: Empty Workspace (0 tabs open) or a closable instanced App, Review, Agent,
 /// History, or File tab (Bloomery ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.stage_lens")]
@@ -81,12 +81,8 @@ pub enum StageLens {
     App,
     /// Closable standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) backed by its own per-tab actor (ADR-0009).
     StageTab(StageTabId),
-    /// Interactive Center Stage Swarm Topology Map (`SwarmStage`).
-    Swarm,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
-    /// Full-width Stage Well Visual Review for a Swarm `TasteFork` or visual Stage Outcome (`DomainReviewCard`).
-    SwarmReview,
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
     Agent { agent_id: AgentId },
     /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.
@@ -104,7 +100,7 @@ pub struct AppActionItem {
     pub label: Str,
 }
 
-/// View projection for one deployed standalone Stage entry in the `Stages ▾` launcher menu (Bloomery ADR-0009).
+/// View projection for one deployed standalone Stage entry in the `Stages` launcher menu (Bloomery ADR-0009).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployedStageMenuItem {
     /// Zero-based index into `StageViewerSnapshot::standalone_stages()`.
@@ -131,14 +127,10 @@ pub enum DrawerTab {
     /// Multi-tab project agent chat.
     #[default]
     Chat,
-    /// Multi-stage swarm graph inspector, Stage Outcomes, Board, and Advisor table.
-    Swarm,
     /// Background workers & ready-to-review patches.
     Queue,
     /// Live workspace source tree & file viewer.
     Files,
-    /// Per-project export targets (`.bloom` bundle, desktop/web/source targets).
-    Export,
 }
 
 /// Scope filter inside the Queue drawer (`All Projects` vs. active project only).
@@ -180,26 +172,6 @@ pub struct OpenFileTabItem {
     pub icon_colour: Colour,
 }
 
-/// First-class typed asset bundle action recognized for one `Files` tree row (Bloomery ADR-0008, ADR-0009).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FileTreeRowAction {
-    #[default]
-    None,
-    /// Directory containing `asset.json` (`Open`).
-    OpenBundle,
-}
-
-impl FileTreeRowAction {
-    /// Compact label displayed inside the quiet 1px neutral hairline inline row button.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::OpenBundle => "Open",
-        }
-    }
-}
-
 /// View projection for one collapsible tree or filename-filtered row inside the Files `Tree` mode.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools, reason = "flat declarative view! projection item")]
@@ -213,8 +185,6 @@ pub struct FileTreeRow {
     pub active: bool,
     pub icon: SvgSource,
     pub icon_colour: Colour,
-    pub show_inline_action: bool,
-    pub inline_action_label: Str,
 }
 
 /// View projection for one grouped file header or clickable match row inside the Files `Search` mode.
@@ -278,8 +248,6 @@ pub struct ProjectSidebarItem {
     pub dot_colour: Colour,
     pub meta: Str,
     pub has_meta: bool,
-    pub swarm_badge: Str,
-    pub has_swarm_badge: bool,
 }
 
 /// One open tab inside the pure Chat Agent Tab Bar.

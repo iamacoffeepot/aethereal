@@ -3,19 +3,18 @@
 use super::{settings_storage, settings_viewers};
 use crate::Desk;
 use crate::styles::{
-    WorkbenchTheme, bloom_primary_btn, bloom_primary_btn_text, compact_glyph_slot, dropdown_caption, git_action_row,
-    git_field_group, git_field_input, git_field_label, git_policy_badge, git_policy_badge_text,
-    git_policy_segment_wrap, git_remote_status_text, git_remote_summary, git_remote_target_text, horizontal_rim,
-    prefs_option_btn, prefs_option_row, prefs_option_text, settings_close_btn, settings_content_body,
-    settings_content_scroll, settings_empty_card, settings_git_card, settings_git_card_title,
-    settings_git_card_top_row, settings_git_form_card, settings_git_form_footer, settings_git_half_col,
-    settings_git_head_chip, settings_git_head_chip_text, settings_git_head_picker_row, settings_git_list,
-    settings_git_two_col_row, settings_helper_text, settings_modal_body, settings_modal_card, settings_modal_header,
-    settings_modal_subtitle, settings_modal_title, settings_modal_title_group, settings_nav_btn,
+    WorkbenchTheme, compact_glyph_slot, dropdown_caption, git_action_row, git_field_group, git_field_input,
+    git_field_label, git_policy_badge, git_policy_badge_text, git_policy_segment_wrap, git_remote_status_text,
+    git_remote_summary, git_remote_target_text, horizontal_rim, prefs_option_btn, prefs_option_row, prefs_option_text,
+    settings_close_btn, settings_content_body, settings_content_scroll, settings_empty_card, settings_git_card,
+    settings_git_card_title, settings_git_card_top_row, settings_git_form_card, settings_git_form_footer,
+    settings_git_half_col, settings_git_head_chip, settings_git_head_chip_text, settings_git_head_picker_row,
+    settings_git_list, settings_git_two_col_row, settings_helper_text, settings_modal_body, settings_modal_card,
+    settings_modal_header, settings_modal_subtitle, settings_modal_title, settings_modal_title_group, settings_nav_btn,
     settings_nav_btn_inner, settings_nav_btn_text, settings_nav_count_text, settings_nav_rail, settings_outline_btn,
-    settings_outline_btn_text, settings_outline_toggle_btn, settings_outline_toggle_text, settings_rail_rim,
-    settings_section, settings_section_header_row, settings_section_heading, settings_tab_pane,
-    settings_theme_option_inner, settings_theme_swatch_dot, spacer,
+    settings_outline_btn_text, settings_outline_toggle_btn, settings_outline_toggle_text, settings_primary_btn,
+    settings_primary_btn_text, settings_rail_rim, settings_section, settings_section_header_row,
+    settings_section_heading, settings_tab_pane, settings_theme_option_inner, settings_theme_swatch_dot, spacer,
 };
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
@@ -557,9 +556,9 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                         }
                                         Button {
                                             name: settings_git_save_btn,
-                                            style: bloom_primary_btn(self.theme, true),
+                                            style: settings_primary_btn(self.theme, true),
                                             click => self.save_git_config(),
-                                            Text { style: bloom_primary_btn_text(self.theme, true), "Save Remote" }
+                                            Text { style: settings_primary_btn_text(self.theme, true), "Save Remote" }
                                         }
                                     }
                                 }

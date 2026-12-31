@@ -1,6 +1,5 @@
 //! Declarative view markup for the Studio v5 [`Desk`](super::Desk) workspace, split into focused [`aethereal_ui::subview!`] modules.
 
-pub mod bloom_modal;
 pub mod lens_strip;
 pub mod projects_sidebar;
 pub mod right_panel;
@@ -10,22 +9,19 @@ mod settings_viewers;
 pub mod stage;
 pub mod titlebar;
 
-pub use bloom_modal::BloomModalNode;
 pub use lens_strip::LensStripNode;
 pub use projects_sidebar::ProjectsSidebarNode;
 pub use right_panel::RightPanelNode;
 pub use right_panel::chat::{ChatPaneNode, ChatThreadNode};
 pub use right_panel::composer::ComposerNode;
-pub use right_panel::export::ExportPaneNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::queue::QueuePaneNode;
-pub use right_panel::swarm::SwarmPaneNode;
 pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
 pub use stage::{
     AgentStageNode, AppStageNode, EmptyWorkspaceCardNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode,
-    ReviewPreviewBarNode, ReviewStageNode, SwarmStageNode,
+    ReviewPreviewBarNode, ReviewStageNode,
 };
 pub use titlebar::TitlebarNode;
 
@@ -131,7 +127,6 @@ aethereal_ui::view! { Desk, ui,
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
             subview stage::ReviewPreviewBar { show: self.is_review_live_mode() }
             subview stage::ReviewStage { show: self.show_review_diff_surface() }
-            subview stage::SwarmStage { show: self.show_swarm_stage_surface() }
             subview right_panel::RightPanel { show: self.right_panel_open() }
             subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_open() }
                 }
@@ -178,13 +173,6 @@ aethereal_ui::view! { Desk, ui,
             }
         }
             }
-        }
-        Modal {
-            name: bloom_modal_layer,
-            palette: self.lattice_palette(),
-            open: self.bloom_modal_open(),
-            dismiss => self.close_bloom_modal(),
-            subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
         }
         Modal {
             name: settings_modal_layer,
@@ -274,24 +262,6 @@ impl DeskNode {
     #[must_use]
     pub const fn files(node: FilesPaneNode) -> Self {
         Self::RightPanel(RightPanelNode::FilesPane(node))
-    }
-
-    /// Constructs a [`DeskNode`] inside the Right Panel's Swarm pane.
-    #[must_use]
-    pub const fn swarm(node: SwarmPaneNode) -> Self {
-        Self::RightPanel(RightPanelNode::SwarmPane(node))
-    }
-
-    /// Constructs a [`DeskNode`] inside the Center Stage's Swarm Topology Map.
-    #[must_use]
-    pub const fn swarm_stage(node: SwarmStageNode) -> Self {
-        Self::SwarmStage(node)
-    }
-
-    /// Constructs a [`DeskNode`] inside the Right Panel's Export pane.
-    #[must_use]
-    pub const fn export(node: ExportPaneNode) -> Self {
-        Self::RightPanel(RightPanelNode::ExportPane(node))
     }
 
     /// Constructs a [`DeskNode`] inside the centered Settings modal.

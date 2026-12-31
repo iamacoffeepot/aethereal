@@ -21,6 +21,8 @@
 //!   ─ Append { blob, trees, commit, head } ─> Journal     ─ HeadMoved ─> from the top
 //! ```
 
+#[cfg(all(test, feature = "bundled"))]
+pub mod bench;
 mod call;
 mod host;
 mod measure;

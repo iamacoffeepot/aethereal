@@ -9,9 +9,8 @@ use crate::CopiedCodeBlock;
 use crate::code::unpack_code_block_key;
 use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails, SettingsTab};
 use crate::items::{DrawerTab, QueueFilter, RailSide, StageLens};
-use crate::{BloomModalNode, Desk, DeskNode, ReviewStageNode};
+use crate::{Desk, DeskNode, ReviewStageNode};
 use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_bundle::BundleMode;
 use aethereal_bloomery_desk_ui::canvas::{DragAction, InspectAction, ResizeAction, ToolMode, WindowChromeAction};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
@@ -677,77 +676,6 @@ impl Desk {
 
     pub fn cancel_project_rename(&mut self) {
         self.drawer_cache.project_rename = crate::ProjectRenameState::Idle;
-    }
-
-    pub fn open_import_bloom_modal(&mut self) {
-        self.show_import_bloom_modal();
-        self.ui.focus(&DeskNode::BloomModal(BloomModalNode::BloomImportPathInput).path());
-    }
-
-    pub fn close_bloom_modal(&mut self) {
-        self.dismiss_bloom_modal();
-        self.settle_focus();
-    }
-
-    pub fn typed_import_bloom_path(&mut self, value: String) {
-        self.update_import_bloom_path(value);
-    }
-
-    pub fn submit_inspect_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_inspect_bloom_from_prompt(turn)
-    }
-
-    pub fn confirm_import_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_confirm_import_bloom(turn)
-    }
-
-    pub fn select_drawer_export(&mut self) {
-        self.switch_to_export_tab();
-    }
-
-    pub fn project_ctx_open_export(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.select_stage_by_index(turn, index)?;
-        if !self.right_panel_open() {
-            self.enter_direct_mode(turn)?;
-        }
-        self.switch_to_export_tab();
-        Ok(())
-    }
-
-    pub fn select_export_bloom_play_only(&mut self) {
-        self.update_export_bloom_mode(BundleMode::PlayOnly);
-    }
-
-    pub fn select_export_bloom_hybrid(&mut self) {
-        self.update_export_bloom_mode(BundleMode::Hybrid);
-    }
-
-    pub fn select_export_bloom_source_only(&mut self) {
-        self.update_export_bloom_mode(BundleMode::SourceOnly);
-    }
-
-    pub fn typed_export_bloom_dir(&mut self, value: String) {
-        self.update_export_bloom_dir(value);
-    }
-
-    pub fn typed_export_bloom_output(&mut self, value: String) {
-        self.update_export_bloom_output(value);
-    }
-
-    pub fn submit_export_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_export_bloom(turn)
-    }
-
-    pub fn browse_import_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_browse_import_bloom(turn)
-    }
-
-    pub fn browse_export_bloom_dir(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_browse_export_dir(turn)
-    }
-
-    pub fn browse_export_bloom_output(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.request_browse_export_output(turn)
     }
 
     pub fn typed_git_url(&mut self, value: String) {

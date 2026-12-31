@@ -57,7 +57,7 @@ use aethereal_bloomery_views::{
 };
 use aethereal_data::{Bound, Ephemeral, Plain, Str, text};
 use aethereal_tools::{Called, Sheets, Tools, tools};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
 const INPUT_BYTES: usize = 1 << 20;
@@ -332,7 +332,6 @@ pub struct QueueBridge {
     pub file_diffs: Ephemeral<FileDiffLoader>,
     pub agent_view: Ephemeral<AgentView>,
     pub stage_pins: Ephemeral<BTreeMap<ProjectId, StagePinned>>,
-    pub swarm_sessions: Ephemeral<BTreeSet<SessionId>>,
     journal_append_state: JournalAppendState,
     pub pending_events: VecDeque<PendingJournalEvent>,
     pub available_profiles: Vec<Str>,
@@ -367,7 +366,6 @@ impl QueueBridge {
             file_diffs: Ephemeral::default(),
             agent_view: Ephemeral::default(),
             stage_pins: Ephemeral::default(),
-            swarm_sessions: Ephemeral::default(),
             journal_append_state: JournalAppendState::Idle,
             pending_events: VecDeque::new(),
             available_profiles: Vec::new(),

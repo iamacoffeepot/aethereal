@@ -1,7 +1,6 @@
 //! Studio v5 layout styles, theme palettes, and Markdown prose tokens for Bloomery's Desk.
 
 mod agent;
-mod bloom;
 mod chat;
 mod chrome;
 mod composer;
@@ -11,11 +10,9 @@ mod review;
 mod sabi;
 mod settings;
 mod stage;
-mod swarm;
 mod theme;
 
 pub use agent::*;
-pub use bloom::*;
 pub use chat::*;
 pub use chrome::*;
 pub use composer::*;
@@ -25,7 +22,6 @@ pub use review::*;
 pub use sabi::*;
 pub use settings::*;
 pub use stage::*;
-pub use swarm::*;
 pub use theme::{
     CHEVRON_SIDE, ChromePalette, EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP,
     MINI_STAMP, PREFS_POPOVER_WIDTH_PIXELS, PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS, PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS,

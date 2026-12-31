@@ -2,11 +2,11 @@
 //!
 //! Inspection reads only:
 //! - the 16-byte ADR-0063 framed header (`peek_kind`) and a bounded UTF-8 prefix for file blobs,
-//! - a bounded `asset.json` `"kind"` / `"asset_kind"` field for bundle directories, and
+//! - a bounded `ichor.asset.json` / `asset.json` `"kind"` / `"asset_kind"` field for a bundle, opened by that file or by
+//!   its directory, and
 //! - the normalized file extension from `TreePath`.
 
-use aethereal_bloomery_bundle::{BloomManifest, BloomViewerMatcher};
-use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher, ViewerOrigin, ViewerSpec};
+use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Budget, JsonView, KIND_PREFIX_BYTES, KindKey, Plain, peek_kind, read_json};
 use core::str;
@@ -17,6 +17,13 @@ pub const UTF8_SNIFF_BYTES: usize = 4096;
 
 /// Maximum byte size of an `asset.json` bundle descriptor inspected for `ViewerMatcher::AssetBundle`.
 pub const MAX_ASSET_JSON_BYTES: usize = 64 * 1024;
+
+/// The descriptors an asset bundle's directory may hold, the first of them it holds being the one read.
+pub const BUNDLE_DESCRIPTORS: [&str; 2] = ["ichor.asset.json", "asset.json"];
+
+/// How much of a descriptor is read: one byte past the most it may hold, so an oversized one is refused rather than read
+/// cut short.
+pub const DESCRIPTOR_READ_BYTES: u64 = MAX_ASSET_JSON_BYTES as u64 + 1;
 
 /// JSON decode budget for inspecting `asset.json` bundle headers.
 const ASSET_JSON_BUDGET_BYTES: usize = 128 * 1024;
@@ -31,8 +38,28 @@ pub struct InspectedTarget {
     pub is_utf8_text: bool,
 }
 
+/// Whether `path` names an asset bundle's descriptor, whichever directory it is in.
+#[must_use]
+pub fn is_bundle_descriptor(path: &TreePath) -> bool {
+    let file_name = path.as_str().rsplit('/').next().unwrap_or_default();
+
+    BUNDLE_DESCRIPTORS.contains(&file_name)
+}
+
+/// How many bytes of a file at `path` are read to inspect it: a bundle's descriptor whole, and of any other file its
+/// first [`UTF8_SNIFF_BYTES`].
+#[must_use]
+pub fn inspected_bytes(path: &TreePath) -> u64 {
+    if is_bundle_descriptor(path) {
+        DESCRIPTOR_READ_BYTES
+    } else {
+        UTF8_SNIFF_BYTES as u64
+    }
+}
+
 /// Inspects a file blob's bytes using only bounded header checks:
 /// - checks the 16-byte ADR-0063 framed header against `known_kind_keys` (avoiding spurious matches on plain text),
+/// - reads the [`AssetBundleKind`] of a bundle's descriptor (`ichor.asset.json` or `asset.json`),
 /// - extracts the normalized [`FileExtension`] from `path`, and
 /// - sniffs whether the first [`UTF8_SNIFF_BYTES`] bytes are valid UTF-8 text without NUL bytes.
 #[must_use]
@@ -44,6 +71,9 @@ pub fn inspect_blob_bytes(path: &TreePath, bytes: &[u8], known_kind_keys: &BTree
                 matchers.push(ViewerMatcher::Kind(head.key));
             }
         }
+    }
+    if is_bundle_descriptor(path) {
+        matchers.extend(inspect_asset_json(bytes).map(ViewerMatcher::AssetBundle));
     }
     if let Some(ext) = FileExtension::from_path(path) {
         matchers.push(ViewerMatcher::Extension(ext));
@@ -76,42 +106,6 @@ pub fn inspect_tree_bundle(asset_json_bytes: Option<&[u8]>) -> InspectedTarget {
         }
     }
     InspectedTarget { matchers, is_utf8_text: true }
-}
-
-/// Converts a `.bloom` manifest's `[[viewers]]` entries into typed [`ViewerSpec`] registrations for `origin`.
-#[must_use]
-pub fn specs_from_manifest(manifest: &BloomManifest, origin: ViewerOrigin) -> Vec<ViewerSpec> {
-    let mut specs = Vec::with_capacity(manifest.viewers.len());
-    for entry in &manifest.viewers {
-        let mut matchers = Vec::with_capacity(entry.matchers.len());
-        for raw in &entry.matchers {
-            match raw {
-                BloomViewerMatcher::Kind(kind_name) => {
-                    matchers.push(ViewerMatcher::Kind(KindKey::name(kind_name)));
-                }
-                BloomViewerMatcher::AssetBundle(bundle) => {
-                    if let Some(parsed) = AssetBundleKind::parse(bundle.as_str()) {
-                        matchers.push(ViewerMatcher::AssetBundle(parsed));
-                    }
-                }
-                BloomViewerMatcher::Extension(ext) => {
-                    if let Some(parsed) = FileExtension::parse(ext.as_str()) {
-                        matchers.push(ViewerMatcher::Extension(parsed));
-                    }
-                }
-            }
-        }
-        if !matchers.is_empty() {
-            specs.push(ViewerSpec {
-                actor_kind: entry.actor_kind.clone(),
-                label: entry.label.clone(),
-                matchers,
-                supports_probe_pin: entry.supports_probe_pin,
-                origin,
-            });
-        }
-    }
-    specs
 }
 
 /// Sniffs whether `bytes` looks like UTF-8 text within the first [`UTF8_SNIFF_BYTES`] bytes (rejecting NUL bytes while

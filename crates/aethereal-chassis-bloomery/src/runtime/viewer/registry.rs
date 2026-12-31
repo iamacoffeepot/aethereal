@@ -125,7 +125,7 @@ impl ViewerRegistry {
         }
     }
 
-    /// Computes the ordered `"View as: …"` candidates and selects the initial [`ViewerKind`] using the strict 4-tier
+    /// Computes the ordered viewer picker candidates and selects the initial [`ViewerKind`] using the strict 4-tier
     /// OS-style default cascade.
     #[must_use]
     pub fn resolve(

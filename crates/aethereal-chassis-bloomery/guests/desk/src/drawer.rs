@@ -1,11 +1,10 @@
 //! Right-side Studio drawer: worker & patch queue, diff review surface, and workspace file browser for [`Desk`].
 
 use crate::Desk;
-use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileDiffMode, OpenFileTab, OpenFileTabId};
+use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
 use crate::items::{
-    DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow,
-    FileTreeRowAction, OpenFileTabItem, PatchItem, ProjectSearchResultRow, QueueFilter, StageLens,
-    format_search_file_path, stage_display_name,
+    DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow, OpenFileTabItem,
+    PatchItem, ProjectSearchResultRow, QueueFilter, StageLens, format_search_file_path, stage_display_name,
 };
 use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
@@ -45,29 +44,6 @@ struct TreeRowTarget {
     full_path: Str,
     tree: Option<Ref<Tree>>,
     blob: Option<Ref<Blob>>,
-    inline_action: FileTreeRowAction,
-    action_path: Str,
-    action_blob: Option<Ref<Blob>>,
-}
-
-/// Recognizes `asset.json` bundle directories inside the indexed `Files` tree (Bloomery ADR-0008, ADR-0009).
-fn detect_tree_row_action(
-    full_path: &str,
-    is_dir: bool,
-    _blob: Option<Ref<Blob>>,
-    dirs: &BTreeMap<Str, Vec<FileEntry>>,
-) -> (FileTreeRowAction, Str, Option<Ref<Blob>>) {
-    if is_dir {
-        if let Some(children) = dirs.get(full_path) {
-            if let Some(asset) = children
-                .iter()
-                .find(|item| !item.is_dir && matches!(item.name.as_str(), "ichor.asset.json" | "asset.json"))
-            {
-                return (FileTreeRowAction::OpenBundle, Str::copy_str(full_path), asset.blob);
-            }
-        }
-    }
-    (FileTreeRowAction::None, Str::empty(), None)
 }
 
 /// Cached collapsible directory tree and visible row projection for the active Files branch.
@@ -278,35 +254,6 @@ impl Desk {
             return self.request_file_artifact(target.full_path, blob, None, turn);
         }
         self.open_file_path_at_line(target.full_path, None, turn)
-    }
-
-    /// Handles clicking the quiet inline `Open` action on an `asset.json` bundle row without toggling its folder
-    /// chevron (Bloomery ADR-0008, ADR-0009).
-    pub fn file_tree_row_action_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some(target) = self.drawer_cache.file_tree.visible_rows.get(idx).cloned() else {
-            return Ok(());
-        };
-        if target.inline_action == FileTreeRowAction::None || target.action_path.is_empty() {
-            return Ok(());
-        }
-        if let Some(blob) = target.action_blob {
-            return self.request_file_artifact(target.action_path, blob, None, turn);
-        }
-        if target.inline_action == FileTreeRowAction::OpenBundle {
-            let fallback_lines = vec![text!("// Bundle directory: {}", target.action_path)];
-            return self.open_file_tab_with_lines(
-                target.action_path,
-                self.file_branch.clone(),
-                fallback_lines,
-                None,
-                OpenFileDiffMode::File,
-                turn,
-            );
-        }
-        self.open_file_path_at_line(target.action_path, None, turn)
     }
 
     /// Validates `project_search_query` and dispatches host-accelerated `search_tree`.
@@ -807,11 +754,11 @@ impl Desk {
         self.files_panel_mode = mode;
         match mode {
             FilesPanelMode::Tree => {
-                self.drawer_cache.swarm.file_diff_vs_main = false;
+                self.drawer_cache.file_diff.file_diff_vs_main = false;
                 self.refresh_file_tree_cache();
             }
             FilesPanelMode::Search => {
-                self.drawer_cache.swarm.file_diff_vs_main = false;
+                self.drawer_cache.file_diff.file_diff_vs_main = false;
                 if !self.project_search_query.as_str().trim().is_empty()
                     && !self.drawer_cache.project_search.in_flight
                     && self.drawer_cache.project_search.rows.is_empty()
@@ -820,8 +767,8 @@ impl Desk {
                 }
             }
             FilesPanelMode::Changed => {
-                self.drawer_cache.swarm.file_diff_vs_main = self.file_can_diff_vs_main();
-                if self.file_can_diff_vs_main() && self.drawer_cache.swarm.file_branch_diff.is_none() {
+                self.drawer_cache.file_diff.file_diff_vs_main = self.file_can_diff_vs_main();
+                if self.file_can_diff_vs_main() && self.drawer_cache.file_diff.file_branch_diff.is_none() {
                     self.request_branch_diff(turn)?;
                 }
             }
@@ -912,8 +859,6 @@ impl Desk {
 
                 for (idx, (_, full_path, blob)) in candidates.into_iter().enumerate() {
                     let active = open_path.as_deref() == Some(full_path.as_str());
-                    let (inline_action, action_path, action_blob) =
-                        detect_tree_row_action(full_path.as_str(), false, blob, &self.drawer_cache.file_tree.dirs);
                     let row = FileTreeRow {
                         index: idx as u64,
                         label: format_search_file_path(full_path.as_str()),
@@ -924,18 +869,8 @@ impl Desk {
                         active,
                         icon: self.mark_entry_icon(full_path.as_str(), false),
                         icon_colour: self.entry_icon_colour(full_path.as_str(), false),
-                        show_inline_action: inline_action != FileTreeRowAction::None,
-                        inline_action_label: Str::from_static(inline_action.label()),
                     };
-                    out.push(TreeRowTarget {
-                        row,
-                        full_path,
-                        tree: None,
-                        blob,
-                        inline_action,
-                        action_path,
-                        action_blob,
-                    });
+                    out.push(TreeRowTarget { row, full_path, tree: None, blob });
                 }
             }
             FileSearchCompile::Empty => {
@@ -976,10 +911,7 @@ impl Desk {
                 text!("{dir_path}/{}", entry.name.as_str())
             };
             let is_expanded = entry.is_dir && expanded.iter().any(|item| item.as_str() == full_path.as_str());
-            let (inline_action, action_path, action_blob) =
-                detect_tree_row_action(full_path.as_str(), entry.is_dir, entry.blob, dirs);
-            let active = open_path == Some(full_path.as_str())
-                || (inline_action != FileTreeRowAction::None && open_path == Some(action_path.as_str()));
+            let active = open_path == Some(full_path.as_str());
             let idx = out.len() as u64;
             let row = FileTreeRow {
                 index: idx,
@@ -991,18 +923,8 @@ impl Desk {
                 active,
                 icon: self.mark_entry_icon(full_path.as_str(), entry.is_dir),
                 icon_colour: self.entry_icon_colour(full_path.as_str(), entry.is_dir),
-                show_inline_action: inline_action != FileTreeRowAction::None,
-                inline_action_label: Str::from_static(inline_action.label()),
             };
-            out.push(TreeRowTarget {
-                row,
-                full_path: full_path.clone(),
-                tree: entry.tree,
-                blob: entry.blob,
-                inline_action,
-                action_path,
-                action_blob,
-            });
+            out.push(TreeRowTarget { row, full_path: full_path.clone(), tree: entry.tree, blob: entry.blob });
             if is_expanded {
                 self.collect_visible_tree_rows(full_path.as_str(), depth + 1, dirs, expanded, open_path, out);
             }
@@ -1250,7 +1172,7 @@ impl Desk {
         if !self.file_can_diff_vs_main() {
             return true;
         }
-        self.drawer_cache.swarm.file_branch_diff.as_ref().is_some_and(|diff| diff.files.is_empty())
+        self.drawer_cache.file_diff.file_branch_diff.as_ref().is_some_and(|diff| diff.files.is_empty())
     }
 
     /// Quiet empty-state message shown in `Changed` mode when on `engine/main` or when a branch has zero diffs.
@@ -1399,48 +1321,18 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn is_swarm_review_active(&self) -> bool {
-        self.active_lens == StageLens::SwarmReview && self.drawer_cache.domain_review.swarm_review.is_some()
-    }
-
-    #[must_use]
     pub fn is_patch_review_active(&self) -> bool {
-        !self.is_swarm_review_active()
-    }
-
-    #[must_use]
-    pub fn is_swarm_review_fork_open(&self) -> bool {
-        self.is_swarm_review_active()
-            && self.drawer_cache.domain_review.swarm_review.as_ref().is_some_and(|rev| rev.fork_id.is_some())
-    }
-
-    #[must_use]
-    pub fn swarm_review_approve_label(&self) -> Str {
-        self.drawer_cache
-            .domain_review
-            .swarm_review
-            .as_ref()
-            .map_or_else(|| Str::from_static("Approve & Advance"), |rev| rev.approve_label.clone())
-    }
-
-    #[must_use]
-    pub fn swarm_review_rework_label(&self) -> Str {
-        self.drawer_cache
-            .domain_review
-            .swarm_review
-            .as_ref()
-            .map_or_else(|| Str::from_static("Request Changes"), |rev| rev.rework_label.clone())
+        self.open_review_patch().is_some()
     }
 
     #[must_use]
     pub fn has_open_review_tab(&self) -> bool {
-        self.open_review_patch().is_some() || self.drawer_cache.domain_review.swarm_review.is_some()
+        self.open_review_patch().is_some()
     }
 
     #[must_use]
     pub fn is_review_lens_active(&self) -> bool {
         matches!(self.active_lens, StageLens::Review { patch_id, .. } if self.open_review.is_patch(patch_id))
-            || self.is_swarm_review_active()
     }
 
     #[must_use]
@@ -1455,16 +1347,11 @@ impl Desk {
 
     #[must_use]
     pub fn show_review_diff_surface(&self) -> bool {
-        self.is_review_diff_mode() || self.is_swarm_review_active()
+        self.is_review_diff_mode()
     }
 
     #[must_use]
     pub fn review_tab_label(&self) -> Str {
-        if let Some(swarm_review) = &self.drawer_cache.domain_review.swarm_review {
-            if self.active_lens == StageLens::SwarmReview || self.open_review_patch().is_none() {
-                return text!("Review: {}", swarm_review.title.as_str());
-            }
-        }
         let Some(patch) = self.open_review_patch() else {
             return Str::empty();
         };
@@ -1507,14 +1394,6 @@ impl Desk {
 
     #[must_use]
     pub fn review_branch_and_files(&self) -> Str {
-        if self.is_swarm_review_active() {
-            return self
-                .drawer_cache
-                .domain_review
-                .swarm_review
-                .as_ref()
-                .map_or_else(Str::empty, |rev| rev.subtitle.clone());
-        }
         let Some(patch) = self.open_review_patch() else {
             return Str::empty();
         };
@@ -1527,22 +1406,11 @@ impl Desk {
 
     #[must_use]
     pub fn review_patch_title(&self) -> Str {
-        if self.is_swarm_review_active() {
-            return self
-                .drawer_cache
-                .domain_review
-                .swarm_review
-                .as_ref()
-                .map_or_else(Str::empty, |rev| rev.title.clone());
-        }
         self.open_review_patch().map_or_else(Str::empty, |patch| patch.title.clone())
     }
 
     #[must_use]
     pub fn review_patch_clean(&self) -> bool {
-        if self.is_swarm_review_active() {
-            return !self.is_swarm_review_fork_open();
-        }
         self.open_review_patch().is_some_and(|patch| patch.merge_status == MergeStatus::Clean)
     }
 
@@ -1619,14 +1487,6 @@ impl Desk {
 
     #[must_use]
     pub fn review_merge_badge_label(&self) -> Str {
-        if self.is_swarm_review_active() {
-            return self
-                .drawer_cache
-                .domain_review
-                .swarm_review
-                .as_ref()
-                .map_or_else(|| Str::from_static("Visual"), |rev| rev.badge_label.clone());
-        }
         if self.review_patch_clean() {
             Str::from_static("Clean")
         } else {

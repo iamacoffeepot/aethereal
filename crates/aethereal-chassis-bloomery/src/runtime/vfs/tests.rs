@@ -1,19 +1,17 @@
 //! [`JournalMount`] over the journal and the bundled `BranchView`, asked through `Files` and through the engine's tools,
 //! as an agent of the hub asks it (ADR-0032, ADR-0068).
 
+use super::bench::{answer, append, deploy_branch_view, head};
 use super::{BranchMount, HostWriteTool, JournalMount, JournalMountSettings, MOST_MEASURED};
-use crate::runtime::ACTIVE_REACTORS;
-use crate::runtime::release::bundled_views_wasm;
 use crate::tests::{Bench, run};
-use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Prepare, Render, Services, Tick, WallTime, actor};
+use aethereal_actor::{ActorRef, Actors, Beginning, Fault, Prepare, Render, Services, Tick, WallTime, actor};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, HeadMoved, Journal,
-    JournalSettings, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
+    ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, HeadMoved, Journal, JournalSettings, ReadArtifact,
+    ReadEntries, Ref, Seq, Symbol, Vault,
 };
-use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View, ViewQueried, ViewRef};
+use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Name, Node, Tree};
-use aethereal_bloomery_views::{BranchQuery, BranchView};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{
@@ -26,7 +24,7 @@ use aethereal_files::{
     ReadTool, RemoveFile, Staged, StagedOpened, StatFile, WriteContent, WriteFile, WriteFileInput, WritePart,
     WriteTool, WriteToolConfig, Writes,
 };
-use aethereal_substrate::harness::{Askable, Asked, Harness, Steps, Unheard};
+use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
 use aethereal_tools::{Call, CallTool, Called, Caller, ListTools, Sheets, Tool, ToolScope, Toolbox, Tools};
 use std::collections::BTreeMap;
@@ -96,38 +94,9 @@ fn mounted_with(mount: JournalMountSettings, journal: JournalSettings) -> Result
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 1);
 
-    let mut batch = Batch::new();
-    let bundle = batch.stage(&Blob(bundled_views_wasm().expect("the views are bundled").to_vec()))?;
-    let mut reactors = ReactorSet::default();
-    reactors.views.insert(BranchView::NAME, ViewRef { bundle, name: BranchView::NAME });
-    let reactors = batch.stage(&reactors)?;
-    batch.event(&ACTIVE_REACTORS.move_to(reactors).into_event(), Cause::Seed)?;
-    append(&mut harness, &batch)?;
-    harness.wait_until(|harness| {
-        harness.settle_blocking();
-        let reactors = harness.root::<Reactors>();
-        let query = harness.put(to_bytes(&BranchQuery::All)?)?;
-        let asked = harness.ask(reactors, &QueryView { view: BranchView::NAME, query })?;
-        let is_deployed = matches!(harness.answer(asked)?, Answered::Yes(ViewQueried::Answer { .. }));
-
-        Ok(is_deployed.then_some(()))
-    })?;
+    deploy_branch_view(&mut harness)?;
 
     Ok(harness)
-}
-
-/// What `asked` is answered, every blocking turn it waits on run between the steps.
-fn answer<K: Kind + Decode<Actors>>(harness: &mut Harness<Bench>, asked: Asked<K>) -> Result<K, Unheard> {
-    harness.wait_until(|harness| {
-        harness.settle_blocking();
-
-        Ok(harness.is_answered(&asked).then_some(()))
-    })?;
-    let Answered::Yes(answer) = harness.answer(asked)? else {
-        panic!("{} is answered", K::NAME);
-    };
-
-    Ok(answer)
 }
 
 /// What `Files` answers `request`.
@@ -171,26 +140,6 @@ fn put(harness: &mut Harness<Bench>, mount: &Mount, at: &str, bytes: &[u8]) -> R
     let write = write(harness, mount, at, bytes, Writes::Whole)?;
 
     files(harness, &write)
-}
-
-/// The log's head.
-fn head(harness: &mut Harness<Bench>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-
-    Ok(answer::<HeadIs>(harness, asked)?.head)
-}
-
-/// Appends `batch` at the log's head.
-fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = head(harness)?;
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let appended = answer::<Appended>(harness, asked)?;
-    assert!(matches!(appended, Appended::Committed { .. }), "the test's batch is appended: {appended:?}");
-
-    Ok(())
 }
 
 /// Commits `tree`, staged in `batch`, as the first commit of `branch`, as a writer other than the mount does.

@@ -27,12 +27,6 @@ impl Desk {
     }
 
     pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.drawer_cache.domain_review.swarm_review.is_some() && self.open_review.patch_id().is_none() {
-            self.set_active_lens(StageLens::SwarmReview, turn)?;
-            self.sync_stage_rect(turn)?;
-            self.settle_focus();
-            return Ok(());
-        }
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -118,12 +112,12 @@ impl Desk {
         self.drawer_cache.project_search.clear_results();
         self.refresh_file_search_cache();
         self.drawer_cache.file_branch_links.clear();
-        self.drawer_cache.swarm.file_branch_diff = None;
+        self.drawer_cache.file_diff.file_branch_diff = None;
         if !self.file_can_diff_vs_main() {
-            self.drawer_cache.swarm.file_diff_vs_main = false;
-            self.drawer_cache.swarm.file_diff_status = Str::empty();
+            self.drawer_cache.file_diff.file_diff_vs_main = false;
+            self.drawer_cache.file_diff.file_diff_status = Str::empty();
         } else if self.files_panel_mode == crate::FilesPanelMode::Changed {
-            self.drawer_cache.swarm.file_diff_vs_main = true;
+            self.drawer_cache.file_diff.file_diff_vs_main = true;
             self.request_branch_diff(turn)?;
         }
         if let Some((_, tree)) = self.file_branches.iter().find(|(b, _)| b == &name).cloned() {
@@ -138,13 +132,6 @@ impl Desk {
     }
 
     pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_swarm_review_active() {
-            self.review_lightbox.close();
-            self.drawer_cache.domain_review.swarm_review = None;
-            self.refresh_review_domain_cache();
-            self.active_lens = StageLens::Swarm;
-            return self.sync_stage_rect(turn);
-        }
         if let Some(patch_id) = self.open_review.close() {
             self.review_lightbox.close();
             self.drawer_cache.review_file_diffs.clear();
@@ -156,12 +143,6 @@ impl Desk {
             }
             if matches!(self.active_lens, StageLens::Review { .. }) {
                 self.active_lens = self.fallback_lens_after_close();
-            }
-        } else if self.drawer_cache.domain_review.swarm_review.take().is_some() {
-            self.review_lightbox.close();
-            self.refresh_review_domain_cache();
-            if self.active_lens == StageLens::SwarmReview {
-                self.active_lens = StageLens::Swarm;
             }
         }
         self.sync_stage_rect(turn)
