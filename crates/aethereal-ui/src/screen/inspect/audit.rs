@@ -10,7 +10,7 @@ use crate::screen::{Last, Screen, collect_descendant_text, flat_of};
 use crate::style::{composite_over, contrast_ratio, perceptual_distance};
 use crate::table::Focus;
 use crate::tree::{Flat, KeyPath, Node, Shape};
-use crate::widget::{Laid, Span};
+use crate::widget::{Arrange, Laid, Span};
 use aethereal_data::{Str, text};
 use aethereal_math::Rect2;
 use aethereal_render::draw_list::Pointer;
@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 const VIEWPORT_OVERFLOW_TOLERANCE_PIXELS: f32 = 1.0;
 const CLIP_OVERFLOW_TOLERANCE_PIXELS: f32 = 2.0;
+const PARENT_OVERFLOW_TOLERANCE_PIXELS: f32 = 2.0;
+const MAX_COLLAPSED_TEXT_PREVIEW_CHARS: usize = 32;
 const MIN_HIT_TARGET_PIXELS: f32 = 16.0;
 const HAIRLINE_HANDLE_PIXELS: f32 = 4.0;
 const RESIZE_HANDLE_MAX_THICKNESS_PIXELS: f32 = 8.0;
@@ -63,7 +65,9 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
     for (path, laid) in &screen.unkept.placed {
         let tracked_cull = screen.unkept.culls.contains_key(path);
         let active_bar = laid.bar != Span::WHOLE;
-        if tracked_cull || active_bar {
+        let is_scroll_widget =
+            tree.find(path).is_some_and(|node| matches!(node.widget().arrange(), Arrange::Scroll(_)));
+        if tracked_cull || active_bar || is_scroll_widget {
             scroll_paths.insert(path.format_str());
         }
     }
@@ -128,6 +132,18 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
         }
         let top_roots = popups::tops(&flat, &surfaces);
         let effective_bg = resolve_effective_backgrounds(&flat, &top_roots);
+        let effective_opacity = resolve_effective_opacities(&flat, &top_roots);
+        audit_collapsed_text(screen, &flat, &surfaces, &effective_opacity, focus_filter, &mut findings);
+        audit_parent_overflow(
+            screen,
+            &flat,
+            &surfaces,
+            &top_roots,
+            &effective_opacity,
+            &scroll_paths,
+            focus_filter,
+            &mut findings,
+        );
         audit_text_contrast(screen, &flat, &surfaces, &effective_bg, focus_filter, &mut findings);
         audit_popup_surfaces(screen, &flat, &surfaces, &top_roots, &effective_bg, focus_filter, &mut findings);
     }
@@ -481,6 +497,193 @@ fn resolve_effective_backgrounds(flat: &[Flat<'_>], top_roots: &[usize]) -> Hash
     }
 
     by_path
+}
+
+fn resolve_effective_opacities(flat: &[Flat<'_>], top_roots: &[usize]) -> Vec<f32> {
+    let top_set: HashSet<usize> = top_roots.iter().copied().collect();
+    let mut opacities = vec![1.0_f32; flat.len()];
+
+    for (index, item) in flat.iter().enumerate() {
+        let own = item.node.style().opacity.clamp(0.0, 1.0);
+        let resolved = if index == 0 || top_set.contains(&index) {
+            own
+        } else {
+            opacities[index] * own
+        };
+        opacities[index] = resolved;
+        for &child in item.children {
+            if !top_set.contains(&child) {
+                opacities[child] = resolved;
+            }
+        }
+    }
+
+    opacities
+}
+
+fn audit_collapsed_text(
+    screen: &Screen,
+    flat: &[Flat<'_>],
+    surfaces: &[Surface],
+    effective_opacity: &[f32],
+    focus_filter: Option<&str>,
+    findings: &mut Vec<LayoutFinding>,
+) {
+    for ((item, surface), &opacity) in flat.iter().zip(surfaces).zip(effective_opacity) {
+        if surface.stands == Stands::Hidden || opacity <= 0.0 {
+            continue;
+        }
+        let raw_text = item.node.widget().read();
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(laid) = screen.laid(item.path) else {
+            continue;
+        };
+        if rect_width(laid.clip) < 1.0 || rect_height(laid.clip) < 1.0 {
+            continue;
+        }
+        let width = rect_width(laid.rect);
+        let height = rect_height(laid.rect);
+        if width >= 1.0 && height >= 1.0 {
+            continue;
+        }
+        let path_str = item.path.format_str();
+        if !matches_focus(path_str.as_str(), focus_filter) {
+            continue;
+        }
+        let preview = truncate_preview(trimmed, MAX_COLLAPSED_TEXT_PREVIEW_CHARS);
+        findings.push(LayoutFinding {
+            kind: LayoutFindingKind::CollapsedText,
+            severity: LayoutSeverity::Warning,
+            path: path_str,
+            other_path: None,
+            rect: laid.rect,
+            detail: text!("visible text `{}` collapsed to {:.0}x{:.0} pixels", preview, width, height),
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal tree-level parent overflow audit helper")]
+fn audit_parent_overflow(
+    screen: &Screen,
+    flat: &[Flat<'_>],
+    surfaces: &[Surface],
+    top_roots: &[usize],
+    effective_opacity: &[f32],
+    scroll_paths: &HashSet<Str>,
+    focus_filter: Option<&str>,
+    findings: &mut Vec<LayoutFinding>,
+) {
+    let top_set: HashSet<usize> = top_roots.iter().copied().collect();
+
+    for (parent_index, parent_item) in flat.iter().enumerate() {
+        if surfaces[parent_index].stands == Stands::Hidden || effective_opacity[parent_index] <= 0.0 {
+            continue;
+        }
+        if parent_item.children.is_empty() {
+            continue;
+        }
+        let parent_path = parent_item.path.format_str();
+        let parent_is_scroll =
+            scroll_paths.contains(&parent_path) || has_scroll_ancestor(parent_path.as_str(), scroll_paths);
+        if parent_is_scroll {
+            continue;
+        }
+        let Some(parent_laid) = screen.laid(parent_item.path) else {
+            continue;
+        };
+        if is_empty(parent_laid.rect) {
+            continue;
+        }
+
+        for &child_index in parent_item.children {
+            if top_set.contains(&child_index) {
+                continue;
+            }
+            if surfaces[child_index].stands == Stands::Hidden || effective_opacity[child_index] <= 0.0 {
+                continue;
+            }
+            let child_item = &flat[child_index];
+            let Some(child_laid) = screen.laid(child_item.path) else {
+                continue;
+            };
+            if is_empty(child_laid.rect) {
+                continue;
+            }
+            let child_path = child_item.path.format_str();
+            if !matches_focus(child_path.as_str(), focus_filter) {
+                continue;
+            }
+
+            let over_right = child_laid.rect.max.x - parent_laid.rect.max.x;
+            let over_bottom = child_laid.rect.max.y - parent_laid.rect.max.y;
+            let over_left = parent_laid.rect.min.x - child_laid.rect.min.x;
+            let over_top = parent_laid.rect.min.y - child_laid.rect.min.y;
+            let overflows = over_right > PARENT_OVERFLOW_TOLERANCE_PIXELS
+                || over_bottom > PARENT_OVERFLOW_TOLERANCE_PIXELS
+                || over_left > PARENT_OVERFLOW_TOLERANCE_PIXELS
+                || over_top > PARENT_OVERFLOW_TOLERANCE_PIXELS;
+            if !overflows {
+                continue;
+            }
+
+            let detail = if over_right > PARENT_OVERFLOW_TOLERANCE_PIXELS {
+                text!(
+                    "extends {:.0}px past parent right edge ({:.0} > {:.0})",
+                    over_right,
+                    child_laid.rect.max.x,
+                    parent_laid.rect.max.x,
+                )
+            } else if over_bottom > PARENT_OVERFLOW_TOLERANCE_PIXELS {
+                text!(
+                    "extends {:.0}px past parent bottom edge ({:.0} > {:.0})",
+                    over_bottom,
+                    child_laid.rect.max.y,
+                    parent_laid.rect.max.y,
+                )
+            } else if over_left > PARENT_OVERFLOW_TOLERANCE_PIXELS {
+                text!(
+                    "extends {:.0}px past parent left edge ({:.0} < {:.0})",
+                    over_left,
+                    child_laid.rect.min.x,
+                    parent_laid.rect.min.x,
+                )
+            } else {
+                text!(
+                    "extends {:.0}px past parent top edge ({:.0} < {:.0})",
+                    over_top,
+                    child_laid.rect.min.y,
+                    parent_laid.rect.min.y,
+                )
+            };
+
+            findings.push(LayoutFinding {
+                kind: LayoutFindingKind::ParentOverflow,
+                severity: LayoutSeverity::Error,
+                path: child_path,
+                other_path: Some(parent_path.clone()),
+                rect: child_laid.rect,
+                detail,
+            });
+        }
+    }
+}
+
+fn truncate_preview(text_slice: &str, max_chars: usize) -> Str {
+    let mut end = text_slice.len();
+    for (count, (byte_idx, _)) in text_slice.char_indices().enumerate() {
+        if count == max_chars {
+            end = byte_idx;
+            break;
+        }
+    }
+    if end < text_slice.len() {
+        return text!("{}…", &text_slice[..end]);
+    }
+
+    Str::copy_str(text_slice)
 }
 
 fn audit_text_contrast(

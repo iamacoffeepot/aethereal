@@ -1,7 +1,7 @@
 use super::{
-    ANIMATION_STEP_MILLIS, BootSplash, DismissBootSplash, INITIAL_DETAIL, INITIAL_PHASE, PROGRESS_RUNNER_WIDTH_PIXELS,
-    PROGRESS_TRACK_WIDTH_PIXELS, REVEAL_DELAY_MILLIS, REVEAL_FADE_MILLIS, SplashLifecycle, SplashProgress, SplashState,
-    SplashVisibility, UpdateBootSplash, clamp_progress,
+    ANIMATION_STEP_MILLIS, BootError, BootSplash, DismissBootSplash, INITIAL_DETAIL, INITIAL_PHASE,
+    PROGRESS_RUNNER_WIDTH_PIXELS, PROGRESS_TRACK_WIDTH_PIXELS, REVEAL_DELAY_MILLIS, REVEAL_FADE_MILLIS,
+    SplashLifecycle, SplashProgress, SplashState, SplashVisibility, UpdateBootSplash, clamp_progress,
 };
 use crate::tests::{Bench, pump_step};
 use aethereal_actor::{Answered, Prepare, Render, Tick};
@@ -207,6 +207,92 @@ fn boot_splash_actor_reveals_updates_without_layout_shift_and_closes_cleanly_on_
         matches!(harness.state(splash), Err(Unheard::NoState)),
         "BootSplash should close itself cleanly on DismissBootSplash"
     );
+
+    Ok(())
+}
+
+#[test]
+fn fatal_boot_error_reveals_immediately_stops_animation_and_ignores_subsequent_phase_updates() {
+    // Catches a fatal boot failure staying hidden behind the 200ms reveal delay, continuing to animate forever, or
+    // being overwritten by a background `SabiSeed` status update.
+    let mut state = SplashState::initial();
+    assert!(!state.is_revealed());
+
+    let error = BootError::defaults_rejected(Str::from_static(
+        "Bundled module `desk` (bloomery.desk) was rejected by the runtime (guest ABI 0x0001 vs host 0x0002).",
+    ));
+    assert!(state.apply_error(error.clone()));
+    assert_eq!(state.lifecycle(), SplashLifecycle::Failed);
+    assert!(state.is_failed());
+    assert!(!state.is_active());
+    assert!(state.is_mounted());
+    assert_eq!(state.visibility(), SplashVisibility::Revealed { opacity: 1.0 });
+    assert_eq!(state.error(), Some(&error));
+
+    assert!(
+        !state.apply_update(UpdateBootSplash::seeding_sabi(
+            Str::from_static("Checking compiler toolchain and libraries"),
+            None,
+        )),
+        "background phase updates must not overwrite a fatal boot error",
+    );
+    assert!(!state.advance_tick(REVEAL_DELAY_MILLIS * MILLIS_TO_NANOS), "failed splash must not animate ticks");
+    assert_eq!(state.error(), Some(&error));
+}
+
+#[test]
+fn boot_splash_actor_renders_clean_fatal_error_card_without_progress_bar_or_layout_findings() -> Result<(), Unheard> {
+    // Catches `BootError` leaving the indeterminate progress bar visible, failing to show diagnostic/recovery text,
+    // or producing contrast/overflow/clipping findings under `Screen::inspect`.
+    let mut harness = splash_harness()?;
+    let splash = harness.root::<BootSplash>();
+
+    pump_step(&mut harness, Duration::from_millis(16));
+
+    let error = BootError::defaults_rejected(Str::from_static(
+        "Bundled module `desk` (bloomery.desk) was rejected by the runtime (guest ABI mismatch).",
+    ));
+    harness.tell(splash, &error)?;
+    // Send a trailing background phase update to confirm the error UI stays intact.
+    harness.tell(
+        splash,
+        &UpdateBootSplash::seeding_sabi(Str::from_static("Checking compiler toolchain and libraries"), None),
+    )?;
+    for _ in 0..3 {
+        pump_step(&mut harness, Duration::from_millis(40));
+    }
+
+    let asked = harness.ask(splash, &InspectScreen::default())?;
+    let Answered::Yes(report) = harness.answer(asked)? else {
+        panic!("BootSplash did not answer error-state InspectScreen");
+    };
+    assert!(report.findings.is_empty(), "error splash had layout findings: {:?}", report.findings);
+    assert!(
+        !report.nodes.iter().any(|node| node.name.as_deref() == Some("boot_splash_indeterminate")),
+        "indeterminate progress bar must be hidden in fatal error state",
+    );
+    assert!(
+        !report.nodes.iter().any(|node| node.name.as_deref() == Some("boot_splash_progress")),
+        "determinate progress bar must be hidden in fatal error state",
+    );
+    let title = report
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("boot_splash_error_title"))
+        .expect("fatal error title present");
+    let detail = report
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("boot_splash_error_detail"))
+        .expect("fatal error detail present");
+    let recovery = report
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("boot_splash_error_recovery"))
+        .expect("fatal error recovery guidance present");
+    assert_eq!(title.text.as_str(), "Bloomery Studio couldn't start");
+    assert!(detail.text.as_str().contains("guest ABI mismatch"));
+    assert!(recovery.text.as_str().contains("relaunch"));
 
     Ok(())
 }

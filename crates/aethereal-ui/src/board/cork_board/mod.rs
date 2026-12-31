@@ -115,13 +115,15 @@ pub struct SetActiveBoardPin {
 type Hearing = (BoardEvent,);
 
 /// Where [`CorkBoard`]'s bundled defaults stand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.cork_board_defaults")]
 enum DefaultsState {
     /// Being registered with `Library`, and pinned once it takes them.
     Loading,
     /// Pinned, or none declared.
     Ready,
+    /// Refused by `Library` or unable to pin any declared default screen.
+    Failed(Str),
 }
 
 /// One live screen pinned on [`CorkBoard`].
@@ -276,11 +278,13 @@ impl<D> CorkBoard<D> {
             .collect()
     }
 
-    /// Where the board stands, as a subscriber is told it: `Ready` with every pinned screen, or `Loading`.
+    /// Where the board stands, as a subscriber is told it: `Ready` with every pinned screen, `Loading`, or
+    /// `DefaultsFailed`.
     fn standing(&self) -> BoardEvent {
-        match self.defaults {
+        match &self.defaults {
             DefaultsState::Loading => BoardEvent::Loading,
             DefaultsState::Ready => BoardEvent::Ready { screens: self.screens() },
+            DefaultsState::Failed(detail) => BoardEvent::DefaultsFailed { detail: detail.clone() },
         }
     }
 
@@ -457,19 +461,24 @@ impl<D: DefaultPins> CorkBoard<D> {
 
     /// Once `Library` has taken the board's bundled defaults (after `Code`), pins each default screen in its declared
     /// layer, and tells each subscriber the board is ready with them, each default pinned told only so. Defaults the
-    /// library did not take leave it loading.
+    /// library refuses transition the board into `DefaultsFailed` so boot surfaces a clear startup error.
     #[answer]
     fn defaulted(
         &mut self,
         (answered, Defaulting): (Answered<Defaulted>, Defaulting),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let specs = D::specs();
         let Answered::Yes(Defaulted::Taken { .. }) = answered else {
+            let detail = describe_default_failure(&specs, &answered);
             turn.log(Level::Error, format_args!("corkboard defaults were not taken by library: {answered:?}"));
+            self.defaults = DefaultsState::Failed(detail);
+            turn.to(&self.subscribers).send(&self.standing())?;
             return Ok(());
         };
         let mut changed = false;
-        for spec in D::specs() {
+        let mut first_spawn_error: Option<Str> = None;
+        for spec in &specs {
             if self.pins.iter().any(|existing| existing.name == spec.name) {
                 turn.log(
                     Level::Warn,
@@ -484,13 +493,23 @@ impl<D: DefaultPins> CorkBoard<D> {
                         Level::Error,
                         format_args!("default screen `{}` ({}) was not pinned: {why}", spec.name, spec.kind),
                     );
+                    if first_spawn_error.is_none() {
+                        first_spawn_error =
+                            Some(text!("default screen `{}` ({}) could not start: {why}", spec.name, spec.kind));
+                    }
                 }
             }
         }
         if changed {
             self.send_draw_list(turn)?;
         }
-        self.defaults = DefaultsState::Ready;
+        if !specs.is_empty() && self.pins.is_empty() {
+            let detail =
+                first_spawn_error.unwrap_or_else(|| Str::from_static("No bundled default screens could be started."));
+            self.defaults = DefaultsState::Failed(detail);
+        } else {
+            self.defaults = DefaultsState::Ready;
+        }
         turn.to(&self.subscribers).send(&self.standing())?;
 
         Ok(())
@@ -796,5 +815,32 @@ fn refusal_text(kind: &KindName, refused: &Refused) -> Str {
         }
         Refused::Began(fault) => text!("`{kind}` failed in `begin`: {fault}"),
         other => text!("`{kind}` could not be pinned: {other:?}"),
+    }
+}
+
+fn describe_default_failure(specs: &[DefaultSpec], answered: &Answered<Defaulted>) -> Str {
+    match answered {
+        Answered::Yes(Defaulted::Unfit { module }) => {
+            if let Some(spec) = defaults::spec_for_module(specs, *module) {
+                return text!(
+                    "Bundled module `{}` ({}) was rejected by the runtime (guest ABI or module mismatch).",
+                    spec.name,
+                    spec.kind,
+                );
+            }
+
+            text!("Bundled default module #{module} was rejected by the runtime (guest ABI or module mismatch).")
+        }
+        Answered::Yes(Defaulted::Twice { kind }) => {
+            text!("Duplicate bundled default screen kind `{kind}` was rejected by the runtime.")
+        }
+        Answered::Yes(Defaulted::Refused) => {
+            Str::from_static("Bundled default screens were refused by the runtime library.")
+        }
+        Answered::Yes(Defaulted::Stopped) => {
+            Str::from_static("The runtime library stopped before default screens could load.")
+        }
+        Answered::Yes(Defaulted::Taken { .. }) => Str::empty(),
+        Answered::No(why) => text!("The runtime library did not answer default screen registration ({why:?})."),
     }
 }

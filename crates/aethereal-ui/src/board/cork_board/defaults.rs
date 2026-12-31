@@ -56,6 +56,21 @@ impl<T: DefaultPin> DefaultPins for T {
 ///
 /// Identical byte slices are deduplicated (preserving order) so multiple [`DefaultPin`] types exported by one shared
 /// `.wasm` bundle are submitted once rather than tripping [`Defaulted::Twice`].
+/// Returns the first [`DefaultSpec`] matching the deduplicated module index reported by [`Defaulted::Unfit`].
+pub fn spec_for_module(specs: &[DefaultSpec], module: u32) -> Option<&DefaultSpec> {
+    let mut unique: Vec<&'static [u8]> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        if !unique.contains(&spec.wasm) {
+            if u32::try_from(unique.len()).ok() == Some(module) {
+                return Some(spec);
+            }
+            unique.push(spec.wasm);
+        }
+    }
+
+    None
+}
+
 pub(super) fn ask_library<B, I>(specs: &[DefaultSpec], turn: &mut Beginning<'_, B>) -> Result<(), Fault>
 where
     B: Actor + Receives<Answer<Defaulted, Defaulting>> + DependsOn<Library, I>,

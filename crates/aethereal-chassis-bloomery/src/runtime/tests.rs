@@ -2819,11 +2819,11 @@ pub mod booting {
         })?;
 
         assert!(
-            observed_phases.iter().any(|phase| phase == "Compiling Studio runtime…"),
+            observed_phases.iter().any(|phase| phase == "Starting Studio runtime…"),
             "expected BootSplash to show compiling phase, saw {observed_phases:?}"
         );
         assert!(
-            observed_phases.iter().any(|phase| phase == "Opening Desk & workspace…"),
+            observed_phases.iter().any(|phase| phase == "Opening workspace…"),
             "expected BootSplash to show opening workspace phase, saw {observed_phases:?}"
         );
         assert!(

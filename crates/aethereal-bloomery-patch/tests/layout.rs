@@ -8,10 +8,12 @@ use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Rep
 use aethereal_bloomery_agent::{
     AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, Recipient,
 };
+use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
 use aethereal_bloomery_journal::{Batch, Blob, Seq};
 use aethereal_bloomery_patch::{
     ApplyPatch, DismissPatch, InboxAction, InboxStage, LoadInbox, LoadPatch, OpenAgentChat, OpenHumanCode, PatchAction,
-    PatchResolution, PatchStage, ResolveInboxEntry, SubscribeInboxActions, SubscribePatchActions,
+    PatchResolution, PatchStage, ResolveInboxEntry, SetStageTheme, SetStageUiScale, SubscribeInboxActions,
+    SubscribePatchActions,
 };
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
@@ -553,7 +555,18 @@ fn inbox_stage_layout_clean_across_themes_and_emits_open_done_code_actions() -> 
                 && open.primary_link.is_some()
     ));
     assert_eq!(actions[2], InboxAction::ResolveEntry(ResolveInboxEntry { entry_id: InboxEntryId::new(1) }));
-    assert!(after_done.nodes.iter().any(|node| node.text.as_str() == "1 pending · 3 total"));
+    assert!(
+        !after_done.nodes.iter().any(|node| node.text.as_str().contains("Recipient::Human")),
+        "InboxStage must not expose raw Recipient::Human jargon",
+    );
+    assert!(
+        !after_done.nodes.iter().any(|node| node.text.as_str() == "Human Inbox"),
+        "InboxStage must not duplicate the stage header with a stacked Human Inbox title",
+    );
+    assert!(
+        !after_done.nodes.iter().any(|node| node.text.as_str().contains("Play")),
+        "InboxStage must not render a Play button",
+    );
 
     Ok(())
 }
@@ -573,9 +586,68 @@ fn compiled_wasm_declares_patch_and_inbox_typed_stages() {
     assert_eq!(patch.label.as_str(), "Patch");
     assert_eq!(patch.input, StageInputKind::BlobKind(Patch::KEY));
     assert!(!patch.supports_probe_pin);
+    assert!(!patch.supports_playback, "PatchStage must not opt into StagePlayback");
 
     let inbox = manifest.stage(&InboxStage::NAME).expect("InboxStage declared in bloomery.stages");
     assert_eq!(inbox.label.as_str(), "Inbox");
     assert_eq!(inbox.input, StageInputKind::BlobKind(HumanInbox::KEY));
     assert!(!inbox.supports_probe_pin);
+    assert!(!inbox.supports_playback, "InboxStage must not opt into StagePlayback");
+}
+
+#[test]
+fn patch_and_inbox_stages_honor_all_four_workbench_themes_and_ui_scale() -> Result<(), Unheard> {
+    // Catches PatchStage or InboxStage failing contrast/layout checks under Obsidian or Kuro, clobbering a dark
+    // palette back to Sumi on `StageControl::SetThemeDark`, or ignoring UI scale updates.
+    let mut harness = build_harness()?;
+    let host = harness.root::<StageTestHost>();
+    let patch_stage = harness.state(host)?.patch_stage;
+    let inbox_stage = harness.state(host)?.inbox_stage;
+
+    harness.tell(patch_stage, &sample_load_patch())?;
+    harness.tell(inbox_stage, &LoadInbox { inbox: sample_inbox() })?;
+    pump(&mut harness);
+
+    for theme in [WorkbenchTheme::Sumi, WorkbenchTheme::Obsidian, WorkbenchTheme::Kuro, WorkbenchTheme::Washi] {
+        harness.tell(patch_stage, &SetStageTheme { theme })?;
+        harness.tell(inbox_stage, &SetStageTheme { theme })?;
+        pump(&mut harness);
+
+        assert_eq!(harness.state(patch_stage)?.theme(), theme);
+        assert_eq!(harness.state(inbox_stage)?.theme(), theme);
+        let _ = assert_screen_clean(harness.state(patch_stage)?.screen());
+        let _ = assert_screen_clean(harness.state(inbox_stage)?.screen());
+    }
+
+    // Selecting Kuro, toggling to light via StageControl::SetThemeDark(false), then back to dark via SetThemeDark(true)
+    // must restore Kuro rather than clobbering it back to Sumi.
+    harness.tell(patch_stage, &SetStageTheme { theme: WorkbenchTheme::Kuro })?;
+    harness.tell(inbox_stage, &SetStageTheme { theme: WorkbenchTheme::Obsidian })?;
+    pump(&mut harness);
+
+    harness.tell(patch_stage, &StageControl::SetThemeDark(false))?;
+    harness.tell(inbox_stage, &StageControl::SetThemeDark(false))?;
+    pump(&mut harness);
+    assert_eq!(harness.state(patch_stage)?.theme(), WorkbenchTheme::Washi);
+    assert_eq!(harness.state(inbox_stage)?.theme(), WorkbenchTheme::Washi);
+
+    harness.tell(patch_stage, &StageControl::SetThemeDark(true))?;
+    harness.tell(inbox_stage, &StageControl::SetThemeDark(true))?;
+    pump(&mut harness);
+    assert_eq!(harness.state(patch_stage)?.theme(), WorkbenchTheme::Kuro);
+    assert_eq!(harness.state(inbox_stage)?.theme(), WorkbenchTheme::Obsidian);
+
+    // UI scale updates apply cleanly to Screen and remain layout-clean across 100%, 115%, and 130%.
+    for scale in [1.0_f32, 1.15, 1.30] {
+        harness.tell(patch_stage, &SetStageUiScale { scale })?;
+        harness.tell(inbox_stage, &SetStageUiScale { scale })?;
+        pump(&mut harness);
+
+        let patch_report = assert_screen_clean(harness.state(patch_stage)?.screen());
+        let inbox_report = assert_screen_clean(harness.state(inbox_stage)?.screen());
+        assert!((patch_report.ui_scale - scale).abs() < 0.01, "patch ui_scale mismatch: {}", patch_report.ui_scale);
+        assert!((inbox_report.ui_scale - scale).abs() < 0.01, "inbox ui_scale mismatch: {}", inbox_report.ui_scale);
+    }
+
+    Ok(())
 }

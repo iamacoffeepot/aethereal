@@ -2,7 +2,7 @@
 //! (`Input = HumanInbox`) via `bloomery.stages` (Bloomery ADR-0003, ADR-0006).
 //!
 //! Both stages reuse Bloomery Desk's native [`WorkbenchTheme`](aethereal_bloomery_desk_ui::WorkbenchTheme)
-//! (`Sumi` Dark and `Washi` Light), emit typed action messages cleanly without bespoke queue coupling, and render
+//! (`Sumi`, `Obsidian`, `Kuro`, and `Washi`), emit typed action messages cleanly without bespoke queue coupling, and render
 //! unified diffs via ADR-0062 [`Rope`](aethereal_data::Rope) + [`RopeText`](aethereal_ui::prelude::RopeText) inside
 //! scrollable stage wells.
 
@@ -17,7 +17,7 @@ mod styles;
 pub use action::{
     ApplyPatch, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox, LoadPatch, OpenAgentChat,
     OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor, RecordPatchAttentionVerdict,
-    ResolveInboxEntry, SubscribeInboxActions, SubscribePatchActions,
+    ResolveInboxEntry, SetStageTheme, SetStageUiScale, SubscribeInboxActions, SubscribePatchActions,
 };
 pub use diff::{DiffChunk, DiffSection, DiffStats, ParsedDiff, parse_unified_diff};
 pub use inbox::{InboxFilter, InboxStage};

@@ -502,7 +502,7 @@ impl SabiSeed {
         };
         splash::notify_beginning(
             turn,
-            &UpdateBootSplash::seeding_sabi(Str::from_static("Preparing sysroot and base library bundles"), None),
+            &UpdateBootSplash::seeding_sabi(Str::from_static("Checking compiler toolchain and libraries"), None),
         )?;
         turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing)?;
 
@@ -623,7 +623,7 @@ impl SabiSeed {
 
         splash::notify(
             turn,
-            &UpdateBootSplash::seeding_sabi(Str::from_static("Ingesting sysroot and base library bundles"), None),
+            &UpdateBootSplash::seeding_sabi(Str::from_static("Installing compiler toolchain and libraries"), None),
         )?;
         self.stage = SeedStage::Keeping { laid, head, in_flight: 0 };
         self.keep_next(turn)

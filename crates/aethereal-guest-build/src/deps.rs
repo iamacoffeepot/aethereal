@@ -79,7 +79,7 @@ pub fn collect_transitive_watch_paths(manifest_dir: &Path) -> Vec<PathBuf> {
         watched.insert(dir.join("Cargo.toml"));
         let src = dir.join("src");
         if src.exists() {
-            watched.insert(src);
+            collect_source_tree(&src, &mut watched);
         }
     }
     watched.extend(watched_workspaces);
@@ -298,6 +298,25 @@ fn resolve_dep(
 #[allow(clippy::disallowed_methods, reason = "build script helper canonicalizes local dependency paths")]
 fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| normalize_path(path))
+}
+
+#[allow(clippy::disallowed_methods, reason = "build script walks watched crate src/ directories for source files")]
+fn collect_source_tree(root: &Path, watched: &mut BTreeSet<PathBuf>) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        watched.insert(dir.clone());
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                watched.insert(path);
+            }
+        }
+    }
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
@@ -957,5 +976,43 @@ c = { path = "../c", optional = true }
         assert!(watched.contains(&ws.path("a/src")));
         assert!(watched.contains(&ws.path("b/src")));
         assert!(watched.contains(&ws.path("c/src")), "weak feature b?/extra must enable c: {watched:?}");
+    }
+
+    #[test]
+    fn watches_individual_nested_source_files_so_in_place_abi_edits_trigger_rebuild() {
+        // Catches directory-only rerun-if-changed directives missing in-place edits to nested ABI files like records.rs.
+        let ws = TempWorkspace::new("nested-files");
+        ws.write(
+            "crates/guest/Cargo.toml",
+            r#"
+[package]
+name = "guest"
+version = "0.1.0"
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+"#,
+        );
+        ws.write("crates/guest/src/lib.rs", "");
+        ws.write(
+            "crates/aethereal-actor/Cargo.toml",
+            r#"
+[package]
+name = "aethereal-actor"
+version = "0.1.0"
+
+[features]
+guest = []
+"#,
+        );
+        ws.write("crates/aethereal-actor/src/lib.rs", "");
+        ws.write("crates/aethereal-actor/src/records.rs", "");
+        ws.write("crates/aethereal-actor/src/turn/mod.rs", "");
+
+        let watched = collect_transitive_watch_paths(&ws.0.join("crates/guest"));
+
+        assert!(watched.contains(&ws.path("crates/aethereal-actor/src")));
+        assert!(watched.contains(&ws.path("crates/aethereal-actor/src/records.rs")));
+        assert!(watched.contains(&ws.path("crates/aethereal-actor/src/turn/mod.rs")));
     }
 }
