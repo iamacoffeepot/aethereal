@@ -107,8 +107,11 @@ fn call<T: Tool, I: Plain>(
     };
     let input = harness.put(bytes)?;
     let worker = T::worker(tool);
+    let Some(sheet) = T::sheets().into_iter().next() else {
+        panic!("the tool has a sheet");
+    };
 
-    harness.ask(worker, &Call { tool: text!("under_test"), input, caller })
+    harness.ask(worker, &Call { tool: sheet.name, input, caller })
 }
 
 /// What the call `asked` came to: its output, or why it was refused. Every blocking turn it waits on is run first.
