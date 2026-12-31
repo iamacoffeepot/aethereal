@@ -1,6 +1,6 @@
 //! The tool that writes a file of any mount, from its input or from a path on the host (ADR-0037, ADR-0039).
 
-use super::host::{HostReader, HostReaderConfig, StreamHostFile};
+use super::host::{HostPath, HostReader, HostReaderConfig, StreamHostFile};
 use super::target::{MountInput, resolved};
 use super::{INPUT_BYTES, MOST_BYTES, refused};
 use crate::{FileWritten, Files, MOUNT_PARAMS_BYTES, MountResolved, ResolveMount, WriteFile, Writes};
@@ -22,9 +22,9 @@ pub enum WriteContent {
     Text(Str),
     /// The bytes in padded Base64 (RFC 4648, section 4), up to 256 KiB once decoded.
     Base64(Str),
-    /// The file at this path on the host that runs the engine, of any size, streamed into the mount as a staged write,
-    /// so none of its bytes pass through the call. It needs [`WriteToolConfig::allow_host_path`], and is refused to a
-    /// [`Caller::Scoped`].
+    /// The file at this path, of at most 4096 bytes, on the host that runs the engine. The file may be of any size: it
+    /// is streamed into the mount as a staged write, so none of its bytes pass through the call. It needs
+    /// [`WriteToolConfig::allow_host_path`], and is refused to a [`Caller::Scoped`].
     HostPath(Str),
 }
 
@@ -54,7 +54,7 @@ enum Source {
     /// The file's bytes, in a blob.
     Inline { bytes: Bytes, bytes_written: u64 },
     /// The file at this path on the host.
-    HostPath(Str),
+    HostPath(HostPath),
 }
 
 /// What the tool keeps while `Files` resolves the mount: the call, and what it writes there.
@@ -232,7 +232,9 @@ impl WriteTool {
             return Err(refused("`HostPath` is unavailable on this host, which has no files of its own"));
         }
 
-        Ok(Source::HostPath(host_path))
+        HostPath::new(host_path)
+            .map(Source::HostPath)
+            .map_err(|_| Called::Refused(text!("a host path is at most {} bytes", HostPath::CAPACITY)))
     }
 
     /// Hands `stream`, and with it the call `held`, to a [`HostReader`] of its own, off the steps.
