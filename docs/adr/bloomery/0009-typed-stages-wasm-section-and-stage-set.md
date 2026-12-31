@@ -53,7 +53,7 @@ pub struct StageSet {
 
 ### 2.4 One Tab = One Stage Actor Instance
 Every open Stage tab owns its own `CorkBoard` pin (`PinName` per tab -> fresh `key = u64` actor instance under `CorkBoard`), whether `Input = ()` or file-backed:
-- **Open tab:** `CorkBoard` pins a dedicated actor instance; file-backed stages receive `OpenTarget` (and live refresh on branch commits touching their target).
+- **Open tab:** `CorkBoard` pins a dedicated actor instance; file-backed stages receive `OpenTarget`, naming their target by mount and path (Bloomery ADR-0007 §4.4), and again each time its branch moves.
 - **Switch tabs:** Backgrounded tabs receive `SetActive(false)` (zero simulation ticks and zero GPU draw passes while keeping live camera, playback, or game state intact in memory); foreground tabs receive `SetActive(true)`.
 - **Close tab:** `Unpin` tears down the actor and releases its textures cleanly.
 - **Shared heavy GPU resources** (compiled shaders, `wgpu::RenderPipeline` / `ComputePipeline` objects) belong in a shared cache inside `aethereal-render::Renderer` (follow-up optimization), not by multiplexing multiple tabs through one shared Stage actor.

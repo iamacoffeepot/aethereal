@@ -17,10 +17,9 @@ aethereal-guest-build = { path = "../../../aethereal-guest-build" }
 
 [dependencies]
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
-aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
 aethereal-bloomery-stage = { path = "../stage" }
-aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
+aethereal-files = { path = "../../../aethereal-files" }
 aethereal-ichor-asset = { path = "../../../aethereal-ichor-asset", default-features = false }
 aethereal-ichor-mesh = { path = "../../../aethereal-ichor-mesh", default-features = false }
 aethereal-ichor-render = { path = "../../../aethereal-ichor-render", default-features = false }

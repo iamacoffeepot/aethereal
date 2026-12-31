@@ -4,13 +4,14 @@ use crate::state::{
     DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, MemAssetSource, PREVIEW_DETAIL, PREVIEW_ENTITY, RenderStage, SavedViewState,
     format_pin_uv, mood_label, stage_fault, studio_palette, viewport_key_path,
 };
-use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, Blob, Journal, ReadArtifact, ReadArtifacts};
-use aethereal_bloomery_stage::{
-    AssetBundle, AssetBundleInput, OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetRef, stage,
+use aethereal_actor::{
+    Answered, Anywhere, Beginning, Bytes, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path,
 };
-use aethereal_bloomery_tree::{Tree, TreePath};
-use aethereal_data::{Bound, Budget, Digest, Plain, Str, from_bytes, text};
+use aethereal_bloomery_stage::{
+    AssetBundle, AssetBundleInput, OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetKind, stage,
+};
+use aethereal_data::{Bound, FilePath, Plain, Str, text};
+use aethereal_files::{EntriesListed, FileRead, Files, ListEntries, Mount, ReadFile};
 use aethereal_ichor_asset::{AssetManifest, MANIFEST_FILE, decode_manifest_json, load_character};
 use aethereal_ichor_mesh::BakerConfig;
 use aethereal_ichor_render::{
@@ -28,6 +29,7 @@ use aethereal_render::Renderer;
 use aethereal_render::pass::Interface;
 use aethereal_render::texture::TextureFormat;
 use aethereal_ui::prelude::*;
+use core::mem;
 use std::collections::BTreeMap;
 
 /// Typed bundle tag declaring `AssetBundle("character")` in `bloomery.stages`.
@@ -37,14 +39,32 @@ impl AssetBundleInput for CharacterBundle {
     const BUNDLE_KIND: &'static str = "character";
 }
 
-/// Ask context tracking in-flight `Journal` artifact reads for [`CharacterViewer`].
+/// Ask context for the listing of the opened bundle directory.
 #[derive(Debug, Clone, Plain)]
-#[kind(name = "bloomery.ichor.character_read")]
-pub enum CharacterRead {
-    /// Reading the directory `Tree` of the opened character bundle.
-    Tree { generation: u64, path: TreePath },
-    /// Batch-reading every file in the directory `Tree`.
-    Files { generation: u64, path: TreePath, names: Vec<Str> },
+#[kind(name = "bloomery.ichor.listing_bundle")]
+pub struct ListingBundle {
+    generation: u64,
+    mount: Mount,
+    directory: FilePath,
+}
+
+/// Ask context for the read of one file of the opened bundle.
+#[derive(Debug, Clone, Plain)]
+#[kind(name = "bloomery.ichor.reading_bundle_file")]
+pub struct ReadingBundleFile {
+    generation: u64,
+    /// The file's path within the bundle directory, such as `asset.json` or `skins/base.png`.
+    name: Str,
+}
+
+/// The files read so far of the bundle of the current generation.
+#[derive(Default, Bound)]
+#[kind(name = "bloomery.ichor.bundle_reads")]
+struct BundleReads {
+    /// How many files asked for are not answered yet.
+    unanswered: u32,
+    /// Each file read, by its path within the bundle directory.
+    files: BTreeMap<Str, Bytes>,
 }
 
 /// Ask context for `Enter` and `Replace` requests sent to the child [`IchorStage`].
@@ -70,7 +90,8 @@ pub struct CharacterViewer {
     dark: bool,
     entity_entered: bool,
     generation: u64,
-    current_path: Option<TreePath>,
+    current_path: Option<FilePath>,
+    bundle: BundleReads,
     asset_name: Str,
     rig_family: Str,
     rect: Option<StageRect>,
@@ -129,7 +150,7 @@ impl CharacterViewer {
     parent = Anywhere,
     key = u64,
     with(aethereal_ui::screen),
-    depends(Journal),
+    depends(Files),
     spawns(IchorStage)
 )]
 impl CharacterViewer {
@@ -165,6 +186,7 @@ impl CharacterViewer {
             entity_entered: false,
             generation: 0,
             current_path: None,
+            bundle: BundleReads::default(),
             asset_name: Str::empty(),
             rig_family: Str::empty(),
             rect: None,
@@ -209,6 +231,7 @@ impl CharacterViewer {
     fn on_open(&mut self, open: OpenTarget, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.generation = self.generation.saturating_add(1);
         self.current_path = Some(open.path.clone());
+        self.bundle = BundleReads::default();
         self.viewport.state_mut().set_asset(AssetStatus::Loading);
 
         if let Some(saved_bytes) = open.saved_state {
@@ -221,16 +244,15 @@ impl CharacterViewer {
             }
         }
 
-        let ViewerTargetRef::Tree(tree_ref) = open.target else {
+        if open.kind != ViewerTargetKind::Directory {
             self.viewport.state_mut().set_asset(AssetStatus::Error {
-                detail: Str::from_static("Character viewer expects a bundle directory tree"),
+                detail: Str::from_static("Character viewer expects a bundle directory"),
             });
             return Ok(());
-        };
-        turn.to(path::<Journal>(())).ask(
-            &ReadArtifact { digest: tree_ref.digest() },
-            &CharacterRead::Tree { generation: self.generation, path: open.path },
-        )?;
+        }
+        let list = ListEntries { mount: open.mount.clone(), prefix: Some(open.path.clone()) };
+        let listing = ListingBundle { generation: self.generation, mount: open.mount, directory: open.path };
+        turn.to(path::<Files>(())).ask(&list, &listing)?;
         Ok(())
     }
 
@@ -280,117 +302,63 @@ impl CharacterViewer {
     }
 
     #[answer]
-    fn on_artifact_read(
+    fn on_entries_listed(
         &mut self,
-        (answered, ctx): (Answered<ArtifactRead>, CharacterRead),
+        (answered, ctx): (Answered<EntriesListed>, ListingBundle),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let CharacterRead::Tree { generation, path: bundle_path } = ctx else {
-            return Ok(());
-        };
+        let ListingBundle { generation, mount, directory } = ctx;
         if generation != self.generation {
             return Ok(());
         }
-        let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+        let Answered::Yes(EntriesListed::Listed { entries }) = answered else {
             self.viewport
                 .state_mut()
-                .set_asset(AssetStatus::Error { detail: Str::from_static("Character bundle tree missing") });
-            return Ok(());
-        };
-        let raw = turn.read(&payload).to_vec();
-        let mut budget = Budget::new(4 * 1024 * 1024);
-        let Ok(tree) = from_bytes::<Tree>(&raw, &mut budget) else {
-            self.viewport
-                .state_mut()
-                .set_asset(AssetStatus::Error { detail: Str::from_static("Unreadable character bundle tree") });
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Character bundle could not be listed") });
             return Ok(());
         };
 
-        let mut names = Vec::new();
-        let mut digests: Vec<Digest> = Vec::new();
-        for (name, node) in &tree.entries {
-            if let Some(blob_ref) = node.readable_blob() {
-                names.push(Str::copy_str(name.as_str()));
-                digests.push(blob_ref.digest());
-            }
+        let beneath = text!("{directory}/");
+        for entry in entries {
+            let Some(name) = entry.path.as_str().strip_prefix(beneath.as_str()).map(Str::copy_str) else {
+                continue;
+            };
+            let read = ReadFile { mount: mount.clone(), path: entry.path };
+            turn.to(path::<Files>(())).ask(&read, &ReadingBundleFile { generation, name })?;
+            self.bundle.unanswered += 1;
         }
-        if digests.is_empty() {
+        if self.bundle.unanswered == 0 {
             self.viewport
                 .state_mut()
                 .set_asset(AssetStatus::Error { detail: Str::from_static("Empty character bundle directory") });
-            return Ok(());
         }
-
-        turn.to(path::<Journal>(()))
-            .ask(&ReadArtifacts { digests }, &CharacterRead::Files { generation, path: bundle_path, names })?;
         Ok(())
     }
 
+    /// Keeps one file of the bundle, and loads the character once every file asked for is answered. A file that was not
+    /// read is left out, so loading names it if the character needs it.
     #[answer]
-    fn on_artifacts_read(
+    fn on_file_read(
         &mut self,
-        (answered, ctx): (Answered<ArtifactsRead>, CharacterRead),
+        (answered, ctx): (Answered<FileRead>, ReadingBundleFile),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let CharacterRead::Files { generation, names, .. } = ctx else {
-            return Ok(());
-        };
+        let ReadingBundleFile { generation, name } = ctx;
         if generation != self.generation {
             return Ok(());
         }
-        let Answered::Yes(ArtifactsRead::Read { items }) = answered else {
-            self.viewport
-                .state_mut()
-                .set_asset(AssetStatus::Error { detail: Str::from_static("Failed to read character bundle files") });
+        if let Answered::Yes(FileRead::Read { bytes }) = answered {
+            self.bundle.files.insert(name, bytes);
+        }
+        self.bundle.unanswered = self.bundle.unanswered.saturating_sub(1);
+        if self.bundle.unanswered > 0 {
             return Ok(());
-        };
-
-        let mut files = BTreeMap::new();
-        for (name, item) in names.into_iter().zip(items) {
-            if let ArtifactRead::Found { payload, .. } = item {
-                let raw = turn.read(&payload).to_vec();
-                let mut budget = Budget::new(32 * 1024 * 1024);
-                if let Ok(Blob(bytes)) = from_bytes::<Blob>(&raw, &mut budget) {
-                    files.insert(name, bytes);
-                }
-            }
         }
 
-        if let Some(manifest_bytes) = files.get(MANIFEST_FILE).or_else(|| files.get("asset.json")) {
-            if let Ok(manifest_str) = core::str::from_utf8(manifest_bytes) {
-                if let Ok(AssetManifest { name, rig_family, .. }) = decode_manifest_json(manifest_str) {
-                    self.asset_name = name;
-                    self.rig_family = rig_family.map_or_else(Str::empty, |family| text!("{family:?}"));
-                }
-            }
-        }
-
-        let source = MemAssetSource::new(files);
-        let character = match load_character(&source, PREVIEW_DETAIL, |bytes| turn.put(bytes)) {
-            Ok(character) => character,
-            Err(err) => {
-                self.viewport.state_mut().set_asset(AssetStatus::Error { detail: text!("{err}") });
-                return Ok(());
-            }
-        };
-
-        match self.stage {
-            RenderStage::Live(stage_ref) => {
-                if self.entity_entered {
-                    turn.to(stage_ref)
-                        .ask(&Replace { entity: PREVIEW_ENTITY, character }, &CharacterEnter { generation })?;
-                } else {
-                    turn.to(stage_ref).ask(
-                        &Enter { entity: PREVIEW_ENTITY, at: RigidPose::IDENTITY, character },
-                        &CharacterEnter { generation },
-                    )?;
-                }
-            }
-            RenderStage::Unbound => {
-                self.viewport.state_mut().set_asset(AssetStatus::Loaded);
-            }
-        }
-        Ok(())
+        let read = mem::take(&mut self.bundle).files;
+        let files: BTreeMap<Str, Vec<u8>> =
+            read.into_iter().map(|(name, bytes)| (name, turn.read(&bytes).to_vec())).collect();
+        self.load_bundle(files, turn)
     }
 
     #[answer]
@@ -463,6 +431,47 @@ impl CharacterViewer {
 }
 
 impl CharacterViewer {
+    /// Loads the character `files` hold, each by its path within the bundle, and enters it into the stage.
+    fn load_bundle(&mut self, files: BTreeMap<Str, Vec<u8>>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(manifest_bytes) = files.get(MANIFEST_FILE).or_else(|| files.get("asset.json")) {
+            if let Ok(manifest_str) = core::str::from_utf8(manifest_bytes) {
+                if let Ok(AssetManifest { name, rig_family, .. }) = decode_manifest_json(manifest_str) {
+                    self.asset_name = name;
+                    self.rig_family = rig_family.map_or_else(Str::empty, |family| text!("{family:?}"));
+                }
+            }
+        }
+
+        let source = MemAssetSource::new(files);
+        let character = match load_character(&source, PREVIEW_DETAIL, |bytes| turn.put(bytes)) {
+            Ok(character) => character,
+            Err(err) => {
+                self.viewport.state_mut().set_asset(AssetStatus::Error { detail: text!("{err}") });
+                return Ok(());
+            }
+        };
+
+        match self.stage {
+            RenderStage::Live(stage_ref) => {
+                if self.entity_entered {
+                    turn.to(stage_ref).ask(
+                        &Replace { entity: PREVIEW_ENTITY, character },
+                        &CharacterEnter { generation: self.generation },
+                    )?;
+                } else {
+                    turn.to(stage_ref).ask(
+                        &Enter { entity: PREVIEW_ENTITY, at: RigidPose::IDENTITY, character },
+                        &CharacterEnter { generation: self.generation },
+                    )?;
+                }
+            }
+            RenderStage::Unbound => {
+                self.viewport.state_mut().set_asset(AssetStatus::Loaded);
+            }
+        }
+        Ok(())
+    }
+
     fn finish_character_load(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let state = self.viewport.state_mut();
         state.set_asset(AssetStatus::Loaded);
