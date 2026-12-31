@@ -41,7 +41,7 @@ type Shard = FixedStr<1>;
 
 /// Typed path captures for `/{d0}/{d1}/{d2}/{key}` cache object routes: validated to ASCII hex digits in the router so
 /// malformed paths or traversal segments never reach [`BuildCache`](super::BuildCache), and lower-cased, so a key in
-/// either case names one entry, and its path is a [`FilePath`], which is lower case. Each shard is one digit, held
+/// either case names one entry, at one [`FilePath`], which keeps the case it is given. Each shard is one digit, held
 /// inline; the key is at most [`MOST_KEY_LEN`] digits, so one longer is refused as it is decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.hub.sccache_key")]
@@ -110,8 +110,8 @@ mod tests {
 
     #[test]
     fn a_key_in_either_case_is_kept_at_one_lower_case_path() {
-        // Catches a key captured in upper case kept as it came, which is no `FilePath`, so `sccache`'s entry could be
-        // neither stored nor found; and a preprocessor key kept among the compiler's.
+        // Catches a key captured in upper case kept as it came, so one `sccache` entry would be stored at two paths
+        // and not found by the other; and a preprocessor key kept among the compiler's.
         let Some(upper) = CacheKey::read(&["A", "b", "C", "DEADbeef"]) else {
             panic!("an upper-case hex key is captured");
         };

@@ -448,7 +448,7 @@ fn code_lists_the_modules_directly_in_its_directory_and_reads_each() -> Result<(
     // Catches `Code` rooted at another mount's directory, a listing that walks the tree (a build directory's
     // `deps/` holds a second copy of each module, which would make every kind twice), one that lists a file that is
     // no module or a directory named as one, one in the order the disk gave, and one that fails on a name no path
-    // spells rather than leaving it out.
+    // spells rather than leaving it out, or leaves out a module whose name has a capital.
     let dir = Dir::new("code", &[("b.wasm", b"an asset")]);
     dir.make(
         &Mount::code(),
@@ -459,11 +459,13 @@ fn code_lists_the_modules_directly_in_its_directory_and_reads_each() -> Result<(
             ("deps/c.wasm", b"c"),
             ("folder.wasm/inner.wasm", b"inner"),
             ("Upper.wasm", b"upper"),
+            ("un spelled.wasm", b"unspelled"),
         ],
     );
     let mut disk = Disk::new(dir.roots(2))?;
 
-    assert_eq!(disk.list(Mount::code())?, FilesListed::Listed { paths: vec![checked("a.wasm"), checked("b.wasm")] });
+    let paths = ["Upper.wasm", "a.wasm", "b.wasm"].map(checked).to_vec();
+    assert_eq!(disk.list(Mount::code())?, FilesListed::Listed { paths });
     assert_eq!(disk.read(Mount::code(), "b.wasm")?, Ok(b"b".to_vec()));
 
     Ok(())
@@ -1053,7 +1055,7 @@ fn saves_are_listed_however_deep_with_their_sizes_and_times_sorted_by_path() -> 
     // Catches a walk that stops at the mount's first level, a path relative to the directory it was found in
     // rather than the mount, a size or a time not the file's (a directory's, or the time it was read), entries in
     // the order the disk gave, and one that fails on a name no path spells, rather than leaving it out; and one that
-    // lists or walks a hidden name, a write's sibling among them.
+    // lists or walks a hidden name, a write's sibling among them, or leaves out a name with a capital.
     let dir = Dir::new("entries", &[("assets-only", b"an asset")]);
     dir.make(
         &Mount::save(),
@@ -1065,9 +1067,17 @@ fn saves_are_listed_however_deep_with_their_sizes_and_times_sorted_by_path() -> 
             (".hidden/inside", b"hidden"),
             ("Upper/inside", b"upper"),
             ("Upper.sav", b"upper"),
+            ("un spelled/inside", b"unspelled"),
+            ("un spelled.sav", b"unspelled"),
         ],
     );
-    let times = [("slot", at(1_700_000_000, 250)), ("cache/ab/deadbeef", at(1_600_000_000, 0)), ("cache/a", at(5, 7))];
+    let times = [
+        ("slot", at(1_700_000_000, 250)),
+        ("cache/ab/deadbeef", at(1_600_000_000, 0)),
+        ("cache/a", at(5, 7)),
+        ("Upper/inside", at(6, 0)),
+        ("Upper.sav", at(7, 0)),
+    ];
     for (path, modified) in times {
         dir.touch(path, modified);
     }
@@ -1076,6 +1086,8 @@ fn saves_are_listed_however_deep_with_their_sizes_and_times_sorted_by_path() -> 
     let listed = disk.entries(Mount::save(), None)?;
 
     let expected = vec![
+        entry("Upper.sav", 5, at(7, 0)),
+        entry("Upper/inside", 5, at(6, 0)),
         entry("cache/a", 0, at(5, 7)),
         entry("cache/ab/deadbeef", 12, at(1_600_000_000, 0)),
         entry("slot", 3, at(1_700_000_000, 250)),

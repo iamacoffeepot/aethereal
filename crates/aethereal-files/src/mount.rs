@@ -167,7 +167,7 @@ pub struct Code;
 
 impl Code {
     /// Of `paths`, files found in the mount, the ones its listing holds, sorted and each once: its modules, the files
-    /// directly in it whose names end in `.wasm`. Every host lists through it, so each lists the same files.
+    /// directly in it whose names end in `.wasm`, in lower case. Every host lists through it, so each lists the same files.
     #[must_use]
     pub fn modules(paths: impl IntoIterator<Item = FilePath>) -> Vec<FilePath> {
         let mut modules: Vec<FilePath> = paths.into_iter().filter(Self::is_module).collect();
@@ -180,7 +180,8 @@ impl Code {
     /// Whether the file at `path` is one of its modules.
     fn is_module(path: &FilePath) -> bool {
         let is_direct = !path.as_str().contains('/');
-        // A path is lower case, so its extension is spelled one way.
+        // The ending is matched as builds write it, in lower case, so every host lists the same modules whether or not
+        // its file system ignores case.
         let is_wasm = matches!(path.as_str().rsplit_once('.'), Some((_, "wasm")));
 
         is_direct && is_wasm
