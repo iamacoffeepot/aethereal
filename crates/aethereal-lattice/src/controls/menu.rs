@@ -339,6 +339,8 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     menu_separator(p: &Palette): rule_across(p) {
+        width: Length::Auto,
+        align_self: SelfAlign::Own(Alignment::Stretch),
         height: Length::Pixels(DIVIDER_PIXELS),
         margin: margin(4.0, 4.0, 3.0, 3.0),
         shrink: 0.0,
