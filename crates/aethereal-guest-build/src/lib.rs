@@ -11,8 +11,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
 
+mod abi;
 mod deps;
 
+pub use abi::{
+    AbiMismatch, abi_target_subdir, find_custom_section, invalidate_stale_cached_wasm, read_wasm_abi_hash,
+    verify_wasm_abi,
+};
 pub use deps::{collect_transitive_watch_paths, watch_transitive_path_deps};
 
 use std::env;
@@ -55,7 +60,10 @@ pub fn build_self_if_bundled(extra_watch_dirs: &[&str]) -> Option<PathBuf> {
     }
 
     let library = package.replace('-', "_");
-    let target_dir = guest_target_dir(&manifest_dir, "guest-wasm");
+    let target_dir = guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
+    let wasm = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+    let _ = invalidate_stale_cached_wasm(&wasm, aethereal_actor::GUEST_ABI_HASH);
+
     let mut command = base_cargo_command();
     command
         .args([
@@ -74,8 +82,9 @@ pub fn build_self_if_bundled(extra_watch_dirs: &[&str]) -> Option<PathBuf> {
         .args(["--", "--cfg", "aethereal_guest"]);
 
     run_checked(&mut command, &package);
+    abi::assert_built_wasm_matches_host_abi(&wasm, &package);
 
-    Some(target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm")))
+    Some(wasm)
 }
 
 /// Compiles a nested guest or Bloomery bundle crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) for
@@ -102,7 +111,10 @@ pub fn build_crate(manifest_rel: &str, library: &str, extra_watch_dirs: &[&str])
         return Some(stub);
     }
 
-    let target_dir = guest_target_dir(&manifest_dir, "guest-wasm");
+    let target_dir = guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
+    let wasm = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+    let _ = invalidate_stale_cached_wasm(&wasm, aethereal_actor::GUEST_ABI_HASH);
+
     let mut command = base_cargo_command();
     command
         .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
@@ -111,8 +123,9 @@ pub fn build_crate(manifest_rel: &str, library: &str, extra_watch_dirs: &[&str])
         .arg(&target_dir);
 
     run_checked(&mut command, library);
+    abi::assert_built_wasm_matches_host_abi(&wasm, library);
 
-    Some(target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm")))
+    Some(wasm)
 }
 
 /// Compiles a nested guest or Bloomery bundle crate at `manifest_rel` when the `bundled` Cargo feature is enabled and
@@ -165,7 +178,10 @@ pub fn build_crate_variant(
         return Some(stub);
     }
 
-    let target_dir = guest_target_dir(&manifest_dir, "guest-wasm");
+    let target_dir = guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
+    let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+    let _ = invalidate_stale_cached_wasm(&built, aethereal_actor::GUEST_ABI_HASH);
+
     let mut command = base_cargo_command();
     command
         .args([
@@ -187,8 +203,8 @@ pub fn build_crate_variant(
     }
 
     run_checked(&mut command, variant);
+    abi::assert_built_wasm_matches_host_abi(&built, variant);
 
-    let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
     let copied = out.join(format!("{variant}.wasm"));
     fs::copy(&built, &copied).expect("copy the guest variant's module out of the shared target directory");
 
@@ -245,7 +261,11 @@ pub fn build_crate_with_rustflags(
         return Some(stub);
     }
 
-    let target_dir = guest_target_dir(&manifest_dir, &format!("guest-wasm-{bucket}"));
+    let subdir = abi_target_subdir(&format!("guest-wasm-{bucket}"), aethereal_actor::GUEST_ABI_HASH);
+    let target_dir = guest_target_dir(&manifest_dir, &subdir);
+    let wasm = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+    let _ = invalidate_stale_cached_wasm(&wasm, aethereal_actor::GUEST_ABI_HASH);
+
     let mut command = base_cargo_command();
     command
         .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
@@ -257,8 +277,9 @@ pub fn build_crate_with_rustflags(
     }
 
     run_checked(&mut command, library);
+    abi::assert_built_wasm_matches_host_abi(&wasm, library);
 
-    Some(target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm")))
+    Some(wasm)
 }
 
 /// Whether the outer Cargo target is native (not `wasm32`).

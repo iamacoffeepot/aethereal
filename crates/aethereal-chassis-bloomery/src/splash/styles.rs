@@ -2,7 +2,7 @@
 
 use super::state::{PROGRESS_RUNNER_WIDTH_PIXELS, PROGRESS_TRACK_WIDTH_PIXELS};
 use aethereal_bloomery_desk::styles::{WorkbenchTheme, chrome, stamp_layer};
-use aethereal_lattice::styles::gap;
+use aethereal_lattice::styles::{gap, pad};
 use aethereal_math::Vec2;
 use aethereal_render::text::{Align, Colour, Font};
 use aethereal_ui::prelude::*;
@@ -11,7 +11,7 @@ use aethereal_ui::prelude::*;
 pub const SPLASH_EMBLEM_PIXELS: f32 = 44.0;
 
 /// Fixed width of the centered status lockup so status copy updates never shift layout.
-const SPLASH_LOCKUP_WIDTH_PIXELS: f32 = 360.0;
+const SPLASH_LOCKUP_WIDTH_PIXELS: f32 = 400.0;
 
 /// Hairline height of the progress bar track in logical pixels.
 const SPLASH_BAR_HEIGHT_PIXELS: f32 = 2.0;
@@ -140,5 +140,65 @@ aethereal_ui::style! {
         radius: 1.0,
         shrink: 0.0,
         translate: Vec2::new(offset_pixels, 0.0),
+    }
+
+    /// Calm fatal boot error card replacing the progress bar when Studio cannot start.
+    pub splash_error_card {
+        width: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 14.0, 14.0),
+        gap: gap(0.0, 8.0),
+        radius: 8.0,
+        background: chrome(WorkbenchTheme::Sumi).drawer_card_bg,
+        border: Border { width: 1.0, colour: chrome(WorkbenchTheme::Sumi).alert_border },
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Heading row inside the fatal error card pairing a quiet danger indicator with the headline.
+    pub splash_error_heading {
+        width: Length::Share(1.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Small 8px danger status dot beside the fatal boot headline.
+    pub splash_error_dot {
+        width: Length::Pixels(8.0),
+        height: Length::Pixels(8.0),
+        radius: 4.0,
+        background: chrome(WorkbenchTheme::Sumi).dot_danger,
+        shrink: 0.0,
+    }
+
+    /// Plain-language fatal startup headline.
+    pub splash_error_title {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        font: Font::Sans,
+        font_size: 14.0,
+        colour: chrome(WorkbenchTheme::Sumi).ink_primary,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Concrete diagnostic summary explaining what failed during boot.
+    pub splash_error_detail {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(WorkbenchTheme::Sumi).ink_secondary,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Actionable recovery guidance shown below the diagnostic summary.
+    pub splash_error_recovery {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(WorkbenchTheme::Sumi).ink_primary,
+        text_flow: Flow::Wraps,
     }
 }

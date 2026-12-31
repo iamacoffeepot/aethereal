@@ -758,8 +758,15 @@ aethereal_ui::style! {
     }
     footer_hint_row {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         padding: pad(6.0, 6.0, 4.0, 2.0),
         align_items: Alignment::Center,
+    }
+    footer_hint_text(p: &Palette): mono_small(p, Ink::Dim) {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Wraps,
     }
     chevron_icon(p: &Palette) {
         width: Length::Pixels(ROW_ICON_PIXELS),
@@ -895,7 +902,7 @@ aethereal_ui::widget! {
                 }
             }
             Row { show: filtered.has_overflow(), style: footer_hint_row,
-                Text { style: mono_small(&palette, Ink::Dim), text: filtered.overflow_caption() }
+                Text { style: footer_hint_text(&palette), text: filtered.overflow_caption() }
             }
         }
     }
@@ -1019,7 +1026,7 @@ aethereal_ui::widget! {
                 }
             }
             Row { show: filtered.has_overflow(), style: footer_hint_row,
-                Text { style: mono_small(&palette, Ink::Dim), text: filtered.overflow_caption() }
+                Text { style: footer_hint_text(&palette), text: filtered.overflow_caption() }
             }
         }
     }

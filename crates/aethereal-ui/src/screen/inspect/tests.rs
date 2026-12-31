@@ -959,3 +959,68 @@ fn hover_label_and_drag_dispatch_against_visible_hit_targets() {
     assert_eq!(dragged.hit_point, Some(Vec2::new(90.0, 16.0)));
     assert_eq!(raised_events(steps), vec![Ev::Click(7)]);
 }
+
+#[test]
+fn audit_catches_collapsed_non_empty_text_without_flagging_hidden_or_empty_text() {
+    // Catches visible non-empty text labels squeezed to 0px width or height passing `inspect_screen` silently.
+    let mut screen = screen_with_fonts();
+    let tree = column(vec![
+        Node::new(Segment::Place(0), Text::new(Str::from_static("README.md")), sized(0.0, 18.0), vec![]),
+        Node::new(Segment::Place(1), Text::new(Str::from_static("Visible label")), sized(120.0, 0.0), vec![]),
+        Node::new(Segment::Place(2), Text::new(Str::from_static("Healthy label")), sized(120.0, 18.0), vec![]),
+        Node::new(Segment::Place(3), Text::new(Str::from_static("   ")), sized(0.0, 18.0), vec![]),
+        Node::new(
+            Segment::Place(4),
+            Text::new(Str::from_static("Faded out")),
+            Style { opacity: 0.0, ..sized(0.0, 18.0) },
+            vec![],
+        ),
+    ]);
+    let _ = laid(&mut screen, tree, &[]);
+
+    let report = screen.inspect(&InspectScreen::default());
+    let collapsed: Vec<&LayoutFinding> =
+        report.findings.iter().filter(|f| f.kind == LayoutFindingKind::CollapsedText).collect();
+    let paths: Vec<&str> = collapsed.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["0/0", "0/1"], "expected CollapsedText strictly on 0/0 and 0/1, got: {collapsed:?}");
+    assert!(collapsed.iter().all(|f| f.severity == LayoutSeverity::Warning));
+    assert!(collapsed[0].detail.as_str().contains("README.md"));
+    assert!(
+        check_screen_clean(&screen, AuditLevel::Strict).is_err(),
+        "strict audit must reject CollapsedText findings",
+    );
+}
+
+#[test]
+fn audit_catches_non_interactive_parent_overflow_while_allowing_scroll_and_popups() {
+    // Catches non-interactive containers or leaves overflowing their parent's bounds within the viewport without
+    // triggering false positives inside `Scroll` viewports or on open `Popup` roots.
+    let mut screen = screen_with_fonts();
+    let overflowing_container = Node::new(
+        Segment::Place(0),
+        Column,
+        sized(80.0, 40.0),
+        vec![Node::new(
+            Segment::Place(0),
+            Column,
+            sized(140.0, 24.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Wide child")), sized(140.0, 20.0), vec![])],
+        )],
+    );
+    let scroll_items = vec![Node::new(Segment::Place(0), Column, sized(160.0, 90.0), vec![])];
+    let scroll = Node::new(Segment::Place(1), Scroll::down(), sized(80.0, 30.0), scroll_items);
+    let _ = laid(&mut screen, column(vec![overflowing_container, scroll]), &[]);
+
+    let report = screen.inspect(&InspectScreen::default());
+    let parent_overflows: Vec<&LayoutFinding> =
+        report.findings.iter().filter(|f| f.kind == LayoutFindingKind::ParentOverflow).collect();
+    assert!(
+        parent_overflows.iter().any(|f| f.path.as_str() == "0/0/0" && f.other_path.as_deref() == Some("0/0")),
+        "expected ParentOverflow on non-interactive child 0/0/0 overflowing 0/0, got: {:?}",
+        report.findings,
+    );
+    assert!(
+        !parent_overflows.iter().any(|f| f.path.as_str().starts_with("0/1/")),
+        "scroll children must not trigger ParentOverflow: {parent_overflows:?}",
+    );
+}

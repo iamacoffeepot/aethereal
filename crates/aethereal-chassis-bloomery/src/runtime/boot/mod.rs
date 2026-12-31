@@ -20,7 +20,7 @@ use super::release::{
     PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
 };
 use super::source::made_kinds;
-use crate::splash::{self, UpdateBootSplash};
+use crate::splash::{self, BootError, UpdateBootSplash};
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Spawn, Turn, actor, path};
 use aethereal_bloomery_agent::AgentSet;
 use aethereal_bloomery_effects::https::HttpsEffects;
@@ -472,12 +472,18 @@ impl<D: DefaultPins> Boot<D> {
                 splash::notify(turn, &UpdateBootSplash::compiling_runtime())?;
                 return Ok(());
             }
+            BoardEvent::DefaultsFailed { detail } => {
+                turn.log(Level::Error, format_args!("boot stopped: default screens failed to load: {detail}"));
+                splash::fail(turn, &BootError::defaults_rejected(detail))?;
+                self.stage = Stage::Done;
+                return Ok(());
+            }
             BoardEvent::Ready { screens } => screens,
             _ => return Ok(()),
         };
         splash::notify(
             turn,
-            &UpdateBootSplash::opening_workspace(Str::from_static("Checking workspace journal and tools"), 0.65),
+            &UpdateBootSplash::opening_workspace(Str::from_static("Checking workspace history and tools"), 0.65),
         )?;
         self.default_screens = screens;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
@@ -1013,7 +1019,7 @@ impl<D: DefaultPins> Boot<D> {
         if !self.pending_restores.is_empty() {
             splash::notify(
                 turn,
-                &UpdateBootSplash::opening_workspace(Str::from_static("Restoring pinned Studio stages"), 0.9),
+                &UpdateBootSplash::opening_workspace(Str::from_static("Restoring open Studio stages"), 0.9),
             )?;
         }
 

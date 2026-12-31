@@ -173,6 +173,8 @@ pub enum BoardEvent {
     Loading,
     /// Its defaults have settled, or it declares none: every screen pinned, in draw order from bottom to top.
     Ready { screens: Vec<PinnedScreen> },
+    /// Its bundled defaults were refused by the library or failed to pin, with a concrete diagnostic summary.
+    DefaultsFailed { detail: Str },
     /// A screen was pinned.
     ScreenPinned(PinnedScreen),
     /// A screen was unpinned through `unpin_screen`.

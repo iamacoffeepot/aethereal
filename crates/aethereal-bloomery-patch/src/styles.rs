@@ -1,4 +1,5 @@
-//! Native Bloomery Sumi Dark & Washi Light styles for [`crate::PatchStage`] and [`crate::InboxStage`].
+//! Native Bloomery workbench styles across all four [`WorkbenchTheme`] palettes (`Sumi`, `Obsidian`, `Kuro`, and
+//! `Washi`) for [`crate::PatchStage`] and [`crate::InboxStage`].
 //!
 //! Reuses [`WorkbenchTheme`] and [`chrome`] directly from `aethereal-bloomery-desk-ui` so both deployed stages match
 //! Bloomery Desk's restrained hairline aesthetic without duplicating color palettes.
@@ -58,6 +59,18 @@ aethereal_ui::style! {
         width: Length::Share(1.0),
         height: Length::Pixels(1.0),
         background: chrome(theme).header_rim,
+        shrink: 0.0,
+    }
+
+    /// Compact single-row filter and action toolbar for [`crate::InboxStage`] without a duplicate stacked header.
+    pub inbox_toolbar(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(16.0, 16.0, 10.0, 10.0),
+        gap: gap(10.0, 8.0),
+        background: chrome(theme).header_bg,
+        align_items: Alignment::Center,
+        wrap: true,
         shrink: 0.0,
     }
 

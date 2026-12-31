@@ -45,4 +45,4 @@ pub use aethereal_bloomery_stage::{
     StageUpgradeState, SubscribeBackdrop, WorkerJob, WorkerPhase, stage,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use splash::{BootSplash, BootSplashConfig, BootSplashControl, DismissBootSplash, UpdateBootSplash};
+pub use splash::{BootError, BootSplash, BootSplashConfig, BootSplashControl, DismissBootSplash, UpdateBootSplash};

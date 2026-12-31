@@ -1,6 +1,7 @@
 //! Native boot splash screen for Bloomery Studio: a Rust [`aethereal_ui`] root actor compiled directly into
 //! `aethereal-chassis-bloomery` so cold launches and post-upgrade startups draw a calm `#0e0f12` Sumi ground on
-//! frame zero and reveal live startup phase status without waiting for Wasmtime to compile bundled `.wasm` guests.
+//! frame zero and reveal live startup phase status (or a clear fatal boot error) without waiting for Wasmtime to
+//! compile bundled `.wasm` guests.
 //!
 //! Listed after `StudioBoard` in `.draws::<(StudioBoard, BootSplash)>()`, [`BootSplash`] draws above the board while
 //! bundled guests compile and Studio boots, then unsubscribes from `Tick`/`Prepare`, clears its draw list, and closes
@@ -19,8 +20,9 @@ pub use state::{
 
 use self::styles::{
     emblem_layer, splash_bar_determinate, splash_bar_runner, splash_bar_track, splash_brand, splash_copy,
-    splash_detail_text, splash_emblem_box, splash_ground, splash_lockup, splash_phase_text, splash_progress_slot,
-    splash_wordmark,
+    splash_detail_text, splash_emblem_box, splash_error_card, splash_error_detail, splash_error_dot,
+    splash_error_heading, splash_error_recovery, splash_error_title, splash_ground, splash_lockup, splash_phase_text,
+    splash_progress_slot, splash_wordmark,
 };
 use aethereal_actor::{Actor, Beginning, Fault, Guard, Prepare, Tick, Turn, actor, path, protocol};
 use aethereal_bloomery_desk::marks;
@@ -40,7 +42,7 @@ use aethereal_window::{self as window, Event, InitialWindow, InitialWindows};
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.boot_splash.update")]
 pub struct UpdateBootSplash {
-    /// Crisp primary phase headline (e.g., `"Compiling Studio runtime…"`).
+    /// Crisp plain-language phase headline (e.g., `"Starting Studio runtime…"`).
     pub phase: Str,
     /// Muted secondary detail line explaining the active work.
     pub detail: Str,
@@ -53,8 +55,8 @@ impl UpdateBootSplash {
     #[must_use]
     pub fn compiling_runtime() -> Self {
         Self {
-            phase: Str::from_static("Compiling Studio runtime…"),
-            detail: Str::from_static("Compiling Void and Desk modules"),
+            phase: Str::from_static("Starting Studio runtime…"),
+            detail: Str::from_static("Loading Studio workspace modules"),
             progress: None,
         }
     }
@@ -63,16 +65,16 @@ impl UpdateBootSplash {
     #[must_use]
     pub fn refreshing_modules(blob_count: usize) -> Self {
         Self {
-            phase: Str::from_static("Compiling Studio runtime…"),
+            phase: Str::from_static("Starting Studio runtime…"),
             detail: bundled_refresh_detail(blob_count),
             progress: Some(0.75),
         }
     }
 
-    /// Status emitted while `SabiSeed` prepares or ingests Sabi's toolchain and prebuilt base libraries.
+    /// Status emitted while `SabiSeed` prepares or installs the compiler toolchain and base libraries.
     #[must_use]
     pub fn seeding_sabi(detail: Str, progress: Option<f32>) -> Self {
-        Self { phase: Str::from_static("Seeding Sabi toolchain & base libraries…"), detail, progress }
+        Self { phase: Str::from_static("Preparing build environment…"), detail, progress }
     }
 
     /// Status emitted while `Boot` prepares a fresh workspace genesis release.
@@ -80,15 +82,53 @@ impl UpdateBootSplash {
     pub fn preparing_workspace() -> Self {
         Self {
             phase: Str::from_static("Preparing Bloomery Studio…"),
-            detail: Str::from_static("Initializing workspace release"),
+            detail: Str::from_static("Setting up initial workspace"),
             progress: Some(0.72),
         }
     }
 
-    /// Status emitted once Desk is pinned and `Boot` checks workspace state or restores pinned stages.
+    /// Status emitted once Desk is pinned and `Boot` checks workspace state or restores open stages.
     #[must_use]
     pub fn opening_workspace(detail: Str, progress: f32) -> Self {
-        Self { phase: Str::from_static("Opening Desk & workspace…"), detail, progress: Some(progress) }
+        Self { phase: Str::from_static("Opening workspace…"), detail, progress: Some(progress) }
+    }
+}
+
+/// Fatal startup error delivered to [`BootSplash`], replacing the progress bar with a plain-language diagnostic view.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot_splash.error")]
+pub struct BootError {
+    /// Short plain-language error headline (e.g., `"Bloomery Studio couldn't start"`).
+    pub title: Str,
+    /// Concrete diagnostic summary naming the failed module or runtime mismatch.
+    pub detail: Str,
+    /// Actionable recovery guidance telling the user how to resolve the failure.
+    pub recovery: Str,
+}
+
+impl BootError {
+    /// Constructs a custom fatal boot error for [`BootSplash`].
+    #[must_use]
+    pub const fn new(title: Str, detail: Str, recovery: Str) -> Self {
+        Self { title, detail, recovery }
+    }
+
+    /// Fatal error shown when `CorkBoard` default UI modules are rejected by `Library` (for example, an ABI mismatch).
+    #[must_use]
+    pub fn defaults_rejected(detail: Str) -> Self {
+        Self {
+            title: Str::from_static("Bloomery Studio couldn't start"),
+            detail,
+            recovery: Str::from_static(
+                "Rebuild Bloomery Studio or clear cached guest WebAssembly modules, then relaunch.",
+            ),
+        }
+    }
+
+    /// Fatal error shown when another required startup step cannot complete.
+    #[must_use]
+    pub fn startup_failed(detail: Str, recovery: Str) -> Self {
+        Self { title: Str::from_static("Bloomery Studio couldn't start"), detail, recovery }
     }
 }
 
@@ -97,8 +137,8 @@ impl UpdateBootSplash {
 #[kind(name = "bloomery.boot_splash.dismiss")]
 pub struct DismissBootSplash;
 
-/// Protocol spoken by [`BootSplash`] for live phase updates and clean dismissal.
-#[protocol(UpdateBootSplash, DismissBootSplash)]
+/// Protocol spoken by [`BootSplash`] for live phase updates, fatal error display, and clean dismissal.
+#[protocol(UpdateBootSplash, BootError, DismissBootSplash)]
 pub struct BootSplashControl;
 
 /// Configuration for [`BootSplash`]: the window it covers during startup.
@@ -181,6 +221,7 @@ aethereal_ui::view! { BootSplash, ui,
                 }
             }
             Column {
+                show: !self.has_error(),
                 name: boot_splash_copy,
                 style: splash_copy,
                 Text {
@@ -195,6 +236,7 @@ aethereal_ui::view! { BootSplash, ui,
                 }
             }
             Stack {
+                show: !self.has_error(),
                 name: boot_splash_progress_slot,
                 style: splash_progress_slot,
                 Bar {
@@ -213,6 +255,30 @@ aethereal_ui::view! { BootSplash, ui,
                     }
                 }
             }
+            Column {
+                show: self.has_error(),
+                name: boot_splash_error,
+                style: splash_error_card,
+                Row {
+                    style: splash_error_heading,
+                    Column { style: splash_error_dot }
+                    Text {
+                        name: boot_splash_error_title,
+                        style: splash_error_title,
+                        "{self.error_title()}"
+                    }
+                }
+                Text {
+                    name: boot_splash_error_detail,
+                    style: splash_error_detail,
+                    "{self.error_detail()}"
+                }
+                Text {
+                    name: boot_splash_error_recovery,
+                    style: splash_error_recovery,
+                    "{self.error_recovery()}"
+                }
+            }
         }
     }
 }
@@ -229,12 +295,28 @@ impl BootSplash {
         self.state.reveal_opacity()
     }
 
+    fn has_error(&self) -> bool {
+        self.state.is_failed()
+    }
+
     fn phase_text(&self) -> &str {
         self.state.phase().as_str()
     }
 
     fn detail_text(&self) -> &str {
         self.state.detail().as_str()
+    }
+
+    fn error_title(&self) -> &str {
+        self.state.error().map_or("", |error| error.title.as_str())
+    }
+
+    fn error_detail(&self) -> &str {
+        self.state.error().map_or("", |error| error.detail.as_str())
+    }
+
+    fn error_recovery(&self) -> &str {
+        self.state.error().map_or("", |error| error.recovery.as_str())
     }
 
     fn is_determinate(&self) -> bool {
@@ -302,7 +384,7 @@ impl BootSplash {
     /// Tracks window resizes so the full-viewport Sumi backdrop and centered lockup stay aligned.
     #[tell]
     fn event(&mut self, event: Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.state.is_active() {
+        if !self.state.is_mounted() {
             return Ok(());
         }
         let Event::Resized(surface) = event else {
@@ -329,6 +411,17 @@ impl BootSplash {
     #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
     fn update(&mut self, update: UpdateBootSplash, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.state.apply_update(update);
+
+        Ok(())
+    }
+
+    /// Surfaces a fatal startup error on the splash, halting animation and revealing diagnostic & recovery details.
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn error(&mut self, error: BootError, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.state.apply_error(error) {
+            turn.unsubscribe::<Tick>();
+        }
 
         Ok(())
     }
@@ -372,6 +465,21 @@ pub fn notify_beginning<A: Actor>(turn: &mut Beginning<'_, A>, update: &UpdateBo
         return Ok(());
     };
     turn.to(splash).send(update)?;
+
+    Ok(())
+}
+
+/// Reports a fatal startup failure to the root [`BootSplash`] so the user sees diagnostics and recovery steps instead
+/// of an endless progress spinner.
+pub fn fail<A: Actor, G: Guard<A>>(turn: &mut Turn<'_, A, G>, error: &BootError) -> Result<(), Fault> {
+    let splash_path = ActorPath::from_root(&PathSegment::new(BootSplash::NAME, &()));
+    let Some(found) = turn.resolve(&splash_path) else {
+        return Ok(());
+    };
+    let Some(splash) = turn.cast::<BootSplashControl>(found) else {
+        return Ok(());
+    };
+    turn.to(splash).send(error)?;
 
     Ok(())
 }

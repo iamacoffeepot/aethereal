@@ -6,7 +6,7 @@
 
 use crate::action::{
     ApplyPatch, DismissPatch, LoadPatch, OpenAgentChat, PatchAction, PatchActionHearing, RecordPatchAttentionVerdict,
-    SubscribePatchActions,
+    SetStageTheme, SetStageUiScale, SubscribePatchActions,
 };
 use crate::diff::{DiffSection, DiffStats, ParsedDiff, parse_unified_diff};
 use crate::styles::{
@@ -193,6 +193,7 @@ pub struct PatchStage {
     ui: Screen,
     action_listeners: Subscribers<PatchActionHearing>,
     theme: WorkbenchTheme,
+    last_dark_theme: WorkbenchTheme,
     content: PatchContent,
     resolution: PatchResolution,
     cost: CostSlot,
@@ -469,7 +470,7 @@ impl PatchStage {
         self.resolution
     }
 
-    /// Active Bloomery workbench theme (`Sumi` Dark or `Washi` Light).
+    /// Active Bloomery workbench theme (`Sumi`, `Obsidian`, `Kuro`, or `Washi`).
     #[must_use]
     pub const fn theme(&self) -> WorkbenchTheme {
         self.theme
@@ -863,6 +864,7 @@ impl PatchStage {
             ui,
             action_listeners: Subscribers::new(),
             theme: WorkbenchTheme::Sumi,
+            last_dark_theme: WorkbenchTheme::Sumi,
             content: PatchContent::Empty,
             resolution: PatchResolution::Pending,
             cost: CostSlot::Absent,
@@ -899,6 +901,25 @@ impl PatchStage {
     fn load_patch(&mut self, load: LoadPatch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.hydrate_patch(load);
         stage::publish(self, turn)
+    }
+
+    /// Switches this stage to any of the four Bloomery Studio [`WorkbenchTheme`] palettes.
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn set_stage_theme(&mut self, set: SetStageTheme, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.theme = set.theme;
+        if set.theme.is_dark() {
+            self.last_dark_theme = set.theme;
+        }
+        Ok(())
+    }
+
+    /// Applies the studio UI scale multiplier to this stage's [`Screen`].
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn set_stage_ui_scale(&mut self, set: SetStageUiScale, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.ui.set_ui_scale(set.scale);
+        Ok(())
     }
 
     #[answer]
@@ -969,11 +990,16 @@ impl PatchStage {
 
     #[stage]
     fn on_theme(&mut self, dark: bool) {
-        self.theme = if dark {
-            WorkbenchTheme::Sumi
+        if dark {
+            if !self.theme.is_dark() {
+                self.theme = self.last_dark_theme;
+            }
         } else {
-            WorkbenchTheme::Washi
-        };
+            if self.theme.is_dark() {
+                self.last_dark_theme = self.theme;
+            }
+            self.theme = WorkbenchTheme::Washi;
+        }
     }
 
     #[stage]

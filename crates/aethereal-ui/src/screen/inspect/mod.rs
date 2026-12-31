@@ -98,6 +98,10 @@ pub enum LayoutFindingKind {
     PopupSurfaceBlend,
     /// Visible text has insufficient foreground-to-background luminance contrast against its effective opaque surface.
     LowContrastText,
+    /// A visible non-empty text widget laid out with zero width or zero height.
+    CollapsedText,
+    /// A non-scroll-contained child container or widget extends past its parent container's bounds.
+    ParentOverflow,
 }
 
 /// Severity of one [`LayoutFinding`].

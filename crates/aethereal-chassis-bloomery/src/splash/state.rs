@@ -1,7 +1,7 @@
-//! Pure state machine for [`BootSplash`](super::BootSplash): phase text, progress clamping, anti-flicker reveal
-//! threshold, gentle animation pacing, and dismiss lifecycle.
+//! Pure state machine for [`BootSplash`](super::BootSplash): phase text, progress clamping, fatal boot error state,
+//! anti-flicker reveal threshold, gentle animation pacing, and dismiss lifecycle.
 
-use super::UpdateBootSplash;
+use super::{BootError, UpdateBootSplash};
 use aethereal_data::{Plain, Str, text};
 
 /// Elapsed time before the splash reveals its emblem, phase text, and progress bar over the Sumi dark ground.
@@ -34,12 +34,14 @@ pub const INITIAL_PHASE: &str = "Preparing Bloomery Studio…";
 /// Initial muted secondary line shown as Bloomery Studio opens.
 pub const INITIAL_DETAIL: &str = "Checking workspace and runtime";
 
-/// Whether the native boot splash is still active or has been dismissed.
+/// Whether the native boot splash is active, halted on a fatal error, or dismissed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.splash.lifecycle")]
 pub enum SplashLifecycle {
     /// Active and drawing over the window until Desk is ready.
     Active,
+    /// Stopped on a fatal startup failure, showing diagnostics and recovery guidance.
+    Failed,
     /// Dismissed once Desk is ready; ignores further ticks and updates.
     Dismissed,
 }
@@ -95,6 +97,7 @@ pub struct SplashState {
     progress: SplashProgress,
     clock: SplashClock,
     blossom_phase: f32,
+    error: Option<BootError>,
 }
 
 impl Default for SplashState {
@@ -115,6 +118,7 @@ impl SplashState {
             progress: SplashProgress::Indeterminate { runner_phase: 0.0 },
             clock: SplashClock::Unstarted,
             blossom_phase: 0.0,
+            error: None,
         }
     }
 
@@ -124,10 +128,28 @@ impl SplashState {
         self.lifecycle
     }
 
-    /// Whether the splash is still active.
+    /// Whether the splash is actively animating normal startup progress.
     #[must_use]
     pub const fn is_active(&self) -> bool {
         matches!(self.lifecycle, SplashLifecycle::Active)
+    }
+
+    /// Whether the splash is currently displaying a fatal startup error.
+    #[must_use]
+    pub const fn is_failed(&self) -> bool {
+        matches!(self.lifecycle, SplashLifecycle::Failed)
+    }
+
+    /// Whether the splash is still mounted on the window (either animating startup or showing a fatal boot error).
+    #[must_use]
+    pub const fn is_mounted(&self) -> bool {
+        !matches!(self.lifecycle, SplashLifecycle::Dismissed)
+    }
+
+    /// Fatal startup error currently displayed, if any.
+    #[must_use]
+    pub const fn error(&self) -> Option<&BootError> {
+        self.error.as_ref()
     }
 
     /// Current reveal visibility state.
@@ -136,7 +158,7 @@ impl SplashState {
         self.visibility
     }
 
-    /// Whether the emblem, status text, and progress bar are revealed above the Sumi ground.
+    /// Whether the emblem, status text, and progress or error panel are revealed above the Sumi ground.
     #[must_use]
     pub const fn is_revealed(&self) -> bool {
         matches!(self.visibility, SplashVisibility::Revealed { .. })
@@ -188,6 +210,8 @@ impl SplashState {
     }
 
     /// Applies one live startup status update, returning `true` when state changed.
+    ///
+    /// Ignored once the splash has halted on a fatal [`BootError`] or been dismissed.
     pub fn apply_update(&mut self, update: UpdateBootSplash) -> bool {
         if !self.is_active() {
             return false;
@@ -210,9 +234,30 @@ impl SplashState {
         true
     }
 
+    /// Transitions the splash into the fatal error state, immediately revealing the error UI at full opacity and
+    /// halting progress animations so background updates cannot hide the diagnostic.
+    pub fn apply_error(&mut self, error: BootError) -> bool {
+        if !self.is_mounted() {
+            return false;
+        }
+        let unchanged = self.lifecycle == SplashLifecycle::Failed
+            && self.visibility == SplashVisibility::Revealed { opacity: 1.0 }
+            && self.error.as_ref() == Some(&error);
+        if unchanged {
+            return false;
+        }
+        self.lifecycle = SplashLifecycle::Failed;
+        self.visibility = SplashVisibility::Revealed { opacity: 1.0 };
+        self.phase = error.title.clone();
+        self.detail = error.detail.clone();
+        self.error = Some(error);
+
+        true
+    }
+
     /// Marks the splash dismissed, returning `true` on the first transition.
     pub fn dismiss(&mut self) -> bool {
-        if !self.is_active() {
+        if !self.is_mounted() {
             return false;
         }
         self.lifecycle = SplashLifecycle::Dismissed;
@@ -223,7 +268,8 @@ impl SplashState {
 
     /// Advances the anti-flicker reveal timer and paced animation state from engine `Tick::elapsed_nanos`.
     ///
-    /// Returns `true` only when a visual property actually changed (never more often than [`ANIMATION_STEP_MILLIS`]).
+    /// Returns `true` only when a visual property actually changed (never more often than [`ANIMATION_STEP_MILLIS`]),
+    /// and never animates once halted on a fatal error or dismissed.
     pub fn advance_tick(&mut self, elapsed_nanos: u64) -> bool {
         if !self.is_active() {
             return false;
@@ -273,8 +319,8 @@ impl SplashState {
 #[must_use]
 pub fn bundled_refresh_detail(blob_count: usize) -> Str {
     if blob_count == 1 {
-        return Str::from_static("Refreshing 1 bundled Studio module");
+        return Str::from_static("Updating 1 Studio module");
     }
 
-    text!("Refreshing {blob_count} bundled Studio modules")
+    text!("Updating {blob_count} Studio modules")
 }

@@ -6,13 +6,14 @@
 //! (`Open`, `Done`, and `Code` for editing `human.rs`).
 
 use crate::action::{
-    InboxAction, InboxActionHearing, LoadInbox, OpenHumanCode, OpenInboxEntry, ResolveInboxEntry, SubscribeInboxActions,
+    InboxAction, InboxActionHearing, LoadInbox, OpenHumanCode, OpenInboxEntry, ResolveInboxEntry, SetStageTheme,
+    SetStageUiScale, SubscribeInboxActions,
 };
 use crate::styles::{
     action_cluster, body_text, button_hover_bg, button_press_bg, card_body, card_title, chip_strip, diff_chunk_list,
-    empty_card, filter_btn, filter_btn_text, flex_spacer, hairline_btn, hairline_btn_text, hairline_rule, header_stack,
-    header_title, header_title_row, meta_mono, neutral_badge, neutral_badge_text, row_top, stage_header, stage_root,
-    stage_scroll, status_dot, surface_card, tone_pill, tone_pill_text,
+    empty_card, filter_btn, filter_btn_text, flex_spacer, hairline_btn, hairline_btn_text, hairline_rule,
+    inbox_toolbar, neutral_badge, neutral_badge_text, row_top, stage_root, stage_scroll, status_dot, surface_card,
+    tone_pill, tone_pill_text,
 };
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Portability, Speaks, Subscribers, Turn, Upgrades, actor, path,
@@ -83,6 +84,7 @@ pub struct InboxStage {
     ui: Screen,
     action_listeners: Subscribers<InboxActionHearing>,
     theme: WorkbenchTheme,
+    last_dark_theme: WorkbenchTheme,
     inbox: HumanInbox,
     filter: InboxFilter,
     load_error: Str,
@@ -93,17 +95,9 @@ pub struct InboxStage {
 
 aethereal_ui::view! { InboxStage, ui,
     Column { style: stage_root(self.theme),
-        Row { style: stage_header(self.theme),
-            Column { style: header_stack,
-                Row { style: header_title_row,
-                    Column { style: status_dot(self.theme, self.header_tone()) }
-                    Text { style: header_title(self.theme), "Human Inbox" }
-                    Column { style: tone_pill(self.theme, self.header_tone()),
-                        Text { style: tone_pill_text(self.theme, self.header_tone()), "{self.counter_text()}" }
-                    }
-                }
-                Text { style: meta_mono(self.theme), "Patches, escalations, compile diagnostics, and typed artifacts" }
-            }
+        Row {
+            name: inbox_toolbar,
+            style: inbox_toolbar(self.theme),
             Row { style: action_cluster,
                 Button {
                     name: inbox_filter_all,
@@ -132,15 +126,16 @@ aethereal_ui::view! { InboxStage, ui,
                     click => self.select_resolved(),
                     Text { style: filter_btn_text(self.theme, self.filter == InboxFilter::Resolved), "Resolved" }
                 }
-                Button {
-                    name: inbox_code_btn,
-                    style: hairline_btn(self.theme, false) {
-                        hover_background: button_hover_bg(self.theme, false),
-                        press_background: button_press_bg(self.theme, false),
-                    },
-                    click => self.open_human_code(),
-                    Text { style: hairline_btn_text(self.theme, false), "Code" }
-                }
+            }
+            Column { style: flex_spacer }
+            Button {
+                name: inbox_code_btn,
+                style: hairline_btn(self.theme, false) {
+                    hover_background: button_hover_bg(self.theme, false),
+                    press_background: button_press_bg(self.theme, false),
+                },
+                click => self.open_human_code(),
+                Text { style: hairline_btn_text(self.theme, false), "Code" }
             }
         }
         Column { style: hairline_rule(self.theme) }
@@ -153,7 +148,7 @@ aethereal_ui::view! { InboxStage, ui,
             }
             Column { show: !self.has_visible_entries() && self.load_error.is_empty(), style: empty_card(self.theme),
                 Text { style: card_title(self.theme), "{self.empty_title_text()}" }
-                Text { style: body_text(self.theme), "Incoming patches, agent questions, and alerts arrive here through Recipient::Human." }
+                Text { style: body_text(self.theme), "Incoming patches, agent questions, and review alerts appear here." }
             }
             Column { show: self.has_visible_entries(), style: diff_chunk_list,
                 items: self.visible_entry_views() as entry key entry.id,
@@ -267,7 +262,7 @@ impl InboxStage {
         self.filter
     }
 
-    /// Active Bloomery workbench theme (`Sumi` Dark or `Washi` Light).
+    /// Active Bloomery workbench theme (`Sumi`, `Obsidian`, `Kuro`, or `Washi`).
     #[must_use]
     pub const fn theme(&self) -> WorkbenchTheme {
         self.theme
@@ -278,18 +273,6 @@ impl InboxStage {
             turn.to(&self.action_listeners).send(action)?;
         }
         Ok(())
-    }
-
-    fn header_tone(&self) -> SabiTone {
-        if self.inbox.pending_count() > 0 {
-            SabiTone::Warn
-        } else {
-            SabiTone::Clean
-        }
-    }
-
-    fn counter_text(&self) -> Str {
-        text!("{} pending · {} total", self.inbox.pending_count(), self.inbox.entries.len())
     }
 
     fn empty_title_text(&self) -> Str {
@@ -389,6 +372,7 @@ impl InboxStage {
             ui,
             action_listeners: Subscribers::new(),
             theme: WorkbenchTheme::Sumi,
+            last_dark_theme: WorkbenchTheme::Sumi,
             inbox: HumanInbox::new(),
             filter: InboxFilter::All,
             load_error: Str::empty(),
@@ -423,6 +407,25 @@ impl InboxStage {
         self.inbox = load.inbox;
         self.load_error = Str::empty();
         stage::publish(self, turn)
+    }
+
+    /// Switches this stage to any of the four Bloomery Studio [`WorkbenchTheme`] palettes.
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn set_stage_theme(&mut self, set: SetStageTheme, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.theme = set.theme;
+        if set.theme.is_dark() {
+            self.last_dark_theme = set.theme;
+        }
+        Ok(())
+    }
+
+    /// Applies the studio UI scale multiplier to this stage's [`Screen`].
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn set_stage_ui_scale(&mut self, set: SetStageUiScale, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.ui.set_ui_scale(set.scale);
+        Ok(())
     }
 
     #[answer]
@@ -485,11 +488,16 @@ impl InboxStage {
 
     #[stage]
     fn on_theme(&mut self, dark: bool) {
-        self.theme = if dark {
-            WorkbenchTheme::Sumi
+        if dark {
+            if !self.theme.is_dark() {
+                self.theme = self.last_dark_theme;
+            }
         } else {
-            WorkbenchTheme::Washi
-        };
+            if self.theme.is_dark() {
+                self.last_dark_theme = self.theme;
+            }
+            self.theme = WorkbenchTheme::Washi;
+        }
     }
 
     #[stage]

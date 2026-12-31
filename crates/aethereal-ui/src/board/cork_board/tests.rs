@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 const BACK_WASM: &[u8] = b"back-wasm";
 const TOP_WASM: &[u8] = b"top-wasm";
 const SHARED_WASM: &[u8] = b"shared-wasm";
+const UNFIT_WASM: &[u8] = b"unfit-default-wasm";
 const OVERRIDE_WASM: &[u8] = b"override-wasm";
 
 /// A stub pinned screen actor that records its initial config, where it stands, and every [`Resize`] received, and
@@ -191,7 +192,9 @@ macro_rules! listener {
 
         impl<D> $ty<D> {
             fn has_heard_ready(&self) -> bool {
-                self.heard.iter().any(|event| matches!(event, BoardEvent::Ready { .. }))
+                self.heard
+                    .iter()
+                    .any(|event| matches!(event, BoardEvent::Ready { .. } | BoardEvent::DefaultsFailed { .. }))
             }
         }
 
@@ -411,6 +414,9 @@ impl NativeGuests {
 
 impl Guests for NativeGuests {
     fn load(&self, id: BlobId, bytes: &[u8]) -> Result<(), Unfit> {
+        if bytes == UNFIT_WASM {
+            return Err(Unfit::Undeclared);
+        }
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1302,6 +1308,48 @@ fn board_layer_pins_receive_inset_viewport_and_expand_when_chrome_collapses() ->
     harness.settle();
     assert_eq!(harness.state(stage_actor)?.viewports.last().map(|v| v.size), Some(Vec2::new(1440.0, 864.0)));
     assert_eq!(harness.state(board)?.board_area(), Area::inherit(expanded));
+
+    Ok(())
+}
+
+#[derive(Plain)]
+#[kind(name = "test.unfit_default")]
+struct UnfitDefault;
+
+impl crate::DefaultPin for UnfitDefault {
+    const PIN: PinName = PinName::new("broken-desk");
+    const LAYER: PinLayer = PinLayer::Top;
+    const WASM: &'static [u8] = UNFIT_WASM;
+}
+
+#[test]
+fn unfit_default_module_notifies_early_and_late_subscribers_with_defaults_failed() -> Result<(), Unheard> {
+    // Catches `CorkBoard` silently staying in `Loading` forever when `Library` rejects a bundled default as `Unfit`.
+    let (mut harness, _) = library_board_harness::<UnfitDefault>(&[])?;
+    let listener = harness.root::<Listener<UnfitDefault>>();
+
+    harness.wait_until(|harness| {
+        let _ = harness.step_turns();
+        let failed =
+            harness.state(listener)?.heard.iter().any(|event| matches!(event, BoardEvent::DefaultsFailed { .. }));
+        Ok(failed.then_some(()))
+    })?;
+
+    let early = harness.state(listener)?.heard.clone();
+    assert_eq!(early.len(), 2, "expected Loading followed by DefaultsFailed, got: {early:?}");
+    assert_eq!(early[0], BoardEvent::Loading);
+    match &early[1] {
+        BoardEvent::DefaultsFailed { detail } => {
+            assert!(detail.as_str().contains("broken-desk"), "detail should name failed module: {detail}");
+        }
+        other => panic!("expected DefaultsFailed, got {other:?}"),
+    }
+
+    harness.add_root::<Latecomer<UnfitDefault>>(&(), ListenerConfig)?;
+    let latecomer = harness.root::<Latecomer<UnfitDefault>>();
+    harness.settle();
+    let late = harness.state(latecomer)?.heard.clone();
+    assert_eq!(late, vec![early[1].clone()], "late subscriber must receive DefaultsFailed immediately");
 
     Ok(())
 }
