@@ -20,8 +20,7 @@ use crate::{
 use aethereal_actor::{
     Actor, Bytes, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path, protocol,
 };
-use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{IntoKinds, Str};
+use aethereal_data::{FilePath, IntoKinds, Str};
 use aethereal_ui::PinName;
 use aethereal_ui::Unpin;
 
@@ -73,7 +72,7 @@ pub trait Stage: Actor<Mode = SyncTurn> {
     /// for unframed bundles and files; ADR-0009).
     type Input: IntoKinds<Kinds: StageInputForm>;
 
-    /// Static display label embedded into `bloomery.stages` and shown in launchers and `"View as: …"` menus.
+    /// Static display label embedded into `bloomery.stages` and shown in launchers and viewer pickers.
     const LABEL: &'static str;
 
     /// Whether this stage answers semantic [`ProbePin`] requests on `:pin_N:` drops (defaults to `false`).
@@ -205,7 +204,7 @@ where
 }
 
 /// Persists transient studio-local viewer state (`path`, `state`) to host `ViewerBridge` over [`ViewerGuest`].
-pub fn save_viewer_state<'a, A, M, I>(path_entry: TreePath, state: Bytes, turn: &mut M) -> Result<(), Fault>
+pub fn save_viewer_state<'a, A, M, I>(path_entry: FilePath, state: Bytes, turn: &mut M) -> Result<(), Fault>
 where
     A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
     M: Mailing<'a, A>,

@@ -12,7 +12,6 @@ mod review;
 mod sandbox;
 mod settings;
 mod stress;
-mod swarm;
 mod upgrade;
 mod viewer;
 
@@ -1443,8 +1442,6 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     );
 
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
     run(&mut harness, 3);
 
     let blank_state = harness.state(desk)?;
@@ -1815,8 +1812,6 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "project-2");
 
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "project-3");
 
@@ -3021,12 +3016,11 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         assert!(!fourth_presents.is_empty(), "30 Hz uniform upload must trigger a GPU frame present");
     }
 
-    // Open an instanced Swarm overlay from the Right Swarm tab -> VoidBackdrop pauses completely.
-    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabSwarm).path())?;
+    // Create and focus a blank project (opaque Empty Workspace canvas) -> VoidBackdrop pauses completely.
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
     let _ = pump_step(&mut harness, step_120hz);
-    click(&mut harness, &DeskNode::swarm(aethereal_bloomery_desk::SwarmPaneNode::SwarmNewDraftBtn).path())?;
     let _ = pump_step(&mut harness, step_120hz);
-    assert!(!harness.state(void)?.is_visible(), "opaque Swarm overlay must pause VoidBackdrop");
+    assert!(!harness.state(void)?.is_visible(), "opaque project workspace must pause VoidBackdrop");
 
     let paused_at = harness.state(void)?.last_uniform_nanos();
     // Settle one frame for the occlusion transition, then verify 8 subsequent idle ticks do zero work.
@@ -3043,8 +3037,8 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         }
     }
 
-    // Close the Swarm overlay tab -> returns to Void Empty Workspace and resumes VoidBackdrop immediately.
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensSwarmCloseBtn).path())?;
+    // Return to Void via BrandHomeBtn -> resumes VoidBackdrop immediately.
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
     let _ = pump_step(&mut harness, step_120hz);
     assert!(harness.state(void)?.is_visible(), "returning to Void lens must resume VoidBackdrop");
     let _ = pump_step(&mut harness, Duration::from_nanos(AMBIENT_STEP_NANOS));
@@ -3293,8 +3287,6 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
 
     // Create a new blank project -> allocates `stage-3` (above stage-1 & stage-2), codename `"Paper Crane"`, clean Draft!
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
     run(&mut harness, 3);
 
     let after_new = harness.state(desk)?;
@@ -3367,10 +3359,9 @@ fn draft_first_send_forwards_xray_pins_before_clearing_markup() -> Result<(), Un
 }
 
 #[test]
-fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
-    use aethereal_bloomery_desk::{DrawerTab, ExportPaneNode, FilesPaneNode, StageLens, SwarmPaneNode, SwarmStageNode};
+fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::{DrawerTab, FilesPaneNode, StageLens};
     use aethereal_ui::ItemKey;
-    use std::path::Path;
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
@@ -3380,81 +3371,30 @@ fn instanced_swarm_tabs_project_scoped_files_export_flat_sidebar_and_archive_und
     let initial = harness.state(desk)?;
     assert_eq!(initial.active_lens(), StageLens::App);
     assert!(initial.titlebar_breadcrumb_label().as_str().ends_with(" / App"));
-    assert!(!initial.has_open_swarm_tab(), "Swarm center tab is instanced and absent by default");
-    assert!(
-        initial.ui.laid(&DeskNode::LensStrip(LensStripNode::LensSwarmTab).path()).is_none(),
-        "Center lens strip must not show a permanent dead-end Swarm tab",
-    );
     for project in initial.active_project_items() {
         assert_eq!(project.show_divider_after, project.id.is_void(), "Void gets hairline divider below it");
     }
 
-    // 2. Instanced Swarm Draft tab: opening `+` in Right Swarm spawns closable center tab; closing returns to Stage.
-    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabSwarm).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::swarm(SwarmPaneNode::SwarmNewDraftBtn).path())?;
-    run(&mut harness, 2);
-    {
-        let state = harness.state(desk)?;
-        assert!(state.has_open_swarm_tab(), "Creating a Swarm draft must open an instanced center Swarm tab");
-        assert_eq!(state.active_lens, StageLens::Swarm);
-        assert!(
-            state.ui.laid(&DeskNode::LensStrip(LensStripNode::LensSwarmTab).path()).is_some(),
-            "Instanced Swarm center tab must appear in lens strip",
-        );
-        assert!(
-            state.ui.laid(&DeskNode::swarm_stage(SwarmStageNode::SwarmTopologyFlow).path()).is_some(),
-            "Swarm topology preview must render in center stage",
-        );
-    }
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensSwarmCloseBtn).path())?;
-    run(&mut harness, 2);
-    {
-        let state = harness.state(desk)?;
-        assert!(!state.has_open_swarm_tab(), "Closing instanced Swarm tab removes it from lens strip");
-        assert_eq!(state.active_lens, StageLens::App, "Closing Swarm tab returns cleanly to open App tab");
-    }
-
-    // 3. Create a new blank project -> auto-switches Right Panel to Chat, renders BlankStageCard,
-    //    scopes Files empty (never leaking host branches), and uses slugified Export filename.
+    // 3. Create a new blank project -> auto-switches Right Panel to Chat, renders EmptyWorkspaceCard,
+    //    and scopes Files empty (never leaking host branches).
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
     run(&mut harness, 3);
     {
         let state = harness.state(desk)?;
-        assert_eq!(state.drawer_tab, DrawerTab::Chat, "+ New blank project must auto-switch Right Panel to Chat");
+        assert_eq!(state.drawer_tab, DrawerTab::Chat, "+ New Project must auto-switch Right Panel to Chat");
         assert!(state.active_stage_is_blank(), "new project must be blank");
         assert!(state.show_empty_workspace_card(), "new project shows calm Empty Workspace card with 0 tabs");
         assert!(!state.has_any_instanced_lens_tab(), "new project starts with 0 center tabs");
         assert!(state.files_project_is_empty(), "blank project Files pane must show scoped empty state");
         assert!(!state.show_git_remote_section(), "blank project hides Git remote section until files exist");
-        assert!(
-            !state.bloom_export_output_draft().as_str().contains("project-"),
-            "Export path must use human slug, got `{}`",
-            state.bloom_export_output_draft(),
-        );
-        assert!(
-            Path::new(state.bloom_export_output_draft().as_str())
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("bloom")),
-            "Export path must end with `.bloom`, got `{}`",
-            state.bloom_export_output_draft(),
-        );
     }
 
-    // Open Files and Export tabs on the blank project to verify clean empty states.
+    // Open Files tab on the blank project to verify clean empty state.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
     run(&mut harness, 2);
     assert!(
         harness.state(desk)?.ui.laid(&DeskNode::files(FilesPaneNode::FilesEmptyProjectCard).path()).is_some(),
         "Blank project Files pane must render FilesEmptyProjectCard",
-    );
-    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabExport).path())?;
-    run(&mut harness, 2);
-    assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::export(ExportPaneNode::BloomExportBlankNotice).path()).is_some(),
-        "Blank project Export pane must render BloomExportBlankNotice",
     );
 
     // 4. Archive the active blank project -> 1-click Undo toast restores it immediately.

@@ -719,7 +719,7 @@ impl Desk {
     }
 
     /// Returns branch names scoped strictly to `stage` (`Void` owns host `engine/*` branches; user projects own only
-    /// their `project/<id>` branch plus agent, patch, and swarm branches belonging to that project).
+    /// their `project/<id>` branch plus agent and patch branches belonging to that project).
     #[must_use]
     pub fn scoped_branch_names_for_stage(&self, stage: StageId) -> Vec<Str> {
         let mut names: Vec<Str> = Vec::new();
@@ -732,27 +732,6 @@ impl Desk {
             let engine_main = Str::from_static("engine/main");
             if !names.contains(&engine_main) {
                 names.push(engine_main);
-            }
-            for run in &self.stage_hub.swarm.runs {
-                if !run.stage.is_void() {
-                    continue;
-                }
-                for st in &run.stages {
-                    if let Some(branch) = &st.branch {
-                        let ref_name = branch.to_ref_name();
-                        if !names.contains(&ref_name) {
-                            names.push(ref_name);
-                        }
-                    }
-                }
-                for node in &run.nodes {
-                    if let Some(branch) = &node.branch {
-                        let ref_name = branch.to_ref_name();
-                        if !names.contains(&ref_name) {
-                            names.push(ref_name);
-                        }
-                    }
-                }
             }
             if !self.file_branch.is_empty() && !names.contains(&self.file_branch) {
                 names.push(self.file_branch.clone());
@@ -778,27 +757,6 @@ impl Desk {
                 let patch_ref = patch.branch.to_ref_name();
                 if !allowed.contains(&patch_ref) {
                     allowed.push(patch_ref);
-                }
-            }
-        }
-        for run in &self.stage_hub.swarm.runs {
-            if run.stage != stage {
-                continue;
-            }
-            for st in &run.stages {
-                if let Some(branch) = &st.branch {
-                    let ref_name = branch.to_ref_name();
-                    if !allowed.contains(&ref_name) {
-                        allowed.push(ref_name);
-                    }
-                }
-            }
-            for node in &run.nodes {
-                if let Some(branch) = &node.branch {
-                    let ref_name = branch.to_ref_name();
-                    if !allowed.contains(&ref_name) {
-                        allowed.push(ref_name);
-                    }
                 }
             }
         }
@@ -911,9 +869,9 @@ impl Desk {
         self.drawer_cache.file_tree.clear();
         self.file_index_root = FileIndexRoot::Idle;
         self.drawer_cache.file_branch_links.clear();
-        self.drawer_cache.swarm.file_diff_vs_main = false;
-        self.drawer_cache.swarm.file_branch_diff = None;
-        self.drawer_cache.swarm.file_diff_status = Str::empty();
+        self.drawer_cache.file_diff.file_diff_vs_main = false;
+        self.drawer_cache.file_diff.file_branch_diff = None;
+        self.drawer_cache.file_diff.file_diff_status = Str::empty();
 
         self.sync_active_file_tab_projection();
 

@@ -364,8 +364,8 @@ pub mod booting {
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_data::Str;
-    use aethereal_data::{Budget, Kind, Plain, from_bytes, to_bytes};
-    use aethereal_files::{Files, FilesConfig, MemoryMount, MemoryMountConfig, RegisterMount};
+    use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
+    use aethereal_files::{Files, FilesConfig, MemoryFile, MemoryMount, MemoryMountConfig, Mount, RegisterMount};
     use aethereal_http::Http;
     use aethereal_library::Library;
     use aethereal_mcp::Mcp;
@@ -375,7 +375,7 @@ pub mod booting {
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
     use aethereal_tcp::{Tcp, TcpSettings};
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardReply, CorkBoard, PinName, UnpinScreen};
+    use aethereal_ui::{BoardReply, CorkBoard, DefaultPin, PinName, UnpinScreen};
     use aethereal_window::Windows;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -383,15 +383,34 @@ pub mod booting {
     /// Bloomery's board's bundled defaults.
     type Board = (VoidBackdrop, Desk);
 
+    /// What the files root in memory holds as it starts.
+    #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.tests.bench_files_settings")]
+    #[settings]
+    pub struct BenchFilesSettings {
+        /// Whether `Code` holds a module, which `Library` compiles and publishes before it opens.
+        pub has_code_module: bool,
+    }
+
     /// The files root, over a mount in memory.
     impl Bootstrap<Bench> for Files {
         const SECTION: &'static str = "files";
-        type Settings = ();
+        type Settings = BenchFilesSettings;
         type Needs = ();
         type Provides = ();
 
-        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(), Unbuilt> {
-            let mount = cx.begin_beside::<MemoryMount>(&(), MemoryMountConfig::default())?;
+        async fn bootstrap(
+            settings: BenchFilesSettings,
+            (): (),
+            cx: &mut Bootstrapping<'_, Bench, Self>,
+        ) -> Result<(), Unbuilt> {
+            let mut config = MemoryMountConfig::default();
+            if settings.has_code_module {
+                let bytes = cx.put_blob(<VoidBackdrop as DefaultPin>::WASM.to_vec())?;
+                config =
+                    config.holding(MemoryFile { mount: Mount::code(), path: FilePath::new("backdrop.wasm"), bytes });
+            }
+            let mount = cx.begin_beside::<MemoryMount>(&(), config)?;
             cx.begin(&(), FilesConfig::new(RegisterMount::built_in(mount.protocol())))?;
 
             Ok(())
@@ -1314,7 +1333,7 @@ pub mod booting {
         use aethereal_bloomery_tree::{Commit, Tree};
         use aethereal_bloomery_views::{BuildDeployed, StagePinLayer, StagePinned};
         use aethereal_data::{KindName, text};
-        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
         let pong_wasm = crate::Pong::WASM.to_vec();
@@ -1402,7 +1421,7 @@ pub mod booting {
         use aethereal_bloomery_tree::{Commit, Tree};
         use aethereal_bloomery_views::{BuildDeployed, StagePinLayer, StagePinned};
         use aethereal_data::{KindName, Str, text};
-        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
 
         let durable_id = ProjectId::new(7);
         let expected_pin = durable_id.pin_label();
@@ -1512,7 +1531,7 @@ pub mod booting {
             BuildDeployed,
         };
         use aethereal_data::{KindName, text};
-        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
         let pong_wasm = crate::Pong::WASM.to_vec();
@@ -1598,7 +1617,7 @@ pub mod booting {
         };
         use aethereal_bloomery_views::{StagePinLayer, StagePinned};
         use aethereal_data::KindName;
-        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
         let corrupt_wasm = b"not-a-valid-wasm-module".to_vec();
@@ -2043,7 +2062,6 @@ pub mod booting {
         use aethereal_bloomery_tree::{Tree, TreePath};
         use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN, StagePinLayer, StagePinned};
         use aethereal_data::{KindName, text};
-        use aethereal_ui::DefaultPin as _;
 
         let settings = BootSettings { seed_empty_genesis: true, ..BootSettings::default() };
         let mut harness = launch_with_boot(Arc::clone(vault), 1_000, settings)?;
@@ -2223,7 +2241,7 @@ pub mod booting {
         // Catches a stale `.wasm` that passes Library::PublishBytes but fails CorkBoard::PinScreen with a compatibility
         // refusal (NoHead / Missing / Nonconforming / Config) emitting Detached instead of queuing a Sabi rebuild.
         use aethereal_data::KindName;
-        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+        use aethereal_ui::{ListScreens, PinLayer, ScreenList};
 
         let vault = Arc::new(Memory::default());
         // Sandbox::WASM publishes into Library cleanly, but does not export `bloomery.pong`, so PinScreen refuses
@@ -2579,7 +2597,6 @@ pub mod booting {
         use aethereal_bloomery_tree::Commit;
         use aethereal_bloomery_views::BuildDeployed;
         use aethereal_data::{KindName, text};
-        use aethereal_ui::DefaultPin as _;
 
         let vault = Arc::new(Memory::default());
         let seeded = seed_journal_with_stale_stage(&vault, crate::Pong::WASM.to_vec(), true)?;
@@ -2637,7 +2654,6 @@ pub mod booting {
         use aethereal_bloomery_journal::{Batch, Cause, ProjectId, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_views::{StagePinLayer, StagePinned};
         use aethereal_data::KindName;
-        use aethereal_ui::DefaultPin as _;
 
         let vault = Arc::new(Memory::default());
         let pong = crate::Pong::WASM.to_vec();

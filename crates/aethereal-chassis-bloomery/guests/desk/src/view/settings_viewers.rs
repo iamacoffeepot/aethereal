@@ -34,7 +34,7 @@ aethereal_ui::subview! { SettingsViewersPane for Desk, ui,
                 style: settings_empty_card(self.theme),
                 Text {
                     style: settings_helper_text(self.theme),
-                    "No custom defaults saved yet. Open any file and use \"View as: …\" to set a project or Studio default."
+                    "No custom defaults saved yet. Open any file and use its viewer menu to set a project or Studio default."
                 }
             }
             Column {
@@ -72,7 +72,7 @@ aethereal_ui::subview! { SettingsViewersPane for Desk, ui,
                 style: settings_empty_card(self.theme),
                 Text {
                     style: settings_helper_text(self.theme),
-                    "Only built-in Text / Code and Binary / Hex viewers are active. Deploy a #[stage] guest bundle or install a .bloom viewer pack to register custom viewers."
+                    "Only built-in Text and Hex viewers are active. Deploy a #[stage] guest bundle to register custom viewers."
                 }
             }
             Column {

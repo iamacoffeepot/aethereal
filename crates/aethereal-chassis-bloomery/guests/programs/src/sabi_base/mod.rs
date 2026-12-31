@@ -32,11 +32,10 @@ const GUESTS: [&str; 3] = ["crates", "aethereal-chassis-bloomery", "guests"];
 
 /// What the crates are used with: the manifest, the module's exports, and the project's entry.
 const WIRING: &str = "Cargo.toml: `[lib] crate-type = [\"cdylib\", \"rlib\"]`, then any `dependency` line as is from \
-                      `crates/aethereal-chassis-bloomery/guests/<slug>/`. lib.rs: one `#[cfg(aethereal_guest)] \
-                      aethereal_actor::guest!(MyScreen, HelperA);` naming every actor the guest spawns. bloom.toml: \
-                      `id`, `title`, `version`, `crate_dir = \".\"`, and `[entry]` with `pin_name`, `actor_kind` (the \
-                      `#[kind(name = \"…\")]` of the screen `CorkBoard` pins, never a helper's), and `layer = \
-                      \"board\"`. `guests/pong/` is a whole example.";
+                      `crates/aethereal-chassis-bloomery/guests/<slug>/`. lib.rs: annotate each stage actor with \
+                      `#[aethereal_bloomery_stage::stage(label = \"…\")]` and emit one `#[cfg(aethereal_guest)] \
+                      aethereal_bloomery_stage::stages!(MyStage; helpers: HelperA);` (writing `aethereal.declared` and \
+                      `bloomery.stages`). `guests/pong/` and `guests/ichor/` are complete examples.";
 
 /// The input of `describe_sabi_base`: the tree whose manifests are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -66,7 +65,7 @@ pub struct PackedCrate {
 pub struct DescribeSabiBaseOutput {
     /// The packed crates, in the order of their paths.
     pub crates: Vec<PackedCrate>,
-    /// How a guest's `Cargo.toml`, `guest!`, and `bloom.toml` are written.
+    /// How a guest's `Cargo.toml`, `#[stage]`, and `stages!` are written.
     pub wiring: Str,
 }
 
@@ -82,8 +81,8 @@ impl Program for DescribeSabiBaseProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.build.describe_sabi_base");
     const DOC: &'static str = "Lists every workspace crate pre-packed for `wasm32` guests (UI, Lattice, Render, \
                                Ichor, Audio, Data, Math, Stage, and the rest), each with its `path`, its `purpose`, \
-                               and the `Cargo.toml` `dependency` line a guest names it by, plus how `guest!(...)` \
-                               and `bloom.toml` are written. Call it once before creating a guest crate, instead of \
+                               and the `Cargo.toml` `dependency` line a guest names it by, plus how `#[stage]` \
+                               and `stages!(...)` are written. Call it once before creating a guest crate, instead of \
                                searching the tree for crates. Read only.";
 
     type Mode = Pure;

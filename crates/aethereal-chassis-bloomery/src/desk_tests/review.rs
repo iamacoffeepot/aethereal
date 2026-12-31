@@ -13,12 +13,9 @@ use aethereal_bloomery_desk::{
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Ref};
 use aethereal_bloomery_stage::{
-    AttentionSummary, AudioComparison, CostSummary, DomainReviewAttached, DomainReviewCard, MergeStatus,
-    PatchDiffStats, QueuedPatch, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageQueueSync,
+    AttentionSummary, AudioComparison, CostSummary, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
+    MergeStatus, PatchDiffStats, QueuedPatch, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageQueueSync,
     VisualComparison,
-};
-use aethereal_bloomery_swarm::{
-    MustFixItem, PanelVerdict, VerdictKind, adversarial_code_reviewer, portrait_autopsy_panel,
 };
 use aethereal_data::{Str, to_bytes};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -191,27 +188,6 @@ fn stage_review_blobs_in_journal(harness: &mut Harness<Bench>) -> Result<StagedR
 }
 
 fn build_sample_card(blobs: &StagedReviewBlobs) -> DomainReviewCard {
-    let portrait_verdict = PanelVerdict {
-        kind: VerdictKind::Pass,
-        pass_votes: 3,
-        rework_votes: 0,
-        taste_fork_votes: 0,
-        must_fix: Vec::new(),
-        do_not_regress: vec![Str::from_static("Binocular eye convergence"), Str::from_static("Chin cast shadow")],
-    };
-    let code_verdict = PanelVerdict {
-        kind: VerdictKind::Rework,
-        pass_votes: 0,
-        rework_votes: 1,
-        taste_fork_votes: 0,
-        must_fix: vec![MustFixItem {
-            location: Str::from_static("src/shader.wgsl:42"),
-            observable_defect: Str::from_static("Specular lobe clips highlights under dusk lighting"),
-            concrete_fix_target: Str::from_static("Clamp roughness floor to 0.18 in rim term"),
-        }],
-        do_not_regress: Vec::new(),
-    };
-
     DomainReviewCard {
         title: Str::from_static("5-View Character Turntable & Mix"),
         domain: ReviewDomain::Visual,
@@ -253,8 +229,24 @@ fn build_sample_card(blobs: &StagedReviewBlobs) -> DomainReviewCard {
             },
         ],
         critiques: vec![
-            ReviewCritique::from_panel_verdict(&portrait_autopsy_panel(), &portrait_verdict),
-            ReviewCritique::from_panel_verdict(&adversarial_code_reviewer(), &code_verdict),
+            ReviewCritique {
+                card_id: Str::from_static("portrait-autopsy"),
+                reviewer_role: Str::from_static("Portrait Autopsy Panel"),
+                verdict: CritiqueVerdict::NeedsWork,
+                score_percent: Some(67),
+                summary: Str::from_static("Panel taste fork (2 pass / 1 rework / 0 split)"),
+                findings: vec![Str::from_static("soften rim-light contrast along ear contour")],
+            },
+            ReviewCritique {
+                card_id: Str::from_static("adversarial-code"),
+                reviewer_role: Str::from_static("Adversarial Code & Build Reviewer"),
+                verdict: CritiqueVerdict::Approve,
+                score_percent: Some(100),
+                summary: Str::from_static("Panel passed (1/1 pass votes)"),
+                findings: vec![Str::from_static(
+                    "[shader/skin.wgsl] Specular lobe clips highlights -> clamp roughness floor to 0.18",
+                )],
+            },
         ],
         audio_ab: Some(AudioComparison {
             label: Str::from_static("Grand Piano & Foley Mix"),

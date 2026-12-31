@@ -65,7 +65,6 @@
 mod asked;
 mod boot;
 pub mod build;
-pub mod bundle;
 mod data;
 #[cfg(test)]
 mod desk_reactor;
@@ -78,7 +77,6 @@ mod sabi_base;
 pub mod sandbox;
 pub mod source;
 pub mod storage;
-pub mod swarm;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -88,9 +86,6 @@ pub mod viewer;
 
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
-pub use bundle::{
-    BundleTools, BundleToolsConfig, ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom,
-};
 pub use data::Platform;
 pub use git::{GitBridge, GitBridgeConfig};
 pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};
@@ -103,11 +98,6 @@ pub use release::{
 pub use sandbox::{BuildSandboxTool, BuildSandboxToolConfig, OpenBuildUiSandbox};
 pub use source::{SourceTools, SourceToolsConfig};
 pub use storage::{StorageBridge, StorageBridgeSettings};
-pub use swarm::{
-    AnswerSwarmTasteFork, MutateSwarmGraph, PauseSwarmRun, QuerySwarmDirector, ResolveSwarmSuggestion, ResumeSwarmRun,
-    StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorConfig, SwarmDirectorSnapshot,
-    SwarmNotification, SwarmOutboundArtifactRequest, SwarmQueuedPatch, SwarmRunViewState, SwarmSlotBinding,
-};
 pub use vfs::{
     BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig, JournalMountSettings,
 };

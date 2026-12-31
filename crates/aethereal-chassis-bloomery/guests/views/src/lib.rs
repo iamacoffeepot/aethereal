@@ -12,7 +12,6 @@ mod build;
 mod desk;
 mod links;
 mod release;
-mod swarm;
 mod version;
 mod view;
 
@@ -43,16 +42,8 @@ pub use release::{
     ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE,
     PROJECT_PREFIX, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
 };
-pub use swarm::{SwarmAnswer, SwarmQuery, SwarmRunSnapshot, SwarmRunSummary, SwarmView};
 pub use version::{ReleaseVersion, VersionError};
 pub use view::{GenesisQuery, GenesisSnapshot, GenesisView};
 
 #[cfg(feature = "bundle")]
-aethereal_bloomery_reactor::views!(
-    aethereal_bloomery_llm::SessionView,
-    GenesisView,
-    BuildView,
-    BranchView,
-    AgentView,
-    SwarmView
-);
+aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView, GenesisView, BuildView, BranchView, AgentView);

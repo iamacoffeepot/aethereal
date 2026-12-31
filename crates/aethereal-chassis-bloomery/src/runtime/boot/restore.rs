@@ -39,12 +39,11 @@ pub enum ActiveRestore {
 }
 
 impl<D: DefaultPins> Boot<D> {
-    /// Begins restoring the next deployed user stage group, or advances to startup `.bloom` import / background stage
-    /// rebuilds when none remain.
+    /// Begins restoring the next deployed user stage group, or advances to background stage rebuilds when none remain.
     pub fn start_restore_or_finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(group) = self.take_next_restore_group() else {
             self.active_restore = ActiveRestore::Idle;
-            return self.finish_or_open_bloom(turn);
+            return self.finish_foreground_boot(turn);
         };
         if group.modules.is_empty() {
             return self.start_restore_or_finish(turn);

@@ -326,27 +326,6 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
             }
             Row { style: review_header_actions,
                 Button {
-                    name: review_swarm_back_btn,
-                    show: self.is_swarm_review_active(),
-                    style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                    click => self.back_to_swarm_from_review(),
-                    Text { style: review_discard_text(self.theme), "<- Swarm" }
-                }
-                Button {
-                    name: review_swarm_rework_btn,
-                    show: self.is_swarm_review_fork_open(),
-                    style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                    click => self.rework_open_swarm_review(),
-                    Text { style: review_discard_text(self.theme), "{self.swarm_review_rework_label()}" }
-                }
-                Button {
-                    name: review_swarm_approve_btn,
-                    show: self.is_swarm_review_fork_open(),
-                    style: review_merge_btn(self.theme, true),
-                    click => self.approve_open_swarm_review(),
-                    Text { style: review_merge_text(self.theme, true), "{self.swarm_review_approve_label()}" }
-                }
-                Button {
                     name: review_discard_btn,
                     show: self.is_patch_review_active(),
                     style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },

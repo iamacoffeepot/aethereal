@@ -2,7 +2,6 @@
 
 use super::artifacts::BuildAnalyseStep;
 use super::{MAX_RECENT_STEPS, MainCommitHead, QueueBridge, WorkerOrigin, WorkerRecord, review};
-use crate::runtime::swarm::swarm_slot_session_id;
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, ProjectId, Ref, StageId};
 use aethereal_bloomery_llm::{
@@ -11,10 +10,6 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_programs::EnqueuePatch;
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
 use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
-use aethereal_bloomery_swarm::{
-    SwarmGraphMutated, SwarmGraphOp, SwarmNodeTransitioned, SwarmRunStarted, SwarmSlotKey, SwarmTasteForkAnswered,
-    SwarmTasteForkRaised, SwarmVerdictRecorded,
-};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{AgentCreated, AgentScope, MAIN_SOURCE, StagePinned};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
@@ -48,36 +43,6 @@ impl QueueBridge {
                 false
             })
             .on(|event: DomainReviewAttached| review::apply_domain_review_attached(self, &event))
-            .on(|event: SwarmRunStarted| {
-                for node in &event.graph.nodes {
-                    if let Ok(session) = swarm_slot_session_id(&SwarmSlotKey::new(event.run_id, node.id.clone())) {
-                        self.swarm_sessions.insert(session);
-                    }
-                }
-                self.review_store.record_swarm_run(&event);
-                false
-            })
-            .on(|event: SwarmGraphMutated| {
-                for op in &event.ops {
-                    if let SwarmGraphOp::AddNode(node) | SwarmGraphOp::InsertGateOnEdge { gate: node, .. } = op {
-                        if let Ok(session) = swarm_slot_session_id(&SwarmSlotKey::new(event.run_id, node.id.clone())) {
-                            self.swarm_sessions.insert(session);
-                        }
-                    }
-                }
-                self.review_store.record_swarm_mutation(&event);
-                false
-            })
-            .on(|event: SwarmNodeTransitioned| {
-                self.review_store.record_swarm_transition(&event);
-                false
-            })
-            .on(|event: SwarmVerdictRecorded| review::apply_swarm_verdict_recorded(self, &event))
-            .on(|event: SwarmTasteForkRaised| review::apply_swarm_taste_fork_raised(self, &event))
-            .on(|event: SwarmTasteForkAnswered| {
-                self.review_store.record_swarm_taste_fork_answered(&event);
-                false
-            })
             .finish();
 
         match (agents, workers) {
@@ -126,9 +91,6 @@ impl QueueBridge {
     }
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
-        if self.swarm_sessions.contains(&prompted.session) {
-            return false;
-        }
         if self.agent_view.has_session(&prompted.session) {
             if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
                 record.started_at_millis = entry.recorded_at_millis;
