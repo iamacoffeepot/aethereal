@@ -13,6 +13,12 @@
 //! A blob named by its content is named by [`framed_digest`], the [`Digest`] of the whole blob. The head binds the
 //! kind's name and layout into it, so two kinds whose payloads happen to match are two blobs, and [`verify_framed`]
 //! checks both the digest and the kind of a blob from its bytes alone.
+//!
+//! Use `frame` for journaled artifacts (whose [`SchemaNodes`](crate::SchemaNodes) live in a sidecar `schemas` table),
+//! wire messages, and ephemeral blobs where both ends share a layout. For standalone persisted files on disk or in
+//! repository branches that must survive layout evolution without an external schema table, wrap the blob in an
+//! [`Envelope`](crate::Envelope) via [`to_envelope_bytes`](crate::to_envelope_bytes) and decode it via
+//! [`from_envelope_bytes`](crate::from_envelope_bytes).
 
 use crate::{Budget, DecodeError, Digest, EncodeError, Kind, KindId, KindKey, Plain, from_bytes, to_bytes};
 use alloc::vec::Vec;
