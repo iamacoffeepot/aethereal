@@ -44,10 +44,10 @@ Selection and runtime status never share a visual channel:
   - `Error`: red `!` (compile or runtime fault).
 - **Collapsed attention bubbling:** Collapsed parent agents, collapsed Project groups, and the collapsed `◧ Projects` titlebar button bubble up a single quiet status dot at highest priority (`Error > Needs You > Thinking`) so escalations are never hidden by collapsed trees.
 
-### 2.4 Center Stage Bar (`LensStrip`), Opt-In Transport & Code Stages
+### 2.4 Center Stage Bar (`LensStrip`), Opt-In Playback Controls & Code Stages
 - **Per-project closable instanced tabs:** Every center tab (`App`, `File`, `Code`, `Patch`, `Inbox`) is closable (`104px`–`180px`, horizontal scroll, top accent bar, `×`) and scoped to the active Project, with a trailing **`Stages ▾`** launcher so stages remain launchable even when the Left sidebar is collapsed.
 - **Calm Empty Workspace:** Closing all tabs in a project shows a restrained Empty Workspace card (no forced `Blank stage` canvas).
-- **Opt-in Stage Transport:** The `Pause | Rec | +1 | +5 | +30` transport bar appears **strictly** on stages declaring `supports_transport = true` (Bloomery ADR-0003); static stages, File stages, Code stages, `Patch` stages, and `Inbox` stages omit it cleanly.
+- **Opt-in Stage Playback Controls:** The `Pause | Rec | +1 | +5 | +30` playback bar appears **strictly** on stages that handle `StagePlayback` as declared in `aethereal.declared` (Bloomery ADR-0003); static stages, File stages, Code stages, `Patch` stages, and `Inbox` stages omit it cleanly.
 - **Code Stage:** Clicking **`Code`** in an agent's header (or `Open Code` in the tree) opens a Code Stage tab in the active project (or focuses it if open). Editing lazily opens a local `codeBranch` override on persistent agents and exposes **`Promote to <ancestor | main>`**, **`Reset`**, **`Hot-Swap`**, and stub scaffolding (`DefaultAgent` -> custom `#[agent]` `.rs` file).
 
 ### 2.5 Right Panel: Agent Chat, Navigation Trail, Direct Tool Calls & Composer

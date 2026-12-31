@@ -2,8 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
-- **Scope:** Bloomery (`aethereal-bloomery-derive`, `aethereal-bloomery-agent`, `aethereal-bloomery-acp`, `aethereal-chassis-bloomery`)
-- **Depends on:** ADR-0001, ADR-0006, ADR-0015, ADR-0017, ADR-0054, ADR-0059, ADR-0062, ADR-0063, ADR-0068, ADR-0069, ADR-0070, ADR-0071, Bloomery ADR-0001, Bloomery ADR-0003
+- **Scope:** Bloomery (`aethereal-bloomery-derive`, `aethereal-bloomery-agent`, `aethereal-bloomery-journal`, `aethereal-tools`, `aethereal-bloomery-acp`, `aethereal-chassis-bloomery`)
+- **Depends on:** ADR-0001, ADR-0006, ADR-0015, ADR-0017, ADR-0037, ADR-0054, ADR-0059, ADR-0062, ADR-0063, ADR-0068, ADR-0069, ADR-0070, ADR-0071, Bloomery ADR-0001, Bloomery ADR-0003
 
 ## 1. Context
 
@@ -19,9 +19,9 @@ Because Aethereal already compiles hot-reloadable WebAssembly guest actors via S
 ### 2.1 `#[agent(...)]`, `bloomery.agents` WASM Section & `AgentSet`
 Mirroring `#[stage(...)]` and `bloomery.stages` (Bloomery ADR-0003):
 - `#[agent(...)]` lives directly inside the existing `aethereal-bloomery-derive` proc-macro crate (no additional proc-macro crate).
-- `aethereal-bloomery-agent` defines the `Agent` trait, the inbound/outbound protocols (`AgentActor` and `AgentGuest`), typed colony vocabulary (`AgentId`, `Recipient`, `AgentMail`, `TurnDone`, `AgentLifetime`, `AgentStatus`), and `agents!(...)`.
+- `aethereal-bloomery-agent` defines the `Agent` trait, the inbound/outbound protocols (`AgentActor` and `AgentGuest`), colony vocabulary (`Recipient`, `AgentMail`, `TurnDone`, `AgentLifetime`, `AgentStatus`), and `agents!(...)`—reusing `AgentId`, `AgentSessionId`, `HeadRef`, `ProjectId`, and `StageId` directly from `aethereal-bloomery-journal` and `read_wasm_section` from `aethereal-bloomery-program`.
 - Single-agent crates stack `#[agent(label = "Watchdog", on = [HeadMoved], prompt = "...")]` directly above `#[actor(...)]` on one unified `impl` block—automatically injecting `with(aethereal_bloomery_agent::agent)`, generating `impl Agent`, and expanding `agents!(...)` (subsuming `aethereal_actor::guest!(...)`). Multi-agent crates pass `bundle = false` and write one crate-root `agents!(Watchdog, BuildMedic; helpers: ...);`.
-- Compiled agent `.wasm` modules embed a `bloomery.agents` WebAssembly custom section listing exported agent archetypes, labels, subscribed event `KindKey`s, default prompt metadata, and exported `#[tool]` schemas. The host cross-checks every declared agent against `aethereal.declared`.
+- Compiled agent `.wasm` modules embed a `bloomery.agents` WebAssembly custom section listing exported agent archetypes, labels, subscribed event `KindKey`s, and default prompt metadata. The host cross-checks every declared agent against `aethereal.declared` (and discovers live offered tools via `aethereal-tools` `ToolSheet` / `ProtocolRef<Tooling>`).
 - Deployed agent bundles live at Journal head `ACTIVE_AGENTS` (`agents/active`) as a content-addressed `AgentSet`:
 ```rust
 #[kind(name = "bloomery.agent_set")]
@@ -56,12 +56,12 @@ Agents can message themselves along three non-blocking paths (blocking `ask(self
 2. **LLM session -> own Rust actor:** calling `call_agent_tool(self, ...)` or `send_mail(self, ...)` routes back through `AgentBus` into the actor's mailbox so the LLM can update its own durable Rust struct state or leave itself a deferred note.
 3. **Rust actor -> own Rust actor:** standard Aethereal async `tell` or `agent::schedule_after(turn, delay_millis, token)` enqueues onto a subsequent turn with zero re-entrancy.
 
-### 2.4 Exported Agent `#[tool]` Handlers & Fixed LLM Colony Toolset
-- Any `#[agent]` may annotate typed actor `ask` handlers with `#[tool]` (with `Plain` request and reply types). Their schemas are embedded in `bloomery.agents` automatically.
-- **Rust actors** invoke them with full static typing via `turn.to(...).ask(...)`; pure Rust tools execute at `0` LLM tokens.
-- **LLM cortices** avoid dynamic tool-schema explosion by receiving one small, fixed set of colony tools through `AcpSessions` / `Mcp` (ADR-0070):
-  - `list_agents` / `describe_agent`: discover live agents in scope (by `AgentId`, hierarchy, or optional typed archetype role) and inspect their exported `#[tool]` schemas.
-  - `call_agent_tool`: invoke any exported `#[tool]` on a target `AgentId` (including `self`) and receive its structured result.
+### 2.4 Agent-Offered Tools (Reusing `aethereal-tools`) & Fixed LLM Colony Toolset
+- Agents reuse the existing **`aethereal-tools`** infrastructure (`#[tools]` / `#[tool]`, `#[derive(ToolSpec)]`, `ToolSheet`, `ProtocolRef<Tooling>`)—zero new tool macro or schema engine. Stacking `#[agent(...)]`, `#[tools]`, and `#[actor(...)]` on one unified `impl` block exposes `tool_sheets()` and injects the `Tooling` handler automatically, offering tools to `AgentBus` just like stages offer tools via `OfferStageTools`.
+- **Rust actors** invoke agent handlers with full static typing via `turn.to(...).ask(...)` or `Tooling`; pure Rust handlers execute at `0` LLM tokens.
+- **LLM cortices** avoid dynamic tool-schema explosion by receiving one small, fixed set of colony tools through `AcpSessions` / `Mcp` (ADR-0070, mirroring `list_stage_tools` / `call_stage_tool`):
+  - `list_agents` / `describe_agent`: discover live agents in scope (by `AgentId`, hierarchy, or optional typed archetype role) and inspect their offered `ToolSheet`s.
+  - `call_agent_tool`: invoke any offered `Tooling` tool on a target `AgentId` (including `self`) and receive its structured result.
   - `send_mail`: send async prose and/or typed data links to any `AgentId` or `Recipient::Human`.
   - `spawn_agent`: spawn an `Ephemeral` or `Persistent` child agent under the caller.
 - **Typed addressing:** Internal references strictly use typed `AgentId(u64)` and `Recipient` enums (never display names), so renaming an agent in the UI never breaks routing or tool calls.
@@ -92,6 +92,6 @@ Each agent has two distinct branch concepts:
 ## 3. Consequences
 
 - Mechanical watchers, debouncers, and verifiers run at `0` LLM tokens as hot-reloadable Rust actors and wake an LLM only when needed.
-- Zero bespoke MCP glue per agent: exporting `#[tool]` on an `#[agent]` serves both typed Rust callers and LLM cortices through one fixed colony toolset.
+- Zero bespoke tool macro or MCP glue: reusing `aethereal-tools` (`#[tools]` / `#[tool]` / `Tooling`) serves both typed Rust callers and LLM cortices through one fixed colony toolset.
 - Nearest-ancestor `codeBranch` inheritance eliminates "fork vs. template vs. version" configuration sprawl while guaranteeing monotonic, regression-free promotion.
 - Because `#[agent]` uses standard `&mut Turn<'_, Self>`, agent actors compose naturally with all existing Aethereal actors, timers, and services.

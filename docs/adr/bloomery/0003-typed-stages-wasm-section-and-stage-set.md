@@ -28,9 +28,9 @@ Every Bloomery Stage implements `aethereal_bloomery_stage::Stage` and specifies 
 The Rust `Input` type *is* the trigger—there is no separate TOML manifest or stringly-typed trigger list that can drift from the actor's implementation.
 
 ### 2.2 Stacked `#[stage(...)]` & `stages!(...)` Subsume `guest!(...)` and Emit `bloomery.stages`
-- **Single-stage crates** stack `#[stage(label = "Pong", supports_transport = true)]` (with optional `input = Type`, `probe_pin`, `supports_transport`, `helpers(...)`) directly above `#[actor(...)]` on one unified `impl` block—automatically injecting `with(aethereal_bloomery_stage::stage)`, generating `impl Stage`, and expanding `stages!(...)` (zero separate `impl Stage`, `stages!`, or `guest!` calls).
+- **Single-stage crates** stack `#[stage(label = "Pong")]` (with optional `input = Type`, `probe_pin`, `helpers(...)`) directly above `#[actor(...)]` on one unified `impl` block—automatically injecting `with(aethereal_bloomery_stage::stage)`, generating `impl Stage`, and expanding `stages!(...)` (zero separate `impl Stage`, `stages!`, or `guest!` calls).
 - **Multi-stage `.wasm` crates** pass `bundle = false` on each `#[stage(...)]` block and write one crate-root `stages!(CharacterViewer, SculptViewer; helpers: IchorRenderStage, Performer, Baker);`.
-- **Opt-in transport controls (`supports_transport: bool`, default `false`):** Only stages that explicitly declare `supports_transport = true` (animated scenes, playable games, live audio/physics sandboxes) display the contextual `Pause | Rec | +1 | +5 | +30` transport strip in their stage header. Static viewers, code editors, `Patch` stages, and `Inbox` stages omit transport controls cleanly (Bloomery ADR-0007).
+- **Opt-in playback controls (`StagePlayback` protocol via `aethereal.declared`):** `Pause` and `StepFrames` live on an optional `StagePlayback` message/protocol rather than forcing silent no-op defaults onto every stage. A stage that handles `StagePlayback` (games, animated scenes, audio/physics sandboxes) declares it automatically in `aethereal.declared`, and `Desk` renders the `Pause | Rec | +1 | +5 | +30` header controls automatically; static stages (`Code`, `Patch`, `Inbox`, `Sandbox`) simply omit the handler—zero boolean flag that can drift from actual behavior (Bloomery ADR-0007).
 
 Expanding `stages!(...)`:
 1. Generates `StageControl` and `Unpin` handlers for every listed stage.
@@ -65,4 +65,4 @@ Every open Stage tab owns its own `CorkBoard` pin (`PinName` per tab -> fresh `k
 - One uniform WASM custom-section architecture across all Bloomery guest primitives (`bloomery.programs`, `bloomery.views`, `bloomery.reactors`, `bloomery.stages`, and `bloomery.agents` in Bloomery ADR-0005).
 - Compiler-checked `KindKey`s and `KindName`s eliminate external manifest drift and `helper_kinds` blocklists.
 - Clean unsharded per-tab actor state with transparent GPU shader/pipeline sharing in `Renderer`.
-- Opt-in `supports_transport` keeps non-animated stages free of dead playback chrome.
+- Opt-in `StagePlayback` verified via `aethereal.declared` keeps non-animated stages free of dead playback chrome with zero redundant boolean flags.
