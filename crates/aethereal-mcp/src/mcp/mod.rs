@@ -11,8 +11,8 @@ use aethereal_http::Status;
 use aethereal_http::stack::{FromStack, Gathered, Request, Response};
 use aethereal_substrate::Bootstrap;
 use aethereal_tools::{
-    Call, Called, Caller, HeldTool, Holder, Offer, OfferScoped, Offered, Output, ScopedTables, Table, ToolScope,
-    ToolSheet, Withdraw, WithdrawScoped,
+    Call, Called, Caller, HeldTool, Holder, Offer, OfferScoped, Offered, Output, ReplaceOffer, ReplaceOfferScoped,
+    ScopedTables, Table, ToolScope, ToolSheet, Withdraw, WithdrawScoped,
 };
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -185,6 +185,36 @@ impl Mcp {
         self.scoped.withdraw(withdraw.scope, &withdraw.tool, withdraw.worker);
 
         Ok(())
+    }
+
+    /// Replaces every tool `worker` holds in the global table with `tools`, all or none, when they fit beside every
+    /// table's tools.
+    #[request]
+    fn replace_offer(&mut self, offer: ReplaceOffer, turn: &mut Turn<'_, Self>) -> Result<Offered, Fault> {
+        let ReplaceOffer { tools, worker } = offer;
+        let is_non_empty = !tools.is_empty();
+        let room = self.room_beside(self.table.len());
+        let offered = self.table.replace(tools, worker, room);
+        if offered == Offered::Yes && is_non_empty {
+            turn.watch(worker);
+        }
+
+        Ok(offered)
+    }
+
+    /// Replaces every tool `worker` holds in `scope`'s table with `tools`, all or none, when they fit beside every
+    /// table's tools; a scope left with none is dropped.
+    #[request]
+    fn replace_offer_scoped(&mut self, offer: ReplaceOfferScoped, turn: &mut Turn<'_, Self>) -> Result<Offered, Fault> {
+        let ReplaceOfferScoped { scope, tools, worker } = offer;
+        let is_non_empty = !tools.is_empty();
+        let room = self.room_beside(self.scoped.table(scope).map_or(0, Table::len));
+        let offered = self.scoped.replace(scope, tools, worker, room);
+        if offered == Offered::Yes && is_non_empty {
+            turn.watch(worker);
+        }
+
+        Ok(offered)
     }
 
     #[answer]

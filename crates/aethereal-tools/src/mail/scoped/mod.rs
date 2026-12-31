@@ -67,6 +67,23 @@ impl ScopedTables {
         offered
     }
 
+    /// Replaces every tool `worker` holds in `scope`'s table with `sheets`, all or none, with `room` the most tools
+    /// that table may hold, and says which. When a sheet is refused or the replacement would exceed `room`, every tool
+    /// `worker` held in `scope` before stays. A scope left with no tools is not kept.
+    pub fn replace(
+        &mut self,
+        scope: ToolScope,
+        sheets: Vec<ToolSheet>,
+        worker: ProtocolRef<Tooling>,
+        room: usize,
+    ) -> Offered {
+        let owned = self.scopes.entry(scope.owner).or_default();
+        let offered = owned.entry(scope.name).or_default().replace(sheets, worker, room);
+        self.prune(scope);
+
+        offered
+    }
+
     /// Stops holding the tool named `name` in `scope`, when `worker` holds it there; a scope left with none is dropped.
     pub fn withdraw(&mut self, scope: ToolScope, name: &str, worker: ProtocolRef<Tooling>) {
         let Some(table) = self.scopes.get_mut(&scope.owner).and_then(|owned| owned.get_mut(&scope.name)) else {

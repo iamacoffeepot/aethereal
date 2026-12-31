@@ -24,6 +24,7 @@ pub use response::{DEFAULT_DECODE_BUDGET_BYTES, ToolError, ToolResponse};
 pub use scoped::{ScopedTables, ToolScope};
 pub use table::{HeldOutput, HeldTool, Table};
 pub use tooling::{
-    Call, Called, Caller, Offer, OfferScoped, Offered, ToolFlag, ToolSheet, Tooling, Typed, Withdraw, WithdrawScoped,
+    Call, Called, Caller, Offer, OfferScoped, Offered, ReplaceOffer, ReplaceOfferScoped, ToolFlag, ToolSheet, Tooling,
+    Typed, Withdraw, WithdrawScoped,
 };
 pub use tools::{CallTool, Forwarding, ListTools, Sheets, Subscribe, Tools, ToolsSettings};

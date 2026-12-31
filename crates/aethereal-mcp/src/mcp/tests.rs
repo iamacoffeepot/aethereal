@@ -8,7 +8,8 @@ use aethereal_data::{FixedStr, Plain, Schema, SchemaNodes, Str, fixed, text};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_tools::{
-    Call, Called, Caller, Offer, OfferScoped, Offered, Output, ToolScope, ToolSheet, Tooling, Withdraw, WithdrawScoped,
+    Call, Called, Caller, Offer, OfferScoped, Offered, Output, ReplaceOffer, ReplaceOfferScoped, ToolScope, ToolSheet,
+    Tooling, Withdraw, WithdrawScoped,
 };
 use std::num::NonZeroUsize;
 
@@ -114,6 +115,31 @@ fn offer(
     let offering = harness.ask(mcp, &Offer { tools, worker })?;
 
     harness.answer(offering)
+}
+
+/// What `mcp` answered replacing `worker`'s tools in its global table with `tools`.
+fn replace_offer(
+    harness: &mut Harness<Bench>,
+    mcp: ActorRef<Mcp>,
+    tools: Vec<ToolSheet>,
+    worker: ProtocolRef<Tooling>,
+) -> Result<Answered<Offered>, Unheard> {
+    let replacing = harness.ask(mcp, &ReplaceOffer { tools, worker })?;
+
+    harness.answer(replacing)
+}
+
+/// What `mcp` answered replacing `worker`'s tools in `scope` with `tools`.
+fn replace_offer_scoped(
+    harness: &mut Harness<Bench>,
+    mcp: ActorRef<Mcp>,
+    scope: ToolScope,
+    tools: Vec<ToolSheet>,
+    worker: ProtocolRef<Tooling>,
+) -> Result<Answered<Offered>, Unheard> {
+    let replacing = harness.ask(mcp, &ReplaceOfferScoped { scope, tools, worker })?;
+
+    harness.answer(replacing)
 }
 
 /// The names of the tools `caller` sees in `mcp`.
@@ -242,5 +268,57 @@ fn a_worker_that_ends_takes_its_tools_from_every_table_and_its_emptied_scopes_wi
     assert!(!is_kept(&mut harness, mcp, one)?);
     assert_eq!(seen(&mut harness, mcp, Caller::Owner)?, vec![text!("kept")]);
     assert_eq!(seen(&mut harness, mcp, of(two))?, vec![text!("kept")]);
+    Ok(())
+}
+
+#[test]
+fn replace_offer_and_replace_offer_scoped_swap_within_shared_room_and_prune_when_empty() -> Result<(), Unheard> {
+    // Catches `Mcp` failing to account for net room across global and scoped tables during replacement, corrupting
+    // existing tools on refusal, or retaining an emptied scope after `ReplaceOfferScoped` with no tools.
+    let (mut harness, mcp) = held(McpSettings { most_tools: 3, ..McpSettings::default() })?;
+    let worker = harness.protocol::<Tooling>();
+    let one = scope(&mut harness, fixed!("one"))?;
+
+    assert_eq!(replace_offer(&mut harness, mcp, vec![sheet("g1"), sheet("g2")], worker)?, YES);
+    assert_eq!(replace_offer_scoped(&mut harness, mcp, one, vec![sheet("s1")], worker)?, YES);
+
+    assert_eq!(replace_offer(&mut harness, mcp, vec![sheet("g1"), sheet("g3")], worker)?, YES);
+    assert_eq!(seen(&mut harness, mcp, Caller::Owner)?, vec![text!("g1"), text!("g3")]);
+
+    assert_eq!(
+        replace_offer_scoped(&mut harness, mcp, one, vec![sheet("s1"), sheet("s2")], worker)?,
+        Answered::Yes(Offered::Full)
+    );
+    assert_eq!(seen(&mut harness, mcp, of(one))?, vec![text!("s1")]);
+
+    assert_eq!(replace_offer_scoped(&mut harness, mcp, one, Vec::new(), worker)?, YES);
+    assert!(!is_kept(&mut harness, mcp, one)?);
+    assert_eq!(seen(&mut harness, mcp, of(one))?, Vec::<Str>::new());
+    assert_eq!(replace_offer(&mut harness, mcp, vec![sheet("g1"), sheet("g3"), sheet("g4")], worker)?, YES);
+    assert_eq!(seen(&mut harness, mcp, Caller::Owner)?, vec![text!("g1"), text!("g3"), text!("g4")]);
+
+    Ok(())
+}
+
+#[test]
+fn ending_worker_after_replace_offer_and_replace_offer_scoped_drops_its_tools() -> Result<(), Unheard> {
+    // Catches `Mcp` forgetting to watch a worker whose global or scoped tools arrived via `ReplaceOffer` or
+    // `ReplaceOfferScoped`.
+    let (mut harness, mcp) = held(McpSettings::default())?;
+    let (quitter, stays) = (harness.root::<Quitter>(), harness.protocol::<Tooling>());
+    let quits = quitter.protocol::<Tooling>();
+    let one = scope(&mut harness, fixed!("one"))?;
+
+    assert_eq!(replace_offer(&mut harness, mcp, vec![sheet("gone")], quits)?, YES);
+    assert_eq!(replace_offer(&mut harness, mcp, vec![sheet("kept")], stays)?, YES);
+    assert_eq!(replace_offer_scoped(&mut harness, mcp, one, vec![sheet("gone")], quits)?, YES);
+
+    harness.tell(quitter, &Quit)?;
+    harness.settle();
+
+    assert!(!is_kept(&mut harness, mcp, one)?);
+    assert_eq!(seen(&mut harness, mcp, Caller::Owner)?, vec![text!("kept")]);
+    assert_eq!(seen(&mut harness, mcp, of(one))?, Vec::<Str>::new());
+
     Ok(())
 }
