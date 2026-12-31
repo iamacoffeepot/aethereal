@@ -2,7 +2,10 @@
 
 use super::picking::{EntrySource, InPass, Picking, Stacks};
 use super::placing::{Dispatching, Drawing, Joined, Length, Placement, Running};
-use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by, settle_undrawn_frames, take_live_frames};
+use super::readback::{
+    FrameTiming, Named, PendingTarget, Reading, copy_frame, copy_region, owed_by, settle_undrawn_frames,
+    take_live_frames,
+};
 use super::resources::PickingGroup;
 use super::text::{PlacedText, TextJoined};
 use super::walk::{ReadGroup, Step, TargetEnd, Walk};
@@ -10,13 +13,15 @@ use super::watching::Watch;
 use super::{Kept, Renderer};
 use crate::dispatch::{DispatchId, DispatchRan, Runs, Unrun};
 use crate::effect::Read;
-use crate::frame::{Attachment, DepthUse, Frame, Load, PassPicking, Size, Target};
+use crate::frame::{Attachment, DepthUse, Frame, Load, PassPicking, Size, Target, TargetKind};
 use crate::host::check::draw_list::{Cut, Listed, Picks, Walking, Within};
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
 
 use crate::host::check::stats::{self, Ran, Tally};
-use crate::readback::{Pixels, ReadRefused};
+use crate::mapping::Mapping;
+use crate::readback::{Pixels, ReadRefused, Region, TargetPixels};
+use crate::shape::Samples;
 use crate::stats::{FrameBudget, FrameDrawing, GpuTimes};
 
 use crate::surface::Present;
@@ -83,8 +88,20 @@ impl Renderer {
         let frame_timing = self.prepare_timings(&device, kept, &views, render.elapsed_nanos);
         let empty_timings = matches!(frame_timing, FrameTiming::Empty);
         let mut tally = self.watch.tally();
-        let (once, stacks, past) =
-            kept.run_all(&mut encoder, (&device, &queue), &views, frame_timing.passes(), &mut tally);
+        let (mut inline_captures, mut captured_targets, mut refused_targets) =
+            kept.prepare_inline_targets(&device, &mut encoder, &views);
+        let (once, stacks, past) = kept.run_all_capturing(
+            &mut encoder,
+            (&device, &queue),
+            &views,
+            frame_timing.passes(),
+            &mut tally,
+            &mut inline_captures,
+            &mut captured_targets,
+        );
+        for uncaptured in inline_captures {
+            refused_targets.push((uncaptured.read, ReadRefused::Target));
+        }
         kept.keep_last(&device, &mut encoder, &frames);
         let copied: Vec<_> = frames
             .iter()
@@ -122,6 +139,11 @@ impl Renderer {
                 Err(why) => refused.extend(owed.into_iter().map(|held| (held, why))),
             }
         }
+        for CapturedTarget { read, reading } in captured_targets {
+            let mapping = Mapping::new(read, reading.buffer().clone());
+            kept.reads.insert(read, reading);
+            mappings.push(mapping);
+        }
         for stacks in stacks {
             let (_, mapping) = kept.reading(Reading::Picks(stacks));
             mappings.push(mapping);
@@ -140,6 +162,11 @@ impl Renderer {
         }
         for (held, why) in refused {
             turn.answer(held, &Pixels::Refused(why))?;
+        }
+        for (read, why) in refused_targets {
+            for held in owed_by(&mut self.owed.targets, read) {
+                turn.answer(held, &TargetPixels::Refused(why))?;
+            }
         }
         if empty_timings {
             self.tell_empty_timings(turn, render.elapsed_nanos)?;
@@ -182,6 +209,7 @@ impl Renderer {
             || kept.has_active_dispatches()
             || kept.has_pending_probes(frames)
             || !self.owed.frames.is_empty()
+            || kept.has_runnable_pending_targets(frames)
             || !self.owed.timings.is_empty()
             || frames.iter().any(|(window, frame)| {
                 kept.window_needs_draw(*window, Size { width: frame.width(), height: frame.height() })
@@ -201,6 +229,7 @@ impl Renderer {
             && !kept.has_active_dispatches()
             && !kept.has_pending_probes(frames)
             && self.owed.frames.is_empty()
+            && !kept.has_runnable_pending_targets(frames)
             && (self.owed.timings.is_empty() || empty_timings)
             && kept.all_shown_drawn(frames)
         {
@@ -308,26 +337,110 @@ pub(super) fn log_held(turn: &mut Turn<'_, Renderer>, held: &[u64]) {
 }
 
 impl Kept {
+    /// Whether any queued inline target capture belongs to a frame that will execute in this `Render` cycle.
+    fn has_runnable_pending_targets(&self, frames: &[(WindowId, wgpu::Texture)]) -> bool {
+        self.pending_targets.iter().any(|pending| match pending.frame {
+            Frame::Main(window) => frames.iter().any(|(shown, _)| *shown == window),
+            Frame::Texture(id) | Frame::Compute(id) => self.frames.get(id.id).is_some_and(|walk| !walk.is_paused()),
+        })
+    }
+
+    /// Matches queued inline `ReadFrameTarget` requests against frames running in this `Render` cycle, keeping
+    /// requests for paused or unhanded frames queued for a later cycle and refusing requests whose frame or target
+    /// vanished.
+    fn prepare_inline_targets(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        views: &[(WindowId, wgpu::TextureView)],
+    ) -> (Vec<InlineTargetCapture>, Vec<CapturedTarget>, Vec<(u64, ReadRefused)>) {
+        if self.pending_targets.is_empty() {
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        let mut scheduled = Vec::new();
+        let mut immediate = Vec::new();
+        let mut refused = Vec::new();
+        let mut deferred = Vec::new();
+        for pending in mem::take(&mut self.pending_targets) {
+            let PendingTarget { read, frame, target, region } = pending;
+            let Some(walk) = self.walk(frame) else {
+                refused.push((read, ReadRefused::Frame));
+                continue;
+            };
+            let runs_now = match frame {
+                Frame::Main(window) => views.iter().any(|(shown, _)| *shown == window),
+                Frame::Texture(_) | Frame::Compute(_) => walk.should_run(),
+            };
+            if !runs_now {
+                deferred.push(pending);
+                continue;
+            }
+            let Some((spec, texture, _)) = walk.copied(target) else {
+                refused.push((read, ReadRefused::Target));
+                continue;
+            };
+            if spec.samples == Samples::Four && spec.is_depth() {
+                refused.push((read, ReadRefused::Multisampled));
+                continue;
+            }
+            let Some(scaled) = region.scaled(walk.size(), spec.scale) else {
+                refused.push((read, ReadRefused::Outside));
+                continue;
+            };
+            match walk.capture_pass(target) {
+                Some(capture_pass) => {
+                    scheduled.push(InlineTargetCapture {
+                        read,
+                        frame,
+                        target,
+                        capture_pass,
+                        kind: spec.kind,
+                        region: scaled,
+                    });
+                }
+                None => {
+                    let reading = copy_region(device, encoder, texture, scaled, spec.kind);
+                    immediate.push(CapturedTarget { read, reading });
+                }
+            }
+        }
+        self.pending_targets = deferred;
+
+        (scheduled, immediate, refused)
+    }
+
     /// Records the frame `issued` on `encoder`: each of its passes begun in order, and what it does recorded in it, each
     /// pass writing its timestamps to `stamps` when the frames are timed, each draw as the walk issued it, binding the
     /// picking step through `stepped`. Each draw is counted into `tally`. Answers the ids of the dispatches that run
     /// once that it recorded.
-    pub(super) fn run(
+    #[allow(clippy::too_many_arguments)]
+    fn run(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         issued: FrameIssued<'_>,
         stamps: Option<u32>,
         (tally, stepped): (&mut Tally, &wgpu::BindGroup),
+        captures: &mut Vec<InlineTargetCapture>,
+        captured: &mut Vec<CapturedTarget>,
     ) -> Vec<u64> {
         let FrameIssued { frame, walk, end, first, steps } = issued;
         let mut once = Vec::new();
-        for ((at, (pass, step)), draws) in (first..).zip(walk.steps()).zip(steps) {
+        for (step_index, ((at, (pass, step)), draws)) in (first..).zip(walk.steps()).zip(steps).enumerate() {
             let single_effect;
-            let (into, depth): (&[Attachment], DepthUse) = match step {
-                Step::Draw { into, depth, .. } => (into.as_slice(), *depth),
+            let single_store = [wgpu::StoreOp::Store];
+            let (into, colour_stores, depth, mut depth_store): (
+                &[Attachment],
+                &[wgpu::StoreOp],
+                DepthUse,
+                wgpu::StoreOp,
+            ) = match step {
+                Step::Draw { into, colour_stores, depth, depth_store, .. } => {
+                    (into.as_slice(), colour_stores.as_slice(), *depth, *depth_store)
+                }
                 Step::Effect { effect, .. } => {
                     single_effect = [Attachment { target: effect.into, load: effect.load }];
-                    (&single_effect, DepthUse::Off)
+                    (&single_effect, &single_store, DepthUse::Off, wgpu::StoreOp::Store)
                 }
                 Step::Compute { reads, read } => {
                     let joined = self.computed((frame, pass), reads);
@@ -345,11 +458,19 @@ impl Kept {
                     continue;
                 }
             };
-            // A target of four samples is drawn into as its four, kept for a later pass that draws over them, and
-            // resolved as the pass ends into the one a later pass reads.
+            if let DepthUse::Write(Target::Texture(target)) | DepthUse::Test(Target::Texture(target)) = depth {
+                let needs_capture = captures.iter().any(|capture| {
+                    capture.frame == frame && capture.capture_pass == step_index && capture.target == target
+                });
+                if needs_capture {
+                    depth_store = wgpu::StoreOp::Store;
+                }
+            }
+            // A target of four samples is drawn into as its four, discarding its sample buffer when no later pass
+            // keeps it, and resolved as the pass ends into the single-sample texture a later pass reads.
             let mut colours = Vec::with_capacity(into.len());
             let mut compute_end = false;
-            for attachment in into {
+            for (attachment, &store) in into.iter().zip(colour_stores) {
                 let (view, resolve_target) = match (attachment.target, end) {
                     (Target::End, TargetEnd::View(view)) => (view, None),
                     (Target::End, TargetEnd::Compute) => {
@@ -367,13 +488,13 @@ impl Kept {
                     view,
                     depth_slice: None,
                     resolve_target,
-                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load, store },
                 }));
             }
             if compute_end {
                 continue;
             }
-            let depth_ops = |load| Some(wgpu::Operations { load, store: wgpu::StoreOp::Store });
+            let depth_ops = |load| Some(wgpu::Operations { load, store: depth_store });
             let depth = match depth {
                 DepthUse::Off => None,
                 DepthUse::Write(target) | DepthUse::Test(target) => {
@@ -390,24 +511,37 @@ impl Kept {
                     Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: depth_ops(load), stencil_ops: None })
                 }
             };
-            let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &colours,
-                depth_stencil_attachment: depth,
-                timestamp_writes: stamps.and_then(|passes| self.stamps.writes(at, passes)),
-                ..Default::default()
-            });
-            match step {
-                Step::Draw { read, depth, .. } => self.draw(&mut recording, draws, (*depth, read), (tally, stepped)),
-                Step::Effect { effect, .. } => {
-                    recording.set_pipeline(&effect.pipeline);
-                    recording.set_bind_group(0, &effect.read.group, &[]);
-                    for (group, bound) in effect.groups.each() {
-                        recording.set_bind_group(group, bound, &[]);
+            {
+                let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &colours,
+                    depth_stencil_attachment: depth,
+                    timestamp_writes: stamps.and_then(|passes| self.stamps.writes(at, passes)),
+                    ..Default::default()
+                });
+                match step {
+                    Step::Draw { read, depth, .. } => {
+                        self.draw(&mut recording, draws, (*depth, read), (tally, stepped))
                     }
-                    recording.draw(0..3, 0..1);
-                    tally.draw(1);
+                    Step::Effect { effect, .. } => {
+                        recording.set_pipeline(&effect.pipeline);
+                        recording.set_bind_group(0, &effect.read.group, &[]);
+                        for (group, bound) in effect.groups.each() {
+                            recording.set_bind_group(group, bound, &[]);
+                        }
+                        recording.draw(0..3, 0..1);
+                        tally.draw(1);
+                    }
+                    Step::Compute { .. } => {}
                 }
-                Step::Compute { .. } => {}
+            }
+            if !captures.is_empty() {
+                for capture in
+                    captures.extract_if(.., |capture| capture.frame == frame && capture.capture_pass == step_index)
+                {
+                    let texture = walk.target(capture.target).read().texture();
+                    let reading = copy_region(device, encoder, texture, capture.region, capture.kind);
+                    captured.push(CapturedTarget { read: capture.read, reading });
+                }
             }
         }
 
@@ -476,6 +610,7 @@ impl Kept {
     /// any draw is recorded, so each draw binds a record the buffer holds. Answers the ids of the dispatches that run
     /// once that it recorded, which run once these commands are submitted, each probed window's stacks copied on
     /// `encoder` to read back, and how many draws were refused, past the most calls a buffer holds.
+    #[cfg(test)]
     pub(super) fn run_all(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -484,6 +619,23 @@ impl Kept {
         stamps: Option<u32>,
         tally: &mut Tally,
     ) -> (Vec<u64>, Vec<Stacks>, usize) {
+        let mut captures = Vec::new();
+        let mut captured = Vec::new();
+
+        self.run_all_capturing(encoder, gpu, windows, stamps, tally, &mut captures, &mut captured)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_all_capturing(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        gpu: (&wgpu::Device, &wgpu::Queue),
+        windows: &[(WindowId, wgpu::TextureView)],
+        stamps: Option<u32>,
+        tally: &mut Tally,
+        captures: &mut Vec<InlineTargetCapture>,
+        captured: &mut Vec<CapturedTarget>,
+    ) -> (Vec<u64>, Vec<Stacks>, usize) {
         let (device, queue) = gpu;
         let mut picking = self.picking(queue, windows);
         let issued = self.issue_all(windows, &mut picking);
@@ -491,7 +643,7 @@ impl Kept {
         let mut once = Vec::new();
         for frame in issued {
             let stepped = recorded.group(frame.frame);
-            once.extend(self.run(encoder, frame, stamps, (tally, stepped)));
+            once.extend(self.run(device, encoder, frame, stamps, (tally, stepped), captures, captured));
         }
 
         let past = recorded.past();
@@ -864,6 +1016,23 @@ pub(super) struct IssuedDraw<'a> {
     drawable: Drawable<'a>,
     scissor: [u32; 4],
     offset: u32,
+}
+
+/// A queued `ReadFrameTarget` request matched to a running frame and pass for inline capture before its physical slot
+/// is overwritten or its unread depth store is discarded (ADR-0048).
+struct InlineTargetCapture {
+    read: u64,
+    frame: Frame,
+    target: u32,
+    capture_pass: usize,
+    kind: TargetKind,
+    region: Region,
+}
+
+/// A completed inline target copy recorded during `run_all_capturing`, paired with its read id.
+struct CapturedTarget {
+    read: u64,
+    reading: Reading,
 }
 
 /// A frame of a `Render` as the walk issued it, before any of it is recorded: the frame, its walk, the view it ends

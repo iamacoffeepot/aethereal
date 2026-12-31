@@ -4,7 +4,7 @@ use super::frames::{Last, Shown};
 use super::picking::Stacks;
 use super::resources::TextureKind;
 use super::{Kept, Renderer};
-use crate::frame::TargetKind;
+use crate::frame::{Frame, TargetKind};
 use crate::host::check::readback::{self, Copied, Order};
 use crate::inspect::{InspectPixel, Inspected};
 use crate::mapping::{Mapped, Mapping};
@@ -22,6 +22,15 @@ use aethereal_window::{Window, WindowId};
 use core::mem;
 
 pub(super) use crate::state::{FrameWait, Owed, OwedFrame};
+
+/// A `ReadFrameTarget` request queued in `Kept` for inline capture during the next `Render` cycle (ADR-0048).
+#[derive(Clone, Copy)]
+pub struct PendingTarget {
+    pub read: u64,
+    pub frame: Frame,
+    pub target: u32,
+    pub region: Region,
+}
 
 /// Whether `held`'s ADR-0041 deadline has already passed at `now`.
 pub(super) fn is_expired(held: &Held<Pixels>, now: Time) -> bool {
@@ -189,8 +198,9 @@ impl Renderer {
         Ok(Reply::Later(later))
     }
 
-    /// Copies the region asked of the frame's target now, as the last `Render` left it, and answers it once the chassis
-    /// has mapped the copy (ADR-0048).
+    /// Copies the region asked of the frame's target now when its physical slot holds the last `Render`'s contents, or
+    /// queues an inline capture right after its last writing pass on the next `Render` cycle when its slot is reused
+    /// by a later pass or its unread depth store is discarded on normal frames (ADR-0048).
     pub(crate) fn handle_read_frame_target(
         &mut self,
         read: ReadFrameTarget,
@@ -200,14 +210,27 @@ impl Renderer {
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
         let kept = turn.open(&mut self.kept)?;
         let ReadFrameTarget { frame, target, region } = read;
-        let refused = kept.copyable(frame, target, region);
-        let (kind, region, texture) = match refused {
+        let copyable = match kept.copyable(frame, target, region) {
             Ok(copied) => copied,
             Err(why) => return Ok(Reply::Now(TargetPixels::Refused(why))),
         };
+        if !copyable.preserved {
+            if let Frame::Main(window) = frame {
+                if kept.windowed(window).is_some_and(|windowed| windowed.shown == Shown::Hidden) {
+                    return Ok(Reply::Now(TargetPixels::Refused(ReadRefused::Unshown)));
+                }
+            }
+            let read = kept.ids.next();
+            kept.pending_targets.push(PendingTarget { read, frame, target, region });
+            kept.mark_frame_dirty(frame);
+            kept.mark_dirty();
+            let (held, later) = turn.hold();
+            self.owed.targets.push((read, held));
+            return Ok(Reply::Later(later));
+        }
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let reading = copy_region(&device, &mut encoder, &texture, region, kind);
+        let reading = copy_region(&device, &mut encoder, &copyable.texture, copyable.region, copyable.kind);
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();
@@ -215,6 +238,26 @@ impl Renderer {
         turn.open(&mut self.mapping)?.push(mapping);
 
         Ok(Reply::Later(later))
+    }
+
+    /// Refuses any queued inline target capture whose frame has been released or closed.
+    pub fn refuse_gone_pending_targets(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let kept = turn.open(&mut self.kept)?;
+        if kept.pending_targets.is_empty() {
+            return Ok(());
+        }
+        let gone_reads: Vec<u64> = kept
+            .pending_targets
+            .extract_if(.., |pending| super::frames::walk_in(&kept.windows, &kept.frames, pending.frame).is_none())
+            .map(|pending| pending.read)
+            .collect();
+        for read in gone_reads {
+            for held in owed_by(&mut self.owed.targets, read) {
+                turn.answer(held, &TargetPixels::Refused(ReadRefused::Frame))?;
+            }
+        }
+
+        Ok(())
     }
 
     pub(crate) fn handle_read_storage(
@@ -374,6 +417,11 @@ pub(super) fn take_inspects_by_window(
     window: WindowId,
 ) -> Vec<Held<Inspected>> {
     owed.extract_if(.., |(owed_window, _, _)| *owed_window == window).map(|(_, _, held)| held).collect()
+}
+
+/// Takes the read id of every queued inline target capture waiting on `window`'s main frame.
+pub fn take_pending_target_reads_by_window(pending: &mut Vec<PendingTarget>, window: WindowId) -> Vec<u64> {
+    pending.extract_if(.., |entry| entry.frame == Frame::Main(window)).map(|entry| entry.read).collect()
 }
 
 /// What `read` makes of the bytes of `buffer`, which the chassis has mapped, before it is unmapped: none when the GPU

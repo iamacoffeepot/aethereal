@@ -8,6 +8,7 @@ mod marks;
 mod picking;
 mod pipelines;
 mod placing;
+mod plan;
 mod readback;
 mod render;
 mod resources;
@@ -52,7 +53,7 @@ use frames::{Main, effectless};
 use pipelines::STORAGE_USAGE;
 use pipelines::read_layout;
 use placing::{Dispatching, Placement};
-use readback::{Owed, Reading};
+use readback::{Owed, PendingTarget, Reading};
 #[cfg(test)]
 use readback::{copy_frame, copy_texture, mapped_bytes};
 #[cfg(test)]
@@ -102,6 +103,7 @@ pub struct Kept {
     dispatches: Made<Dispatching>,
     lists: Lists,
     reads: HashMap<u64, Reading>,
+    pending_targets: Vec<PendingTarget>,
     samplers: HashMap<SamplerKey, wgpu::Sampler>,
     pipelines: cache::PipelineCache,
     frames: Weighed<Walk>,
@@ -221,6 +223,7 @@ impl Renderer {
         log_held(turn, &held);
         // What the ended actor made to run once went with all it made, and no one is left to tell.
         self.untell_gone(turn)?;
+        self.refuse_gone_pending_targets(turn)?;
 
         self.tell_unjoined(turn)
     }
@@ -271,6 +274,7 @@ impl Kept {
             dispatches: Made::default(),
             lists: Lists::new(roots),
             reads: HashMap::new(),
+            pending_targets: Vec::new(),
             samplers: HashMap::new(),
             pipelines: cache::PipelineCache::default(),
             frames: Weighed::default(),
@@ -341,6 +345,13 @@ impl Kept {
                 walk.mark_dirty();
             }
         });
+    }
+
+    /// Marks `frame` dirty when it is an offscreen frame so pure-uniform frames re-run for an inline target capture.
+    pub fn mark_frame_dirty(&mut self, frame: crate::frame::Frame) {
+        if let Some(id) = frame.offscreen_id() {
+            self.frames.change(id, Walk::mark_dirty);
+        }
     }
 
     /// Marks every offscreen frame dirty so an explicit `TimeFrame` ask records all offscreen passes.
