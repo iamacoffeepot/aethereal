@@ -58,8 +58,11 @@ const CARET_WIDTH: f32 = 1.0;
 /// How strong its selection is, of its style's colour's alpha.
 const SELECTION_STRENGTH: f32 = 0.3;
 
-/// How strong its placeholder text is, of its style's colour's alpha.
+/// How strong its placeholder text is, of its style's colour's alpha, on dark backgrounds (light ink).
 const PLACEHOLDER_STRENGTH: f32 = 0.45;
+
+/// Linear-light alpha multiplier for dark-ink placeholders on light backgrounds so blended sRGB contrast stays >= 5:1.
+const LIGHT_GROUND_PLACEHOLDER_STRENGTH: f32 = 0.85;
 
 /// Stateless periodic blink cycle for a focused idle caret (`1060 ms` period).
 const CARET_BLINK_CYCLE: Cycle = Cycle::new(1060);
@@ -431,7 +434,14 @@ impl<E: Event> Widget for TextInput<E> {
         }
         let show_placeholder = written.is_empty() && !self.placeholder.is_empty();
         let (shown_text, ink) = if show_placeholder {
-            let muted = Colour { alpha: set.colour.alpha * PLACEHOLDER_STRENGTH, ..set.colour };
+            let luminance =
+                0.0722_f32.mul_add(set.colour.blue, 0.2126_f32.mul_add(set.colour.red, 0.7152 * set.colour.green));
+            let strength = if luminance < 0.2 {
+                LIGHT_GROUND_PLACEHOLDER_STRENGTH
+            } else {
+                PLACEHOLDER_STRENGTH
+            };
+            let muted = Colour { alpha: set.colour.alpha * strength, ..set.colour };
             (self.placeholder.clone(), muted)
         } else {
             (Str::from_owned(written), set.colour)

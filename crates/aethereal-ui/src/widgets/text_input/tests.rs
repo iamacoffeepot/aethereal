@@ -609,3 +609,31 @@ fn read_only_text_input_allows_selection_and_copy_while_blocking_edits() {
     assert_eq!(typing.editing.composing, Composing::Closed);
     assert_eq!(typing.input.text, "secret-token");
 }
+
+#[test]
+fn dark_ink_placeholder_preserves_contrast_on_light_ground() {
+    let fonts = fonts();
+    let mut texts = Texts::default();
+    let mut measuring = fonts.measuring(&mut texts, 1.0);
+    let mut pieces = Vec::new();
+    let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::No, Lit::No);
+    let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 24.0));
+    let laid = Laid { rect, content: rect, clip: rect, extent: Vec2::ZERO, bar: Span::WHOLE, scale: 1.0 };
+    let mut light_ground_style = style();
+    light_ground_style.colour = aethereal_render::text::Colour::opaque(0.08, 0.07, 0.06);
+    let empty = TextInput::new("", Ev::Changed).placeholder(Str::from_static("Ask anything..."));
+    empty.draw(&Editing::default(), &light_ground_style, &laid, &mut draws);
+    let runs = pieces
+        .into_iter()
+        .find_map(|piece| match piece {
+            Piece::Text(draw) => Some(draw.runs),
+            _ => None,
+        })
+        .expect("placeholder draw emitted");
+    assert_eq!(runs.len(), 1);
+    assert!(
+        runs[0].colour.alpha >= 0.80,
+        "dark ink on light ground must stay legible instead of washing out: {:?}",
+        runs[0].colour
+    );
+}

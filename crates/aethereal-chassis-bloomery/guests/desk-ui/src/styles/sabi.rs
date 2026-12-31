@@ -311,6 +311,18 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
+    /// Content-sized segmented control track for inline headers (`Rendered | Plain`) so it never pushes siblings off-screen.
+    pub file_stage_segment_bar(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        padding: xy(2, 2),
+        gap: xy(2, 0),
+        radius: 6.0,
+        background: palette.sidebar_bg,
+        border: border(1, palette.deck_rim),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
     /// Compact wrapping segmented control track.
     pub segment_bar(theme: WorkbenchTheme) {
         let palette = chrome(theme);

@@ -564,7 +564,7 @@ fn washi_chrome() -> ChromePalette {
     let plum = STAMP_PLUM;
     let forged_iron = rgb(58, 52, 48);
     ChromePalette {
-        sidebar_bg: rgb(247, 243, 237),
+        sidebar_bg: rgb(248, 244, 238),
         sidebar_rim: rgb(218, 210, 200),
         header_bg: rgb(242, 236, 228),
         header_rim: rgb(218, 210, 200),
@@ -579,7 +579,7 @@ fn washi_chrome() -> ChromePalette {
         ink_primary: rgb(14, 12, 16),
         ink_secondary: rgb(46, 40, 36),
         ink_muted: rgb(78, 70, 64),
-        text_placeholder: rgb(112, 104, 95),
+        text_placeholder: rgb(88, 80, 72),
         disabled_ink: rgb(134, 126, 117),
         btn_bg: rgb(252, 248, 243),
         btn_border: control_border,
@@ -627,7 +627,7 @@ fn washi_chrome() -> ChromePalette {
         pill_border: control_border,
         swatch_ring: rgb(20, 16, 19),
         scroll_thumb: rgb(146, 136, 126),
-        drawer_bg: rgb(242, 236, 228),
+        drawer_bg: rgb(248, 244, 238),
         popup_bg: rgb(255, 253, 250),
         popup_border: rgb(166, 155, 144),
         drawer_card_bg: rgb(252, 248, 243),
@@ -648,7 +648,7 @@ fn washi_chrome() -> ChromePalette {
         alert_btn_border: rgb(204, 138, 149),
         grip_idle: rgb(156, 146, 138),
         grip_hover: plum,
-        lens_strip_bg: rgb(237, 231, 222),
+        lens_strip_bg: rgb(242, 236, 228),
         diff_add_bg: rgb(228, 243, 234),
         diff_add_ink: rgb(26, 94, 58),
         diff_del_bg: rgb(248, 232, 234),

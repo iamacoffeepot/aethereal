@@ -326,3 +326,280 @@ fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes
 
     Ok(())
 }
+
+fn assert_strict_zero_layout_defects(report: &ScreenInspected, label: &str) {
+    assert_clean_audit(report, label);
+    let defects: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.kind,
+                LayoutFindingKind::ViewportOverflow
+                    | LayoutFindingKind::ParentOverflow
+                    | LayoutFindingKind::CollapsedText
+                    | LayoutFindingKind::ClippedContent
+                    | LayoutFindingKind::ZeroSizeInteractive
+                    | LayoutFindingKind::OverlappingInteractive
+                    | LayoutFindingKind::LowContrastText
+                    | LayoutFindingKind::PopupSurfaceBlend
+            )
+        })
+        .collect();
+    assert!(defects.is_empty(), "{label}: expected zero layout/contrast findings, got: {defects:?}");
+}
+
+#[test]
+fn four_theme_strict_viewport_and_scale_audit_matrix() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::{AppStageNode, ProjectsSidebarNode, StageLens};
+    use aethereal_bloomery_stage::{
+        AgentId, AgentSessionId, AttentionSummary, CostSummary, HeadRef, MergeStatus, PatchDiffStats, QueuedPatch,
+        StageAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
+        StageThoughtLevel,
+    };
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let project_stage = StageId::Project(ProjectId::new(1));
+    let snapshot = StageHubSnapshot {
+        active_stage: project_stage,
+        stages: vec![
+            void_stage_state(false),
+            StageState {
+                id: project_stage,
+                title: Str::from_static("Pong"),
+                summary: Str::from_static("Title · 0 - 0"),
+                actions: vec![
+                    StageAction { id: Str::from_static("title"), label: Str::from_static("Title"), active: true },
+                    StageAction { id: Str::from_static("playing"), label: Str::from_static("Playing"), active: false },
+                    StageAction { id: Str::from_static("paused"), label: Str::from_static("Paused"), active: false },
+                    StageAction {
+                        id: Str::from_static("game_over"),
+                        label: Str::from_static("Game Over"),
+                        active: false,
+                    },
+                ],
+                paused: false,
+                active: true,
+                tick: 12,
+                is_blank: false,
+                supports_playback: true,
+            },
+        ],
+        agents: vec![StageAgentSummary {
+            id: AgentId(1),
+            role: StageAgentRole::Main,
+            scope: StageAgentScope::Project(ProjectId::new(1)),
+            title: Str::from_static("DefaultAgent"),
+            session: AgentSessionId::new(AgentId(1), 1),
+            branch: HeadRef::EngineMain,
+            phase: StageAgentPhase::Running,
+            roster: StageAgentRoster::Active,
+            pinned: true,
+            sticky: true,
+            behind_main: false,
+            open_patch_count: 1,
+            profile: Str::from_static("claude"),
+            model: Str::from_static("claude-sonnet-4"),
+            thought_level: StageThoughtLevel::Medium,
+            detail: Str::from_static("Working"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: 5,
+        }],
+        patches: vec![QueuedPatch {
+            id: 77,
+            stage: project_stage,
+            title: Str::from_static("Refactor Pong physics collision sweep across very long patch summary title"),
+            summary: Str::from_static("Updated collision response"),
+            branch: HeadRef::Branch(Str::from_static("desk-agent-1")),
+            files_touched: Str::from_static("3 files"),
+            merge_status: MergeStatus::Clean,
+            merge_error: Str::empty(),
+            previewing: false,
+            diff_stats: PatchDiffStats { files: 3, added: 42, removed: 12 },
+            diff_lines: Vec::new(),
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+            review_cards: Vec::new(),
+        }],
+        ..StageHubSnapshot::default()
+    };
+    harness.tell(desk, &snapshot)?;
+    run(&mut harness, 4);
+
+    // Paint open must keep +1/+5/+30 visible and X-Ray HUD must clear the 42px stage toolbar.
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PenTrigger))?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.show_stage_step_buttons(), "+1/+5/+30 must stay visible while Paint is open");
+    assert!(
+        harness.state(desk)?.xray_stage_top_pixels() >= 76.0,
+        "X-Ray HUD top inset must clear both the 34px tab strip and 42px stage toolbar"
+    );
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PenTrigger))?;
+    run(&mut harness, 2);
+
+    // Bounded Inbox filter chip must stay compact ("This stage") instead of overflowing with a long title.
+    assert_eq!(harness.state(desk)?.queue_current_project_label(), "This stage");
+
+    let themes = [
+        ("Sumi", SettingsModalNode::ThemeSumiBtn),
+        ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
+        ("Kuro", SettingsModalNode::ThemeKuroBtn),
+        ("Washi", SettingsModalNode::ThemeWashiBtn),
+    ];
+    let viewports = [
+        ("1440x900@1.0", 1440_u32, 900_u32, 1.0_f32),
+        ("1024x700@1.0", 1024_u32, 700_u32, 1.0_f32),
+        ("1024x700@1.3", 1024_u32, 700_u32, 1.3_f32),
+    ];
+
+    for (theme_name, theme_btn) in themes {
+        harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
+        run(&mut harness, 2);
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+        click_desk_node(&mut harness, desk, DeskNode::settings(theme_btn))?;
+        send_sandbox(
+            &mut harness,
+            desk,
+            SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
+        )?;
+
+        for (vp_name, width, height, scale) in viewports {
+            harness.tell(desk, &Resize { viewport: Viewport::window(width, height, scale) })?;
+            run(&mut harness, 3);
+            let report = inspect(&mut harness, desk)?;
+            assert_strict_zero_layout_defects(&report, &format!("Pong AppStage ({theme_name} {vp_name})"));
+
+            // At 130% scale in 1024x700 (788px logical width), the left rail auto-collapses cleanly
+            // instead of rendering at 0px width and overlapping center tabs.
+            if scale > 1.2 {
+                assert!(
+                    !harness.state(desk)?.projects_sidebar_visible(),
+                    "{theme_name} {vp_name}: left sidebar must auto-collapse when scaled viewport is narrow"
+                );
+                assert!(
+                    harness.state(desk)?.right_panel_visible(),
+                    "{theme_name} {vp_name}: right panel stays visible when left rail auto-collapses"
+                );
+                // Toggling the edge handle swaps rails cleanly without overlap.
+                click_desk_node(&mut harness, desk, DeskNode::ProjectsEdgeBtn)?;
+                run(&mut harness, 3);
+                assert!(harness.state(desk)?.projects_sidebar_visible());
+                assert!(!harness.state(desk)?.right_panel_visible());
+                let swapped = inspect(&mut harness, desk)?;
+                assert_strict_zero_layout_defects(&swapped, &format!("Swapped Projects rail ({theme_name} {vp_name})"));
+                // Restore right panel before next viewport/theme.
+                click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::RightPanelBtn))?;
+                run(&mut harness, 3);
+            }
+        }
+    }
+
+    // Verify Inbox tab and CodeStage audit cleanly at 1024x700 in Washi, and CodeStage uses snake_case.
+    harness.tell(desk, &Resize { viewport: Viewport::window(1024, 700, 1.0) })?;
+    run(&mut harness, 2);
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
+    run(&mut harness, 3);
+    assert_strict_zero_layout_defects(&inspect(&mut harness, desk)?, "Inbox right panel at 1024x700 (Washi)");
+
+    // Open CodeStage for DefaultAgent and verify filename is `default_agent.rs` (never `defaultagent.rs`).
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
+    run(&mut harness, 2);
+    click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::AgentOpenCodeBtn))?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Code { agent_id: AgentId(1) });
+    assert!(
+        harness.state(desk)?.code_stage_header_title().as_str().contains("default_agent.rs"),
+        "expected snake_case filename `default_agent.rs`, got `{}`",
+        harness.state(desk)?.code_stage_header_title()
+    );
+    assert!(!harness.state(desk)?.code_stage_guidance_label().is_empty());
+    assert_strict_zero_layout_defects(&inspect(&mut harness, desk)?, "CodeStage at 1024x700 (Washi)");
+
+    let _ = AppStageNode::AppPlayBtn;
+    let _ = ProjectsSidebarNode::ArchiveUndoToast;
+    Ok(())
+}
+
+#[test]
+fn slash_palette_keyboard_navigation_brand_home_and_platform_undo_tooltip() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::StageLens;
+
+    // macOS (left controls) uses Cmd+Z; Linux/Windows (right controls) uses Ctrl+Z.
+    let mut mac_harness = program_with_controls(ControlsPlacement::Left)?;
+    let mac_desk = desk_of(&mut mac_harness)?;
+    assert!(
+        mac_harness.state(mac_desk)?.undo_stroke_tooltip().contains("Cmd+Z"),
+        "left controls must display Cmd+Z undo tooltip"
+    );
+
+    let mut linux_harness = program_with_controls(ControlsPlacement::Right)?;
+    let desk = desk_of(&mut linux_harness)?;
+    assert!(
+        linux_harness.state(desk)?.undo_stroke_tooltip().contains("Ctrl+Z"),
+        "right controls must display Ctrl+Z undo tooltip"
+    );
+
+    linux_harness.tell(desk, &docked_snapshot())?;
+    run(&mut linux_harness, 4);
+    assert_eq!(linux_harness.state(desk)?.active_lens(), StageLens::App);
+
+    // Clicking brand_home_btn returns cleanly to Home even while tabs are open.
+    click_desk_node(&mut linux_harness, desk, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    run(&mut linux_harness, 3);
+    assert_eq!(linux_harness.state(desk)?.active_lens(), StageLens::Empty);
+
+    // Slash `/` palette opens on typing `/`, navigates via ArrowDown/ArrowUp, accepts on Enter, and closes on Escape.
+    super::open_desk_chat_on(&mut linux_harness, desk)?;
+    click_desk_node(&mut linux_harness, desk, DeskNode::composer(ComposerNode::Prompt))?;
+    super::type_text(&mut linux_harness, "/")?;
+    run(&mut linux_harness, 2);
+    assert!(
+        linux_harness.state(desk)?.show_slash_tool_autocomplete(),
+        "typing `/` must open the slash command palette (draft={:?})",
+        linux_harness.state(desk)?.state.draft()
+    );
+    let initial = linux_harness.state(desk)?.slash_tool_suggestions();
+    assert!(initial.len() >= 2, "expected at least 2 slash commands");
+    assert!(initial[0].selected, "first slash command starts selected");
+
+    key(
+        &mut linux_harness,
+        KeyEvent::KeyDown { code: Str::from_static("ArrowDown"), key: Str::from_static("ArrowDown"), repeat: false },
+    )?;
+    run(&mut linux_harness, 2);
+    let moved_down = linux_harness.state(desk)?.slash_tool_suggestions();
+    assert!(moved_down[1].selected, "ArrowDown must advance slash palette selection");
+
+    key(
+        &mut linux_harness,
+        KeyEvent::KeyDown { code: Str::from_static("ArrowUp"), key: Str::from_static("ArrowUp"), repeat: false },
+    )?;
+    run(&mut linux_harness, 2);
+    let moved_up = linux_harness.state(desk)?.slash_tool_suggestions();
+    assert!(moved_up[0].selected, "ArrowUp must step slash palette selection back up");
+
+    key(
+        &mut linux_harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut linux_harness, 2);
+    assert!(
+        !linux_harness.state(desk)?.show_slash_tool_autocomplete(),
+        "Escape must dismiss the slash command palette"
+    );
+
+    // Re-open with `/c` and accept via Enter -> completes command and dismisses palette immediately.
+    super::type_text(&mut linux_harness, "c")?;
+    run(&mut linux_harness, 2);
+    assert!(linux_harness.state(desk)?.show_slash_tool_autocomplete());
+    super::enter(&mut linux_harness)?;
+    run(&mut linux_harness, 2);
+    assert!(
+        !linux_harness.state(desk)?.show_slash_tool_autocomplete(),
+        "Enter on slash palette item must close the palette immediately"
+    );
+    Ok(())
+}

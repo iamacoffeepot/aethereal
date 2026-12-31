@@ -434,16 +434,18 @@ impl Desk {
                 low_key: 0,
             }];
         }
+        let labels = disambiguated_model_labels(&families);
         families
             .iter()
+            .zip(labels)
             .enumerate()
-            .map(|(idx, family)| {
+            .map(|(idx, (family, label))| {
                 let id = u64::try_from(idx + 1).unwrap_or(1);
                 let active = current_base.is_some_and(|base| base.eq_ignore_ascii_case(family.base_id.as_str()))
                     || (current_base.is_none() && idx == 0);
                 ModelSubmenuItem {
                     id,
-                    label: compact_model_label(family.base_id.as_str()),
+                    label,
                     active,
                     effort_high_active: active && current_effort == EffortLevel::High,
                     effort_med_active: active && current_effort == EffortLevel::Med,
@@ -980,6 +982,33 @@ fn compact_model_label(raw: &str) -> Str {
     clamp_chip_label(raw.trim(), 24)
 }
 
+/// Formats model family labels for the picker list, middle-truncating any colliding long names so distinct variants
+/// (such as `gemini-pro-orchestrator-…`) never collapse to identical labels.
+pub(crate) fn disambiguated_model_labels(families: &[ModelFamily]) -> Vec<Str> {
+    let initial: Vec<Str> = families.iter().map(|f| compact_model_label(f.base_id.as_str())).collect();
+    let mut counts: std::collections::BTreeMap<Str, usize> = std::collections::BTreeMap::new();
+    for label in &initial {
+        *counts.entry(label.clone()).or_insert(0) += 1;
+    }
+    families
+        .iter()
+        .zip(initial)
+        .map(|(family, compact)| {
+            if counts.get(compact.as_str()).copied().unwrap_or(0) <= 1 {
+                return compact;
+            }
+            let raw = family.base_id.as_str().trim();
+            let chars: Vec<char> = raw.chars().collect();
+            if chars.len() <= 28 {
+                return Str::copy_str(raw);
+            }
+            let head: String = chars.iter().take(13).collect();
+            let tail: String = chars.iter().skip(chars.len() - 13).collect();
+            text!("{head}…{tail}")
+        })
+        .collect()
+}
+
 fn normalize_profile_key(profile: &str) -> Str {
     let trimmed = profile.trim();
     if trimmed.is_empty() {
@@ -1079,5 +1108,24 @@ mod tests {
         assert!((model_picker_max_height_for_viewport(700.0) - 380.0).abs() < 0.01);
         assert!((model_picker_max_height_for_viewport(500.0) - 360.0).abs() < 0.01);
         assert!((model_picker_max_height_for_viewport(240.0) - 160.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn disambiguated_model_labels_distinguish_colliding_long_model_prefixes() {
+        let raw = vec![
+            Str::from_static("gemini-pro-orchestrator-preview-03-25"),
+            Str::from_static("gemini-pro-orchestrator-preview-05-06"),
+            Str::from_static("claude-sonnet-4"),
+        ];
+        let families = deduplicate_model_families(&raw);
+        let labels = super::disambiguated_model_labels(&families);
+        assert_eq!(labels.len(), 3);
+        assert_ne!(
+            labels[0], labels[1],
+            "colliding long model names must produce distinct middle-truncated labels: {labels:?}"
+        );
+        assert!(labels[0].as_str().contains("03-25"), "first label should preserve tail: {}", labels[0]);
+        assert!(labels[1].as_str().contains("05-06"), "second label should preserve tail: {}", labels[1]);
+        assert_eq!(labels[2].as_str(), "claude-sonnet-4");
     }
 }

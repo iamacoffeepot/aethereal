@@ -1,12 +1,13 @@
-//! Center `Code` Stage subview for inspecting and customizing an agent's Rust `#[agent]` source and `codeBranch`
-//! inheritance (Bloomery ADR-0007 §2.4).
+//! Center `Code` Stage subview for inspecting and customizing an agent's Rust `#[agent]` source and local
+//! override inheritance (Bloomery ADR-0007 §2.4).
 
 use crate::Desk;
 use crate::styles::{
-    agent_dropdown_meta, agent_stage_header, agent_stage_scroll, agent_stage_shell, code_card, code_card_line,
-    hairline_text_btn, hairline_text_btn_label, horizontal_rim, queue_card_top_row, queue_row_stack, review_title,
-    spacer,
+    agent_dropdown_meta, agent_stage_header, agent_stage_scroll, agent_stage_shell, code_card_line, code_stage_card,
+    code_stage_guidance_bar, code_stage_guidance_text, code_stage_header_actions, code_stage_header_info,
+    hairline_text_btn, hairline_text_btn_label, horizontal_rim, review_title, tone_pill, tone_pill_text,
 };
+use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_ui::prelude::*;
 
 aethereal_ui::subview! { CodeStage for Desk, ui,
@@ -19,12 +20,17 @@ aethereal_ui::subview! { CodeStage for Desk, ui,
             self.stage_well_overlay_height_pixels(),
         ),
         Row { style: agent_stage_header(self.theme),
-            Column { style: queue_row_stack,
+            Column { style: code_stage_header_info,
                 Text { name: code_stage_title, style: review_title(self.theme), "{self.code_stage_header_title()}" }
                 Text { name: code_stage_meta, style: agent_dropdown_meta(self.theme), "{self.code_stage_inheritance_label()}" }
             }
-            Column { style: spacer }
-            Row { style: queue_card_top_row,
+            Row { style: code_stage_header_actions,
+                Column {
+                    name: code_stage_readonly_badge,
+                    show: !self.code_stage_is_override(),
+                    style: tone_pill(self.theme, SabiTone::Muted),
+                    Text { style: tone_pill_text(self.theme, SabiTone::Muted), "Read-only" }
+                }
                 Button {
                     name: code_stage_customize_btn,
                     show: !self.code_stage_is_override(),
@@ -71,7 +77,10 @@ aethereal_ui::subview! { CodeStage for Desk, ui,
         Scroll { ..,
             name: code_stage_scroll,
             style: agent_stage_scroll(),
-            Column { style: code_card(self.theme),
+            Row { style: code_stage_guidance_bar(self.theme),
+                Text { style: code_stage_guidance_text(self.theme), "{self.code_stage_guidance_label()}" }
+            }
+            Column { style: code_stage_card(self.theme),
                 Text { style: code_card_line(self.theme), "{self.code_stage_body_text()}" }
             }
         }

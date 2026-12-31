@@ -39,7 +39,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                 Button {
                     name: brand_home_btn,
                     style: titlebar_brand_btn,
-                    tooltip: "Bloomery Studio (General)",
+                    tooltip: "Bloomery",
                     tooltip_delay: self.tip_delay(),
                     tooltip_style: tip_box(self.theme),
                     tooltip_text_style: tip_text(self.theme),

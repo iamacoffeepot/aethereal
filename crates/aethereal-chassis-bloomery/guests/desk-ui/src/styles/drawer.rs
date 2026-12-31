@@ -115,21 +115,27 @@ aethereal_ui::style! {
     /// One tab button inside `drawer_tab_strip` with explicit resting/hover/press fills to avoid overlay tint flicker.
     pub drawer_tab_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
+        let active_bg = if theme.is_dark() { palette.accent_bg } else { palette.drawer_card_bg };
+        let active_border = if theme.is_dark() {
+            Border { width: 0.0, colour: Colour::CLEAR }
+        } else {
+            Border { width: 1.0, colour: palette.card_border }
+        };
         height: Length::Pixels(23.0),
         radius: 6.0,
         padding: pad(8.0, 8.0, 0.0, 0.0),
-        background: if active { palette.accent_bg } else { Colour::CLEAR },
+        background: if active { active_bg } else { Colour::CLEAR },
         hover_background: if active {
-            palette.accent_bg
+            active_bg
         } else {
             Colour { alpha: 0.07, ..palette.ink_primary }
         },
         press_background: if active {
-            palette.accent_bg
+            active_bg
         } else {
             Colour { alpha: 0.12, ..palette.ink_primary }
         },
-        border: Border { width: 0.0, colour: Colour::CLEAR },
+        border: if active { active_border } else { Border { width: 0.0, colour: Colour::CLEAR } },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -140,7 +146,7 @@ aethereal_ui::style! {
         font: Font::Mono,
         font_size: 11.5,
         colour: if active {
-            if theme.is_dark() { palette.ink_primary } else { palette.accent_ink }
+            palette.ink_primary
         } else if theme.is_dark() {
             palette.ink_muted
         } else {
@@ -546,15 +552,25 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
     }
-    /// Monospace file path heading inside `file_stage_header`.
+    /// Monospace file path heading inside `file_stage_header` with a safe non-collapsing minimum width.
     pub file_stage_title(theme: WorkbenchTheme) {
         font: Font::Mono,
         font_size: 13.0,
         colour: chrome(theme).ink_primary,
         grow: 1.0,
         shrink: 1.0,
-        min_width: Length::Pixels(0.0),
+        min_width: Length::Pixels(64.0),
         text_flow: Flow::MiddleEllipsis,
+    }
+    /// Single-line ellipsizing branch and line-count readout inside `file_stage_header`.
+    pub file_stage_meta(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        max_width: Length::Pixels(210.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Scrollable full-stage body for rendered Markdown.
     pub file_stage_scroll(theme: WorkbenchTheme) {
@@ -704,21 +720,33 @@ aethereal_ui::style! {
     /// Quiet sub-bar beneath the drawer tabs holding the project scope filter and summary counts.
     pub queue_filter_bar(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        padding: pad(10.0, 10.0, 6.0, 6.0),
-        gap: gap(6.0, 0.0),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        gap: gap(4.0, 0.0),
         background: chrome(theme).sidebar_bg,
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// Borderless filter pill button (`All Projects`, `<Project> only`) inside `queue_filter_bar`.
+    /// Borderless filter pill button (`All`) inside `queue_filter_bar`.
     pub queue_filter_btn(theme: WorkbenchTheme, active: bool) {
         height: Length::Pixels(22.0),
         radius: 5.0,
-        padding: pad(8.0, 8.0, 0.0, 0.0),
+        padding: pad(7.0, 7.0, 0.0, 0.0),
         background: if active { chrome(theme).drawer_card_bg } else { Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
+    }
+    /// Bounded current-scope filter pill (`This stage`) capped so trailing `Code` and `Open Stage` never overflow.
+    pub queue_filter_current_btn(theme: WorkbenchTheme, active: bool) {
+        height: Length::Pixels(22.0),
+        min_width: Length::Pixels(44.0),
+        max_width: Length::Pixels(96.0),
+        radius: 5.0,
+        padding: pad(7.0, 7.0, 0.0, 0.0),
+        background: if active { chrome(theme).drawer_card_bg } else { Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 1.0,
     }
     /// Label inside `queue_filter_btn`.
     pub queue_filter_text(theme: WorkbenchTheme, active: bool) {
@@ -726,6 +754,15 @@ aethereal_ui::style! {
         font_size: 11.5,
         colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
         text_flow: Flow::Unbroken,
+    }
+    /// Ellipsizing label inside `queue_filter_current_btn`.
+    pub queue_filter_current_text(theme: WorkbenchTheme, active: bool) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Monospace active/ready summary on the right of `queue_filter_bar`.
     pub queue_filter_meta(theme: WorkbenchTheme) {

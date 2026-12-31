@@ -31,6 +31,7 @@ use crate::styles::{
     tool_outcome_pill, tool_outcome_text, tool_pill, tool_pill_arrow, tool_pill_item, tool_pill_text, tool_pill_trail,
     tool_row, tool_row_slot, tool_status_dot, tool_tip, tool_word, void_hero_blossom,
 };
+use aethereal_bloomery_desk_ui::marks::AgentStatusMark;
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::styles::gap;
 use aethereal_ui::markdown::{Markdown, MarkdownBlock};
@@ -263,10 +264,11 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                         press_background: self.sidebar_press_bg(),
                     },
                     Row { style: project_row_inner,
-                        Svg { ..,
+                        AgentStatusMark {
                             style: colony_icon_slot(self.active_agent_switcher_icon_colour()),
                             source: self.active_agent_switcher_icon(),
                             fit: PictureFit::Contain,
+                            motion: self.active_agent_switcher_motion(),
                         }
                         Text {
                             style: agent_dropdown_label(self.theme, true),
@@ -316,10 +318,11 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                                     },
                                     click => self.switcher_select_agent(item.agent_id),
                                     Row { style: project_row_inner,
-                                        Svg { ..,
+                                        AgentStatusMark {
                                             style: colony_icon_slot(item.icon_colour),
                                             source: item.icon,
                                             fit: PictureFit::Contain,
+                                            motion: item.motion,
                                         }
                                         Text { style: agent_dropdown_label(self.theme, item.active), text: item.label }
                                         Column { style: spacer }
@@ -472,7 +475,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                                 },
                                 click => self.switcher_select_agent(anc.id),
                                 Row { style: project_row_inner,
-                                    Svg { .., style: colony_icon_slot(anc.icon_colour), source: anc.icon, fit: PictureFit::Contain }
+                                    AgentStatusMark { style: colony_icon_slot(anc.icon_colour), source: anc.icon, fit: PictureFit::Contain, motion: anc.motion }
                                     Text { style: agent_dropdown_label(self.theme, anc.active), text: anc.title }
                                 }
                             }
@@ -513,7 +516,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                                 },
                                 click => self.switcher_select_agent(sib.id),
                                 Row { style: project_row_inner,
-                                    Svg { .., style: colony_icon_slot(sib.icon_colour), source: sib.icon, fit: PictureFit::Contain }
+                                    AgentStatusMark { style: colony_icon_slot(sib.icon_colour), source: sib.icon, fit: PictureFit::Contain, motion: sib.motion }
                                     Text { style: agent_dropdown_label(self.theme, sib.active), text: sib.title }
                                 }
                             }
@@ -552,7 +555,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                                 },
                                 click => self.switcher_select_agent(child_opt.id),
                                 Row { style: project_row_inner,
-                                    Svg { .., style: colony_icon_slot(child_opt.icon_colour), source: child_opt.icon, fit: PictureFit::Contain }
+                                    AgentStatusMark { style: colony_icon_slot(child_opt.icon_colour), source: child_opt.icon, fit: PictureFit::Contain, motion: child_opt.motion }
                                     Text { style: agent_dropdown_label(self.theme, child_opt.active), text: child_opt.title }
                                 }
                             }

@@ -60,7 +60,7 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                 show: self.has_any_instanced_lens_tab(),
                 axis: Axis::Row,
                 scrollbar: Scrollbar::Hidden,
-                keeps: Keeps::End,
+                keeps: Keeps::Offset,
                 style: lens_tabs_scroll_view,
                 Row {
                     name: lens_tabs_track,
@@ -90,7 +90,7 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                                 Row { style: lens_file_tab_label_row,
                                     Svg { ..,
                                         style: tiny_glyph_slot(self.chevron_colour()),
-                                        source: self.app_play_icon(),
+                                        source: self.mark_stage_square(),
                                         fit: PictureFit::Contain,
                                     }
                                     Text { style: lens_tab_text(self.theme, self.is_app_lens_active()), "{self.active_stage_title()}" }
@@ -209,7 +209,7 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                                         Row { style: lens_file_tab_label_row,
                                             Svg { ..,
                                                 style: tiny_glyph_slot(self.chevron_colour()),
-                                                source: self.app_play_icon(),
+                                                source: self.mark_stage_square(),
                                                 fit: PictureFit::Contain,
                                             }
                                             Text { style: lens_tab_text(self.theme, stab.active), text: stab.label }

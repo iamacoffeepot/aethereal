@@ -1172,3 +1172,57 @@ fn place_set_inline_spill_and_reverse_iteration_preserve_sorted_order() {
     assert_eq!(spilled_forward, vec![0, 1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     assert_eq!(spilled_backward, vec![20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 3, 2, 1, 0]);
 }
+
+#[test]
+fn deferred_jump_applies_on_first_frame_when_scroll_appears() {
+    // Catches Screen::jump dropping jumps when the target Scroll is hidden until the next render pass.
+    let mut screen = screen();
+    let scroll_path = list();
+    screen.jump(&scroll_path, Jump::Item(420));
+    assert_eq!(
+        screen.stood(&scroll_path),
+        Stand::Item(420),
+        "queued jump must be honored immediately by stood() before the first layout frame"
+    );
+
+    let keys = counted(500);
+    frame(&mut screen, &keys);
+    let state = screen.table().state::<Scroll>(&scroll_path).unwrap_or_default();
+    assert!(
+        matches!(state.stand, Stand::At(anchor) if anchor.item == 420),
+        "queued jump must settle onto item 420 on the very first frame the Scroll appears, got {state:?}"
+    );
+}
+
+#[test]
+fn deferred_reveal_scrolls_offscreen_horizontal_tab_into_view() {
+    // Catches Screen::reveal failing to scroll an off-screen tab (e.g. in a horizontal tab strip) into view,
+    // including when queued before the tab has been laid out on the current frame.
+    let mut screen = screen();
+    let scroll_path = KeyPath::of(&[Segment::Place(0)]);
+    let tab_path = scroll_path.child(Segment::Place(0)).child(Segment::Place(4));
+
+    let build = || {
+        let scroll_style = Style { width: Length::Pixels(200.0), height: Length::Pixels(34.0), ..Style::default() };
+        let row_style = Style { height: Length::Pixels(34.0), shrink: 0.0, ..Style::default() };
+        let tab_style =
+            Style { width: Length::Pixels(100.0), height: Length::Pixels(34.0), shrink: 0.0, ..Style::default() };
+        let tabs: Vec<Node> = (0..5).map(|i| Node::new(Segment::Place(i), Column, tab_style.clone(), vec![])).collect();
+        let track = Node::new(Segment::Place(0), crate::prelude::Row, row_style, tabs);
+        let mut scroller = Scroll::across();
+        scroller.keeps = Keeps::Offset;
+        Tree::new(Node::new(Segment::Place(0), scroller, scroll_style, vec![track]))
+    };
+
+    screen.reveal(&tab_path);
+    let _ = screen.prepare(build(), &[]);
+    let state = screen.table().state::<Scroll>(&scroll_path).unwrap_or_default();
+    let moved_into = match state.stand {
+        Stand::At(anchor) => anchor.into,
+        _ => 0.0,
+    };
+    assert!(
+        moved_into >= 299.0,
+        "revealing tab 4 (x=400..500) inside a 200px horizontal Scroll must scroll >=300px, got {state:?}"
+    );
+}

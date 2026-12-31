@@ -127,8 +127,8 @@ aethereal_ui::view! { Desk, ui,
             subview stage::CodeStage { show: self.show_code_stage_surface() }
             subview stage::InboxStage { show: self.show_inbox_stage_surface() }
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
-            subview right_panel::RightPanel { show: self.right_panel_open() }
-            subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_open() }
+            subview right_panel::RightPanel { show: self.right_panel_visible() }
+            subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_visible() }
                 }
                 Column {
             show: self.show_projects_edge_handle(),
@@ -188,7 +188,7 @@ aethereal_ui::view! { Desk, ui,
             active: self.is_inspect(),
             stage_id: self.inspect_stage_id(),
             left_inset: self.projects_sidebar_width_pixels(),
-            top_inset: self.titlebar_height_pixels(),
+            top_inset: self.xray_stage_top_pixels(),
             hovered: self.hovered_inspect(),
             drag_pos: self.dock_drag_pos(),
             drag_target: self.dock_drag_target(),

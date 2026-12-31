@@ -8,9 +8,10 @@ use crate::styles::{
     horizontal_rim, merge_status_dot, patch_diff_add_text, patch_diff_del_text, patch_override_pill,
     patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta, patch_status_pill,
     patch_status_pill_text, queue_card_files, queue_card_title, queue_card_top_row, queue_filter_bar, queue_filter_btn,
-    queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_scroll, queue_row_meta, queue_row_stack,
-    queue_row_trigger, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text, remove_x_text,
-    spacer, stage_tag, stage_tag_text, status_dot, tiny_glyph_slot, tip_box, tip_text,
+    queue_filter_current_btn, queue_filter_current_text, queue_filter_text, queue_inline_x_btn, queue_list,
+    queue_pane_scroll, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_toggle,
+    queue_section_toggle_row, queue_section_toggle_text, remove_x_text, spacer, stage_tag, stage_tag_text, status_dot,
+    tiny_glyph_slot, tip_box, tip_text,
 };
 use aethereal_ui::prelude::*;
 
@@ -26,9 +27,9 @@ aethereal_ui::subview! { InboxPane for Desk, ui,
             }
             Button {
                 name: queue_filter_current_btn,
-                style: queue_filter_btn(self.theme, self.is_queue_filter_current()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                style: queue_filter_current_btn(self.theme, self.is_queue_filter_current()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                 click => self.set_queue_filter_current(),
-                Text { style: queue_filter_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }
+                Text { style: queue_filter_current_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }
             }
             Column { style: spacer }
             Button {
@@ -90,6 +91,7 @@ aethereal_ui::subview! { InboxPane for Desk, ui,
             }
             Button {
                 name: queue_patches_toggle,
+                show: self.has_filtered_patches(),
                 style: queue_section_toggle { hover_background: self.queue_patches_hover_bg(), press_background: self.queue_patches_press_bg() },
                 click => self.toggle_patches_section(),
                 Row { style: queue_section_toggle_row,

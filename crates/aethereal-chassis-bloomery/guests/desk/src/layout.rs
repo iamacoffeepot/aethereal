@@ -138,10 +138,34 @@ impl Desk {
         .1
     }
 
-    /// Whether the left-edge `>` reopen pull-tab is shown (whenever the left Projects sidebar is collapsed).
+    /// Whether the left Projects Sidebar has enough responsive width to render without collapsing or overlapping tabs.
+    #[must_use]
+    pub fn projects_sidebar_visible(&self) -> bool {
+        self.projects_sidebar_open()
+            && self.projects_sidebar_width_pixels() >= styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS
+    }
+
+    /// Whether the Right Panel has enough responsive width to render cleanly.
+    #[must_use]
+    pub fn right_panel_visible(&self) -> bool {
+        self.right_panel_open() && self.dock_width_pixels() >= COMPACT_RIGHT_MIN_PIXELS
+    }
+
+    /// Whether the viewport is too narrow to display both left and right rails simultaneously.
+    #[must_use]
+    pub fn rails_must_swap_on_narrow_viewport(&self) -> bool {
+        let viewport_width = self.viewport_width_pixels();
+        if viewport_width >= COMPACT_VIEWPORT_BREAKPOINT_PIXELS {
+            return false;
+        }
+        let rail_budget = (viewport_width * 0.50).floor().max(0.0);
+        rail_budget < styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS + COMPACT_RIGHT_MIN_PIXELS
+    }
+
+    /// Whether the left-edge `>` reopen pull-tab is shown (whenever the left Projects sidebar is hidden or auto-collapsed).
     #[must_use]
     pub fn show_projects_edge_handle(&self) -> bool {
-        !self.projects_sidebar_open()
+        !self.projects_sidebar_visible() && !self.has_stage_well_overlay()
     }
 
     /// Whether the left Projects pull-tab shares the left edge with the collapsed Left-docked Right Panel.
@@ -157,10 +181,27 @@ impl Desk {
         Icon::ChevronRight.source()
     }
 
-    /// Top inset in logical pixels for the floating `Exit X-Ray (Esc)` pill.
+    /// Top edge in logical pixels of the live stage viewport beneath the titlebar, lens strip, and any stage toolbar.
+    #[must_use]
+    pub fn xray_stage_top_pixels(&self) -> f32 {
+        self.stage_well_rect_ui()
+            .map_or(self.titlebar_height_pixels() + styles::STAGE_LENS_STRIP_HEIGHT_PIXELS, |rect| rect.y)
+    }
+
+    /// Top inset in logical pixels for the floating `Exit X-Ray (Esc)` pill (sits below the stage toolbar).
     #[must_use]
     pub fn xray_cancel_top_pixels(&self) -> f32 {
-        self.titlebar_height_pixels() + 38.0
+        self.xray_stage_top_pixels() + 8.0
+    }
+
+    /// Platform-appropriate tooltip for the inline stroke-undo button (`Cmd+Z` on macOS, `Ctrl+Z` on Linux/Windows).
+    #[must_use]
+    pub const fn undo_stroke_tooltip(&self) -> &'static str {
+        if self.window_controls_on_left() {
+            "Undo last stroke (Cmd+Z)"
+        } else {
+            "Undo last stroke (Ctrl+Z)"
+        }
     }
 
     /// Right inset in logical pixels for the floating `Exit X-Ray (Esc)` pill.
@@ -852,6 +893,12 @@ impl Desk {
     #[must_use]
     pub fn mark_stage_square(&self) -> SvgSource {
         marks::stage_square()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn mark_fullscreen(&self) -> SvgSource {
+        marks::fullscreen()
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]

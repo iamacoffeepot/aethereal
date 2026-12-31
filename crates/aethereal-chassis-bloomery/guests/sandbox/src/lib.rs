@@ -269,7 +269,7 @@ aethereal_ui::view! { Sandbox, ui,
             Column { style: orb_style(&orb) }
         }
         Row { style: top_hud_style(self),
-            Text { style: hud_title, "PARTICLE SANDBOX (NO FSM)" }
+            Text { style: hud_title, "PARTICLE SANDBOX" }
             Text { style: hud_meta, "Space: Burst · G: Gravity · R: Reset · {self.orbs.len()} orbs" }
             Button { style: hud_btn, click => self.on_burst(),
                 Text { style: hud_btn_text, "+ Burst" }

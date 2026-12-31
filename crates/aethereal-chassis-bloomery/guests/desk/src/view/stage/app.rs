@@ -1,6 +1,6 @@
 //! Contextual 42px runnable App header bar pinned above a live `Board`-layer stage when its closable App tab is
-//! active (Bloomery ADR-0007). Houses runtime transport controls (`Pause`, `Step`, `Record`, `Play` fullscreen) and
-//! custom stage actions strictly inside runnable App tabs, leaving code/asset/doc tabs and the studio titlebar clean.
+//! active (Bloomery ADR-0007). Houses runtime transport controls (`Pause`, `Step`, `Record`, `Fullscreen`) and custom
+//! stage actions strictly inside runnable App tabs, leaving code/asset/doc tabs and the studio titlebar clean.
 
 use crate::Desk;
 use crate::styles::{
@@ -8,8 +8,8 @@ use crate::styles::{
     file_stage_actor_shell, file_stage_header, file_stage_title, file_stage_view_as_btn, file_stage_view_as_text,
     horizontal_rim, status_dot, tip_box, tip_text, transport_icon_btn, transport_text,
 };
-use aethereal_lattice::styles;
-use aethereal_lattice::styles::gap;
+use aethereal_lattice::styles::{gap, pad};
+use aethereal_ui::Axis;
 use aethereal_ui::prelude::*;
 
 aethereal_ui::style! {
@@ -18,19 +18,24 @@ aethereal_ui::style! {
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
         shrink: 1.0,
-        min_width: Length::Pixels(0.0),
+        min_width: Length::Pixels(60.0),
         max_width: Length::Pixels(200.0),
         text_flow: Flow::Ellipsis,
     }
+    /// Horizontally scrollable container around custom stage actions so many actions or narrow wells never overflow.
+    app_stage_actions_scroll {
+        grow: 0.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        height: Length::Pixels(24.0),
+        align_items: Alignment::Center,
+    }
     /// Compact horizontal row holding custom stage action buttons inside the runnable App header bar.
     app_stage_actions_row {
-        gap: gap(6.0, 0.0),
-        align_items: Alignment::Center,
+        grow: 0.0,
         shrink: 0.0,
-    }
-    /// Inner icon + label row inside the quiet 1px hairline `Play` fullscreen trigger.
-    app_play_btn_row {
-        gap: gap(5.0, 0.0),
+        height: Length::Pixels(24.0),
+        gap: gap(4.0, 0.0),
         align_items: Alignment::Center,
     }
 }
@@ -42,23 +47,39 @@ aethereal_ui::subview! { AppStage for Desk, ui,
             self.stage_well_left_pixels(),
             self.stage_well_width_pixels(),
         ),
-        Row { style: file_stage_header(self.theme) { padding: styles::pad(12.0, 12.0, 0.0, 0.0), gap: gap(8.0, 0.0) },
+        Row { style: file_stage_header(self.theme) { padding: pad(10.0, 10.0, 0.0, 0.0), gap: gap(5.0, 0.0) },
             Svg { ..,
                 style: compact_glyph_slot(self.chevron_colour()),
-                source: self.app_play_icon(),
+                source: self.mark_stage_square(),
                 fit: PictureFit::Contain,
             }
-            Text { style: file_stage_title(self.theme), "{self.active_stage_title()}" }
+            Text {
+                style: file_stage_title(self.theme) { min_width: Length::Pixels(44.0) },
+                "{self.active_stage_title()}"
+            }
             Text { show: self.show_app_stage_meta(), style: app_stage_meta(self.theme), "{self.app_stage_meta_label()}" }
-            Row {
-                name: app_stage_actions_row,
+            Scroll { ..,
+                name: app_stage_actions_scroll,
                 show: self.has_active_stage_actions(),
-                style: app_stage_actions_row,
-                items: self.active_stage_action_items() as act key act.id,
-                Button {
-                    style: file_stage_view_as_btn(self.theme),
-                    click => self.trigger_active_stage_action(act.id),
-                    Text { style: file_stage_view_as_text(self.theme), text: act.label }
+                axis: Axis::Row,
+                scrollbar: Scrollbar::Hidden,
+                keeps: Keeps::Offset,
+                style: app_stage_actions_scroll,
+                Row {
+                    name: app_stage_actions_row,
+                    style: app_stage_actions_row,
+                    items: self.active_stage_action_items() as act key act.id,
+                    Button {
+                        style: file_stage_view_as_btn(self.theme) {
+                            height: Length::Pixels(22.0),
+                            padding: pad(6.0, 6.0, 0.0, 0.0),
+                        },
+                        click => self.trigger_active_stage_action(act.id),
+                        Text {
+                            style: file_stage_view_as_text(self.theme) { font_size: 10.5 },
+                            text: act.label
+                        }
+                    }
                 }
             }
             Row {
@@ -123,22 +144,19 @@ aethereal_ui::subview! { AppStage for Desk, ui,
                         Text { style: tip_text(self.theme), "Step 30 fixed frames (0.5s)" }
                     }
                 }
-                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                Tooltip { show: self.active_stage_supports_playback(), side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: app_play_btn,
-                        style: file_stage_view_as_btn(self.theme),
+                        style: transport_icon_btn(self.theme, false),
                         click => self.toggle_app_play_mode(),
-                        Row { style: app_play_btn_row,
-                            Svg { ..,
-                                style: compact_glyph_slot(self.chevron_colour()),
-                                source: self.app_play_icon(),
-                                fit: PictureFit::Contain,
-                            }
-                            Text { style: file_stage_view_as_text(self.theme), "Play" }
+                        Svg { ..,
+                            style: compact_glyph_slot(self.chevron_colour()),
+                            source: self.mark_fullscreen(),
+                            fit: PictureFit::Contain,
                         }
                     }
                     Column { style: tip_box(self.theme),
-                        Text { style: tip_text(self.theme), "Full-screen Play Mode (F1)" }
+                        Text { style: tip_text(self.theme), "Fullscreen Play Mode (F1)" }
                     }
                 }
             }

@@ -5,7 +5,7 @@
 //! navigation (`Tab` + `Enter`/`Space` on items, plus `ArrowLeft`/`ArrowRight`/`Home`/`End` across enabled items).
 
 use crate::icons::Icon;
-use crate::palette::{Ink, Palette, Surface};
+use crate::palette::{Ink, Palette, Surface, Theme};
 use crate::styles::{RADIUS_CONTROL_PIXELS, mono_small};
 use aethereal_render::text::Colour;
 use aethereal_ui::__private::CarryTag;
@@ -206,7 +206,12 @@ impl<E: Event> Widget for SegmentTrack<E> {
 
 aethereal_ui::style! {
     track(p: &Palette) {
-        background: p.surface(Surface::Deepest),
+        let track_bg = if matches!(p.theme(), Theme::Bloom) {
+            p.surface(Surface::Sheet)
+        } else {
+            p.surface(Surface::Deepest)
+        };
+        background: track_bg,
         border: border(1.0, p.ink(Ink::Divider)),
         radius: RADIUS_CONTROL_PIXELS,
         padding: xy(2.0, 2.0),

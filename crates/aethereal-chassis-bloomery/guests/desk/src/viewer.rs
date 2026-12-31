@@ -636,22 +636,11 @@ impl Desk {
     #[must_use]
     pub fn open_stage_tab_items(&self) -> Vec<OpenStageTabItem> {
         let active_project = self.active_stage_id();
-        let mut seen_counts: std::collections::BTreeMap<Str, u32> = std::collections::BTreeMap::new();
-        self.stage_hub
-            .viewer
-            .open_stages
-            .iter()
-            .filter(|tab| tab.project == active_project)
-            .map(|tab| {
-                let count = seen_counts.entry(tab.title.clone()).or_insert(0);
-                *count = count.saturating_add(1);
-                let label = if *count > 1 {
-                    text!("{} {}", tab.title.as_str(), *count)
-                } else {
-                    tab.title.clone()
-                };
-                let active = self.active_lens == crate::items::StageLens::StageTab(tab.tab_id);
-                OpenStageTabItem { id: tab.tab_id.0, label, active }
+        self.disambiguated_stage_tabs_for_project(active_project)
+            .into_iter()
+            .map(|(tab_id, label)| {
+                let active = self.active_lens == crate::items::StageLens::StageTab(tab_id);
+                OpenStageTabItem { id: tab_id.0, label, active }
             })
             .collect()
     }

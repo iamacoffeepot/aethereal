@@ -762,3 +762,130 @@ layer = "board"
 
     Ok(())
 }
+
+#[test]
+fn readme_header_narrow_viewports_and_search_line_jump_beyond_400_lines() -> Result<(), Unheard> {
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program_with_source_tools(false)?;
+    mount_branch_view(&mut harness)?;
+
+    let mut large_rs = String::with_capacity(4500 * 32);
+    for line_no in 1..=4500_usize {
+        if line_no == 2387 {
+            large_rs.push_str(
+                "pub fn target_marker_l2387_jump_anchor() -> usize { 2387 }
+",
+            );
+        } else {
+            large_rs.push_str(&format!(
+                "// colony line {line_no}
+"
+            ));
+        }
+    }
+    let readme_md = "# Bloomery Desk
+
+- Crisp rendered Markdown preview
+- Clean narrow header toggle
+";
+
+    commit_branch_files(
+        &mut harness,
+        "engine/main",
+        &[("README.md", readme_md), ("src/colony.rs", large_rs.as_str())],
+    )?;
+    commit_branch_files(&mut harness, "project/1", &[("README.md", readme_md), ("src/colony.rs", large_rs.as_str())])?;
+    wait_for_branch_heads(&mut harness, &["engine/main", "project/1"])?;
+
+    let desk = desk_of(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    run(&mut harness, 6);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    run(&mut harness, 6);
+
+    // 1. Open `README.md` (`Rendered | Plain` toggle visible) and audit all 4 themes across 1440x900, 1024x700,
+    //    and 130% scale @ 1024x700 — zero ParentOverflow, CollapsedText, ClippedText, or Overflow.
+    let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "README.md")?;
+    run(&mut harness, 6);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("README.md"));
+
+    for (width, height, scale) in [(1440_u32, 900_u32, 1.0_f32), (1024, 700, 1.0), (1024, 700, 1.3)] {
+        harness.tell(desk, &Resize { viewport: Viewport::window(width, height, scale) })?;
+        run(&mut harness, 3);
+        let report = inspect(&mut harness, desk)?;
+        assert_clean_audit(&report, &format!("README.md header ({width}x{height}@{scale})"));
+        let layout_defects: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    LayoutFindingKind::ViewportOverflow
+                        | LayoutFindingKind::ParentOverflow
+                        | LayoutFindingKind::CollapsedText
+                        | LayoutFindingKind::ClippedContent
+                        | LayoutFindingKind::ZeroSizeInteractive
+                        | LayoutFindingKind::OverlappingInteractive
+                )
+            })
+            .collect();
+        assert!(layout_defects.is_empty(), "README.md ({width}x{height}@{scale}) defects: {layout_defects:?}");
+    }
+    harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
+    run(&mut harness, 2);
+    audit_all_four_themes(&mut harness, desk, "README.md 4-theme header")?;
+
+    // 2. Search for the L2387 marker in the 4,500-line `src/colony.rs`, click the match, and verify:
+    //    - loads beyond 400 lines (initial chunk 4,000 lines) with truthful "4500 lines" header count
+    //    - scrolls directly to line 2387 on first open (marker visible inside FileStageScroll, line 1 windowed out)
+    //    - exposes "Load more lines" for the remaining 500 lines and loads all 4,500 lines on click.
+    let mode_prefix = DeskNode::files(FilesPaneNode::FilesModeSegment).path().format_str();
+    click_button_containing(&mut harness, desk, mode_prefix.as_str(), "Search")?;
+    run(&mut harness, 3);
+    type_into_node(&mut harness, desk, DeskNode::files(FilesPaneNode::ProjectSearchInput), "target_marker_l2387")?;
+    run(&mut harness, 10);
+
+    let search_prefix = DeskNode::files(FilesPaneNode::ProjectSearchResultsList).path().format_str();
+    click_button_containing(&mut harness, desk, search_prefix.as_str(), "2387")?;
+    run(&mut harness, 10);
+
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("src/colony.rs"));
+    let meta = harness.state(desk)?.file_stage_meta_label();
+    assert!(
+        meta.as_str().contains("4500 lines"),
+        "file header must report truthful total line count (4500 lines), got `{meta}`"
+    );
+    assert!(
+        harness.state(desk)?.file_line_items().len() >= 2387,
+        "file viewer must load past 400 lines to reach L2387, loaded={}",
+        harness.state(desk)?.file_line_items().len()
+    );
+    assert!(
+        harness.state(desk)?.file_has_more_lines(),
+        "4,500-line file should expose Load more lines for the remaining 500 lines"
+    );
+
+    let jumped_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&jumped_report, "Jumped colony.rs at L2387");
+    let scroll_prefix = DeskNode::FileStage(FileStageNode::FileStageScroll).path().format_str();
+    let has_target_line = jumped_report.nodes.iter().any(|node| {
+        node.path.as_str().starts_with(scroll_prefix.as_str()) && node.text.as_str().contains("target_marker_l2387")
+    });
+    let has_line_one = jumped_report
+        .nodes
+        .iter()
+        .any(|node| node.path.as_str().starts_with(scroll_prefix.as_str()) && node.text.as_str() == "// colony line 1");
+    assert!(has_target_line, "clicking L2387 search match must scroll target_marker_l2387 into the visible viewport");
+    assert!(!has_line_one, "jumping to L2387 must not stay stuck at line 1");
+
+    // Clicking "Load more lines" appends the remaining 500 lines up to 4,500.
+    click_desk_node(&mut harness, desk, DeskNode::FileStage(FileStageNode::FileStageLoadMoreBtn))?;
+    run(&mut harness, 4);
+    assert_eq!(harness.state(desk)?.file_line_items().len(), 4500);
+    assert!(!harness.state(desk)?.file_has_more_lines());
+    Ok(())
+}

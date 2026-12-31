@@ -171,7 +171,7 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                         }
                                     }
                                 }
-                                Text { style: settings_helper_text(self.theme), "Surface palette applied across Studio chrome, code views, and Void." }
+                                Text { style: settings_helper_text(self.theme), "Surface palette applied across the workbench, code views, and backdrop." }
                             }
                             Column { style: horizontal_rim(self.header_rim()) }
                             Column { style: settings_section,
@@ -355,7 +355,7 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                             }
                             Column { style: horizontal_rim(self.header_rim()) }
                             Column { style: settings_section,
-                                Text { style: dropdown_caption(self.theme), "PER-(PROVIDER, MODEL) COMPACTION & IDLE-CACHE TTL" }
+                                Text { style: dropdown_caption(self.theme), "MODEL COMPACTION & CACHE LIFETIME" }
                                 Column {
                                     name: settings_model_ttl_list,
                                     style: settings_git_list,
@@ -455,7 +455,7 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                             Text { style: settings_outline_btn_text(self.theme, true), "+ Add Remote" }
                                         }
                                     }
-                                    Text { style: settings_helper_text(self.theme), "Pull and push Studio or any project branch via Git Smart HTTP. Tokens stay in aethereal-secrets." }
+                                    Text { style: settings_helper_text(self.theme), "Pull and push main or any project branch via Git Smart HTTP. Credentials stay in your local secure vault." }
                                 }
                                 Column {
                                     name: settings_git_empty_state,

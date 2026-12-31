@@ -54,8 +54,12 @@ impl Desk {
     pub fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.play_mode_saved_rails = PlayModeSavedRails::Inactive;
-        self.projects_sidebar_open = !self.projects_sidebar_open;
-        if self.projects_sidebar_open {
+        let opening = !self.projects_sidebar_visible();
+        self.projects_sidebar_open = opening;
+        if opening {
+            if self.rails_must_swap_on_narrow_viewport() && self.right_panel_open() {
+                self.minimize();
+            }
             let active_id = self.active_stage_id();
             self.ensure_project_expanded(active_id);
         }
@@ -66,6 +70,9 @@ impl Desk {
 
     pub fn toggle_right_panel(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.play_mode_saved_rails = PlayModeSavedRails::Inactive;
+        if !self.right_panel_open() && self.rails_must_swap_on_narrow_viewport() {
+            self.projects_sidebar_open = false;
+        }
         self.toggle_play_direct(turn)
     }
 
@@ -376,7 +383,14 @@ impl Desk {
     }
 
     pub fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_stage(StageId::Void, turn)
+        if self.is_play_mode_active() {
+            self.toggle_true_play_mode(turn)?;
+        }
+        self.select_stage(StageId::Void, turn)?;
+        if self.active_lens != StageLens::Empty {
+            self.set_active_lens(StageLens::Empty, turn)?;
+        }
+        Ok(())
     }
 
     pub fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
@@ -467,6 +481,7 @@ impl Desk {
 
     pub fn typed(&mut self, text: String) {
         self.state.type_line(text);
+        self.reset_slash_palette_on_edit();
         self.release_unnamed_pins();
         self.sync_draft_doc();
     }

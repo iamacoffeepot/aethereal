@@ -677,11 +677,19 @@ impl Controls for Desk {
                 } else if self.is_renaming_agent() {
                     self.agent_rename.cancel();
                     self.settle_focus();
+                } else if self.show_slash_tool_autocomplete() {
+                    self.dismiss_slash_tool_autocomplete();
                 } else if self.is_play_mode_active() {
                     self.toggle_true_play_mode(turn)?;
                 } else {
                     self.close_popovers();
                 }
+            }
+            Some(KeyCode::ArrowDown) if self.show_slash_tool_autocomplete() => {
+                self.step_slash_palette_selection(1);
+            }
+            Some(KeyCode::ArrowUp) if self.show_slash_tool_autocomplete() => {
+                self.step_slash_palette_selection(-1);
             }
             Some(KeyCode::F1) => self.toggle_desk_mode(turn)?,
             Some(KeyCode::Backquote) if key.held.alt => self.toggle_desk_mode(turn)?,

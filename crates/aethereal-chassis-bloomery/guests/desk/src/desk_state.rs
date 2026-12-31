@@ -724,6 +724,8 @@ pub struct OpenFileTab {
     pub path: Str,
     pub branch: Str,
     pub lines: Vec<Str>,
+    pub total_lines: usize,
+    pub remaining_lines: Vec<Str>,
     pub markdown_rendered: bool,
     pub active_line: Option<u32>,
     pub diff_mode: OpenFileDiffMode,
@@ -814,7 +816,9 @@ impl ProjectOpenFiles {
             let set = self.set_for_mut(project);
             if let Some(tab) = set.tabs.iter_mut().find(|item| item.id == existing_id) {
                 if !lines.is_empty() {
+                    tab.total_lines = lines.len();
                     tab.lines = lines;
+                    tab.remaining_lines.clear();
                 }
                 tab.diff_mode = diff_mode;
                 if let Some(line) = active_line {
@@ -827,7 +831,18 @@ impl ProjectOpenFiles {
 
         let id = self.alloc_id();
         let set = self.set_for_mut(project);
-        set.tabs.push(OpenFileTab { id, path, branch, lines, markdown_rendered, active_line, diff_mode });
+        let total_lines = lines.len();
+        set.tabs.push(OpenFileTab {
+            id,
+            path,
+            branch,
+            lines,
+            total_lines,
+            remaining_lines: Vec::new(),
+            markdown_rendered,
+            active_line,
+            diff_mode,
+        });
         set.active_tab = Some(id);
         id
     }

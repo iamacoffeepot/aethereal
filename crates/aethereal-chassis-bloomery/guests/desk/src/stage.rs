@@ -226,7 +226,7 @@ impl Desk {
     /// Whether the `+1 | +5 | +30` deterministic frame-step buttons should render in the active stage header.
     #[must_use]
     pub fn show_stage_step_buttons(&self) -> bool {
-        self.active_stage_supports_playback() && self.show_composer_step_buttons()
+        self.active_stage_supports_playback()
     }
 
     #[must_use]
@@ -293,7 +293,12 @@ impl Desk {
     /// Whether the center well is wide enough to show the secondary status/summary readout beside the title.
     #[must_use]
     pub fn show_app_stage_meta(&self) -> bool {
-        if self.stage_well_width_pixels() < 580.0 {
+        let min_width = if self.has_active_stage_actions() {
+            740.0
+        } else {
+            560.0
+        };
+        if self.stage_well_width_pixels() < min_width {
             return false;
         }
         self.active_stage_supports_playback() || !self.active_stage_summary().is_empty()
@@ -611,7 +616,34 @@ impl Desk {
         } else if next == StageLens::File {
             self.notify_viewer_open_active_file(turn)?;
         }
+        self.reveal_active_lens_tab();
         self.sync_stage_rect(turn)
+    }
+
+    /// Scrolls the horizontal center tab strip (`LensTabsScroll`) so the currently active tab is visible.
+    pub fn reveal_active_lens_tab(&mut self) {
+        use crate::{DeskNode, LensStripNode};
+        use aethereal_ui::{ItemKey, Segment};
+        let path = match self.active_lens {
+            StageLens::Empty => return,
+            StageLens::App => DeskNode::LensStrip(LensStripNode::LensAppTab).path(),
+            StageLens::Agent { .. } => DeskNode::LensStrip(LensStripNode::LensAgentTab).path(),
+            StageLens::History => DeskNode::LensStrip(LensStripNode::LensHistoryTab).path(),
+            StageLens::Code { .. } => DeskNode::LensStrip(LensStripNode::LensCodeTab).path(),
+            StageLens::Inbox => DeskNode::LensStrip(LensStripNode::LensInboxTab).path(),
+            StageLens::StageTab(tab_id) => {
+                DeskNode::LensStrip(LensStripNode::LensStageTabsRow).path().child(Segment::Item(ItemKey::new(tab_id.0)))
+            }
+            StageLens::File => {
+                let Some(tab) = self.active_open_file_tab() else {
+                    return;
+                };
+                DeskNode::LensStrip(LensStripNode::LensFileTabsRow)
+                    .path()
+                    .child(Segment::Item(ItemKey::new(u64::from(tab.id.raw()))))
+            }
+        };
+        self.ui.reveal(&path);
     }
 
     #[must_use]
@@ -758,11 +790,8 @@ impl Desk {
                     badge
                 } else if is_porting {
                     Str::from_static("Porting…")
-                } else if id.is_void() {
-                    Str::from_static("Studio")
-                } else if is_blank {
-                    Str::from_static("Blank")
                 } else {
+                    let _ = is_blank;
                     Str::empty()
                 };
                 let has_meta = !meta.is_empty();
