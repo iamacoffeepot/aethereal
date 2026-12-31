@@ -3,18 +3,18 @@
 
 use crate::Desk;
 use crate::styles::{
-    WorkbenchTheme, agent_dropdown_label, agent_dropdown_row, chrome, compact_glyph_slot, dropdown_caption,
-    dropdown_list, file_branch_btn, file_branch_label, file_branch_panel, file_branch_row, file_diff_entry_row,
-    file_entry_btn, file_entry_name, file_entry_row, file_header_controls_row, file_link_action_btn,
-    file_link_action_text, file_link_info, file_link_meta_text, file_link_path_text, file_link_row,
-    file_link_toggle_text, file_reload_btn, file_search_box, file_search_error_text, file_search_field_wrap,
-    file_search_input, file_search_match_btn, file_search_match_line_badge, file_search_match_row,
-    file_search_match_snippet, file_search_placeholder, file_search_regex_btn, file_search_regex_label,
-    files_body_scroll, files_drawer_pane, files_links_list, files_links_section, files_sticky_header, git_action_btn,
-    git_action_btn_text, git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list,
-    queue_section_label, remove_x_text, spacer, swarm_action_btn, swarm_action_btn_text, swarm_body_text,
-    swarm_muted_text, swarm_pill, swarm_pill_text, swarm_section_card, swarm_wrap_row, tiny_glyph_slot, tip_box,
-    tip_text, tool_chevron,
+    WorkbenchTheme, agent_dropdown_label, agent_dropdown_row, chrome, compact_glyph_slot, drawer_body_text,
+    drawer_muted_text, drawer_section_card, dropdown_caption, dropdown_list, file_branch_btn, file_branch_label,
+    file_branch_panel, file_branch_row, file_diff_entry_row, file_entry_btn, file_entry_name, file_entry_row,
+    file_header_controls_row, file_link_action_btn, file_link_action_text, file_link_info, file_link_meta_text,
+    file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn, file_search_box,
+    file_search_error_text, file_search_field_wrap, file_search_input, file_search_match_btn,
+    file_search_match_line_badge, file_search_match_row, file_search_match_snippet, file_search_placeholder,
+    file_search_regex_btn, file_search_regex_label, files_body_scroll, files_drawer_pane, files_links_list,
+    files_links_section, files_sticky_header, git_action_btn, git_action_btn_text, git_remote_target_text,
+    horizontal_rim, outline_action_btn, outline_action_btn_text, project_row_inner, queue_inline_x_btn, queue_list,
+    queue_section_label, remove_x_text, spacer, tiny_glyph_slot, tip_box, tip_text, tone_pill, tone_pill_text,
+    tool_chevron, wrap_row,
 };
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
 use aethereal_lattice::icons::Icon;
@@ -108,21 +108,21 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     bottom: Space::Pixels(14.0),
                 },
             },
-            Column { style: swarm_section_card(self.theme),
-                Text { style: swarm_body_text(self.theme), "{self.files_empty_title()}" }
+            Column { style: drawer_section_card(self.theme),
+                Text { style: drawer_body_text(self.theme), "{self.files_empty_title()}" }
                 Text {
-                    style: swarm_muted_text(self.theme),
+                    style: drawer_muted_text(self.theme),
                     "Send a prompt in Chat to generate your project's files and branch."
                 }
-                Row { style: swarm_wrap_row,
+                Row { style: wrap_row,
                     Button {
                         name: files_empty_open_chat_btn,
-                        style: swarm_action_btn(self.theme, true) {
+                        style: outline_action_btn(self.theme, true) {
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
                         click => self.select_drawer_chat(),
-                        Text { style: swarm_action_btn_text(self.theme, true), "Open Chat" }
+                        Text { style: outline_action_btn_text(self.theme, true), "Open Chat" }
                     }
                 }
             }
@@ -470,15 +470,6 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                             Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.label }
                         }
                     }
-                    Button {
-                        show: entry.show_inline_action,
-                        style: file_link_action_btn(self.theme) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
-                        click => self.file_tree_row_action_clicked(entry.index),
-                        Text { style: file_link_action_text(self.theme), text: entry.inline_action_label }
-                    }
                 }
             }
             Column {
@@ -545,8 +536,8 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         },
                         click => self.open_file_diff_entry(diff_entry.key),
                         Row { style: file_diff_entry_row,
-                            Column { style: swarm_pill(self.theme, diff_entry.tone),
-                                Text { style: swarm_pill_text(self.theme, diff_entry.tone), text: diff_entry.badge }
+                            Column { style: tone_pill(self.theme, diff_entry.tone),
+                                Text { style: tone_pill_text(self.theme, diff_entry.tone), text: diff_entry.badge }
                             }
                             Text { style: file_entry_name(self.theme, false), text: diff_entry.path }
                             Column { style: spacer }

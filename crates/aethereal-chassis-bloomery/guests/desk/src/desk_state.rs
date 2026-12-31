@@ -4,7 +4,7 @@ use crate::canvas::{DockAnchor, Stroke};
 use crate::items::{EffortLevel, RecordedSequence};
 use crate::pins::HeldPin;
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect, SwarmRunId};
+use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
@@ -664,58 +664,6 @@ pub enum HistoryFilter {
     Archived,
 }
 
-/// Target shown inside an instanced Center Stage `Swarm` tab (either a lazy draft or a launched run).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenSwarmTarget {
-    Draft(u64),
-    Run(SwarmRunId),
-}
-
-/// One per-project instanced closable Center Stage `Swarm` tab entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OpenProjectSwarmTab {
-    pub project: StageId,
-    pub target: OpenSwarmTarget,
-}
-
-/// Per-project instanced Center Stage `Swarm` tabs, scoped strictly to each project.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ProjectSwarmTabs {
-    entries: Vec<OpenProjectSwarmTab>,
-}
-
-impl ProjectSwarmTabs {
-    /// Opens or updates the instanced Center `Swarm` tab for `project`.
-    pub fn open(&mut self, project: StageId, target: OpenSwarmTarget) {
-        if let Some(entry) = self.entries.iter_mut().find(|item| item.project == project) {
-            entry.target = target;
-            return;
-        }
-
-        self.entries.push(OpenProjectSwarmTab { project, target });
-    }
-
-    /// Closes the instanced Center `Swarm` tab for `project` without cancelling any running swarm.
-    pub fn close(&mut self, project: StageId) {
-        self.entries.retain(|item| item.project != project);
-    }
-
-    /// Returns the open Center `Swarm` target for `project`, if an instanced tab is open.
-    #[must_use]
-    pub fn target_for_project(&self, project: StageId) -> Option<OpenSwarmTarget> {
-        self.entries.iter().find(|item| item.project == project).map(|item| item.target)
-    }
-
-    /// Promotes an open draft tab on `project` to its newly launched run id.
-    pub fn promote_draft_to_run(&mut self, project: StageId, run_id: SwarmRunId) {
-        if let Some(entry) = self.entries.iter_mut().find(|item| item.project == project) {
-            if matches!(entry.target, OpenSwarmTarget::Draft(_)) {
-                entry.target = OpenSwarmTarget::Run(run_id);
-            }
-        }
-    }
-}
-
 /// Active view mode inside the Right Panel `Files` tab (`Tree | Search | Changed`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.files_panel_mode")]
@@ -1131,33 +1079,10 @@ impl StorageRefreshState {
 #[cfg(test)]
 mod scoping_and_undo_tests {
     use super::{
-        ArchiveUndoToast, FilesPanelMode, OpenFileDiffMode, OpenSwarmTarget, ProjectClickTracker, ProjectOpenFiles,
-        ProjectRenameState, ProjectSwarmTabs,
+        ArchiveUndoToast, FilesPanelMode, OpenFileDiffMode, ProjectClickTracker, ProjectOpenFiles, ProjectRenameState,
     };
-    use aethereal_bloomery_stage::{ProjectId, StageId, SwarmRunId};
+    use aethereal_bloomery_stage::{ProjectId, StageId};
     use aethereal_data::Str;
-
-    #[test]
-    fn project_swarm_tabs_are_instanced_closable_and_project_scoped() {
-        // Catches Swarm tabs leaking across projects or failing to promote a draft tab to its launched run.
-        let mut tabs = ProjectSwarmTabs::default();
-        let project_a = StageId::Project(ProjectId::new(1));
-        let project_b = StageId::Project(ProjectId::new(2));
-
-        assert!(tabs.target_for_project(StageId::Void).is_none());
-        assert!(tabs.target_for_project(project_a).is_none());
-
-        tabs.open(project_a, OpenSwarmTarget::Draft(7));
-        assert_eq!(tabs.target_for_project(project_a), Some(OpenSwarmTarget::Draft(7)));
-        assert!(tabs.target_for_project(project_b).is_none());
-        assert!(tabs.target_for_project(StageId::Void).is_none());
-
-        tabs.promote_draft_to_run(project_a, SwarmRunId::new(42));
-        assert_eq!(tabs.target_for_project(project_a), Some(OpenSwarmTarget::Run(SwarmRunId::new(42))));
-
-        tabs.close(project_a);
-        assert!(tabs.target_for_project(project_a).is_none());
-    }
 
     #[test]
     fn project_open_files_supports_multi_tabs_dedup_neighbor_focus_and_project_isolation() {

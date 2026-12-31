@@ -20,16 +20,19 @@ use aethereal_bloomery_desk::{
 };
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, GetHead, Head, HeadIs, Journal, Ref, Symbol, Vault,
+    Append, Appended, Batch, Blob, Cause, GetHead, Head, HeadIs, HeadRef, Journal, Ref, Symbol, Vault,
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
-use aethereal_bloomery_stage::{ProjectId, StageBus, StageId};
+use aethereal_bloomery_stage::{
+    AssetBundleKind, BuiltinViewer, PaneId, ProjectId, ResolvedFileViewer, StageBus, StageId, StageViewerSnapshot,
+    StageViewerSync, ViewerCandidate, ViewerKind, ViewerMatcher,
+};
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
-use aethereal_bloomery_tree::{Commit, Name, Node, Tree};
+use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView};
 use aethereal_chassis_headless::guest::Runtime;
-use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Budget, KindName, Str, from_bytes, text, to_bytes};
 use aethereal_library::Library;
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
@@ -636,12 +639,34 @@ fn scrollable_center_tab_bar_preserves_min_width_with_ten_open_file_tabs() -> Re
     Ok(())
 }
 
+/// What the host syncs once it resolves the bundle descriptor at `path` to the character viewer, on Project 1.
+fn resolved_character(path: &str) -> StageViewerSnapshot {
+    let selected = ViewerKind::Actor(KindName::new("ichor.viewer.character"));
+    let character =
+        ViewerCandidate { kind: selected.clone(), label: Str::from_static("Character"), supports_probe_pin: true };
+    let builtins = [BuiltinViewer::Text, BuiltinViewer::Hex].map(|builtin| ViewerCandidate {
+        kind: ViewerKind::Builtin(builtin),
+        label: Str::from_static(builtin.label()),
+        supports_probe_pin: false,
+    });
+    let target = ResolvedFileViewer {
+        pane: PaneId::PRIMARY,
+        stage: StageId::Project(ProjectId::new(1)),
+        head: HeadRef::Project(ProjectId::new(1)),
+        path: TreePath::parse(path).expect("descriptor path"),
+        selected,
+        detected_matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("bundle kind"))],
+        candidates: [character].into_iter().chain(builtins).collect(),
+        fault_notice: None,
+    };
+
+    StageViewerSnapshot { revision: 1, active_target: Some(target), ..Default::default() }
+}
+
 #[test]
-fn files_tree_recognizes_asset_json_bundles_with_inline_open_action_and_treats_bloom_toml_as_plain_text()
--> Result<(), Unheard> {
-    // Catches regressions reintroducing `bloom.toml` runnable app detection (`Run`), broken `asset.json` bundle
-    // detection (`Open`), broken folder expand/collapse chevron clicks beside inline action buttons, or inline action
-    // buttons clipping or overflowing narrow rows across all 4 themes (Bloomery ADR-0008, ADR-0009).
+fn files_tree_opens_a_bundle_by_its_descriptor_and_treats_bloom_toml_as_plain_text() -> Result<(), Unheard> {
+    // Catches regressions reintroducing `bloom.toml` runnable app detection, a bundle's folder that no longer toggles, or
+    // a descriptor whose tab does not take up the character viewer the host resolves for it (Bloomery ADR-0007, ADR-0009).
     let mut harness = program_with_source_tools(true)?;
     mount_branch_view(&mut harness)?;
     report_demo_stages(&mut harness)?;
@@ -667,7 +692,7 @@ layer = "board"
         &[
             ("guests/pong/bloom.toml", pong_toml),
             ("guests/pong/src/lib.rs", "pub fn pong() {}\n"),
-            ("assets/wren/asset.json", r#"{"kind": "character", "name": "Wren"}"#),
+            ("assets/wren/ichor.asset.json", r#"{"kind": "character", "name": "Wren"}"#),
             ("assets/wren/body.sculpt", "SCULPT"),
             ("README.md", "# Mono-repo\n"),
         ],
@@ -683,23 +708,7 @@ layer = "board"
     harness.settle_blocking();
     run(&mut harness, 6);
 
-    // 1. Verify `assets/wren` directory (contains `asset.json`) gets inline `Open`, while `guests/pong`,
-    //    `guests/pong/bloom.toml`, and `README.md` have no inline action (ADR-0009 retires `bloom.toml` overloading).
-    let rows = harness.state(desk)?.file_tree_rows();
-    let pong_dir_row = rows.iter().find(|r| r.is_dir && r.label.as_str() == "pong").expect("pong dir row");
-    assert!(!pong_dir_row.show_inline_action, "bloom.toml dirs must not expose Run inline button");
-
-    let bloom_file_row = rows.iter().find(|r| !r.is_dir && r.label.as_str() == "bloom.toml").expect("bloom.toml row");
-    assert!(!bloom_file_row.show_inline_action, "bloom.toml file row must be treated as plain text");
-
-    let wren_dir_row = rows.iter().find(|r| r.is_dir && r.label.as_str() == "wren").expect("wren dir row");
-    assert!(wren_dir_row.show_inline_action, "wren dir containing asset.json must expose inline Open button");
-    assert_eq!(wren_dir_row.inline_action_label.as_str(), "Open");
-
-    let readme_row = rows.iter().find(|r| !r.is_dir && r.label.as_str() == "README.md").expect("README.md row");
-    assert!(!readme_row.show_inline_action, "plain files must not show Open inline buttons");
-
-    // 2. Strict 4-theme audit of the `Files` tree with inline `Open` button visible.
+    // 1. Strict 4-theme audit of the `Files` tree.
     let themes = [
         ("Sumi", SettingsModalNode::ThemeSumiBtn),
         ("Obsidian", SettingsModalNode::ThemeObsidianBtn),
@@ -714,32 +723,42 @@ layer = "board"
         click_desk_node(&mut harness, desk, DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn))?;
         run(&mut harness, 2);
         let report = inspect(&mut harness, desk)?;
-        assert_clean_audit(&report, &format!("Files tree inline Open button ({name})"));
+        assert_clean_audit(&report, &format!("Files tree with a bundle ({name})"));
     }
 
-    // 3. Clicking `bloom.toml` opens it as a plain UTF-8 text tab.
+    // 2. Clicking `bloom.toml` opens it as a plain UTF-8 text tab.
     let tree_prefix = DeskNode::files(FilesPaneNode::FilesTreeList).path().format_str();
     click_button_containing(&mut harness, desk, tree_prefix.as_str(), "bloom.toml")?;
     run(&mut harness, 6);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
     assert_eq!(harness.state(desk)?.file_open_path(), Some("guests/pong/bloom.toml"));
 
-    // 4. Clicking the `wren` folder row toggles its expand/collapse chevron while retaining its inline `Open` button.
-    let was_expanded = wren_dir_row.expanded;
-    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "wren")?;
-    run(&mut harness, 3);
-    let toggled_rows = harness.state(desk)?.file_tree_rows();
-    let wren_after_toggle = toggled_rows.iter().find(|r| r.is_dir && r.label.as_str() == "wren").expect("wren dir");
-    assert_ne!(wren_after_toggle.expanded, was_expanded, "clicking folder row must still toggle chevron");
-    assert!(wren_after_toggle.show_inline_action, "collapsed asset.json folder retains its inline Open button");
+    // 3. Clicking the `wren` folder row only toggles it: nothing opens.
+    let is_wren_expanded = |harness: &mut Harness<Bench>| -> Result<bool, Unheard> {
+        let rows = harness.state(desk)?.file_tree_rows();
+        Ok(rows.iter().find(|row| row.is_dir && row.label.as_str() == "wren").expect("wren dir row").expanded)
+    };
+    assert!(is_wren_expanded(&mut harness)?, "a small tree is expanded as it loads");
+    for is_expanded in [false, true] {
+        click_button_containing(&mut harness, desk, tree_prefix.as_str(), "wren")?;
+        run(&mut harness, 3);
+        assert_eq!(is_wren_expanded(&mut harness)?, is_expanded, "clicking a folder row toggles it");
+    }
+    assert_eq!(harness.state(desk)?.open_file_tab_count(), 1);
 
-    // 5. Clicking inline `Open` on the `wren` asset bundle folder opens `assets/wren` as a second closable center tab
-    //    with `asset.json` loaded for raw fallback.
-    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "Open")?;
+    // 4. Clicking its descriptor opens it as any file, and its tab takes up the viewer the host resolves for it.
+    click_button_containing(&mut harness, desk, tree_prefix.as_str(), "ichor.asset.json")?;
     run(&mut harness, 6);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File);
-    assert_eq!(harness.state(desk)?.file_open_path(), Some("assets/wren"));
+    assert_eq!(harness.state(desk)?.file_open_path(), Some("assets/wren/ichor.asset.json"));
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 2);
+
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageViewerSync { snapshot: resolved_character("assets/wren/ichor.asset.json") })?;
+    run(&mut harness, 4);
+    assert!(harness.state(desk)?.is_actor_file_viewer_active());
+    assert_eq!(harness.state(desk)?.file_viewer_button_label().as_str(), "Character");
+    assert_clean_audit(&inspect(&mut harness, desk)?, "Bundle descriptor in the character viewer");
 
     Ok(())
 }

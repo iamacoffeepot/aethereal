@@ -41,7 +41,7 @@ Unify Bloomery Studio around four principles — applying `ADR-0001` consistentl
 ### 2.4 Runnable `bloom.toml` Apps Are Tabs with Contextual `42px` Header Controls
 - A runnable app/game/demo declared in `bloom.toml` (root or nested subdirectory) runs on `CorkBoard`'s `Board` layer under the exact same `42px` header + `1px` rim (`43px` cutout) and Markup Canvas + `:pin_N:` + Chat pipeline as file viewers.
 - Runtime transport controls (`Play / Fullscreen`, `Pause / Resume`, `Step`, `Record`, stage actions, and `"View as: App ▾"` <-> `"Text / Code"` raw `bloom.toml`) live inside the runnable App tab's `42px` header bar — never cluttering code, doc, sculpt, or character tabs or the studio titlebar.
-- `Files` recognizes directories containing `bloom.toml` (runnable app) and `asset.json` (typed asset bundle) with a quiet inline `Run` / `Open` action while keeping the folder chevron to expand and inspect raw files inside.
+- A folder row in `Files` only expands and collapses. An asset bundle opens from its `ichor.asset.json` or `asset.json` file, as any other file does (Bloomery ADR-0007 §4.4).
 
 ## 3. Phased Delivery
 

@@ -25,7 +25,7 @@ Unify standalone apps and file viewers into a single **Stage** primitive matchin
 Every Bloomery Stage implements `aethereal_bloomery_stage::Stage` and specifies `type Input: IntoKinds<Kinds: StageInputForm>` (reusing `aethereal_data::IntoKinds`, exact mirror of `aethereal_bloomery_reactor::ConfigForm`):
 - `type Input = ()` (`StageInputSpec::Standalone`): launchable directly with no input (games, sandboxes, studio tools).
 - `type Input = SculptContents` (any `Kind`, zero wrapper -> `StageInputSpec::BlobKind(T::KEY)`): opens any 16-byte ADR-0063 framed typed blob matching `T::KEY`.
-- `type Input = AssetBundle<T>` (`StageInputSpec::AssetBundle("character")`): opens any directory containing `asset.json` with matching `"kind"`.
+- `type Input = AssetBundle<T>` (`StageInputSpec::AssetBundle("character")`): opens any bundle whose `ichor.asset.json` or `asset.json` holds a matching `"kind"`. The stage matches that file directly, and finds the bundle's other slots in the file's parent folder.
 - `type Input = Extension<T>` (`StageInputSpec::Extension("wgsl")`): opens unframed files matching a validated lowercase extension.
 
 The Rust `Input` type *is* the trigger—there is no separate TOML manifest or stringly-typed trigger list that can drift from the actor's implementation.
@@ -49,11 +49,15 @@ pub struct StageSet {
 ```
 - `StageSet` stores only content-addressed `.wasm` `Ref<Blob>` references (never duplicated metadata).
 - The host inspects `bloomery.stages` and `aethereal.declared` directly from each `.wasm` via `read_stage_manifest` (reusing `aethereal_bloomery_program::read_wasm_section` and `aethereal_actor::section::read`), rejecting any stage whose `actor_kind` is missing from `aethereal.declared`.
+- **`ViewerBridge` publishes what it offers:** a `StageSet` names modules, and `CorkBoard` pins a kind only from a `Library` head, so on every move of `stages/active` `ViewerBridge` publishes each module through `Library::PublishBytes` before it offers the stages the set declares.
+  - `Library` refuses a publish until it has published `Code`, which a restart over an existing journal can outrun. `ViewerBridge` first asks it for an empty `Defaults`, which `Library` holds until then.
+  - Each module is a group of its own, so one refused, as a stage built against an older engine, is logged and keeps no other from its code. Its stages are still offered, and opening one says why it cannot be pinned.
+  - A module already published for its bundle is not published again, and a newer set is loaded only once the one before it is published, so an older module never takes a head back.
 - **Deployed-only execution:** Just like `Views` and `Reactors`, live Bloomery tabs run deployed Stages from `StageSet` / `Library` heads (`engine/deployed`). Agents verify unmerged stage builds via `UiSandbox` (`Library::StageBytes` + `Origin::Locked`) before submitting patches to the Review Queue.
 
 ### 2.4 One Tab = One Stage Actor Instance
 Every open Stage tab owns its own `CorkBoard` pin (`PinName` per tab -> fresh `key = u64` actor instance under `CorkBoard`), whether `Input = ()` or file-backed:
-- **Open tab:** `CorkBoard` pins a dedicated actor instance; file-backed stages receive `OpenTarget` (and live refresh on branch commits touching their target).
+- **Open tab:** `CorkBoard` pins a dedicated actor instance; file-backed stages receive `OpenTarget`, naming their target by mount and path (Bloomery ADR-0007 §4.4), and again each time its branch moves.
 - **Switch tabs:** Backgrounded tabs receive `SetActive(false)` (zero simulation ticks and zero GPU draw passes while keeping live camera, playback, or game state intact in memory); foreground tabs receive `SetActive(true)`.
 - **Close tab:** `Unpin` tears down the actor and releases its textures cleanly.
 - **Shared heavy GPU resources** (compiled shaders, `wgpu::RenderPipeline` / `ComputePipeline` objects) belong in a shared cache inside `aethereal-render::Renderer` (follow-up optimization), not by multiplexing multiple tabs through one shared Stage actor.
@@ -65,7 +69,7 @@ Every open Stage tab owns its own `CorkBoard` pin (`PinName` per tab -> fresh `k
   - Extend `Stage` with `type Input: IntoKinds<Kinds: StageInputForm>`, `const LABEL`, `const SUPPORTS_PROBE_PIN`, and default `on_open` / `on_probe_pin` hooks; upgrade `stage!(...)` to subsume `guest!(...)` and emit `bloomery.stages`.
   - Migrate `Pong` and `Sandbox` to single-line `stage!(...)` and verify their compiled `.wasm` binaries via `read_stage_manifest`.
 - **Phase 2 (Host `StageSet` Wiring & 1-Tab-1-Actor Runtime):**
-  - Persist and publish `StageSet` on boot and deploy (`engine/main` -> `engine/deployed`), driving the `Stages` launcher and `"View as: … ▾"` dropdown from `bloomery.stages`.
+  - Persist and publish `StageSet` on boot and deploy (`engine/main` -> `engine/deployed`), driving the `Stages` launcher and viewer picker from `bloomery.stages`.
   - Switch `StageBridge` / `ViewerBridge` to 1 actor instance per tab and retire `bloom.toml` app/viewer overloading for in-repo stages.
 - **Phase 3 (Ichor Stages & `Renderer` Pipeline Cache):**
   - Declare `aethereal-ichor-viewer` Character and Sculpt stages via `stage!(CharacterViewer, SculptViewer; helpers: ...)`.

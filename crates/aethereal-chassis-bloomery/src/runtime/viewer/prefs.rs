@@ -2,7 +2,7 @@
 //! (Bloomery ADR-0007 §4.5).
 //!
 //! Stores:
-//! - per-file explicit `"View as: …"` choices,
+//! - per-file explicit viewer choices,
 //! - per-project and Studio global matcher-to-viewer defaults, and
 //! - LRU-bounded opaque per-file viewer state blobs (camera orbit, mood, overlay toggles; capped at
 //!   [`MAX_VIEWER_STATE_BYTES`]).
@@ -29,7 +29,7 @@ pub const MAX_SAVED_STATE_ENTRIES: usize = 256;
 /// Maximum JSON decode budget when loading `viewer-prefs.json` (16 MiB).
 const PREFS_JSON_BUDGET_BYTES: usize = 16 * 1024 * 1024;
 
-/// One persisted per-file `"View as: …"` selection.
+/// One persisted per-file viewer selection.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.file_choice")]
 pub struct FileViewerChoice {

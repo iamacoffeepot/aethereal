@@ -14,7 +14,6 @@ mod roster;
 mod sabi;
 pub mod stage;
 mod storage;
-mod swarm;
 mod tools;
 mod upgrade;
 mod viewer;
@@ -43,7 +42,7 @@ pub use manifest::{
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
     MetricStatus, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
-    VisualComparisonInput, blob_ref_from_digest, build_swarm_visual_review_card,
+    VisualComparisonInput, blob_ref_from_digest,
 };
 pub use roster::{ProjectRosterChanged, ProjectRosterState, SubscribeProjectRoster, SyncProjectRoster};
 pub use sabi::{
@@ -55,13 +54,6 @@ pub use storage::{
     BlobCategory, BlobCategoryStat, JournalStorageStats, StageStorageAction, StageStorageSnapshot, StageStorageSync,
     StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeStorageBridge, classify_blob_category,
     summarize_blob_categories,
-};
-pub use swarm::{
-    StageArtifactRequest, StageArtifactRequestStatus, StageSwarmAction, StageSwarmBoardPost, StageSwarmEdge,
-    StageSwarmFork, StageSwarmNode, StageSwarmNodeKind, StageSwarmSnapshot, StageSwarmStage, StageSwarmStatus,
-    StageSwarmSummary, StageSwarmSync, StageSwarmVisualRound, SubscribeSwarmBridge, apply_stage_swarm_action,
-    blueprint_display_label, build_blueprint_graph, critique_card_for_role, fence_summary, pause_reason_label,
-    project_blueprint_preview, project_swarm_state, suggestion_category_label,
 };
 pub use tools::{
     MAX_STAGE_TOOLS_PER_STAGE, OfferStageTools, RESERVED_STAGE_TOOL_NAMES, StageToolWorker, StageToolsChanged,
@@ -77,7 +69,7 @@ pub use viewer::{
     StageTabId, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
     SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry,
     ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
-    ViewerTargetRef, ViewersOffered,
+    ViewerTargetKind, ViewersOffered,
 };
 
 use aethereal_actor::{
@@ -453,7 +445,6 @@ pub struct StageHubSnapshot {
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
     pub git_remotes: Vec<StageGitRemoteStatus>,
-    pub swarm: StageSwarmSnapshot,
     pub storage: StageStorageSnapshot,
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
@@ -472,7 +463,6 @@ impl Default for StageHubSnapshot {
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
             git_remotes: Vec::new(),
-            swarm: StageSwarmSnapshot::default(),
             storage: StageStorageSnapshot::default(),
             project_roster: Vec::new(),
             viewer: StageViewerSnapshot::default(),
@@ -548,14 +538,6 @@ pub enum StageBusCommand {
         id: ProjectId,
         title: Str,
     },
-    /// Registers (or updates) an imported `.bloom` project stage so it appears in the Projects sidebar, optionally
-    /// activating it in the foreground.
-    RegisterImportedStage {
-        id: ProjectId,
-        title: Str,
-        summary: Str,
-        activate: bool,
-    },
     RenameStage {
         id: ProjectId,
         title: Str,
@@ -583,7 +565,6 @@ pub enum StageBusCommand {
     SetBackdropVisible(bool),
     Agent(StageAgentAction),
     Git(StageGitAction),
-    Swarm(StageSwarmAction),
     Viewer(StageViewerAction),
     /// Requests a fresh asynchronous storage and journal statistics scan from host `StorageBridge`.
     RefreshStorageStats,
@@ -702,7 +683,7 @@ type BackdropHearing = (BackdropControl,);
 ///
 /// User stage crates declare `#[actor(..., depends(StageBus: StageGuest))]` and address [`StageBus`] through
 /// `path::<StageBus>(()).protocol::<StageGuest>()`. Only `StageGuest`'s reliances are frozen into the guest's declared
-/// metadata, so Desk, Queue, Review, Backdrop, Git, Swarm, and upgrade handlers evolving on [`StageBus`] never break
+/// metadata, so Desk, Queue, Review, Backdrop, Git, and upgrade handlers evolving on [`StageBus`] never break
 /// pre-compiled user stage `.wasm` modules.
 #[protocol(
     SubscribeStage,
@@ -718,7 +699,6 @@ type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice)
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
-type SwarmBridgeHearing = (StageSwarmAction,);
 type StorageBridgeHearing = (StageStorageAction,);
 type RosterHearing = (ProjectRosterChanged,);
 type ViewerBridgeHearing = (StageViewerEvent,);
@@ -812,7 +792,6 @@ pub struct StageBus {
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
     git_bridges: Subscribers<GitBridgeHearing>,
-    swarm_bridges: Subscribers<SwarmBridgeHearing>,
     storage_bridges: Subscribers<StorageBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     viewer_bridges: Subscribers<ViewerBridgeHearing>,
@@ -828,7 +807,6 @@ pub struct StageBus {
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
     git_remotes: Vec<StageGitRemoteStatus>,
-    swarm: StageSwarmSnapshot,
     storage: StageStorageSnapshot,
     viewer: StageViewerSnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
@@ -874,7 +852,6 @@ impl StageBus {
             available_profiles: self.available_profiles.clone(),
             runtime_settings: self.runtime_settings,
             git_remotes: self.git_remotes.clone(),
-            swarm: self.swarm.clone(),
             storage: self.storage.clone(),
             project_roster: self
                 .project_roster
@@ -904,17 +881,6 @@ impl StageBus {
             return Ok(());
         }
         if apply_stage_git_action(&mut self.git_remotes, action) {
-            self.broadcast_snapshot(turn)?;
-        }
-        Ok(())
-    }
-
-    fn dispatch_swarm_action(&mut self, action: &StageSwarmAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.swarm_bridges.references().is_empty() {
-            turn.to(&self.swarm_bridges).send(action)?;
-            return Ok(());
-        }
-        if apply_stage_swarm_action(&mut self.swarm, action) {
             self.broadcast_snapshot(turn)?;
         }
         Ok(())
@@ -1011,11 +977,6 @@ impl StageBus {
         }
         for &(project, _) in &self.title_overrides {
             bump(project, &mut next);
-        }
-        for run in &self.swarm.runs {
-            if let Some(project) = run.stage.project() {
-                bump(project, &mut next);
-            }
         }
         for &project in self.actor_bindings.values() {
             bump(project, &mut next);
@@ -1167,58 +1128,6 @@ impl StageBus {
         self.broadcast_snapshot(turn)
     }
 
-    fn register_imported_stage(
-        &mut self,
-        project: ProjectId,
-        title: Str,
-        summary: Str,
-        activate: bool,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.next_blank_stage = self.next_blank_stage.max(project.next());
-        let id = StageId::Project(project);
-        let resolved_title = if title.as_str().trim().is_empty() {
-            project.codename()
-        } else {
-            title
-        };
-        let resolved_summary = if summary.as_str().trim().is_empty() {
-            Str::from_static("Imported .bloom project")
-        } else {
-            summary
-        };
-        if let Some(existing) = self.stage_states.iter_mut().find(|state| state.id == id) {
-            existing.title = resolved_title;
-            existing.summary = resolved_summary;
-            existing.is_blank = false;
-        } else {
-            self.stage_states.push(StageState {
-                id,
-                title: resolved_title,
-                summary: resolved_summary,
-                actions: Vec::new(),
-                paused: false,
-                active: false,
-                tick: 0,
-                is_blank: false,
-            });
-            self.stage_states.sort_by_key(|state| state.id);
-        }
-        self.reserved_projects.remove(&project);
-        if activate {
-            for state in &mut self.stage_states {
-                state.active = state.id == id;
-            }
-            self.active_stage = id;
-            if !self.viewer_bridges.references().is_empty() {
-                turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(id))?;
-            }
-            turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
-            self.sync_active_stages(turn)?;
-        }
-        self.broadcast_snapshot(turn)
-    }
-
     /// Follows the box the desk gives the stage, and tells whoever draws or views it.
     fn set_stage_rect(&mut self, rect: Option<StageRect>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_rect = StageRectState::from_option(rect);
@@ -1300,7 +1209,6 @@ impl StageBus {
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
             git_bridges: Subscribers::new(),
-            swarm_bridges: Subscribers::new(),
             storage_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             viewer_bridges: Subscribers::new(),
@@ -1316,7 +1224,6 @@ impl StageBus {
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
             git_remotes: Vec::new(),
-            swarm: StageSwarmSnapshot::default(),
             storage: StageStorageSnapshot::default(),
             viewer: StageViewerSnapshot::default(),
             title_overrides: Vec::new(),
@@ -1553,23 +1460,6 @@ impl StageBus {
     #[tell]
     fn sync_git(&mut self, sync: StageGitSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.git_remotes = sync.remotes;
-        self.broadcast_snapshot(turn)
-    }
-
-    #[tell]
-    fn subscribe_swarm_bridge(
-        &mut self,
-        _: SubscribeSwarmBridge,
-        turn: &mut Turn<'_, Self, Speaks<SwarmBridgeHearing>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
-        let _ = self.swarm_bridges.subscribe(turn, who);
-        Ok(())
-    }
-
-    #[tell]
-    fn sync_swarm(&mut self, sync: StageSwarmSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.swarm = sync.snapshot;
         self.broadcast_snapshot(turn)
     }
 
@@ -1813,9 +1703,6 @@ impl StageBus {
             StageBusCommand::RegisterRestoredStage { id, title } => {
                 self.register_restored_stage(id, title, turn)?;
             }
-            StageBusCommand::RegisterImportedStage { id, title, summary, activate } => {
-                self.register_imported_stage(id, title, summary, activate, turn)?;
-            }
             StageBusCommand::RenameStage { id, title } => {
                 self.rename_stage(id, &title, turn)?;
             }
@@ -1869,9 +1756,6 @@ impl StageBus {
             }
             StageBusCommand::Git(action) => {
                 self.dispatch_git_action(&action, turn)?;
-            }
-            StageBusCommand::Swarm(action) => {
-                self.dispatch_swarm_action(&action, turn)?;
             }
             StageBusCommand::Viewer(action) => {
                 if !self.viewer_bridges.references().is_empty() {
@@ -2037,7 +1921,6 @@ impl StageBus {
             }
         }
         self.git_bridges.ended(&ended);
-        self.swarm_bridges.ended(&ended);
         self.storage_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
         self.viewer_bridges.ended(&ended);

@@ -45,7 +45,7 @@ pub enum StageInputSpec {
     Standalone,
     /// Opens any 16-byte ADR-0063 framed typed blob whose header matches `KindKey`.
     BlobKind(KindKey),
-    /// Opens any directory containing `asset.json` with a matching lowercase `"kind"` identifier.
+    /// Opens any bundle whose `ichor.asset.json` or `asset.json` holds a matching lowercase `"kind"` identifier.
     AssetBundle(&'static str),
     /// Opens any unframed file whose lowercase extension (without leading dot) matches.
     Extension(&'static str),
@@ -135,7 +135,7 @@ pub enum StageInputKind {
     Standalone,
     /// 16-byte ADR-0063 framed typed blob matching [`KindKey`].
     BlobKind(KindKey),
-    /// Directory containing `asset.json` whose `"kind"` matches [`AssetBundleKind`].
+    /// Bundle whose `ichor.asset.json` or `asset.json` holds a `"kind"` matching [`AssetBundleKind`].
     AssetBundle(AssetBundleKind),
     /// Unframed file matching normalized lowercase [`FileExtension`].
     Extension(FileExtension),
@@ -167,7 +167,7 @@ impl StageInputKind {
 pub struct StageManifest {
     /// Qualified Aethereal actor kind exported in the same module's `aethereal.declared` section.
     pub actor_kind: KindName,
-    /// Human-readable display label shown in the Stages launcher and `"View as: …"` menus.
+    /// Human-readable display label shown in the Stages launcher and viewer pickers.
     pub label: Str,
     /// Typed input trigger determining how Bloomery launches this stage.
     pub input: StageInputKind,
