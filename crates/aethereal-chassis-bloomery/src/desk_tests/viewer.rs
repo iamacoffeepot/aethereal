@@ -1,5 +1,5 @@
 //! End-to-end `UiSandbox`, `StageBus`, and 4-theme strict `Screen::inspect` tests for Bloomery ADR-0007 Phase 1b:
-//! - `"View as: … ▾"` hairline dropdown switching between registered actor viewers, `Text / Code`, and `Binary / Hex`
+//! - Hairline viewer picker switching between registered actor viewers, `Text`, and `Hex`
 //! - Transparent header-only actor cutout (`has_stage_well_overlay() == false`) and `FILE_STAGE_HEADER_HEIGHT_PIXELS + 1`
 //!   inset on `computed_stage_rect()` while an actor viewer is pinned on `CorkBoard` `Board`
 //! - Per-project & Studio default actions, `DeactivatePane` on lens switch, `CloseFile` on tab close
@@ -251,7 +251,7 @@ fn viewer_format_and_hex_dump_invariants() {
         format_viewer_kind(&ViewerKind::Actor(KindName::new("ichor.viewer.sculpt")), &specs).as_str(),
         "Ichor Sculpt"
     );
-    assert_eq!(format_viewer_kind(&ViewerKind::Builtin(BuiltinViewer::Hex), &specs).as_str(), "Binary / Hex");
+    assert_eq!(format_viewer_kind(&ViewerKind::Builtin(BuiltinViewer::Hex), &specs).as_str(), "Hex");
 
     let empty = format_hex_dump_lines(&[]);
     assert_eq!(empty.len(), 1);
@@ -397,8 +397,8 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     use aethereal_data::{Budget, from_bytes, to_bytes};
     use std::collections::BTreeMap;
 
-    // Catches broken FileStage "View as: … ▾" dropdown, missing transparent cutout or 43px header inset for live
-    // Board-layer actor viewers, missing Binary / Hex scroll view, missing calm fault InlineAlert, or theme errors.
+    // Catches broken FileStage viewer picker, missing transparent cutout or 43px header inset for live
+    // Board-layer actor viewers, missing Hex scroll view, missing calm fault InlineAlert, or theme errors.
     let mut harness = program()?;
     let journal = harness.root::<Journal>();
     let reactors_actor = harness.root::<Reactors>();
@@ -495,7 +495,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
 
     assert!(harness.state(desk)?.is_actor_file_viewer_active());
     assert!(!harness.state(desk)?.has_stage_well_overlay(), "actor file viewer must keep center cutout transparent");
-    assert_eq!(harness.state(desk)?.file_view_as_button_label().as_str(), "View as: Ichor Sculpt ▾");
+    assert_eq!(harness.state(desk)?.file_viewer_button_label().as_str(), "Ichor Sculpt");
     assert!(!harness.state(desk)?.show_file_plain_lines());
     assert!(!harness.state(desk)?.show_file_hex_view());
     let actor_stage_rect = harness.state(desk)?.computed_stage_rect().expect("actor stage rect");
@@ -553,14 +553,14 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
         "dropping a pin outside the actor viewport rect must not probe the viewer",
     );
 
-    // Open "View as: … ▾" dropdown and verify candidates + default footer actions render cleanly.
+    // Open viewer picker and verify candidates + default footer actions render cleanly.
     click_desk_node(&mut harness, desk, DeskNode::FileStage(FileStageNode::FileStageViewAsBtn))?;
     let dropdown_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&dropdown_report, "FileStage View-as dropdown open");
-    assert!(dropdown_report.nodes.iter().any(|n| n.text.contains("Set as default for this project")));
-    assert!(dropdown_report.nodes.iter().any(|n| n.text.contains("Set as Studio default")));
+    assert!(dropdown_report.nodes.iter().any(|n| n.text.contains("Default for project")));
+    assert!(dropdown_report.nodes.iter().any(|n| n.text.contains("Default for Studio")));
 
-    // 2. Host switches to built-in `Binary / Hex` -> opaque surface restored, stage rect returns to baseline, and
+    // 2. Host switches to built-in `Hex` -> opaque surface restored, stage rect returns to baseline, and
     //    16-byte hex + ASCII rows render inside `file_stage_hex_scroll`.
     let hex_resolved = sample_resolved_sculpt(ViewerKind::Builtin(BuiltinViewer::Hex), None);
     harness.tell(bus, &StageViewerSync { snapshot: sample_viewer_snapshot(2, Some(hex_resolved)) })?;
@@ -570,10 +570,10 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     assert!(harness.state(desk)?.is_hex_file_viewer_active());
     assert!(harness.state(desk)?.has_stage_well_overlay());
     assert!(harness.state(desk)?.show_file_hex_view());
-    assert_eq!(harness.state(desk)?.file_view_as_button_label().as_str(), "View as: Binary / Hex ▾");
+    assert_eq!(harness.state(desk)?.file_viewer_button_label().as_str(), "Hex");
     assert!(!harness.state(desk)?.file_hex_line_items().is_empty());
     let hex_report = inspect(&mut harness, desk)?;
-    assert_clean_audit(&hex_report, "FileStage Binary / Hex view");
+    assert_clean_audit(&hex_report, "FileStage Hex view");
     assert!(hex_report.nodes.iter().any(|n| n.text.contains("00000000")), "Hex offset row must render");
 
     // 3. Calm fallback banner when a viewer actor faults -> renders InlineAlert and dismisses cleanly.
@@ -688,7 +688,7 @@ fn semantic_probe_pin_enriches_tooltip_and_markup_prompt_with_stale_pin_safety()
     reason = "end-to-end Stages launcher, multi-instance tabs, and 4-theme 2-viewport audit"
 )]
 fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme_audits() -> Result<(), Unheard> {
-    // Catches missing or clipped `Stages ▾` launcher button in `LensStrip`, broken `OpenStage` / `SelectStageTab` /
+    // Catches missing or clipped `Stages` launcher button in `LensStrip`, broken `OpenStage` / `SelectStageTab` /
     // `ControlStageTab` / `CloseStageTab` command emission from Desk, broken multi-instance tab disambiguation
     // (`"Pong"`, `"Pong 2"`, `"Particle Sandbox"`), or contrast/overflow regressions across all 4 themes at `1280x720`
     // and `1024x700` (Bloomery ADR-0009 Phase 2B).
@@ -725,7 +725,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
     run(&mut harness, 6);
 
-    // 1. Open `Stages ▾` launcher in `LensStrip` and click `Pong`, `Pong`, and `Particle Sandbox`.
+    // 1. Open `Stages` launcher in `LensStrip` and click `Pong`, `Pong`, and `Particle Sandbox`.
     //    Simulate host `ViewerBridge` responding with the newly opened `OpenStageTab` entries via `StageViewerSync`.
     let launcher_menu_prefix = DeskNode::LensStrip(LensStripNode::StagesLauncherItems).path().format_str();
     let expected_launches = [
@@ -741,7 +741,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         assert_eq!(
             harness.state(probe)?.actions.last(),
             Some(&StageViewerAction::OpenStage { pane: PaneId::PRIMARY, actor_kind: kind.clone() }),
-            "clicking `{choice}` in Stages ▾ must emit OpenStage"
+            "clicking `{choice}` in Stages must emit OpenStage"
         );
         for existing in &mut viewer_snap.open_stages {
             existing.active = false;

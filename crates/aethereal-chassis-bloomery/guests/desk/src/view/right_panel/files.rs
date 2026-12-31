@@ -470,15 +470,6 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                             Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.label }
                         }
                     }
-                    Button {
-                        show: entry.show_inline_action,
-                        style: file_link_action_btn(self.theme) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
-                        click => self.file_tree_row_action_clicked(entry.index),
-                        Text { style: file_link_action_text(self.theme), text: entry.inline_action_label }
-                    }
                 }
             }
             Column {

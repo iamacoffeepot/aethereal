@@ -2,14 +2,17 @@
 //! [`ViewerPrefsStore`], and bounded target inspection (Bloomery ADR-0007).
 //!
 //! [`ViewerBridge`] subscribes to [`StageBus`], `CorkBoard`, and [`Journal`], and reads what it opens from [`Files`]:
-//! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or, where no
-//!   file is, a directory's `asset.json` found by a [`ListEntries`].
-//! - Resolves opened files and `asset.json` bundles against the 4-tier OS-style default cascade.
+//! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or the whole of
+//!   a bundle's `ichor.asset.json` / `asset.json`, or, where no file is, a directory's descriptor found by a
+//!   [`ListEntries`].
+//! - Resolves opened files and asset bundles against the 4-tier OS-style default cascade.
 //! - Keeps one warm `CorkBoard` `PinLayer::Board` viewer actor per [`ViewerSlotKey`] (`(pane, actor_kind)`), reusing
 //!   it via [`OpenTarget`] across files of the same type and unpinning it cleanly when the last open tab using that
 //!   viewer closes or when switching projects.
 //! - Watches `Journal` head moves (`HeadMoved`): `stages/active` loads the [`StageSet`] deployed, and a branch's pushes a
 //!   live [`OpenTarget`] hot-reload to each open file of that branch.
+//! - Publishes each module of the [`StageSet`] through [`Library`] before the stages it declares are offered, so
+//!   `CorkBoard` finds code for every stage it is asked to pin (Bloomery ADR-0009).
 //! - Persists studio-local viewer preferences and per-file opaque state in `viewer-prefs.json` outside both Git trees
 //!   and the append-only `Journal`.
 
@@ -20,8 +23,8 @@ pub mod registry;
 mod tests;
 
 pub use inspect::{
-    InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES, inspect_asset_json, inspect_blob_bytes,
-    inspect_tree_bundle,
+    BUNDLE_DESCRIPTORS, DESCRIPTOR_READ_BYTES, InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES,
+    inspect_asset_json, inspect_blob_bytes, inspect_tree_bundle, inspected_bytes, is_bundle_descriptor,
 };
 pub use prefs::{
     FileViewerChoice, MAX_SAVED_STATE_ENTRIES, SavedViewerStateEntry, VIEWER_PREFS_FORMAT_VERSION, ViewerPrefsDocument,
@@ -30,7 +33,7 @@ pub use prefs::{
 pub use registry::{ViewerRegistry, ViewerResolution};
 
 use super::vfs::BranchMount;
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, ProtocolRef, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, ProtocolRef, Turn, actor, path};
 use aethereal_bloomery_journal::{
     Advanced, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, JournalSettings, Listen,
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
@@ -49,6 +52,7 @@ use aethereal_data::{
     Plain, Reader, Schema, Shape, Str, Writer, from_bytes,
 };
 use aethereal_files::{EntriesListed, Files, ListEntries, Mount, RangeRead, ReadRange};
+use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishBytes};
 use aethereal_math::Vec2;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_ui::{
@@ -65,9 +69,6 @@ const HEAD_SCAN_PAGE_ENTRIES: u32 = 128;
 
 /// Maximum decode budget for journal entries and the `StageSet`, and the least one stage bundle is read within.
 const JOURNAL_DECODE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
-
-/// The descriptors a bundle directory may hold, the first of them it holds being the one read.
-const BUNDLE_DESCRIPTORS: [&str; 2] = ["ichor.asset.json", "asset.json"];
 
 /// Settings for [`ViewerBridge`] (section `viewer`).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
@@ -121,7 +122,7 @@ pub struct ScanningHeads;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.reading_target")]
 pub enum ReadingTarget {
-    /// Reading the first [`UTF8_SNIFF_BYTES`] of the path, as a file.
+    /// Reading the path as a file: its first bytes, or the whole of a bundle's descriptor ([`inspected_bytes`]).
     Prefix { job_id: u64 },
     /// Reading the `asset.json` of the path, a bundle directory.
     Descriptor { job_id: u64 },
@@ -141,7 +142,20 @@ pub enum ReadingStages {
     /// Reading the [`StageSet`] artifact referenced by [`ACTIVE_STAGES`] (Bloomery ADR-0009).
     StageSet { generation: u64 },
     /// Reading one `.wasm` bundle listed inside [`StageSet`] to decode its `bloomery.stages` section.
-    StageBundle { generation: u64, key: FixedStr<64> },
+    StageBundle { generation: u64, key: FixedStr<64>, module: Ref<Blob> },
+}
+
+/// Ask context for the wait on `Library` to have published `Code`, before which it refuses a [`PublishBytes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.opening_library")]
+pub struct OpeningLibrary;
+
+/// Ask context for `Library::PublishBytes` of one module of the [`StageSet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.publishing_stage_module")]
+pub struct PublishingStageModule {
+    key: FixedStr<64>,
+    module: Ref<Blob>,
 }
 
 /// Decoded stages collected for one bundle during an in-flight `StageSet` reload.
@@ -150,6 +164,24 @@ pub enum ReadingStages {
 struct LoadedStageBundle {
     key: FixedStr<64>,
     stages: Vec<StageManifest>,
+}
+
+/// One `.wasm` module of the [`StageSet`] being loaded, read and not yet published.
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.viewer_bridge.unpublished_stage_module")]
+struct UnpublishedStageModule {
+    key: FixedStr<64>,
+    module: Ref<Blob>,
+    wasm: Bytes,
+}
+
+/// Whether the modules of a [`StageSet`] are being published. No other set is loaded meanwhile, so an older set's module
+/// never becomes a kind's head after a newer one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.stage_publishing")]
+enum StagePublishing {
+    Idle,
+    Underway,
 }
 
 /// Ask context for `CorkBoard` pin/unpin operations.
@@ -394,6 +426,10 @@ struct ViewerBridgeState {
     stage_set_generation: u64,
     pending_stage_bundles_remaining: u32,
     pending_stage_bundles: Vec<LoadedStageBundle>,
+    unpublished_stage_modules: Vec<UnpublishedStageModule>,
+    stage_publishing: StagePublishing,
+    /// The module last published for each bundle, so a set that changes one bundle publishes that one alone.
+    published_stage_modules: BTreeMap<FixedStr<64>, Ref<Blob>>,
     deployed_stages: Vec<StageManifest>,
     queued_opens: Vec<InspectJob>,
     next_job_id: u64,
@@ -593,8 +629,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
         };
         let revision = self.state.head_moves.get(&branch).copied().unwrap_or(Seq::ZERO);
 
-        let read =
-            ReadRange { mount: mount.clone(), path: file_path.clone(), offset: 0, bytes: UTF8_SNIFF_BYTES as u64 };
+        let bytes = inspected_bytes(&job.path);
+        let read = ReadRange { mount: mount.clone(), path: file_path.clone(), offset: 0, bytes };
         let job_id = self.state.next_job_id;
         self.state.next_job_id = self.state.next_job_id.saturating_add(1);
         self.state.inspections.insert(job_id, Inspection { job, mount, path: file_path, revision });
@@ -1286,7 +1322,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.finish_inspect(job, inspected, None, turn)
     }
 
+    /// Loads the [`StageSet`] last deployed, unless it is loaded, or another's modules are being published: it is then
+    /// loaded once they are.
     fn maybe_load_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.state.stage_publishing == StagePublishing::Underway {
+            return Ok(());
+        }
         let Some(target) = self.state.latest_stage_set else {
             return Ok(());
         };
@@ -1298,8 +1339,64 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let generation = self.state.stage_set_generation;
         self.state.pending_stage_bundles_remaining = 0;
         self.state.pending_stage_bundles.clear();
+        self.state.unpublished_stage_modules.clear();
         turn.to(path::<Journal>(()))
             .ask(&ReadArtifact { digest: target.digest() }, &ReadingStages::StageSet { generation })?;
+        Ok(())
+    }
+
+    /// Keeps the module `payload` of the bundle `key` holds, with the stages it declares, to be published once every
+    /// bundle of the set is read. One already published for the bundle is not published again.
+    fn keep_stage_bundle(&mut self, key: FixedStr<64>, module: Ref<Blob>, payload: &Bytes, turn: &mut Turn<'_, Self>) {
+        let bytes = turn.read(payload);
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(JOURNAL_DECODE_BUDGET_BYTES));
+        let wasm = match from_bytes::<Blob>(bytes, &mut budget) {
+            Ok(Blob(raw)) => raw,
+            Err(_) => bytes.to_vec(),
+        };
+        let Ok(manifest) = read_stage_manifest(&wasm) else {
+            return;
+        };
+        self.state.pending_stage_bundles.push(LoadedStageBundle { key, stages: manifest.stages });
+
+        if self.state.published_stage_modules.get(&key) == Some(&module) {
+            return;
+        }
+        match turn.put(wasm) {
+            Ok(wasm) => self.state.unpublished_stage_modules.push(UnpublishedStageModule { key, module, wasm }),
+            Err(refused) => {
+                turn.log(Level::Warn, format_args!("stage bundle `{key}` was not published: {refused:?}"));
+            }
+        }
+    }
+
+    /// Every bundle of the set is read: publishes the modules not yet published, or finishes at once when there are none.
+    ///
+    /// `Library` refuses a publish while it is still publishing `Code` as the program starts, which a journal that
+    /// already holds a set can outrun. It holds [`Defaults`] until then, so asking for none is answered once it is open.
+    fn publish_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.state.unpublished_stage_modules.is_empty() {
+            return self.finish_stage_set_load(turn);
+        }
+        self.state.unpublished_stage_modules.sort_by_key(|unpublished| unpublished.key);
+        self.state.stage_publishing = StagePublishing::Underway;
+        turn.to(path::<Library>(())).ask(&Defaults { modules: Vec::new() }, &OpeningLibrary)?;
+        Ok(())
+    }
+
+    /// Publishes the next module, or finishes the load once none is left.
+    ///
+    /// Each is a group of its own, so one `Library` refuses, as a stage built against an older engine, keeps no other
+    /// from its code. The last by key goes first, so of two bundles that make one kind the first by key is its head, as
+    /// it is the one [`Self::finish_stage_set_load`] offers.
+    fn publish_next_stage_module(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(UnpublishedStageModule { key, module, wasm }) = self.state.unpublished_stage_modules.pop() else {
+            self.state.stage_publishing = StagePublishing::Idle;
+            self.finish_stage_set_load(turn)?;
+            return self.maybe_load_stage_set(turn);
+        };
+        let publish = PublishBytes { modules: vec![wasm] };
+        turn.to(path::<Library>(())).ask(&publish, &PublishingStageModule { key, module })?;
         Ok(())
     }
 
@@ -1341,7 +1438,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 }
 
-#[actor(depends(Journal, Files, StageBus, CorkBoard<D>))]
+#[actor(depends(Journal, Files, Library, StageBus, CorkBoard<D>))]
 impl<D: DefaultPins> ViewerBridge<D> {
     fn begin(config: ViewerBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let prefs = config
@@ -1375,6 +1472,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 stage_set_generation: 0,
                 pending_stage_bundles_remaining: 0,
                 pending_stage_bundles: Vec::new(),
+                unpublished_stage_modules: Vec::new(),
+                stage_publishing: StagePublishing::Idle,
+                published_stage_modules: BTreeMap::new(),
                 deployed_stages: Vec::new(),
                 queued_opens: Vec::new(),
                 next_job_id: 1,
@@ -1574,7 +1674,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    /// The first bytes of an opened file, or the descriptor of an opened bundle. A path no file is at may be a directory,
+    /// The first bytes of an opened file, or the descriptor of an opened bundle directory. A path no file is at may be a directory,
     /// which is listed next.
     #[answer]
     fn on_target_read(
@@ -1638,9 +1738,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
             let (job, target) = inspection.found(ViewerTargetKind::Directory);
             return self.finish_inspect(job, inspect_tree_bundle(None), Some(target), turn);
         };
-        // One byte past the most a descriptor holds, so an oversized one is refused rather than read cut short.
-        let most_bytes = MAX_ASSET_JSON_BYTES as u64 + 1;
-        let read = ReadRange { mount: inspection.mount.clone(), path: descriptor, offset: 0, bytes: most_bytes };
+        let mount = inspection.mount.clone();
+        let read = ReadRange { mount, path: descriptor, offset: 0, bytes: DESCRIPTOR_READ_BYTES };
         self.state.inspections.insert(job_id, inspection);
         turn.to(path::<Files>(())).ask(&read, &ReadingTarget::Descriptor { job_id })?;
         Ok(())
@@ -1672,34 +1771,58 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 for (key, blob_ref) in stage_set.bundles {
                     turn.to(path::<Journal>(())).ask(
                         &ReadArtifact { digest: blob_ref.digest() },
-                        &ReadingStages::StageBundle { generation, key },
+                        &ReadingStages::StageBundle { generation, key, module: blob_ref },
                     )?;
                 }
                 Ok(())
             }
-            ReadingStages::StageBundle { generation, key } => {
+            ReadingStages::StageBundle { generation, key, module } => {
                 if generation != self.state.stage_set_generation {
                     return Ok(());
                 }
                 if let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered {
-                    let bytes = turn.read(&payload);
-                    let mut budget = Budget::new(bytes.len().saturating_mul(4).max(JOURNAL_DECODE_BUDGET_BYTES));
-                    let wasm = match from_bytes::<Blob>(bytes, &mut budget) {
-                        Ok(Blob(raw)) => raw,
-                        Err(_) => bytes.to_vec(),
-                    };
-                    if let Ok(manifest) = read_stage_manifest(&wasm) {
-                        self.state.pending_stage_bundles.push(LoadedStageBundle { key, stages: manifest.stages });
-                    }
+                    self.keep_stage_bundle(key, module, &payload, turn);
                 }
                 self.state.pending_stage_bundles_remaining =
                     self.state.pending_stage_bundles_remaining.saturating_sub(1);
                 if self.state.pending_stage_bundles_remaining == 0 {
-                    return self.finish_stage_set_load(turn);
+                    return self.publish_stage_set(turn);
                 }
                 Ok(())
             }
         }
+    }
+
+    /// `Library` has published `Code`, and takes the modules of the set.
+    #[answer]
+    fn on_library_opened(
+        &mut self,
+        (answered, OpeningLibrary): (Answered<Defaulted>, OpeningLibrary),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !matches!(answered, Answered::Yes(Defaulted::Taken { .. })) {
+            turn.log(Level::Error, format_args!("deployed stages were not published: {answered:?}"));
+            self.state.unpublished_stage_modules.clear();
+        }
+
+        self.publish_next_stage_module(turn)
+    }
+
+    /// What became of one module of the set. The stages of one refused are still offered, so opening one says why it has
+    /// no code rather than the stage being missing.
+    #[answer]
+    fn on_stage_module_published(
+        &mut self,
+        (answered, PublishingStageModule { key, module }): (Answered<BytesPublished>, PublishingStageModule),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(BytesPublished::Published { .. }) = answered {
+            self.state.published_stage_modules.insert(key, module);
+        } else {
+            turn.log(Level::Warn, format_args!("stage bundle `{key}` was not published: {answered:?}"));
+        }
+
+        self.publish_next_stage_module(turn)
     }
 
     #[answer]

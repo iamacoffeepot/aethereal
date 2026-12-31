@@ -2,7 +2,8 @@
 //!
 //! Inspection reads only:
 //! - the 16-byte ADR-0063 framed header (`peek_kind`) and a bounded UTF-8 prefix for file blobs,
-//! - a bounded `asset.json` `"kind"` / `"asset_kind"` field for bundle directories, and
+//! - a bounded `ichor.asset.json` / `asset.json` `"kind"` / `"asset_kind"` field for a bundle, opened by that file or by
+//!   its directory, and
 //! - the normalized file extension from `TreePath`.
 
 use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher};
@@ -17,6 +18,13 @@ pub const UTF8_SNIFF_BYTES: usize = 4096;
 /// Maximum byte size of an `asset.json` bundle descriptor inspected for `ViewerMatcher::AssetBundle`.
 pub const MAX_ASSET_JSON_BYTES: usize = 64 * 1024;
 
+/// The descriptors an asset bundle's directory may hold, the first of them it holds being the one read.
+pub const BUNDLE_DESCRIPTORS: [&str; 2] = ["ichor.asset.json", "asset.json"];
+
+/// How much of a descriptor is read: one byte past the most it may hold, so an oversized one is refused rather than read
+/// cut short.
+pub const DESCRIPTOR_READ_BYTES: u64 = MAX_ASSET_JSON_BYTES as u64 + 1;
+
 /// JSON decode budget for inspecting `asset.json` bundle headers.
 const ASSET_JSON_BUDGET_BYTES: usize = 128 * 1024;
 
@@ -30,8 +38,28 @@ pub struct InspectedTarget {
     pub is_utf8_text: bool,
 }
 
+/// Whether `path` names an asset bundle's descriptor, whichever directory it is in.
+#[must_use]
+pub fn is_bundle_descriptor(path: &TreePath) -> bool {
+    let file_name = path.as_str().rsplit('/').next().unwrap_or_default();
+
+    BUNDLE_DESCRIPTORS.contains(&file_name)
+}
+
+/// How many bytes of a file at `path` are read to inspect it: a bundle's descriptor whole, and of any other file its
+/// first [`UTF8_SNIFF_BYTES`].
+#[must_use]
+pub fn inspected_bytes(path: &TreePath) -> u64 {
+    if is_bundle_descriptor(path) {
+        DESCRIPTOR_READ_BYTES
+    } else {
+        UTF8_SNIFF_BYTES as u64
+    }
+}
+
 /// Inspects a file blob's bytes using only bounded header checks:
 /// - checks the 16-byte ADR-0063 framed header against `known_kind_keys` (avoiding spurious matches on plain text),
+/// - reads the [`AssetBundleKind`] of a bundle's descriptor (`ichor.asset.json` or `asset.json`),
 /// - extracts the normalized [`FileExtension`] from `path`, and
 /// - sniffs whether the first [`UTF8_SNIFF_BYTES`] bytes are valid UTF-8 text without NUL bytes.
 #[must_use]
@@ -43,6 +71,9 @@ pub fn inspect_blob_bytes(path: &TreePath, bytes: &[u8], known_kind_keys: &BTree
                 matchers.push(ViewerMatcher::Kind(head.key));
             }
         }
+    }
+    if is_bundle_descriptor(path) {
+        matchers.extend(inspect_asset_json(bytes).map(ViewerMatcher::AssetBundle));
     }
     if let Some(ext) = FileExtension::from_path(path) {
         matchers.push(ViewerMatcher::Extension(ext));

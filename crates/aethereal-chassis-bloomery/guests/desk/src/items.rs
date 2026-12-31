@@ -100,7 +100,7 @@ pub struct AppActionItem {
     pub label: Str,
 }
 
-/// View projection for one deployed standalone Stage entry in the `Stages ▾` launcher menu (Bloomery ADR-0009).
+/// View projection for one deployed standalone Stage entry in the `Stages` launcher menu (Bloomery ADR-0009).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployedStageMenuItem {
     /// Zero-based index into `StageViewerSnapshot::standalone_stages()`.
@@ -172,26 +172,6 @@ pub struct OpenFileTabItem {
     pub icon_colour: Colour,
 }
 
-/// First-class typed asset bundle action recognized for one `Files` tree row (Bloomery ADR-0008, ADR-0009).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FileTreeRowAction {
-    #[default]
-    None,
-    /// Directory containing `asset.json` (`Open`).
-    OpenBundle,
-}
-
-impl FileTreeRowAction {
-    /// Compact label displayed inside the quiet 1px neutral hairline inline row button.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::OpenBundle => "Open",
-        }
-    }
-}
-
 /// View projection for one collapsible tree or filename-filtered row inside the Files `Tree` mode.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools, reason = "flat declarative view! projection item")]
@@ -205,8 +185,6 @@ pub struct FileTreeRow {
     pub active: bool,
     pub icon: SvgSource,
     pub icon_colour: Colour,
-    pub show_inline_action: bool,
-    pub inline_action_label: Str,
 }
 
 /// View projection for one grouped file header or clickable match row inside the Files `Search` mode.
