@@ -5,20 +5,12 @@
 mod tests;
 
 use crate::pacer::{Advance, Advanced, PaceSet, Pacer, SetPace};
-use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Plain, text, to_bytes};
-use aethereal_tools::{Called, tools};
-use std::collections::BTreeMap;
+use aethereal_actor::{Answered, Anywhere, Fault, Reply, Turn, actor, path};
+use aethereal_data::{Plain, text};
+use aethereal_tools::{Called, ForwardedCall, tools};
 
 /// The most bytes reading an input may take: a pace, or two counts.
 const INPUT_BYTES: usize = 64;
-
-/// What the tool keeps for its ask of the pacer: which call it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.pace.calling")]
-pub struct Calling {
-    call: u64,
-}
 
 /// What the tool is made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
@@ -27,82 +19,58 @@ pub struct PaceToolConfig;
 
 /// The tools `set_pace` and `advance`: each asks the [`Pacer`] what it was called with, and answers what the pacer
 /// answered. It keeps no state of the clock: a clock it held stays held until it is set running.
-#[derive(Bound)]
+#[derive(Debug, Plain)]
 #[kind(name = "aether.pace.pace_tool")]
-pub struct PaceTool {
-    /// The calls asked of the pacer and not yet answered, by number.
-    calls: BTreeMap<u64, Held<Called>>,
-    /// The number of the next call.
-    next: u64,
-}
+pub struct PaceTool;
 
 #[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Pacer))]
 impl PaceTool {
     fn begin(_: PaceToolConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+        Ok(Self)
     }
 
     /// The pacer set the pace, or no pacer answered.
     #[answer]
     fn pace_set(
         &mut self,
-        (answered, calling): (Answered<PaceSet>, Calling),
+        (answered, call): (Answered<PaceSet>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.answer(calling, answered, turn)
+        answer(call, answered, turn)
     }
 
     /// The pacer ran the cycles, or refused them, or no pacer answered.
     #[answer]
     fn advanced(
         &mut self,
-        (answered, calling): (Answered<Advanced>, Calling),
+        (answered, call): (Answered<Advanced>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.answer(calling, answered, turn)
+        answer(call, answered, turn)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn set_pace(&mut self, set: SetPace, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let calling = Calling { call: self.next };
-        turn.to(path::<Pacer>(())).ask(&set, &calling)?;
-        self.next += 1;
-        let (held, later) = turn.hold();
-        self.calls.insert(calling.call, held);
-
-        Ok(Reply::Later(later))
+    fn set_pace(set: SetPace, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Pacer>(()), &set)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn advance(&mut self, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let calling = Calling { call: self.next };
-        turn.to(path::<Pacer>(())).ask(&advance, &calling)?;
-        self.next += 1;
-        let (held, later) = turn.hold();
-        self.calls.insert(calling.call, held);
-
-        Ok(Reply::Later(later))
+    fn advance(advance: Advance, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Pacer>(()), &advance)
     }
 }
 
-impl PaceTool {
-    /// Answers the call `calling` with what the pacer answered, or that none did.
-    fn answer<A: Plain>(
-        &mut self,
-        Calling { call }: Calling,
-        answered: Answered<A>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&call) else {
-            return Ok(());
-        };
-        let called = match answered {
-            Answered::Yes(answer) => Called::output(turn, to_bytes(&answer)?),
-            Answered::No(why) => Called::Refused(text!("the pacer did not answer: {why:?}")),
-        };
-        turn.answer(held, &called)?;
+/// Answers `call` with what the pacer answered, or that none did.
+fn answer<A: Plain + 'static>(
+    call: ForwardedCall,
+    answered: Answered<A>,
+    turn: &mut Turn<'_, PaceTool>,
+) -> Result<(), Fault> {
+    let output = match answered {
+        Answered::Yes(answer) => Ok(answer),
+        Answered::No(why) => Err(text!("the pacer did not answer: {why:?}")),
+    };
 
-        Ok(())
-    }
+    call.answer(turn, output)
 }

@@ -7,24 +7,16 @@ mod tests;
 
 use super::{HolderRecord, ModuleRecord, Publish, PublishRecord, ReadUpgrades, Upgrading};
 use crate::{Holder, Library, Made, ModulesPublished, PublishModules, Unloaded};
-use aethereal_actor::{Answered, Anywhere, Fault, Held, Moves, Pool, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Called, ToolError, ToolSpec, tools};
+use aethereal_actor::{Answered, Anywhere, Fault, Moves, Pool, Reply, Turn, actor, path};
+use aethereal_data::{Budget, Plain, Str, from_bytes, text};
+use aethereal_tools::{Called, ForwardedCall, ToolError, ToolSpec, tools};
 use core::fmt::Write as _;
-use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: paths.
 const INPUT_BYTES: usize = 8 * 1024;
 /// The most bytes reading a list the library answers in a blob may take: what each module of a group makes, a path and
 /// a name for each kind, or the holders that refused it, a path and an id for each kind.
 const LIST_BYTES: usize = 1 << 20;
-
-/// What the tool keeps for its ask of the library: which call it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.library.calling")]
-pub struct Calling {
-    call: u64,
-}
 
 /// What the tool is made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
@@ -35,47 +27,32 @@ pub struct LibraryToolConfig;
 /// answers as soon as it has: each module's hash and the kinds it makes, with the number of the publish, or the holders
 /// that refused it. `upgrades` answers what the engine records of the moves onto every kind's head: each head with how
 /// many moved onto it, and each running guest behind its head.
-#[derive(Bound)]
+#[derive(Debug, Plain)]
 #[kind(name = "aether.library.library_tool")]
-pub struct LibraryTool {
-    /// The publishes called and asked of the library, each held until the library answers, by number.
-    calls: BTreeMap<u64, Held<Called>>,
-    /// The number of the next call.
-    next: u64,
-}
+pub struct LibraryTool;
 
 #[tools(host, async)]
 #[actor(parent = Anywhere, depends(Library))]
 impl LibraryTool {
     fn begin(_: LibraryToolConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+        Ok(Self)
     }
 
     /// The library published the modules, or did not: the publish is answered either way.
     #[answer]
     fn modules_published(
         &mut self,
-        (answered, Calling { call }): (Answered<ModulesPublished>, Calling),
+        (answered, call): (Answered<ModulesPublished>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&call) else {
-            return Ok(());
-        };
-        let called = published(answered, turn)?;
-        turn.answer(held, &called)?;
+        let output = published(answered, turn);
 
-        Ok(())
+        call.answer(turn, output)
     }
 
     #[tool(spec, flagged, input_bytes = INPUT_BYTES)]
-    fn publish(&mut self, publish: Publish, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let call = self.next;
-        self.next += 1;
-        turn.to(path::<Library>(())).ask(&PublishModules { paths: publish.paths }, &Calling { call })?;
-        let (held, later) = turn.hold();
-        self.calls.insert(call, held);
-
-        Ok(Reply::Later(later))
+    fn publish(publish: Publish, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Library>(()), &PublishModules { paths: publish.paths })
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
@@ -90,15 +67,11 @@ impl LibraryTool {
 
 /// What `publish` answers for what the library answered: the group published, or the holders that refused it, as
 /// output; any other refusal, refused, for the agent to read.
-///
-/// # Errors
-///
-/// Why the record did not encode.
-fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTool>) -> Result<Called, Fault> {
-    let record = match answered {
+fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTool>) -> Result<PublishRecord, Str> {
+    match answered {
         Answered::Yes(ModulesPublished::Published { publish, modules, made }) => {
             let Ok(made) = from_bytes::<Vec<Made>>(turn.read(&made), &mut Budget::new(LIST_BYTES)) else {
-                return Ok(refused(text!("the library's list of what the modules make does not read")));
+                return Err(text!("the library's list of what the modules make does not read"));
             };
             let modules = modules.iter().zip(made).map(|(module, Made { path, kinds })| {
                 let hash = turn.hash(module);
@@ -108,35 +81,33 @@ fn published(answered: Answered<ModulesPublished>, turn: &mut Turn<'_, LibraryTo
             });
             let modules = modules.collect();
 
-            PublishRecord::Published { publish, modules }
+            Ok(PublishRecord::Published { publish, modules })
         }
         Answered::Yes(ModulesPublished::Dependents { holders }) => {
             let Ok(holders) = from_bytes::<Vec<Holder>>(turn.read(&holders), &mut Budget::new(LIST_BYTES)) else {
-                return Ok(refused(text!("the library's list of the holders that refused the group does not read")));
+                return Err(text!("the library's list of the holders that refused the group does not read"));
             };
 
             let (_, pool) = turn.split();
             let holders = holders.into_iter().map(|holder| HolderRecord::of(holder, pool));
 
-            PublishRecord::Refused { holders: holders.collect() }
+            Ok(PublishRecord::Refused { holders: holders.collect() })
         }
         Answered::Yes(ModulesPublished::Unloaded { path, why }) => {
-            return Ok(refused(text!("`{path}`: {}; nothing was published", unloaded_why(&why))));
+            Err(text!("`{path}`: {}; nothing was published", unloaded_why(&why)))
         }
         Answered::Yes(ModulesPublished::Twice { kind }) => {
-            return Ok(refused(text!("two of the modules make `{kind}`; nothing was published")));
+            Err(text!("two of the modules make `{kind}`; nothing was published"))
         }
         Answered::Yes(ModulesPublished::Refused) => {
-            return Ok(refused(text!("the engine refused the publish; the library's log says why")));
+            Err(text!("the engine refused the publish; the library's log says why"))
         }
-        Answered::Yes(ModulesPublished::Nothing) => return Ok(refused(text!("no module was named"))),
+        Answered::Yes(ModulesPublished::Nothing) => Err(text!("no module was named")),
         Answered::Yes(ModulesPublished::Unopened) => {
-            return Ok(refused(text!("the library is still publishing `Code` as the program starts")));
+            Err(text!("the library is still publishing `Code` as the program starts"))
         }
-        Answered::No(why) => return Ok(refused(text!("the library did not answer: {why:?}"))),
-    };
-
-    Ok(Called::output(turn, to_bytes(&record)?))
+        Answered::No(why) => Err(text!("the library did not answer: {why:?}")),
+    }
 }
 
 /// Why a module was not published, for the agent to read.
@@ -158,9 +129,4 @@ fn hex(bytes: &[u8], pool: &mut Pool<'_>) -> Str {
     }
 
     text.into_str()
-}
-
-/// A call refused, for the agent to read.
-fn refused(why: Str) -> Called {
-    Called::Refused(why)
 }

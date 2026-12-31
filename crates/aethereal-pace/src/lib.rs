@@ -21,4 +21,4 @@ pub use pacer::{
     Unadvanced,
 };
 #[cfg(feature = "tools")]
-pub use tool::{Calling, PaceTool, PaceToolConfig};
+pub use tool::{PaceTool, PaceToolConfig};

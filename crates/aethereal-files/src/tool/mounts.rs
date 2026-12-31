@@ -1,10 +1,9 @@
 //! The tool that lists the mounts registered (ADR-0032, ADR-0037).
 
-use super::refused;
 use crate::{Files, ListMounts, MountCapabilities, MountInfo, MountsListed};
-use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Json, JsonError, KindName, Plain, text, to_bytes};
-use aethereal_tools::{Called, ToolInput, ToolSpec, tools};
+use aethereal_actor::{Answered, Anywhere, Fault, Reply, Turn, actor, path};
+use aethereal_data::{Budget, Json, JsonError, KindName, Plain, Str, text};
+use aethereal_tools::{Called, ForwardedCall, ToolInput, ToolSpec, tools};
 
 /// The most bytes writing one mount's JSON Schema may take.
 const SCHEMA_BYTES: usize = 256 * 1024;
@@ -58,13 +57,6 @@ pub struct ListMountsToolConfig;
 #[kind(name = "aether.files.list_mounts_tool")]
 pub struct ListMountsTool;
 
-/// What the tool keeps while `Files` lists: the call.
-#[derive(Bound)]
-#[kind(name = "aether.files.tool_listing")]
-pub struct Listing {
-    held: Held<Called>,
-}
-
 #[tools(host, async)]
 #[actor(parent = Anywhere, depends(Files))]
 impl ListMountsTool {
@@ -74,36 +66,30 @@ impl ListMountsTool {
 
     #[tool(spec)]
     fn list_mounts(list: ListMounts, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let (held, later) = turn.hold();
-        turn.to(path::<Files>(())).ask(&list, &Listing { held })?;
-
-        Ok(Reply::Later(later))
+        ForwardedCall::ask(turn, path::<Files>(()), &list)
     }
 
     #[answer]
     fn listed(
         &mut self,
-        (answered, Listing { held }): (Answered<MountsListed>, Listing),
+        (answered, call): (Answered<MountsListed>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(MountsListed { mounts }) => output(mounts, turn)?,
-            Answered::No(_) => refused("`Files` did not answer"),
+        let output = match answered {
+            Answered::Yes(MountsListed { mounts }) => listing(mounts),
+            Answered::No(_) => Err(text!("`Files` did not answer")),
         };
-        turn.answer(held, &called)?;
 
-        Ok(())
+        call.answer(turn, output)
     }
 }
 
-/// What the tool answers of the kinds `mounts`.
-fn output(mounts: Vec<MountInfo>, turn: &mut Turn<'_, ListMountsTool>) -> Result<Called, Fault> {
-    let listed: Result<Vec<MountListing>, JsonError> = mounts.into_iter().map(MountListing::of).collect();
-    let mounts = match listed {
-        Ok(mounts) => mounts,
-        Err(error) => return Ok(Called::Refused(text!("a mount's schema has no JSON Schema: {error}"))),
-    };
-    let bytes = to_bytes(&MountListOutput { mounts })?;
-
-    Ok(Called::output(turn, bytes))
+/// What the tool answers of the kinds `mounts`, or why it refuses.
+fn listing(mounts: Vec<MountInfo>) -> Result<MountListOutput, Str> {
+    mounts
+        .into_iter()
+        .map(MountListing::of)
+        .collect::<Result<_, _>>()
+        .map(|mounts| MountListOutput { mounts })
+        .map_err(|error| text!("a mount's schema has no JSON Schema: {error}"))
 }
