@@ -109,6 +109,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-agents"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-agent",
+ "aethereal-bloomery-journal",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-substrate",
+ "aethereal-tools",
+]
+
+[[package]]
 name = "aethereal-bloomery-backdrop"
 version = "0.1.0"
 dependencies = [
@@ -251,6 +264,27 @@ dependencies = [
  "aethereal-substrate",
  "aethereal-tcp",
  "aethereal-tls",
+]
+
+[[package]]
+name = "aethereal-bloomery-patch"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-agent",
+ "aethereal-bloomery-desk-ui",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-stage",
+ "aethereal-data",
+ "aethereal-files",
+ "aethereal-guest-build",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-ui",
+ "aethereal-window",
+ "wgpu",
 ]
 
 [[package]]
