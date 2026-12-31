@@ -600,7 +600,7 @@ fn wheel_zoom_drag_pan_and_strict_audit_pass_across_all_four_themes() -> Result<
 
 #[test]
 fn standalone_sibling_mounting_audits_cleanly_and_dismisses_on_escape() -> Result<(), Unheard> {
-    // Catches Lightbox mounted as a childless sibling inside a root Stack (as in Desk and TicketBar) failing to open,
+    // Catches Lightbox mounted as a childless sibling inside a root Stack (as in Desk) failing to open,
     // failing strict audit, or failing to dismiss on Escape.
     let (mut harness, actor) = boot(true)?;
 

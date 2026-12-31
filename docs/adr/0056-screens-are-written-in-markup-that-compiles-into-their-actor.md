@@ -322,10 +322,10 @@ impl TagEditor {
     fn add(&mut self) -> Option<TagOut> { … }            // or not
 }
 
-// ticket_bar.rs
-aethereal_ui::view! { TicketBar, ui,
+// entry_bar.rs
+aethereal_ui::view! { EntryBar, ui,
     Row {
-        self.tags: TagEditor { palette: self.palette, out => self.tagged(self.ticket) }
+        self.tags: TagEditor { palette: self.palette, out => self.tagged(self.entry) }
         self.detail?: Detail { show: self.tab == BarTab::Detail }
     }
 }
@@ -334,7 +334,7 @@ aethereal_ui::view! { TicketBar, ui,
 - **A part is its holder's field, placed by it: `self.tags: TagEditor { … }`.** The element names the field, then the part's type, as one macro cannot see the holder's struct to read the field's type, and the variant of the holder's event enum that wraps the part's events must name it: `Tags(<TagEditor as Part>::Event)`. An event is `Copy` and compared by value, so it cannot be held erased. `self.detail?: Detail { … }` places a part held in an `Option`, built while it is `Some`, its events dropped while it is `None`.
 - **Its element's settings are its props, `{Part}Props`, which `part!` declares from `(palette: Palette, …)`,** and `show` and `..`; its one event is `out`, which takes what the part hands up, a method of the holder after the arguments it copies, or a closure. It holds no children, style, items, drag, drop, `memo`, or name: the part builds its own tree.
 - **Its markup is a screen's,** `self` the part and its props names in scope: methods, inline closures, helpers, choices, `show`, `items`, `memo`, and other parts, to any depth. A child actor, a drag and a drop, which are a screen actor's mail, and a name, which a screen's code finds one node by while a part stands wherever its holder places it, are refused; so is a part in a composite, which has no `self`.
-- **It compiles to `impl Part`:** `build`, which builds its tree at the segment its holder gives it, every path it asks the screen by, a windowed list's rows or a `memo`, after the path of the node it stands in, so two parts of one type in one screen never share a list or a kept composite, and every event wrapped by the function its holder hands, `|event| TicketBarEvent::Tags(event, ticket)`, so its widgets raise the screen's event as any widget does; and `on`, which takes its own events.
+- **It compiles to `impl Part`:** `build`, which builds its tree at the segment its holder gives it, every path it asks the screen by, a windowed list's rows or a `memo`, after the path of the node it stands in, so two parts of one type in one screen never share a list or a kept composite, and every event wrapped by the function its holder hands, `|event| EntryBarEvent::Tags(event, entry)`, so its widgets raise the screen's event as any widget does; and `on`, which takes its own events.
 - **A part's methods take no turn, so a part sends no mail:** what its holder should hear, it hands up. A method or closure of a part declared `-> Out` returns `()`, which hands up nothing, `Out`, or `Option<Out>` (`PartResult`); one of a part that hands up nothing returns `()`. The holder's `on` hands the part its event, `raised.with_event(inner)`, then calls `out` with what it handed up.
 
 ### Subviews: splitting one screen across modules

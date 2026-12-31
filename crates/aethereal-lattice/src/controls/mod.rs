@@ -56,8 +56,8 @@ mod tree;
 pub use action::{ActionButton, ActionRole, ActionState, IconButton};
 pub use checkbox::Checkbox;
 pub use chrome::{
-    ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
-    TagChip, TooltipBox, input_box_field,
+    ChipButton, ChromeButton, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge, TagChip,
+    TooltipBox, input_box_field,
 };
 pub use color_picker::{
     ColorAlphaBar, ColorDragging, ColorHueBar, ColorPicker, ColorPickerState, ColorPlane, ColorPresets, ColorSwatch,

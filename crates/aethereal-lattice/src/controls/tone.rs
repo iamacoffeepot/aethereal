@@ -52,28 +52,10 @@ impl Tone {
         }
     }
 
-    /// [`Tone::Raised`] when `active` is true, [`Tone::Neutral`] otherwise.
-    #[must_use]
-    pub const fn raised_if(active: bool) -> Self {
-        Self::when(active, Self::Raised, Self::Neutral)
-    }
-
-    /// [`Tone::Active`] when `active` is true, [`Tone::Neutral`] otherwise.
-    #[must_use]
-    pub const fn active_if(active: bool) -> Self {
-        Self::when(active, Self::Active, Self::Neutral)
-    }
-
     /// [`Tone::Selected`] when `active` is true, [`Tone::Neutral`] otherwise.
     #[must_use]
     pub const fn selected_if(active: bool) -> Self {
         Self::when(active, Self::Selected, Self::Neutral)
-    }
-
-    /// [`Tone::Active`] when `active` is true, [`Tone::Chip`] otherwise.
-    #[must_use]
-    pub const fn chip_if(active: bool) -> Self {
-        Self::when(active, Self::Active, Self::Chip)
     }
 
     /// Surface fill for this tone under `palette`.

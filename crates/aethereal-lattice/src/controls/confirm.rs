@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn cancel_and_reset_stop_asking_without_handing_up() {
-        // Catches a cancel that confirms, or a reset left asking when the owner moves to another ticket.
+        // Catches a cancel that confirms, or a reset left asking when the owner moves to another item.
         let mut button = ConfirmButton::default();
         button.on(ask());
 

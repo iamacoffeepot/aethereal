@@ -1507,18 +1507,6 @@ visibility = 0
 guards = 1
 actor_options = 0
 
-["crates/aethereal-hub/src/tickets/tests.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-hub/src/tickets/tools.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
 ["crates/aethereal-library/src/library/defaults.rs"]
 glued = 0
 visibility = 3
@@ -1661,30 +1649,6 @@ actor_options = 0
 glued = 0
 visibility = 0
 guards = 3
-actor_options = 0
-
-["crates/aethereal-overlay/src/relay/tickets.rs"]
-glued = 0
-visibility = 0
-guards = 2
-actor_options = 0
-
-["crates/aethereal-overlay/src/tickets/events.rs"]
-glued = 0
-visibility = 16
-guards = 0
-actor_options = 0
-
-["crates/aethereal-overlay/src/tickets/mod.rs"]
-glued = 0
-visibility = 34
-guards = 2
-actor_options = 2
-
-["crates/aethereal-overlay/src/tickets/present.rs"]
-glued = 21
-visibility = 24
-guards = 0
 actor_options = 0
 
 ["crates/aethereal-pace/src/host/clockwork.rs"]
