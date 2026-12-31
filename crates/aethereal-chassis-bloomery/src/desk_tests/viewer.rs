@@ -946,10 +946,11 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
         AppStageNode::StepBtn,
         AppStageNode::StepFiveBtn,
         AppStageNode::StepThirtyBtn,
+        AppStageNode::AppPlayBtn,
     ];
 
-    // On the static stage tab (`supports_playback == false`), none of Pause/Rec/+1/+5/+30 appear in the inspect tree,
-    // while `Play` remains visible and all 4 themes pass layout audits cleanly.
+    // On the static stage tab (`supports_playback == false`), none of Pause/Rec/+1/+5/+30/Fullscreen appear in the
+    // inspect tree and all 4 themes pass layout audits cleanly.
     assert!(!harness.state(desk)?.active_stage_supports_playback());
     let static_report = inspect(&mut harness, desk)?;
     assert_clean_audit(&static_report, "Static stage tab header (default)");
@@ -960,11 +961,6 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
             "static stage must omit playback control `{path}`"
         );
     }
-    let play_path = DeskNode::app_stage(AppStageNode::AppPlayBtn).path().format_str();
-    assert!(
-        static_report.nodes.iter().any(|node| node.path.as_str() == play_path.as_str()),
-        "static stage must still keep fullscreen Play button `{play_path}`"
-    );
 
     for (width, height) in [(1280_u32, 720_u32), (1024_u32, 700_u32)] {
         harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;

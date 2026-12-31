@@ -86,6 +86,18 @@ impl AgentLifecycleState {
         }
     }
 
+    /// Targeted animation mode for this lifecycle state (`Spin` for Thinking, `Pulse` for Reflex, `Static` otherwise).
+    #[must_use]
+    pub const fn motion(self) -> marks::MarkMotion {
+        match self {
+            Self::Thinking => marks::MarkMotion::Spin,
+            Self::Reflex => marks::MarkMotion::Pulse,
+            Self::Resting | Self::NeedsYou | Self::Done { .. } | Self::Paused | Self::Error => {
+                marks::MarkMotion::Static
+            }
+        }
+    }
+
     /// Monochrome glyph paired with persistence (`⊙` persistent vs `○` ephemeral, plus dedicated Done/Paused/Error marks).
     #[must_use]
     pub fn icon(self, persistence: AgentPersistence) -> SvgSource {
@@ -461,6 +473,7 @@ pub struct ColonyTreeChildItem {
     pub expanded: bool,
     pub icon: SvgSource,
     pub icon_colour: Colour,
+    pub motion: marks::MarkMotion,
     pub show_attention_dot: bool,
     pub attention_dot_colour: Colour,
     pub meta: Str,
@@ -496,6 +509,7 @@ pub struct AgentSwitcherRowItem {
     pub active: bool,
     pub icon: SvgSource,
     pub icon_colour: Colour,
+    pub motion: marks::MarkMotion,
 }
 
 /// View projection for one clickable ancestor, sibling, or child agent inside the hierarchy trail popovers.
@@ -506,6 +520,7 @@ pub struct HierarchyAgentOption {
     pub active: bool,
     pub icon: SvgSource,
     pub icon_colour: Colour,
+    pub motion: marks::MarkMotion,
 }
 
 /// View projection for one `/` direct tool invocation autocomplete suggestion above the Chat composer.
@@ -515,6 +530,7 @@ pub struct SlashToolSuggestionItem {
     pub slash_name: Str,
     pub description: Str,
     pub insert_text: Str,
+    pub selected: bool,
 }
 
 /// Typed colony projection and mailbox command delivered to [`Desk`] (bridged cleanly until Wave 3 `AgentBus` cutover).
@@ -587,6 +603,8 @@ pub struct ColonyWorkbenchState {
     pub settings: ColonySettings,
     pub move_feedback: Str,
     pub last_move_outcome: Option<MoveOutcome>,
+    pub slash_palette_selected: usize,
+    pub slash_palette_dismissed: bool,
 }
 
 impl ColonyWorkbenchState {
@@ -677,8 +695,8 @@ pub const COLONY_ARCHETYPES: [(&str, &str, &str); 5] = [
     ),
     (
         "Reviewer",
-        "Audits diffs, Sabi cost, and invariants",
-        "You are a Bloomery Reviewer agent. Audit code diffs, invariants, performance, and Sabi cost; surface concrete defects and clear recommendations.",
+        "Audits diffs, compile time, and invariants",
+        "You are a Bloomery Reviewer agent. Audit code diffs, invariants, performance, and compile time; surface concrete defects and clear recommendations.",
     ),
     (
         "Watchdog",
@@ -1133,7 +1151,29 @@ impl Desk {
     }
 
     /// Projects child Stages and nested Agents beneath `stage` for the unified left tree.
+    /// Returns `(tab_id, disambiguated_label)` pairs (`Pong`, `Pong 2`, …) shared 1-to-1 between the Left Sidebar
+    /// tree and Center `LensStrip` stage tabs for `project`.
     #[must_use]
+    pub fn disambiguated_stage_tabs_for_project(&self, project: StageId) -> Vec<(StageTabId, Str)> {
+        let mut seen_counts: std::collections::BTreeMap<Str, u32> = std::collections::BTreeMap::new();
+        self.stage_hub
+            .viewer
+            .open_stages
+            .iter()
+            .filter(|tab| tab.project == project)
+            .map(|tab| {
+                let count = seen_counts.entry(tab.title.clone()).or_insert(0);
+                *count = count.saturating_add(1);
+                let label = if *count > 1 {
+                    text!("{} {}", tab.title.as_str(), *count)
+                } else {
+                    tab.title.clone()
+                };
+                (tab.tab_id, label)
+            })
+            .collect()
+    }
+
     pub fn colony_children_for(&self, stage: StageId, project_index: u64) -> Vec<ColonyTreeChildItem> {
         if !self.is_project_expanded(stage) {
             return Vec::new();
@@ -1165,6 +1205,7 @@ impl Desk {
                         expanded: false,
                         icon: marks::stage_square(),
                         icon_colour: styles::chrome(self.theme).ink_muted,
+                        motion: marks::MarkMotion::Static,
                         show_attention_dot: false,
                         attention_dot_colour: Colour::CLEAR,
                         meta: Str::empty(),
@@ -1181,19 +1222,16 @@ impl Desk {
             }
         }
 
-        for tab in &self.stage_hub.viewer.open_stages {
-            if tab.project != stage {
-                continue;
-            }
-            let selected = active_stage == stage && self.active_lens == StageLens::StageTab(tab.tab_id);
+        for (tab_id, title) in self.disambiguated_stage_tabs_for_project(stage) {
+            let selected = active_stage == stage && self.active_lens == StageLens::StageTab(tab_id);
             rows.push(ColonyTreeChildItem {
-                key: (2_u64 << 56) | tab.tab_id.0,
+                key: (2_u64 << 56) | tab_id.0,
                 is_stage: true,
                 is_agent: false,
-                stage_tab_id: tab.tab_id.0,
+                stage_tab_id: tab_id.0,
                 agent_id: 0,
                 project_index,
-                title: tab.title.clone(),
+                title,
                 selected,
                 indent_pixels: 18.0,
                 show_guide: true,
@@ -1201,6 +1239,7 @@ impl Desk {
                 expanded: false,
                 icon: marks::stage_square(),
                 icon_colour: styles::chrome(self.theme).ink_muted,
+                motion: marks::MarkMotion::Static,
                 show_attention_dot: false,
                 attention_dot_colour: Colour::CLEAR,
                 meta: Str::empty(),
@@ -1313,6 +1352,7 @@ impl Desk {
             expanded,
             icon: lifecycle.icon(persistence),
             icon_colour: lifecycle.colour(self.theme),
+            motion: lifecycle.motion(),
             show_attention_dot: attention.is_some(),
             attention_dot_colour: attention.map_or(Colour::CLEAR, |lvl| lvl.colour(self.theme)),
             has_meta: !countdown.is_empty(),
@@ -1412,6 +1452,19 @@ impl Desk {
         }
     }
 
+    /// Targeted animation mode for the Chat header's `<Agent> ▾` switcher icon.
+    #[must_use]
+    pub fn active_agent_switcher_motion(&self) -> marks::MarkMotion {
+        if let Some(agent) = self.active_agent_summary() {
+            return self.agent_lifecycle_state(agent).motion();
+        }
+        if self.is_active_chat_running() {
+            marks::MarkMotion::Spin
+        } else {
+            marks::MarkMotion::Static
+        }
+    }
+
     /// Lifecycle icon color shown inside the Chat header's `<Agent> ▾` switcher button.
     #[must_use]
     pub fn active_agent_switcher_icon_colour(&self) -> Colour {
@@ -1486,6 +1539,7 @@ impl Desk {
                         active: self.active_agent == ActiveAgent::Draft(draft.id),
                         icon: marks::agent_ephemeral(),
                         icon_colour: styles::chrome(self.theme).ink_muted,
+                        motion: marks::MarkMotion::Static,
                     });
                 }
             }
@@ -1502,6 +1556,7 @@ impl Desk {
                     active: false,
                     icon: marks::stage_square(),
                     icon_colour: Colour::CLEAR,
+                    motion: marks::MarkMotion::Static,
                 });
                 out.extend(group_rows);
             }
@@ -1537,6 +1592,7 @@ impl Desk {
                     active: self.active_agent == ActiveAgent::Draft(draft.id),
                     icon: marks::agent_ephemeral(),
                     icon_colour: styles::chrome(self.theme).ink_muted,
+                    motion: marks::MarkMotion::Static,
                 });
             }
         }
@@ -1553,6 +1609,7 @@ impl Desk {
                 active: false,
                 icon: marks::stage_square(),
                 icon_colour: Colour::CLEAR,
+                motion: marks::MarkMotion::Static,
             });
             out.extend(ungrouped_rows);
         }
@@ -1587,6 +1644,7 @@ impl Desk {
                 active: self.active_agent.is_agent(agent.id),
                 icon: lifecycle.icon(persistence),
                 icon_colour: lifecycle.colour(self.theme),
+                motion: lifecycle.motion(),
             });
         }
         for child in self.direct_child_agents(agent.id) {
@@ -1729,6 +1787,7 @@ impl Desk {
             active: self.active_agent.is_agent(id),
             icon: lifecycle.icon(persistence),
             icon_colour: lifecycle.colour(self.theme),
+            motion: lifecycle.motion(),
         }
     }
 
@@ -1891,6 +1950,16 @@ impl Desk {
             .map_or_else(Str::empty, |m| m.code_source.promote_label())
     }
 
+    /// Plain-language read-only or local-override guidance shown above the `CodeStage` source card.
+    #[must_use]
+    pub fn code_stage_guidance_label(&self) -> &'static str {
+        if self.code_stage_is_override() {
+            "Local override active · Ask Chat or agent tools to update this source, then Hot-Swap to reload or Promote to share upstream."
+        } else {
+            "Read-only · Inheriting shared agent source. Click Customize #[agent] to open a local override for this agent."
+        }
+    }
+
     #[must_use]
     pub fn code_stage_body_text(&self) -> Str {
         let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
@@ -1934,9 +2003,18 @@ impl Desk {
             description: Str::from_static("Pause idle agent subprocess"),
             args_hint: Str::empty(),
         });
-        all.into_iter()
+        let filtered: Vec<AgentToolSpec> = all
+            .into_iter()
             .filter(|spec| needle.is_empty() || spec.name.as_str().to_ascii_lowercase().starts_with(needle.as_str()))
             .take(6)
+            .collect();
+        let selected_idx = if filtered.is_empty() {
+            0
+        } else {
+            self.drawer_cache.colony.slash_palette_selected.min(filtered.len() - 1)
+        };
+        filtered
+            .into_iter()
             .enumerate()
             .map(|(idx, spec)| SlashToolSuggestionItem {
                 id: idx as u64,
@@ -1947,13 +2025,66 @@ impl Desk {
                 } else {
                     text!("/{} ", spec.name.as_str())
                 },
+                selected: idx == selected_idx,
             })
             .collect()
     }
 
     #[must_use]
     pub fn show_slash_tool_autocomplete(&self) -> bool {
-        !self.slash_tool_suggestions().is_empty()
+        !self.drawer_cache.colony.slash_palette_dismissed && !self.slash_tool_suggestions().is_empty()
+    }
+
+    /// Moves the keyboard highlight in the `/` slash palette by `delta` with wrap-around.
+    pub fn step_slash_palette_selection(&mut self, delta: isize) {
+        let count = self.slash_tool_suggestions().len();
+        if count == 0 {
+            self.drawer_cache.colony.slash_palette_selected = 0;
+            return;
+        }
+        let current = self.drawer_cache.colony.slash_palette_selected.min(count - 1);
+        let next = if delta >= 0 {
+            (current + usize::try_from(delta).unwrap_or(1)) % count
+        } else {
+            let step = delta.unsigned_abs() % count;
+            (current + count - step) % count
+        };
+        self.drawer_cache.colony.slash_palette_selected = next;
+    }
+
+    /// Dismisses the `/` slash palette until the user edits the composer draft again.
+    pub fn dismiss_slash_tool_autocomplete(&mut self) {
+        self.drawer_cache.colony.slash_palette_dismissed = true;
+    }
+
+    /// Re-enables the `/` slash palette and resets selection whenever the composer draft changes.
+    pub fn reset_slash_palette_on_edit(&mut self) {
+        self.drawer_cache.colony.slash_palette_dismissed = false;
+        self.drawer_cache.colony.slash_palette_selected = 0;
+    }
+
+    /// Accepts the keyboard-highlighted `/` suggestion on `Enter` when the draft is a partial prefix or differs from
+    /// the highlighted item, closing the palette immediately; returns `false` when the draft is already an exact command
+    /// ready to execute.
+    pub fn try_accept_slash_palette_on_enter(&mut self) -> bool {
+        if !self.show_slash_tool_autocomplete() {
+            return false;
+        }
+        let suggestions = self.slash_tool_suggestions();
+        let Some(chosen) = suggestions.iter().find(|item| item.selected).or_else(|| suggestions.first()) else {
+            return false;
+        };
+        let draft = self.state.draft().trim();
+        let target = chosen.insert_text.as_str().trim();
+        if draft.eq_ignore_ascii_case(target) {
+            self.drawer_cache.colony.slash_palette_dismissed = true;
+            return false;
+        }
+        self.state.type_line(String::from(chosen.insert_text.as_str()));
+        self.drawer_cache.colony.slash_palette_dismissed = true;
+        self.sync_draft_doc();
+        self.focus_line();
+        true
     }
 
     /// Dispatches a `/tool_name [args]` direct invocation against the active agent's offered tools at 0 tokens.
@@ -2764,7 +2895,7 @@ impl Desk {
         }
         let file = self.code_stage_header_title();
         self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::HotSwapCodeBranch { agent_id }), turn)?;
-        self.thread.notice(text!("Requested hot-swap for `{}` on local codeBranch.", file.as_str()), now_secs);
+        self.thread.notice(text!("Requested hot-swap for `{}` using local override.", file.as_str()), now_secs);
         Ok(())
     }
 
@@ -2772,6 +2903,8 @@ impl Desk {
         let suggestions = self.slash_tool_suggestions();
         if let Some(item) = suggestions.get(usize::try_from(index).unwrap_or(usize::MAX)) {
             self.state.type_line(String::from(item.insert_text.as_str()));
+            self.drawer_cache.colony.slash_palette_dismissed = true;
+            self.drawer_cache.colony.slash_palette_selected = 0;
             self.sync_draft_doc();
             self.focus_line();
         }
@@ -2879,11 +3012,20 @@ fn format_compact_duration_seconds(seconds: u32) -> Str {
 
 fn sanitize_slug(raw: &str) -> String {
     let mut out = String::new();
+    let mut prev_lower_or_digit = false;
     for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
+        if ch.is_ascii_uppercase() {
+            if prev_lower_or_digit && !out.ends_with('_') {
+                out.push('_');
+            }
             out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = false;
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = true;
         } else if (ch == ' ' || ch == '-' || ch == '_') && !out.ends_with('_') {
             out.push('_');
+            prev_lower_or_digit = false;
         }
     }
     let trimmed = out.trim_matches('_');
@@ -2961,5 +3103,20 @@ mod tests {
         };
         assert_eq!(override_state.strip_label().as_str(), "Local override");
         assert_eq!(override_state.promote_label().as_str(), "Promote → main");
+    }
+
+    #[test]
+    fn lifecycle_motion_and_snake_case_agent_filename_are_consistent() {
+        use aethereal_bloomery_desk_ui::marks::MarkMotion;
+
+        assert_eq!(AgentLifecycleState::Thinking.motion(), MarkMotion::Spin);
+        assert_eq!(AgentLifecycleState::Reflex.motion(), MarkMotion::Pulse);
+        assert_eq!(AgentLifecycleState::Resting.motion(), MarkMotion::Static);
+        assert_eq!(AgentLifecycleState::NeedsYou.motion(), MarkMotion::Static);
+        assert_eq!(AgentLifecycleState::Done { remaining_seconds: 60 }.motion(), MarkMotion::Static);
+        assert_eq!(AgentLifecycleState::Paused.motion(), MarkMotion::Static);
+        assert_eq!(AgentLifecycleState::Error.motion(), MarkMotion::Static);
+        assert_eq!(super::sanitize_slug("DefaultAgent"), "default_agent");
+        assert_eq!(super::sanitize_slug("PhysicsWorker"), "physics_worker");
     }
 }

@@ -374,7 +374,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
         let hud_w = (hud.len() as f32).mul_add(6.6, 18.0) * scale;
         let hud_h = 24.0 * scale;
         let hx = laid.content.min.x + (self.left_inset + 12.0) * scale;
-        let hy = laid.content.min.y + (self.top_inset + 38.0) * scale;
+        let hy = laid.content.min.y + (self.top_inset + 8.0) * scale;
         let hud_rect = Rect2 { min: Vec2::new(hx, hy), max: Vec2::new(hx + hud_w, hy + hud_h) };
         let shadow_colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.42 };
 

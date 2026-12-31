@@ -21,7 +21,7 @@ aethereal_ui::subview! { InboxStage for Desk, ui,
         ),
         Row { style: agent_stage_header(self.theme),
             Column { style: queue_row_stack,
-                Text { style: review_title(self.theme), "Human Inbox" }
+                Text { style: review_title(self.theme), "Inbox" }
                 Text { style: agent_dropdown_meta(self.theme), "Typed patches, escalations, compile errors, and guardrail alerts across the colony" }
             }
             Column { style: spacer }

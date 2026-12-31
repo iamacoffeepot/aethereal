@@ -7,7 +7,7 @@
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
 mod capture;
-mod files;
+pub(crate) mod files;
 mod journal;
 mod session;
 mod stream;

@@ -4,12 +4,13 @@
 
 use crate::Desk;
 use crate::styles::{
-    agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, compact_glyph_slot,
-    file_code_gutter, file_code_line, file_code_text, file_hex_ascii, file_hex_bytes, file_hex_offset,
-    file_markdown_card, file_stage_fault_wrap, file_stage_header, file_stage_lines_scroll, file_stage_scroll,
-    file_stage_shell, file_stage_title, file_stage_view_as_btn, file_stage_view_as_row, file_stage_view_as_text,
-    file_viewer_candidate_row, file_viewer_check_slot, horizontal_rim, md_bubble_body, review_diff_pin_btn,
-    review_diff_pin_text, segment_bar, segment_btn, segment_btn_text, tone_pill, tone_pill_text, tool_chevron,
+    agent_dropdown_label, agent_dropdown_panel, agent_dropdown_row, compact_glyph_slot, file_code_gutter,
+    file_code_line, file_code_text, file_hex_ascii, file_hex_bytes, file_hex_offset, file_markdown_card,
+    file_stage_fault_wrap, file_stage_header, file_stage_lines_scroll, file_stage_meta, file_stage_scroll,
+    file_stage_segment_bar, file_stage_shell, file_stage_title, file_stage_view_as_btn, file_stage_view_as_row,
+    file_stage_view_as_text, file_viewer_candidate_row, file_viewer_check_slot, hairline_text_btn,
+    hairline_text_btn_label, horizontal_rim, md_bubble_body, review_diff_pin_btn, review_diff_pin_text, segment_btn,
+    segment_btn_text, tone_pill, tone_pill_text, tool_chevron,
 };
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_data::Str;
@@ -41,7 +42,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                 style: tone_pill(self.theme, SabiTone::Muted),
                 Text { style: tone_pill_text(self.theme, SabiTone::Muted), "Read-only" }
             }
-            Text { style: agent_dropdown_meta(self.theme), "{self.file_stage_meta_label()}" }
+            Text { show: self.show_file_stage_meta(), style: file_stage_meta(self.theme), "{self.file_stage_meta_label()}" }
             Popup { ..,
                 name: file_stage_view_as_btn,
                 side: Side::Below,
@@ -113,7 +114,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
             Row {
                 name: file_stage_md_toggle_bar,
                 show: self.show_file_markdown_toggle(),
-                style: segment_bar(self.theme),
+                style: file_stage_segment_bar(self.theme),
                 Button {
                     name: file_stage_md_rendered_btn,
                     style: segment_btn(self.theme, self.file_markdown_rendered) {
@@ -195,6 +196,23 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                 }
                 Text { style: file_code_gutter(self.theme, fline.matched, fline.active_match), text: fline.gutter }
                 Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
+            }
+        }
+        Row {
+            name: file_stage_load_more_bar,
+            show: self.file_has_more_lines(),
+            style: file_stage_header(self.theme) {
+                height: Length::Pixels(34.0),
+                justify_content: Distribute::Center,
+            },
+            Button {
+                name: file_stage_load_more_btn,
+                style: hairline_text_btn(self.theme, false) {
+                    hover_background: self.sidebar_hover_bg(),
+                    press_background: self.sidebar_press_bg(),
+                },
+                click => self.load_more_file_lines(),
+                Text { style: hairline_text_btn_label(self.theme, false), "{self.file_load_more_label()}" }
             }
         }
     }

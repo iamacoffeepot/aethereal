@@ -21,7 +21,12 @@ const MAX_INDEXED_FILES: usize = 8192;
 const MAX_INDEXED_DIRS: u32 = 2048;
 const INDEX_BIT: u64 = 1_u64 << 63;
 const PROJECT_SEARCH_MAX_MATCHES: u32 = 200;
-const MAX_OPEN_FILE_LINES: usize = 400;
+/// Initial line window loaded immediately into `FileStageScroll` (covers typical source files in full).
+const INITIAL_OPEN_FILE_LINES: usize = 4_000;
+/// Additional lines appended per `"Load more lines"` click for very large files.
+pub(crate) const LOAD_MORE_FILE_LINES_STEP: usize = 4_000;
+/// Extra lines loaded past a jumped-to search match so surrounding context is immediately visible.
+const TARGET_LINE_LOOKAHEAD: usize = 250;
 
 impl Desk {
     /// Returns the Merkle root [`Ref<Tree>`] for the currently selected branch in the Files panel, if known.
@@ -165,6 +170,11 @@ impl Desk {
         if let Some(line) = target_line {
             if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
                 tab.active_line = Some(line);
+                let needed = (line as usize).saturating_add(TARGET_LINE_LOOKAHEAD);
+                if needed > tab.lines.len() && !tab.remaining_lines.is_empty() {
+                    let take = needed.saturating_sub(tab.lines.len()).min(tab.remaining_lines.len());
+                    tab.lines.extend(tab.remaining_lines.drain(..take));
+                }
                 if tab.is_markdown() {
                     tab.markdown_rendered = false;
                 }
@@ -355,19 +365,28 @@ impl Desk {
                     self.file_status = Str::from_static("Could not decode file blob");
                     return;
                 };
-                let (lines, status) = if let Ok(text_body) = str::from_utf8(&blob.0) {
-                    let total_lines = text_body.lines().count();
-                    let mut lines: Vec<Str> = text_body.lines().take(MAX_OPEN_FILE_LINES).map(Str::copy_str).collect();
-                    if total_lines > MAX_OPEN_FILE_LINES {
-                        lines.push(text!("… ({} more lines truncated)", total_lines - MAX_OPEN_FILE_LINES));
-                    }
-                    (lines, text!("{total_lines} lines · {} B", blob.0.len()))
+                let (lines, total_lines, remaining_lines, status) = if let Ok(text_body) = str::from_utf8(&blob.0) {
+                    let mut all_lines: Vec<Str> = text_body.lines().map(Str::copy_str).collect();
+                    let total_lines = all_lines.len();
+                    let initial_take = target_line
+                        .map_or(INITIAL_OPEN_FILE_LINES, |line| {
+                            (line as usize).saturating_add(TARGET_LINE_LOOKAHEAD).max(INITIAL_OPEN_FILE_LINES)
+                        })
+                        .min(total_lines);
+                    let remaining = all_lines.split_off(initial_take);
+                    (all_lines, total_lines, remaining, text!("{total_lines} lines · {} B", blob.0.len()))
                 } else {
-                    (vec![text!("<binary file · {} bytes>", blob.0.len())], text!("Binary · {} B", blob.0.len()))
+                    let binary_lines = vec![text!("<binary file · {} bytes>", blob.0.len())];
+                    (binary_lines, 1, Vec::new(), text!("Binary · {} B", blob.0.len()))
                 };
                 self.file_status = status;
                 let _ =
                     self.open_file_tab_with_lines(branch, file_path, lines, target_line, OpenFileDiffMode::File, turn);
+                let project = self.active_stage_id();
+                if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
+                    tab.total_lines = total_lines;
+                    tab.remaining_lines = remaining_lines;
+                }
             }
         }
     }

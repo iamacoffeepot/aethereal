@@ -88,6 +88,7 @@ pub use popups::Tipping;
 pub use program::{Meshing, MetricsAsked, Programming, Shaping, Uniforming, Whitening};
 pub use scrolls::{RowPlaces, Rows};
 
+use crate::Jump;
 use crate::child::{self, calling};
 use crate::draw::{Content, layered_with_opacity};
 use crate::fonts::{Asker, Fonts, Measuring, Texts};
@@ -465,6 +466,10 @@ struct Worked {
     targeted_repaints: u64,
     /// Reusable per-frame layout and listing scratch buffers with post-spike shrink hysteresis.
     scratch: LayoutScratch,
+    /// Deferred scroll jumps queued before the target scroll exists in the built tree.
+    pending_jumps: Vec<(KeyPath, Jump)>,
+    /// Deferred scroll reveals queued before the target node has been laid out.
+    pending_reveals: Vec<KeyPath>,
 }
 
 impl Worked {
@@ -1060,6 +1065,7 @@ impl Screen {
         let animated = self.unkept.animator.advance(now) | self.unkept.popup_exits.advance(now);
         let same = self.unkept.built(tree) == Difference::Same;
         self.settle_focus();
+        self.settle_jumps();
         // A changed tree can change a tooltip's state only while the pointer is on some hit: on none, every tooltip
         // is already away, as the pointer leaving its last hit moved the hover and the look then put each away.
         let moved = self.hover == Hover::Moved;
@@ -1082,9 +1088,10 @@ impl Screen {
         } else {
             self.lay_out(&mut orders, hotkeys, (now, !same || stale))
         };
+        let revealed = matches!(outcome, Outcome::Laid) && self.settle_reveals();
         let sections_stale = mem::take(&mut self.unkept.sections_stale);
         self.fresh = match outcome {
-            Outcome::Laid if sections_stale => Fresh::Stale,
+            Outcome::Laid if sections_stale || revealed => Fresh::Stale,
             Outcome::Laid | Outcome::Refused | Outcome::Unchanged => Fresh::Current,
             Outcome::Waiting => Fresh::Waiting,
         };

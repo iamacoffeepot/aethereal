@@ -97,7 +97,7 @@ impl Desk {
                     StageAgentScope::General => Str::from_static("top level"),
                     StageAgentScope::Project(project) => text!("{project}"),
                 };
-                text!("Isolated agent on {} ({scope}). Changes queue into Ready to Review.", agent.branch)
+                text!("Isolated agent on {} ({scope}). Changes queue into Inbox.", agent.branch)
             },
         )
     }
@@ -110,7 +110,7 @@ impl Desk {
         } else if self.active_agent.is_main() {
             Str::from_static("F1 Play Mode · Alt X-Ray · /compact · /state <name>")
         } else {
-            Str::from_static("/compact · /hibernate · Ready to Review on submit")
+            Str::from_static("/compact · /hibernate · Patches route to Inbox")
         }
     }
 

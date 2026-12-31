@@ -45,7 +45,7 @@ use super::{Fresh, Last, Screen, Worked};
 use crate::input::Used;
 use crate::table::{Focus, Made, Mark, Selection};
 use crate::tree::{Element, ItemKey, KeyPath, Node, Segment};
-use crate::widget::{Arrange, Axis, Jump, Keeps, Lines, Stand};
+use crate::widget::{Anchor, Arrange, Axis, Jump, Keeps, Lines, Stand};
 use aethereal_math::{Rect2, Vec2};
 use core::iter::{self, FusedIterator};
 use core::ops::{Range, RangeInclusive};
@@ -606,8 +606,14 @@ impl Screen {
         self.unkept.windows.iter().find(|window| window.path() == list)
     }
 
-    /// Where the scroll at `path` in the last tree built stands, as its table keeps it: unplaced before it was built.
+    /// Where the scroll at `path` in the last tree built stands, honoring any pending jump queued before its first build.
     fn stood(&self, path: &KeyPath) -> Stand {
+        if let Some((_, to)) = self.unkept.pending_jumps.iter().rev().find(|(queued, _)| queued == path) {
+            return match *to {
+                Jump::End => Stand::End { start: Anchor::FIRST },
+                Jump::Item(item) => Stand::Item(item),
+            };
+        }
         let Last::Built(tree) = &self.unkept.last else {
             return Stand::Unplaced;
         };
@@ -619,17 +625,28 @@ impl Screen {
     }
 
     /// Sends the scroll at `path` to `to`: its end, or the start of the item at a place in what it holds, which the
-    /// next view builds and its layout settles it at. Nothing when no scroll stands there.
+    /// next view builds and its layout settles it at. Queues the jump when `path` is not yet in the built tree so a
+    /// newly shown scroll jumps cleanly on its first frame.
     pub fn jump(&mut self, path: &KeyPath, to: Jump) {
-        let Last::Built(tree) = &self.unkept.last else {
+        if self.apply_jump(path, to) {
+            self.unkept.pending_jumps.retain(|(queued, _)| queued != path);
             return;
+        }
+        self.unkept.pending_jumps.retain(|(queued, _)| queued != path);
+        self.unkept.pending_jumps.push((path.clone(), to));
+        self.fresh = Fresh::Stale;
+    }
+
+    fn apply_jump(&mut self, path: &KeyPath, to: Jump) -> bool {
+        let Last::Built(tree) = &self.unkept.last else {
+            return false;
         };
         let Some(node) = tree.find(path) else {
-            return;
+            return false;
         };
         let widget = node.widget();
         let Arrange::Scroll(_) = widget.arrange() else {
-            return;
+            return false;
         };
         let mut state = self.table.bytes(path).map_or_else(|| widget.first_state(), <[u8]>::to_vec);
         let stand = match to {
@@ -639,6 +656,17 @@ impl Screen {
         widget.stand_at(&mut state, stand);
         self.table.write(path, widget.state_kind(), state);
         self.fresh = Fresh::Stale;
+        true
+    }
+
+    pub(super) fn settle_jumps(&mut self) {
+        if self.unkept.pending_jumps.is_empty() {
+            return;
+        }
+        let queued = core::mem::take(&mut self.unkept.pending_jumps);
+        for (path, to) in queued {
+            let _ = self.apply_jump(&path, to);
+        }
     }
 
     /// Slides the scroll at `path` by `by` pixels along its axis, from where its last layout settled it, within what it
@@ -707,10 +735,23 @@ impl Screen {
 
     /// Brings the widget at `path` into view: each scroll around it, innermost first and up to the popup whose content
     /// it is in, slides as little as it can to show the widget's box within its content box, as far as it can scroll.
-    pub(super) fn reveal(&mut self, path: &KeyPath) {
-        let Some(mut rect) = self.laid(path).map(|laid| laid.rect) else {
+    /// Queues the reveal until the next laid frame when `path` is not yet laid out.
+    pub fn reveal(&mut self, path: &KeyPath) {
+        if self.laid(path).is_none() {
+            self.unkept.pending_reveals.retain(|queued| queued != path);
+            self.unkept.pending_reveals.push(path.clone());
+            self.fresh = Fresh::Stale;
             return;
+        }
+        self.unkept.pending_reveals.retain(|queued| queued != path);
+        let _ = self.apply_reveal(path);
+    }
+
+    fn apply_reveal(&mut self, path: &KeyPath) -> bool {
+        let Some(mut rect) = self.laid(path).map(|laid| laid.rect) else {
+            return false;
         };
+        let mut any_moved = false;
         for at in self.surfaced(path) {
             let Some(axis) = self.scrolls(&at) else {
                 continue;
@@ -720,8 +761,26 @@ impl Screen {
             };
             let by = into_view(rect, view, axis);
             let moved = self.slide(&at, by);
+            if moved != 0.0 {
+                any_moved = true;
+            }
             rect = Rect2 { min: rect.min - axis.vector(moved), max: rect.max - axis.vector(moved) };
         }
+        any_moved
+    }
+
+    pub(super) fn settle_reveals(&mut self) -> bool {
+        if self.unkept.pending_reveals.is_empty() {
+            return false;
+        }
+        let queued = core::mem::take(&mut self.unkept.pending_reveals);
+        let mut any_moved = false;
+        for path in queued {
+            if self.apply_reveal(&path) {
+                any_moved = true;
+            }
+        }
+        any_moved
     }
 }
 

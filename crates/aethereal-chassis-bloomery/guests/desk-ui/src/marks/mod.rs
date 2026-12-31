@@ -5,7 +5,10 @@
 #[cfg(test)]
 mod tests;
 
+use aethereal_math::Vec2;
+use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
+use aethereal_ui::{Arrange, Cycle, Draws, Laid, Measuring, Offer, Stateless, Widget};
 use core::f32::consts::TAU;
 use std::sync::LazyLock;
 
@@ -43,6 +46,7 @@ pub enum Document {
     AgentError,
     CodeFile,
     Inbox,
+    Fullscreen,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -77,9 +81,10 @@ static AGENT_PAUSED: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Docum
 static AGENT_ERROR: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentError.text()));
 static CODE_FILE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::CodeFile.text()));
 static INBOX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Inbox.text()));
+static FULLSCREEN: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Fullscreen.text()));
 
 impl Document {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -111,6 +116,7 @@ impl Document {
         Self::AgentError,
         Self::CodeFile,
         Self::Inbox,
+        Self::Fullscreen,
     ];
 
     #[must_use]
@@ -147,6 +153,7 @@ impl Document {
             Self::AgentError => "agent_error",
             Self::CodeFile => "code_file",
             Self::Inbox => "inbox",
+            Self::Fullscreen => "fullscreen",
         }
     }
 
@@ -184,6 +191,7 @@ impl Document {
             Self::AgentError => include_str!("agent_error.svg"),
             Self::CodeFile => include_str!("code_file.svg"),
             Self::Inbox => include_str!("inbox.svg"),
+            Self::Fullscreen => include_str!("fullscreen.svg"),
         }
     }
 
@@ -220,6 +228,7 @@ impl Document {
             Self::AgentError => &AGENT_ERROR,
             Self::CodeFile => &CODE_FILE,
             Self::Inbox => &INBOX,
+            Self::Fullscreen => &FULLSCREEN,
         };
 
         SvgSource::clone(source)
@@ -429,4 +438,81 @@ pub fn code_file() -> SvgSource {
 #[must_use]
 pub fn inbox() -> SvgSource {
     INBOX.clone()
+}
+
+/// Four-corner fullscreen frame glyph differentiating Fullscreen Play Mode from simulation Resume (`Play`).
+#[must_use]
+pub fn fullscreen() -> SvgSource {
+    FULLSCREEN.clone()
+}
+
+/// Period of one full clockwise revolution for a `Thinking` agent mark, in milliseconds.
+pub const THINKING_SPIN_PERIOD_MILLIS: u32 = 900;
+
+/// Period of one full opacity pulse cycle for a `Reflex` agent mark, in milliseconds.
+pub const REFLEX_PULSE_PERIOD_MILLIS: u32 = 1_400;
+
+/// Targeted animation mode for [`AgentStatusMark`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkMotion {
+    /// Crisp static vector mark (`Resting`, `NeedsYou`, `Done`, `Paused`, `Error`, `Stage`).
+    #[default]
+    Static,
+    /// Continuous clockwise rotation on `aethereal-ui`'s targeted animation fast path (`Thinking`).
+    Spin,
+    /// Smooth calm opacity pulse between `0.45` and `1.0` (`Reflex`).
+    Pulse,
+}
+
+/// Lifecycle status vector mark with zero-reflow targeted rotation (`Thinking`) or opacity pulse (`Reflex`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AgentStatusMark {
+    pub source: SvgSource,
+    pub fit: PictureFit,
+    pub motion: MarkMotion,
+}
+
+impl Widget for AgentStatusMark {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn same_layout(&self, other: &Self) -> bool {
+        self.source == other.source && self.fit == other.fit
+    }
+
+    fn measure(&self, style: &Style, measuring: &mut Measuring<'_>, _offer: Offer) -> Vec2 {
+        let side = match style.width {
+            Length::Pixels(pixels) if pixels.is_finite() => pixels.max(1.0),
+            _ => 12.0,
+        };
+        Vec2::splat(side * measuring.scale())
+    }
+
+    fn svg_source(&self) -> Option<&SvgSource> {
+        Some(&self.source)
+    }
+
+    fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        match self.motion {
+            MarkMotion::Static => {
+                Svg::draw_mark(&self.source, self.fit, 0.0, style, laid, draws);
+            }
+            MarkMotion::Spin => {
+                let cycle = Cycle::new(THINKING_SPIN_PERIOD_MILLIS);
+                let angle = draws.animate_cycle(cycle).map_or(0.0, |phase| phase * TAU);
+                Svg::draw_mark(&self.source, self.fit, angle, style, laid, draws);
+            }
+            MarkMotion::Pulse => {
+                let cycle = Cycle::new(REFLEX_PULSE_PERIOD_MILLIS);
+                let alpha_scale =
+                    draws.animate_cycle(cycle).map_or(1.0, |phase| 0.275_f32.mul_add((phase * TAU).cos(), 0.725));
+                let mut tinted = style.clone();
+                tinted.colour = Colour { alpha: style.colour.alpha * alpha_scale, ..style.colour };
+                Svg::draw_mark(&self.source, self.fit, 0.0, &tinted, laid, draws);
+            }
+        }
+    }
 }

@@ -131,6 +131,10 @@ impl Desk {
             return Ok(());
         }
 
+        if self.try_accept_slash_palette_on_enter() {
+            return Ok(());
+        }
+
         if self.try_local_slash_command(turn)? {
             return Ok(());
         }

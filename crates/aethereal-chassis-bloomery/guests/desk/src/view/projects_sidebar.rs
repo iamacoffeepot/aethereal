@@ -7,19 +7,21 @@ use crate::canvas::ResizeHandle;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_panel, agent_dropdown_row, agent_notice_action_btn, agent_notice_action_text,
     agent_rename_bar, agent_rename_input, archive_confirm_delete_btn, archive_confirm_delete_text,
-    archive_search_input, archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text,
-    colony_children_list, colony_icon_slot, colony_tree_guide, colony_tree_label, colony_tree_meta, colony_tree_row,
-    colony_tree_select_btn, dropdown_caption, dropdown_list, full_width_popup, hairline_text_btn,
-    hairline_text_btn_label, horizontal_rim, project_action_btn, project_group, project_meta_text, project_row_content,
-    project_row_inner, project_row_shell, project_select_btn, project_title_text, projects_archived_footer,
-    projects_archived_label, projects_archived_list, projects_archived_toggle, projects_header_add_btn,
-    projects_header_add_text, projects_header_title, projects_sidebar_body, projects_sidebar_header,
-    projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle,
-    remove_x_text, spacer, status_dot, tiny_glyph_slot, tip_box, tip_text, tree_archetype_desc, tree_archetype_name,
-    tree_archetype_row, tree_create_popover, tree_create_tab_btn, tree_create_tab_row, tree_create_tab_text,
-    tree_disclosure_btn, tree_disclosure_spacer, tree_empty_cta, tree_empty_cta_actions, tree_empty_cta_body,
-    tree_empty_cta_title, tree_project_add_btn, tree_provider_chip, tree_provider_chip_text, tree_provider_row,
+    archive_search_input, archive_undo_toast_label, archive_undo_toast_row, archived_project_row,
+    archived_project_title, archived_restore_btn, archived_restore_text, colony_children_list, colony_icon_slot,
+    colony_tree_guide, colony_tree_label, colony_tree_meta, colony_tree_row, colony_tree_select_btn, dropdown_caption,
+    dropdown_list, full_width_popup, hairline_text_btn, hairline_text_btn_label, horizontal_rim, project_action_btn,
+    project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell, project_select_btn,
+    project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
+    projects_archived_toggle, projects_header_add_btn, projects_header_add_text, projects_header_title,
+    projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
+    projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot,
+    tip_box, tip_text, tree_archetype_desc, tree_archetype_name, tree_archetype_row, tree_create_popover,
+    tree_create_tab_btn, tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn, tree_disclosure_spacer,
+    tree_empty_cta, tree_empty_cta_actions, tree_empty_cta_body, tree_empty_cta_title, tree_project_add_btn,
+    tree_provider_chip, tree_provider_chip_text, tree_provider_row,
 };
+use aethereal_bloomery_desk_ui::marks::AgentStatusMark;
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
 
@@ -28,7 +30,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
         name: projects_sidebar,
         style: projects_sidebar_shell(self.theme, self.projects_sidebar_width_pixels()),
         Column { style: projects_sidebar_body,
-            Row { style: projects_sidebar_header,
+            Row { style: projects_sidebar_header(self.theme),
                 Text { name: projects_header_title, style: projects_header_title(self.theme), "Projects" }
                 Column { style: spacer }
                 Tooltip { side: Side::Below, delay: self.tip_delay(),
@@ -310,10 +312,11 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                         }
                                     }
                                     Column { show: !child.has_children, style: tree_disclosure_spacer }
-                                    Svg { ..,
+                                    AgentStatusMark {
                                         style: colony_icon_slot(child.icon_colour),
                                         source: child.icon,
                                         fit: PictureFit::Contain,
+                                        motion: child.motion,
                                     }
                                     Button {
                                         show: child.is_stage,
@@ -412,10 +415,11 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                 }
                             }
                             Column { show: !child.has_children, style: tree_disclosure_spacer }
-                            Svg { ..,
+                            AgentStatusMark {
                                 style: colony_icon_slot(child.icon_colour),
                                 source: child.icon,
                                 fit: PictureFit::Contain,
+                                motion: child.motion,
                             }
                             Button {
                                 style: colony_tree_select_btn,
@@ -453,9 +457,8 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
             Row {
                 name: archive_undo_toast,
                 show: self.has_archive_undo_toast(),
-                style: agent_rename_bar(self.theme),
-                Text { style: project_meta_text(self.theme), "{self.archive_undo_label()}" }
-                Column { style: spacer }
+                style: archive_undo_toast_row(self.theme),
+                Text { style: archive_undo_toast_label(self.theme), "{self.archive_undo_label()}" }
                 Button {
                     name: archive_undo_btn,
                     style: agent_notice_action_btn(self.theme),

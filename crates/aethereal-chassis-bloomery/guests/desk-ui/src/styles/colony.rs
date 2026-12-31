@@ -633,17 +633,97 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Clickable tool suggestion row inside `slash_tool_tray`.
-    pub slash_tool_row {
+    /// Clickable tool suggestion row inside `slash_tool_tray`, highlighted when keyboard-selected.
+    pub slash_tool_row(theme: WorkbenchTheme, selected: bool) {
+        let palette = chrome(theme);
         width: Length::Share(1.0),
         height: Length::Pixels(24.0),
         padding: pad(6.0, 6.0, 0.0, 0.0),
         gap: gap(6.0, 0.0),
         radius: 4.0,
-        background: Colour::CLEAR,
+        background: if selected { palette.accent_bg } else { Colour::CLEAR },
+        border: Border {
+            width: if selected { 1.0 } else { 0.0 },
+            colour: if selected { palette.accent_border } else { Colour::CLEAR },
+        },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
+    }
+
+    /// Left title/inheritance column inside `CodeStage` header so action buttons stay cleanly right-aligned.
+    pub code_stage_header_info {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(80.0),
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// Right-aligned action button cluster inside `CodeStage` header.
+    pub code_stage_header_actions {
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::End,
+        shrink: 0.0,
+    }
+
+    /// Quiet read-only or local-override guidance banner above the `CodeStage` source card.
+    pub code_stage_guidance_bar(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 7.0, 7.0),
+        gap: gap(8.0, 0.0),
+        radius: 6.0,
+        background: palette.drawer_card_bg,
+        border: Border { width: 1.0, colour: palette.drawer_card_border },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Guidance text inside `code_stage_guidance_bar`.
+    pub code_stage_guidance_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: chrome(theme).ink_secondary,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Wraps,
+    }
+
+    /// Padded source card inside `CodeStage` so code never touches its card border.
+    pub code_stage_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(14.0, 14.0, 12.0, 12.0),
+        radius: 7.0,
+        background: chrome(theme).code_bg,
+        border: Border { width: 1.0, colour: chrome(theme).code_border },
+        align_items: Alignment::Stretch,
+    }
+
+    /// Constrained archive-undo toast strip inside the Projects Sidebar that never overflows narrow widths.
+    pub archive_undo_toast_row(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(8.0, 6.0, 6.0, 6.0),
+        gap: gap(5.0, 0.0),
+        background: palette.header_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Ellipsizing status label inside `archive_undo_toast_row`.
+    pub archive_undo_toast_label(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
 
     /// Monospace `/tool_name` label inside `slash_tool_row`.

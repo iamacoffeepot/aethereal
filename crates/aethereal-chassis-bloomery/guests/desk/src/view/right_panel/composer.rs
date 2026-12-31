@@ -6,13 +6,14 @@ use crate::styles::{
     card_halo, card_rim, chip_glyph_slot, compact_glyph_slot, composer_bar, composer_card, composer_config_cluster,
     composer_dock, composer_dock_inner, composer_markup_row, composer_utility_bar, drawer_sep, drawer_tool_style,
     dropdown_caption, dropdown_list, effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel,
-    full_width_popup, glyph_slot, grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label,
-    markup_chip_remove_btn, markup_chips_row, md_body, md_label, md_preview, md_preview_scroll, md_style,
-    model_effort_btn, model_loading_row, model_loading_text, model_primary_text, paint_drawer,
-    pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input, provider_chip_btn,
-    provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text, slash_tool_desc, slash_tool_name,
-    slash_tool_row, slash_tool_tray, spacer, stage_picker_row, status_dot, stop_square_icon, submit_style, swatch_btn,
-    tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, well_body,
+    file_viewer_candidate_row, file_viewer_check_slot, full_width_popup, glyph_slot, grip_slot, horizontal_rim,
+    input_well, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body, md_label,
+    md_preview, md_preview_scroll, md_style, model_effort_btn, model_loading_row, model_loading_text,
+    model_primary_text, paint_drawer, pending_config_badge_text, placeholder, prefs_option_text, project_row_inner,
+    prompt_input, provider_chip_btn, provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text,
+    slash_tool_desc, slash_tool_name, slash_tool_row, slash_tool_tray, spacer, stage_picker_row, status_dot,
+    stop_square_icon, submit_style, swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron,
+    tool_style, tool_tip, well_body,
 };
 use aethereal_lattice::controls::{Spinner, SpinnerSize};
 use aethereal_lattice::icons::Icon;
@@ -58,7 +59,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                 style: slash_tool_tray(self.theme),
                 items: self.slash_tool_suggestions() as tool_opt key tool_opt.id,
                 Button {
-                    style: slash_tool_row {
+                    style: slash_tool_row(self.theme, tool_opt.selected) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
@@ -162,7 +163,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                 name: undo_btn,
                                 show: self.show_inline_undo_btn(),
                                 style: tool_style(self.theme, false),
-                                tooltip: "Undo last stroke (Cmd+Z)",
+                                tooltip: "{self.undo_stroke_tooltip()}",
                                 tooltip_side: Side::Above,
                                 tooltip_delay: self.tip_delay(),
                                 tooltip_style: tip_box(self.theme),
@@ -412,7 +413,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                                 style: prefs_option_text(self.theme, item.active) {
                                                                     shrink: 1.0,
                                                                     min_width: Length::Pixels(0.0),
-                                                                    text_flow: Flow::Ellipsis,
+                                                                    text_flow: Flow::MiddleEllipsis,
                                                                 },
                                                                 text: item.label
                                                             }
@@ -443,7 +444,17 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                                 press_background: self.sidebar_press_bg(),
                                                             },
                                                             click => self.select_model_effort(item.high_key),
-                                                            Text { style: prefs_option_text(self.theme, item.effort_high_active), "High · Deep reasoning" }
+                                                            Row { style: file_viewer_candidate_row,
+                                                                Column { style: file_viewer_check_slot,
+                                                                    Svg { ..,
+                                                                        show: item.effort_high_active,
+                                                                        style: tiny_glyph_slot(self.chevron_colour()),
+                                                                        source: self.icon(Icon::Check),
+                                                                        fit: PictureFit::Contain,
+                                                                    }
+                                                                }
+                                                                Text { style: prefs_option_text(self.theme, item.effort_high_active), "High · Deep reasoning" }
+                                                            }
                                                         }
                                                         Button {
                                                             style: effort_option_btn(self.theme, item.effort_med_active) {
@@ -453,7 +464,17 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                                 press_background: self.sidebar_press_bg(),
                                                             },
                                                             click => self.select_model_effort(item.med_key),
-                                                            Text { style: prefs_option_text(self.theme, item.effort_med_active), "Med · Balanced" }
+                                                            Row { style: file_viewer_candidate_row,
+                                                                Column { style: file_viewer_check_slot,
+                                                                    Svg { ..,
+                                                                        show: item.effort_med_active,
+                                                                        style: tiny_glyph_slot(self.chevron_colour()),
+                                                                        source: self.icon(Icon::Check),
+                                                                        fit: PictureFit::Contain,
+                                                                    }
+                                                                }
+                                                                Text { style: prefs_option_text(self.theme, item.effort_med_active), "Med · Balanced" }
+                                                            }
                                                         }
                                                         Button {
                                                             style: effort_option_btn(self.theme, item.effort_low_active) {
@@ -463,7 +484,17 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                                 press_background: self.sidebar_press_bg(),
                                                             },
                                                             click => self.select_model_effort(item.low_key),
-                                                            Text { style: prefs_option_text(self.theme, item.effort_low_active), "Low · Fast replies" }
+                                                            Row { style: file_viewer_candidate_row,
+                                                                Column { style: file_viewer_check_slot,
+                                                                    Svg { ..,
+                                                                        show: item.effort_low_active,
+                                                                        style: tiny_glyph_slot(self.chevron_colour()),
+                                                                        source: self.icon(Icon::Check),
+                                                                        fit: PictureFit::Contain,
+                                                                    }
+                                                                }
+                                                                Text { style: prefs_option_text(self.theme, item.effort_low_active), "Low · Fast replies" }
+                                                            }
                                                         }
                                                     }
                                                 }

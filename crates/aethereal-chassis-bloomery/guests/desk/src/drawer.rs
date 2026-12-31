@@ -300,6 +300,19 @@ impl Desk {
         self.open_file_path_at_line(file_path, line_number, turn)
     }
 
+    /// Appends the next chunk of lines from `remaining_lines` into the active file tab.
+    pub fn load_more_file_lines(&mut self) {
+        let project = self.active_stage_id();
+        if let Some(tab) = self.drawer_cache.project_open_files.active_tab_mut(project) {
+            if tab.remaining_lines.is_empty() {
+                return;
+            }
+            let take = crate::live::files::LOAD_MORE_FILE_LINES_STEP.min(tab.remaining_lines.len());
+            tab.lines.extend(tab.remaining_lines.drain(..take));
+        }
+        self.sync_active_file_tab_projection();
+    }
+
     /// Pins `line_number` from the open file tab into the active project's Chat composer and reveals Chat.
     pub fn pin_file_line(&mut self, turn: &mut Turn<'_, Self>, line_number: u64) -> Result<(), Fault> {
         if self.pin_open_file_line(line_number) {
@@ -395,6 +408,7 @@ impl Desk {
     pub fn refresh_file_view_cache(&mut self) {
         let active_line = self.active_open_file_tab().and_then(|tab| tab.active_line).map(u64::from);
         let lang = self.file_open.as_deref().map_or(syntax::Language::Plain, syntax::Language::from_path);
+        let gutter_width = self.file_open_lines.len().max(1).to_string().len().max(3);
         self.drawer_cache.file_line_items = self
             .file_open_lines
             .iter()
@@ -404,7 +418,7 @@ impl Desk {
                 let is_active_line = active_line == Some(number);
                 FileLineItem {
                     number,
-                    gutter: text!("{:>3}", idx + 1),
+                    gutter: text!("{:>width$}", idx + 1, width = gutter_width),
                     text: line.clone(),
                     runs: syntax::highlight_line(line.as_str(), lang, self.theme),
                     matched: is_active_line,
@@ -510,9 +524,10 @@ impl Desk {
         self.queue_filter == QueueFilter::CurrentProject
     }
 
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn queue_current_project_label(&self) -> Str {
-        text!("{} only", self.active_stage_title())
+    pub const fn queue_current_project_label(&self) -> &'static str {
+        "This stage"
     }
 
     #[must_use]
@@ -695,15 +710,42 @@ impl Desk {
         }
     }
 
+    /// Whether the center well is wide enough to display branch/line metadata in the file header cleanly on one line.
+    #[must_use]
+    pub fn show_file_stage_meta(&self) -> bool {
+        self.stage_well_width_pixels() >= 560.0
+    }
+
     #[must_use]
     pub fn file_stage_meta_label(&self) -> Str {
         if let Some(tab) = self.active_open_file_tab() {
+            let total = tab.total_lines.max(tab.lines.len());
             if let Some(base) = tab.diff_mode.base() {
-                return text!("{} vs. {} · {} lines", tab.branch.as_str(), base, tab.lines.len());
+                return text!("{} vs. {} · {total} lines", tab.branch.as_str(), base);
             }
-            return text!("{} · {} lines", tab.branch.as_str(), tab.lines.len());
+            if !tab.remaining_lines.is_empty() {
+                return text!("{} · {}/{total} lines", tab.branch.as_str(), tab.lines.len());
+            }
+            return text!("{} · {total} lines", tab.branch.as_str());
         }
         text!("{} · {} lines", self.file_branch.as_str(), self.file_open_lines.len())
+    }
+
+    /// Whether the active open file tab has additional unloaded lines beyond its current chunk.
+    #[must_use]
+    pub fn file_has_more_lines(&self) -> bool {
+        self.show_file_plain_lines() && self.active_open_file_tab().is_some_and(|tab| !tab.remaining_lines.is_empty())
+    }
+
+    /// Action label for loading the next chunk of lines on large files.
+    #[must_use]
+    pub fn file_load_more_label(&self) -> Str {
+        let Some(tab) = self.active_open_file_tab() else {
+            return Str::empty();
+        };
+        let remaining = tab.remaining_lines.len();
+        let next_step = remaining.min(crate::live::files::LOAD_MORE_FILE_LINES_STEP);
+        text!("Load {next_step} more lines ({remaining} remaining)")
     }
 
     /// 3-mode `SegmentedControl` options (`Tree | Search | Changed`) rendered below the Files branch picker.
@@ -1362,7 +1404,7 @@ impl Desk {
 
     #[must_use]
     pub fn patch_section_title(&self) -> Str {
-        text!("Ready to Review ({})", self.filtered_patches().len())
+        text!("Patches ({})", self.filtered_patches().len() + self.filtered_colony_patches().len())
     }
 
     #[must_use]
