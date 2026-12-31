@@ -1,16 +1,16 @@
 //! The sessions' tools' tests: every sheet they offer is one a holder takes, and what `new_session` is called with is
 //! what the capability is asked.
 
-use super::{NEW_SESSION, Order, SessionsTools, order};
+use super::{INPUT_BYTES, SessionsTools};
 use crate::{Effort, NewSession};
-use aethereal_data::{Budget, text};
-use aethereal_tools::{CommandLine, Tool, ToolSheet, unfit_sheets};
+use aethereal_data::{Budget, from_bytes, text};
+use aethereal_tools::{CommandLine, Tool, ToolSheet, ToolSpec, unfit_sheets};
 use core::error::Error;
 
 /// The sheet of `new_session`.
 fn new_session_sheet() -> Result<ToolSheet, Box<dyn Error>> {
     let sheets = SessionsTools::sheets();
-    let sheet = sheets.into_iter().find(|sheet| sheet.name == NEW_SESSION).ok_or("no `new_session` sheet")?;
+    let sheet = sheets.into_iter().find(|sheet| sheet.name == NewSession::NAME).ok_or("no `new_session` sheet")?;
 
     Ok(sheet)
 }
@@ -19,11 +19,8 @@ fn new_session_sheet() -> Result<ToolSheet, Box<dyn Error>> {
 fn asked(json: &str) -> Result<NewSession, Box<dyn Error>> {
     let sheet = new_session_sheet()?;
     let input = sheet.input.bytes_of(json, &mut Budget::new(1 << 16))?;
-    let Ok(Order::New(new)) = order(NEW_SESSION, &input) else {
-        return Err("`new_session` does not ask for a new session".into());
-    };
 
-    Ok(new)
+    Ok(from_bytes(&input, &mut Budget::new(INPUT_BYTES))?)
 }
 
 #[test]

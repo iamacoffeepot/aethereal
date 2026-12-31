@@ -20,7 +20,7 @@ mod tests;
 mod tools;
 
 pub use defaults::{DefaultPins, DefaultSpec, Defaulting};
-pub use tools::{Answering, CorkBoardTools, CorkBoardToolsConfig};
+pub use tools::{CorkBoardTools, CorkBoardToolsConfig};
 
 use super::{
     BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,
@@ -358,7 +358,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         let Ok(worker) = turn.spawn::<CorkBoardTools>(&(), CorkBoardToolsConfig { board }) else {
             return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(CorkBoardTools::NAME.as_str())))?);
         };
-        let offer = Offer { tools: CorkBoardTools::sheets(), worker: CorkBoardTools::worker(worker) };
+        let offer = Offer { tools: CorkBoardTools::tool_sheets(), worker: worker.protocol() };
         turn.to(path::<Tools>(())).ask(&offer, &Offering)?;
         let specs = D::specs();
         let defaults = if specs.is_empty() {

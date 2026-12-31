@@ -10,8 +10,8 @@ mod kinds;
 
 #[cfg(feature = "board")]
 pub use cork_board::{
-    Answering, BoardDriving, BoardInspecting, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools,
-    CorkBoardToolsConfig, DefaultPins, DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
+    BoardDriving, BoardInspecting, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig,
+    DefaultPins, DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
 };
 pub use kinds::{
     BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,

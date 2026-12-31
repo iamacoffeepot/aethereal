@@ -6,9 +6,8 @@
 //! whose chat it changes, for the [`ChatWord`] it comes to; the overlay answers whether it told the link ([`Worded`]).
 
 use crate::chat::Which;
-use aethereal_data::config::Flagged;
-use aethereal_data::{Plain, Schema, SchemaNodes, Str};
-use aethereal_tools::{Done, Output, ToolSheet};
+use aethereal_data::{Plain, Str};
+use aethereal_tools::{Done, ToolSheet, ToolSpec};
 
 /// One of the chat's words, as the owner called it, asked of the overlay, whose chat it changes: answered with
 /// [`Worded`].
@@ -39,30 +38,14 @@ pub enum Worded {
     Refused(Str),
 }
 
-/// The word that makes a session.
-pub const NEW_SESSION: &str = "new_session";
-
-/// The word that interrupts a session's turn.
-pub const INTERRUPT_SESSION: &str = "interrupt_session";
-
-/// The word that hibernates a session.
-pub const HIBERNATE_SESSION: &str = "hibernate_session";
-
-/// The word that wakes a session.
-pub const WAKE_SESSION: &str = "wake_session";
-
-/// The word that archives a session.
-pub const ARCHIVE_SESSION: &str = "archive_session";
-
-/// The word that grants a session access to this engine.
-pub const GRANT_SESSION: &str = "grant_session";
-
-/// The word that revokes a session's access to this engine.
-pub const REVOKE_SESSION: &str = "revoke_session";
-
 /// Makes a session named `name`, whose tab opens once the hub lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.new_session")]
+#[tool(
+    output = Done,
+    doc = "Makes a Claude session the hub runs, named as given, and opens its tab in this engine's console once the \
+           hub lists it. Served only in an engine the hub trusts.",
+)]
 pub struct NewSession {
     /// What the session is named, as its tab shows it. Quote it to say more than a word.
     #[flag(position)]
@@ -70,8 +53,13 @@ pub struct NewSession {
 }
 
 /// Interrupts the running turn of a session, as Escape on an empty line does at its tab: the session carries on.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.interrupt_session")]
+#[tool(
+    output = Done,
+    doc = "Interrupts the running turn of the Claude session named, or of the one whose tab is open in this engine's \
+           console; the session carries on. Served only in an engine the hub trusts.",
+)]
 pub struct InterruptSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
@@ -87,8 +75,14 @@ impl InterruptSession {
 }
 
 /// Hibernates a session, as one idle a while is: told, compacted, and its container stopped, its conversation kept.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.hibernate_session")]
+#[tool(
+    output = Done,
+    doc = "Hibernates the Claude session named, or the one whose tab is open in this engine's console: it is told, \
+           compacted, and its container stopped, and a line or `wake_session` wakes it. Served only in an engine the \
+           hub trusts.",
+)]
 pub struct HibernateSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
@@ -104,8 +98,13 @@ impl HibernateSession {
 }
 
 /// Wakes a hibernating session, its conversation resumed in a new container.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.wake_session")]
+#[tool(
+    output = Done,
+    doc = "Wakes the hibernating Claude session named, or the one whose tab is open in this engine's console, its \
+           conversation resumed in a new container. Served only in an engine the hub trusts.",
+)]
 pub struct WakeSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
@@ -121,8 +120,13 @@ impl WakeSession {
 }
 
 /// Archives a session: its tab leaves every engine's console, and its transcript is kept.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.archive_session")]
+#[tool(
+    output = Done,
+    doc = "Archives the Claude session named, or the one whose tab is open in this engine's console: its tab leaves \
+           every engine's console, and the hub keeps its transcript. Served only in an engine the hub trusts.",
+)]
 pub struct ArchiveSession {
     /// The session's name, as its tab shows it: the one whose tab is open when left out. An `Option` only because the
     /// command line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
@@ -138,8 +142,14 @@ impl ArchiveSession {
 }
 
 /// Grants a session access to this engine's tools and `place_modules` until revoked or the engine ends.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.grant_session")]
+#[tool(
+    output = Done,
+    doc = "Grants the Claude session named (by tab name or number), or the one whose tab is open in this engine's \
+           console, access to this engine's tools and `place_modules` until revoked or the engine ends. Served only \
+           in an engine the hub trusts.",
+)]
 pub struct GrantSession {
     /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
     /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
@@ -155,8 +165,13 @@ impl GrantSession {
 }
 
 /// Revokes a session's granted access to this engine.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.revoke_session")]
+#[tool(
+    output = Done,
+    doc = "Revokes the granted access of the Claude session named (by tab name or number), or of the one whose tab \
+           is open in this engine's console, to this engine. Served only in an engine the hub trusts.",
+)]
 pub struct RevokeSession {
     /// The session's name or number: the one whose tab is open when left out. An `Option` only because the command
     /// line reads a flag that may be left out as one; it is read once, as [`Which`], by [`Self::which`].
@@ -173,40 +188,13 @@ impl RevokeSession {
 
 /// The sheets of the chat's words, offered apart from the worker's others, once the hub shows the overlay the chat.
 pub fn chat_sheets() -> Vec<ToolSheet> {
-    let new = "Makes a Claude session the hub runs, named as given, and opens its tab in this engine's console once the \
-               hub lists it. Served only in an engine the hub trusts.";
-    let interrupt = "Interrupts the running turn of the Claude session named, or of the one whose tab is open in this \
-                     engine's console; the session carries on. Served only in an engine the hub trusts.";
-    let hibernate = "Hibernates the Claude session named, or the one whose tab is open in this engine's console: it is \
-                     told, compacted, and its container stopped, and a line or `wake_session` wakes it. Served only in \
-                     an engine the hub trusts.";
-    let wake = "Wakes the hibernating Claude session named, or the one whose tab is open in this engine's console, its \
-                conversation resumed in a new container. Served only in an engine the hub trusts.";
-    let archive = "Archives the Claude session named, or the one whose tab is open in this engine's console: its tab \
-                   leaves every engine's console, and the hub keeps its transcript. Served only in an engine the hub \
-                   trusts.";
-    let grant = "Grants the Claude session named (by tab name or number), or the one whose tab is open in this \
-                 engine's console, access to this engine's tools and `place_modules` until revoked or the engine ends. \
-                 Served only in an engine the hub trusts.";
-    let revoke = "Revokes the granted access of the Claude session named (by tab name or number), or of the one whose \
-                  tab is open in this engine's console, to this engine. Served only in an engine the hub trusts.";
-
     vec![
-        sheet::<NewSession>(NEW_SESSION, new),
-        sheet::<InterruptSession>(INTERRUPT_SESSION, interrupt),
-        sheet::<HibernateSession>(HIBERNATE_SESSION, hibernate),
-        sheet::<WakeSession>(WAKE_SESSION, wake),
-        sheet::<ArchiveSession>(ARCHIVE_SESSION, archive),
-        sheet::<GrantSession>(GRANT_SESSION, grant),
-        sheet::<RevokeSession>(REVOKE_SESSION, revoke),
+        ToolSheet::of_spec::<NewSession>(),
+        ToolSheet::of_spec::<InterruptSession>(),
+        ToolSheet::of_spec::<HibernateSession>(),
+        ToolSheet::of_spec::<WakeSession>(),
+        ToolSheet::of_spec::<ArchiveSession>(),
+        ToolSheet::of_spec::<GrantSession>(),
+        ToolSheet::of_spec::<RevokeSession>(),
     ]
-}
-
-/// The sheet of the word `name`, which reads a `K` and answers that it was done.
-fn sheet<K: Flagged>(name: &'static str, description: &'static str) -> ToolSheet {
-    ToolSheet::of::<K>(
-        Str::from_static(name),
-        Str::from_static(description),
-        Output::Value(SchemaNodes::of(&Done::SHAPE)),
-    )
 }

@@ -5,223 +5,145 @@ use super::{
     ApplyUpdateTicket, DeleteTicket, ListTickets, ReadTicket, TicketDeleted, TicketGot, TicketUpdated, Tickets,
     TicketsListed, UpdateTicket,
 };
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes, to_json};
+use aethereal_actor::{Answered, Anywhere, Fault, Reply, Turn, actor, path};
+use aethereal_data::{Budget, Plain, Schema, SchemaNodes, Str, text, to_bytes, to_json};
 use aethereal_link::TicketRow;
-use aethereal_tools::{Call, Called, Caller, Done, Output, Tool, ToolSheet, Tooling};
-use std::collections::BTreeMap;
-
-const LIST_TICKETS: &str = "list_tickets";
-const READ_TICKET: &str = "read_ticket";
-const UPDATE_TICKET: &str = "update_ticket";
-const DELETE_TICKET: &str = "delete_ticket";
+use aethereal_tools::{Call, Called, Caller, Done, ForwardedCall, tools};
 
 /// Maximum size of a tool input payload (64 KiB for long ticket edits).
 const INPUT_BYTES: usize = 64 * 1024;
 /// Maximum budget for formatting ticket metadata as JSON beside a PNG.
 const TEXT_BUDGET: usize = 128 * 1024;
 
-/// Context kept for each in-flight request to [`Tickets`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.hub.tickets_tools_asking")]
-pub struct Asking {
-    number: u64,
-}
+/// What a scoped caller, neither the owner nor one of its sessions, is refused every tool with.
+const NOT_SCOPED: Str = text!("the hub's tickets are reached only by the owner and its sessions");
+/// What a call of a ticket the store does not hold is refused with.
+const MISSING: Str = text!("no ticket with that id");
+/// What a call is refused with when [`Tickets`] did not answer it.
+const UNANSWERED: Str = text!("the hub's tickets actor did not answer");
 
 /// Configuration for [`TicketsTools`]: nothing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.hub.tickets_tools_config")]
 pub struct TicketsToolsConfig;
 
-enum Order {
-    List(ListTickets),
-    Read(ReadTicket),
-    Update(UpdateTicket),
-    Delete(DeleteTicket),
-}
-
 /// Hub MCP worker exposing `list_tickets`, `read_ticket`, `update_ticket`, and `delete_ticket`.
-#[derive(Bound)]
+#[derive(Debug, Plain)]
 #[kind(name = "aether.hub.tickets_tools")]
-pub struct TicketsTools {
-    calls: BTreeMap<u64, Held<Called>>,
-    next: u64,
-}
+pub struct TicketsTools;
 
 #[actor(parent = Anywhere, depends(Tickets))]
 impl TicketsTools {
     fn begin(_: TicketsToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+        Ok(Self)
     }
 
+    /// Serves the call, unless its caller is a scoped one: the hub's tickets are the owner's and its sessions'.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let order = match parse_order(&call.tool, turn.read(&call.input)) {
-            Ok(order) => order,
-            Err(refusal) => return Ok(Reply::Now(refusal)),
-        };
-        let author = match call.caller {
-            Caller::Owner => text!("agent"),
-            Caller::Session { session } => text!("session:{session}"),
-            // The hub's tickets are the owner's and its sessions', and a scoped caller is neither.
-            Caller::Scoped { .. } => {
-                let refusal = text!("the hub's tickets are reached only by the owner and its sessions");
-                return Ok(Reply::Now(Called::Refused(refusal)));
-            }
-        };
-        let (held, later) = turn.hold();
-        let asking = Asking { number: self.next };
-        self.next += 1;
-        let tickets = path::<Tickets>(());
-        match order {
-            Order::List(req) => turn.to(tickets).ask(&req, &asking)?,
-            Order::Read(req) => turn.to(tickets).ask(&req, &asking)?,
-            Order::Update(update) => turn.to(tickets).ask(&ApplyUpdateTicket { author, update }, &asking)?,
-            Order::Delete(req) => turn.to(tickets).ask(&req, &asking)?,
-        };
-        self.calls.insert(asking.number, held);
-
-        Ok(Reply::Later(later))
+        match call.caller {
+            Caller::Owner | Caller::Session { .. } => self.dispatch_tool(&call, turn),
+            Caller::Scoped { .. } => Ok(Reply::Now(Called::Refused(NOT_SCOPED))),
+        }
     }
 
     #[answer]
     fn listed(
         &mut self,
-        (answered, Asking { number }): (Answered<TicketsListed>, Asking),
+        (answered, call): (Answered<TicketsListed>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&number) else {
-            return Ok(());
+        let output = match answered {
+            Answered::Yes(listed) => Ok(listed),
+            Answered::No(_) => Err(UNANSWERED),
         };
-        let called = match answered {
-            Answered::Yes(listed) => Called::output(turn, to_bytes(&listed)?),
-            Answered::No(_) => unanswered(),
-        };
-        turn.answer(held, &called)?;
 
-        Ok(())
+        call.answer(turn, output)
     }
 
     #[answer]
     fn got(
         &mut self,
-        (answered, Asking { number }): (Answered<TicketGot>, Asking),
+        (answered, call): (Answered<TicketGot>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&number) else {
-            return Ok(());
-        };
         let called = match answered {
             Answered::Yes(TicketGot::WithImage { ticket, png }) => {
-                let text = format_ticket_text(&ticket);
-                Called::Image { png, text }
+                Called::Image { png, text: format_ticket_text(&ticket) }
             }
             Answered::Yes(TicketGot::TextOnly { ticket }) => {
                 let text = format_ticket_text(&ticket);
                 Called::Refused(text!("ticket #{} has no screenshot; metadata:\n{text}", ticket.id))
             }
-            Answered::Yes(TicketGot::Missing) => refused(text!("no ticket with that id")),
-            Answered::Yes(TicketGot::Failed) => refused(text!("could not read the ticket's screenshot from disk")),
-            Answered::No(_) => unanswered(),
+            Answered::Yes(TicketGot::Missing) => Called::Refused(MISSING),
+            Answered::Yes(TicketGot::Failed) => {
+                Called::Refused(text!("could not read the ticket's screenshot from disk"))
+            }
+            Answered::No(_) => Called::Refused(UNANSWERED),
         };
-        turn.answer(held, &called)?;
 
-        Ok(())
+        call.answer_called(turn, &called)
     }
 
     #[answer]
     fn updated(
         &mut self,
-        (answered, Asking { number }): (Answered<TicketUpdated>, Asking),
+        (answered, call): (Answered<TicketUpdated>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&number) else {
-            return Ok(());
+        let output = match answered {
+            Answered::Yes(TicketUpdated::Updated(ticket)) => Ok(*ticket),
+            Answered::Yes(TicketUpdated::Missing) => Err(MISSING),
+            Answered::Yes(TicketUpdated::Invalid(reason)) => Err(reason),
+            Answered::No(_) => Err(UNANSWERED),
         };
-        let called = match answered {
-            Answered::Yes(TicketUpdated::Updated(ticket)) => Called::output(turn, to_bytes(&ticket)?),
-            Answered::Yes(TicketUpdated::Missing) => refused(text!("no ticket with that id")),
-            Answered::Yes(TicketUpdated::Invalid(reason)) => refused(reason),
-            Answered::No(_) => unanswered(),
-        };
-        turn.answer(held, &called)?;
 
-        Ok(())
+        call.answer(turn, output)
     }
 
     #[answer]
     fn deleted(
         &mut self,
-        (answered, Asking { number }): (Answered<TicketDeleted>, Asking),
+        (answered, call): (Answered<TicketDeleted>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&number) else {
-            return Ok(());
+        let output = match answered {
+            Answered::Yes(TicketDeleted::Deleted) => Ok(Done {}),
+            Answered::Yes(TicketDeleted::Missing) => Err(MISSING),
+            Answered::No(_) => Err(UNANSWERED),
         };
-        let called = match answered {
-            Answered::Yes(TicketDeleted::Deleted) => Called::output(turn, to_bytes(&Done {})?),
-            Answered::Yes(TicketDeleted::Missing) => refused(text!("no ticket with that id")),
-            Answered::No(_) => unanswered(),
-        };
-        turn.answer(held, &called)?;
 
-        Ok(())
+        call.answer(turn, output)
     }
 }
 
-impl Tool for TicketsTools {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json::<ListTickets>(
-                Str::from_static(LIST_TICKETS),
-                text!(
-                    "Lists saved visual tickets (newest first) as compact summaries without image bytes. Filter by \
-                 `label`, `status` (`\"open\"` for open + in_progress, `\"in_progress\"`, `\"resolved\"`, or \
-                 `\"all\"`; defaults to `\"open\"`), and `limit` (defaults to 50)."
-                ),
-                Output::Value(SchemaNodes::of(&TicketsListed::SHAPE)),
-            ),
-            ToolSheet::json::<ReadTicket>(
-                Str::from_static(READ_TICKET),
-                text!(
-                    "Reads one visual ticket by `id`, returning its full metadata, vector markup coordinates, active \
-                 screen revisions, recent warnings, optional scene snapshot, discussion comments, and annotated PNG \
-                 screenshot inline as an image."
-                ),
-                Output::Image,
-            ),
-            ToolSheet::json::<UpdateTicket>(
-                Str::from_static(UPDATE_TICKET),
-                text!(
-                    "Updates an existing visual ticket's text, labels (`add_labels` / `remove_labels`), `status` \
-                 (`\"open\"`, `\"in_progress\"`, or `\"resolved\"`), `resolution` summary, or appends a `comment` \
-                 (with optional `author` label) to its discussion thread, syncing live to linked engines."
-                ),
-                Output::Value(SchemaNodes::of(&TicketRow::SHAPE)),
-            ),
-            ToolSheet::json::<DeleteTicket>(
-                Str::from_static(DELETE_TICKET),
-                text!(
-                    "Deletes a visual ticket and its stored screenshot by `id`, syncing removal live to linked engines."
-                ),
-                Output::Value(SchemaNodes::of(&Done::SHAPE)),
-            ),
-        ]
+#[tools(host, async)]
+impl TicketsTools {
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn list_tickets(list: ListTickets, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Tickets>(()), &list)
     }
 
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn read_ticket(read: ReadTicket, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Tickets>(()), &read)
     }
-}
 
-fn parse_order(tool: &str, input: &[u8]) -> Result<Order, Called> {
-    let mut budget = Budget::new(INPUT_BYTES);
-    match tool {
-        LIST_TICKETS => from_bytes::<ListTickets>(input, &mut budget).map(Order::List).map_err(|_| bad_input()),
-        READ_TICKET => from_bytes::<ReadTicket>(input, &mut budget).map(Order::Read).map_err(|_| bad_input()),
-        UPDATE_TICKET => from_bytes::<UpdateTicket>(input, &mut budget).map(Order::Update).map_err(|_| bad_input()),
-        DELETE_TICKET => from_bytes::<DeleteTicket>(input, &mut budget).map(Order::Delete).map_err(|_| bad_input()),
-        _ => Err(refused(text!("unknown tickets tool `{tool}`"))),
+    /// The author is who called, as the hub knows it: the owner's agent, or the session by its number.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn update_ticket(update: UpdateTicket, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let author = match caller {
+            Caller::Owner => text!("agent"),
+            Caller::Session { session } => text!("session:{session}"),
+            Caller::Scoped { .. } => return Ok(Reply::Now(Called::Refused(NOT_SCOPED))),
+        };
+
+        ForwardedCall::ask(turn, path::<Tickets>(()), &ApplyUpdateTicket { author, update })
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn delete_ticket(delete: DeleteTicket, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Tickets>(()), &delete)
     }
 }
 
@@ -234,16 +156,4 @@ fn format_ticket_text(ticket: &TicketRow) -> Str {
     }
 
     text!("ticket #{} [{}] ({}): {}", ticket.id, ticket.labels.join(", "), ticket.status.as_str(), ticket.ticket)
-}
-
-fn bad_input() -> Called {
-    refused(text!("the input did not match the tool's schema"))
-}
-
-fn refused(reason: Str) -> Called {
-    Called::Refused(reason)
-}
-
-fn unanswered() -> Called {
-    refused(text!("the hub's tickets actor did not answer"))
 }

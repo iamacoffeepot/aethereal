@@ -1,5 +1,6 @@
 use super::*;
 use crate::console::{Command, Console};
+use aethereal_data::{Budget, from_bytes};
 use aethereal_lattice::palette::{Opacity, Palette, Theme};
 use aethereal_tools::{Sheets, unfit_sheets};
 
@@ -30,7 +31,7 @@ fn memory_is_shown_in_powers_of_1024() {
 #[test]
 fn set_theme_reads_its_word_and_switches_the_palette() {
     let mut console = Console::default();
-    console.hear(Sheets { revision: 1, tools: vec![theme_sheet()] });
+    console.hear(Sheets { revision: 1, tools: vec![ToolSheet::of_spec::<ChooseTheme>()] });
     let mut read = |line: &str| match console.submitted(line) {
         Command::Call { input, .. } => from_bytes::<ChooseTheme>(&input, &mut Budget::new(INPUT_BYTES)).ok(),
         Command::Blank | Command::Shown(_) | Command::Clear | Command::Refused(_) => None,
@@ -59,7 +60,7 @@ fn set_opacity_reads_its_word_and_preserves_theme_across_switches() {
     // Catches `set_opacity` failing to parse its positional preset, resetting the active theme, or `set_theme`
     // dropping a configured opacity preset.
     let mut console = Console::default();
-    console.hear(Sheets { revision: 1, tools: vec![opacity_sheet()] });
+    console.hear(Sheets { revision: 1, tools: vec![ToolSheet::of_spec::<ChooseOpacity>()] });
     let mut read = |line: &str| match console.submitted(line) {
         Command::Call { input, .. } => from_bytes::<ChooseOpacity>(&input, &mut Budget::new(INPUT_BYTES)).ok(),
         Command::Blank | Command::Shown(_) | Command::Clear | Command::Refused(_) => None,

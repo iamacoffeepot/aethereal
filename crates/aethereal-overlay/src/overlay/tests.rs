@@ -10,9 +10,9 @@ use crate::console::Shade;
 use crate::layout::Scale;
 use crate::meters::{MOST_METER_COLUMNS, Meter};
 use crate::stop::Stop;
-use crate::tools::{ChooseOpacity, ChooseTheme, GrantSession, NewSession, OverlayTools, RevokeSession};
+use crate::tools::{ChooseOpacity, ChooseTheme, GrantSession, NewSession, OverlayTools};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Prepare, Render, Reply, Tick, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, text, to_bytes};
+use aethereal_data::{Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, fixed, text, to_bytes};
 use aethereal_lattice::palette::Opacity;
 use aethereal_lattice::palette::{Palette, Theme};
 use aethereal_render::shape::ColourFormat;
@@ -25,7 +25,7 @@ use aethereal_sessions::{
 };
 use aethereal_substrate::harness::{Harness, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Caller, Done, Offer, Offered, Output, ToolSheet, Tools};
+use aethereal_tools::{Call, Called, Caller, Done, Offer, Offered, Output, ToolScope, ToolSheet, Tools};
 use aethereal_ui::widgets::Scroll;
 use aethereal_ui::{ItemKey, Stand};
 use aethereal_window::{InitialWindows, KeyEvent, Keyed, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
@@ -503,33 +503,64 @@ fn called<K: Plain>(
     Ok(answered)
 }
 
+/// What [`Scoper`] is made from: nothing.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.overlay.test.scoper_config")]
+struct ScoperConfig;
+
+/// Mints a scope, as only an actor may.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.overlay.test.scoper")]
+struct Scoper {
+    scope: ToolScope,
+}
+
+#[actor]
+impl Scoper {
+    fn begin(_: ScoperConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { scope: ToolScope::beginning(turn, fixed!("run")) })
+    }
+}
+
+/// What each of the chat's words answers `caller`.
+fn worded(harness: &mut Harness<Desk>, caller: Caller) -> Result<Vec<Result<(), Str>>, Unheard> {
+    let mut answered = vec![called(harness, caller, "new_session", &NewSession { name: text!("more") })?];
+    // The rest read one input: the session named, the one whose tab is open when none is.
+    let open = GrantSession { session: None };
+    for word in ["interrupt", "hibernate", "wake", "archive", "grant", "revoke"] {
+        answered.push(called(harness, caller, &format!("{word}_session"), &open)?);
+    }
+
+    Ok(answered)
+}
+
 #[test]
 fn the_worker_asks_the_overlay_for_a_session_s_theme_and_refuses_it_the_chat_s_words() -> Result<(), Unheard> {
     // Catches a theme the worker asks of the overlay never answered to its caller, or never switching the palette; a
-    // `set_theme` refused to a session, though it changes only how the overlay looks; and a chat's word a session calls
-    // asked of the overlay, where the sessions are the owner's.
+    // `set_theme` refused to a session, though it changes only how the overlay looks; and any one of the chat's words
+    // a session or a scoped caller calls asked of the overlay, where the sessions are the owner's.
     let (mut harness, _) = program()?;
+    harness.add_root::<Scoper>(&(), ScoperConfig)?;
     run(&mut harness, 3);
     let overlay = overlay_of(&mut harness)?;
     let tab = idle(1, "work");
     harness.tell(overlay, &ShowSessions { list: vec![tab] })?;
     run(&mut harness, 3);
     let session = Caller::Session { session: 1 };
+    let minter = harness.root::<Scoper>();
+    let scoped = Caller::Scoped { scope: harness.state(minter)?.scope };
 
     let themed = called(&mut harness, session, "set_theme", &ChooseTheme::naming(Theme::Stone))?;
     let opacitied = called(&mut harness, session, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?;
     let palette = *harness.state(overlay)?.palette.palette();
-    let worded = called(&mut harness, session, "new_session", &NewSession { name: text!("more") })?;
-    let granted = called(&mut harness, session, "grant_session", &GrantSession { session: Some(text!("work")) })?;
-    let revoked = called(&mut harness, session, "revoke_session", &RevokeSession { session: None })?;
-    let expected = Err(text!("the chat's words are the owner's, not session 1's"));
 
     assert_eq!(themed, Ok(()));
     assert_eq!(opacitied, Ok(()));
     assert_eq!(palette, Palette::of(Theme::Stone, Opacity::Solid));
-    assert_eq!(worded, expected);
-    assert_eq!(granted, expected);
-    assert_eq!(revoked, expected);
+    let not_a_session_s = Err(text!("the chat's words are the owner's, not session 1's"));
+    assert_eq!(worded(&mut harness, session)?, vec![not_a_session_s; 7]);
+    let not_a_scoped_caller_s = Err(text!("the chat's words are the owner's, not a scoped caller's"));
+    assert_eq!(worded(&mut harness, scoped)?, vec![not_a_scoped_caller_s; 7]);
 
     Ok(())
 }

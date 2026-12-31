@@ -201,7 +201,7 @@ impl UiSandbox {
         let Ok(worker) = turn.spawn::<UiSandboxTools>(&(), UiSandboxToolsConfig { sandbox }) else {
             return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(UiSandboxTools::NAME.as_str())))?);
         };
-        let offer = Offer { tools: UiSandboxTools::sheets(), worker: UiSandboxTools::worker(worker) };
+        let offer = Offer { tools: UiSandboxTools::tool_sheets(), worker: worker.protocol() };
         turn.to(path::<Tools>(())).ask(&offer, &SandboxOffering)?;
 
         Ok(Self {

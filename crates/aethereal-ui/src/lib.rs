@@ -149,14 +149,14 @@ pub mod widgets;
 pub use aethereal_data::{Rope, Str, text};
 pub use aethereal_render::inspect::SourceLocation;
 pub use aethereal_ui_macros::{events, part, style, subview, view, widget};
-#[cfg(feature = "board")]
-pub use board::{
-    Answering, BoardDriving, BoardInspecting, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools,
-    CorkBoardToolsConfig, DefaultPins, DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
-};
 pub use board::{
     BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,
     InspectBoardScreen, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
+};
+#[cfg(feature = "board")]
+pub use board::{
+    BoardDriving, BoardInspecting, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig,
+    DefaultPins, DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
 };
 pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{

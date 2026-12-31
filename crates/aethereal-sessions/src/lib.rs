@@ -44,4 +44,4 @@ pub use sessions::{
     Unlabelled, Wake, WindDown,
 };
 #[cfg(feature = "tools")]
-pub use tools::{Asking as ToolsAsking, Entered, Hibernation, Read, SessionsTools, SessionsToolsConfig};
+pub use tools::{Entered, Hibernation, Read, SessionsTools, SessionsToolsConfig};

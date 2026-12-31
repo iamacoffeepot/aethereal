@@ -624,7 +624,7 @@ fn pin_name_round_trips_as_a_bare_json_string_and_rejects_invalid_keys() {
 fn every_sheet_is_fit_to_offer_and_reads_cli_words() {
     // Catches a flag that fits no field of its input, a list no limit bounds (ADR-0037), or a CLI form that fails to
     // read `PinName`, `KindName`, `--layer`, or `--at` on `CorkBoardTools`.
-    let sheets: Vec<ToolSheet> = CorkBoardTools::sheets();
+    let sheets: Vec<ToolSheet> = CorkBoardTools::tool_sheets();
     // `list_screens` is bounded by the screens pinned to the board; `inspect_screen` is bounded by the widgets
     // laid out on the single inspected screen (and optionally scoped by `focus_path`).
     assert_eq!(unfit_sheets(&sheets, &["list_screens", "inspect_screen"]), []);

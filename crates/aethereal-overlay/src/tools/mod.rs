@@ -25,43 +25,48 @@ mod words;
 
 pub use opacity::{ChooseOpacity, OpacitiesShown, OpacityChoice, chosen_opacity};
 pub use theme::{Choice, ChooseTheme, ThemesShown, chosen};
-pub use words::{ChatWord, GrantSession, NewSession, RevokeSession, Worded, chat_sheets};
+pub use words::{ChatWord, GrantSession, NewSession, Worded, chat_sheets};
 
 use aethereal_actor::{
-    ActorName, ActorRef, Against, Answered, Anywhere, EngineStats, Fault, Figures, Held, LARGEST, Later, Portability,
-    Portable, Process, ProtocolRef, Reply, TakeOverError, Turn, Upgrade, Upgrades, actor, protocol,
+    ActorName, ActorRef, Against, Answered, Anywhere, EngineStats, Fault, Figures, LARGEST, Portability, Portable,
+    Process, ProtocolRef, Reply, TakeOverError, Turn, Upgrade, Upgrades, actor, protocol,
 };
-use aethereal_data::{Bound, Budget, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Caller, Done, Output, ToolSheet, Tooling};
-use opacity::{SET_OPACITY, opacity_sheet};
-use std::collections::BTreeMap;
-use theme::{SET_THEME, theme_sheet};
-use words::{
-    ARCHIVE_SESSION, ArchiveSession, GRANT_SESSION, HIBERNATE_SESSION, HibernateSession, INTERRUPT_SESSION,
-    InterruptSession, NEW_SESSION, REVOKE_SESSION, WAKE_SESSION, WakeSession,
-};
-
-/// The tool that pins a mark.
-const MARK: &str = "mark";
-
-/// The tool that prints the engine's memory.
-const MEMORY: &str = "memory";
+use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_tools::{Called, Caller, Done, ForwardedCall, ToolError, ToolSheet, ToolSpec, Tooling, tools};
+use words::{ArchiveSession, HibernateSession, InterruptSession, RevokeSession, WakeSession};
 
 /// The most bytes reading an input may take: a mark's text, or a session's name, is typed by hand.
 const INPUT_BYTES: usize = 8 * 1024;
 
 /// Pins a mark at this moment, saying `text`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.mark")]
+#[tool(
+    output = Done,
+    doc = "Pins a mark at this moment on the dev overlay. The mark is a tick in the mark's ink on the overlay's frame \
+           chart at this time, sliding left with the columns for sixty seconds, and a line in the mark's ink in its \
+           console's scrollback. Answers once the overlay has been told.",
+)]
 pub struct Mark {
     /// What the mark says, in the scrollback beside its time. Quote it to say more than a word.
     #[flag(position)]
     pub text: Str,
 }
 
+// What `memory` says of itself, and of its flag, names the most as a number.
+const _: () = assert!(LARGEST == 8);
+
 /// Asks for the engine's memory, naming at most `most` of its largest guests and longest backlogs.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.memory")]
+#[tool(
+    output = MemoryShown,
+    doc = "Prints the engine's memory against its limits. It reads them as the step began: `process`, the program's \
+           memory as its chassis reads it; `blobs`, the bytes the blob store holds against its most; `backlog`, the \
+           most bytes any one actor holds unsent against its most; `guests`, every guest's memory added up; and the \
+           guests with the most memory and the actors holding the most bytes unsent, each by path, the most first, at \
+           most `most` of each (8 when left out, and never more).",
+)]
 pub struct Memory {
     /// The most guests, and the most backlogs, named: none for 8, the most the engine keeps.
     #[flag(short = 'm')]
@@ -111,13 +116,6 @@ pub struct Marked {
     pub text: Str,
 }
 
-/// What the worker keeps for its ask of the overlay: which call it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.overlay.answering")]
-pub struct Answering {
-    call: u64,
-}
-
 /// The protocol [`Overlay`](crate::Overlay) speaks to its [`OverlayTools`] worker, whether native or running as a
 /// WebAssembly guest.
 #[protocol(Marked, Choice(answers = ThemesShown), OpacityChoice(answers = OpacitiesShown), ChatWord(answers = Worded))]
@@ -138,154 +136,169 @@ pub struct OverlayToolsConfig {
 pub struct OverlayTools {
     /// The overlay this worker forwards marks, theme changes, and chat words to.
     overlay: ProtocolRef<OverlayControl>,
-    /// The calls asked of the overlay and not yet answered, by number.
-    calls: BTreeMap<u64, Held<Called>>,
-    /// The number of the next call.
-    next: u64,
 }
 
-/// What a call of one of the overlay's tools comes to, its input read: what the worker does for it.
-enum Order {
-    Mark(Mark),
-    Memory(Memory),
-    Theme(Choice),
-    Opacity(OpacityChoice),
-    Word(ChatWord),
-}
-
+#[tools(flagged, async)]
 #[actor(parent = Anywhere)]
 impl OverlayTools {
     fn begin(config: OverlayToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { overlay: config.overlay, calls: BTreeMap::new(), next: 0 })
-    }
-
-    /// A call read: `memory` answered at once, a mark told to the overlay and answered done, and a theme or a chat's
-    /// word held and asked of the overlay, answered once the overlay answers. A call whose input is not its tool's, or
-    /// a chat's word a session calls, is refused.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input = turn.read(&call.input);
-        let order = match call.tool.as_str() {
-            MARK => read(MARK, input).map(Order::Mark),
-            MEMORY => read(MEMORY, input).map(Order::Memory),
-            SET_THEME => read(SET_THEME, input).map(|choose: ChooseTheme| Order::Theme(choose.choice())),
-            SET_OPACITY => read(SET_OPACITY, input).map(|choose: ChooseOpacity| Order::Opacity(choose.choice())),
-            NEW_SESSION => owned(call.caller)
-                .and_then(|()| read(NEW_SESSION, input))
-                .map(|new: NewSession| Order::Word(ChatWord::New { name: new.name })),
-            INTERRUPT_SESSION => owned(call.caller)
-                .and_then(|()| read(INTERRUPT_SESSION, input))
-                .map(|interrupt: InterruptSession| Order::Word(ChatWord::Interrupt(interrupt.which()))),
-            HIBERNATE_SESSION => owned(call.caller)
-                .and_then(|()| read(HIBERNATE_SESSION, input))
-                .map(|hibernate: HibernateSession| Order::Word(ChatWord::Hibernate(hibernate.which()))),
-            WAKE_SESSION => owned(call.caller)
-                .and_then(|()| read(WAKE_SESSION, input))
-                .map(|wake: WakeSession| Order::Word(ChatWord::Wake(wake.which()))),
-            ARCHIVE_SESSION => owned(call.caller)
-                .and_then(|()| read(ARCHIVE_SESSION, input))
-                .map(|archive: ArchiveSession| Order::Word(ChatWord::Archive(archive.which()))),
-            GRANT_SESSION => owned(call.caller)
-                .and_then(|()| read(GRANT_SESSION, input))
-                .map(|grant: GrantSession| Order::Word(ChatWord::Grant(grant.which()))),
-            REVOKE_SESSION => owned(call.caller)
-                .and_then(|()| read(REVOKE_SESSION, input))
-                .map(|revoke: RevokeSession| Order::Word(ChatWord::Revoke(revoke.which()))),
-            other => Err(text!("the overlay has no tool named `{other}`")),
-        };
-
-        match order {
-            Ok(Order::Mark(mark)) => {
-                turn.to(self.overlay).send(&Marked { text: mark.text })?;
-
-                Ok(Reply::Now(Called::output(turn, to_bytes(&Done {})?)))
-            }
-            Ok(Order::Memory(memory)) => Ok(Reply::Now(Self::memory(&memory, turn)?)),
-            Ok(Order::Theme(choice)) => {
-                let (answering, later) = self.hold(turn);
-                turn.to(self.overlay).ask(&choice, &answering)?;
-
-                Ok(Reply::Later(later))
-            }
-            Ok(Order::Opacity(choice)) => {
-                let (answering, later) = self.hold(turn);
-                turn.to(self.overlay).ask(&choice, &answering)?;
-
-                Ok(Reply::Later(later))
-            }
-            Ok(Order::Word(word)) => {
-                let (answering, later) = self.hold(turn);
-                turn.to(self.overlay).ask(&word, &answering)?;
-
-                Ok(Reply::Later(later))
-            }
-            Err(why) => Ok(Reply::Now(Called::Refused(why))),
-        }
+        Ok(Self { overlay: config.overlay })
     }
 
     /// The overlay chose the surface opacity preset, and answered the presets and the one in use; or no overlay answered.
     #[answer]
     fn opacities_shown(
         &mut self,
-        (answered, answering): (Answered<OpacitiesShown>, Answering),
+        (answered, call): (Answered<OpacitiesShown>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(shown) => Called::output(turn, to_bytes(&shown)?),
-            Answered::No(_) => Called::Refused(text!("the overlay ended before it could set its opacity")),
+        let output = match answered {
+            Answered::Yes(shown) => Ok(shown),
+            Answered::No(_) => Err(text!("the overlay ended before it could set its opacity")),
         };
-        self.answer(answering, &called, turn)
+
+        call.answer(turn, output)
     }
 
     /// The overlay chose the theme, and answered the themes and the one in use; or no overlay answered.
     #[answer]
     fn themes_shown(
         &mut self,
-        (answered, answering): (Answered<ThemesShown>, Answering),
+        (answered, call): (Answered<ThemesShown>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(shown) => Called::output(turn, to_bytes(&shown)?),
-            Answered::No(why) => Called::Refused(text!("the overlay did not answer: {why:?}")),
+        let output = match answered {
+            Answered::Yes(shown) => Ok(shown),
+            Answered::No(why) => Err(text!("the overlay did not answer: {why:?}")),
         };
 
-        self.answer(answering, &called, turn)
+        call.answer(turn, output)
     }
 
     /// The overlay told the link the chat a word came to, or said why it told nothing; or no overlay answered.
     #[answer]
     fn worded(
         &mut self,
-        (answered, answering): (Answered<Worded>, Answering),
+        (answered, call): (Answered<Worded>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(Worded::Told) => Called::output(turn, to_bytes(&Done {})?),
-            Answered::Yes(Worded::Refused(why)) => Called::Refused(why),
-            Answered::No(why) => Called::Refused(text!("the overlay did not answer: {why:?}")),
+        let output = match answered {
+            Answered::Yes(Worded::Told) => Ok(Done {}),
+            Answered::Yes(Worded::Refused(why)) => Err(why),
+            Answered::No(why) => Err(text!("the overlay did not answer: {why:?}")),
         };
 
-        self.answer(answering, &called, turn)
+        call.answer(turn, output)
+    }
+
+    /// Tells the overlay the mark, and answers done without waiting on it.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn mark(&self, mark: Mark, turn: &mut Turn<'_, Self>) -> Result<Done, Fault> {
+        turn.to(self.overlay).send(&Marked { text: mark.text })?;
+
+        Ok(Done {})
+    }
+
+    /// The engine's figures as the step began, at most `most` guests and backlogs named.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn memory(memory: Memory, turn: &mut Turn<'_, Self>) -> Result<MemoryShown, ToolError> {
+        let EngineStats::Read(figures) = turn.engine_stats() else {
+            return Err(ToolError::refused(text!("`{}` runs where no engine's figures are read", Memory::NAME)));
+        };
+        let most = memory.most.map_or(LARGEST, |most| usize::try_from(most).unwrap_or(usize::MAX));
+
+        Ok(MemoryShown::of(&figures, most))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn set_theme(&self, choose: ChooseTheme, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, self.overlay, &choose.choice())
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn set_opacity(&self, choose: ChooseOpacity, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, self.overlay, &choose.choice())
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn new_session(&self, new: NewSession, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::New { name: new.name }, caller, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn interrupt_session(
+        &self,
+        interrupt: InterruptSession,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::Interrupt(interrupt.which()), caller, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn hibernate_session(
+        &self,
+        hibernate: HibernateSession,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::Hibernate(hibernate.which()), caller, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn wake_session(
+        &self,
+        wake: WakeSession,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::Wake(wake.which()), caller, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn archive_session(
+        &self,
+        archive: ArchiveSession,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::Archive(archive.which()), caller, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn grant_session(
+        &self,
+        grant: GrantSession,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::Grant(grant.which()), caller, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn revoke_session(
+        &self,
+        revoke: RevokeSession,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        self.word(&ChatWord::Revoke(revoke.which()), caller, turn)
     }
 }
 
 impl Upgrades for OverlayTools {
+    /// At once: a call the overlay has yet to answer is held in the context of its ask, which the worker's new code is
+    /// handed with the answer, and an ask whose context changed waits for the old code (ADR-0054).
     fn upgrade(&self) -> Upgrade {
-        if self.calls.is_empty() {
-            Upgrade::Now
-        } else {
-            Upgrade::Later
-        }
+        Upgrade::Now
     }
 
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
         let Some(overlay) = old.form.overlay? else {
             return Err(TakeOverError::missing("overlay"));
         };
-        let calls = old.form.calls?.unwrap_or_default();
-        let next = old.form.next?.unwrap_or(0);
 
-        Ok(Self { overlay, calls, next })
+        Ok(Self { overlay })
     }
 }
 
@@ -294,30 +307,11 @@ impl Upgrades for OverlayTools {
 impl OverlayTools {
     #[must_use]
     pub fn sheets() -> Vec<ToolSheet> {
-        let mark = "Pins a mark at this moment on the dev overlay. The mark is a tick in the mark's ink on the overlay's frame \
-                    chart at this time, sliding left with the columns for sixty seconds, and a line in the mark's ink in its \
-                    console's scrollback. Answers once the overlay has been told.";
-        let memory = text!(
-            "Prints the engine's memory against its limits. It reads them as the step began: `process`, the \
-             program's memory as its chassis reads it; `blobs`, the bytes the blob store holds against its most; \
-             `backlog`, the most bytes any one actor holds unsent against its most; `guests`, every guest's memory \
-             added up; and the guests with the most memory and the actors holding the most bytes unsent, each by \
-             path, the most first, at most `most` of each ({LARGEST} when left out, and never more)."
-        );
-
         vec![
-            ToolSheet::of::<Mark>(
-                Str::from_static(MARK),
-                Str::from_static(mark),
-                Output::Value(SchemaNodes::of(&Done::SHAPE)),
-            ),
-            ToolSheet::of::<Memory>(
-                Str::from_static(MEMORY),
-                memory,
-                Output::Value(SchemaNodes::of(&MemoryShown::SHAPE)),
-            ),
-            theme_sheet(),
-            opacity_sheet(),
+            ToolSheet::of_spec::<Mark>(),
+            ToolSheet::of_spec::<Memory>(),
+            ToolSheet::of_spec::<ChooseTheme>(),
+            ToolSheet::of_spec::<ChooseOpacity>(),
         ]
     }
 
@@ -328,54 +322,16 @@ impl OverlayTools {
 }
 
 impl OverlayTools {
-    /// Holds the call `turn` handles, to answer once the overlay has: what to keep for the ask, and the hold's `Later`,
-    /// which the call's handler returns.
-    fn hold(&mut self, turn: &mut Turn<'_, Self>) -> (Answering, Later<Called>) {
-        let answering = Answering { call: self.next };
-        let (held, later) = turn.hold();
-        self.calls.insert(answering.call, held);
-        self.next += 1;
-
-        (answering, later)
-    }
-
-    /// Answers the call `answering` names with `called`: nothing when it is held no longer.
-    fn answer(
-        &mut self,
-        Answering { call }: Answering,
-        called: &Called,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&call) else {
-            return Ok(());
+    /// Asks the overlay for `word`, which `caller` called. Every tool of the chat's words asks here, as each is the
+    /// owner's alone: a session is refused, as the sessions are the owner's, and so is a scoped caller.
+    fn word(&self, word: &ChatWord, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let refusal = match caller {
+            Caller::Owner => return ForwardedCall::ask(turn, self.overlay, word),
+            Caller::Session { session } => text!("the chat's words are the owner's, not session {session}'s"),
+            Caller::Scoped { .. } => text!("the chat's words are the owner's, not a scoped caller's"),
         };
-        turn.answer(held, called)?;
 
-        Ok(())
-    }
-
-    /// Answers `memory`: the engine's figures as the step began, at most `most` guests and backlogs named.
-    fn memory(memory: &Memory, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        let EngineStats::Read(figures) = turn.engine_stats() else {
-            return Ok(Called::Refused(text!("`{MEMORY}` runs where no engine's figures are read")));
-        };
-        let most = memory.most.map_or(LARGEST, |most| usize::try_from(most).unwrap_or(usize::MAX));
-
-        Ok(Called::output(turn, to_bytes(&MemoryShown::of(&figures, most))?))
-    }
-}
-
-/// The input `bytes` of the tool `tool` as a `K`, or why they are not one.
-fn read<K: Plain>(tool: &str, bytes: &[u8]) -> Result<K, Str> {
-    from_bytes::<K>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{tool}`: {fault}"))
-}
-
-/// Whether `caller` may call the chat's words: the owner may, and a session is refused, as the sessions are the owner's.
-fn owned(caller: Caller) -> Result<(), Str> {
-    match caller {
-        Caller::Owner => Ok(()),
-        Caller::Session { session } => Err(text!("the chat's words are the owner's, not session {session}'s")),
-        Caller::Scoped { .. } => Err(text!("the chat's words are the owner's, not a scoped caller's")),
+        Ok(Reply::Now(Called::Refused(refusal)))
     }
 }
 

@@ -2,16 +2,22 @@
 //! `solid`) for the next frame; named nothing, it lists the presets and says which is in use. Offered in every engine,
 //! trusted or not, and called by anyone: it changes nothing but how this engine's overlay looks.
 
-use aethereal_data::{Plain, Schema, SchemaNodes, Str};
+use aethereal_data::{Plain, Str};
 use aethereal_lattice::palette::{Opacity, Palette};
-use aethereal_tools::{Output, ToolSheet};
-
-/// The tool that sets the overlay's panel opacity preset.
-pub const SET_OPACITY: &str = "set_opacity";
+use aethereal_tools::ToolSpec;
 
 /// Sets the overlay's panel opacity to `opacity`, or with none named lists the presets.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.choose_opacity")]
+#[tool(
+    name = "set_opacity",
+    output = OpacitiesShown,
+    doc = "Sets the dev overlay's panel opacity preset: `translucent` (default: band 85%, console \
+           96%),                        `clear` (band 70%, console 85%), or `solid` (100% opaque over dark scenes), \
+           preserving the                        active theme. Named nothing, it changes nothing. Either way it \
+           answers the presets and the one                        in use. The choice is this engine's alone and \
+           lasts until it ends.",
+)]
 pub struct ChooseOpacity {
     /// The opacity preset: `translucent` (default: band 85%, console 96%), `clear` (band 70%, console 85%), or `solid`
     /// (100% opaque). Left out, the presets are listed and nothing changes.
@@ -64,17 +70,6 @@ impl OpacitiesShown {
             opacities: Opacity::ALL.map(|opacity| Str::from_static(opacity.name())).into(),
         }
     }
-}
-
-/// The sheet of `set_opacity`.
-pub fn opacity_sheet() -> ToolSheet {
-    let description = "Sets the dev overlay's panel opacity preset: `translucent` (default: band 85%, console 96%),                        `clear` (band 70%, console 85%), or `solid` (100% opaque over dark scenes), preserving the                        active theme. Named nothing, it changes nothing. Either way it answers the presets and the one                        in use. The choice is this engine's alone and lasts until it ends.";
-
-    ToolSheet::of::<ChooseOpacity>(
-        Str::from_static(SET_OPACITY),
-        Str::from_static(description),
-        Output::Value(SchemaNodes::of(&OpacitiesShown::SHAPE)),
-    )
 }
 
 /// `palette` after `choice`: rebuilt with the new opacity while preserving its theme, or unchanged when listing; and

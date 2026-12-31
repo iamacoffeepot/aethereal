@@ -3,18 +3,19 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use super::saves::{self, TicketIndex};
+use super::tools::TicketsToolsConfig;
 use super::{
     ApplyUpdateTicket, DeleteTicket, ListTickets, ReadTicket, TicketDeleted, TicketGot, TicketUpdated, Tickets,
     TicketsListed, TicketsSettings, TicketsTools, Unloaded, UpdateTicket,
 };
 use aethereal_actor::{ActorRef, Answered, WallTime};
 use aethereal_chassis_headless::{FileRoots, Headless, WallClock};
-use aethereal_data::{Budget, KindId, Str, text};
+use aethereal_data::{Budget, KindId, Str, from_bytes, text, to_bytes};
 use aethereal_files::{FileRemoved, FileWritten, Files};
 use aethereal_link::{TicketContext, TicketMarkup, TicketRow, TicketStatus};
 use aethereal_substrate::harness::{Handed, Harness, Turned, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Unbooted};
-use aethereal_tools::{Tool, unfit_sheets};
+use aethereal_tools::{Call, Called, Caller, Tool, unfit_sheets};
 use std::path::PathBuf;
 use std::{env, fs, process};
 
@@ -346,4 +347,35 @@ fn every_sheet_is_fit_to_offer() {
     // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
     // `update_ticket` answers with the single updated `TicketRow` rather than a multi-record listing.
     assert_eq!(unfit_sheets(&TicketsTools::sheets(), &["update_ticket"]), []);
+}
+
+/// The author `update_ticket` leaves on the comment `caller` makes with it on the ticket numbered 1.
+fn comment_author(harness: &mut Harness<Headless>, caller: Caller) -> Result<Str, Unheard> {
+    let update = UpdateTicket { ticket: None, comment: Some(text!("Seen")), ..retext(1, "").update };
+    let input = harness.put(to_bytes(&update)?)?;
+    let worker = TicketsTools::worker(harness.root::<TicketsTools>());
+    let asked = harness.ask(worker, &Call { tool: text!("update_ticket"), input, caller })?;
+    let Answered::Yes(Called::Output(output)) = harness.answer(asked)? else {
+        panic!("the ticket is updated");
+    };
+    let row = harness.read(&output).map(|bytes| from_bytes::<TicketRow>(bytes, &mut Budget::new(1 << 16)));
+    let Some(Ok(TicketRow { comments, .. })) = row else {
+        panic!("the output is the updated ticket");
+    };
+
+    Ok(comments.last().map(|comment| comment.author.clone()).unwrap_or_default())
+}
+
+#[test]
+fn a_comment_made_with_the_tool_is_by_who_called_it() -> Result<(), Unheard> {
+    // Catches a session's comment signed as the owner's agent, or as another session.
+    let saves = Saves::new("author");
+    indexed(&saves, 2, vec![seeded(1, 0)]);
+    let mut harness = store(&saves, EngineSettings::default())?;
+    harness.add_root::<TicketsTools>(&(), TicketsToolsConfig)?;
+
+    assert_eq!(comment_author(&mut harness, Caller::Owner)?, "agent");
+    assert_eq!(comment_author(&mut harness, Caller::Session { session: 4 })?, "session:4");
+
+    Ok(())
 }
