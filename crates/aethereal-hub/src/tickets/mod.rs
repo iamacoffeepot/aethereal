@@ -22,6 +22,7 @@ use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_files::{FileRead, FileRemoved, FileWritten, Files, Mount, ReadFile, RemoveFile, WriteFile, Writes};
 use aethereal_link::{TicketAction, TicketComment, TicketEvent, TicketJoined, TicketRow, TicketStatus, Ticketed};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_tools::{Done, ToolImage, ToolSpec};
 use core::mem;
 use saves::TicketIndex;
 use std::collections::BTreeMap;
@@ -67,8 +68,14 @@ impl TicketSummary {
 }
 
 /// Request asking [`Tickets`] to list tickets filtered by label/status/limit.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.hub.list_tickets")]
+#[tool(
+    output = TicketsListed,
+    doc = "Lists saved visual tickets (newest first) as compact summaries without image bytes. Filter by `label`, \
+           `status` (`\"open\"` for open + in_progress, `\"in_progress\"`, `\"resolved\"`, or `\"all\"`; defaults to \
+           `\"open\"`), and `limit` (defaults to 50).",
+)]
 pub struct ListTickets {
     pub label: Option<Str>,
     pub status: Option<Str>,
@@ -84,8 +91,14 @@ pub struct TicketsListed {
 }
 
 /// Request asking [`Tickets`] for one ticket, its full reproducibility context & comments, and its PNG screenshot bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.hub.read_ticket")]
+#[tool(
+    output = ToolImage,
+    doc = "Reads one visual ticket by `id`, returning its full metadata, vector markup coordinates, active screen \
+           revisions, recent warnings, optional scene snapshot, discussion comments, and annotated PNG screenshot \
+           inline as an image.",
+)]
 pub struct ReadTicket {
     pub id: u64,
 }
@@ -101,8 +114,14 @@ pub enum TicketGot {
 }
 
 /// Request asking [`Tickets`] to edit, re-tag, claim, resolve, reopen, or comment on a ticket.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.hub.update_ticket")]
+#[tool(
+    output = TicketRow,
+    doc = "Updates an existing visual ticket's text, labels (`add_labels` / `remove_labels`), `status` \
+           (`\"open\"`, `\"in_progress\"`, or `\"resolved\"`), `resolution` summary, or appends a `comment` (with \
+           optional `author` label) to its discussion thread, syncing live to linked engines.",
+)]
 pub struct UpdateTicket {
     pub id: u64,
     pub ticket: Option<Str>,
@@ -132,8 +151,12 @@ pub enum TicketUpdated {
 }
 
 /// Request asking [`Tickets`] to delete a ticket and its stored screenshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.hub.delete_ticket")]
+#[tool(
+    output = Done,
+    doc = "Deletes a visual ticket and its stored screenshot by `id`, syncing removal live to linked engines.",
+)]
 pub struct DeleteTicket {
     pub id: u64,
 }
