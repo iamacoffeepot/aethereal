@@ -56,13 +56,13 @@ pub enum SandboxStageCommand {
     TriggerAction(Str),
 }
 
-/// Host tool input dispatching a `StageControl` command directly to a subscribed stage actor by `ActorPath`.
+/// Host tool input dispatching a stage command directly to a subscribed stage actor by `ActorPath`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.sandbox.control_stage_actor")]
 #[tool(
     name = "control_stage_actor",
     output = Done,
-    doc = "Dispatches a StageControl command (`StepFrames` or `TriggerAction`) directly to \
+    doc = "Dispatches a StagePlayback (`StepFrames`) or StageControl (`TriggerAction`) command directly to \
            a                                subscribed stage actor by ActorPath (used internally by `test_screen`).",
 )]
 pub struct ControlStageActorTool {

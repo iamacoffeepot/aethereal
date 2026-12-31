@@ -14,8 +14,8 @@ pub use crate::stage_handles as handles;
 
 use crate::{
     OpenTarget, ProbePin, ProbePinReply, PublishStageState, SaveViewerState, SetViewerActive, SetViewerRect,
-    StageAction, StageBus, StageControl, StageGuest, StageInputForm, StageRect, SubscribeStage, SubscribeViewer,
-    ViewerActor,
+    StageAction, StageBus, StageControl, StageGuest, StageInputForm, StagePlayback, StageRect, SubscribeStage,
+    SubscribeViewer, ViewerActor,
 };
 use aethereal_actor::{
     Actor, Bytes, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path, protocol,
@@ -56,6 +56,13 @@ use aethereal_ui::Unpin;
 /// ```
 #[protocol(StageControl, Unpin)]
 pub struct StageActor;
+
+/// Frozen opt-in host-to-stage playback protocol (Bloomery ADR-0003 §2.2, ADR-0007 §2.4).
+///
+/// Stages that declare a `#[tell]` handler for [`StagePlayback`] conform to `PlaybackStage` automatically,
+/// advertising playback support in `aethereal.declared` with zero manual boolean flags.
+#[protocol(StagePlayback)]
+pub struct PlaybackStage;
 
 /// Lifecycle and state-reporting contract implemented by every Bloomery stage actor.
 ///
@@ -135,12 +142,6 @@ pub trait Stage: Actor<Mode = SyncTurn> {
 
     /// Called when the studio theme switches between Sumi Dark (`true`) and Washi Light (`false`).
     fn on_theme(&mut self, _dark: bool) {}
-
-    /// Called when the host pauses (`true`) or resumes (`false`) this stage.
-    fn on_paused(&mut self, _paused: bool) {}
-
-    /// Called when the host steps this stage forward by `frames` deterministic 1/60s frames.
-    fn on_step(&mut self, _frames: u32) {}
 
     /// Called when the host triggers one of this stage's declared [`StageAction`]s by its `id`.
     fn on_action(&mut self, _action: &str, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -239,14 +240,6 @@ where
             if stage.active() != was_active {
                 publish(stage, turn)?;
             }
-        }
-        StageControl::SetPaused(paused) => {
-            stage.on_paused(paused);
-            publish(stage, turn)?;
-        }
-        StageControl::StepFrames(frames) => {
-            stage.on_step(frames);
-            publish(stage, turn)?;
         }
         StageControl::TriggerAction(action) => {
             stage.on_action(action.as_str(), turn)?;

@@ -7,7 +7,7 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D arcade physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor};
-use aethereal_bloomery_stage::{StageAction, stage};
+use aethereal_bloomery_stage::{StageAction, StagePlayback, stage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::{Align, Colour, Font};
@@ -622,24 +622,27 @@ impl Pong {
         }
     }
 
-    #[stage]
-    fn on_paused(&mut self, paused: bool) {
-        self.stage_paused = paused;
-        if paused {
-            self.left_vy = 0.0;
-            self.right_vy = 0.0;
+    #[tell]
+    fn on_playback(&mut self, playback: StagePlayback, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match playback {
+            StagePlayback::SetPaused(paused) => {
+                self.stage_paused = paused;
+                if paused {
+                    self.left_vy = 0.0;
+                    self.right_vy = 0.0;
+                }
+            }
+            StagePlayback::StepFrames(frames) => {
+                let steps = frames.clamp(1, 60);
+                if self.screen == PongScreen::Title {
+                    self.screen = PongScreen::Playing;
+                }
+                for _ in 0..steps {
+                    let _ = self.step_physics(FIXED_STEP_SECONDS);
+                }
+            }
         }
-    }
-
-    #[stage]
-    fn on_step(&mut self, frames: u32) {
-        let steps = frames.clamp(1, 60);
-        if self.screen == PongScreen::Title {
-            self.screen = PongScreen::Playing;
-        }
-        for _ in 0..steps {
-            let _ = self.step_physics(FIXED_STEP_SECONDS);
-        }
+        self.publish_state(turn)
     }
 
     #[stage]
@@ -665,15 +668,16 @@ impl Pong {
 mod tests {
     use super::Pong;
     use aethereal_actor::{Conforms, Declared, Listed};
-    use aethereal_bloomery_stage::{StageActor, StageBus, StageGuest};
+    use aethereal_bloomery_stage::{PlaybackStage, StageActor, StageBus, StageGuest};
     use aethereal_data::Kind;
     use aethereal_ui::Pinned;
 
     #[test]
     fn pong_depends_on_stage_bus_only_through_narrow_stage_guest_protocol() {
-        // Catches Pong drifting back to a concrete `depends(StageBus)` or dropping `StageActor` / `Pinned` conformance.
+        // Catches Pong drifting back to a concrete `depends(StageBus)` or dropping `StageActor` / `PlaybackStage` /
+        // `Pinned` conformance.
         fn assert_conforms<T: Conforms<StageGuest>>() {}
-        fn assert_stage_actor<T: Conforms<StageActor> + Conforms<Pinned>>() {}
+        fn assert_stage_actor<T: Conforms<StageActor> + Conforms<PlaybackStage> + Conforms<Pinned>>() {}
         assert_conforms::<StageBus>();
         assert_stage_actor::<Pong>();
 

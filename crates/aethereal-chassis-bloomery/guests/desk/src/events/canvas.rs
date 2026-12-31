@@ -13,7 +13,7 @@ use core::mem;
 #[aethereal_ui::events]
 impl Desk {
     pub fn toggle_step_recording(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_on_playable_stage() {
+        if !self.active_stage_supports_playback() {
             return Ok(());
         }
         if !self.recording.active {
@@ -43,7 +43,7 @@ impl Desk {
             StageCanvasAction::StageClick => {
                 self.close_popovers();
                 let _ = self.ui.clear_focus();
-                if self.is_on_playable_stage() && self.active_stage_paused() {
+                if self.active_stage_supports_playback() && self.active_stage_paused() {
                     self.set_stage_paused(false, turn)?;
                 }
             }

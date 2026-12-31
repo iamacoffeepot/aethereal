@@ -16,14 +16,14 @@ use aethereal_bloomery_stage::{
     AssetBundleKind, BuiltinViewer, FileExtension, MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_SUMMARY_BYTES,
     MAX_VIEWER_STATE_BYTES, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin,
     ProbePinReply, ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand,
-    StageControl, StageFrameUpdate, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge, SubscribeStage,
-    SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
-    ViewerTargetKind,
+    StageControl, StageFrameUpdate, StagePlayback, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge,
+    SubscribeStage, SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin,
+    ViewerSpec, ViewerTargetKind,
 };
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain, Str, to_bytes, to_framed_bytes};
+use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain, Str, to_framed_bytes};
 use aethereal_files::{Files, Mount};
 use aethereal_library::Library;
 use aethereal_math::Vec2;
@@ -53,6 +53,7 @@ fn sculpt_viewer_spec(origin: ViewerOrigin) -> ViewerSpec {
             ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext")),
         ],
         supports_probe_pin: true,
+        supports_playback: false,
         origin,
     }
 }
@@ -63,6 +64,7 @@ fn character_viewer_spec(origin: ViewerOrigin) -> ViewerSpec {
         label: Str::from_static("3D Character"),
         matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle"))],
         supports_probe_pin: true,
+        supports_playback: false,
         origin,
     }
 }
@@ -73,6 +75,7 @@ fn alt_sculpt_viewer_spec(origin: ViewerOrigin) -> ViewerSpec {
         label: Str::from_static("Wireframe Inspector"),
         matchers: vec![ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))],
         supports_probe_pin: false,
+        supports_playback: false,
         origin,
     }
 }
@@ -1054,7 +1057,7 @@ fn minimal_stage_wasm(declared_bytes: &[u8], manifest: &aethereal_bloomery_stage
     }
 
     let mut wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    let stage_bytes = to_bytes(manifest).expect("encode stage bundle manifest");
+    let stage_bytes = manifest.to_section_bytes().expect("encode stage bundle manifest");
     for (name, payload) in [
         (aethereal_actor::section::NAME, declared_bytes),
         (aethereal_bloomery_stage::STAGE_SECTION_NAME, stage_bytes.as_slice()),
@@ -1106,6 +1109,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
             label: Str::from_static("Sculpt Viewer"),
             input: StageInputKind::BlobKind(SampleSculptBlob::KEY),
             supports_probe_pin: true,
+            supports_playback: false,
         }],
     };
     const MOCK_DECL: &[&aethereal_actor::Declared] = &[aethereal_actor::Declared::of::<MockViewer>()];
@@ -1195,6 +1199,7 @@ fn bundled_pong_and_sandbox_wasm_modules_embed_validated_bloomery_stages_section
     assert_eq!(pong_manifest.stages[0].label.as_str(), "Pong");
     assert_eq!(pong_manifest.stages[0].input, StageInputKind::Standalone);
     assert!(!pong_manifest.stages[0].supports_probe_pin);
+    assert!(pong_manifest.stages[0].supports_playback, "Pong handles StagePlayback in aethereal.declared");
 
     let sandbox_manifest = read_stage_manifest(<Sandbox as DefaultPin>::WASM)
         .expect("compiled Sandbox wasm embeds valid bloomery.stages and aethereal.declared");
@@ -1203,6 +1208,10 @@ fn bundled_pong_and_sandbox_wasm_modules_embed_validated_bloomery_stages_section
     assert_eq!(sandbox_manifest.stages[0].label.as_str(), "Particle Sandbox");
     assert_eq!(sandbox_manifest.stages[0].input, StageInputKind::Standalone);
     assert!(!sandbox_manifest.stages[0].supports_probe_pin);
+    assert!(
+        sandbox_manifest.stages[0].supports_playback,
+        "Particle Sandbox handles StagePlayback in aethereal.declared"
+    );
 }
 
 #[test]
@@ -1292,12 +1301,13 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
         &StageBusCommand::Viewer(StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id: tab1 }),
     )?;
     run(&mut harness, 10);
+    assert!(snap1.viewer.open_stages[0].supports_playback, "Pong tab must report supports_playback = true");
     harness.tell(
         bus,
-        &StageBusCommand::Viewer(StageViewerAction::ControlStageTab {
+        &StageBusCommand::Viewer(StageViewerAction::PlaybackStageTab {
             pane: PaneId::PRIMARY,
             tab_id: tab1,
-            control: StageControl::SetPaused(true),
+            playback: StagePlayback::SetPaused(true),
         }),
     )?;
     run(&mut harness, 12);
@@ -1423,11 +1433,13 @@ fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helper
         StageInputKind::AssetBundle(AssetBundleKind::parse("character").expect("character bundle kind")),
     );
     assert!(manifest.stages[0].supports_probe_pin);
+    assert!(!manifest.stages[0].supports_playback, "CharacterViewer omits StagePlayback in aethereal.declared");
 
     assert_eq!(manifest.stages[1].actor_kind, SculptViewer::NAME);
     assert_eq!(manifest.stages[1].label.as_str(), "Sculpt");
     assert_eq!(manifest.stages[1].input, StageInputKind::BlobKind(<SculptContents as Kind>::KEY));
     assert!(manifest.stages[1].supports_probe_pin);
+    assert!(!manifest.stages[1].supports_playback, "SculptViewer omits StagePlayback in aethereal.declared");
 }
 
 #[test]

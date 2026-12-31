@@ -31,7 +31,7 @@ impl Desk {
     }
 
     pub fn toggle_stage_paused(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_on_void() && !self.is_standalone_stage_tab_active() {
+        if !self.active_stage_supports_playback() {
             return Ok(());
         }
         self.step_pending.clear();

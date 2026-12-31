@@ -55,6 +55,7 @@ fn docked_snapshot() -> StageHubSnapshot {
                 active: true,
                 tick: 1,
                 is_blank: false,
+                supports_playback: true,
             },
         ],
         ..StageHubSnapshot::default()

@@ -8,7 +8,7 @@
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor};
-use aethereal_bloomery_stage::{StageAction, stage};
+use aethereal_bloomery_stage::{StageAction, StagePlayback, stage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
 use aethereal_render::text::Font;
@@ -404,17 +404,20 @@ impl Sandbox {
         self.stage_active = active;
     }
 
-    #[stage]
-    fn on_paused(&mut self, paused: bool) {
-        self.stage_paused = paused;
-    }
-
-    #[stage]
-    fn on_step(&mut self, frames: u32) {
-        let steps = frames.clamp(1, 300);
-        for _ in 0..steps {
-            self.step_physics(FIXED_STEP_SECONDS);
+    #[tell]
+    fn on_playback(&mut self, playback: StagePlayback, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match playback {
+            StagePlayback::SetPaused(paused) => {
+                self.stage_paused = paused;
+            }
+            StagePlayback::StepFrames(frames) => {
+                let steps = frames.clamp(1, 300);
+                for _ in 0..steps {
+                    self.step_physics(FIXED_STEP_SECONDS);
+                }
+            }
         }
+        self.publish_state(turn)
     }
 
     #[stage]
@@ -433,14 +436,15 @@ impl Sandbox {
 mod tests {
     use super::Sandbox;
     use aethereal_actor::{Conforms, Declared, Listed};
-    use aethereal_bloomery_stage::{StageActor, StageBus, StageGuest};
+    use aethereal_bloomery_stage::{PlaybackStage, StageActor, StageBus, StageGuest};
     use aethereal_data::Kind;
     use aethereal_ui::Pinned;
 
     #[test]
     fn sandbox_conforms_to_stage_actor_and_freezes_strictly_stage_guest() {
-        // Catches Sandbox dropping StageActor/Pinned conformance or drifting to a concrete `depends(StageBus)`.
-        fn assert_stage_actor<T: Conforms<StageActor> + Conforms<Pinned>>() {}
+        // Catches Sandbox dropping StageActor/PlaybackStage/Pinned conformance or drifting to a concrete
+        // `depends(StageBus)`.
+        fn assert_stage_actor<T: Conforms<StageActor> + Conforms<PlaybackStage> + Conforms<Pinned>>() {}
         assert_stage_actor::<Sandbox>();
 
         let declared = Declared::of::<Sandbox>();

@@ -111,6 +111,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
             active: true,
             tick: 10,
             is_blank: false,
+            supports_playback: true,
         }),
     )?;
     harness.tell(

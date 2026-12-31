@@ -10,7 +10,9 @@ use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Seq}
 use aethereal_bloomery_program::unpack;
 pub use aethereal_bloomery_programs::{ControlStageActorTool, OpenBuildUiSandbox, SandboxStageCommand};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
-use aethereal_bloomery_stage::{ControlStageActor, ControlStageActorReply, StageBus, StageControl};
+use aethereal_bloomery_stage::{
+    ControlStageActor, ControlStageActorReply, StageActorCommand, StageBus, StageControl, StagePlayback,
+};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
 use aethereal_data::{Bound, Plain, text, to_bytes};
 use aethereal_tools::{Called, Done, tools};
@@ -213,7 +215,9 @@ impl BuildSandboxTool {
 
         let called = match answered {
             Answered::Yes(ControlStageActorReply::Delivered) => Called::output(turn, to_bytes(&Done {})?),
-            Answered::Yes(ControlStageActorReply::NotSubscribed(why)) => Called::Refused(why),
+            Answered::Yes(ControlStageActorReply::NotSubscribed(why) | ControlStageActorReply::Unsupported(why)) => {
+                Called::Refused(why)
+            }
             Answered::No(why) => Called::Refused(text!("StageBus did not answer ControlStageActor: {why:?}")),
         };
         turn.answer(held, &called)?;
@@ -251,8 +255,10 @@ impl BuildSandboxTool {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<Called>, Fault> {
         let command = match request.command {
-            SandboxStageCommand::StepFrames(count) => StageControl::StepFrames(count),
-            SandboxStageCommand::TriggerAction(action) => StageControl::TriggerAction(action),
+            SandboxStageCommand::StepFrames(count) => StageActorCommand::Playback(StagePlayback::StepFrames(count)),
+            SandboxStageCommand::TriggerAction(action) => {
+                StageActorCommand::Control(StageControl::TriggerAction(action))
+            }
         };
         let id = self.next;
         self.next += 1;

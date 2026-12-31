@@ -10,7 +10,7 @@ use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, BuiltinViewer,
     CostEntrySummary, CostProofTier, CostSummary, FileExtension, HeadRef, MergeStatus, OpenStageTab, PatchDiffStats,
     ProjectId, QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus,
-    StageBusCommand, StageControl, StageHubSnapshot, StageId, StageState, StageTabId, StageViewerAction,
+    StageBusCommand, StageControl, StageHubSnapshot, StageId, StagePlayback, StageState, StageTabId, StageViewerAction,
     SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
     WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
 };
@@ -89,6 +89,7 @@ impl Desk {
             active: true,
             tick: 0,
             is_blank: true,
+            supports_playback: false,
         });
         self.stage_hub.active_stage = id;
         self.active_lens = StageLens::Empty;
@@ -129,6 +130,7 @@ impl Desk {
             active: self.stage_hub.active_stage == stage_id,
             tick: 0,
             is_blank: false,
+            supports_playback: false,
         });
     }
 
@@ -341,6 +343,7 @@ impl Desk {
                     paused: false,
                     tick: 0,
                     active: true,
+                    supports_playback: manifest.supports_playback,
                     fault_notice: None,
                 });
                 self.stage_hub.viewer.active_stage_tab = Some(next_id);
@@ -366,13 +369,21 @@ impl Desk {
             StageViewerAction::ControlStageTab { pane: _, tab_id, control } => {
                 if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
                     match control {
-                        StageControl::SetPaused(paused) => tab.paused = *paused,
-                        StageControl::StepFrames(count) => {
-                            tab.paused = true;
-                            tab.tick = tab.tick.saturating_add(u64::from(*count));
-                        }
                         StageControl::SetActive(active) => tab.active = *active,
                         StageControl::TriggerAction(_) | StageControl::SetThemeDark(_) => {}
+                    }
+                }
+            }
+            StageViewerAction::PlaybackStageTab { pane: _, tab_id, playback } => {
+                if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+                    if tab.supports_playback {
+                        match playback {
+                            StagePlayback::SetPaused(paused) => tab.paused = *paused,
+                            StagePlayback::StepFrames(count) => {
+                                tab.paused = true;
+                                tab.tick = tab.tick.saturating_add(u64::from(*count));
+                            }
+                        }
                     }
                 }
             }
@@ -548,6 +559,7 @@ impl Desk {
                 active: false,
                 tick: u64::from(idx) * 120,
                 is_blank: false,
+                supports_playback: true,
             });
             if idx > 10 {
                 self.archived_stages.push(ProjectId::new(100 + idx));
@@ -649,6 +661,7 @@ fn stress_stages() -> Vec<StageState> {
             active: true,
             tick: 1420,
             is_blank: false,
+            supports_playback: true,
         },
         StageState {
             id: StageId::Project(ProjectId::new(2)),
@@ -663,6 +676,7 @@ fn stress_stages() -> Vec<StageState> {
             active: false,
             tick: 320,
             is_blank: false,
+            supports_playback: true,
         },
     ]
 }
