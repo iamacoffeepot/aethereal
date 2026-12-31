@@ -39,6 +39,11 @@ const CASTER_METERS: f32 = 40.0;
 const BOUNDS_MARGIN_METERS: f32 = 0.05;
 
 impl Turning {
+    /// Whether the mood is still turning toward `to`.
+    pub const fn is_turning(&self) -> bool {
+        self.since_nanos < self.over_nanos
+    }
+
     #[expect(clippy::cast_precision_loss, reason = "a part of a time, which is drawn and not summed")]
     fn palette(&self) -> Palette {
         if self.since_nanos >= self.over_nanos {

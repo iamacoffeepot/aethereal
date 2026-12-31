@@ -11,7 +11,7 @@ use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::dispatch::{CreateDispatch, DispatchId, Dispatched};
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
-use crate::frame::{CreateFrame, FrameId, Framed, SetFramePaused, ShapeOf, Shaped};
+use crate::frame::{CreateFrame, FrameId, Framed, RunFrameOnce, SetFramePaused, ShapeOf, Shaped};
 use crate::inspect::{InspectPixel, Inspected};
 use crate::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
 use crate::mark::{CreateMark, Marked};
@@ -100,6 +100,7 @@ pub struct Renderer {
     CreateEffect(answers = Effected),
     CreateFrame(answers = Framed),
     SetFramePaused,
+    RunFrameOnce,
     CreateBundle(answers = Bundled),
 
     Release,
@@ -263,6 +264,11 @@ impl Renderer {
     #[tell]
     fn set_frame_paused(&mut self, set: SetFramePaused, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_set_frame_paused(set, turn)
+    }
+
+    #[tell]
+    fn run_frame_once(&mut self, run: RunFrameOnce, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_run_frame_once(run, turn)
     }
 
     #[request]

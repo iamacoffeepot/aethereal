@@ -14,7 +14,7 @@ pub use making::{Effects, casts_frame, main_frame};
 pub use scene::air_block;
 
 use super::state::{
-    Act, Asker, Clock, Company, Laying, Made, Order, Owed, Resizing, Scene, Showing, Standing, Step, Studio,
+    Act, Asker, Clock, Company, Gating, Laying, Made, Order, Owed, Resizing, Scene, Showing, Standing, Step, Studio,
 };
 use super::target::Screen;
 use super::{Awaiting, BakerSource, Fixture, Output, Stage, StageConfig, StageTarget, WatchParent};
@@ -36,7 +36,7 @@ use aethereal_ichor_rig::{Gaze, Intent};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::effect::Effected;
-use aethereal_render::frame::{Framed, SetFramePaused, Shaped};
+use aethereal_render::frame::{FrameId, Framed, RunFrameOnce, SetFramePaused, Shaped};
 use aethereal_render::program::Programmed;
 use aethereal_render::storage::{Stored, WriteStorage};
 use aethereal_render::uniforms::{Uniformed, WriteUniforms};
@@ -281,22 +281,46 @@ impl Company {
         self.owed.iter().any(|owed| owed.number == number)
     }
 
-    /// Leaves its textures' frames out of each `Render`, or has them run again: that of the shadow, that of the picture,
-    /// and one of another size that is being made ready. The renderer runs a frame whether or not anything of it changed.
-    fn pause(&self, is_paused: bool, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
-        let next = match &self.resizing {
+    /// The offscreen frame of a resize that is being hung, if any.
+    fn next_frame(&self) -> Option<FrameId> {
+        match &self.resizing {
             Resizing::Settled => None,
             Resizing::Moving(rebuild) => match rebuild.step {
                 Step::Framing => None,
                 Step::Hanging { screen, .. } => screen.offscreen(),
             },
-        };
-        let frames = [Some(self.studio.casts_frame), self.studio.screen.offscreen(), next];
+        }
+    }
+
+    /// Leaves its textures' frames out of each `Render`, or has them run again: that of the shadow, that of the picture,
+    /// and one of another size that is being made ready. The renderer runs a frame whether or not anything of it changed.
+    fn pause(&self, is_paused: bool, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        let frames = [Some(self.studio.casts_frame), self.studio.screen.offscreen(), self.next_frame()];
         for frame in frames.into_iter().flatten() {
             turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused })?;
         }
 
         Ok(())
+    }
+
+    /// Leaves the unswapped resize frame out of `Render` while the stage is suspended or still.
+    pub fn pause_next(&self, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        if let Some(frame) = self.next_frame() {
+            turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused: true })?;
+        }
+
+        Ok(())
+    }
+
+    /// Arms the shadow and offscreen picture frames to draw once on the next executed `Render`, then pause themselves,
+    /// while holding any unswapped resize frame paused until it swaps in.
+    fn run_once(&self, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
+        let frames = [Some(self.studio.casts_frame), self.studio.screen.offscreen()];
+        for frame in frames.into_iter().flatten() {
+            turn.to(path::<Renderer>(())).send(&RunFrameOnce { frame })?;
+        }
+
+        self.pause_next(turn)
     }
 
     const fn bindings(&self) -> SceneBindings {
@@ -345,6 +369,7 @@ impl Stage {
             scene,
             clock: Clock::RUNNING,
             showing: Showing::Shown,
+            gating: Gating::Running,
             act: Act::Making { rigging, orders: Vec::new() },
         })
     }
@@ -375,24 +400,59 @@ impl Stage {
         Ok(())
     }
 
+    /// Whether the stage's time is running or its mood is still turning.
+    const fn is_active(&self) -> bool {
+        self.clock.scale > 0.0 || self.scene.mood.is_turning()
+    }
+
+    /// Whether the renderer's offscreen frames are running continuously.
+    pub const fn is_gating_running(&self) -> bool {
+        matches!(self.gating, Gating::Running)
+    }
+
+    /// Marks the stage as having changes to draw on the next `Prepare` while its frames are resting.
+    pub const fn mark_dirty(&mut self) {
+        if matches!(self.gating, Gating::Still) {
+            self.gating = Gating::Dirty;
+        }
+    }
+
     /// Rests, or wakes. What is asked for meanwhile is paused as it is made.
     pub fn handle_set_suspended(&mut self, set: SetSuspended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.showing = if set.suspended {
-            Showing::Suspended
-        } else {
-            Showing::Shown
-        };
+        if set.suspended {
+            self.showing = Showing::Suspended;
+            self.gating = Gating::Dirty;
+            if let Act::Standing(company) = &self.act {
+                company.pause(true, turn)?;
+            }
 
-        match &self.act {
-            Act::Standing(company) => company.pause(set.suspended, turn),
-            Act::Making { .. } | Act::Dark => Ok(()),
+            return Ok(());
         }
+
+        self.showing = Showing::Shown;
+        let is_active = self.is_active();
+        if let Act::Standing(company) = &self.act {
+            if is_active {
+                company.pause(false, turn)?;
+                self.gating = Gating::Running;
+            } else {
+                self.gating = Gating::Dirty;
+            }
+        } else {
+            self.gating = Gating::Dirty;
+        }
+
+        Ok(())
     }
 
     pub fn handle_event(&mut self, event: &Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let last = self.scene.vantage();
         if let Event::Resized(surface) = event {
+            let previous = (self.scene.width, self.scene.height);
             self.scene.resize(surface.width, surface.height);
+            if (self.scene.width, self.scene.height) != previous {
+                self.mark_dirty();
+            }
         }
 
         self.tell_vantage(last, turn)
@@ -426,12 +486,19 @@ impl Stage {
         let mut owed = self.clock.settle();
         self.scene.dim(tick.delta_nanos);
         self.scene.pass(passed.saturating_add(owed));
+        if owed > 0 {
+            self.mark_dirty();
+        }
         self.swap_resized(turn)?;
 
         let Act::Standing(company) = &self.act else {
             return Ok(());
         };
-        company.advance(passed, turn)?;
+        if passed > 0 {
+            company.advance(passed, turn)?;
+        } else if owed == 0 && !company.owed.is_empty() {
+            company.advance(0, turn)?;
+        }
         // A performer lets go of what is past its most, as a stall is. A step was chosen, so all of it is run.
         while owed > 0 {
             let part = owed.min(MOST_ADVANCED_NANOS);
@@ -459,10 +526,15 @@ impl Stage {
     }
 
     /// Writes what the frame is seen and lit by. Everything `Tick` set off has run, so the lights and the soles are
-    /// those of the poses that are drawn. A stage that is suspended writes nothing, so that it gives the renderer no
-    /// cause to draw.
+    /// those of the poses that are drawn. A stage that is suspended, or one whose clock is stopped and nothing has
+    /// changed since its last prepared frame, writes nothing so it gives the renderer no cause to draw.
     pub fn handle_prepare(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.showing == Showing::Suspended {
+            return Ok(());
+        }
+
+        let is_active = self.is_active();
+        if !is_active && self.gating == Gating::Still {
             return Ok(());
         }
 
@@ -480,6 +552,16 @@ impl Stage {
             .send(&WriteUniforms { uniforms: scene, first: 0, bytes: block })?
             .send(&WriteStorage { storage: lights, first: 0, bytes: lit })?
             .send(&WriteUniforms { uniforms: air, first: 0, bytes: blown })?;
+
+        if is_active {
+            if self.gating != Gating::Running {
+                company.pause(false, turn)?;
+                self.gating = Gating::Running;
+            }
+        } else {
+            company.run_once(turn)?;
+            self.gating = Gating::Still;
+        }
 
         Ok(())
     }
@@ -552,22 +634,40 @@ impl Stage {
         match order {
             Order::Enter(enter, held) => company.enter(enter, held, self.scene.vantage(), turn),
             Order::Replace(replace, held) => company.replace(replace, held, turn),
-            Order::Leave(Leave { entity }, held) => company.leave(entity, held, &mut self.scene, turn),
+            Order::Leave(Leave { entity }, held) => {
+                let had = company.standing(entity).is_some();
+                company.leave(entity, held, &mut self.scene, turn)?;
+                if had {
+                    self.mark_dirty();
+                }
+
+                Ok(())
+            }
             Order::Ground(ground, held) => company.set_ground(ground, held, self.scene.vantage(), turn),
             Order::Share(held) => Ok(turn.answer(held, &Shared::Shared(company.bindings()))?),
             Order::Output(held) => Ok(turn.answer(held, &company.studio.screen.output())?),
             Order::Resize(size, held) => company.resize(size, held, self.target, turn),
-            Order::Direct(direct) => company.direct(&direct, turn),
+            Order::Direct(direct) => {
+                let had = company.standing(direct.entity).is_some();
+                company.direct(&direct, turn)?;
+                if had {
+                    self.mark_dirty();
+                }
+
+                Ok(())
+            }
         }
     }
 
     pub fn handle_set_mood(&mut self, set: SetMood) {
         self.scene.turn_to(set);
+        self.mark_dirty();
     }
 
     pub fn handle_set_wind(&mut self, set: SetWind, turn: &mut Turn<'_, Self>) {
         if set.wind.is_sound() {
             self.scene.wind = set.wind;
+            self.mark_dirty();
         } else {
             turn.log(Level::Warn, format_args!("a wind with a number out of its range: {:?}", set.wind));
         }
@@ -576,6 +676,7 @@ impl Stage {
     pub fn handle_mount(&mut self, mount: Mount, turn: &mut Turn<'_, Self>) {
         if mount.is_sound() {
             self.scene.mount = mount;
+            self.mark_dirty();
         } else {
             turn.log(Level::Warn, "a mount with no size: the picture lies as it did");
         }
@@ -584,7 +685,10 @@ impl Stage {
     pub fn handle_look(&mut self, look: Look, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let last = self.scene.vantage();
         if look.is_sound() {
-            self.scene.see(look);
+            if look != self.scene.look {
+                self.scene.see(look);
+                self.mark_dirty();
+            }
         } else {
             turn.log(Level::Warn, format_args!("a look that sees nothing: {look:?}"));
         }
@@ -600,12 +704,14 @@ impl Stage {
     pub fn handle_lights(&mut self, lights: EntityLights) {
         if self.has(lights.entity) {
             self.scene.light(lights);
+            self.mark_dirty();
         }
     }
 
     pub fn handle_footprint(&mut self, footprint: Footprint) {
         if self.has(footprint.entity) {
             self.scene.stand(footprint);
+            self.mark_dirty();
         }
     }
 
@@ -619,6 +725,7 @@ impl Stage {
         for standing in &company.entities {
             turn.to(standing.performer).send(&company.floor)?;
         }
+        self.mark_dirty();
 
         Ok(())
     }
@@ -644,7 +751,12 @@ impl Stage {
             return Ok(());
         };
 
-        company.performed(number, performed, &mut self.scene, turn)
+        company.performed(number, performed, &mut self.scene, turn)?;
+        if performed == Performed::Drawn {
+            self.mark_dirty();
+        }
+
+        Ok(())
     }
 
     pub fn handle_shaped(
@@ -773,6 +885,9 @@ impl Stage {
         };
         if self.showing == Showing::Suspended {
             company.pause(true, turn)?;
+            self.gating = Gating::Dirty;
+        } else {
+            self.gating = Gating::Running;
         }
         self.act = Act::Standing(Box::new(company));
         for order in orders {

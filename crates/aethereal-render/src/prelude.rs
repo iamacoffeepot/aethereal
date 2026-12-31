@@ -37,7 +37,8 @@ pub use crate::draw_list::{Area, Callee, Clip, DrawList, Entry, Pointer};
 pub use crate::effect::{CreateEffect, EffectId, Effected, MadeEffect, Read};
 pub use crate::frame::{
     Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameBuilder, FrameId, FrameRefused, Framed, Load,
-    PassPicking, PassRefused, PassSpec, Scale, SetFramePaused, ShapeOf, Shaped, Size, Target, TargetKind, TargetSpec,
+    PassPicking, PassRefused, PassSpec, RunFrameOnce, Scale, SetFramePaused, ShapeOf, Shaped, Size, Target, TargetKind,
+    TargetSpec,
 };
 pub use crate::instances::{CreateInstances, Instanced, InstancesId, InstancesRefused, WriteInstances};
 pub use crate::mesh::{Attribute, CreateMesh, FullscreenQuad, MeshId, MeshRefused, Meshed, VertexFormat, VertexLayout};

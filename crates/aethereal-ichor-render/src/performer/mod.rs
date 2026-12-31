@@ -223,10 +223,8 @@ impl Performer {
     }
 
     #[tell]
-    fn vantage(&mut self, vantage: Vantage) -> Result<(), Fault> {
-        self.handle_vantage(vantage);
-
-        Ok(())
+    fn vantage(&mut self, vantage: Vantage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_vantage(vantage, turn)
     }
 
     #[request]

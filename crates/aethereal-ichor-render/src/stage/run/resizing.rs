@@ -240,12 +240,13 @@ impl Stage {
     }
 
     pub fn framed_again(&mut self, answered: Answered<Framed>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_resting = self.showing == Showing::Suspended || !self.is_gating_running();
         let Act::Standing(company) = &mut self.act else {
             return Ok(());
         };
         company.framed_again(answered, self.target, turn)?;
-        if self.showing == Showing::Suspended {
-            company.pause(true, turn)?;
+        if is_resting {
+            company.pause_next(turn)?;
         }
 
         Ok(())
@@ -301,6 +302,7 @@ impl Stage {
         self.target = self.target.sized(size);
         answer_all(askers, screen.output(), turn)?;
         company.go_on(next, self.target, turn)?;
+        self.mark_dirty();
 
         self.tell_vantage(vantage, turn)
     }

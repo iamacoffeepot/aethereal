@@ -3,7 +3,7 @@
 use crate::Gpu;
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
-use crate::frame::{CreateFrame, Does, Ends, FrameId, Framed, PassSpec, SetFramePaused, Size, Target};
+use crate::frame::{CreateFrame, Does, Ends, FrameId, Framed, PassSpec, RunFrameOnce, SetFramePaused, Size, Target};
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::mapping::{Mapped, Mapping};
 use crate::pass::Pass;
@@ -66,6 +66,11 @@ struct TouchList;
 struct PauseEffect {
     is_paused: bool,
 }
+
+/// Has the watcher arm the effect's frame to run once and pause itself.
+#[derive(Plain)]
+#[kind(name = "aether.render.test.idle_run_effect_once")]
+struct RunEffectOnce;
 
 #[derive(Plain)]
 #[kind(name = "aether.render.test.idle_make_stage")]
@@ -160,6 +165,16 @@ impl IdleWatcher {
             return Ok(());
         };
         turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused: pause.is_paused })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn run_effect_once(&mut self, _: RunEffectOnce, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let EffectFrame::Made(frame) = self.frame else {
+            return Ok(());
+        };
+        turn.to(path::<Renderer>(())).send(&RunFrameOnce { frame })?;
 
         Ok(())
     }
@@ -490,6 +505,55 @@ fn a_paused_frame_runs_no_pass_until_its_maker_has_it_run_again() -> Result<(), 
     harness.settle();
     let _ = cycle_with(&mut harness, 4, 4);
     assert_eq!(last_draws(&mut harness)?, Some(1), "it is drawn anew with what was written meanwhile");
+
+    Ok(())
+}
+
+#[test]
+fn a_run_once_frame_survives_undrawn_cycles_and_pauses_after_drawing() -> Result<(), Unheard> {
+    // Catches a one-shot frame cleared by an undrawn cycle before it ever rendered, one that keeps running after its
+    // draw, a stranger arming another actor's frame, and an explicit pause failing to cancel an armed one-shot frame.
+    let (mut harness, _) = boot()?;
+    let watcher = harness.root::<IdleWatcher>();
+    harness.tell(watcher, &MakeEffect)?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(1));
+
+    let EffectFrame::Made(frame) = harness.state(watcher)?.frame else {
+        panic!("the effect's frame is made");
+    };
+    let renderer = harness.root::<Renderer>();
+    harness.tell(watcher, &PauseEffect { is_paused: true })?;
+    harness.settle();
+
+    harness.tell(renderer, &RunFrameOnce { frame })?;
+    harness.tell(watcher, &TouchUniform { value: 0.25 })?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(0), "a stranger arms nothing");
+
+    harness.tell(watcher, &RunEffectOnce)?;
+    harness.settle();
+    // Undrawn cycles (no window frame handed) must leave the one-shot frame armed.
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+    assert_eq!(last_draws(&mut harness)?, None);
+
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(1), "it draws once when a render actually runs");
+
+    harness.tell(watcher, &TouchUniform { value: 0.75 })?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(0), "it pauses itself after drawing");
+
+    harness.tell(watcher, &RunEffectOnce)?;
+    harness.tell(watcher, &PauseEffect { is_paused: true })?;
+    harness.tell(watcher, &TouchList)?;
+    harness.settle();
+    let _ = cycle_with(&mut harness, 4, 4);
+    assert_eq!(last_draws(&mut harness)?, Some(0), "an explicit pause cancels an armed one-shot");
 
     Ok(())
 }

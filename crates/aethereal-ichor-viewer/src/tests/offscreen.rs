@@ -223,3 +223,32 @@ fn every_control_is_laid_out_cleanly() -> Result<(), Unheard> {
 
     Ok(())
 }
+
+#[test]
+fn viewport_notice_shows_baking_and_errors_cleanly_and_hides_when_loaded() -> Result<(), Unheard> {
+    // Catches a viewport notice that is missing while baking or on load error, fails layout/contrast audits, shifts
+    // the canvas box, or stays visible once the asset finishes loading.
+    let mut showing = Showing::open()?;
+    let canvas_before = showing.canvas()?.content;
+    let has_text = |showing: &mut Showing, wanted: &str| -> Result<bool, Unheard> {
+        let inspected = assert_screen_clean(showing.screen()?);
+        Ok(inspected.nodes.iter().any(|node| node.text.as_str() == wanted))
+    };
+
+    showing.show_status(AssetStatus::Loading)?;
+    assert!(has_text(&mut showing, "Baking…")?, "baking notice is visible over live canvas");
+    assert_eq!(showing.canvas()?.content, canvas_before);
+
+    let detail = text!("form.bin: corrupt header");
+    showing.show_status(AssetStatus::Error { detail: detail.clone() })?;
+    assert!(has_text(&mut showing, "Not loaded")?, "error title is visible");
+    assert!(has_text(&mut showing, detail.as_str())?, "error detail is visible");
+    assert_eq!(showing.canvas()?.content, canvas_before);
+
+    showing.show_status(AssetStatus::Loaded)?;
+    assert!(!has_text(&mut showing, "Baking…")?, "baking notice hides once loaded");
+    assert!(!has_text(&mut showing, "Not loaded")?, "error notice hides once loaded");
+    assert_eq!(showing.canvas()?.content, canvas_before);
+
+    Ok(())
+}

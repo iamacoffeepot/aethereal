@@ -46,7 +46,7 @@ fn texture(studio: &mut Studio) -> Result<TextureId, Unheard> {
 }
 
 /// How many draws the next cycle takes, in which the window is drawn anew for something that is not the stage's.
-fn draws_beside(studio: &mut Studio) -> Result<u32, Unheard> {
+pub fn draws_beside(studio: &mut Studio) -> Result<u32, Unheard> {
     let renderer = studio.harness.root::<Renderer>();
     let window = studio.harness.host().kept().window();
     let read = studio.harness.ask(renderer, &ReadBack { of: Readable::NextFrame(window) })?;

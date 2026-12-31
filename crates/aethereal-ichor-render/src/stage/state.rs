@@ -142,6 +142,17 @@ pub enum Showing {
     Suspended,
 }
 
+/// Whether the stage's offscreen frames run every render cycle or rest until something changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Gating {
+    /// Frames run every `Render` on the renderer.
+    Running,
+    /// Something changed while the stage's clock is stopped, to be prepared and drawn once.
+    Dirty,
+    /// The latest state was prepared and armed for one draw; nothing has changed since.
+    Still,
+}
+
 /// The mood, the camera, and who stands where.
 #[derive(Debug, Clone, PartialEq, Plain)]
 pub struct Scene {

@@ -40,6 +40,7 @@ pub(super) struct Walk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pace {
     Running,
+    Once,
     Paused,
 }
 
@@ -316,9 +317,11 @@ impl Walk {
 
     /// Whether this offscreen frame needs to execute in the current render cycle.
     pub fn should_run(&self) -> bool {
-        let is_stale = self.dirty || !self.is_pure_uniform_effect();
-
-        is_stale && !self.is_paused()
+        match self.pace {
+            Pace::Running => self.dirty || !self.is_pure_uniform_effect(),
+            Pace::Once => true,
+            Pace::Paused => false,
+        }
     }
 
     /// Whether its maker paused it.
@@ -343,6 +346,19 @@ impl Walk {
         true
     }
 
+    /// Arms this offscreen frame to run on the next executed `Render`, then pause itself. Answers whether it may be: a
+    /// frame that ends on a window is drawn whenever its window is.
+    pub const fn run_once(&mut self) -> bool {
+        if !self.is_offscreen() {
+            return false;
+        }
+
+        self.pace = Pace::Once;
+        self.mark_dirty();
+
+        true
+    }
+
     /// Whether any effect pass in this frame binds the uniform buffer `uniforms`.
     pub fn uses_uniform(&self, uniforms: u64) -> bool {
         self.uniforms.contains(&uniforms)
@@ -356,6 +372,9 @@ impl Walk {
     /// Marks this frame clean after its passes have been recorded and submitted.
     pub const fn mark_clean(&mut self) {
         self.dirty = false;
+        if matches!(self.pace, Pace::Once) {
+            self.pace = Pace::Paused;
+        }
     }
 
     /// How many passes it runs.

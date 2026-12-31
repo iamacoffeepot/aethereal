@@ -45,7 +45,7 @@ An `Inspector` also hands up `Open`, with an asset's bundle. Its holder reads th
 
 - **A pause is a time scale of 0**, and the speed that was picked is kept for when time goes on. A step is of a paused stage alone, and its button is there but disabled otherwise.
 - **A suspended stage is not a paused one.** The first is what the holder says of a picture that nobody sees, and the second is what a person picked. So it is kept beside the pause and the speed and changes neither, and the camera follows nobody meanwhile, as the figure stands still.
-- **An asset's status tells `OutdatedLayout` from `WrongKind`** (ICDR-0009). The first says "Rebuild from source". The second does not, as a rebuild would make the same mistake again.
+- **An asset's status tells `OutdatedLayout` from `WrongKind`** (ICDR-0009). The first says "Rebuild from source". The second does not, as a rebuild would make the same mistake again. `Viewport` surfaces loading (`Baking…`) and failure/outdated notices quietly over the canvas so standalone viewports never show a silent blank canvas, hiding the notice once the stage is live and loaded.
 
 ### 3. The camera
 

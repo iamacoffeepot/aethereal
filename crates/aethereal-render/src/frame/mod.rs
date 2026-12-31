@@ -320,6 +320,18 @@ pub struct SetFramePaused {
     pub is_paused: bool,
 }
 
+/// Told to the renderer: runs the offscreen frame its teller made on the next `Render` that draws, and pauses it once
+/// that run is submitted (ADR-0025).
+///
+/// Undrawn cycles leave the request armed until a `Render` actually executes the frame; a [`SetFramePaused`] with
+/// `is_paused: true` cancels it before then. Only a frame that ends on a texture or on compute alone may be run once: a
+/// window's main frame, or a frame another actor made, is logged and ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.run_frame_once")]
+pub struct RunFrameOnce {
+    pub frame: FrameId,
+}
+
 #[cfg(feature = "testing")]
 impl FrameId {
     /// Constructs a synthetic identifier for unit tests outside `aethereal-render`.

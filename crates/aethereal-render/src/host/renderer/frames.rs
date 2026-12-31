@@ -10,8 +10,8 @@ use super::{Kept, Renderer};
 use crate::host::check::dispatch;
 
 use crate::frame::{
-    CreateFrame, Does, Ends, Frame, FrameId, FrameRefused, Framed, Load, PassRefused, SetFramePaused, ShapeOf, Shaped,
-    Size, Target, TargetKind,
+    CreateFrame, Does, Ends, Frame, FrameId, FrameRefused, Framed, Load, PassRefused, RunFrameOnce, SetFramePaused,
+    ShapeOf, Shaped, Size, Target, TargetKind,
 };
 use crate::host::check::frame::{self, EffectReads, Holds};
 
@@ -211,6 +211,21 @@ impl Renderer {
             Owned::Mine(false) => turn.log(Level::Warn, format_args!("{set:?} changes nothing: it ends on a window")),
             Owned::NotOwner => turn.log(Level::Warn, format_args!("{set:?} changes nothing: another made it")),
             Owned::Unknown => turn.log(Level::Warn, format_args!("{set:?} changes nothing: no such frame")),
+        }
+
+        Ok(())
+    }
+
+    /// Arms an offscreen frame to run on the next executed `Render` and pause itself once submitted (ADR-0025).
+    pub fn handle_run_frame_once(&mut self, run: RunFrameOnce, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let by = turn.sender().id();
+        let kept = turn.open(&mut self.kept)?;
+        let armed = kept.frames.owned(run.frame.id, by, Walk::run_once);
+        match armed {
+            Owned::Mine(true) => kept.mark_dirty(),
+            Owned::Mine(false) => turn.log(Level::Warn, format_args!("{run:?} changes nothing: it ends on a window")),
+            Owned::NotOwner => turn.log(Level::Warn, format_args!("{run:?} changes nothing: another made it")),
+            Owned::Unknown => turn.log(Level::Warn, format_args!("{run:?} changes nothing: no such frame")),
         }
 
         Ok(())
