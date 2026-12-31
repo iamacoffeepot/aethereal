@@ -109,38 +109,71 @@ impl Table {
 
     /// Holds all of `sheets` for `worker`, or none, with `room` the most tools to hold, and says which.
     pub fn take(&mut self, sheets: Vec<ToolSheet>, worker: ProtocolRef<Tooling>, room: usize) -> Offered {
+        let written = match self.prepare(sheets, worker, self.tools.len(), room, |_| true) {
+            Ok(written) => written,
+            Err(refused) => return refused,
+        };
+        self.tools.extend(written);
+
+        Offered::Yes
+    }
+
+    /// Replaces every tool `worker` holds with `sheets`, all or none, with `room` the most tools to hold, and says
+    /// which. When a sheet is refused or the replacement would exceed `room`, every tool `worker` held before stays.
+    /// An empty `sheets` withdraws every tool `worker` holds.
+    pub fn replace(&mut self, sheets: Vec<ToolSheet>, worker: ProtocolRef<Tooling>, room: usize) -> Offered {
+        let replacing = worker.id();
+        let kept = self.tools.values().filter(|held| held.worker.id() != replacing).count();
+        let written = match self.prepare(sheets, worker, kept, room, |held| held.worker.id() != replacing) {
+            Ok(written) => written,
+            Err(refused) => return refused,
+        };
+        self.tools.retain(|_, held| held.worker.id() != replacing);
+        self.tools.extend(written);
+
+        Offered::Yes
+    }
+
+    /// Validates `sheets` and builds their held entries without mutating the table: fails with `Taken` on duplicate
+    /// names in `sheets` or on any existing tool matching `conflicts`, `Full` when adding `sheets` to `base_count`
+    /// exceeds `room`, and `BadName`, `NotAnObject`, `BadFlags`, or `Unwritable` on an invalid sheet.
+    fn prepare(
+        &self,
+        sheets: Vec<ToolSheet>,
+        worker: ProtocolRef<Tooling>,
+        base_count: usize,
+        room: usize,
+        conflicts: impl Fn(&HeldTool) -> bool,
+    ) -> Result<Vec<(Str, HeldTool)>, Offered> {
         let mut names = BTreeSet::new();
         for sheet in &sheets {
             let is_fresh = names.insert(sheet.name.as_str());
-            let is_held = self.tools.contains_key(sheet.name.as_str());
+            let is_held = self.tools.get(sheet.name.as_str()).is_some_and(&conflicts);
             if !is_fresh || is_held {
-                return Offered::Taken;
+                return Err(Offered::Taken);
             }
             if !is_well_named(&sheet.name) {
-                return Offered::BadName;
+                return Err(Offered::BadName);
             }
-            if let Err(refused) = takes_an_object(&sheet.input) {
-                return refused;
-            }
+            takes_an_object(&sheet.input)?;
             let fits = CommandLine::of(sheet).is_ok();
             if !fits {
-                return Offered::BadFlags;
+                return Err(Offered::BadFlags);
             }
         }
-        let is_full = self.tools.len().saturating_add(sheets.len()) > room;
+        let is_full = !sheets.is_empty() && base_count.saturating_add(sheets.len()) > room;
         if is_full {
-            return Offered::Full;
+            return Err(Offered::Full);
         }
         let mut written = Vec::with_capacity(sheets.len());
         for sheet in sheets {
             let Some(tool) = written_tool(sheet, worker) else {
-                return Offered::Unwritable;
+                return Err(Offered::Unwritable);
             };
             written.push(tool);
         }
-        self.tools.extend(written);
 
-        Offered::Yes
+        Ok(written)
     }
 
     /// Stops holding the tool named `name`, when `worker` holds it.

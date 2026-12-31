@@ -3,12 +3,49 @@
 //! changed since is refused.
 
 use super::*;
-use crate::{Caller, Output, ToolFlag, ToolInput, ToolSheet, ToolSpec, Toolbox, ToolboxConfig, Tooling, Typed, tools};
+use crate::{
+    Caller, Output, ReplaceOffer, ToolFlag, ToolInput, ToolSheet, ToolSpec, Toolbox, ToolboxConfig, Tooling, Typed,
+    tools,
+};
 use aethereal_actor::Anywhere;
 use aethereal_data::{Budget, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use std::num::NonZeroUsize;
+
+/// What a worker that quits is made from: nothing.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.tools.quitter_config")]
+struct QuitterConfig;
+
+/// Tells a [`Quitter`] to close itself.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.tools.quit")]
+struct Quit;
+
+/// A worker actor that closes on [`Quit`] so `Tools` can observe its ending.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.tools.quitter")]
+struct Quitter;
+
+#[actor]
+impl Quitter {
+    fn begin(_: QuitterConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn call(&mut self, _: Call) -> Result<Called, Fault> {
+        Ok(Called::Refused(text!("never asked")))
+    }
+
+    #[tell]
+    fn quit(&mut self, _: Quit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
 
 /// What the test's tool reads.
 #[derive(Debug, Plain, ToolSpec)]
@@ -179,5 +216,102 @@ fn an_offer_whose_flag_names_no_field_of_its_input_is_refused() -> Result<(), Un
     assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::BadFlags));
     let listed = harness.ask(tools, &ListTools)?;
     assert_eq!(harness.answer(listed)?, Answered::Yes(Sheets { revision: 0, tools: Vec::new() }));
+    Ok(())
+}
+
+#[test]
+fn replace_offer_bumps_revision_once_and_routes_updated_tools() -> Result<(), Unheard> {
+    // Catches a replacement that withdraws and re-offers in two steps (causing flicker or a double revision bump),
+    // fails to route updated/added tools, or keeps removed tools callable.
+    let mut harness = held()?;
+    let (tools, worker) = (harness.root::<Tools>(), harness.protocol::<Tooling>());
+
+    harness.tell(tools, &Subscribe)?;
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 0, tools: Vec::new() });
+
+    let offering = harness.ask(tools, &Offer { tools: vec![sheet("alpha"), sheet("beta")], worker })?;
+    assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 1, tools: vec![sheet("alpha"), sheet("beta")] });
+
+    let updated_alpha = ToolSheet { description: text!("Updated alpha"), ..sheet("alpha") };
+    let gamma = sheet("gamma");
+    let replacing = harness.ask(tools, &ReplaceOffer { tools: vec![updated_alpha.clone(), gamma.clone()], worker })?;
+    assert_eq!(harness.answer(replacing)?, Answered::Yes(Offered::Yes));
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 2, tools: vec![updated_alpha, gamma] });
+
+    let input = harness.put(to_bytes(&Say { text: String::from("hi") })?)?;
+    let stale = harness
+        .ask(tools, &CallTool { tool: text!("alpha"), revision: 1, input: input.clone(), caller: Caller::Owner })?;
+    let stale_msg = text!("the engine's tools have changed since revision 1: read them again");
+    assert_eq!(harness.answer(stale)?, Answered::Yes(Called::Refused(stale_msg)));
+
+    let removed = harness
+        .ask(tools, &CallTool { tool: text!("beta"), revision: 2, input: input.clone(), caller: Caller::Owner })?;
+    assert_eq!(harness.answer(removed)?, Answered::Yes(Called::Refused(text!("the engine holds no tool named beta"))));
+
+    let current = harness.ask(tools, &CallTool { tool: text!("gamma"), revision: 2, input, caller: Caller::Owner })?;
+    let call = harness.asked::<Call>()?;
+    assert_eq!(call.request.tool, "gamma");
+    harness.reply(call, &Called::Refused(text!("served gamma")))?;
+    assert_eq!(harness.answer(current)?, Answered::Yes(Called::Refused(text!("served gamma"))));
+
+    Ok(())
+}
+
+#[test]
+fn replace_offer_refusal_and_empty_withdrawal_notify_only_when_changed() -> Result<(), Unheard> {
+    // Catches a refused replacement or a no-op empty replacement bumping revision or notifying subscribers, and an
+    // empty withdrawal that actually removed tools failing to bump revision once.
+    let mut harness = held()?;
+    let (tools, worker) = (harness.root::<Tools>(), harness.protocol::<Tooling>());
+
+    harness.tell(tools, &Subscribe)?;
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 0, tools: Vec::new() });
+
+    let offering = harness.ask(tools, &Offer { tools: vec![sheet("alpha")], worker })?;
+    assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 1, tools: vec![sheet("alpha")] });
+
+    let refused = harness.ask(tools, &ReplaceOffer { tools: vec![sheet("bad name")], worker })?;
+    assert_eq!(harness.answer(refused)?, Answered::Yes(Offered::BadName));
+    let listed = harness.ask(tools, &ListTools)?;
+    assert_eq!(harness.answer(listed)?, Answered::Yes(Sheets { revision: 1, tools: vec![sheet("alpha")] }));
+
+    let cleared = harness.ask(tools, &ReplaceOffer { tools: Vec::new(), worker })?;
+    assert_eq!(harness.answer(cleared)?, Answered::Yes(Offered::Yes));
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 2, tools: Vec::new() });
+
+    let noop = harness.ask(tools, &ReplaceOffer { tools: Vec::new(), worker })?;
+    assert_eq!(harness.answer(noop)?, Answered::Yes(Offered::Yes));
+    let listed = harness.ask(tools, &ListTools)?;
+    assert_eq!(harness.answer(listed)?, Answered::Yes(Sheets { revision: 2, tools: Vec::new() }));
+
+    let reoffered = harness.ask(tools, &ReplaceOffer { tools: vec![sheet("beta")], worker })?;
+    assert_eq!(harness.answer(reoffered)?, Answered::Yes(Offered::Yes));
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 3, tools: vec![sheet("beta")] });
+
+    Ok(())
+}
+
+#[test]
+fn ending_worker_after_replace_offer_auto_withdraws_its_tools() -> Result<(), Unheard> {
+    // Catches `Tools` forgetting to watch a worker whose tools arrived via `ReplaceOffer` rather than `Offer`.
+    let setup = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0).with_cycle::<()>();
+    let engine =
+        setup.add_root::<Tools>(&(), ToolsSettings::default())?.add_root::<Quitter>(&(), QuitterConfig)?.ready();
+    let mut harness = Harness::bare(engine)?;
+    let (tools, quitter) = (harness.root::<Tools>(), harness.root::<Quitter>());
+
+    harness.tell(tools, &Subscribe)?;
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 0, tools: Vec::new() });
+
+    let replacing =
+        harness.ask(tools, &ReplaceOffer { tools: vec![sheet("live")], worker: quitter.protocol::<Tooling>() })?;
+    assert_eq!(harness.answer(replacing)?, Answered::Yes(Offered::Yes));
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 1, tools: vec![sheet("live")] });
+
+    harness.tell(quitter, &Quit)?;
+    assert_eq!(harness.heard::<Sheets>()?, Sheets { revision: 2, tools: Vec::new() });
+
     Ok(())
 }

@@ -219,3 +219,23 @@ pub struct WithdrawScoped {
     pub tool: Str,
     pub worker: ProtocolRef<Tooling>,
 }
+
+/// Tools to replace every tool `worker` currently holds, all or none, and the worker each call of them is asked of.
+/// On refusal, every tool `worker` held before stays; an empty `tools` withdraws every tool `worker` holds.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.tools.replace_offer")]
+pub struct ReplaceOffer {
+    pub tools: Vec<ToolSheet>,
+    pub worker: ProtocolRef<Tooling>,
+}
+
+/// Tools to replace every tool `worker` currently holds in `scope`, all or none, and the worker each call of them is
+/// asked of. On refusal, every tool `worker` held in `scope` before stays; an empty `tools` withdraws every tool
+/// `worker` holds in `scope` and drops `scope` when none remain.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.tools.replace_offer_scoped")]
+pub struct ReplaceOfferScoped {
+    pub scope: ToolScope,
+    pub tools: Vec<ToolSheet>,
+    pub worker: ProtocolRef<Tooling>,
+}

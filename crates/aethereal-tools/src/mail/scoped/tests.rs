@@ -1,7 +1,7 @@
 //! What actors mint as scopes, and what a holder's scopes hold apart and drop.
 
 use super::{ScopedTables, ToolScope};
-use crate::{Offered, Output, ToolSheet, Tooling};
+use crate::{Call, Called, Offered, Output, ToolSheet, Tooling};
 use aethereal_actor::{Answered, Beginning, Fault, ProtocolRef, Turn, actor};
 use aethereal_data::{Budget, FixedStr, Json, Plain, Str, fixed, text};
 use aethereal_substrate::Engine;
@@ -61,6 +61,11 @@ impl OtherMinter {
     fn mint(&mut self, mint: Mint, turn: &mut Turn<'_, Self>) -> Result<ToolScope, Fault> {
         Ok(ToolScope::of(turn, mint.name))
     }
+
+    #[request]
+    fn call(&mut self, _: Call) -> Result<Called, Fault> {
+        Ok(Called::Refused(text!("never asked")))
+    }
 }
 
 /// A harness over an engine of both minters.
@@ -86,23 +91,25 @@ fn minted<R: Askable<Mint, Answer = ToolScope>>(
 }
 
 /// The scopes `Minter` mints named [`FIRST`] and [`SECOND`], the one `OtherMinter` mints named [`FIRST`],
-/// and a worker to name in an offer.
+/// and two distinct workers to name in offers.
 struct Minted {
     one: ToolScope,
     two: ToolScope,
     other: ToolScope,
     worker: ProtocolRef<Tooling>,
+    second: ProtocolRef<Tooling>,
 }
 
 /// What [`Minted`] holds, as each minter mints it.
 fn scopes() -> Result<Minted, Unheard> {
     let mut harness = minters()?;
-    let (minter, other) = (harness.root::<Minter>(), harness.root::<OtherMinter>());
+    let (minter, other_minter) = (harness.root::<Minter>(), harness.root::<OtherMinter>());
     let one = minted(&mut harness, minter, FIRST)?;
     let two = minted(&mut harness, minter, SECOND)?;
-    let other = minted(&mut harness, other, FIRST)?;
+    let other = minted(&mut harness, other_minter, FIRST)?;
+    let second = other_minter.protocol::<Tooling>();
 
-    Ok(Minted { one, two, other, worker: harness.protocol::<Tooling>() })
+    Ok(Minted { one, two, other, worker: harness.protocol::<Tooling>(), second })
 }
 
 /// The sheet of a tool `name` that takes any object and answers JSON.
@@ -176,5 +183,37 @@ fn a_scope_is_kept_only_while_it_holds_a_tool() -> Result<(), Unheard> {
 
     assert_eq!(names(&tables, two), None);
     assert_eq!(tables.tool_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn replace_updates_one_scope_atomically_and_prunes_when_emptied() -> Result<(), Unheard> {
+    // Catches a scoped replacement leaking across scopes, dropping another worker's tools, failing to preserve prior
+    // tools on refusal, or leaving an empty scope behind after withdrawing all tools.
+    let Minted { one, two, worker, second, .. } = scopes()?;
+    let mut tables = ScopedTables::new();
+
+    assert_eq!(tables.take(one, vec![sheet("a"), sheet("b")], worker, 8), Offered::Yes);
+    assert_eq!(tables.take(one, vec![sheet("peer")], second, 8), Offered::Yes);
+    assert_eq!(tables.take(two, vec![sheet("stay")], worker, 8), Offered::Yes);
+
+    assert_eq!(tables.replace(one, vec![sheet("a"), sheet("c")], worker, 3), Offered::Yes);
+    assert_eq!(names(&tables, one), Some(vec![text!("a"), text!("c"), text!("peer")]));
+    assert_eq!(names(&tables, two), Some(vec![text!("stay")]));
+
+    assert_eq!(tables.replace(one, vec![sheet("peer")], worker, 8), Offered::Taken);
+    assert_eq!(tables.replace(one, vec![sheet("a"), sheet("c"), sheet("d")], worker, 3), Offered::Full);
+    assert_eq!(tables.replace(one, vec![sheet("bad name")], worker, 8), Offered::BadName);
+    assert_eq!(names(&tables, one), Some(vec![text!("a"), text!("c"), text!("peer")]));
+
+    assert_eq!(tables.replace(one, Vec::new(), worker, 8), Offered::Yes);
+    assert_eq!(names(&tables, one), Some(vec![text!("peer")]));
+    assert_eq!(tables.replace(one, Vec::new(), second, 8), Offered::Yes);
+    assert_eq!(names(&tables, one), None);
+    assert_eq!(names(&tables, two), Some(vec![text!("stay")]));
+
+    assert_eq!(tables.replace(one, vec![sheet("bad name")], worker, 8), Offered::BadName);
+    assert_eq!(names(&tables, one), None);
+
     Ok(())
 }

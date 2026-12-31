@@ -10,7 +10,7 @@ mod tests;
 pub use kinds::{CallTool, ListTools, Sheets, Subscribe};
 pub use settings::ToolsSettings;
 
-use crate::{Call, Called, Holder, Offer, Offered, Table, Withdraw};
+use crate::{Call, Called, Holder, Offer, Offered, ReplaceOffer, Table, Withdraw};
 use aethereal_actor::{Answered, Ended, Fault, Held, Level, Reply, Subscribers, Turn, Unanswered, actor};
 use aethereal_data::{Bound, Plain, text};
 use std::collections::BTreeMap;
@@ -73,6 +73,28 @@ impl Tools {
         if offered == Offered::Yes {
             turn.watch(worker);
             self.changed(turn)?;
+        }
+
+        Ok(offered)
+    }
+
+    /// Replaces every tool `worker` holds with `tools`, all or none, when they fit in the table, and sends the set to
+    /// each subscriber once. An empty `tools` withdraws every tool `worker` holds, sending the set only when one was
+    /// held.
+    #[request]
+    fn replace_offer(&mut self, offer: ReplaceOffer, turn: &mut Turn<'_, Self>) -> Result<Offered, Fault> {
+        let ReplaceOffer { tools, worker } = offer;
+        let room = usize::try_from(self.settings.most_tools).unwrap_or(usize::MAX);
+        let held = self.table.len();
+        let is_empty = tools.is_empty();
+        let offered = self.table.replace(tools, worker, room);
+        if offered == Offered::Yes {
+            if !is_empty {
+                turn.watch(worker);
+                self.changed(turn)?;
+            } else if self.table.len() < held {
+                self.changed(turn)?;
+            }
         }
 
         Ok(offered)
