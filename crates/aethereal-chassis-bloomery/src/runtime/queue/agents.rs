@@ -4,7 +4,7 @@
 //! [`StageAgentAction`] commands into durable journal events, links Ready-to-Review patches to their owning agent,
 //! and projects [`AgentView`](aethereal_bloomery_views::AgentView) state onto [`StageAgentSummary`] for `StageBus`.
 
-use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
+use super::{PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
 use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_bloomery_acp::{
     AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
@@ -25,8 +25,8 @@ use aethereal_bloomery_views::{
     AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, ElementSource,
     agent_wire_session_id,
 };
-use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called};
+use aethereal_data::{Str, text};
+use aethereal_tools::Called;
 
 /// Default ACP profile used when a caller omits `profile`.
 const DEFAULT_PROFILE: &str = "agy";
@@ -37,15 +37,9 @@ const DEFAULT_TRANSCRIPT_LIMIT: u32 = 40;
 /// Handles Main's `spawn_agent` tool call: validates config, creates a branch-backed agent, and queues [`AgentCreated`].
 pub fn handle_spawn_agent(
     bridge: &mut QueueBridge,
-    call: &Call,
+    request: &SpawnAgent,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SpawnAgent>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `spawn_agent`: {fault}")))),
-    };
-
     let title = request.title.as_str().trim();
     let prompt = request.prompt.as_str().trim();
     if title.is_empty() || prompt.is_empty() {
@@ -127,16 +121,7 @@ pub fn handle_spawn_agent(
 }
 
 /// Handles Main's `list_agents` tool call using the folded [`AgentView`] plus live worker step previews.
-pub fn handle_list_agents(
-    bridge: &QueueBridge,
-    call: &Call,
-    turn: &mut Turn<'_, QueueBridge>,
-) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<ListAgents>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `list_agents`: {fault}")))),
-    };
+pub fn handle_list_agents(bridge: &QueueBridge, request: &ListAgents) -> AgentSnapshotList {
     let include_archived = request.include_archived.unwrap_or(false);
     let roster = bridge.agent_view.roster(bridge.active_lru_cap(), false);
     let agents = roster
@@ -170,41 +155,30 @@ pub fn handle_list_agents(
             }
         })
         .collect();
-    let bytes = to_bytes(&AgentSnapshotList { agents })?;
-    Ok(Reply::Now(Called::output(turn, bytes)))
+    AgentSnapshotList { agents }
 }
 
 /// Handles Main's `read_agent_transcript` tool call from [`AgentView`]'s append-only timeline.
 pub fn handle_read_agent_transcript(
     bridge: &QueueBridge,
-    call: &Call,
-    turn: &mut Turn<'_, QueueBridge>,
-) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<ReadAgentTranscript>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("the input of `read_agent_transcript`: {fault}"))));
-        }
-    };
+    request: &ReadAgentTranscript,
+) -> Result<AgentTranscript, Str> {
     let Some(agent_id) = u32::try_from(request.agent_id).ok().map(AgentId::new) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
+        return Err(text!("unknown agent_id `{}`", request.agent_id));
     };
     let Some(detail) = bridge.agent_view.detail(agent_id, 0) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
+        return Err(text!("unknown agent_id `{}`", request.agent_id));
     };
     let limit = request.limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
     let (newest, omitted) = newest_before(detail.timeline, request.before, limit);
-    let transcript = AgentTranscript {
+    Ok(AgentTranscript {
         agent_id: u64::from(detail.summary.agent_id.raw()),
         title: detail.summary.title,
         branch: detail.summary.branch.to_ref_name(),
         phase: Str::from_static(detail.summary.phase.as_str()),
         items: newest.into_iter().map(format_timeline_entry).collect(),
         omitted,
-    };
-    let bytes = to_bytes(&transcript)?;
-    Ok(Reply::Now(Called::output(turn, bytes)))
+    })
 }
 
 /// Handles one UI-initiated [`StageAgentAction`] by queuing its durable journal event on `QueueBridge`.

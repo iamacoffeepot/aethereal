@@ -29,11 +29,11 @@ pub use sabi::AttentionVerdictRecorded;
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
 use artifacts::SabiOutputSlot;
 use diff::FileDiffLoader;
-use review::ReviewCardStore;
+use review::{REVIEW_CARD_INPUT_BYTES, ReviewCardStore};
 use sabi::SabiEvaluator;
 
 use aethereal_acp::{Acp, ListProfiles, ProfileList};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Follower, GetHead, HeadIs, HeadRef, Journal, Listen,
@@ -41,8 +41,8 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
-    AgentSpawned, CheckSteeringCadence, DeployPin, EnqueuePatch, EvaluateBuildSteering, ListAgents,
-    ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
+    AgentSnapshotList, AgentSpawned, AgentTranscript, CheckSteeringCadence, DeployPin, EnqueuePatch,
+    EvaluateBuildSteering, ListAgents, ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
@@ -55,8 +55,8 @@ use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchView, StagePinned,
 };
-use aethereal_data::{Bound, Budget, Ephemeral, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
+use aethereal_data::{Bound, Ephemeral, Plain, Str, text};
+use aethereal_tools::{Called, Sheets, Tools, tools};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
@@ -340,6 +340,7 @@ pub struct QueueBridge {
     pub bound_session_stages: BTreeMap<SessionId, SessionStage>,
 }
 
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Acp, AcpSessions, Journal, Reactors, StageBus, Tools))]
 impl QueueBridge {
     fn begin(_: QueueBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -375,69 +376,65 @@ impl QueueBridge {
         })
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        match call.tool.as_str() {
-            name if name == <CheckSteeringCadence as ToolSpec>::NAME => {
-                let cadence = self.sabi.steering_cadence();
-                let checked = SteeringCadenceChecked {
-                    cadence: Str::from_static(cadence.as_str()),
-                    per_edit: cadence == SteeringCadence::PerEdit,
-                };
-                let bytes = to_bytes(&checked)?;
-                Ok(Reply::Now(Called::output(turn, bytes)))
-            }
-            name if name == <EvaluateBuildSteering as ToolSpec>::NAME => {
-                let input = turn.read(&call.input);
-                let request = match from_bytes::<EvaluateBuildSteering>(input, &mut Budget::new(INPUT_BYTES)) {
-                    Ok(request) => request,
-                    Err(fault) => {
-                        return Ok(Reply::Now(Called::Refused(text!(
-                            "the input of `evaluate_build_steering`: {fault}"
-                        ))));
-                    }
-                };
-                let id = self.next_call;
-                self.next_call = self.next_call.saturating_add(1);
-                let (held, later) = turn.hold();
-                let build = request.build;
-                self.begin_build_artifact_load(
-                    id,
-                    build,
-                    PendingEnqueue::LoadingSteerArtifacts { held, request },
-                    turn,
-                )?;
-                Ok(Reply::Later(later))
-            }
-            name if name == <EnqueuePatch as ToolSpec>::NAME => {
-                let input = turn.read(&call.input);
-                let request = match from_bytes::<EnqueuePatch>(input, &mut Budget::new(INPUT_BYTES)) {
-                    Ok(request) => request,
-                    Err(fault) => {
-                        return Ok(Reply::Now(Called::Refused(text!("the input of `enqueue_patch`: {fault}"))));
-                    }
-                };
-                let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
-                    return Ok(Reply::Now(Called::Refused(text!("the engine had no room to hold the branch query"))));
-                };
-                let id = self.next_call;
-                self.next_call = self.next_call.saturating_add(1);
-                turn.to(path::<Reactors>(()))
-                    .ask(&QueryView { view: BranchView::NAME, query }, &ViewCheck::Branches { call: id })?;
-                let (held, later) = turn.hold();
-                self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
-                Ok(Reply::Later(later))
-            }
-            name if name == <SpawnAgent as ToolSpec>::NAME => agents::handle_spawn_agent(self, &call, turn),
-            name if name == <ListAgents as ToolSpec>::NAME => agents::handle_list_agents(self, &call, turn),
-            name if name == <ReadAgentTranscript as ToolSpec>::NAME => {
-                agents::handle_read_agent_transcript(self, &call, turn)
-            }
-            name if name == <AttachReviewCard as ToolSpec>::NAME => {
-                review::handle_attach_review_card(self, &call, turn)
-            }
-            _ => Ok(Reply::Now(Called::Refused(text!("QueueBridge has no tool named `{}`", call.tool)))),
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn enqueue_patch(&mut self, request: EnqueuePatch, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
+            return Ok(Reply::Now(Called::Refused(text!("the engine had no room to hold the branch query"))));
+        };
+        let id = self.alloc_call_id();
+        turn.to(path::<Reactors>(()))
+            .ask(&QueryView { view: BranchView::NAME, query }, &ViewCheck::Branches { call: id })?;
+        let (held, later) = turn.hold();
+        self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
+
+        Ok(Reply::Later(later))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn check_steering_cadence(&self, _: CheckSteeringCadence) -> SteeringCadenceChecked {
+        let cadence = self.sabi.steering_cadence();
+        SteeringCadenceChecked {
+            cadence: Str::from_static(cadence.as_str()),
+            per_edit: cadence == SteeringCadence::PerEdit,
         }
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn evaluate_build_steering(
+        &mut self,
+        request: EvaluateBuildSteering,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let id = self.alloc_call_id();
+        let (held, later) = turn.hold();
+        let build = request.build;
+        self.begin_build_artifact_load(id, build, PendingEnqueue::LoadingSteerArtifacts { held, request }, turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn spawn_agent(&mut self, request: SpawnAgent, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        agents::handle_spawn_agent(self, &request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn list_agents(&self, request: ListAgents) -> AgentSnapshotList {
+        agents::handle_list_agents(self, &request)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn read_agent_transcript(&self, request: ReadAgentTranscript) -> Result<AgentTranscript, Str> {
+        agents::handle_read_agent_transcript(self, &request)
+    }
+
+    #[tool(spec, input_bytes = REVIEW_CARD_INPUT_BYTES)]
+    fn attach_review_card(
+        &mut self,
+        request: AttachReviewCard,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        review::handle_attach_review_card(self, request, turn)
     }
 
     #[tell]
@@ -544,6 +541,12 @@ impl QueueBridge {
         self.runtime_settings.active_lru_cap.clamp(1, 32)
     }
 
+    fn alloc_call_id(&mut self) -> u64 {
+        let id = self.next_call;
+        self.next_call = self.next_call.saturating_add(1);
+        id
+    }
+
     pub fn alloc_agent_id(&mut self) -> AgentId {
         let next_num = self.next_worker_id.max(u64::from(self.agent_view.next_agent_id().raw()));
         let id = AgentId::new(u32::try_from(next_num).unwrap_or(u32::MAX));
@@ -555,23 +558,5 @@ impl QueueBridge {
         let next = self.next_worker_id.max(u64::from(self.agent_view.next_agent_id().raw()));
         self.next_worker_id = next.saturating_add(1);
         next
-    }
-}
-
-impl Tool for QueueBridge {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json_spec::<EnqueuePatch>(),
-            ToolSheet::json_spec::<CheckSteeringCadence>(),
-            ToolSheet::json_spec::<EvaluateBuildSteering>(),
-            ToolSheet::json_spec::<SpawnAgent>(),
-            ToolSheet::json_spec::<ListAgents>(),
-            ToolSheet::json_spec::<ReadAgentTranscript>(),
-            ToolSheet::json_spec::<AttachReviewCard>(),
-        ]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
     }
 }
