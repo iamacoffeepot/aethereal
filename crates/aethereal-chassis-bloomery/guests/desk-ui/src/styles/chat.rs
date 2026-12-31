@@ -22,44 +22,130 @@ aethereal_ui::style! {
         justify_content: Distribute::End,
         align_items: Alignment::Stretch,
     }
-    /// Bottom-anchored wrapper for the concise empty-state onboarding card inside the docked rail.
-    pub empty_state_wrap {
+    /// Bottom-anchored borderless scroll container for the unified New agent / empty chat screen above the composer.
+    pub empty_state_wrap(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
+        grow: 0.0,
+        shrink: 1.0,
+        basis: Length::Auto,
+        min_height: Length::Pixels(0.0),
+        max_height: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 16.0, 16.0),
+        gap: gap(0.0, 16.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
+    }
+    /// Header row holding the 26px Hanko blossom and `"New agent"` title + subtitle.
+    pub new_agent_header_row {
+        width: Length::Share(1.0),
+        gap: gap(10.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Stacked title and subtitle column beside the Hanko seal (also used alone for existing 0-message agents).
+    pub new_agent_header_col {
         grow: 1.0,
-        padding: pad(14.0, 14.0, 18.0, 18.0),
-        justify_content: Distribute::End,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 2.0),
         align_items: Alignment::Stretch,
     }
-    /// Concise onboarding card displayed in the docked rail before the first turn.
-    pub empty_state_card(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        radius: 10.0,
-        padding: pad(12.0, 12.0, 11.0, 11.0),
-        gap: gap(0.0, 5.0),
-        background: chrome(theme).drawer_card_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-    }
-    /// Title inside the empty-state onboarding card.
-    pub empty_state_title(theme: WorkbenchTheme) {
+    /// Primary title (`"New agent"` or active agent name) on the empty chat screen.
+    pub new_agent_title(theme: WorkbenchTheme) {
         font: Font::Sans,
-        font_size: 12.5,
+        font_size: 15.0,
         colour: chrome(theme).ink_primary,
         text_flow: Flow::Wraps,
     }
-    /// Body copy inside the empty-state onboarding card.
-    pub empty_state_body(theme: WorkbenchTheme) {
+    /// Subtitle (`"in {project} · works on its own branch"` or branch line) beneath `new_agent_title`.
+    pub new_agent_subtitle(theme: WorkbenchTheme) {
         font: Font::Sans,
         font_size: 11.5,
         colour: chrome(theme).ink_secondary,
         text_flow: Flow::Wraps,
     }
-    /// Monospace shortcut footer inside the empty-state onboarding card.
-    pub empty_state_hint(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
+    /// Section container for `"Start as"` and `"Continue"` lists on the unified New agent screen.
+    pub new_agent_section {
+        width: Length::Share(1.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Quiet sentence-case caption (`"Start as"`, `"Continue"`) above each empty-chat list.
+    pub new_agent_section_caption(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 10.5,
         colour: chrome(theme).ink_muted,
-        padding: pad(0.0, 0.0, 3.0, 0.0),
-        text_flow: Flow::Wraps,
+        padding: pad(8.0, 8.0, 0.0, 2.0),
+        text_flow: Flow::Unbroken,
+    }
+    /// Borderless 32px archetype selection row (`row_selected` / `row_selected_hover` / `row_hover`).
+    pub new_agent_archetype_row(theme: WorkbenchTheme, selected: bool) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(32.0),
+        radius: 5.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(8.0, 0.0),
+        background: if selected { palette.row_selected } else { Colour::CLEAR },
+        hover_background: if selected { palette.row_selected_hover } else { palette.row_hover },
+        press_background: if selected { palette.row_selected_hover } else { palette.row_hover },
+        border: Border { width: 0.0, colour: Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Archetype display name inside `new_agent_archetype_row` (Sans 12 `ink_primary`).
+    pub new_agent_archetype_name(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+    /// Ellipsized archetype description inside `new_agent_archetype_row` (Sans 11 `ink_muted`).
+    pub new_agent_archetype_desc(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Borderless 28px recent-agent shortcut row inside `"Continue"` (`row_hover`).
+    pub new_agent_continue_row(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(28.0),
+        radius: 5.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        background: Colour::CLEAR,
+        hover_background: palette.row_hover,
+        press_background: palette.row_selected,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Agent title inside `new_agent_continue_row`.
+    pub new_agent_continue_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Quiet status label on the trailing edge of `new_agent_continue_row`.
+    pub new_agent_continue_status(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
     }
     /// Virtualized vertical scroll column sized to its bubbles (anchored at the bottom of `chat_zone`
     /// so messages fill upward from the composer) and bounded by `chat_zone` on docked stages or

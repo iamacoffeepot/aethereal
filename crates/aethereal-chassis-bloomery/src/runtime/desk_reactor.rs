@@ -2883,4 +2883,25 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
         !sys.contains("project-4") && !sys.contains("stage-4") && !sys.contains("Active project"),
         "SessionOpened.system must NOT inject project folder names: {sys}"
     );
+    for required in [
+        "#[agent]",
+        "codeBranch",
+        "on_message",
+        "on_tick",
+        "on_build_event",
+        "#[tool]",
+        "hot-swap",
+        "list_agents",
+        "describe_agent",
+        "call_agent_tool",
+        "send_mail",
+        "spawn_agent",
+        "Inbox",
+        "Patch",
+    ] {
+        assert!(
+            sys.contains(required),
+            "SessionOpened.system must include self-editing & colony guidance `{required}`: {sys}"
+        );
+    }
 }

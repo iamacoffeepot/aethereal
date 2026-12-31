@@ -218,8 +218,8 @@ aethereal_ui::style! {
     /// Popup menu panel listing available workspace branches.
     pub file_branch_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(236.0),
-        padding: pad(6.0, 6.0, 6.0, 6.0),
-        gap: gap(0.0, 2.0),
+        padding: pad(4.0, 4.0, 4.0, 4.0),
+        gap: gap(0.0, 1.0),
     }
     /// Compact live search box inside the Files drawer sticky header.
     pub file_search_box(theme: WorkbenchTheme) {

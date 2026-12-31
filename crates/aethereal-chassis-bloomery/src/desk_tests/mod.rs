@@ -22,9 +22,9 @@ use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::styles::{FILE_STAGE_HEADER_HEIGHT_PIXELS, HERO_STAMP};
 use aethereal_bloomery_desk::tool_group::ToolCall;
 use aethereal_bloomery_desk::{
-    Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FilesPaneNode, InboxPaneNode,
-    InboxStageNode, LensStripNode, Placement, ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
-    TitlebarNode, Visibility,
+    Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, FilesPaneNode, InboxPaneNode, InboxStageNode,
+    LensStripNode, Placement, ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
+    Visibility,
 };
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
@@ -152,7 +152,7 @@ fn the_hero_stamp_lays_its_three_silhouettes_over_one_another_at_its_size() -> R
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let state = harness.state(desk)?;
-    let stamp = DeskNode::Titlebar(TitlebarNode::HeroStamp).path();
+    let stamp = DeskNode::chat(ChatPaneNode::NewAgentHeroStamp).path();
     let Some(whole) = state.ui.laid(&stamp) else {
         return Err(Unheard::Program(String::from("the hero stamp was not laid out")));
     };
@@ -286,7 +286,7 @@ fn pin_and_submit(harness: &mut Harness<Bench>) -> Result<Requested<aethereal_to
 
     let desk = desk_of(harness)?;
     click(harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
-    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    let canvas_path = DeskNode::MarkupCanvas.path();
     let Some(entry) = harness.state(desk)?.ui.hit_entry(&canvas_path) else {
         return Err(Unheard::Program(String::from("no hit entry for the markup canvas")));
     };
@@ -828,8 +828,7 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
         (912.0, TITLEBAR_HEIGHT_PIXELS, 1280.0, 720.0)
     );
 
-    // Symmetrical 36px Studio Titlebar: left [HeroStamp] [Projects], right [Prefs] [Panel] before OS controls.
-    let hero = initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::HeroStamp).path()).expect("hero_stamp laid out");
+    // Symmetrical 36px Studio Titlebar: left [Projects], right [Prefs] [Panel] before OS controls (icon-only toggles).
     let projects_sidebar = initial
         .ui
         .laid(&DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())
@@ -840,10 +839,6 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     let win_close =
         initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinCloseBtn).path()).expect("win_close_btn laid out");
     assert!(
-        hero.rect.max.x <= projects_sidebar.rect.min.x,
-        "HeroStamp precedes left Projects button: {hero:?} vs {projects_sidebar:?}"
-    );
-    assert!(
         projects_sidebar.rect.max.x < prefs.rect.min.x,
         "Projects button sits on the left while Prefs stays on the right: {projects_sidebar:?} vs {prefs:?}"
     );
@@ -853,7 +848,6 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     );
     assert!(right_panel.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
     for ctrl in [
-        DeskNode::Titlebar(TitlebarNode::HeroStamp),
         DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn),
         DeskNode::Titlebar(TitlebarNode::PrefsBtn),
         DeskNode::Titlebar(TitlebarNode::RightPanelBtn),
@@ -1329,53 +1323,25 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         "built-in Void/General project row is retired"
     );
 
-    // Archive Particle Sandbox (index 1), expand Archived (1), and restore it cleanly.
-    let archive_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+    // Delete Particle Sandbox (index 1) via 2-choice Delete Project confirmation modal.
+    let delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(3))
-        .child(Segment::Place(0));
-    click(&mut harness, &archive_sandbox)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
-    assert_eq!(harness.state(desk)?.archived_stages()[0], aethereal_bloomery_stage::ProjectId::new(2));
-
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle).path())?;
-    run(&mut harness, 2);
-    let restore_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(2));
-    click(&mut harness, &restore_sandbox)?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.archived_stages().is_empty(), "restored sandbox from archived list");
-
-    // Re-archive sandbox, soft-delete it via the × button, then recover it with `/restore-project sandbox`.
-    click(&mut harness, &archive_sandbox)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle).path())?;
-    run(&mut harness, 2);
-    let delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &delete_sandbox)?;
     run(&mut harness, 2);
-    let confirm_delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(4));
-    click(&mut harness, &confirm_delete_sandbox)?;
+    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash opens 2-choice Delete Project modal");
+    click(&mut harness, &DeskNode::DeleteProjectWithContentsBtn.path())?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.archived_stages().is_empty(), "soft-deleted project removed from archived list");
+    assert_eq!(harness.state(desk)?.deleted_stages().len(), 1);
+    assert_eq!(harness.state(desk)?.deleted_stages()[0], aethereal_bloomery_stage::ProjectId::new(2));
+
+    // Recover the deleted project cleanly with `/restore-project 2`.
+    assert!(harness.state(desk)?.archived_stages().is_empty(), "deleted project is not in archived list");
     assert_eq!(harness.state(desk)?.deleted_stages(), &[aethereal_bloomery_stage::ProjectId::new(2)]);
 
     open_desk_chat(&mut harness)?;
@@ -1405,8 +1371,10 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Switch to Void via the titlebar Blossom Home button, then open a chat session to verify docked composer layout.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
+    // Switch to Void via StageBus, then open a chat session to verify docked composer layout.
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     open_desk_chat(&mut harness)?;
     let void_state = harness.state(desk)?;
@@ -1457,25 +1425,14 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         blank_state.ui.laid(&DeskNode::app_stage(AppStageNode::PauseBtn).path()).is_none(),
         "no transport pause on blank stage"
     );
-    // While Projects Sidebar is open, blank stage canvas is pushed cleanly right by PROJECTS_SIDEBAR_WIDTH_PIXELS (248px).
-    let pushed_canvas =
-        blank_state.ui.laid(&DeskNode::EmptyWorkspaceCanvas.path()).expect("transparent blank stage well laid out");
-    assert_eq!(
-        (pushed_canvas.rect.min.x, pushed_canvas.rect.min.y, pushed_canvas.rect.width(), pushed_canvas.rect.height()),
-        (248.0, 70.0, 664.0, 650.0)
-    );
+    // While Projects Sidebar is open, blank stage well shows transparent Void backdrop cutout pushed right by 248px.
+    assert!(!blank_state.has_stage_well_overlay(), "blank project renders live Void backdrop without opaque card");
+    assert_eq!(blank_state.computed_stage_rect(), Some(StageRect { x: 248.0, y: 70.0, width: 664.0, height: 650.0 }));
     // Closing Projects Sidebar expands blank stage well back to x = 0.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     let full_blank_state = harness.state(desk)?;
-    let canvas = full_blank_state
-        .ui
-        .laid(&DeskNode::EmptyWorkspaceCanvas.path())
-        .expect("transparent blank stage well laid out");
-    assert_eq!(
-        (canvas.rect.min.x, canvas.rect.min.y, canvas.rect.width(), canvas.rect.height()),
-        (0.0, 70.0, 912.0, 650.0)
-    );
+    assert!(!full_blank_state.has_stage_well_overlay());
     assert_eq!(
         full_blank_state.computed_stage_rect(),
         Some(StageRect { x: 0.0, y: 70.0, width: 912.0, height: 650.0 })
@@ -1507,7 +1464,7 @@ fn click_to_play_inside_stage_well_unfocuses_prompt_and_unpauses_stage() -> Resu
     assert!(harness.state(desk)?.active_stage_paused());
     assert_eq!(harness.state(desk)?.ui.table().focus(), &Focus::On(DeskNode::composer(ComposerNode::Prompt).path()));
 
-    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    let canvas_path = DeskNode::MarkupCanvas.path();
     let Some(entry) = harness.state(desk)?.ui.hit_entry(&canvas_path) else {
         return Err(Unheard::Program(String::from("MarkupCanvas did not register a Pointer::Presses hit entry")));
     };
@@ -1646,7 +1603,7 @@ fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), 
     report_demo_stages(&mut harness)?;
     open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
-    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    let canvas_path = DeskNode::MarkupCanvas.path();
 
     for (x, y) in [(120.0, 200.0), (260.0, 340.0)] {
         click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
@@ -1697,7 +1654,7 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentNewBtn).path())?;
     run(&mut harness, 2);
     let window = window_of(&mut harness)?;
-    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    let canvas_path = DeskNode::MarkupCanvas.path();
 
     click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
     run(&mut harness, 2);
@@ -1830,7 +1787,9 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "project-3");
 
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "void");
 
@@ -2165,10 +2124,12 @@ fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> 
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.queue_open());
 
-    // 3. BrandHomeBtn returns to Void and unified Right Panel has full height (>= 200px)!
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
+    // 3. Switching to Void keeps unified Right Panel at full height (>= 200px)!
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.is_on_void(), "BrandHomeBtn switches to Void/Home");
+    assert!(harness.state(desk)?.is_on_void(), "StageBus switches to Void/Home");
     let void_panel = harness
         .state(desk)?
         .ui
@@ -2988,11 +2949,19 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         assert!(!fourth_presents.is_empty(), "30 Hz uniform upload must trigger a GPU frame present");
     }
 
-    // Create and focus a blank project (opaque Empty Workspace canvas) -> VoidBackdrop pauses completely.
+    // Create a blank project (empty center shows live VoidBackdrop) -> stays visible; opening an overlay stage occludes it!
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
     let _ = pump_step(&mut harness, step_120hz);
     let _ = pump_step(&mut harness, step_120hz);
-    assert!(!harness.state(void)?.is_visible(), "opaque project workspace must pause VoidBackdrop");
+    assert!(harness.state(void)?.is_visible(), "blank project with 0 open tabs keeps live VoidBackdrop visible");
+
+    // Open an opaque overlay tab (Inbox stage) -> VoidBackdrop pauses completely.
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
+    click(&mut harness, &DeskNode::inbox(InboxPaneNode::InboxOpenStageBtn).path())?;
+    let _ = pump_step(&mut harness, step_120hz);
+    let _ = pump_step(&mut harness, step_120hz);
+    assert!(!harness.state(void)?.is_visible(), "opaque overlay tab must pause VoidBackdrop");
 
     let paused_at = harness.state(void)?.last_uniform_nanos();
     // Settle one frame for the occlusion transition, then verify 8 subsequent idle ticks do zero work.
@@ -3009,8 +2978,9 @@ fn void_backdrop_paces_ambient_ticks_at_30hz_and_pauses_when_occluded() -> Resul
         }
     }
 
-    // Return to Void via BrandHomeBtn -> resumes VoidBackdrop immediately.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
+    // Return to Void via StageBus -> resumes VoidBackdrop immediately.
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     let _ = pump_step(&mut harness, step_120hz);
     assert!(harness.state(void)?.is_visible(), "returning to Void lens must resume VoidBackdrop");
     let _ = pump_step(&mut harness, Duration::from_nanos(AMBIENT_STEP_NANOS));
@@ -3236,8 +3206,8 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         .expect("restored project-2 must appear in ProjectsSidebar");
     assert_eq!(restored_item.title.as_str(), "Amber Kitsune");
 
-    // Archive `stage-1` (index 0 in ProjectsSidebar — no built-in Void/General row).
-    let archive_stage1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+    // Delete `stage-1` with contents (index 0 in ProjectsSidebar — no built-in Void/General row).
+    let delete_stage1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
@@ -3245,18 +3215,25 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
-    click(&mut harness, &archive_stage1)?;
+    click(&mut harness, &delete_stage1)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.delete_project_modal_open());
+    click(&mut harness, &DeskNode::DeleteProjectWithContentsBtn.path())?;
     run(&mut harness, 3);
 
-    let after_archive = harness.state(desk)?;
-    assert!(after_archive.is_stage_archived(StageId::Project(ProjectId::new(1))));
-    let old_agent = after_archive
+    let after_delete = harness.state(desk)?;
+    assert!(after_delete.is_stage_deleted(StageId::Project(ProjectId::new(1))));
+    let old_agent = after_delete
         .stage_hub()
         .agents
         .iter()
         .find(|a| a.id == AgentId::new(7))
         .expect("archived agent kept in roster");
-    assert_eq!(old_agent.roster, StageAgentRoster::Archived, "archiving stage-1 must also archive its project agent");
+    assert_eq!(
+        old_agent.roster,
+        StageAgentRoster::Archived,
+        "deleting stage-1 with contents must archive its project agent"
+    );
 
     // Create a new blank project -> allocates `stage-3` (above stage-1 & stage-2), codename `"Paper Crane"`, clean Draft!
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
@@ -3335,7 +3312,7 @@ fn draft_first_send_forwards_xray_pins_before_clearing_markup() -> Result<(), Un
 
 #[test]
 fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
-    use aethereal_bloomery_desk::{DrawerTab, FilesPaneNode, StageLens};
+    use aethereal_bloomery_desk::{DrawerTab, StageLens};
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -3350,37 +3327,26 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         assert_eq!(project.show_divider_after, project.id.is_void(), "Void gets hairline divider below it");
     }
 
-    // 3. Create a new blank project -> auto-switches Right Panel to Chat, renders EmptyWorkspaceCard,
-    //    and scopes Files empty (never leaking host branches).
+    // 3. Create a new blank project -> auto-switches Right Panel to Chat, reveals live Void backdrop with 0 tabs,
+    //    and creates immediately with default generated name (no auto-inline rename).
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
     run(&mut harness, 3);
     {
         let state = harness.state(desk)?;
         assert_eq!(state.drawer_tab, DrawerTab::Chat, "+ New Project must auto-switch Right Panel to Chat");
         assert!(state.active_stage_is_blank(), "new project must be blank");
-        assert!(state.show_empty_workspace_card(), "new project shows calm Empty Workspace card with 0 tabs");
+        assert!(!state.has_stage_well_overlay(), "new project shows live Void backdrop with 0 tabs");
         assert!(!state.has_any_instanced_lens_tab(), "new project starts with 0 center tabs");
-        assert!(state.files_project_is_empty(), "blank project Files pane must show scoped empty state");
-        assert!(!state.show_git_remote_section(), "blank project hides Git remote section until files exist");
+        assert!(
+            state.active_project_items().iter().all(|p| !p.renaming),
+            "Projects + creates immediately without auto-entering inline rename"
+        );
     }
 
-    // Confirm the auto-focused inline rename bar on the new project while it has focus.
-    type_text(&mut harness, "Draft Notes")?;
-    enter(&mut harness)?;
-    run(&mut harness, 2);
-
-    // Open Files tab on the blank project to verify clean empty state.
-    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
-    run(&mut harness, 2);
-    assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::files(FilesPaneNode::FilesEmptyProjectCard).path()).is_some(),
-        "Blank project Files pane must render FilesEmptyProjectCard",
-    );
-
-    // 4. Archive the active blank project -> 1-click Undo toast restores it immediately.
+    // 4. Delete the active blank project via the 2-choice Delete Project modal.
     let blank_index = harness.state(desk)?.active_project_items().len() - 1;
     let blank_id = harness.state(desk)?.active_stage_id();
-    let archive_blank = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+    let delete_blank = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(blank_index as u64)))
         .child(Segment::Place(0))
@@ -3388,15 +3354,12 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
-    click(&mut harness, &archive_blank)?;
+    click(&mut harness, &delete_blank)?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.is_stage_archived(blank_id), "project archived on click");
-    assert!(harness.state(desk)?.has_archive_undo_toast(), "archiving shows 1-click Undo toast");
-
-    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ArchiveUndoBtn).path())?;
+    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash button opens Delete Project modal");
+    click(&mut harness, &DeskNode::DeleteProjectWithContentsBtn.path())?;
     run(&mut harness, 2);
-    assert!(!harness.state(desk)?.is_stage_archived(blank_id), "Undo restores archived project");
-    assert!(!harness.state(desk)?.has_archive_undo_toast(), "Undo dismisses toast");
+    assert!(harness.state(desk)?.is_stage_deleted(blank_id), "Delete with contents removes blank project");
 
     Ok(())
 }
@@ -3420,7 +3383,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         assert_eq!(void_state.active_lens(), StageLens::Empty);
         assert!(!void_state.has_any_instanced_lens_tab());
         assert!(!void_state.show_app_stage_header());
-        assert!(!void_state.show_empty_workspace_canvas());
+        assert!(!void_state.has_stage_well_overlay());
     }
 
     // 2. Bringing a playable project stage online auto-opens its closable App tab with the 42px contextual header bar.
@@ -3473,8 +3436,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         invariants::assert_clean_audit(&report, &format!("AppStage 42px header ({name})"));
     }
 
-    // 4. Closing the App tab via `×` pauses the hidden app, removes the tab, and reveals the calm Empty Workspace card
-    //    with `Open Files` and `Open Pong` quick actions.
+    // 4. Closing the App tab via `×` pauses the hidden app, removes the tab, and reveals the live Void backdrop directly.
     click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensAppCloseBtn).path())?;
     run(&mut harness, 2);
     {
@@ -3483,25 +3445,11 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         assert!(!empty.has_open_app_tab());
         assert!(!empty.has_any_instanced_lens_tab());
         assert!(!empty.show_app_stage_header());
-        assert!(empty.show_empty_workspace_canvas());
+        assert!(!empty.has_stage_well_overlay(), "empty project center shows live Void backdrop directly");
         assert!(empty.active_stage_paused(), "closing a runnable App tab pauses the hidden stage");
-        assert!(
-            empty
-                .ui
-                .laid(&DeskNode::EmptyWorkspaceCard(EmptyWorkspaceCardNode::EmptyWorkspaceOpenFilesBtn).path())
-                .is_some(),
-            "Empty Workspace shows quiet Open Files button"
-        );
-        assert!(
-            empty
-                .ui
-                .laid(&DeskNode::EmptyWorkspaceCard(EmptyWorkspaceCardNode::EmptyWorkspaceOpenAppBtn).path())
-                .is_some(),
-            "Empty Workspace offers 1-click reopen for a project with a playable app"
-        );
     }
 
-    // 5. Strict 4-theme audit of the calm Empty Workspace card.
+    // 5. Strict 4-theme audit with empty center showing live Void backdrop.
     for (name, theme_btn) in themes {
         click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
         run(&mut harness, 2);
@@ -3510,11 +3458,31 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         click(&mut harness, &DeskNode::SettingsModal(SettingsModalNode::SettingsCloseBtn).path())?;
         run(&mut harness, 2);
         let report = harness.state(desk)?.ui.inspect(&InspectScreen::default());
-        invariants::assert_clean_audit(&report, &format!("EmptyWorkspaceCard ({name})"));
+        invariants::assert_clean_audit(&report, &format!("EmptyCenterVoidBackdrop ({name})"));
     }
 
-    // 6. Clicking `Open Pong` on the Empty Workspace card reopens the closable App tab cleanly.
-    click(&mut harness, &DeskNode::EmptyWorkspaceCard(EmptyWorkspaceCardNode::EmptyWorkspaceOpenAppBtn).path())?;
+    // 6. Expanding Pong (if collapsed) and clicking its App stage child reopens the closable App tab cleanly.
+    if !harness.state(desk)?.active_project_items()[0].expanded {
+        let pong_chevron = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+            .path()
+            .child(Segment::Item(aethereal_ui::ItemKey::new(0)))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0));
+        click(&mut harness, &pong_chevron)?;
+        run(&mut harness, 2);
+    }
+    let pong_children = harness.state(desk)?.colony_children_for(StageId::Project(ProjectId::new(1)), 0);
+    let app_child = pong_children.iter().find(|c| c.is_stage).expect("Pong stage child listed");
+    let app_child_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(aethereal_ui::ItemKey::new(0)))
+        .child(Segment::Place(2))
+        .child(Segment::Item(aethereal_ui::ItemKey::new(app_child.key)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(4));
+    click(&mut harness, &app_child_btn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
     assert!(harness.state(desk)?.has_open_app_tab());

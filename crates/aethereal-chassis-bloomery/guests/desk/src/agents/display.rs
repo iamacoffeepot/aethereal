@@ -5,7 +5,7 @@ use crate::desk_state::{ActiveAgent, AgentConnectionNotice, DraftAgentTab};
 use crate::items::{ActiveAgentCardItem, AgentStageTimelineItem, StageLens};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
-    StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageThoughtLevel,
+    StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentSummary, StageThoughtLevel,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -57,60 +57,6 @@ impl Desk {
             self.working_dot_colour()
         } else {
             styles::chrome(self.theme).ink_muted
-        }
-    }
-
-    /// Empty-state card heading tailored to the active agent, Draft tab, or unselected empty state.
-    #[must_use]
-    pub fn empty_state_title_label(&self) -> Str {
-        if self.active_agent.is_none() {
-            return Str::from_static("Select or create an agent");
-        }
-        if let Some(draft) = self.active_draft_tab() {
-            return draft.title.clone();
-        }
-        self.active_agent_summary()
-            .map_or_else(|| Str::from_static("Select or create an agent"), |agent| agent.title.clone())
-    }
-
-    /// Empty-state card description tailored to the active agent, Draft tab, or unselected empty state.
-    #[must_use]
-    pub fn empty_state_body_label(&self) -> Str {
-        if self.active_agent.is_none() {
-            return Str::from_static(
-                "Create a Project or Agent from the Projects sidebar, or pick an existing agent from the switcher above.",
-            );
-        }
-        if self.active_agent.is_draft() {
-            return Str::from_static(
-                "Draft tab — no branch or session initialized yet. Pick provider, model, and effort below, or start typing.",
-            );
-        }
-        self.active_agent_summary().map_or_else(
-            || {
-                Str::from_static(
-                    "Click the stage to play directly, sketch or pin elements on screen, or message an agent on its own branch.",
-                )
-            },
-            |agent| {
-                let scope = match agent.scope {
-                    StageAgentScope::General => Str::from_static("top level"),
-                    StageAgentScope::Project(project) => text!("{project}"),
-                };
-                text!("Isolated agent on {} ({scope}). Changes queue into Inbox.", agent.branch)
-            },
-        )
-    }
-
-    /// Empty-state card shortcut hint tailored to active agent vs unselected state.
-    #[must_use]
-    pub fn empty_state_hint_label(&self) -> Str {
-        if self.active_agent.is_none() {
-            Str::from_static("Projects + creates a Project · Per-project + spawns an Agent or Stage")
-        } else if self.active_agent.is_main() {
-            Str::from_static("F1 Play Mode · Alt X-Ray · /compact · /state <name>")
-        } else {
-            Str::from_static("/compact · /hibernate · Patches route to Inbox")
         }
     }
 

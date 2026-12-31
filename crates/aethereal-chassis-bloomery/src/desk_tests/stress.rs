@@ -1123,7 +1123,8 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     run(&mut harness, 3);
 
     // 1. Switch to Void -> no phantom Main chat. Switch to Pong (index 0) -> selects Pong's project agent!
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::None, "no phantom Main agent on empty workspace");
     assert!(!harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
@@ -1178,7 +1179,8 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     run(&mut harness, 2);
     assert!(harness.state(desk)?.chat_items().iter().any(|item| item.is_tools), "live tool call rendered on Agent 10");
 
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::None);
     super::click(&mut harness, &pong_btn)?;

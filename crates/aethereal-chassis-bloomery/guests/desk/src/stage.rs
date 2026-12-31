@@ -3,8 +3,8 @@
 use crate::Desk;
 use crate::desk_state::ProjectRenameState;
 use crate::items::{
-    AppActionItem, ArchivedProjectItem, DrawerTab, ProjectSidebarItem, RailSide, RecordedFrame, StageLens,
-    format_activity_counts, stage_display_name,
+    AppActionItem, ArchivedProjectItem, ProjectSidebarItem, RailSide, RecordedFrame, StageLens, format_activity_counts,
+    stage_display_name,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
@@ -38,13 +38,13 @@ impl Desk {
 
     #[must_use]
     pub fn has_stage_well_overlay(&self) -> bool {
-        self.show_empty_workspace_canvas() || self.has_open_overlay_tab()
+        self.has_open_overlay_tab()
     }
 
     #[must_use]
     pub fn listen_stage_click(&self) -> bool {
         self.state.visibility() == Visibility::Open
-            && (!self.is_on_void() || self.is_standalone_stage_tab_active())
+            && (self.active_lens == StageLens::App || self.is_standalone_stage_tab_active())
             && !self.has_stage_well_overlay()
     }
 
@@ -111,61 +111,6 @@ impl Desk {
     #[must_use]
     pub fn active_stage_is_unmounted(&self) -> bool {
         !self.is_on_void() && self.active_stage_state().is_none()
-    }
-
-    /// Whether the center well renders the calm opaque Empty Workspace surface (any user project with 0 active tabs,
-    /// or an unmounted/failed project when not viewing another center tab).
-    #[must_use]
-    pub fn show_empty_workspace_canvas(&self) -> bool {
-        !self.is_on_void() && self.active_lens == StageLens::Empty
-    }
-
-    /// Whether the centered Empty Workspace card is visible inside the empty workspace surface.
-    #[must_use]
-    pub fn show_empty_workspace_card(&self) -> bool {
-        self.show_empty_workspace_canvas()
-    }
-
-    /// Calm opaque workspace backdrop separating empty projects (or closed app tabs) from Void's ASCII ocean.
-    #[must_use]
-    pub fn empty_workspace_backdrop_colour(&self) -> Colour {
-        styles::chrome(self.theme).sidebar_bg
-    }
-
-    /// Primary heading displayed inside the centered Empty Workspace card.
-    #[must_use]
-    pub fn empty_workspace_title(&self) -> Str {
-        if self.active_stage_is_upgrade_failed() {
-            return text!("{} is out of date", self.active_stage_title());
-        }
-        if self.active_stage_is_unmounted() {
-            return text!("Rebuilding {}", self.active_stage_title());
-        }
-        self.active_stage_title()
-    }
-
-    /// Secondary guidance text displayed inside the centered Empty Workspace card.
-    #[must_use]
-    pub fn empty_workspace_subtitle(&self) -> &'static str {
-        if self.active_stage_is_upgrade_failed() {
-            return "Automatic rebuild failed — ask Chat to port and rebuild this project.";
-        }
-        if self.active_stage_is_unmounted() {
-            return "Preparing workspace — follow progress in Chat.";
-        }
-        "Open a file from Files, or start a conversation in Chat."
-    }
-
-    /// Whether the Empty Workspace card offers a 1-click button to reopen this project's runnable App tab.
-    #[must_use]
-    pub fn show_empty_workspace_run_btn(&self) -> bool {
-        self.is_on_playable_stage()
-    }
-
-    /// Label on the 1-click runnable App reopen button inside the Empty Workspace card.
-    #[must_use]
-    pub fn empty_workspace_run_label(&self) -> Str {
-        text!("Open {}", self.active_stage_title())
     }
 
     #[must_use]
@@ -554,17 +499,6 @@ impl Desk {
         Ok(())
     }
 
-    /// Opens the right-side `Files` drawer from the Empty Workspace quick-action button.
-    pub fn open_files_from_empty_workspace(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.drawer_tab = DrawerTab::Files;
-        self.queue_open = false;
-        if !self.right_panel_open() {
-            self.enter_direct_mode(turn)?;
-        }
-        self.request_file_browser_root(turn)?;
-        self.sync_stage_rect(turn)
-    }
-
     /// Dispatches one custom `StageAction` clicked in the runnable App tab's 42px header bar.
     pub fn trigger_active_stage_action(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         if let StageLens::StageTab(tab_id) = self.active_lens {
@@ -703,6 +637,9 @@ impl Desk {
             }
             entries.push((stage, project.codename(), false));
         }
+        if self.has_ungrouped_items() {
+            entries.push((StageId::Void, Str::from_static("General"), true));
+        }
         entries
     }
 
@@ -804,17 +741,18 @@ impl Desk {
                 };
                 let can_archive = !id.is_void() && !is_rebuilding;
                 let renaming = id.project().is_some_and(|p| self.drawer_cache.project_rename.is_editing_project(p));
-                let show_divider_after = id.is_void();
                 let expanded = self.is_project_expanded(id);
+                let row_selected = !expanded && self.project_has_active_child(id);
                 let attention = self.collapsed_project_attention(id);
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
                     title,
                     active,
+                    row_selected,
                     disabled: is_rebuilding,
                     renaming,
-                    show_divider_after,
+                    show_divider_after: false,
                     can_archive,
                     dot_colour,
                     meta,

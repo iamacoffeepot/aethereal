@@ -404,7 +404,9 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
 
     // 1. Switch to Void via StageBus and open Files -> root tree stays cleanly collapsed (`crates` is NOT auto-expanded).
     let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(aethereal_bloomery_desk::TitlebarNode::BrandHomeBtn))?;
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 3);
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     harness.settle_blocking();
@@ -539,7 +541,8 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File, "closing active tab focuses neighbor file tab");
 
     // 8. Switch back to Void -> Void's Cargo.toml tab is preserved intact!
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(aethereal_bloomery_desk::TitlebarNode::BrandHomeBtn))?;
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 1, "Void's open file tab must be restored");
     assert_eq!(harness.state(desk)?.file_open_path(), Some("Cargo.toml"));
@@ -887,5 +890,54 @@ fn readme_header_narrow_viewports_and_search_line_jump_beyond_400_lines() -> Res
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.file_line_items().len(), 4500);
     assert!(!harness.state(desk)?.file_has_more_lines());
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn files_exposes_all_workspace_branches_from_every_project() -> Result<(), Unheard> {
+    // Catches legacy per-project branch filtering hiding engine/main, engine/deployed, or branch/* heads from
+    // user projects or newly created blank projects.
+    let mut harness = program_with_source_tools(true)?;
+    mount_branch_view(&mut harness)?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    let _ = commit_branch_files(&mut harness, "engine/main", &[("Cargo.toml", "[workspace]\n")])?;
+    let _ = commit_branch_files(&mut harness, "engine/deployed", &[("Cargo.toml", "[workspace]\n")])?;
+    let _ = commit_branch_files(&mut harness, "project/1", &[("src/lib.rs", "pub fn pong() {}\n")])?;
+    let _ = commit_branch_files(&mut harness, "branch/desk-agent-7", &[("src/lib.rs", "pub fn agent() {}\n")])?;
+    wait_for_branch_heads(&mut harness, &["engine/main", "engine/deployed", "project/1", "branch/desk-agent-7"])?;
+    run(&mut harness, 4);
+
+    // On Project 1 (Pong), Files branch list exposes every branch head.
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 4);
+    let project_branches: Vec<String> =
+        harness.state(desk)?.file_branch_items().into_iter().map(|b| String::from(b.name.as_str())).collect();
+    for expected in ["engine/main", "engine/deployed", "project/1", "branch/desk-agent-7"] {
+        assert!(
+            project_branches.iter().any(|name| name == expected),
+            "Project 1 Files must expose `{expected}`, got {project_branches:?}"
+        );
+    }
+
+    // Create a brand-new blank project -> all workspace branches remain accessible in Files.
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
+    run(&mut harness, 4);
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
+    harness.settle_blocking();
+    run(&mut harness, 4);
+    assert!(!harness.state(desk)?.files_project_is_empty(), "blank project sees existing workspace branches");
+    let blank_branches: Vec<String> =
+        harness.state(desk)?.file_branch_items().into_iter().map(|b| String::from(b.name.as_str())).collect();
+    for expected in ["engine/main", "engine/deployed", "project/1", "branch/desk-agent-7"] {
+        assert!(
+            blank_branches.iter().any(|name| name == expected),
+            "blank project Files must expose `{expected}`, got {blank_branches:?}"
+        );
+    }
+
     Ok(())
 }

@@ -155,16 +155,13 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Column {
                         name: file_branch_panel,
                         style: file_branch_panel(self.theme),
-                        Text { style: dropdown_caption(self.theme), "BRANCHES" }
+                        Text { style: dropdown_caption(self.theme), "Branches" }
                         Column {
                             name: file_branch_list,
                             style: dropdown_list,
                             items: self.file_branch_items() as branch key branch.index,
                             Button {
-                                style: agent_dropdown_row(self.theme, branch.active) {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
+                                style: agent_dropdown_row(self.theme, branch.active),
                                 click => self.select_file_branch(branch.index),
                                 Row { style: project_row_inner,
                                     Text { style: agent_dropdown_label(self.theme, branch.active), text: branch.name }

@@ -285,6 +285,7 @@ pub struct DraftAgentTab {
     pub project: StageId,
     pub title: Str,
     pub custom_title: bool,
+    pub archetype: Str,
     pub profile: Str,
     pub model: SessionModelChoice,
     pub effort: EffortLevel,

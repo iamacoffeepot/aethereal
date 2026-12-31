@@ -369,13 +369,14 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
     let opened_failed = harness.state(desk)?;
     assert_eq!(opened_failed.active_stage_id(), StageId::Project(ARCADE_PROJECT));
     assert!(opened_failed.show_stage_upgrade_card(), "Failed project keeps its upgrade notice card visible");
-    assert!(opened_failed.show_empty_workspace_canvas(), "Failed unmounted project shows calm Empty Workspace canvas");
+    assert!(!opened_failed.has_stage_well_overlay(), "Failed unmounted project reveals live Void backdrop");
     assert!(!opened_failed.is_on_playable_stage(), "Unmounted failed project must not act as a playable stage");
-    assert!(opened_failed.empty_workspace_title().as_str().contains("out of date"));
+    assert!(opened_failed.stage_upgrade_card_title().as_str().contains("Out of date"));
     assert_ne!(opened_failed.active_agent, ActiveAgent::Main);
     assert_clean_audit(&inspect(&mut harness, desk)?, "Opened failed-upgrade project stage");
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(StageId::Void))?;
+    run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
     assert_eq!(harness.state(desk)?.active_agent, ActiveAgent::None);
 
@@ -392,7 +393,8 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
         "Porting project must stay active and visible in ProjectsSidebar"
     );
 
-    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(StageId::Void))?;
+    run(&mut harness, 3);
     let back_on_void = harness.state(desk)?;
     assert_eq!(back_on_void.active_stage_id(), StageId::Void);
     assert_eq!(back_on_void.active_agent, ActiveAgent::None);
@@ -439,7 +441,7 @@ fn archiving_or_deleting_a_project_clears_its_failed_upgrade_for_good() -> Resul
     let items = harness.state(desk)?.active_project_items();
     let row = items.iter().find(|item| item.id == StageId::Project(ARCADE_PROJECT)).expect("failed project is listed");
     assert!(row.can_archive, "a project that will not rebuild can be put away");
-    let archive = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+    let delete_trigger = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(row.index)))
         .child(Segment::Place(0))
@@ -447,35 +449,15 @@ fn archiving_or_deleting_a_project_clears_its_failed_upgrade_for_good() -> Resul
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
-    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: archive.format_str() })?;
-    assert_eq!(harness.state(desk)?.archived_stages(), &[ARCADE_PROJECT]);
-    assert_no_upgrade_shown(harness.state(desk)?, "archived");
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: delete_trigger.format_str() })?;
+    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash opens 2-choice Delete Project confirmation");
+    assert!(harness.state(desk)?.deleted_stages().is_empty(), "opening modal does not delete immediately");
+    click_desk_node(&mut harness, desk, DeskNode::DeleteProjectWithContentsBtn)?;
+    assert_eq!(harness.state(desk)?.deleted_stages(), &[ARCADE_PROJECT]);
+    assert_no_upgrade_shown(harness.state(desk)?, "deleted");
 
     harness.tell(bus, &failed)?;
     harness.tell(desk, &failed)?;
-    run(&mut harness, 4);
-    assert_no_upgrade_shown(harness.state(desk)?, "a notice after archiving");
-    let archived = harness.state(desk)?.archived_project_items();
-    assert_eq!(archived.len(), 1, "the archived project stays listed, to be restored");
-
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle))?;
-    let delete = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
-        .path()
-        .child(Segment::Item(ItemKey::new(archived[0].index)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(3))
-        .child(Segment::Place(0));
-    // First click arms 2-step delete confirmation; second click on `Delete?` confirms permanent removal.
-    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: delete.format_str() })?;
-    assert!(harness.state(desk)?.deleted_stages().is_empty(), "first click arms confirm without deleting immediately");
-    let confirm_delete = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
-        .path()
-        .child(Segment::Item(ItemKey::new(archived[0].index)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(4));
-    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: confirm_delete.format_str() })?;
-    assert_eq!(harness.state(desk)?.deleted_stages(), &[ARCADE_PROJECT]);
-    harness.tell(bus, &failed)?;
     run(&mut harness, 4);
     assert_no_upgrade_shown(harness.state(desk)?, "a notice after deleting");
 

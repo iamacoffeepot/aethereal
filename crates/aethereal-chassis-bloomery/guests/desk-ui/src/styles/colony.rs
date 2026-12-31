@@ -3,14 +3,10 @@
 //! `<- Back to Inbox` return strip, searchable Agent tree switcher, collapsible hierarchy trail,
 //! always-visible Code Source strip, message origin headers, typed Patch chips, and `/` tool autocomplete.
 
-use super::theme::{WorkbenchTheme, chrome, desk_popover_surface};
+use super::theme::{WorkbenchTheme, chrome, desk_modal_surface, desk_popover_surface};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
-
-fn is_light(theme: WorkbenchTheme) -> bool {
-    !theme.is_dark()
-}
 
 aethereal_ui::style! {
     /// Quiet section title (`Projects`) aligned left inside the 34px left-sidebar header.
@@ -21,34 +17,40 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
 
-    /// Quiet 1px neutral hairline `+` icon button aligned right inside the 34px `Projects` header.
-    pub projects_header_add_btn(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
+    /// Borderless icon-only `+` button aligned right inside the 34px `Projects` header.
+    pub projects_header_add_btn(_theme: WorkbenchTheme) {
         width: Length::Pixels(22.0),
         height: Length::Pixels(22.0),
         radius: 5.0,
-        background: palette.btn_bg,
-        border: Border { width: 1.0, colour: palette.btn_border },
-        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        background: Colour::CLEAR,
+        hover_background: Colour::CLEAR,
+        press_background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
 
-    /// Quiet `+` label inside hairline icon add buttons.
+    /// Borderless `+` glyph resting at `ink_muted` and brightening to `ink_primary` on hover.
     pub projects_header_add_text(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
         font: Font::Mono,
-        font_size: 13.0,
-        colour: chrome(theme).ink_primary,
+        font_size: 14.0,
+        colour: palette.ink_muted,
+        hover_colour: palette.ink_primary,
+        press_colour: palette.ink_primary,
         text_flow: Flow::Unbroken,
     }
 
-    /// Compact disclosure chevron button on collapsible Project and parent Agent tree rows.
+    /// Borderless disclosure chevron button on collapsible Project and parent Agent tree rows (no hover fill or border).
     pub tree_disclosure_btn {
         width: Length::Pixels(16.0),
         height: Length::Pixels(20.0),
         radius: 4.0,
         background: Colour::CLEAR,
+        hover_background: Colour::CLEAR,
+        press_background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -61,34 +63,36 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Subtle per-project `+` trigger button opening the scoped `Agent | Stage` creation popover.
-    pub tree_project_add_btn(theme: WorkbenchTheme) {
-        let palette = chrome(theme);
+    /// Borderless per-project `+` trigger opening the scoped `Agent | Stage` creation popover (no hover fill or border).
+    pub tree_project_add_btn(_theme: WorkbenchTheme) {
         width: Length::Pixels(20.0),
         height: Length::Pixels(20.0),
         radius: 4.0,
         background: Colour::CLEAR,
-        border: Border { width: 1.0, colour: Colour::CLEAR },
-        hover_border: Border { width: 1.0, colour: palette.btn_border },
+        hover_background: Colour::CLEAR,
+        press_background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
 
-    /// Roomy scoped `Agent | Stage` creation popover anchored to a Project row (`352px` so labels never crush).
+    /// Comfortable `320px` scoped `Agent | Stage` creation popover anchored to a Project row.
     pub tree_create_popover(theme: WorkbenchTheme): desk_popover_surface(theme) {
-        width: Length::Pixels(352.0),
-        padding: pad(10.0, 10.0, 10.0, 10.0),
+        width: Length::Pixels(320.0),
+        padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 8.0),
     }
 
-    /// Two-line archetype option row inside `tree_create_popover` (unbroken name on top, wrapping description below).
+    /// Two-line archetype option row inside `tree_create_popover` (`popup_hover` / `popup_selected`, radius 4).
     pub tree_archetype_row(theme: WorkbenchTheme) {
-        let _ = theme;
+        let palette = chrome(theme);
         width: Length::Share(1.0),
-        padding: pad(8.0, 8.0, 6.0, 6.0),
-        radius: 5.0,
+        padding: pad(8.0, 8.0, 5.0, 5.0),
+        radius: 4.0,
         background: Colour::CLEAR,
+        hover_background: palette.popup_hover,
+        press_background: palette.popup_selected,
         align_items: Alignment::Start,
         justify_content: Distribute::Center,
         gap: gap(0.0, 2.0),
@@ -104,11 +108,11 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Wrapping muted archetype description underneath `tree_archetype_name`.
+    /// Wrapping secondary archetype description underneath `tree_archetype_name`.
     pub tree_archetype_desc(theme: WorkbenchTheme) {
         font: Font::Sans,
         font_size: 11.0,
-        colour: chrome(theme).ink_muted,
+        colour: chrome(theme).ink_secondary,
         text_flow: Flow::Wraps,
     }
 
@@ -199,26 +203,30 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
 
-    /// Segmented `Agent | Stage` tab bar inside the scoped project creation popover.
-    pub tree_create_tab_row {
+    /// Borderless `input_bg` segmented track for `Agent | Stage` tabs inside the scoped creation popover.
+    pub tree_create_tab_row(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        gap: gap(4.0, 0.0),
+        height: Length::Pixels(26.0),
+        padding: pad(2.0, 2.0, 2.0, 2.0),
+        gap: gap(2.0, 0.0),
+        radius: 6.0,
+        background: chrome(theme).input_bg,
         align_items: Alignment::Center,
+        shrink: 0.0,
     }
 
-    /// One tab button (`Agent` or `Stage`) inside the scoped creation popover.
+    /// Borderless tab button (`Agent` or `Stage`) inside `tree_create_tab_row`.
     pub tree_create_tab_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
         grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-        height: Length::Pixels(24.0),
-        radius: 5.0,
-        background: if active { palette.btn_bg } else { Colour::CLEAR },
-        border: Border {
-            width: 1.0,
-            colour: if active { palette.btn_hover_border } else { palette.btn_border },
-        },
+        height: Length::Pixels(22.0),
+        radius: 4.0,
+        background: if active { palette.popup_selected } else { Colour::CLEAR },
+        hover_background: if active { palette.popup_selected } else { palette.popup_hover },
+        press_background: palette.popup_selected,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
     }
@@ -227,7 +235,7 @@ aethereal_ui::style! {
     pub tree_create_tab_text(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
         font: Font::Sans,
-        font_size: 11.0,
+        font_size: 11.5,
         colour: if active { palette.ink_primary } else { palette.ink_secondary },
         text_flow: Flow::Unbroken,
     }
@@ -240,17 +248,16 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
     }
 
-    /// Quiet 1px hairline provider chip inside the scoped `Agent` creation popover.
+    /// Borderless provider chip inside the scoped `Agent` creation popover (`popup_selected` when active).
     pub tree_provider_chip(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
         height: Length::Pixels(22.0),
-        padding: pad(7.0, 7.0, 0.0, 0.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
         radius: 4.0,
-        background: if active { palette.accent_bg } else { palette.btn_bg },
-        border: Border {
-            width: 1.0,
-            colour: if active { palette.accent_border } else { palette.btn_border },
-        },
+        background: if active { palette.popup_selected } else { Colour::CLEAR },
+        hover_background: if active { palette.popup_selected } else { palette.popup_hover },
+        press_background: palette.popup_selected,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -259,20 +266,20 @@ aethereal_ui::style! {
     /// Label inside `tree_provider_chip`.
     pub tree_provider_chip_text(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
-        font: Font::Mono,
-        font_size: 10.5,
-        colour: if active { palette.accent_ink } else { palette.ink_secondary },
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if active { palette.ink_primary } else { palette.ink_secondary },
         text_flow: Flow::Unbroken,
     }
 
-    /// Container for nested child Stage and Agent rows beneath an expanded Project.
+    /// Container for nested child Stage and Agent rows beneath an expanded Project (`0` gap for continuous guides).
     pub colony_children_list {
         width: Length::Share(1.0),
-        gap: gap(0.0, 1.0),
+        gap: gap(0.0, 0.0),
         align_items: Alignment::Stretch,
     }
 
-    /// One nested Stage or Agent row inside the unified tree (selection owns background ONLY).
+    /// One nested Stage or Agent row inside the unified tree (3 clear steps: clear / `row_hover` / `row_selected` / `row_selected_hover`).
     pub colony_tree_row(theme: WorkbenchTheme, selected: bool, indent_pixels: f32) {
         let palette = chrome(theme);
         width: Length::Share(1.0),
@@ -285,21 +292,17 @@ aethereal_ui::style! {
             bottom: Space::Pixels(0.0),
         },
         gap: gap(4.0, 0.0),
-        background: if !selected {
-            Colour::CLEAR
-        } else if is_light(theme) {
-            palette.accent_bg
-        } else {
-            palette.btn_bg
-        },
+        background: if selected { palette.row_selected } else { Colour::CLEAR },
+        hover_background: if selected { palette.row_selected_hover } else { palette.row_hover },
+        press_background: if selected { palette.row_selected_hover } else { palette.row_hover },
         align_items: Alignment::Center,
         shrink: 0.0,
     }
 
-    /// Quiet 1px vertical tree guide hairline drawn on indented child rows.
+    /// Continuous 1px vertical tree guide hairline (`26px` tall to join seamlessly across adjacent child rows).
     pub colony_tree_guide(theme: WorkbenchTheme) {
         width: Length::Pixels(1.0),
-        height: Length::Pixels(20.0),
+        height: Length::Pixels(26.0),
         background: chrome(theme).header_rim,
         shrink: 0.0,
     }
@@ -324,16 +327,12 @@ aethereal_ui::style! {
         justify_content: Distribute::Start,
     }
 
-    /// Text label for a Stage or Agent row (selection owns bright ink ONLY).
+    /// Text label for a Stage or Agent row (`ink_primary` when selected in every theme, `ink_secondary` at rest).
     pub colony_tree_label(theme: WorkbenchTheme, selected: bool) {
         let palette = chrome(theme);
         font: Font::Sans,
         font_size: 12.0,
-        colour: if selected {
-            if is_light(theme) { palette.accent_ink } else { palette.ink_primary }
-        } else {
-            palette.ink_secondary
-        },
+        colour: if selected { palette.ink_primary } else { palette.ink_secondary },
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
@@ -416,8 +415,8 @@ aethereal_ui::style! {
     /// Elevated searchable full-colony Agent tree switcher popover panel.
     pub agent_switcher_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(264.0),
-        padding: pad(6.0, 6.0, 6.0, 6.0),
-        gap: gap(0.0, 5.0),
+        padding: pad(4.0, 4.0, 4.0, 4.0),
+        gap: gap(0.0, 1.0),
     }
 
     /// Scrollable list inside the Agent switcher popover.
@@ -637,18 +636,99 @@ aethereal_ui::style! {
     pub slash_tool_row(theme: WorkbenchTheme, selected: bool) {
         let palette = chrome(theme);
         width: Length::Share(1.0),
-        height: Length::Pixels(24.0),
-        padding: pad(6.0, 6.0, 0.0, 0.0),
+        height: Length::Pixels(26.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
         gap: gap(6.0, 0.0),
         radius: 4.0,
-        background: if selected { palette.accent_bg } else { Colour::CLEAR },
-        border: Border {
-            width: if selected { 1.0 } else { 0.0 },
-            colour: if selected { palette.accent_border } else { Colour::CLEAR },
-        },
+        background: if selected { palette.popup_selected } else { Colour::CLEAR },
+        hover_background: if selected { palette.popup_selected } else { palette.popup_hover },
+        press_background: palette.popup_selected,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
+    }
+
+    /// Crisp 2-choice Delete Project confirmation modal card using elevated popup tokens.
+    pub delete_project_modal_card(theme: WorkbenchTheme): desk_modal_surface(theme) {
+        width: Length::Pixels(380.0),
+        max_width: Length::Share(0.90),
+        padding: pad(16.0, 16.0, 16.0, 16.0),
+        gap: gap(0.0, 12.0),
+    }
+
+    /// Heading inside `delete_project_modal_card`.
+    pub delete_project_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 14.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Explanation copy inside `delete_project_modal_card`.
+    pub delete_project_body(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Action button cluster inside `delete_project_modal_card`.
+    pub delete_project_actions {
+        width: Length::Share(1.0),
+        gap: gap(8.0, 6.0),
+        wrap: true,
+        align_items: Alignment::Center,
+        justify_content: Distribute::End,
+        shrink: 0.0,
+    }
+
+    /// Primary or neutral action button inside `delete_project_modal_card`.
+    pub delete_project_action_btn(theme: WorkbenchTheme, primary: bool) {
+        let palette = chrome(theme);
+        height: Length::Pixels(28.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        radius: 6.0,
+        background: if primary { palette.popup_selected } else { Colour::CLEAR },
+        hover_background: if primary { palette.popup_selected } else { palette.popup_hover },
+        press_background: palette.popup_selected,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside `delete_project_action_btn`.
+    pub delete_project_action_text(theme: WorkbenchTheme, primary: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if primary { palette.ink_primary } else { palette.ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Destructive action button (`Delete with contents`) inside `delete_project_modal_card`.
+    pub delete_project_danger_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(28.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        radius: 6.0,
+        background: Colour::CLEAR,
+        hover_background: palette.popup_hover,
+        press_background: palette.popup_selected,
+        border: Border { width: 1.0, colour: palette.dot_danger },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Danger label (`dot_danger`) inside `delete_project_danger_btn`.
+    pub delete_project_danger_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).dot_danger,
+        text_flow: Flow::Unbroken,
     }
 
     /// Left title/inheritance column inside `CodeStage` header so action buttons stay cleanly right-aligned.

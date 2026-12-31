@@ -197,10 +197,10 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
     }
     /// Muted vendor subtitle (e.g. `Google`, `Anthropic`, `OpenAI`) aligned on the trailing side of a provider option.
-    pub provider_option_subtitle(theme: WorkbenchTheme, active: bool) {
+    pub provider_option_subtitle(theme: WorkbenchTheme, _active: bool) {
         font: Font::Sans,
         font_size: 10.5,
-        colour: if active { chrome(theme).ink_secondary } else { chrome(theme).ink_muted },
+        colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
         shrink: 0.0,
     }

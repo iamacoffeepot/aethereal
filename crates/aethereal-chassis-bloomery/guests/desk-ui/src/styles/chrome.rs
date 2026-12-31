@@ -309,8 +309,8 @@ aethereal_ui::style! {
     pub prefs_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(PREFS_POPOVER_WIDTH_PIXELS),
         height: Length::Auto,
-        padding: pad(9.0, 9.0, 9.0, 9.0),
-        gap: gap(0.0, 6.0),
+        padding: pad(8.0, 8.0, 8.0, 8.0),
+        gap: gap(0.0, 8.0),
     }
     /// Recessed segmented control track inside `prefs_popover_panel` (also frames single-toggle rows with a quiet 1px hairline).
     pub prefs_option_row {
@@ -350,26 +350,26 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
     }
     /// Label inside `prefs_option_btn` and menu rows, ellipsizing cleanly before crowding trailing chevrons.
-    pub prefs_option_text(theme: WorkbenchTheme, active: bool) {
+    pub prefs_option_text(theme: WorkbenchTheme, _active: bool) {
         font: Font::Sans,
         font_size: 12.0,
-        colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
+        colour: chrome(theme).ink_primary,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
     }
-    /// Section caption inside dropdown and preferences popovers.
+    /// Section caption inside dropdown and preferences popovers (Sans 10.5 sentence case).
     pub dropdown_caption(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 11.5,
+        font: Font::Sans,
+        font_size: 10.5,
         colour: chrome(theme).ink_muted,
-        padding: pad(4.0, 4.0, 0.0, 1.0),
+        padding: pad(4.0, 4.0, 2.0, 2.0),
         text_flow: Flow::Unbroken,
     }
-    /// Vertical list of compact queued rows.
+    /// Vertical list of compact menu or form rows.
     pub dropdown_list {
         width: Length::Share(1.0),
-        gap: gap(0.0, 3.0),
+        gap: gap(0.0, 1.0),
         align_items: Alignment::Stretch,
     }
     /// Docked collapsible, resizable left Projects Sidebar (`160px..=360px`, default `196px`, Push Stage mode)
@@ -434,30 +434,27 @@ aethereal_ui::style! {
     pub projects_sidebar_list {
         width: Length::Share(1.0),
         padding: pad(6.0, 6.0, 6.0, 6.0),
-        gap: gap(0.0, 3.0),
+        gap: gap(0.0, 6.0),
         align_items: Alignment::Stretch,
     }
     /// Container holding one project row and its optional nested workspaces subtree.
     pub project_group {
         width: Length::Share(1.0),
-        gap: gap(0.0, 2.0),
+        gap: gap(0.0, 0.0),
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// One active project row (`[▾] [● Name] [Archive]`); borderless soft tinted fill across all themes.
-    pub project_row_shell(theme: WorkbenchTheme, active: bool) {
+    /// One project row (`[▾] [Name] [+] [Delete]`); fills only when collapsed over an active child.
+    pub project_row_shell(theme: WorkbenchTheme, selected: bool) {
+        let palette = chrome(theme);
         width: Length::Share(1.0),
         height: Length::Pixels(28.0),
         radius: 6.0,
         padding: pad(3.0, 4.0, 0.0, 0.0),
         gap: gap(2.0, 0.0),
-        background: if !active {
-            Colour::CLEAR
-        } else if is_light_theme(theme) {
-            chrome(theme).header_bg
-        } else {
-            chrome(theme).btn_bg
-        },
+        background: if selected { palette.row_selected } else { Colour::CLEAR },
+        hover_background: if selected { palette.row_selected_hover } else { palette.row_hover },
+        press_background: if selected { palette.row_selected_hover } else { palette.row_hover },
         border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         shrink: 0.0,
@@ -509,14 +506,27 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
     }
-    /// Subtle square action button (Archive) on the trailing edge of a project row.
+    /// Borderless nested action icon button on the trailing edge of a project row (no hover fill or border).
     pub project_action_btn {
         width: Length::Pixels(20.0),
         height: Length::Pixels(20.0),
         radius: 4.0,
         background: Colour::CLEAR,
+        hover_background: Colour::CLEAR,
+        press_background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Compact 11x11 nested icon glyph resting at `ink_muted` and brightening to `ink_primary` on hover.
+    pub tree_nested_glyph_slot(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Pixels(11.0),
+        height: Length::Pixels(11.0),
+        colour: palette.ink_muted,
+        hover_colour: palette.ink_primary,
+        press_colour: palette.ink_primary,
         shrink: 0.0,
     }
     /// Collapsible bottom `Archived (N)` section inside the left Projects Sidebar.
@@ -734,30 +744,20 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_secondary,
         text_flow: Flow::Wraps,
     }
-    /// Clickable `Bloomery` brand button in the titlebar that navigates back to the Home / Void screen.
-    pub titlebar_brand_btn {
-        width: Length::Pixels(28.0),
-        height: Length::Pixels(26.0),
-        radius: 6.0,
-        padding: pad(0.0, 0.0, 0.0, 0.0),
-        background: Colour::CLEAR,
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
     /// Upward selector popover anchored above the composer model/effort chip.
     pub effort_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(256.0),
         height: Length::Auto,
-        padding: pad(6.0, 6.0, 6.0, 6.0),
-        gap: gap(0.0, 2.0),
+        padding: pad(4.0, 4.0, 4.0, 4.0),
+        gap: gap(0.0, 1.0),
     }
-    /// Labeled topbar panel toggle (`Projects` on left, `Panel` on right) with a consistent quiet 1px neutral hairline.
+    /// Icon-only topbar panel toggle (`Projects` on left, `Panel` on right) with a consistent quiet 1px neutral hairline.
     pub topbar_panel_toggle_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
+        min_width: Length::Pixels(26.0),
         height: Length::Pixels(26.0),
-        padding: pad(8.0, 9.0, 0.0, 0.0),
-        gap: gap(5.0, 0.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        gap: gap(4.0, 0.0),
         radius: 6.0,
         background: if is_light_theme(theme) && !active { Colour::CLEAR } else { palette.btn_bg },
         border: Border {
@@ -772,13 +772,6 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Label inside a topbar panel toggle button.
-    pub topbar_panel_toggle_text(theme: WorkbenchTheme, active: bool) {
-        font: Font::Sans,
-        font_size: 11.5,
-        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_secondary },
-        text_flow: Flow::Unbroken,
-    }
     /// Full-width popup wrapper inside vertical lists (sidebar rows, model rows).
     pub full_width_popup {
         width: Length::Share(1.0),
@@ -789,28 +782,20 @@ aethereal_ui::style! {
     pub effort_submenu_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(172.0),
         height: Length::Auto,
-        padding: pad(6.0, 6.0, 6.0, 6.0),
-        gap: gap(0.0, 3.0),
+        padding: pad(4.0, 4.0, 4.0, 4.0),
+        gap: gap(0.0, 1.0),
     }
-    /// Borderless menu choice row inside `effort_popover_panel` and effort submenus (subtle hover/selected fill only).
+    /// Borderless menu choice row inside `effort_popover_panel` and effort submenus (`popup_hover` / `popup_selected`).
     pub effort_option_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
         width: Length::Share(1.0),
-        height: Length::Pixels(28.0),
+        height: Length::Pixels(26.0),
         shrink: 0.0,
-        radius: 5.0,
-        padding: pad(8.0, 10.0, 0.0, 0.0),
-        background: if active { palette.accent_bg } else { Colour::CLEAR },
-        hover_background: if active {
-            palette.accent_bg
-        } else {
-            Colour { alpha: 0.07, ..palette.ink_primary }
-        },
-        press_background: if active {
-            palette.accent_bg
-        } else {
-            Colour { alpha: 0.12, ..palette.ink_primary }
-        },
+        radius: 4.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        background: if active { palette.popup_selected } else { Colour::CLEAR },
+        hover_background: if active { palette.popup_selected } else { palette.popup_hover },
+        press_background: palette.popup_selected,
         border: Border { width: 0.0, colour: Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::SpaceBetween,

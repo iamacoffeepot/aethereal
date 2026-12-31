@@ -19,10 +19,7 @@ pub use right_panel::inbox::InboxPaneNode;
 pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
-pub use stage::{
-    AgentStageNode, AppStageNode, CodeStageNode, EmptyWorkspaceCardNode, FileStageNode, HistoryStageNode,
-    InboxStageNode,
-};
+pub use stage::{AgentStageNode, AppStageNode, CodeStageNode, FileStageNode, HistoryStageNode, InboxStageNode};
 pub use titlebar::TitlebarNode;
 
 use crate::Desk;
@@ -31,7 +28,9 @@ use crate::canvas::{InspectOverlay, MarkupCanvas, WindowResizeEdge};
 use crate::pins::TargetHighlight;
 use crate::styles::{WorkbenchTheme, chrome};
 use crate::styles::{
-    blank_stage_canvas, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock, play_mode_exit_btn,
+    compact_glyph_slot, delete_project_action_btn, delete_project_action_text, delete_project_actions,
+    delete_project_body, delete_project_danger_btn, delete_project_danger_text, delete_project_modal_card,
+    delete_project_title, edge_handle_btn, edge_handle_content, edge_handle_dock, play_mode_exit_btn,
     play_mode_exit_text, spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert,
     win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
 };
@@ -88,23 +87,6 @@ aethereal_ui::style! {
 
 aethereal_ui::view! { Desk, ui,
     Stack { style: whole,
-        Stack { style: whole,
-            Column {
-                name: empty_workspace_canvas,
-                show: self.show_empty_workspace_canvas(),
-                style: blank_stage_canvas(
-                    self.blank_stage_left_pixels(),
-                    self.blank_stage_top_pixels(),
-                    self.blank_stage_width_pixels(),
-                    self.blank_stage_height_pixels(),
-                ) {
-                    background: self.empty_workspace_backdrop_colour(),
-                    align_items: Alignment::Center,
-                    justify_content: Distribute::Center,
-                },
-                subview stage::EmptyWorkspaceCard { show: self.show_empty_workspace_card() }
-            }
-        }
         MarkupCanvas {
             name: markup_canvas,
             style: whole,
@@ -180,6 +162,42 @@ aethereal_ui::view! { Desk, ui,
             open: self.settings_modal_open(),
             dismiss => self.close_settings_modal(),
             subview settings_modal::SettingsModal { show: self.settings_modal_open() }
+        }
+        Modal {
+            name: delete_project_modal_layer,
+            palette: self.lattice_palette(),
+            open: self.delete_project_modal_open(),
+            dismiss => self.close_delete_project_modal(),
+            Column {
+                name: delete_project_modal,
+                show: self.delete_project_modal_open(),
+                style: delete_project_modal_card(self.theme),
+                Text { style: delete_project_title(self.theme), "{self.delete_project_modal_title()}" }
+                Text {
+                    style: delete_project_body(self.theme),
+                    "Keep stages and agents by moving them into General, or delete everything inside this project."
+                }
+                Row { style: delete_project_actions,
+                    Button {
+                        name: delete_project_cancel_btn,
+                        style: delete_project_action_btn(self.theme, false),
+                        click => self.close_delete_project_modal(),
+                        Text { style: delete_project_action_text(self.theme, false), "Cancel" }
+                    }
+                    Button {
+                        name: delete_project_with_contents_btn,
+                        style: delete_project_danger_btn(self.theme),
+                        click => self.confirm_delete_project_with_contents(),
+                        Text { style: delete_project_danger_text(self.theme), "Delete with contents" }
+                    }
+                    Button {
+                        name: delete_project_folder_only_btn,
+                        style: delete_project_action_btn(self.theme, true),
+                        click => self.confirm_delete_project_folder_only(),
+                        Text { style: delete_project_action_text(self.theme, true), "Delete folder only" }
+                    }
+                }
+            }
         }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {

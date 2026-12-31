@@ -75,15 +75,14 @@ impl Desk {
 
     #[must_use]
     pub fn prompt_placeholder(&self) -> Str {
-        if let Some(draft) = self.active_draft_tab() {
-            let title = sanitize_placeholder_title(draft.title.as_str());
-            return text!("Message {title} on {}…", self.active_stage_title());
+        if self.active_agent.is_none() || self.active_agent.is_draft() {
+            return Str::from_static("What should this agent do?");
         }
         if let Some(agent) = self.active_agent_summary() {
             let clean = sanitize_placeholder_title(agent.title.as_str());
             return text!("Message {clean}…");
         }
-        text!("Message agent (on {})…", self.active_stage_title())
+        Str::from_static("What should this agent do?")
     }
 
     /// Saves the current tab's unsent composer state under its active typed key and restores `next_key`'s draft.

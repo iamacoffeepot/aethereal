@@ -140,7 +140,7 @@ impl Desk {
         }
 
         if self.active_agent.is_none() {
-            return Ok(());
+            self.ensure_draft_for_immediate_send();
         }
 
         let attachments = self.format_attachments();
@@ -272,6 +272,20 @@ impl Desk {
         self.tool = ToolMode::None;
         self.pen_preview.clear();
         self.clear_submitted_markup();
+        if self.is_sandbox() {
+            let requested = DeskRequested {
+                session: aethereal_bloomery_views::DeskSession::first(self.id.clone()),
+                text: base_content,
+                viewport: self.ui.logical_size(),
+                strokes,
+                pins,
+                media: Vec::new(),
+                pin_sources,
+                pin_viewers,
+            };
+            self.initialize_draft_on_first_send(draft_id, sent_text, &content, turn)?;
+            return self.submit_sandbox_prompt(&requested, turn);
+        }
         self.initialize_draft_on_first_send(draft_id, sent_text, &content, turn)?;
         turn.subscribe::<Tick>();
         Ok(())

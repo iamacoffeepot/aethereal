@@ -7,7 +7,7 @@ use crate::{Desk, DeskNode, FileEntry, FileStageNode, FilesPanelMode, StageLens}
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
-use aethereal_bloomery_stage::{HeadRef, StageAgentScope, StageId};
+use aethereal_bloomery_stage::{HeadRef, StageId};
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput};
 use aethereal_bloomery_tree::{LinkTarget, Node, Tree};
 use aethereal_bloomery_views::{
@@ -739,131 +739,62 @@ impl Desk {
         self.refresh_file_tree_cache();
     }
 
-    /// Returns branch names scoped strictly to `stage` (`Void` owns host `engine/*` branches; user projects own only
-    /// their `project/<id>` branch plus agent and patch branches belonging to that project).
+    /// Returns all available workspace branches (`engine/main`, `engine/deployed`, `engine/upstream`, all `branch/*`
+    /// and `project/*` heads), visible in `Files` from every project.
     #[must_use]
-    pub fn scoped_branch_names_for_stage(&self, stage: StageId) -> Vec<Str> {
+    pub fn all_file_branch_names(&self) -> Vec<Str> {
         let mut names: Vec<Str> = Vec::new();
-        if stage.is_void() {
-            for (name, _) in &self.file_branches {
-                if !names.contains(name) {
-                    names.push(name.clone());
-                }
-            }
-            let engine_main = Str::from_static("engine/main");
-            if !names.contains(&engine_main) {
-                names.push(engine_main);
-            }
-            if !self.file_branch.is_empty() && !names.contains(&self.file_branch) {
-                names.push(self.file_branch.clone());
-            }
-            return names;
-        }
-
-        let Some(project) = stage.project() else {
-            return names;
-        };
-
-        let mut allowed: Vec<Str> = vec![HeadRef::Project(project).to_ref_name()];
-        for agent in &self.stage_hub.agents {
-            if agent.scope == StageAgentScope::Project(project) {
-                let agent_ref = HeadRef::DeskAgent(agent.id).to_ref_name();
-                if !allowed.contains(&agent_ref) {
-                    allowed.push(agent_ref);
-                }
+        for (name, _) in &self.file_branches {
+            if !names.contains(name) {
+                names.push(name.clone());
             }
         }
-        for patch in &self.stage_hub.patches {
-            if patch.stage == stage {
-                let patch_ref = patch.branch.to_ref_name();
-                if !allowed.contains(&patch_ref) {
-                    allowed.push(patch_ref);
-                }
-            }
+        let engine_main = Str::from_static("engine/main");
+        if !names.contains(&engine_main) {
+            names.push(engine_main);
         }
-
-        for (branch_name, _) in &self.file_branches {
-            if allowed.contains(branch_name) && !names.contains(branch_name) {
-                names.push(branch_name.clone());
-            }
+        if !self.file_branch.is_empty() && !names.contains(&self.file_branch) {
+            names.push(self.file_branch.clone());
         }
-
         names
     }
 
-    /// Returns the default branch name for the active project when one exists in the workspace snapshot.
+    /// Returns the preferred default branch name for the active workspace, preferring a matching `project/<id>` head
+    /// when present and otherwise falling back to `engine/deployed`, `engine/main`, or the first known branch.
     #[must_use]
     pub fn active_project_default_branch(&self) -> Option<Str> {
-        let stage = self.active_stage_id();
-        if stage.is_void() {
-            return Some(Str::from_static("engine/main"));
+        if let Some(project) = self.active_stage_id().project() {
+            let canonical = HeadRef::Project(project).to_ref_name();
+            if self.file_branches.iter().any(|(name, _)| *name == canonical) {
+                return Some(canonical);
+            }
         }
-        let scoped = self.scoped_branch_names_for_stage(stage);
-        let project = stage.project()?;
-        let canonical = HeadRef::Project(project).to_ref_name();
-        if scoped.contains(&canonical) {
-            return Some(canonical);
-        }
-        scoped.into_iter().next()
+        self.file_branches
+            .iter()
+            .find(|(name, _)| name.as_str() == "engine/deployed")
+            .or_else(|| self.file_branches.iter().find(|(name, _)| name.as_str() == "engine/main"))
+            .or_else(|| self.file_branches.first())
+            .map(|(name, _)| name.clone())
+            .or_else(|| Some(Str::from_static("engine/main")))
     }
 
-    /// Applies a `BranchView` snapshot while strictly scoping visible branches and trees to the active project.
+    /// Applies a `BranchView` snapshot, exposing all branches in `Files` from every project.
     pub fn on_branches_loaded(&mut self, snapshot: &BranchSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_branches = snapshot.heads.iter().map(|head| (Str::copy_str(head.head.as_str()), head.tree)).collect();
-        let active = self.active_stage_id();
-        if active.is_void() {
-            let head = snapshot
-                .heads
-                .iter()
-                .find(|item| item.head.as_str() == self.file_branch.as_str())
-                .or_else(|| snapshot.get(DEPLOYED_SOURCE.symbol()))
-                .or_else(|| snapshot.get(MAIN_SOURCE.symbol()))
-                .or_else(|| snapshot.heads.first());
-            let Some(head) = head else {
-                self.file_status = Str::from_static("No source branches found");
-                return Ok(());
-            };
-            self.file_branch = Str::copy_str(head.head.as_str());
-            self.file_dir_stack.clear();
-            self.request_branch_index(head.tree, turn)?;
-            self.request_branch_links(turn)?;
-            self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
-            if self.files_panel_mode == FilesPanelMode::Search && !self.project_search_query.as_str().trim().is_empty()
-            {
-                self.request_project_search(turn)?;
-            }
-            if let Some((pending_path, pending_line)) = self.drawer_cache.pending_open_file.take() {
-                self.open_file_path_at_line(pending_path, pending_line, turn)?;
-            }
-            return Ok(());
-        }
-
-        let scoped = self.scoped_branch_names_for_stage(active);
-        let preferred = if !self.file_branch.is_empty() && scoped.contains(&self.file_branch) {
-            Some(self.file_branch.clone())
-        } else {
-            self.active_project_default_branch()
-        };
-        let head =
-            preferred.as_ref().and_then(|name| snapshot.heads.iter().find(|item| item.head.as_str() == name.as_str()));
-        let head = head.or_else(|| {
-            self.drawer_cache.pending_open_file.as_ref().and_then(|_| {
-                snapshot
-                    .get(MAIN_SOURCE.symbol())
-                    .or_else(|| snapshot.get(DEPLOYED_SOURCE.symbol()))
-                    .or_else(|| snapshot.heads.first())
-            })
+        let active_project_head = self.active_stage_id().project().and_then(|project| {
+            let canonical = HeadRef::Project(project).to_ref_name();
+            snapshot.heads.iter().find(|item| item.head.as_str() == canonical.as_str())
         });
+        let head = snapshot
+            .heads
+            .iter()
+            .find(|item| !self.file_branch.is_empty() && item.head.as_str() == self.file_branch.as_str())
+            .or(active_project_head)
+            .or_else(|| snapshot.get(DEPLOYED_SOURCE.symbol()))
+            .or_else(|| snapshot.get(MAIN_SOURCE.symbol()))
+            .or_else(|| snapshot.heads.first());
         let Some(head) = head else {
-            self.file_branch = Str::empty();
-            self.file_dir_stack.clear();
-            self.file_entries.clear();
-            self.file_branch_index.clear();
-            self.drawer_cache.file_tree.clear();
-            self.drawer_cache.project_search.clear_results();
-            self.file_index_root = FileIndexRoot::Idle;
-            self.drawer_cache.file_branch_links.clear();
-            self.file_status = Str::from_static("No files yet");
+            self.file_status = Str::from_static("No source branches found");
             return Ok(());
         };
         self.file_branch = Str::copy_str(head.head.as_str());
@@ -880,8 +811,8 @@ impl Desk {
         Ok(())
     }
 
-    /// Preserves `prev_stage`'s multi-file tab set, restores `target`'s exact open file tabs, and scopes the Files
-    /// browser tree & search caches to `target`.
+    /// Preserves `prev_stage`'s multi-file tab set and restores `target`'s open file tabs while keeping all workspace
+    /// branches accessible in `Files`.
     pub fn sync_files_for_stage_switch(
         &mut self,
         prev_stage: StageId,
@@ -910,32 +841,24 @@ impl Desk {
 
         self.sync_active_file_tab_projection();
 
-        if target.is_void() {
-            let void_head = self
-                .file_branches
-                .iter()
-                .find(|(name, _)| name.as_str() == "engine/deployed")
-                .or_else(|| self.file_branches.iter().find(|(name, _)| name.as_str() == "engine/main"))
-                .or_else(|| self.file_branches.first())
-                .cloned();
-            if let Some((name, tree)) = void_head {
-                self.file_branch = name;
-                if !self.is_sandbox() {
-                    self.request_branch_index(tree, turn)?;
-                    self.request_branch_links(turn)?;
-                    self.request_tree_artifact(Str::from_static("root"), tree, true, turn)?;
+        let preferred_head = target
+            .project()
+            .and_then(|project| {
+                let canonical = HeadRef::Project(project).to_ref_name();
+                self.file_branches.iter().find(|(b, _)| *b == canonical).cloned()
+            })
+            .or_else(|| {
+                if target.is_void() || self.file_branch.is_empty() {
+                    None
+                } else {
+                    self.file_branches.iter().find(|(b, _)| *b == self.file_branch).cloned()
                 }
-            } else {
-                self.file_branch = Str::from_static("engine/deployed");
-                self.file_status = Str::from_static("Ready");
-            }
-            return Ok(());
-        }
+            })
+            .or_else(|| self.file_branches.iter().find(|(name, _)| name.as_str() == "engine/deployed").cloned())
+            .or_else(|| self.file_branches.iter().find(|(name, _)| name.as_str() == "engine/main").cloned())
+            .or_else(|| self.file_branches.first().cloned());
 
-        let target_branch = self.active_project_default_branch();
-        let matched =
-            target_branch.as_ref().and_then(|name| self.file_branches.iter().find(|(b, _)| b == name).cloned());
-        if let Some((name, tree)) = matched {
+        if let Some((name, tree)) = preferred_head {
             self.file_branch = name;
             if !self.is_sandbox() {
                 self.request_branch_index(tree, turn)?;
@@ -943,8 +866,8 @@ impl Desk {
                 self.request_tree_artifact(Str::from_static("root"), tree, true, turn)?;
             }
         } else {
-            self.file_branch = Str::empty();
-            self.file_status = Str::from_static("No files yet");
+            self.file_branch = Str::from_static("engine/main");
+            self.file_status = Str::from_static("Ready");
         }
 
         Ok(())

@@ -302,11 +302,13 @@ impl Desk {
         };
         let model = self.last_used_agent_config.model.clone();
         let effort = self.last_used_agent_config.effort;
+        let archetype = self.selected_new_agent_archetype();
         self.draft_agent_tabs.push(DraftAgentTab {
             id: draft_id,
             project,
             title,
             custom_title: false,
+            archetype,
             profile: profile.clone(),
             model: model.clone(),
             effort,
@@ -331,8 +333,48 @@ impl Desk {
         Ok(())
     }
 
+    /// Promotes `ActiveAgent::None` into a local [`DraftAgentTab`] attached to the active project so sending a
+    /// message from the unified New agent screen spawns and immediately submits cleanly.
+    pub fn ensure_draft_for_immediate_send(&mut self) {
+        if !self.active_agent.is_none() {
+            return;
+        }
+        let draft_id = self.next_draft_agent_id;
+        self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);
+        let project = self.active_stage_id();
+        let title = self.next_sequential_draft_title(project);
+        let profile = if !self.selected_profile.is_empty() {
+            self.selected_profile.clone()
+        } else if !self.last_used_agent_config.profile.is_empty() {
+            self.last_used_agent_config.profile.clone()
+        } else {
+            let effective = self.effective_profile_name();
+            if effective.is_empty() {
+                Str::from_static("agy")
+            } else {
+                effective
+            }
+        };
+        let model = self.selected_model.clone();
+        let effort = self.effort;
+        let archetype = self.selected_new_agent_archetype();
+        self.draft_agent_tabs.push(DraftAgentTab {
+            id: draft_id,
+            project,
+            title,
+            custom_title: false,
+            archetype,
+            profile,
+            model,
+            effort,
+        });
+        self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
+        self.active_agent = ActiveAgent::Draft(draft_id);
+        self.remember_project_agent(project, ActiveAgent::Draft(draft_id));
+    }
+
     /// Initializes the currently active `Draft` agent tab on first send, dispatching `StageAgentAction::Create` with
-    /// `initial_prompt`, saving sticky last-used config, and recording a bind so the tab promotes in place.
+    /// `initial_prompt` and the selected archetype system prompt, saving sticky config, and binding in place.
     pub fn initialize_draft_on_first_send(
         &mut self,
         draft_id: u64,
@@ -356,9 +398,24 @@ impl Desk {
         } else {
             super::timeline::auto_title_from_prompt(title_prompt.as_str())
         };
+        let (archetype_name, system_prompt) = self.resolve_archetype_prompt(&draft.archetype);
         let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(AgentId::MAIN);
+        let scope = match draft.project {
+            StageId::Void => StageAgentScope::General,
+            StageId::Project(p) => StageAgentScope::Project(p),
+        };
         self.pending_draft_bind =
             PendingDraftBind::Awaiting { draft_id, project: draft.project, title: title.clone(), known_max_agent_id };
+        self.drawer_cache.colony.pending_select_created_agent = Some(crate::colony::PendingCreatedAgent {
+            prev_max_id: known_max_agent_id.raw(),
+            title: title.clone(),
+            archetype: archetype_name,
+            scope,
+            persistence: crate::colony::AgentPersistence::Persistent,
+        });
+        if !draft.project.is_void() {
+            self.ensure_project_expanded(draft.project);
+        }
         let thought_level = match draft.effort {
             EffortLevel::Low => StageThoughtLevel::Low,
             EffortLevel::Med => StageThoughtLevel::Medium,
@@ -366,15 +423,12 @@ impl Desk {
         };
         let action = StageAgentAction::Create {
             title,
-            scope: match draft.project {
-                StageId::Void => StageAgentScope::General,
-                StageId::Project(p) => StageAgentScope::Project(p),
-            },
+            scope,
             profile,
             model: draft.model.to_wire(),
             thought_level,
             initial_prompt: Some(outbound_prompt.clone()),
-            system_prompt: Str::empty(),
+            system_prompt,
         };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
         self.reconcile_pending_draft_bind(turn)?;

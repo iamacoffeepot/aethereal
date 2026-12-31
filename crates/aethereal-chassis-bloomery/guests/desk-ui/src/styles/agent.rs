@@ -84,49 +84,50 @@ pub fn agent_meta_chip_text(theme: WorkbenchTheme, actionable: bool) -> Style {
     }
 }
 
-/// Inline dropdown panel below the agent bar and sidebar actions (constrained `<= 230px` so sidebar menus never overhang).
+/// Inline dropdown panel below the agent bar and sidebar actions (concentric 4px padding + 4px row radius in 8px panel).
 #[must_use]
 pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Pixels(224.0),
-        padding: pad(6.0, 6.0, 6.0, 6.0),
-        gap: gap(0.0, 2.0),
+        padding: pad(4.0, 4.0, 4.0, 4.0),
+        gap: gap(0.0, 1.0),
         ..desk_popover_surface(theme)
     }
 }
 
-/// Clickable row inside the agent switcher dropdown or `⋯` overflow menu.
+/// Clickable menu row inside dropdowns and context menus (`26px`, radius `4`, `popup_hover` / `popup_selected`).
 #[must_use]
 pub fn agent_dropdown_row(theme: WorkbenchTheme, active: bool) -> Style {
     let palette = chrome(theme);
     Style {
         width: Length::Share(1.0),
-        height: Length::Pixels(28.0),
+        height: Length::Pixels(26.0),
         padding: pad(8.0, 8.0, 0.0, 0.0),
         gap: gap(0.0, 6.0),
         align_items: Alignment::Center,
-        radius: 5.0,
+        radius: 4.0,
         background: if active {
-            palette.btn_bg
+            palette.popup_selected
         } else {
             Colour::CLEAR
         },
+        hover_background: Some(if active {
+            palette.popup_selected
+        } else {
+            palette.popup_hover
+        }),
+        press_background: Some(palette.popup_selected),
         ..Style::default()
     }
 }
 
 /// Primary label inside a dropdown row.
 #[must_use]
-pub fn agent_dropdown_label(theme: WorkbenchTheme, active: bool) -> Style {
-    let palette = chrome(theme);
+pub fn agent_dropdown_label(theme: WorkbenchTheme, _active: bool) -> Style {
     Style {
         font: Font::Sans,
         font_size: 12.0,
-        colour: if active {
-            palette.ink_primary
-        } else {
-            palette.ink_secondary
-        },
+        colour: chrome(theme).ink_primary,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
@@ -134,10 +135,42 @@ pub fn agent_dropdown_label(theme: WorkbenchTheme, active: bool) -> Style {
     }
 }
 
+/// Destructive label (`dot_danger`) inside a popup context menu row.
+#[must_use]
+pub fn agent_dropdown_danger_label(theme: WorkbenchTheme) -> Style {
+    Style {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).dot_danger,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    }
+}
+
+/// Crisp 1px `header_rim` separator before destructive actions inside popup context menus.
+#[must_use]
+pub fn popup_menu_divider(theme: WorkbenchTheme) -> Style {
+    Style {
+        width: Length::Share(1.0),
+        height: Length::Pixels(1.0),
+        margin: Edges {
+            left: Length::Pixels(0.0),
+            right: Length::Pixels(0.0),
+            top: Length::Pixels(3.0),
+            bottom: Length::Pixels(3.0),
+        },
+        background: chrome(theme).header_rim,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
 /// Quiet secondary metadata (scope, patch count, bucket) inside a dropdown row.
 #[must_use]
 pub fn agent_dropdown_meta(theme: WorkbenchTheme) -> Style {
-    Style { font: Font::Mono, font_size: 10.0, colour: chrome(theme).ink_muted, ..Style::default() }
+    Style { font: Font::Mono, font_size: 10.0, colour: chrome(theme).ink_secondary, ..Style::default() }
 }
 
 /// Inline rename strip shown beneath the agent bar while editing an agent's title.
@@ -677,7 +710,7 @@ pub fn agent_history_popover_panel(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Pixels(272.0),
         padding: pad(8.0, 8.0, 8.0, 8.0),
-        gap: gap(0.0, 6.0),
+        gap: gap(0.0, 8.0),
         translate: Vec2::new(-8.0, 0.0),
         ..desk_popover_surface(theme)
     }

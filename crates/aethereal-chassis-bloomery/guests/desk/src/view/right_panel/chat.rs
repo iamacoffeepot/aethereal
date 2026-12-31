@@ -3,24 +3,26 @@
 use super::composer;
 use crate::Desk;
 use crate::styles::{
-    MINI_STAMP, THINKING_STAMP, VOID_HERO_STAMP, active_agent_card, active_agent_card_meta, active_agent_card_title,
-    active_agents_strip, agent_bar, agent_bar_icon_btn, agent_bar_icon_text, agent_dropdown_label, agent_dropdown_meta,
-    agent_dropdown_panel, agent_dropdown_row, agent_history_popover_panel, agent_history_popover_scroll,
-    agent_notice_action_btn, agent_notice_action_text, agent_notice_banner, agent_notice_banner_btn,
-    agent_notice_banner_wrap, agent_notice_text, agent_readonly_footer, agent_rename_bar, agent_rename_input,
-    agent_switcher_panel, agent_switcher_scroll, agent_switcher_trigger, archive_search_input, aside_slot,
-    attach_badge, attach_text, back_to_inbox_bar, back_to_inbox_btn, back_to_inbox_text, bubble_meta,
+    HERO_STAMP, MINI_STAMP, THINKING_STAMP, VOID_HERO_STAMP, active_agent_card, active_agent_card_meta,
+    active_agent_card_title, active_agents_strip, agent_bar, agent_bar_icon_btn, agent_bar_icon_text,
+    agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, agent_history_popover_panel,
+    agent_history_popover_scroll, agent_notice_action_btn, agent_notice_action_text, agent_notice_banner,
+    agent_notice_banner_btn, agent_notice_banner_wrap, agent_notice_text, agent_readonly_footer, agent_rename_bar,
+    agent_rename_input, agent_switcher_panel, agent_switcher_scroll, agent_switcher_trigger, archive_search_input,
+    aside_slot, attach_badge, attach_text, back_to_inbox_bar, back_to_inbox_btn, back_to_inbox_text, bubble_meta,
     chat_patch_chip_btn, chat_patch_chip_text, chat_patch_chips_row, chat_row, chat_scroll, chat_zone, code_action_btn,
     code_action_text, code_card, code_card_divider, code_card_header, code_card_line, code_card_scroll,
     code_card_toggle, code_card_toggle_row, code_lang_pill, code_lang_text, code_source_file_btn,
     code_source_file_text, code_source_state_text, code_source_strip, code_stats_text, colony_icon_slot,
-    compact_glyph_slot, dropdown_caption, dropdown_list, empty_state_body, empty_state_card, empty_state_hint,
-    empty_state_title, empty_state_wrap, file_search_box, file_search_field_wrap, file_search_input,
-    file_search_placeholder, hairline_text_btn, hairline_text_btn_label, hierarchy_crumb_btn, hierarchy_crumb_text,
-    hierarchy_sep_btn, hierarchy_sep_text, hierarchy_trail_bar, horizontal_rim, md_bubble_body, md_bubble_segments,
-    mini_blossom, msg_bubble, msg_source_pill, msg_source_pill_text, msg_source_row, note_text, project_row_inner,
-    queue_card_top_row, queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body,
-    queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
+    compact_glyph_slot, dropdown_caption, dropdown_list, empty_state_wrap, file_search_box, file_search_field_wrap,
+    file_search_input, file_search_placeholder, hairline_text_btn, hairline_text_btn_label, hero_blossom,
+    hierarchy_crumb_btn, hierarchy_crumb_text, hierarchy_sep_btn, hierarchy_sep_text, hierarchy_trail_bar,
+    horizontal_rim, md_bubble_body, md_bubble_segments, mini_blossom, msg_bubble, msg_source_pill,
+    msg_source_pill_text, msg_source_row, new_agent_archetype_desc, new_agent_archetype_name, new_agent_archetype_row,
+    new_agent_continue_row, new_agent_continue_status, new_agent_continue_title, new_agent_header_col,
+    new_agent_header_row, new_agent_section, new_agent_section_caption, new_agent_subtitle, new_agent_title, note_text,
+    project_row_inner, queue_card_top_row, queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger,
+    queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, remove_x_text, right_panel_tab_body, spacer, stage_upgrade_action_btn,
     stage_upgrade_action_row, stage_upgrade_action_text, stage_upgrade_card, stage_upgrade_card_body,
     stage_upgrade_card_header, stage_upgrade_card_meta, stage_upgrade_card_title, stage_upgrade_card_wrap,
@@ -284,7 +286,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     Column {
                         name: agent_switcher_popover,
                         style: agent_switcher_panel(self.theme),
-                        Text { style: dropdown_caption(self.theme), "COLONY AGENTS" }
+                        Text { style: dropdown_caption(self.theme), "Colony agents" }
                         TextInput { ..,
                             name: agent_switcher_search,
                             style: archive_search_input(self.theme),
@@ -313,8 +315,6 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                                             top: Space::Pixels(0.0),
                                             bottom: Space::Pixels(0.0),
                                         },
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
                                     },
                                     click => self.switcher_select_agent(item.agent_id),
                                     Row { style: project_row_inner,
@@ -384,7 +384,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                         Column {
                             name: agent_history_popover,
                             style: agent_history_popover_panel(self.theme),
-                            Text { style: dropdown_caption(self.theme), "CHAT HISTORY" }
+                            Text { style: dropdown_caption(self.theme), "Chat history" }
                             Row { style: file_search_box(self.theme),
                                 Svg { .., style: tiny_glyph_slot(self.chevron_colour()), source: self.icon(Icon::Search), fit: PictureFit::Contain }
                                 Stack { style: file_search_field_wrap,
@@ -416,10 +416,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                                 style: agent_history_popover_scroll(self.theme),
                                 items: self.project_history_popover_items() as item key item.id,
                                 Button {
-                                    style: agent_dropdown_row(self.theme, false) {
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
-                                    },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.open_history_popover_agent(item.id),
                                     Row { style: project_row_inner,
                                         Column { style: status_dot(item.dot_colour) }
@@ -464,15 +461,12 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     Text { style: hierarchy_sep_text(self.theme), "…" }
                     Column {
                         style: agent_dropdown_panel(self.theme),
-                        Text { style: dropdown_caption(self.theme), "ANCESTORS" }
+                        Text { style: dropdown_caption(self.theme), "Ancestors" }
                         Column {
                             style: dropdown_list,
                             items: self.hierarchy_collapsed_middle_items() as anc key anc.id,
                             Button {
-                                style: agent_dropdown_row(self.theme, anc.active) {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
+                                style: agent_dropdown_row(self.theme, anc.active),
                                 click => self.switcher_select_agent(anc.id),
                                 Row { style: project_row_inner,
                                     AgentStatusMark { style: colony_icon_slot(anc.icon_colour), source: anc.icon, fit: PictureFit::Contain, motion: anc.motion }
@@ -505,15 +499,12 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     Text { style: hierarchy_sep_text(self.theme), "›" }
                     Column {
                         style: agent_dropdown_panel(self.theme),
-                        Text { style: dropdown_caption(self.theme), "SIBLINGS" }
+                        Text { style: dropdown_caption(self.theme), "Siblings" }
                         Column {
                             style: dropdown_list,
                             items: self.hierarchy_current_siblings() as sib key sib.id,
                             Button {
-                                style: agent_dropdown_row(self.theme, sib.active) {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
+                                style: agent_dropdown_row(self.theme, sib.active),
                                 click => self.switcher_select_agent(sib.id),
                                 Row { style: project_row_inner,
                                     AgentStatusMark { style: colony_icon_slot(sib.icon_colour), source: sib.icon, fit: PictureFit::Contain, motion: sib.motion }
@@ -544,15 +535,12 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     }
                     Column {
                         style: agent_dropdown_panel(self.theme),
-                        Text { style: dropdown_caption(self.theme), "CHILDREN" }
+                        Text { style: dropdown_caption(self.theme), "Children" }
                         Column {
                             style: dropdown_list,
                             items: self.hierarchy_direct_children() as child_opt key child_opt.id,
                             Button {
-                                style: agent_dropdown_row(self.theme, child_opt.active) {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
+                                style: agent_dropdown_row(self.theme, child_opt.active),
                                 click => self.switcher_select_agent(child_opt.id),
                                 Row { style: project_row_inner,
                                     AgentStatusMark { style: colony_icon_slot(child_opt.icon_colour), source: child_opt.icon, fit: PictureFit::Contain, motion: child_opt.motion }
@@ -584,19 +572,6 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     "{self.active_code_source_state_label()}"
                 }
                 Column { style: spacer }
-                Button {
-                    name: code_source_promote_btn,
-                    show: self.active_code_source_is_override(),
-                    disabled: !self.can_promote_active_code_source(),
-                    style: hairline_text_btn(self.theme, self.can_promote_active_code_source()) {
-                        height: Length::Pixels(20.0),
-                        padding: Edges { left: Space::Pixels(6.0), right: Space::Pixels(6.0), top: Space::Pixels(0.0), bottom: Space::Pixels(0.0) },
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
-                    click => self.promote_active_code_override(),
-                    Text { style: hairline_text_btn_label(self.theme, self.can_promote_active_code_source()), "{self.active_code_source_promote_label()}" }
-                }
             }
             Column { style: horizontal_rim(self.header_rim()) }
         }
@@ -712,30 +687,73 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             }
         }
     Column { style: chat_zone(false),
-        Column { show: self.show_docked_empty_state(), style: empty_state_wrap,
-            Column { style: empty_state_card(self.theme),
-                Text {
-                    style: empty_state_title(self.theme),
-                    "{self.empty_state_title_label()}"
+        Scroll { .., show: self.show_docked_empty_state(), style: empty_state_wrap(self.theme),
+            Column {
+                name: new_agent_empty_view,
+                show: self.is_new_agent_empty_state(),
+                style: new_agent_section { gap: gap(0.0, 16.0) },
+                Row { style: new_agent_header_row,
+                    Stack { name: new_agent_hero_stamp, style: hero_blossom,
+                        Svg { .., style: stamp_layer(HERO_STAMP, self.stamp_frame_colour()), source: self.hero_seal(), fit: PictureFit::Contain }
+                        Svg { style: stamp_layer(HERO_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                        Svg { style: stamp_layer(HERO_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
+                    }
+                    Column { style: new_agent_header_col,
+                        Text { style: new_agent_title(self.theme), "New agent" }
+                        Text { style: new_agent_subtitle(self.theme), "{self.new_agent_subtitle_label()}" }
+                    }
                 }
-                Text {
-                    style: empty_state_body(self.theme),
-                    "{self.empty_state_body_label()}"
+                Column {
+                    name: new_agent_start_as_section,
+                    style: new_agent_section,
+                    Text { style: new_agent_section_caption(self.theme), "Start as" }
+                    Column {
+                        name: new_agent_archetype_list,
+                        style: dropdown_list,
+                        items: self.new_agent_archetype_items() as arch key arch.index,
+                        Button {
+                            style: new_agent_archetype_row(self.theme, arch.selected),
+                            click => self.select_new_agent_archetype(arch.index),
+                            Row { style: project_row_inner,
+                                Text { style: new_agent_archetype_name(self.theme), text: arch.name }
+                                Text { style: new_agent_archetype_desc(self.theme), text: arch.description }
+                            }
+                        }
+                    }
                 }
-                Text {
-                    style: empty_state_hint(self.theme),
-                    "{self.empty_state_hint_label()}"
+                Column {
+                    name: new_agent_continue_section,
+                    show: !self.new_agent_continue_items().is_empty(),
+                    style: new_agent_section,
+                    Text { style: new_agent_section_caption(self.theme), "Continue" }
+                    Column {
+                        name: new_agent_continue_list,
+                        style: dropdown_list,
+                        items: self.new_agent_continue_items() as recent key recent.id,
+                        Button {
+                            style: new_agent_continue_row(self.theme),
+                            click => self.select_agent(recent.id),
+                            Row { style: project_row_inner,
+                                AgentStatusMark {
+                                    style: colony_icon_slot(recent.icon_colour),
+                                    source: recent.icon,
+                                    fit: PictureFit::Contain,
+                                    motion: recent.motion,
+                                }
+                                Text { style: new_agent_continue_title(self.theme), text: recent.title }
+                                Column { style: spacer }
+                                Text { style: new_agent_continue_status(self.theme), text: recent.status_label }
+                            }
+                        }
+                    }
                 }
-                Button {
-                    name: empty_chat_create_agent_btn,
-                    show: !self.has_active_agent(),
-                    style: hairline_text_btn(self.theme, false) {
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
-                    click => self.create_top_level_colony_agent(),
-                    Text { style: hairline_text_btn_label(self.theme, false), "Create Agent" }
-                }
+            }
+            Column {
+                name: existing_agent_empty_view,
+                show: self.is_existing_agent_empty_state(),
+                style: new_agent_header_col,
+                Text { style: new_agent_title(self.theme), "{self.existing_agent_empty_title()}" }
+                Text { style: new_agent_subtitle(self.theme), "{self.existing_agent_empty_branch()}" }
             }
         }
         subview ChatThread { show: !self.thread.is_empty() }
@@ -819,7 +837,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             }
         }
     }
-        subview composer::Composer { show: self.has_active_agent() && !self.is_active_agent_readonly() }
+        subview composer::Composer { show: !self.is_active_agent_readonly() }
         Row {
             name: agent_readonly_footer,
             show: self.is_active_agent_readonly(),

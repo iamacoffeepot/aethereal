@@ -59,10 +59,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                 style: slash_tool_tray(self.theme),
                 items: self.slash_tool_suggestions() as tool_opt key tool_opt.id,
                 Button {
-                    style: slash_tool_row(self.theme, tool_opt.selected) {
-                        hover_background: self.sidebar_hover_bg(),
-                        press_background: self.sidebar_press_bg(),
-                    },
+                    style: slash_tool_row(self.theme, tool_opt.selected),
                     click => self.select_slash_tool_suggestion(tool_opt.id),
                     Row { style: project_row_inner,
                         Text { style: slash_tool_name(self.theme), text: tool_opt.slash_name }
@@ -252,18 +249,13 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     Column {
                                         name: provider_popover,
                                         style: effort_popover_panel(self.theme),
-                                        Text { style: dropdown_caption(self.theme), "PROVIDER" }
+                                        Text { style: dropdown_caption(self.theme), "Provider" }
                                         Column {
                                             name: profile_picker_list,
                                             style: dropdown_list,
                                             items: self.profile_picker_items() as item key item.id,
                                             Button {
-                                                style: effort_option_btn(self.theme, item.active) {
-                                                    background: self.model_option_bg(item.active),
-                                                    border: self.model_option_border(item.active),
-                                                    hover_background: self.sidebar_hover_bg(),
-                                                    press_background: self.sidebar_press_bg(),
-                                                },
+                                                style: effort_option_btn(self.theme, item.active),
                                                 click => self.select_profile_option(item.id),
                                                 Row { style: provider_option_row,
                                                     Svg { ..,
@@ -346,20 +338,20 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                             padding: Edges {
                                                 left: Space::Pixels(0.0),
                                                 right: Space::Pixels(0.0),
-                                                top: Space::Pixels(8.0),
-                                                bottom: Space::Pixels(8.0),
+                                                top: Space::Pixels(4.0),
+                                                bottom: Space::Pixels(4.0),
                                             },
                                         },
                                         Text {
                                             style: dropdown_caption(self.theme) {
                                                 padding: Edges {
-                                                    left: Space::Pixels(10.0),
-                                                    right: Space::Pixels(10.0),
-                                                    top: Space::Pixels(0.0),
+                                                    left: Space::Pixels(8.0),
+                                                    right: Space::Pixels(8.0),
+                                                    top: Space::Pixels(2.0),
                                                     bottom: Space::Pixels(2.0),
                                                 },
                                             },
-                                            "MODEL · HOVER FOR EFFORT"
+                                            "Model · hover for effort"
                                         }
                                         Row {
                                             name: model_loading_row,
@@ -389,17 +381,12 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                     style: full_width_popup,
                                                     Button {
                                                         style: effort_option_btn(self.theme, item.active) {
-                                                            radius: 4.0,
-                                                            padding: Edges {
-                                                                left: Space::Pixels(10.0),
-                                                                right: Space::Pixels(10.0),
-                                                                top: Space::Pixels(0.0),
-                                                                bottom: Space::Pixels(0.0),
+                                                            margin: Edges {
+                                                                left: Length::Pixels(4.0),
+                                                                right: Length::Pixels(4.0),
+                                                                top: Length::Pixels(0.0),
+                                                                bottom: Length::Pixels(0.0),
                                                             },
-                                                            background: self.model_option_bg(item.active),
-                                                            border: self.model_option_border(item.active),
-                                                            hover_background: self.sidebar_hover_bg(),
-                                                            press_background: self.sidebar_press_bg(),
                                                         },
                                                         click => self.select_model_direct(item.id),
                                                         Row { style: project_row_inner,
@@ -435,14 +422,9 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                                 bottom: Space::Pixels(10.0),
                                                             },
                                                         },
-                                                        Text { style: dropdown_caption(self.theme), "EFFORT" }
+                                                        Text { style: dropdown_caption(self.theme), "Effort" }
                                                         Button {
-                                                            style: effort_option_btn(self.theme, item.effort_high_active) {
-                                                                background: self.model_option_bg(item.effort_high_active),
-                                                                border: self.model_option_border(item.effort_high_active),
-                                                                hover_background: self.sidebar_hover_bg(),
-                                                                press_background: self.sidebar_press_bg(),
-                                                            },
+                                                            style: effort_option_btn(self.theme, item.effort_high_active),
                                                             click => self.select_model_effort(item.high_key),
                                                             Row { style: file_viewer_candidate_row,
                                                                 Column { style: file_viewer_check_slot,
@@ -457,12 +439,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                             }
                                                         }
                                                         Button {
-                                                            style: effort_option_btn(self.theme, item.effort_med_active) {
-                                                                background: self.model_option_bg(item.effort_med_active),
-                                                                border: self.model_option_border(item.effort_med_active),
-                                                                hover_background: self.sidebar_hover_bg(),
-                                                                press_background: self.sidebar_press_bg(),
-                                                            },
+                                                            style: effort_option_btn(self.theme, item.effort_med_active),
                                                             click => self.select_model_effort(item.med_key),
                                                             Row { style: file_viewer_candidate_row,
                                                                 Column { style: file_viewer_check_slot,
@@ -477,12 +454,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                                             }
                                                         }
                                                         Button {
-                                                            style: effort_option_btn(self.theme, item.effort_low_active) {
-                                                                background: self.model_option_bg(item.effort_low_active),
-                                                                border: self.model_option_border(item.effort_low_active),
-                                                                hover_background: self.sidebar_hover_bg(),
-                                                                press_background: self.sidebar_press_bg(),
-                                                            },
+                                                            style: effort_option_btn(self.theme, item.effort_low_active),
                                                             click => self.select_model_effort(item.low_key),
                                                             Row { style: file_viewer_candidate_row,
                                                                 Column { style: file_viewer_check_slot,

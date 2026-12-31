@@ -13,7 +13,7 @@ use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::canvas::{DragAction, InspectAction, ResizeAction, ToolMode, WindowChromeAction};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{AgentId, StageHibernationPolicy, StageId, SteeringCadence};
+use aethereal_bloomery_stage::{AgentId, StageHibernationPolicy, SteeringCadence};
 use aethereal_data::Str;
 use aethereal_ui::Copying;
 use aethereal_ui::EventData;
@@ -380,17 +380,6 @@ impl Desk {
 
     pub fn delete_history_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
         self.delete_agent_by_id(agent_id, turn)
-    }
-
-    pub fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_play_mode_active() {
-            self.toggle_true_play_mode(turn)?;
-        }
-        self.select_stage(StageId::Void, turn)?;
-        if self.active_lens != StageLens::Empty {
-            self.set_active_lens(StageLens::Empty, turn)?;
-        }
-        Ok(())
     }
 
     pub fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {

@@ -4,7 +4,9 @@
 
 use crate::Desk;
 use crate::desk_state::{ActiveAgent, SessionModelChoice};
-use crate::items::{DRAFT_TAB_TAG, DrawerTab, EffortLevel, StageLens, stage_display_name};
+use crate::items::{
+    DRAFT_TAB_TAG, DrawerTab, EffortLevel, NewAgentArchetypeItem, NewAgentContinueItem, StageLens, stage_display_name,
+};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
@@ -13,7 +15,6 @@ use aethereal_bloomery_stage::{
     AgentControl, AgentId, AgentLifetime, AgentStatus, ColonyDeskDirective, HeadRef, PaneId, ProjectId,
     ProjectRosterState, StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageAgentSummary,
     StageBusCommand, StageColonyAction, StageId, StageTabId, StageThoughtLevel, StageViewerAction,
-    blob_ref_from_digest,
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
@@ -83,6 +84,20 @@ impl AgentLifecycleState {
             Self::NeedsYou => Some(AttentionLevel::NeedsYou),
             Self::Error => Some(AttentionLevel::Error),
             Self::Resting | Self::Reflex | Self::Done { .. } | Self::Paused => None,
+        }
+    }
+
+    /// Short sentence-case status label for recent-agent rows.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Resting => "Resting",
+            Self::Reflex => "Reflex",
+            Self::Thinking => "Thinking",
+            Self::NeedsYou => "Needs you",
+            Self::Done { .. } => "Done",
+            Self::Paused => "Paused",
+            Self::Error => "Error",
         }
     }
 
@@ -186,14 +201,6 @@ impl CodeSourceState {
             Self::FollowingMain => Str::from_static("Following main"),
             Self::FollowingAncestor { ancestor_title, .. } => text!("Following {}", ancestor_title.as_str()),
             Self::LocalOverride { .. } => Str::from_static("Local override"),
-        }
-    }
-
-    #[must_use]
-    pub fn promote_label(&self) -> Str {
-        match self {
-            Self::LocalOverride { target_label, .. } => text!("Promote → {}", target_label.as_str()),
-            Self::FollowingMain | Self::FollowingAncestor { .. } => Str::empty(),
         }
     }
 }
@@ -585,6 +592,17 @@ pub struct PendingCreatedAgent {
     pub persistence: AgentPersistence,
 }
 
+/// Two-choice confirmation dialog state for deleting a project folder.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum DeleteProjectPrompt {
+    #[default]
+    Closed,
+    Confirming {
+        project: ProjectId,
+        title: Str,
+    },
+}
+
 /// Ephemeral colony workbench state owned inside `Desk::drawer_cache`.
 #[derive(Debug, Default)]
 pub struct ColonyWorkbenchState {
@@ -593,12 +611,11 @@ pub struct ColonyWorkbenchState {
     pub create_popover: ProjectCreatePopoverState,
     pub archive_search: Str,
     pub switcher_search: Str,
-    pub pending_new_project_rename: Option<ProjectId>,
     pub pending_select_created_agent: Option<PendingCreatedAgent>,
     pub confirm_delete_archived_project: Option<ProjectId>,
+    pub delete_project_prompt: DeleteProjectPrompt,
+    pub new_agent_archetype: Str,
     pub saved_agent_configs: Vec<(AgentId, SavedAgentConfig)>,
-    pub code_baseline_bodies: Vec<(AgentId, Str)>,
-    pub promoted_pending_agents: Vec<AgentId>,
     pub open_code_agent: Option<AgentId>,
     pub settings: ColonySettings,
     pub move_feedback: Str,
@@ -665,19 +682,6 @@ impl ColonyWorkbenchState {
         } else {
             self.saved_agent_configs.push((agent_id, next));
         }
-    }
-
-    pub fn set_code_baseline(&mut self, agent_id: AgentId, body: Str) {
-        if let Some((_, slot)) = self.code_baseline_bodies.iter_mut().find(|(id, _)| *id == agent_id) {
-            *slot = body;
-        } else {
-            self.code_baseline_bodies.push((agent_id, body));
-        }
-    }
-
-    #[must_use]
-    pub fn code_baseline(&self, agent_id: AgentId) -> Option<&Str> {
-        self.code_baseline_bodies.iter().find(|(id, _)| *id == agent_id).map(|(_, body)| body)
     }
 }
 
@@ -818,10 +822,6 @@ impl Desk {
                 })
                 .collect();
         }
-        self.drawer_cache.colony.promoted_pending_agents.retain(|agent_id| {
-            let branch = HeadRef::DeskAgent(*agent_id);
-            colony.patches.iter().any(|lp| lp.patch.source_branch == branch)
-        });
         self.sync_colony_inbox_entries();
     }
 
@@ -1108,8 +1108,33 @@ impl Desk {
         }
     }
 
-    /// Safely deletes a user Project by unparenting its root agents (and subtrees) to top level and closing its
-    /// project-owned stage tabs.
+    /// Whether any ungrouped stages or root agents exist (controls showing the `General` folder in the sidebar tree).
+    #[must_use]
+    pub fn has_ungrouped_items(&self) -> bool {
+        let has_agents = self.stage_hub.agents.iter().any(|agent| {
+            agent.scope == StageAgentScope::General
+                && !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted)
+        });
+        if has_agents {
+            return true;
+        }
+        self.stage_hub.viewer.open_stages.iter().any(|tab| tab.project == StageId::Void)
+    }
+
+    /// Whether `stage` owns either the active open stage tab or the active chat agent (so a collapsed project row
+    /// takes the selected fill when hiding an active child).
+    #[must_use]
+    pub fn project_has_active_child(&self, stage: StageId) -> bool {
+        let active_stage_child =
+            self.active_stage_id() == stage && matches!(self.active_lens, StageLens::App | StageLens::StageTab(_));
+        if active_stage_child {
+            return true;
+        }
+        self.active_agent_summary().is_some_and(|agent| agent_matches_stage(agent.scope, stage))
+    }
+
+    /// Deletes a user Project folder only: moves its open stage tabs and root agents (with subtrees) into ungrouped
+    /// `General`, then removes the folder itself.
     pub fn delete_project_safely(&mut self, stage: StageId, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
         let Some(project) = stage.project() else {
             return Ok(false);
@@ -1125,10 +1150,45 @@ impl Desk {
             })
             .map(|agent| agent.id)
             .collect();
+        let moved_any_agent = !root_agents.is_empty();
         for root_id in root_agents {
             let _ =
                 self.try_move_colony_node(ColonyNodeId::Agent(root_id), ColonyNodeId::Project(StageId::Void), turn)?;
         }
+        let stage_tabs: Vec<StageTabId> =
+            self.stage_hub.viewer.open_stages.iter().filter(|tab| tab.project == stage).map(|tab| tab.tab_id).collect();
+        let moved_any_stage = !stage_tabs.is_empty();
+        for tab_id in stage_tabs {
+            if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|item| item.tab_id == tab_id) {
+                tab.project = StageId::Void;
+            }
+            self.send_stage_command(
+                &StageBusCommand::Viewer(StageViewerAction::MoveStageTab { tab_id, project: StageId::Void }),
+                turn,
+            )?;
+        }
+        if moved_any_agent || moved_any_stage {
+            self.ensure_project_expanded(StageId::Void);
+        }
+        self.set_project_roster(project, ProjectRosterState::Deleted, turn)?;
+        if self.active_stage_id() == stage {
+            let fallback = self
+                .all_project_entries()
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .find(|&id| id != stage && !self.is_stage_archived(id) && !self.is_stage_deleted(id))
+                .unwrap_or(StageId::Void);
+            self.select_stage(fallback, turn)?;
+        }
+        Ok(true)
+    }
+
+    /// Destructively deletes a user Project folder along with its contents: closes its open stage tabs, archives its
+    /// agents, and deletes the project folder.
+    pub fn delete_project_with_contents(&mut self, stage: StageId, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
+        let Some(project) = stage.project() else {
+            return Ok(false);
+        };
         self.stage_hub.viewer.open_stages.retain(|tab| tab.project != stage);
         self.send_stage_command(
             &StageBusCommand::Viewer(StageViewerAction::CloseProjectStageTabs {
@@ -1137,6 +1197,7 @@ impl Desk {
             }),
             turn,
         )?;
+        self.archive_project_scoped_agents(project, turn)?;
         self.set_project_roster(project, ProjectRosterState::Deleted, turn)?;
         if self.active_stage_id() == stage {
             let fallback = self
@@ -1204,7 +1265,11 @@ impl Desk {
                         has_children: false,
                         expanded: false,
                         icon: marks::stage_square(),
-                        icon_colour: styles::chrome(self.theme).ink_muted,
+                        icon_colour: if selected {
+                            styles::chrome(self.theme).dot_active
+                        } else {
+                            styles::chrome(self.theme).ink_muted
+                        },
                         motion: marks::MarkMotion::Static,
                         show_attention_dot: false,
                         attention_dot_colour: Colour::CLEAR,
@@ -1238,7 +1303,11 @@ impl Desk {
                 has_children: false,
                 expanded: false,
                 icon: marks::stage_square(),
-                icon_colour: styles::chrome(self.theme).ink_muted,
+                icon_colour: if selected {
+                    styles::chrome(self.theme).dot_active
+                } else {
+                    styles::chrome(self.theme).ink_muted
+                },
                 motion: marks::MarkMotion::Static,
                 show_attention_dot: false,
                 attention_dot_colour: Colour::CLEAR,
@@ -1295,10 +1364,10 @@ impl Desk {
         rows
     }
 
-    /// Whether the Left Projects sidebar currently has zero active projects and zero top-level agents.
+    /// Whether the Left Projects sidebar currently has zero active projects and zero ungrouped items.
     #[must_use]
     pub fn is_projects_tree_empty(&self) -> bool {
-        self.active_project_items().is_empty() && self.top_level_agent_tree_items().is_empty()
+        self.active_project_items().is_empty()
     }
 
     fn first_alternate_project_target(&self, current: StageId) -> Option<(u64, Str)> {
@@ -1838,50 +1907,6 @@ impl Desk {
         self.active_code_source_state().is_local_override()
     }
 
-    /// Whether `agent_id` has an active local `codeBranch` with real unpromoted changes.
-    #[must_use]
-    pub fn has_local_code_changes(&self, agent_id: AgentId) -> bool {
-        let Some(meta) = self.drawer_cache.colony.meta_for(agent_id) else {
-            return false;
-        };
-        if !meta.code_source.is_local_override() {
-            return false;
-        }
-        if let Some(baseline) = self.drawer_cache.colony.code_baseline(agent_id) {
-            return meta.source_body != *baseline;
-        }
-        let default_stub = default_agent_source_stub(meta.archetype.as_str());
-        !meta.source_body.is_empty() && meta.source_body != default_stub
-    }
-
-    /// Whether `agent_id` can be promoted right now (has local changes and no pending promotion patch).
-    #[must_use]
-    pub fn can_promote_agent_code(&self, agent_id: AgentId) -> bool {
-        if !self.has_local_code_changes(agent_id) {
-            return false;
-        }
-        if self.drawer_cache.colony.promoted_pending_agents.contains(&agent_id) {
-            return false;
-        }
-        let branch = HeadRef::DeskAgent(agent_id);
-        !self.stage_hub.colony.patches.iter().any(|lp| lp.patch.source_branch == branch)
-    }
-
-    #[must_use]
-    pub fn can_promote_active_code_source(&self) -> bool {
-        self.active_agent.agent_id().is_some_and(|id| self.can_promote_agent_code(id))
-    }
-
-    #[must_use]
-    pub fn can_promote_code_stage(&self) -> bool {
-        self.drawer_cache.colony.open_code_agent.is_some_and(|id| self.can_promote_agent_code(id))
-    }
-
-    #[must_use]
-    pub fn active_code_source_promote_label(&self) -> Str {
-        self.active_code_source_state().promote_label()
-    }
-
     /// Whether the Code Stage tab is currently open in the Center `LensStrip`.
     #[must_use]
     pub fn has_open_code_stage(&self) -> bool {
@@ -1941,22 +1966,13 @@ impl Desk {
             .is_some_and(|m| m.code_source.is_local_override())
     }
 
-    #[must_use]
-    pub fn code_stage_promote_label(&self) -> Str {
-        self.drawer_cache
-            .colony
-            .open_code_agent
-            .and_then(|id| self.drawer_cache.colony.meta_for(id))
-            .map_or_else(Str::empty, |m| m.code_source.promote_label())
-    }
-
-    /// Plain-language read-only or local-override guidance shown above the `CodeStage` source card.
+    /// Plain-language read-only guidance shown above the `CodeStage` source card.
     #[must_use]
     pub fn code_stage_guidance_label(&self) -> &'static str {
         if self.code_stage_is_override() {
-            "Local override active · Ask Chat or agent tools to update this source, then Hot-Swap to reload or Promote to share upstream."
+            "Read-only inspector · This agent owns self-edits, hot-swaps, and promotions on its local codeBranch."
         } else {
-            "Read-only · Inheriting shared agent source. Click Customize #[agent] to open a local override for this agent."
+            "Read-only inspector · Inheriting canonical source until this agent edits its own codeBranch."
         }
     }
 
@@ -2182,6 +2198,132 @@ impl Desk {
                 label: crate::agent_config::provider_display_name(profile.as_str()),
             })
             .collect()
+    }
+
+    /// Resolves `(archetype_name, system_prompt)` for `requested`, falling back to `DefaultAgent`.
+    #[must_use]
+    pub fn resolve_archetype_prompt(&self, requested: &Str) -> (Str, Str) {
+        let catalog = self.all_create_archetypes();
+        if let Some((name, _, prompt)) = catalog.iter().find(|(name, _, _)| *name == *requested) {
+            return (name.clone(), prompt.clone());
+        }
+        catalog.into_iter().next().map_or_else(
+            || (Str::from_static("DefaultAgent"), Str::from_static(COLONY_ARCHETYPES[0].2)),
+            |(name, _, prompt)| (name, prompt),
+        )
+    }
+
+    /// Currently selected archetype for the unified New agent (`None` / `Draft`) composer screen.
+    #[must_use]
+    pub fn selected_new_agent_archetype(&self) -> Str {
+        if let Some(draft) = self.active_draft_tab() {
+            if !draft.archetype.is_empty() {
+                return draft.archetype.clone();
+            }
+        }
+        if !self.drawer_cache.colony.new_agent_archetype.is_empty() {
+            return self.drawer_cache.colony.new_agent_archetype.clone();
+        }
+        Str::from_static("DefaultAgent")
+    }
+
+    /// Whether the empty chat screen shows the unified `"New agent"` start screen (`None` or `Draft`).
+    #[must_use]
+    pub fn is_new_agent_empty_state(&self) -> bool {
+        self.active_agent.is_none() || self.active_agent.is_draft()
+    }
+
+    /// Whether the empty chat screen shows a minimal existing-agent header (existing live agent with 0 messages).
+    #[must_use]
+    pub fn is_existing_agent_empty_state(&self) -> bool {
+        !self.is_new_agent_empty_state()
+    }
+
+    /// Subtitle beneath `"New agent"` on the unified empty chat screen.
+    #[must_use]
+    pub fn new_agent_subtitle_label(&self) -> Str {
+        if self.active_stage_id().is_void() {
+            Str::from_static("works on its own branch")
+        } else {
+            text!("in {} · works on its own branch", self.active_stage_title())
+        }
+    }
+
+    /// Title shown when an existing live agent has 0 messages.
+    #[must_use]
+    pub fn existing_agent_empty_title(&self) -> Str {
+        self.active_agent_summary().map_or_else(|| Str::from_static("Main"), |agent| agent.title.clone())
+    }
+
+    /// Branch line shown when an existing live agent has 0 messages.
+    #[must_use]
+    pub fn existing_agent_empty_branch(&self) -> Str {
+        self.active_agent_summary().map_or_else(|| Str::from_static("engine/main"), |agent| agent.branch.to_ref_name())
+    }
+
+    /// First 5 archetypes for the unified New agent `"Start as"` list (`DefaultAgent` displayed as `"General"`).
+    #[must_use]
+    pub fn new_agent_archetype_items(&self) -> Vec<NewAgentArchetypeItem> {
+        let selected_name = self.selected_new_agent_archetype();
+        self.all_create_archetypes()
+            .into_iter()
+            .take(5)
+            .enumerate()
+            .map(|(index, (raw_name, description, _))| {
+                let selected = raw_name == selected_name;
+                let display_name = if raw_name.as_str() == "DefaultAgent" {
+                    Str::from_static("General")
+                } else {
+                    raw_name
+                };
+                NewAgentArchetypeItem { index: index as u64, name: display_name, description, selected }
+            })
+            .collect()
+    }
+
+    /// Up to 3 recent agents (from active project when a project is active, else workspace-wide) for `"Continue"`.
+    #[must_use]
+    pub fn new_agent_continue_items(&self) -> Vec<NewAgentContinueItem> {
+        let active_stage = self.active_stage_id();
+        let active_project = active_stage.project();
+        self.stage_hub
+            .agents
+            .iter()
+            .rev()
+            .filter(|agent| !matches!(agent.roster, StageAgentRoster::Archived | StageAgentRoster::Deleted))
+            .filter(|agent| match active_project {
+                Some(project) => agent.scope == StageAgentScope::Project(project),
+                None => true,
+            })
+            .take(3)
+            .map(|agent| {
+                let lifecycle = self.agent_lifecycle_state(agent);
+                let persistence = self.agent_persistence(agent.id);
+                NewAgentContinueItem {
+                    id: u64::from(agent.id.raw()),
+                    title: agent.title.clone(),
+                    status_label: Str::from_static(lifecycle.short_label()),
+                    icon: lifecycle.icon(persistence),
+                    icon_colour: lifecycle.colour(self.theme),
+                    motion: lifecycle.motion(),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the 2-choice Delete Project confirmation modal is currently open.
+    #[must_use]
+    pub fn delete_project_modal_open(&self) -> bool {
+        matches!(self.drawer_cache.colony.delete_project_prompt, DeleteProjectPrompt::Confirming { .. })
+    }
+
+    /// Heading for the 2-choice Delete Project confirmation modal.
+    #[must_use]
+    pub fn delete_project_modal_title(&self) -> Str {
+        match &self.drawer_cache.colony.delete_project_prompt {
+            DeleteProjectPrompt::Confirming { title, .. } => text!("Delete \"{}\"?", title.as_str()),
+            DeleteProjectPrompt::Closed => Str::from_static("Delete project?"),
+        }
     }
 
     /// Merged catalog of deployed `#[agent]` definitions and built-in archetypes `(name, description, system_prompt)`.
@@ -2479,14 +2621,15 @@ impl Desk {
         self.spawn_colony_agent_in_stage(stage_id, archetype, system_prompt, turn)
     }
 
-    /// Creates a top-level `DefaultAgent` (for empty-tree and empty-chat call-to-action buttons) and selects it.
+    /// Creates a `DefaultAgent` attached to the active project (or ungrouped if none) and selects it.
     pub fn create_top_level_colony_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let archetypes = self.all_create_archetypes();
         let (archetype, system_prompt) = archetypes.first().map_or_else(
             || (Str::from_static("DefaultAgent"), Str::from_static(COLONY_ARCHETYPES[0].2)),
             |(name, _, prompt)| (name.clone(), prompt.clone()),
         );
-        self.spawn_colony_agent_in_stage(StageId::Void, archetype, system_prompt, turn)
+        let target_stage = self.active_stage_id();
+        self.spawn_colony_agent_in_stage(target_stage, archetype, system_prompt, turn)
     }
 
     fn spawn_colony_agent_in_stage(
@@ -2661,12 +2804,64 @@ impl Desk {
         Ok(())
     }
 
-    pub fn delete_project_ctx_clicked(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Some(stage_id) = self.project_entry_id(index) else {
+    /// Opens the crisp 2-choice Delete Project confirmation modal for the project at `index`.
+    pub fn request_delete_project(&mut self, index: u64) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let Some((stage_id, title, _)) = self.all_project_entries().into_iter().nth(idx) else {
+            return;
+        };
+        let Some(project) = stage_id.project() else {
+            return;
+        };
+        self.close_popovers();
+        self.drawer_cache.colony.delete_project_prompt = DeleteProjectPrompt::Confirming { project, title };
+    }
+
+    pub fn delete_project_ctx_clicked(&mut self, index: u64) {
+        self.request_delete_project(index);
+    }
+
+    pub fn close_delete_project_modal(&mut self) {
+        self.drawer_cache.colony.delete_project_prompt = DeleteProjectPrompt::Closed;
+    }
+
+    pub fn confirm_delete_project_folder_only(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prompt = core::mem::take(&mut self.drawer_cache.colony.delete_project_prompt);
+        let DeleteProjectPrompt::Confirming { project, .. } = prompt else {
             return Ok(());
         };
-        let _ = self.delete_project_safely(stage_id, turn)?;
+        let _ = self.delete_project_safely(StageId::Project(project), turn)?;
         Ok(())
+    }
+
+    pub fn confirm_delete_project_with_contents(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prompt = core::mem::take(&mut self.drawer_cache.colony.delete_project_prompt);
+        let DeleteProjectPrompt::Confirming { project, .. } = prompt else {
+            return Ok(());
+        };
+        let _ = self.delete_project_with_contents(StageId::Project(project), turn)?;
+        Ok(())
+    }
+
+    /// Selects an archetype on draft state from the unified New agent `"Start as"` list and focuses the composer
+    /// without spawning an agent.
+    pub fn select_new_agent_archetype(&mut self, index: u64) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let archetypes = self.all_create_archetypes();
+        let Some((raw_name, _, _)) = archetypes.get(idx) else {
+            return;
+        };
+        self.drawer_cache.colony.new_agent_archetype = raw_name.clone();
+        if let Some(draft_id) = self.active_agent.draft_id() {
+            if let Some(draft) = self.draft_agent_tabs.iter_mut().find(|tab| tab.id == draft_id) {
+                draft.archetype = raw_name.clone();
+            }
+        }
+        self.focus_line();
     }
 
     pub fn typed_archive_search(&mut self, value: String) {
@@ -2780,123 +2975,6 @@ impl Desk {
             self.set_active_lens(next, turn)?;
         }
         self.sync_stage_rect(turn)
-    }
-
-    /// Lazily opens a local `codeBranch` override on the active Code Stage agent, recording its unmodified baseline.
-    pub fn customize_code_stage_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return Ok(());
-        };
-        let parent_title = self.agent_parent_id(agent_id).map(|pid| self.agent_title_by_id(pid));
-        let target_label = parent_title.unwrap_or_else(|| Str::from_static("main"));
-        let agent_title = self.agent_title_by_id(agent_id);
-        let slug = sanitize_slug(agent_title.as_str());
-        let branch = HeadRef::DeskAgent(agent_id);
-        let initial_body = {
-            let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
-            meta.persistence = AgentPersistence::Persistent;
-            meta.source_file = text!("guests/agents/src/{slug}.rs");
-            if meta.source_body.is_empty() {
-                meta.source_body = default_agent_source_stub(agent_title.as_str());
-            }
-            meta.code_source = CodeSourceState::LocalOverride { target_label, branch: branch.clone() };
-            meta.source_body.clone()
-        };
-        self.drawer_cache.colony.set_code_baseline(agent_id, initial_body);
-        self.drawer_cache.colony.promoted_pending_agents.retain(|id| *id != agent_id);
-        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::OpenCodeBranch { agent_id, branch }), turn)
-    }
-
-    /// Resets a local `codeBranch` override back to inheriting `main` or its parent ancestor.
-    pub fn reset_code_stage_override(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return Ok(());
-        };
-        let parent = self.agent_parent_id(agent_id).map(|pid| (pid, self.agent_title_by_id(pid)));
-        let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
-        meta.code_source = match parent {
-            Some((ancestor_id, ancestor_title)) => CodeSourceState::FollowingAncestor { ancestor_id, ancestor_title },
-            None => CodeSourceState::FollowingMain,
-        };
-        self.drawer_cache.colony.code_baseline_bodies.retain(|(id, _)| *id != agent_id);
-        self.drawer_cache.colony.promoted_pending_agents.retain(|id| *id != agent_id);
-        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::ResetCodeBranch { agent_id }), turn)
-    }
-
-    /// Promotes the active agent's local `codeBranch` override into `Human`'s `Inbox` as a typed reviewable `Patch`.
-    /// Refuses unchanged branches and deduplicates against already-pending promotion patches.
-    pub fn promote_active_code_override(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent.or_else(|| self.active_agent.agent_id()) else {
-            return Ok(());
-        };
-        let now_secs = turn.wall_time().secs();
-        self.wall_now_secs = now_secs;
-        if !self.has_local_code_changes(agent_id) {
-            self.thread.notice(Str::from_static("No local code changes to promote."), now_secs);
-            return Ok(());
-        }
-        if !self.can_promote_agent_code(agent_id) {
-            self.thread
-                .notice(Str::from_static("A promotion patch for this branch is already pending in Inbox."), now_secs);
-            return Ok(());
-        }
-        let title = self.agent_title_by_id(agent_id);
-        let (file, source_body, target) = self.drawer_cache.colony.meta_for(agent_id).map_or_else(
-            || (Str::from_static("default_agent.rs"), Str::empty(), Str::from_static("main")),
-            |m| {
-                let target = match &m.code_source {
-                    CodeSourceState::LocalOverride { target_label, .. } => target_label.clone(),
-                    _ => Str::from_static("main"),
-                };
-                (m.source_file.clone(), m.source_body.clone(), target)
-            },
-        );
-        let baseline = self.drawer_cache.colony.code_baseline(agent_id).cloned().unwrap_or_else(Str::empty);
-        let diff_text = build_unified_code_diff(file.as_str(), baseline.as_str(), source_body.as_str());
-        if diff_text.is_empty() {
-            self.thread.notice(Str::from_static("No local code changes to promote."), now_secs);
-            return Ok(());
-        }
-        let diff_blob = blob_ref_from_digest(aethereal_data::Digest::of(diff_text.as_str().as_bytes()))
-            .unwrap_or_else(|| unreachable!("Blob Ref from digest is always valid"));
-        self.drawer_cache.colony.promoted_pending_agents.push(agent_id);
-        self.send_stage_command(
-            &StageBusCommand::Colony(StageColonyAction::PromoteCodeBranch {
-                agent_id,
-                summary: text!("Promote {} → {}", file.as_str(), target.as_str()),
-                diff_text,
-                diff_blob,
-                build_ids: Vec::new(),
-            }),
-            turn,
-        )?;
-        self.thread.notice(
-            text!(
-                "Submitted promotion patch for `{}` from **{}** → `{}` to Inbox.",
-                file.as_str(),
-                title.as_str(),
-                target.as_str()
-            ),
-            now_secs,
-        );
-        Ok(())
-    }
-
-    pub fn hot_swap_code_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let now_secs = turn.wall_time().secs();
-        self.wall_now_secs = now_secs;
-        let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            self.thread.notice(Str::from_static("No local changes to hot-swap."), now_secs);
-            return Ok(());
-        };
-        if !self.has_local_code_changes(agent_id) {
-            self.thread.notice(Str::from_static("No local changes to hot-swap."), now_secs);
-            return Ok(());
-        }
-        let file = self.code_stage_header_title();
-        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::HotSwapCodeBranch { agent_id }), turn)?;
-        self.thread.notice(text!("Requested hot-swap for `{}` using local override.", file.as_str()), now_secs);
-        Ok(())
     }
 
     pub fn select_slash_tool_suggestion(&mut self, index: u64) {
@@ -3048,34 +3126,6 @@ fn default_agent_source_stub(name: &str) -> Str {
     )
 }
 
-fn build_unified_code_diff(file_path: &str, before: &str, after: &str) -> Str {
-    if before == after {
-        return Str::empty();
-    }
-    let before_lines: Vec<&str> = before.lines().collect();
-    let after_lines: Vec<&str> = after.lines().collect();
-    let mut out = String::new();
-    out.push_str("--- a/");
-    out.push_str(file_path);
-    out.push('\n');
-    out.push_str("+++ b/");
-    out.push_str(file_path);
-    out.push('\n');
-    let hunk_header = text!("@@ -1,{} +1,{} @@\n", before_lines.len(), after_lines.len());
-    out.push_str(hunk_header.as_str());
-    for line in before_lines {
-        out.push('-');
-        out.push_str(line);
-        out.push('\n');
-    }
-    for line in after_lines {
-        out.push('+');
-        out.push_str(line);
-        out.push('\n');
-    }
-    Str::from_owned(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{AgentLifecycleState, AttentionLevel, CodeSourceState, EphemeralAutoArchive};
@@ -3102,7 +3152,6 @@ mod tests {
             branch: aethereal_bloomery_stage::HeadRef::EngineMain,
         };
         assert_eq!(override_state.strip_label().as_str(), "Local override");
-        assert_eq!(override_state.promote_label().as_str(), "Promote → main");
     }
 
     #[test]
