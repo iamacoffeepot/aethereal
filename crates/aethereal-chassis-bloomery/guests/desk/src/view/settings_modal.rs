@@ -14,7 +14,8 @@ use crate::styles::{
     settings_nav_btn_inner, settings_nav_btn_text, settings_nav_count_text, settings_nav_rail, settings_outline_btn,
     settings_outline_btn_text, settings_outline_toggle_btn, settings_outline_toggle_text, settings_primary_btn,
     settings_primary_btn_text, settings_rail_rim, settings_section, settings_section_header_row,
-    settings_section_heading, settings_tab_pane, settings_theme_option_inner, settings_theme_swatch_dot, spacer,
+    settings_section_heading, settings_tab_pane, settings_theme_option_inner, settings_theme_swatch_dot,
+    settings_ttl_label, settings_ttl_row, spacer,
 };
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
@@ -314,6 +315,119 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                     }
                                 }
                                 Text { style: settings_helper_text(self.theme), "Maximum agent tabs kept open in the chat bar before older ones fold into history." }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Column { style: settings_section,
+                                Text { style: dropdown_caption(self.theme), "EPHEMERAL AUTO-ARCHIVE" }
+                                Row { style: prefs_option_row,
+                                    Button {
+                                        name: ephemeral_archive_5m_btn,
+                                        style: prefs_option_btn(self.theme, self.is_ephemeral_archive_5m()),
+                                        click => self.set_ephemeral_archive_5m(),
+                                        Text { style: prefs_option_text(self.theme, self.is_ephemeral_archive_5m()), "5m" }
+                                    }
+                                    Button {
+                                        name: ephemeral_archive_15m_btn,
+                                        style: prefs_option_btn(self.theme, self.is_ephemeral_archive_15m()),
+                                        click => self.set_ephemeral_archive_15m(),
+                                        Text { style: prefs_option_text(self.theme, self.is_ephemeral_archive_15m()), "15m" }
+                                    }
+                                    Button {
+                                        name: ephemeral_archive_1h_btn,
+                                        style: prefs_option_btn(self.theme, self.is_ephemeral_archive_1h()),
+                                        click => self.set_ephemeral_archive_1h(),
+                                        Text { style: prefs_option_text(self.theme, self.is_ephemeral_archive_1h()), "1h" }
+                                    }
+                                    Button {
+                                        name: ephemeral_archive_manual_btn,
+                                        style: prefs_option_btn(self.theme, self.is_ephemeral_archive_manual()),
+                                        click => self.set_ephemeral_archive_manual(),
+                                        Text { style: prefs_option_text(self.theme, self.is_ephemeral_archive_manual()), "Manual" }
+                                    }
+                                }
+                                Text { style: settings_helper_text(self.theme), "Auto-archive completed ephemeral agents after this countdown (held while selected)." }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Column { style: settings_section,
+                                Text { style: dropdown_caption(self.theme), "PER-(PROVIDER, MODEL) COMPACTION & IDLE-CACHE TTL" }
+                                Column {
+                                    name: settings_model_ttl_list,
+                                    style: settings_git_list,
+                                    items: self.settings_model_ttl_items() as rule key rule.id,
+                                    Row { style: settings_ttl_row(self.theme),
+                                        Text { style: settings_ttl_label(self.theme), text: rule.target_label }
+                                        Column { style: spacer }
+                                        Button {
+                                            style: settings_outline_btn(self.theme, true),
+                                            click => self.cycle_model_ttl_compaction(rule.id),
+                                            Text { style: settings_outline_btn_text(self.theme, true), text: rule.compaction_label }
+                                        }
+                                        Button {
+                                            style: settings_outline_btn(self.theme, true),
+                                            click => self.cycle_model_ttl_idle(rule.id),
+                                            Text { style: settings_outline_btn_text(self.theme, true), text: rule.ttl_label }
+                                        }
+                                    }
+                                }
+                                Text { style: settings_helper_text(self.theme), "Click a policy chip to cycle compaction threshold and prompt-cache TTL per model." }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Column { style: settings_section,
+                                Text { style: dropdown_caption(self.theme), "COLONY GUARDRAILS · MAX DEPTH" }
+                                Row { style: prefs_option_row,
+                                    Button {
+                                        name: colony_depth_2_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_max_depth_2()),
+                                        click => self.set_colony_max_depth_2(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_max_depth_2()), "2" }
+                                    }
+                                    Button {
+                                        name: colony_depth_4_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_max_depth_4()),
+                                        click => self.set_colony_max_depth_4(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_max_depth_4()), "4" }
+                                    }
+                                    Button {
+                                        name: colony_depth_6_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_max_depth_6()),
+                                        click => self.set_colony_max_depth_6(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_max_depth_6()), "6" }
+                                    }
+                                    Button {
+                                        name: colony_depth_8_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_max_depth_8()),
+                                        click => self.set_colony_max_depth_8(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_max_depth_8()), "8" }
+                                    }
+                                }
+                                Text { style: dropdown_caption(self.theme), "COLONY GUARDRAILS · AUTONOMOUS TURN CAP" }
+                                Row { style: prefs_option_row,
+                                    Button {
+                                        name: colony_cap_8_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_turn_cap_8()),
+                                        click => self.set_colony_turn_cap_8(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_turn_cap_8()), "8" }
+                                    }
+                                    Button {
+                                        name: colony_cap_16_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_turn_cap_16()),
+                                        click => self.set_colony_turn_cap_16(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_turn_cap_16()), "16" }
+                                    }
+                                    Button {
+                                        name: colony_cap_32_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_turn_cap_32()),
+                                        click => self.set_colony_turn_cap_32(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_turn_cap_32()), "32" }
+                                    }
+                                    Button {
+                                        name: colony_cap_64_btn,
+                                        style: prefs_option_btn(self.theme, self.is_colony_turn_cap_64()),
+                                        click => self.set_colony_turn_cap_64(),
+                                        Text { style: prefs_option_text(self.theme, self.is_colony_turn_cap_64()), "64" }
+                                    }
+                                }
+                                Text { style: settings_helper_text(self.theme), "Limits recursive agent spawning depth and autonomous agent-to-agent turns before escalating to Inbox." }
                             }
                         }
                         Column {

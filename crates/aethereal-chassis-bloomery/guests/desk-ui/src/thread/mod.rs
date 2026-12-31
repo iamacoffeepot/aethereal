@@ -34,15 +34,40 @@ pub struct Moment {
     pub nanos: u64,
 }
 
+/// Origin of an inbound message in an agent thread (user prompt, peer-agent mail, or subscribed event trigger).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.message_source")]
+pub enum MessageSource {
+    /// Direct user prompt or normal agent reply.
+    #[default]
+    Direct,
+    /// Mail delivered from a peer colony agent (`from <Agent>`).
+    PeerAgent { sender: Str },
+    /// Event delivered via a subscribed trigger (`on <Event>`).
+    SubscribedTrigger { event: Str },
+}
+
+/// Clickable typed Patch reference attached inline to a chat message (Bloomery ADR-0006, ADR-0007).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.chat_patch_ref")]
+pub struct ChatPatchRef {
+    pub patch_id: u64,
+    pub label: Str,
+}
+
 /// One message of the thread.
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.chat_message")]
 pub struct ChatMessage {
     pub id: u64,
     pub role: ChatRole,
+    /// Origin metadata distinguishing peer-agent mail (`from <Agent>`) and subscribed triggers (`on <Event>`).
+    pub source: MessageSource,
     /// Single source of truth for this bubble's Markdown blocks and chunked raw [`Rope`]: empty for a tool group.
     pub text: Document,
     pub attachments: Str,
+    /// Optional clickable typed `Patch` data links attached to this message.
+    pub patch_refs: Vec<ChatPatchRef>,
     /// Unix timestamp in whole seconds when this turn was recorded (from `turn.wall_time()`).
     pub sent_wall_secs: u64,
 }
@@ -97,6 +122,39 @@ impl Thread {
     /// opened for it: the agent's first word or call does that.
     pub fn asked(&mut self, said: Str, attachments: Str, now_seconds: u64) -> u64 {
         self.push(ChatRole::User, said, attachments, now_seconds)
+    }
+
+    /// Adds a message received from a peer colony agent (`from <sender>`) with optional typed `Patch` links.
+    pub fn from_peer_agent(&mut self, sender: Str, body: Str, patch_refs: Vec<ChatPatchRef>, now_seconds: u64) -> u64 {
+        self.push_with_meta(
+            ChatRole::Partner,
+            MessageSource::PeerAgent { sender },
+            body,
+            Str::empty(),
+            patch_refs,
+            now_seconds,
+        )
+    }
+
+    /// Adds a message triggered by a subscribed event (`on <event>`) with optional typed `Patch` links.
+    pub fn from_trigger(&mut self, event: Str, body: Str, patch_refs: Vec<ChatPatchRef>, now_seconds: u64) -> u64 {
+        self.push_with_meta(
+            ChatRole::Partner,
+            MessageSource::SubscribedTrigger { event },
+            body,
+            Str::empty(),
+            patch_refs,
+            now_seconds,
+        )
+    }
+
+    /// Attaches a clickable typed `Patch` reference chip to existing message `id`.
+    pub fn attach_patch_ref(&mut self, id: u64, patch_ref: ChatPatchRef) {
+        if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {
+            if !message.patch_refs.iter().any(|existing| existing.patch_id == patch_ref.patch_id) {
+                message.patch_refs.push(patch_ref);
+            }
+        }
     }
 
     /// Sets the summary of the markup the person's turn `id` sent, once its screenshot is attached.
@@ -281,10 +339,31 @@ impl Thread {
 
     /// Appends a message of `role` saying `said`, and answers its id.
     fn push(&mut self, role: ChatRole, said: Str, attachments: Str, now_seconds: u64) -> u64 {
+        self.push_with_meta(role, MessageSource::Direct, said, attachments, Vec::new(), now_seconds)
+    }
+
+    /// Appends a message carrying explicit [`MessageSource`] origin metadata and inline typed `Patch` references.
+    fn push_with_meta(
+        &mut self,
+        role: ChatRole,
+        source: MessageSource,
+        said: Str,
+        attachments: Str,
+        patch_refs: Vec<ChatPatchRef>,
+        now_seconds: u64,
+    ) -> u64 {
         let id = self.next.max(1);
         self.next = id.saturating_add(1);
         let text = Document::from_rope(Rope::from_str_chunk(said));
-        self.messages.push(ChatMessage { id, role, text, attachments, sent_wall_secs: now_seconds });
+        self.messages.push(ChatMessage {
+            id,
+            role,
+            source,
+            text,
+            attachments,
+            patch_refs,
+            sent_wall_secs: now_seconds,
+        });
 
         id
     }

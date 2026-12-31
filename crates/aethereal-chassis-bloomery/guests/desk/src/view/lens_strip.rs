@@ -278,6 +278,92 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                             Column { style: lens_tab_divider(self.theme) }
                         }
                     }
+                    Column {
+                        show: self.has_open_code_stage(),
+                        style: lens_tab_shell(self.theme, self.is_code_lens_active()) {
+                            shrink: 0.0,
+                            min_width: Length::Pixels(INSTANCED_TAB_MIN_WIDTH_PIXELS),
+                            max_width: Length::Pixels(INSTANCED_TAB_MAX_WIDTH_PIXELS),
+                            hover_background: self.sidebar_hover_bg(),
+                        },
+                        Column { style: lens_tab_top_bar(self.theme, self.is_code_lens_active()) }
+                        Row { style: lens_tab_body { padding: pad(0.0, 4.0, 0.0, 0.0) },
+                            Button {
+                                name: lens_code_tab,
+                                style: lens_tab_btn {
+                                    grow: 1.0,
+                                    shrink: 1.0,
+                                    min_width: Length::Pixels(0.0),
+                                    justify_content: Distribute::Start,
+                                    padding: pad(8.0, 4.0, 0.0, 0.0),
+                                    hover_background: Colour::CLEAR,
+                                    press_background: Colour::CLEAR,
+                                },
+                                click => self.select_code_lens(),
+                                Row { style: lens_file_tab_label_row,
+                                    Svg { ..,
+                                        style: tiny_glyph_slot(self.chevron_colour()),
+                                        source: self.mark_code_file(),
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Text { style: lens_tab_text(self.theme, self.is_code_lens_active()), "{self.code_stage_tab_label()}" }
+                                }
+                            }
+                            Button {
+                                name: lens_code_close_btn,
+                                style: lens_tab_close_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.close_code_stage_tab(),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                        }
+                    }
+                    Column { show: self.has_open_code_stage(), style: lens_tab_divider(self.theme) }
+                    Column {
+                        show: self.has_open_inbox_stage(),
+                        style: lens_tab_shell(self.theme, self.is_inbox_lens_active()) {
+                            shrink: 0.0,
+                            min_width: Length::Pixels(INSTANCED_TAB_MIN_WIDTH_PIXELS),
+                            max_width: Length::Pixels(INSTANCED_TAB_MAX_WIDTH_PIXELS),
+                            hover_background: self.sidebar_hover_bg(),
+                        },
+                        Column { style: lens_tab_top_bar(self.theme, self.is_inbox_lens_active()) }
+                        Row { style: lens_tab_body { padding: pad(0.0, 4.0, 0.0, 0.0) },
+                            Button {
+                                name: lens_inbox_tab,
+                                style: lens_tab_btn {
+                                    grow: 1.0,
+                                    shrink: 1.0,
+                                    min_width: Length::Pixels(0.0),
+                                    justify_content: Distribute::Start,
+                                    padding: pad(8.0, 4.0, 0.0, 0.0),
+                                    hover_background: Colour::CLEAR,
+                                    press_background: Colour::CLEAR,
+                                },
+                                click => self.select_inbox_lens(),
+                                Row { style: lens_file_tab_label_row,
+                                    Svg { ..,
+                                        style: tiny_glyph_slot(self.chevron_colour()),
+                                        source: self.mark_inbox(),
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Text { style: lens_tab_text(self.theme, self.is_inbox_lens_active()), "Inbox" }
+                                }
+                            }
+                            Button {
+                                name: lens_inbox_close_btn,
+                                style: lens_tab_close_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.close_inbox_stage_tab(),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                        }
+                    }
+                    Column { show: self.has_open_inbox_stage(), style: lens_tab_divider(self.theme) }
                     Row {
                         name: lens_file_tabs_row,
                         show: self.has_open_file_tab(),

@@ -1,9 +1,10 @@
 //! Verification that every desk SVG mark is unique and blossom animation eases cleanly.
 
 use super::{
-    Document, PETAL_TURN, archive, bloom_turn, blossom, drawer_panel, file, folder, git_branch, history,
-    more_horizontal, panel_collapse, pause, play, pop_out, provider_antigravity, provider_claude, provider_codex,
-    provider_gemini, provider_generic, reload, seal, stamens,
+    Document, PETAL_TURN, agent_done, agent_ephemeral, agent_error, agent_paused, agent_persistent, agent_thinking,
+    archive, bloom_turn, blossom, code_file, drawer_panel, file, folder, git_branch, history, inbox, more_horizontal,
+    panel_collapse, pause, play, pop_out, provider_antigravity, provider_claude, provider_codex, provider_gemini,
+    provider_generic, reload, seal, stage_square, stamens,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::SvgSource;
@@ -35,6 +36,15 @@ fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
         (Document::ProviderCodex, provider_codex()),
         (Document::ProviderGemini, provider_gemini()),
         (Document::ProviderGeneric, provider_generic()),
+        (Document::StageSquare, stage_square()),
+        (Document::AgentPersistent, agent_persistent()),
+        (Document::AgentEphemeral, agent_ephemeral()),
+        (Document::AgentThinking, agent_thinking()),
+        (Document::AgentDone, agent_done()),
+        (Document::AgentPaused, agent_paused()),
+        (Document::AgentError, agent_error()),
+        (Document::CodeFile, code_file()),
+        (Document::Inbox, inbox()),
     ];
 
     for (document, source) in &handed {

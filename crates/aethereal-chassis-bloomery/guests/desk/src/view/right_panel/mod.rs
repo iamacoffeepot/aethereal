@@ -46,7 +46,7 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                         style: drawer_tab_btn(self.theme, self.is_drawer_queue()),
                         click => self.select_drawer_queue(),
                         Row { style: queue_card_top_row,
-                            Text { style: drawer_tab_text(self.theme, self.is_drawer_queue()), "Queue" }
+                            Text { style: drawer_tab_text(self.theme, self.is_drawer_queue()), "Inbox" }
                             Column { show: self.show_queue_count_badge(), style: queue_drawer_tab_badge(self.theme),
                                 Text { style: queue_drawer_tab_badge_text(self.theme), "{self.queue_count_badge_text()}" }
                             }

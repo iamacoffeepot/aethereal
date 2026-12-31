@@ -1426,7 +1426,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_queue_dot(&self) -> bool {
-        self.has_ready_patches()
+        self.inbox_unread_count() > 0
     }
 
     #[must_use]
@@ -1456,12 +1456,12 @@ impl Desk {
 
     #[must_use]
     pub fn show_queue_count_badge(&self) -> bool {
-        self.has_ready_patches()
+        self.inbox_unread_count() > 0
     }
 
     #[must_use]
     pub fn queue_count_badge_text(&self) -> Str {
-        let total = self.stage_hub.patches.len();
+        let total = self.inbox_unread_count();
         text!("{total}")
     }
 

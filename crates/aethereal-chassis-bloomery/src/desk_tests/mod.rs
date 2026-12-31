@@ -2,6 +2,7 @@
 //! through the first keys its screen declares, its own, as the window delivers a key that reaches them.
 
 mod chat;
+mod colony;
 mod files;
 mod git;
 mod interactions;
@@ -1157,7 +1158,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let expanded = harness.state(desk)?;
     assert!(expanded.queue_open());
     assert_eq!(expanded.dock_width_pixels(), SIDEBAR_WIDTH_PIXELS);
-    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 248.0, y: 111.0, width: 664.0, height: 609.0 }));
+    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 248.0, y: 113.0, width: 664.0, height: 607.0 }));
     let sidebar =
         expanded.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("unified right panel laid out");
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (912.0, SIDEBAR_WIDTH_PIXELS));
@@ -1253,7 +1254,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert_eq!(after_merge.active_lens(), StageLens::App);
     assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Queue");
     assert!(after_merge.state().draft().is_empty(), "direct clean Merge must not prefill composer");
-    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 111.0, width: 664.0, height: 609.0 }));
+    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 113.0, width: 664.0, height: 607.0 }));
 
     Ok(())
 }
@@ -1284,7 +1285,7 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
     assert!(!harness.state(desk)?.queue_open());
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 616.0, y: 111.0, width: 664.0, height: 609.0 })
+        Some(StageRect { x: 616.0, y: 113.0, width: 664.0, height: 607.0 })
     );
 
     Ok(())
@@ -1316,9 +1317,9 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         opened.computed_stage_rect(),
         Some(StageRect {
             x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            y: 111.0,
+            y: 113.0,
             width: 912.0 - PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            height: 609.0,
+            height: 607.0,
         })
     );
 
@@ -1329,7 +1330,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(1))
+        .child(Segment::Place(3))
         .child(Segment::Place(0));
     assert!(harness.state(desk)?.ui.laid(&archive_void).is_none(), "pinned Void project hides archive button");
 
@@ -1340,7 +1341,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(1))
+        .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &archive_sandbox)?;
     run(&mut harness, 2);
@@ -1387,7 +1388,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     assert!(!harness.state(desk)?.projects_sidebar_open());
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 0.0, y: 111.0, width: 912.0, height: 609.0 })
+        Some(StageRect { x: 0.0, y: 113.0, width: 912.0, height: 607.0 })
     );
 
     Ok(())
@@ -1459,7 +1460,7 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         blank_state.ui.laid(&DeskNode::EmptyWorkspaceCanvas.path()).expect("transparent blank stage well laid out");
     assert_eq!(
         (pushed_canvas.rect.min.x, pushed_canvas.rect.min.y, pushed_canvas.rect.width(), pushed_canvas.rect.height()),
-        (248.0, 68.0, 664.0, 652.0)
+        (248.0, 70.0, 664.0, 650.0)
     );
     // Closing Projects Sidebar expands blank stage well back to x = 0.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
@@ -1471,11 +1472,11 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         .expect("transparent blank stage well laid out");
     assert_eq!(
         (canvas.rect.min.x, canvas.rect.min.y, canvas.rect.width(), canvas.rect.height()),
-        (0.0, 68.0, 912.0, 652.0)
+        (0.0, 70.0, 912.0, 650.0)
     );
     assert_eq!(
         full_blank_state.computed_stage_rect(),
-        Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 })
+        Some(StageRect { x: 0.0, y: 70.0, width: 912.0, height: 650.0 })
     );
 
     // Lightweight `/rename <name>` command renames the active stage cleanly.
@@ -1808,7 +1809,9 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     click(&mut harness, &sandbox_row)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "project-2");
@@ -1838,7 +1841,7 @@ fn window_resize_recomputes_stage_rect_automatically() -> Result<(), Unheard> {
     run(&mut harness, 2);
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
-        Some(StageRect { x: 248.0, y: 111.0, width: 984.0, height: 789.0 })
+        Some(StageRect { x: 248.0, y: 113.0, width: 984.0, height: 787.0 })
     );
 
     Ok(())
@@ -2063,7 +2066,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
     assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
     let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
-    let scaled_y = 111.0 * 1.15;
+    let scaled_y = 113.0 * 1.15;
     assert!((scaled_rect.y - scaled_y).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
     click(&mut harness, &DeskNode::settings(SettingsModalNode::Scale100Btn).path())?;
     run(&mut harness, 2);
@@ -2141,9 +2144,9 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
         harness.state(desk)?.computed_stage_rect(),
         Some(StageRect {
             x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            y: 68.0,
+            y: 70.0,
             width: 1280.0 - SIDEBAR_WIDTH_PIXELS - PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            height: 1100.0 - 68.0,
+            height: 1100.0 - 70.0,
         })
     );
     assert!(harness.state(desk)?.queue_pane_width_pixels() >= QUEUE_PANE_WIDTH_PIXELS);
@@ -2549,13 +2552,13 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     );
     assert!(state.show_agent_bar());
 
-    // Pure Agent Tab Bar: click tab 1 directly (no dropdown!).
-    let first_agent_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())?;
+    run(&mut harness, 2);
+    let first_agent_row = DeskNode::chat(ChatPaneNode::AgentSwitcherList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &first_agent_tab)?;
+        .child(Segment::Place(1));
+    click(&mut harness, &first_agent_row)?;
     run(&mut harness, 2);
 
     let switched = harness.state(desk)?;
@@ -2642,13 +2645,14 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     )?;
     run(&mut harness, 3);
 
-    // Switch to Agent 1 via pure Agent Tab Bar so stream events for agent-1-g1 populate live reported models.
-    let agent1_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())?;
+    run(&mut harness, 2);
+    let agent1_row = DeskNode::chat(ChatPaneNode::AgentSwitcherList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &agent1_tab)?;
+        .child(Segment::Place(1));
+    click(&mut harness, &agent1_row)?;
+    run(&mut harness, 2);
 
     let session = aethereal_bloomery_views::agent_wire_session_id(aethereal_bloomery_stage::AgentId::new(1).session(1))
         .map_err(|why| Unheard::Program(format!("{why:?}")))?;
@@ -2959,9 +2963,9 @@ fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chr
     assert!(both_open.show_stage_lens_strip());
     let both_rect = both_open.computed_stage_rect().expect("stage rect with both panels open");
     assert_eq!(both_rect.x, both_open.projects_sidebar_width_pixels());
-    assert_eq!(both_rect.y, 68.0);
+    assert_eq!(both_rect.y, 70.0);
     assert_eq!(both_rect.width, 1280.0 - both_open.projects_sidebar_width_pixels() - both_open.sidebar_width_pixels());
-    assert_eq!(both_rect.height, 720.0 - 68.0);
+    assert_eq!(both_rect.height, 720.0 - 70.0);
 
     // Close Projects sidebar, then close Right Panel (Play Mode): LensStrip hides and stage expands cleanly below 36px titlebar.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
@@ -3273,7 +3277,7 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(1))
+        .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &archive_stage1)?;
     run(&mut harness, 3);
@@ -3400,6 +3404,13 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         "Blank project Files pane must render FilesEmptyProjectCard",
     );
 
+    // Dismiss the auto-focused inline rename bar on the new project before clicking its Archive button.
+    key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut harness, 2);
+
     // 4. Archive the active blank project -> 1-click Undo toast restores it immediately.
     let blank_index = harness.state(desk)?.active_project_items().len() - 1;
     let blank_id = harness.state(desk)?.active_stage_id();
@@ -3409,7 +3420,7 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(1))
+        .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &archive_blank)?;
     run(&mut harness, 2);
@@ -3466,7 +3477,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
         assert_eq!(app_open.active_lens(), StageLens::App);
         assert!(app_open.has_open_app_tab());
         assert!(app_open.show_app_stage_header());
-        assert_eq!(app_open.computed_stage_rect(), Some(StageRect { x: 248.0, y: 111.0, width: 664.0, height: 609.0 }));
+        assert_eq!(app_open.computed_stage_rect(), Some(StageRect { x: 248.0, y: 113.0, width: 664.0, height: 607.0 }));
         assert!(
             app_open.ui.laid(&DeskNode::app_stage(AppStageNode::AppPlayBtn).path()).is_some(),
             "Play fullscreen trigger sits in the 42px AppStage header"

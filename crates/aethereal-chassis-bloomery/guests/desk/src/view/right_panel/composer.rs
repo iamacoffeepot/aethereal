@@ -10,9 +10,9 @@ use crate::styles::{
     markup_chip_remove_btn, markup_chips_row, md_body, md_label, md_preview, md_preview_scroll, md_style,
     model_effort_btn, model_loading_row, model_loading_text, model_primary_text, paint_drawer,
     pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input, provider_chip_btn,
-    provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text, spacer, stage_picker_row,
-    status_dot, stop_square_icon, submit_style, swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    tool_chevron, tool_style, tool_tip, well_body,
+    provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text, slash_tool_desc, slash_tool_name,
+    slash_tool_row, slash_tool_tray, spacer, stage_picker_row, status_dot, stop_square_icon, submit_style, swatch_btn,
+    tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, well_body,
 };
 use aethereal_lattice::controls::{Spinner, SpinnerSize};
 use aethereal_lattice::icons::Icon;
@@ -52,6 +52,25 @@ aethereal_ui::subview! { Composer for Desk, ui,
                 }
             }
             Column { show: self.show_markup_chips_divider(), style: horizontal_rim(self.deck_rim()) }
+            Column {
+                name: slash_tool_tray,
+                show: self.show_slash_tool_autocomplete(),
+                style: slash_tool_tray(self.theme),
+                items: self.slash_tool_suggestions() as tool_opt key tool_opt.id,
+                Button {
+                    style: slash_tool_row {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.select_slash_tool_suggestion(tool_opt.id),
+                    Row { style: project_row_inner,
+                        Text { style: slash_tool_name(self.theme), text: tool_opt.slash_name }
+                        Text { style: slash_tool_desc(self.theme), text: tool_opt.description }
+                        Column { style: spacer }
+                        Text { style: effort_muted_text(self.theme), "0 tok" }
+                    }
+                }
+            }
             Column { style: card_halo(self.theme, false),
                 Column { style: composer_card(self.theme, false),
                     Row { show: self.show_void_floating_chrome(), style: card_rim,
