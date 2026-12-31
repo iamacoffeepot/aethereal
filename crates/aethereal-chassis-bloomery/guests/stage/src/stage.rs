@@ -13,11 +13,16 @@ pub use crate::stage_depends as depends;
 pub use crate::stage_handles as handles;
 
 use crate::{
-    OpenTarget, ProbePin, ProbePinReply, PublishStageState, StageAction, StageBus, StageControl, StageGuest,
-    StageInputForm, SubscribeStage,
+    OpenTarget, ProbePin, ProbePinReply, PublishStageState, SaveViewerState, SetViewerActive, SetViewerRect,
+    StageAction, StageBus, StageControl, StageGuest, StageInputForm, StageRect, SubscribeStage, SubscribeViewer,
+    ViewerActor,
 };
-use aethereal_actor::{Actor, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path, protocol};
+use aethereal_actor::{
+    Actor, Bytes, Conforms, DependsOnProtocol, Fault, Mailing, Reply, SyncTurn, Turn, path, protocol,
+};
+use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{IntoKinds, Str};
+use aethereal_ui::PinName;
 use aethereal_ui::Unpin;
 
 /// Frozen host-to-stage inbound protocol pairing with [`StageGuest`].
@@ -150,6 +155,18 @@ pub trait Stage: Actor<Mode = SyncTurn> {
         Ok(())
     }
 
+    /// Called when host `ViewerBridge` marks a file-backed stage tab foreground (`true`) or background (`false`).
+    ///
+    /// Defaults to forwarding to [`Self::on_active`]; stages that spawn child GPU actors can override this hook to
+    /// suspend or resume child actors with `turn`.
+    fn on_viewer_active(&mut self, active: bool, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_active(active);
+        Ok(())
+    }
+
+    /// Called when host `ViewerBridge` updates a file-backed stage tab's logical center-pane bounding rectangle.
+    fn on_rect(&mut self, _rect: Option<StageRect>) {}
+
     /// Called when the user drops a `:pin_N:` over a stage with [`Self::SUPPORTS_PROBE_PIN`] enabled.
     fn on_probe_pin(&mut self, _probe: ProbePin, _turn: &mut Turn<'_, Self>) -> Result<Reply<ProbePinReply>, Fault> {
         Ok(Reply::Now(ProbePinReply::empty()))
@@ -173,6 +190,28 @@ where
     let mut target = turn.toward(bus);
     target.send(&SubscribeStage)?;
     target.send(&stage.stage_state())?;
+    Ok(())
+}
+
+/// Subscribes a file-backed stage actor to [`StageBus`] over [`ViewerGuest`] using its `CorkBoard` `pin_name`.
+pub fn begin_viewer<'a, A, M, I>(pin_name: PinName, turn: &mut M) -> Result<(), Fault>
+where
+    A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    M: Mailing<'a, A>,
+{
+    let bus = path::<StageBus>(()).protocol::<StageGuest>();
+    turn.toward(bus).send(&SubscribeViewer { pin_name })?;
+    Ok(())
+}
+
+/// Persists transient studio-local viewer state (`path`, `state`) to host `ViewerBridge` over [`ViewerGuest`].
+pub fn save_viewer_state<'a, A, M, I>(path_entry: TreePath, state: Bytes, turn: &mut M) -> Result<(), Fault>
+where
+    A: Stage + Conforms<ViewerActor> + DependsOnProtocol<StageBus, StageGuest, I>,
+    M: Mailing<'a, A>,
+{
+    let bus = path::<StageBus>(()).protocol::<StageGuest>();
+    turn.toward(bus).send(&SaveViewerState { path: path_entry, state })?;
     Ok(())
 }
 
@@ -230,4 +269,45 @@ where
     stage.on_unpin(turn)?;
     turn.close();
     Ok(())
+}
+
+/// Dispatches [`OpenTarget`] to [`Stage::on_open`]. Invoked by [`crate::stages!`].
+#[doc(hidden)]
+pub fn __handle_open<A>(stage: &mut A, open: OpenTarget, turn: &mut Turn<'_, A>) -> Result<(), Fault>
+where
+    A: Stage,
+{
+    stage.on_open(open, turn)
+}
+
+/// Dispatches [`SetViewerActive`] to [`Stage::on_viewer_active`]. Invoked by [`crate::stages!`].
+#[doc(hidden)]
+pub fn __handle_viewer_active<A>(stage: &mut A, active: SetViewerActive, turn: &mut Turn<'_, A>) -> Result<(), Fault>
+where
+    A: Stage,
+{
+    stage.on_viewer_active(active.active, turn)
+}
+
+/// Dispatches [`SetViewerRect`] to [`Stage::on_rect`]. Invoked by [`crate::stages!`].
+#[doc(hidden)]
+pub fn __handle_viewer_rect<A>(stage: &mut A, rect: SetViewerRect) -> Result<(), Fault>
+where
+    A: Stage,
+{
+    stage.on_rect(rect.rect);
+    Ok(())
+}
+
+/// Dispatches [`ProbePin`] to [`Stage::on_probe_pin`]. Invoked by [`crate::stages!`].
+#[doc(hidden)]
+pub fn __handle_probe_pin<A>(
+    stage: &mut A,
+    probe: ProbePin,
+    turn: &mut Turn<'_, A>,
+) -> Result<Reply<ProbePinReply>, Fault>
+where
+    A: Stage,
+{
+    stage.on_probe_pin(probe, turn)
 }

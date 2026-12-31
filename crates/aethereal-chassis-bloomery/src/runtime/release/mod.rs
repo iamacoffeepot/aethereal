@@ -92,6 +92,9 @@ pub const PONG_STAGE_KEY: &str = "aethereal-bloomery-pong";
 /// Stage bundle key under which Bloomery's bundled `Sandbox` stage is recorded in [`StageSet`].
 pub const SANDBOX_STAGE_KEY: &str = "aethereal-bloomery-sandbox";
 
+/// Stage bundle key under which Bloomery's bundled Ichor Character & Sculpt stages are recorded in [`StageSet`].
+pub const ICHOR_STAGE_KEY: &str = "aethereal-bloomery-ichor";
+
 /// Returns the compiled Pong game screen `.wasm` module (`Pong`), when built with `bundled`.
 #[must_use]
 pub const fn bundled_pong_wasm() -> Option<&'static [u8]> {
@@ -113,6 +116,20 @@ pub const fn bundled_sandbox_wasm() -> Option<&'static [u8]> {
     {
         use aethereal_ui::DefaultPin;
         Some(aethereal_bloomery_sandbox::Sandbox::WASM)
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled Ichor Character & Sculpt multi-stage `.wasm` module (`CharacterViewer`, `SculptViewer`), when
+/// built with `bundled`.
+#[must_use]
+pub const fn bundled_ichor_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(aethereal_bloomery_ichor::wasm())
     }
     #[cfg(not(feature = "bundled"))]
     {
@@ -625,6 +642,7 @@ impl GenesisPreparer {
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
             insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
             insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
+            insert_bundled(&mut stages, ICHOR_STAGE_KEY, bundled_ichor_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
         } else {
             (None, None)
@@ -683,6 +701,7 @@ impl GenesisPreparer {
         insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
         insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
         insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
+        insert_bundled(&mut stages, ICHOR_STAGE_KEY, bundled_ichor_wasm());
 
         let input = BundledRefreshInput {
             current_release: req.current_release.as_ref(),

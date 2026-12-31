@@ -13,6 +13,7 @@ default = ["bundled"]
 bundled = [
     "aethereal-bloomery-backdrop/bundled",
     "aethereal-bloomery-desk/bundled",
+    "aethereal-bloomery-ichor/bundled",
     "aethereal-bloomery-pong/bundled",
     "aethereal-bloomery-sandbox/bundled",
 ]
@@ -44,6 +45,7 @@ aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-bundle = { path = "../aethereal-bloomery-bundle", features = ["inspect", "fs"] }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
+aethereal-bloomery-ichor = { path = "guests/ichor" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
 aethereal-bloomery-pong = { path = "guests/pong" }
@@ -122,6 +124,10 @@ pollster = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))'.dev-dependencies]
 libc = "0.2.190"
+
+[dev-dependencies]
+aethereal-ichor-asset = { path = "../aethereal-ichor-asset", default-features = false }
+aethereal-ichor-mesh = { path = "../aethereal-ichor-mesh", default-features = false }
 
 [lints]
 workspace = true

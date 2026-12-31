@@ -1235,7 +1235,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
             path: TreePath::parse("hero.sculpt").expect("path"),
         }),
     )?;
-    run(&mut harness, 24);
+    run(&mut harness, 48);
 
     let asked_snap = harness.ask(bus, &ReadStageSnapshot)?;
     run(&mut harness, 4);
@@ -1453,6 +1453,267 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
         panic!("ListScreens must answer");
     };
     assert_eq!(listed2.screens.len(), 2, "closing tab 1 must immediately unpin only its actor");
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn bundled_ichor_wasm_embeds_character_and_sculpt_stages_without_internal_helpers() {
+    // Catches multi-stage `stages!(CharacterViewer, SculptViewer; helpers: ...)` failing to emit both file-backed
+    // stages in `bloomery.stages`, drifting from `SculptContents::KEY` / `AssetBundle("character")`, or leaking
+    // internal helper actors (`Stage`, `Performer`, `Baker`, `BakeWorker`) into the stage manifest (ADR-0009 Phase 3).
+    use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
+    use aethereal_bloomery_stage::{StageInputKind, read_stage_manifest};
+    use aethereal_ichor_mesh::SculptContents;
+
+    let wasm = aethereal_bloomery_ichor::wasm();
+    let section_bytes = aethereal_bloomery_program::read_wasm_section(wasm, aethereal_actor::section::NAME)
+        .expect("compiled Ichor wasm embeds aethereal.declared")
+        .expect("aethereal.declared section present");
+    let mut budget = aethereal_data::Budget::new(1 << 20);
+    let declared = aethereal_actor::section::read(section_bytes, &mut budget).expect("valid aethereal.declared");
+    for helper in ["ichor.render.stage", "ichor.render.performer", "ichor.mesh.baker", "ichor.mesh.bake_worker"] {
+        assert!(
+            declared.iter().any(|entry| entry.name.as_str() == helper),
+            "internal helper {helper} must still be declared in aethereal.declared",
+        );
+    }
+
+    let manifest = read_stage_manifest(wasm)
+        .expect("compiled Ichor wasm embeds valid bloomery.stages matching aethereal.declared");
+    assert_eq!(manifest.stages.len(), 2, "only CharacterViewer and SculptViewer belong in bloomery.stages");
+
+    assert_eq!(manifest.stages[0].actor_kind, CharacterViewer::NAME);
+    assert_eq!(manifest.stages[0].label.as_str(), "Ichor Character Viewer");
+    assert_eq!(
+        manifest.stages[0].input,
+        StageInputKind::AssetBundle(AssetBundleKind::parse("character").expect("character bundle kind")),
+    );
+    assert!(manifest.stages[0].supports_probe_pin);
+
+    assert_eq!(manifest.stages[1].actor_kind, SculptViewer::NAME);
+    assert_eq!(manifest.stages[1].label.as_str(), "Ichor Sculpt Viewer");
+    assert_eq!(manifest.stages[1].input, StageInputKind::BlobKind(<SculptContents as Kind>::KEY));
+    assert!(manifest.stages[1].supports_probe_pin);
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end ViewerBridge discovery, pinning, and ProbePin for real compiled Ichor stages"
+)]
+fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_active_stages() -> Result<(), Unheard> {
+    // Catches ViewerBridge failing to discover multi-stage file viewers from `ACTIVE_STAGES` (`bloomery.stages`),
+    // failing to pin real compiled `CharacterViewer` / `SculptViewer` WASM actors on `CorkBoard`, or failing to
+    // round-trip `ProbePin` semantic context through `Stage::on_probe_pin` (ADR-0009 Phase 3).
+    use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
+    use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+    use aethereal_data::FixedStr;
+    use aethereal_ichor_mesh::SculptContents;
+    use aethereal_library::PublishBytes;
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root_with::<ViewerBridge<()>>(ViewerBridgeSettings::default())
+        .draws::<(CorkBoard,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services = Services::none().with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+
+    let journal = harness.root::<Journal>();
+    let library = harness.root::<Library>();
+    let bus = harness.root::<StageBus>();
+    let board = harness.root::<CorkBoard>();
+
+    harness.tell(
+        bus,
+        &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+
+    let open_lib = harness.ask(library, &aethereal_library::Defaults { modules: Vec::new() })?;
+    run(&mut harness, 8);
+    let _ = harness.answer(open_lib)?;
+    harness.settle();
+
+    // Publish real compiled Ichor multi-stage WASM into Library.
+    let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
+    let ichor_handle = harness.put(ichor_wasm.clone())?;
+    let pub_asked = harness.ask(library, &PublishBytes { modules: vec![ichor_handle] })?;
+    run(&mut harness, 12);
+    match harness.answer(pub_asked)? {
+        Answered::Yes(aethereal_library::BytesPublished::Published { .. }) => {}
+        other => panic!("Library must publish Ichor WASM, got: {other:?}"),
+    }
+
+    // Seed ACTIVE_STAGES with the Ichor bundle AND a project branch containing `wren/asset.json` and `head.sculpt`.
+    let mut batch = Batch::new();
+    let ichor_ref = batch.stage(&Blob(ichor_wasm))?;
+    let mut stage_set = StageSet::default();
+    stage_set
+        .bundles
+        .insert(FixedStr::<64>::try_from(crate::runtime::release::ICHOR_STAGE_KEY).expect("ichor key"), ichor_ref);
+    let set_ref = batch.stage(&stage_set)?;
+    batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
+
+    let manifest = aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"wren")),
+        name: Str::from_static("Wren"),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: Some(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots::default(),
+    };
+    let asset_json =
+        aethereal_ichor_asset::encode_manifest_json(&manifest).expect("encode AssetManifest JSON").as_bytes().to_vec();
+    let asset_json_ref = batch.stage(&Blob(asset_json))?;
+    let sculpt_contents = SculptContents {
+        bones: vec![Str::from_static("root")],
+        expressions: vec![Str::from_static("smile")],
+        pieces: Vec::new(),
+        blocks: Vec::new(),
+    };
+    let framed_sculpt = to_framed_bytes(&sculpt_contents).expect("frame SculptContents");
+    let sculpt_ref = batch.stage(&Blob(framed_sculpt))?;
+
+    let mut char_entries = BTreeMap::new();
+    char_entries
+        .insert(Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("manifest name"), Node::File(asset_json_ref));
+    let char_tree_ref = batch.stage(&Tree::new(char_entries))?;
+
+    let mut root_entries = BTreeMap::new();
+    root_entries.insert(Name::parse("wren").expect("wren dir"), Node::Directory(char_tree_ref));
+    root_entries.insert(Name::parse("head.sculpt").expect("sculpt file"), Node::File(sculpt_ref));
+    let root_tree_ref = batch.stage(&Tree::new(root_entries))?;
+
+    let commit_ref = batch.stage(&Commit {
+        parents: Vec::new(),
+        tree: root_tree_ref,
+        author: Some(Str::from_static("test")),
+        message: Str::from_static("seed ichor assets"),
+    })?;
+    let branch_head = HeadRef::Branch(Str::from_static("main"));
+    let journal_head = Head::<Commit>::new(branch_head.to_symbol().expect("valid head"));
+    batch.event(&journal_head.move_to(commit_ref).into_event(), Cause::Seed)?;
+
+    let batch_blob = harness.put(to_bytes(&batch).expect("encode batch"))?;
+    let appended = harness.ask(journal, &Append { expect_head: Seq::ZERO, batch: batch_blob })?;
+    run(&mut harness, 16);
+    assert!(matches!(harness.answer(appended)?, Answered::Yes(_)));
+    run(&mut harness, 16);
+
+    // Verify ViewerBridge discovered both Ichor viewers from ACTIVE_STAGES (`bloomery.stages`).
+    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    assert!(
+        snap.viewer.registered.iter().any(|spec| spec.actor_kind == CharacterViewer::NAME),
+        "CharacterViewer must be discovered from ACTIVE_STAGES: {:?}",
+        snap.viewer.registered,
+    );
+    assert!(
+        snap.viewer.registered.iter().any(|spec| spec.actor_kind == SculptViewer::NAME),
+        "SculptViewer must be discovered from ACTIVE_STAGES: {:?}",
+        snap.viewer.registered,
+    );
+
+    // 1. Open `wren` character bundle and verify CharacterViewer pins and answers ProbePin.
+    let project = StageId::Project(ProjectId::new(1));
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: branch_head.clone(),
+            path: TreePath::parse("wren").expect("wren path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    let after_char_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(after_char) = harness.answer(after_char_ask)? else {
+        panic!("ReadStageSnapshot after char open");
+    };
+    let char_resolved = after_char.viewer.active_target.as_ref().expect("character resolved");
+    assert_eq!(char_resolved.selected, ViewerKind::Actor(CharacterViewer::NAME));
+
+    let probe_char = harness
+        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(120.0, 80.0) })?;
+    run(&mut harness, 12);
+    let Answered::Yes(char_reply) = harness.answer(probe_char)? else {
+        panic!("expected ProbePin reply from CharacterViewer");
+    };
+    let char_ctx = char_reply.context.expect("CharacterViewer returned semantic PinContext");
+    assert!(
+        char_ctx.summary.as_str().contains("Wren"),
+        "expected Wren in summary: {:?} fields: {:?}",
+        char_ctx.summary,
+        char_ctx.fields
+    );
+    assert!(char_ctx.summary.as_str().contains("Humanoid"), "expected Humanoid in summary: {:?}", char_ctx.summary);
+
+    // 2. Open `head.sculpt` alongside `wren` and verify SculptViewer pins as a second independent actor.
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: branch_head,
+            path: TreePath::parse("head.sculpt").expect("sculpt path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    let after_sculpt_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(after_sculpt) = harness.answer(after_sculpt_ask)? else {
+        panic!("ReadStageSnapshot after sculpt open");
+    };
+    let sculpt_resolved = after_sculpt.viewer.active_target.as_ref().expect("sculpt resolved");
+    assert_eq!(sculpt_resolved.selected, ViewerKind::Actor(SculptViewer::NAME));
+
+    let probe_sculpt = harness
+        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(64.0, 64.0) })?;
+    run(&mut harness, 12);
+    let Answered::Yes(sculpt_reply) = harness.answer(probe_sculpt)? else {
+        panic!("expected ProbePin reply from SculptViewer");
+    };
+    let sculpt_ctx = sculpt_reply.context.expect("SculptViewer returned semantic PinContext");
+    assert!(
+        sculpt_ctx.fields.iter().any(|(k, v)| k.as_str() == "bones" && v.as_str() == "1"),
+        "SculptViewer PinContext must report decoded bones count: {:?}",
+        sculpt_ctx.fields,
+    );
+
+    let list_ask = harness.ask(board, &aethereal_ui::ListScreens)?;
+    run(&mut harness, 4);
+    let Answered::Yes(listed) = harness.answer(list_ask)? else {
+        panic!("ListScreens reply");
+    };
+    assert_eq!(
+        listed.screens.len(),
+        2,
+        "both CharacterViewer and SculptViewer remain pinned as separate per-tab actors"
+    );
 
     Ok(())
 }

@@ -93,7 +93,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::manifest::section;
-    pub use aethereal_actor::{Anyone, Carries, Conforms, Fault, Handles, ProtocolPath, Takes, Turn, guest};
+    pub use aethereal_actor::{Anyone, Carries, Conforms, Fault, Handles, ProtocolPath, Reply, Takes, Turn, guest};
     pub use aethereal_ui::Unpin;
 }
 
@@ -104,7 +104,15 @@ pub mod __private {
 #[macro_export]
 macro_rules! stage_handles {
     ($($own:ty),* $(,)?) => {
-        ($crate::StageControl, $crate::__private::Unpin, $($own,)*)
+        (
+            $crate::StageControl,
+            $crate::__private::Unpin,
+            $crate::OpenTarget,
+            $crate::SetViewerActive,
+            $crate::SetViewerRect,
+            $crate::ProbePin,
+            $($own,)*
+        )
     };
 }
 
@@ -165,6 +173,86 @@ macro_rules! stages {
                     turn: &mut $crate::__private::Turn<'_, Self>,
                 ) -> ::core::result::Result<(), $crate::__private::Fault> {
                     $crate::stage::__handle_unpin(self, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::OpenTarget> for $stage {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::OpenTarget> for $stage {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::OpenTarget> for $stage {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    open: $crate::OpenTarget,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::stage::__handle_open(self, open, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::SetViewerActive> for $stage {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::SetViewerActive> for $stage {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::SetViewerActive> for $stage {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    active: $crate::SetViewerActive,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::stage::__handle_viewer_active(self, active, turn)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::SetViewerRect> for $stage {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::SetViewerRect> for $stage {
+                type Answers = ();
+            }
+
+            impl $crate::__private::Handles<$crate::SetViewerRect> for $stage {
+                type Returns = ();
+
+                fn handle(
+                    &mut self,
+                    rect: $crate::SetViewerRect,
+                    _: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                    $crate::stage::__handle_viewer_rect(self, rect)
+                }
+            }
+
+            impl $crate::__private::Takes<$crate::ProbePin> for $stage {
+                type From = $crate::__private::Anyone;
+            }
+
+            impl $crate::__private::Carries<$crate::ProbePin> for $stage {
+                type Answers = ($crate::ProbePinReply,);
+            }
+
+            impl $crate::__private::Handles<$crate::ProbePin> for $stage {
+                type Returns = $crate::__private::Reply<$crate::ProbePinReply>;
+
+                fn handle(
+                    &mut self,
+                    probe: $crate::ProbePin,
+                    turn: &mut $crate::__private::Turn<'_, Self>,
+                ) -> ::core::result::Result<$crate::__private::Reply<$crate::ProbePinReply>, $crate::__private::Fault> {
+                    $crate::stage::__handle_probe_pin(self, probe, turn)
                 }
             }
         )+
@@ -619,6 +707,8 @@ type BackdropHearing = (BackdropControl,);
 #[protocol(
     SubscribeStage,
     PublishStageState,
+    SubscribeViewer,
+    SaveViewerState,
     OfferStageTools(answers = StageToolsOffered),
     WithdrawStageTools,
 )]
@@ -2381,6 +2471,18 @@ mod tests {
 
         #[tell]
         #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn subscribe_viewer(&mut self, _: crate::SubscribeViewer) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn save_viewer_state(&mut self, _: crate::SaveViewerState) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
         fn withdraw_stage_tools(&mut self, _: WithdrawStageTools) -> Result<(), Fault> {
             self.withdraw_count = self.withdraw_count.saturating_add(1);
             Ok(())
@@ -2470,7 +2572,7 @@ mod tests {
         fn assert_conforms<T: Conforms<StageGuest>>() {}
         assert_conforms::<StageBus>();
         assert_conforms::<EvolvedStageBus>();
-        assert_eq!(StageGuest::RELYING.len(), 4, "StageGuest freezes strictly the 4 user-stage messages");
+        assert_eq!(StageGuest::RELYING.len(), 6, "StageGuest freezes strictly the 6 user-stage messages");
 
         let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
             .with_cycle::<()>()

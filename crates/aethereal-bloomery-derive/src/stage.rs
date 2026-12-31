@@ -22,6 +22,8 @@ const VALID_STAGE_METHODS: &[&str] = &[
     "on_step",
     "on_action",
     "on_open",
+    "on_viewer_active",
+    "on_rect",
     "on_probe_pin",
     "on_unpin",
 ];
