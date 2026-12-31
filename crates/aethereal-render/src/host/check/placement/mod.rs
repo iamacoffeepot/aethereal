@@ -46,6 +46,13 @@ pub struct Fits {
     pub reads: Vec<Read>,
 }
 
+/// Whether a kept 2D texture holds colour samples (`texture_2d<f32>`) or depth samples (`texture_depth_2d`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptTexture {
+    Colour,
+    Depth,
+}
+
 /// What a placement or dispatch check needs to know about a kept 3D texture: its format and whether compute shaders
 /// may write it through `STORAGE_BINDING`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +81,7 @@ pub trait Finds {
     fn instances(&self, id: InstancesId) -> Option<&VertexLayout>;
     fn uniforms(&self, id: UniformsId) -> Option<u32>;
     fn storage(&self, id: StorageId) -> Option<u64>;
-    fn has_texture(&self, id: TextureId) -> bool;
+    fn texture(&self, id: TextureId) -> Option<KeptTexture>;
     fn texture_3d(&self, id: Texture3dId) -> Option<Texture3dInfo>;
 }
 
@@ -210,10 +217,12 @@ pub fn check_bindings(bindings: &[Bind], listed: &[Binding], kept: &impl Finds) 
                 size >= u64::from(bytes)
             }
             (Resource::Texture(texture), BindingKind::Texture) => {
-                if !kept.has_texture(texture) {
-                    return Err(JoinRefused::Missing { group, binding });
-                }
-                true
+                let kind = kept.texture(texture).ok_or(JoinRefused::Missing { group, binding })?;
+                kind == KeptTexture::Colour
+            }
+            (Resource::Texture(texture), BindingKind::DepthTexture) => {
+                let kind = kept.texture(texture).ok_or(JoinRefused::Missing { group, binding })?;
+                kind == KeptTexture::Depth
             }
             (Resource::Texture3d(texture), BindingKind::Texture3d) => {
                 let _ = kept.texture_3d(texture).ok_or(JoinRefused::Missing { group, binding })?;

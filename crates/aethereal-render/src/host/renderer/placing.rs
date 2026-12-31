@@ -3,7 +3,7 @@
 use super::frames::Main;
 use super::groups::{Binds, Entry, Groups};
 use super::render::Told;
-use super::resources::{Origin, PickingGroup, Stages};
+use super::resources::{Origin, PickingGroup, Stages, TextureKind};
 use super::text::PlacedText;
 use super::{Kept, Renderer, SamplerKey};
 use crate::compute::ComputeId;
@@ -14,7 +14,7 @@ use crate::draw_list::DrawList;
 use crate::effect::Read;
 use crate::frame::{Frame, FrameId};
 use crate::host::check::draw_list::{ListRefused, Listables, Listed};
-use crate::host::check::placement::{self, Finds, Fits, Reads, Texture3dInfo};
+use crate::host::check::placement::{self, Finds, Fits, KeptTexture, Reads, Texture3dInfo};
 use crate::host::made::Made;
 use crate::inspect::EntryDescriber;
 use crate::instances::InstancesId;
@@ -310,6 +310,7 @@ impl Kept {
                     BindingKind::Storage { access, .. } => access,
                     BindingKind::Uniform { .. }
                     | BindingKind::Texture
+                    | BindingKind::DepthTexture
                     | BindingKind::Texture3d
                     | BindingKind::StorageTexture3d { .. }
                     | BindingKind::Sampler
@@ -332,6 +333,7 @@ impl Kept {
                     BindingKind::Uniform { .. }
                     | BindingKind::Storage { .. }
                     | BindingKind::Texture
+                    | BindingKind::DepthTexture
                     | BindingKind::Sampler
                     | BindingKind::ComparisonSampler => return None,
                 };
@@ -631,8 +633,11 @@ impl Finds for Kept {
         self.storage.get(id.id).map(|storage| storage.size)
     }
 
-    fn has_texture(&self, id: TextureId) -> bool {
-        self.textures.get(id.id).is_some()
+    fn texture(&self, id: TextureId) -> Option<KeptTexture> {
+        self.textures.get(id.id).map(|texture| match texture.kind {
+            TextureKind::Colour(_) => KeptTexture::Colour,
+            TextureKind::Depth(_) => KeptTexture::Depth,
+        })
     }
 
     fn texture_3d(&self, id: Texture3dId) -> Option<Texture3dInfo> {

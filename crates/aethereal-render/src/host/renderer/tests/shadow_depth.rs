@@ -4,7 +4,7 @@
 
 use crate::draw_list::{DrawList, Entry, Pointer};
 use crate::effect::{CreateEffect, EffectId, Effected, Read};
-use crate::frame::builder::{Depth16, Depth32, Effect, FrameBuilder, Onto, depth, samples, scale};
+use crate::frame::builder::{Depth16, Depth32, Effect, FrameBuilder, Onto, OntoDepth, depth, samples, scale};
 use crate::frame::{Ends, Frame, FrameId, Framed, Size};
 use crate::host::Gpu;
 use crate::host::mapping::Mapping;
@@ -19,7 +19,7 @@ use crate::program::{
     Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, DepthBias, Fixed, PerInstance, ProgramId,
     Programmed,
 };
-use crate::readback::{Pixels, ReadBack, Readable};
+use crate::readback::{Pixels, ReadBack, ReadRefused, Readable};
 use crate::rendering::Renderer as RenderRoot;
 use crate::shape::{ColourFormat, DepthFormat, Shape};
 use crate::stats::FrameBudget;
@@ -60,6 +60,9 @@ enum Scenario {
     Depth32AlphaDiscardEffect,
     /// Vertex-only `Depth16Unorm` depth pass + `Draw` pass reading `Read::Depth` with `ComparisonSampler`.
     Depth16VertexOnlyDrawPass,
+    /// Cross-frame shadow map: frame 1 (`Ends::Depth` `Depth32Float`, vertex-only `OntoDepth`) sampled by frame 2
+    /// through `BindingKind::DepthTexture` (`textureLoad` on `texture_depth_2d`), plus `ReadBack` format refusal.
+    CrossFrameEndsDepth,
 }
 
 /// Vertex-only shadow caster: outputs clip position directly, with no fragment stage.
@@ -100,6 +103,23 @@ const LIT_EFFECT_WGSL: &str = "
 fn fs_lit(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let visibility = textureSampleCompare(shadow_map, shadow_sampler, uv, 0.5);
     return vec4(visibility, visibility, visibility, 1.0);
+}
+";
+
+/// Cross-frame draw program sampling a depth frame's `TextureId` via `BindingKind::DepthTexture` and `textureLoad`.
+const CROSS_FRAME_LIT_WGSL: &str = "
+@group(0) @binding(0) var shadow_map: texture_depth_2d;
+
+@vertex
+fn vs_lit(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(pos, 1.0);
+}
+
+@fragment
+fn fs_lit(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let depth = textureLoad(shadow_map, vec2<i32>(pos.xy), 0);
+    let lit = select(0.0, 1.0, depth > 0.5);
+    return vec4(lit, lit, lit, 1.0);
 }
 ";
 
@@ -218,8 +238,10 @@ enum StepCtx {
     LitEffect,
     LitDrawProgram,
     Frame,
+    LitFrame,
     PlaceShadow,
     PlaceLit,
+    ReadBackDepth,
     ReadBack,
 }
 
@@ -228,16 +250,60 @@ enum StepCtx {
 enum Phase {
     Idle,
     MakingShadowMesh,
-    MakingFullscreenMesh { shadow_mesh: MeshId },
-    MakingShadowProgram { shadow_mesh: MeshId, full_mesh: MeshId },
-    MakingLitEffect { shadow_mesh: MeshId, shadow_program: ProgramId },
-    MakingLitDrawProgram { shadow_mesh: MeshId, full_mesh: MeshId, shadow_program: ProgramId },
-    MakingFrame { shadow_mesh: MeshId, full_mesh: MeshId, shadow_program: ProgramId, lit_program: ProgramId },
-    PlacingShadow { frame: FrameId, texture: TextureId, full_mesh: MeshId, lit_program: ProgramId },
-    PlacingLit { texture: TextureId, shadow_placement: PlacementId },
-    Ready { texture: TextureId },
+    MakingFullscreenMesh {
+        shadow_mesh: MeshId,
+    },
+    MakingShadowProgram {
+        shadow_mesh: MeshId,
+        full_mesh: MeshId,
+    },
+    MakingLitEffect {
+        shadow_mesh: MeshId,
+        shadow_program: ProgramId,
+    },
+    MakingLitDrawProgram {
+        shadow_mesh: MeshId,
+        full_mesh: MeshId,
+        shadow_program: ProgramId,
+    },
+    MakingFrame {
+        shadow_mesh: MeshId,
+        full_mesh: MeshId,
+        shadow_program: ProgramId,
+        lit_program: ProgramId,
+    },
+    MakingLitFrame {
+        shadow_frame: FrameId,
+        shadow_texture: TextureId,
+        shadow_mesh: MeshId,
+        full_mesh: MeshId,
+        shadow_program: ProgramId,
+        lit_program: ProgramId,
+    },
+    PlacingShadow {
+        frame: FrameId,
+        lit_frame: FrameId,
+        shadow_texture: Option<TextureId>,
+        texture: TextureId,
+        full_mesh: MeshId,
+        lit_program: ProgramId,
+    },
+    PlacingLit {
+        shadow_texture: Option<TextureId>,
+        texture: TextureId,
+        shadow_placement: PlacementId,
+    },
+    Ready {
+        shadow_texture: Option<TextureId>,
+        texture: TextureId,
+    },
+    CheckingDepthReadBack {
+        texture: TextureId,
+    },
     Reading,
-    Done { pixels: Vec<u8> },
+    Done {
+        pixels: Vec<u8>,
+    },
 }
 
 #[derive(Debug, aethereal_data::Bound)]
@@ -287,7 +353,7 @@ impl ShadowDriver {
     fn start(&mut self, start: Start, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.scenario = start.scenario;
         let (vbytes, ibytes) = match self.scenario {
-            Scenario::Depth16VertexOnlyEffect | Scenario::Depth16VertexOnlyDrawPass => {
+            Scenario::Depth16VertexOnlyEffect | Scenario::Depth16VertexOnlyDrawPass | Scenario::CrossFrameEndsDepth => {
                 // Occluder covering left half of NDC at z = 0.25.
                 quad_bytes(-1.0, 0.0, -1.0, 1.0, 0.25)
             }
@@ -306,11 +372,17 @@ impl ShadowDriver {
 
     #[tell]
     fn read_result(&mut self, _: ReadResult, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Phase::Ready { texture } = self.phase else {
+        let Phase::Ready { shadow_texture, texture } = self.phase else {
             return Ok(());
         };
-        self.phase = Phase::Reading;
-        turn.to(path::<RenderRoot>(())).ask(&ReadBack { of: Readable::Texture(texture) }, &StepCtx::ReadBack)?;
+        if let Some(depth_tex) = shadow_texture {
+            self.phase = Phase::CheckingDepthReadBack { texture };
+            turn.to(path::<RenderRoot>(()))
+                .ask(&ReadBack { of: Readable::Texture(depth_tex) }, &StepCtx::ReadBackDepth)?;
+        } else {
+            self.phase = Phase::Reading;
+            turn.to(path::<RenderRoot>(())).ask(&ReadBack { of: Readable::Texture(texture) }, &StepCtx::ReadBack)?;
+        }
 
         Ok(())
     }
@@ -322,7 +394,7 @@ impl ShadowDriver {
         };
         match (ctx, &self.phase) {
             (StepCtx::ShadowMesh, Phase::MakingShadowMesh) => {
-                if self.scenario == Scenario::Depth16VertexOnlyDrawPass {
+                if matches!(self.scenario, Scenario::Depth16VertexOnlyDrawPass | Scenario::CrossFrameEndsDepth) {
                     let (vbytes, ibytes) = quad_bytes(-1.0, 1.0, -1.0, 1.0, 0.0);
                     let create = CreateMesh {
                         layout: pos3_layout(),
@@ -355,7 +427,21 @@ impl ShadowDriver {
         };
         match (ctx, &self.phase) {
             (StepCtx::ShadowProgram, &Phase::MakingShadowProgram { shadow_mesh, full_mesh }) => {
-                if self.scenario == Scenario::Depth16VertexOnlyDrawPass {
+                if self.scenario == Scenario::CrossFrameEndsDepth {
+                    let create = CreateProgram {
+                        wgsl: put_bytes(turn, CROSS_FRAME_LIT_WGSL.as_bytes().to_vec()),
+                        vertex: text!("vs_lit"),
+                        fragment: text!("fs_lit"),
+                        layout: pos3_layout(),
+                        instances: PerInstance::None,
+                        bindings: vec![Binding::depth_texture(0, 0)],
+                        reads: Vec::new(),
+                        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
+                        shape: Shape::flat(ColourFormat::Rgba8),
+                    };
+                    self.phase = Phase::MakingLitDrawProgram { shadow_mesh, full_mesh, shadow_program: program };
+                    turn.to(path::<RenderRoot>(())).ask(&create, &StepCtx::LitDrawProgram)?;
+                } else if self.scenario == Scenario::Depth16VertexOnlyDrawPass {
                     let create = CreateProgram {
                         wgsl: put_bytes(turn, LIT_DRAW_WGSL.as_bytes().to_vec()),
                         vertex: text!("vs_lit"),
@@ -383,13 +469,22 @@ impl ShadowDriver {
                 }
             }
             (StepCtx::LitDrawProgram, &Phase::MakingLitDrawProgram { shadow_mesh, full_mesh, shadow_program }) => {
-                let mut builder = FrameBuilder::on(Ends::Texture {
-                    size: Size { width: SHADOW_SIZE, height: SHADOW_SIZE },
-                    format: TextureFormat::Rgba8,
-                });
-                let shadow = builder.depth(ShadowPass, Depth16, scale::Full, samples::One, ());
-                let Ok(create) = builder.finish(LitPass, Onto(depth::Off, (shadow,))) else {
-                    panic!("draw-pass shadow frame builds");
+                let create = if self.scenario == Scenario::CrossFrameEndsDepth {
+                    let ends = Ends::Depth {
+                        size: Size { width: SHADOW_SIZE, height: SHADOW_SIZE },
+                        format: DepthFormat::Depth32Float,
+                    };
+                    FrameBuilder::on(ends).finish(ShadowPass, OntoDepth(()))
+                } else {
+                    let mut builder = FrameBuilder::on(Ends::Texture {
+                        size: Size { width: SHADOW_SIZE, height: SHADOW_SIZE },
+                        format: TextureFormat::Rgba8,
+                    });
+                    let shadow = builder.depth(ShadowPass, Depth16, scale::Full, samples::One, ());
+                    builder.finish(LitPass, Onto(depth::Off, (shadow,)))
+                };
+                let Ok(create) = create else {
+                    panic!("shadow frame builds: {create:?}");
                 };
                 self.phase = Phase::MakingFrame { shadow_mesh, full_mesh, shadow_program, lit_program: program };
                 turn.to(path::<RenderRoot>(())).ask(&create, &StepCtx::Frame)?;
@@ -433,7 +528,9 @@ impl ShadowDriver {
                 let shadow = builder.depth(ShadowPass, Depth32, scale::Full, samples::One, ());
                 builder.finish(LitPass, Effect::new(&lit, (shadow,)).bound(sampler_bind))
             }
-            Scenario::Depth16VertexOnlyDrawPass => panic!("draw pass scenario does not make an effect"),
+            Scenario::Depth16VertexOnlyDrawPass | Scenario::CrossFrameEndsDepth => {
+                panic!("draw pass scenario does not make an effect")
+            }
         };
         let Ok(create) = create else {
             panic!("shadow frame builds: {create:?}");
@@ -446,20 +543,75 @@ impl ShadowDriver {
     }
 
     #[answer]
-    fn framed(&mut self, (answer, _): (Answered<Framed>, StepCtx), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn framed(&mut self, (answer, ctx): (Answered<Framed>, StepCtx), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Answered::Yes(Framed::Texture { frame, texture }) = answer else {
-            panic!("frame creation failed: {answer:?}");
+            panic!("frame creation failed for {ctx:?}: {answer:?}");
         };
-        let Phase::MakingFrame { shadow_mesh, full_mesh, shadow_program, lit_program } = self.phase else {
-            panic!("unexpected frame answer in {:?}", self.phase);
-        };
-        let place = Place {
-            mesh: shadow_mesh,
-            instances: Drawn::Count(1),
-            joins: vec![Join::to::<ShadowPass>(Frame::Texture(frame), shadow_program, Vec::new())],
-        };
-        self.phase = Phase::PlacingShadow { frame, texture, full_mesh, lit_program };
-        turn.to(path::<RenderRoot>(())).ask(&place, &StepCtx::PlaceShadow)?;
+        match (ctx, &self.phase) {
+            (StepCtx::Frame, &Phase::MakingFrame { shadow_mesh, full_mesh, shadow_program, lit_program })
+                if self.scenario == Scenario::CrossFrameEndsDepth =>
+            {
+                let ends = Ends::Texture {
+                    size: Size { width: SHADOW_SIZE, height: SHADOW_SIZE },
+                    format: TextureFormat::Rgba8,
+                };
+                let Ok(create) = FrameBuilder::on(ends).finish(LitPass, Onto(depth::Off, ())) else {
+                    panic!("lit frame builds");
+                };
+                self.phase = Phase::MakingLitFrame {
+                    shadow_frame: frame,
+                    shadow_texture: texture,
+                    shadow_mesh,
+                    full_mesh,
+                    shadow_program,
+                    lit_program,
+                };
+                turn.to(path::<RenderRoot>(())).ask(&create, &StepCtx::LitFrame)?;
+            }
+            (StepCtx::Frame, &Phase::MakingFrame { shadow_mesh, full_mesh, shadow_program, lit_program }) => {
+                let place = Place {
+                    mesh: shadow_mesh,
+                    instances: Drawn::Count(1),
+                    joins: vec![Join::to::<ShadowPass>(Frame::Texture(frame), shadow_program, Vec::new())],
+                };
+                self.phase = Phase::PlacingShadow {
+                    frame,
+                    lit_frame: frame,
+                    shadow_texture: None,
+                    texture,
+                    full_mesh,
+                    lit_program,
+                };
+                turn.to(path::<RenderRoot>(())).ask(&place, &StepCtx::PlaceShadow)?;
+            }
+            (
+                StepCtx::LitFrame,
+                &Phase::MakingLitFrame {
+                    shadow_frame,
+                    shadow_texture,
+                    shadow_mesh,
+                    full_mesh,
+                    shadow_program,
+                    lit_program,
+                },
+            ) => {
+                let place = Place {
+                    mesh: shadow_mesh,
+                    instances: Drawn::Count(1),
+                    joins: vec![Join::to::<ShadowPass>(Frame::Texture(shadow_frame), shadow_program, Vec::new())],
+                };
+                self.phase = Phase::PlacingShadow {
+                    frame: shadow_frame,
+                    lit_frame: frame,
+                    shadow_texture: Some(shadow_texture),
+                    texture,
+                    full_mesh,
+                    lit_program,
+                };
+                turn.to(path::<RenderRoot>(())).ask(&place, &StepCtx::PlaceShadow)?;
+            }
+            _ => panic!("unexpected frame answer {ctx:?} in {:?}", self.phase),
+        }
 
         Ok(())
     }
@@ -470,13 +622,31 @@ impl ShadowDriver {
             panic!("placement failed for {ctx:?}: {answer:?}");
         };
         match (ctx, &self.phase) {
-            (StepCtx::PlaceShadow, &Phase::PlacingShadow { frame, texture, full_mesh, lit_program }) => {
-                if self.scenario == Scenario::Depth16VertexOnlyDrawPass {
+            (
+                StepCtx::PlaceShadow,
+                &Phase::PlacingShadow { lit_frame, shadow_texture, texture, full_mesh, lit_program, .. },
+            ) => {
+                if self.scenario == Scenario::CrossFrameEndsDepth {
+                    let Some(depth_tex) = shadow_texture else {
+                        panic!("cross-frame depth texture missing");
+                    };
                     let place_lit = Place {
                         mesh: full_mesh,
                         instances: Drawn::Count(1),
                         joins: vec![Join::to::<LitPass>(
-                            Frame::Texture(frame),
+                            Frame::Texture(lit_frame),
+                            lit_program,
+                            vec![Bind { group: 0, binding: 0, to: Resource::Texture(depth_tex) }],
+                        )],
+                    };
+                    self.phase = Phase::PlacingLit { shadow_texture, texture, shadow_placement: placement };
+                    turn.to(path::<RenderRoot>(())).ask(&place_lit, &StepCtx::PlaceLit)?;
+                } else if self.scenario == Scenario::Depth16VertexOnlyDrawPass {
+                    let place_lit = Place {
+                        mesh: full_mesh,
+                        instances: Drawn::Count(1),
+                        joins: vec![Join::to::<LitPass>(
+                            Frame::Texture(lit_frame),
                             lit_program,
                             vec![Bind {
                                 group: 1,
@@ -485,16 +655,16 @@ impl ShadowDriver {
                             }],
                         )],
                     };
-                    self.phase = Phase::PlacingLit { texture, shadow_placement: placement };
+                    self.phase = Phase::PlacingLit { shadow_texture: None, texture, shadow_placement: placement };
                     turn.to(path::<RenderRoot>(())).ask(&place_lit, &StepCtx::PlaceLit)?;
                 } else {
-                    self.phase = Phase::Ready { texture };
+                    self.phase = Phase::Ready { shadow_texture: None, texture };
                     let list = DrawList { entries: vec![Entry::Draw { placement, pointer: Pointer::Ignores }] };
                     turn.to(path::<RenderRoot>(())).send(&list)?;
                 }
             }
-            (StepCtx::PlaceLit, &Phase::PlacingLit { texture, shadow_placement }) => {
-                self.phase = Phase::Ready { texture };
+            (StepCtx::PlaceLit, &Phase::PlacingLit { shadow_texture, texture, shadow_placement }) => {
+                self.phase = Phase::Ready { shadow_texture, texture };
                 let list = DrawList {
                     entries: vec![
                         Entry::Draw { placement: shadow_placement, pointer: Pointer::Ignores },
@@ -510,7 +680,23 @@ impl ShadowDriver {
     }
 
     #[answer]
-    fn read_back(&mut self, (answer, _): (Answered<Pixels>, StepCtx), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn read_back(
+        &mut self,
+        (answer, ctx): (Answered<Pixels>, StepCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx == StepCtx::ReadBackDepth {
+            assert!(
+                matches!(answer, Answered::Yes(Pixels::Refused(ReadRefused::Format))),
+                "ReadBack on a depth-end texture must refuse with Format, got {answer:?}"
+            );
+            let Phase::CheckingDepthReadBack { texture } = self.phase else {
+                panic!("unexpected depth readback in {:?}", self.phase);
+            };
+            self.phase = Phase::Reading;
+            turn.to(path::<RenderRoot>(())).ask(&ReadBack { of: Readable::Texture(texture) }, &StepCtx::ReadBack)?;
+            return Ok(());
+        }
         let Answered::Yes(Pixels::Read { width, height, format, pixels }) = answer else {
             panic!("ReadBack failed: {answer:?}");
         };
@@ -538,6 +724,9 @@ impl ShadowDriver {
             ),
             Scenario::Depth32AlphaDiscardEffect => {
                 (SHADOW_ALPHA_DISCARD_WGSL, text!("fs_alpha_depth"), DepthFormat::Depth32Float, Depth::TestWrite)
+            }
+            Scenario::CrossFrameEndsDepth => {
+                (SHADOW_VERTEX_ONLY_WGSL, text!(""), DepthFormat::Depth32Float, Depth::TestWrite)
             }
         };
         let create = CreateProgram {
@@ -648,6 +837,23 @@ fn draw_pass_reads_depth16_shadow_map_with_comparison_sampler_on_gpu() -> Result
     };
 
     assert_eq!(pixel_at(&pixels, 2, 8), [0, 0, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 13, 8), [255, 255, 255, 255]);
+
+    Ok(())
+}
+
+#[test]
+fn cross_frame_ends_depth_renders_and_samples_via_depth_texture_on_gpu() -> Result<(), Unheard> {
+    // Catches `Ends::Depth` frames failing to write depth directly to `Target::End`, cross-frame topological ordering
+    // missing `BindingKind::DepthTexture` dependencies, `textureLoad` on a depth-end `TextureId` misbinding, or
+    // `ReadBack` failing to refuse depth textures with `ReadRefused::Format`.
+    let Some(pixels) = run_scenario(Scenario::CrossFrameEndsDepth)? else {
+        return Ok(());
+    };
+
+    // Left interior (x=2, y=8): occluded at z=0.25 -> shadowed (0).
+    assert_eq!(pixel_at(&pixels, 2, 8), [0, 0, 0, 255]);
+    // Right interior (x=13, y=8): cleared to z=1.0 -> lit (255).
     assert_eq!(pixel_at(&pixels, 13, 8), [255, 255, 255, 255]);
 
     Ok(())

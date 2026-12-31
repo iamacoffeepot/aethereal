@@ -334,7 +334,7 @@ impl SandboxHost {
 fn offscreen_frame(width: u32, height: u32) -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::End)],
-        depth: DepthUse::Write(0),
+        depth: DepthUse::Write(Target::Texture(0)),
         reads: Vec::new(),
     });
     let interface = PassSpec::of::<Interface>(Does::Draw {

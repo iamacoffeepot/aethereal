@@ -376,16 +376,19 @@ impl Kept {
             let depth_ops = |load| Some(wgpu::Operations { load, store: wgpu::StoreOp::Store });
             let depth = match depth {
                 DepthUse::Off => None,
-                DepthUse::Write(target) => Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: walk.target(target).drawn(),
-                    depth_ops: depth_ops(wgpu::LoadOp::Clear(1.0)),
-                    stencil_ops: None,
-                }),
-                DepthUse::Test(target) => Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: walk.target(target).drawn(),
-                    depth_ops: depth_ops(wgpu::LoadOp::Load),
-                    stencil_ops: None,
-                }),
+                DepthUse::Write(target) | DepthUse::Test(target) => {
+                    let view = match (target, end) {
+                        (Target::End, TargetEnd::View(view)) => view,
+                        (Target::End, TargetEnd::Compute) => continue,
+                        (Target::Texture(target), _) => walk.target(target).drawn(),
+                    };
+                    let load = if matches!(depth, DepthUse::Write(_)) {
+                        wgpu::LoadOp::Clear(1.0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    };
+                    Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: depth_ops(load), stencil_ops: None })
+                }
             };
             let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &colours,
@@ -536,7 +539,14 @@ impl Kept {
                     }
                 } else {
                     match *depth {
-                        DepthUse::Write(target) | DepthUse::Test(target) => {
+                        DepthUse::Write(Target::End) | DepthUse::Test(Target::End) => match end {
+                            TargetEnd::View(view) => (view.texture(), Target::End),
+                            TargetEnd::Compute => {
+                                steps.push(Vec::new());
+                                continue;
+                            }
+                        },
+                        DepthUse::Write(Target::Texture(target)) | DepthUse::Test(Target::Texture(target)) => {
                             (walk.target(target).drawn().texture(), Target::Texture(target))
                         }
                         DepthUse::Off => {

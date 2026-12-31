@@ -7,7 +7,7 @@ use crate::frame::builder::FrameBuilder;
 use crate::frame::builder::{Effect, Float, Onto, Uint, depth, samples, scale};
 use crate::frame::{Attachment, Frame, TargetSpec};
 use crate::host::check::dispatch::Use;
-use crate::host::check::placement::{Fits, Reads, Texture3dInfo};
+use crate::host::check::placement::{Fits, KeptTexture, Reads, Texture3dInfo};
 use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
 use crate::pass::Compute;
@@ -81,8 +81,8 @@ impl Finds for Kept {
         None
     }
 
-    fn has_texture(&self, _: TextureId) -> bool {
-        false
+    fn texture(&self, _: TextureId) -> Option<KeptTexture> {
+        None
     }
 
     fn drawn_by(&self, _: TextureId) -> Option<u64> {
@@ -184,12 +184,12 @@ fn the_builder_describes_each_pass_over_the_targets_it_returned() {
         passes: vec![
             PassSpec::of::<Surfaces>(Does::Draw {
                 into: vec![Attachment::clear(Target::Texture(0))],
-                depth: DepthUse::Write(1),
+                depth: DepthUse::Write(Target::Texture(1)),
                 reads: Vec::new(),
             }),
             PassSpec::of::<Splats>(Does::Draw {
                 into: vec![Attachment::clear(Target::Texture(2))],
-                depth: DepthUse::Test(1),
+                depth: DepthUse::Test(Target::Texture(1)),
                 reads: Vec::new(),
             }),
             PassSpec::of::<Glaze>(Does::Effect {
@@ -231,8 +231,11 @@ fn a_frame_drawing_over_kept_targets_keeps_what_its_draws_left() {
         panic!("the frame's passes are of types of their own");
     };
 
-    let over =
-        Does::Draw { into: vec![Attachment::keep(Target::Texture(0))], depth: DepthUse::Test(1), reads: Vec::new() };
+    let over = Does::Draw {
+        into: vec![Attachment::keep(Target::Texture(0))],
+        depth: DepthUse::Test(Target::Texture(1)),
+        reads: Vec::new(),
+    };
     assert_eq!(create.passes[1].does, over);
     assert_eq!(check(&create, &Kept::new()), Ok(()));
 }
@@ -311,14 +314,14 @@ fn a_pass_using_a_target_the_frame_has_not_or_of_the_other_sort_is_refused() {
     let colour_depth = changed(|frame| {
         frame.passes[0].does = Does::Draw {
             into: vec![Attachment::clear(Target::Texture(0))],
-            depth: DepthUse::Write(2),
+            depth: DepthUse::Write(Target::Texture(2)),
             reads: Vec::new(),
         };
     });
     let depth_past = changed(|frame| {
         frame.passes[0].does = Does::Draw {
             into: vec![Attachment::clear(Target::Texture(0))],
-            depth: DepthUse::Write(9),
+            depth: DepthUse::Write(Target::Texture(9)),
             reads: Vec::new(),
         };
     });
@@ -338,7 +341,7 @@ fn a_pass_reading_keeping_or_testing_what_no_earlier_pass_wrote_is_refused() {
     let keeps_first = changed(|frame| {
         frame.passes[0].does = Does::Draw {
             into: vec![Attachment::keep(Target::Texture(0))],
-            depth: DepthUse::Write(1),
+            depth: DepthUse::Write(Target::Texture(1)),
             reads: Vec::new(),
         };
     });
@@ -427,10 +430,16 @@ fn each_pass_is_shaped_by_what_it_draws_into() {
     // Catches a pass shaped by the window where it draws into a target, or with depth it does not hold: programs made
     // for it would not join it, or would be refused as it draws.
     let frame = frame();
-    let shape = |into: Target, depth: DepthUse| frame.shape(into, depth, ColourFormat::Bgra8);
+    let shape = |into: Target, depth: DepthUse| frame.shape(into, depth, EndFormat::Colour(ColourFormat::Bgra8));
 
-    assert_eq!(shape(Target::Texture(0), DepthUse::Write(1)), Shape::with_depth(ColourFormat::R32Uint));
-    assert_eq!(shape(Target::Texture(2), DepthUse::Test(1)), Shape::with_depth(ColourFormat::Rgba16Float));
+    assert_eq!(
+        shape(Target::Texture(0), DepthUse::Write(Target::Texture(1))),
+        Shape::with_depth(ColourFormat::R32Uint)
+    );
+    assert_eq!(
+        shape(Target::Texture(2), DepthUse::Test(Target::Texture(1))),
+        Shape::with_depth(ColourFormat::Rgba16Float)
+    );
     assert_eq!(shape(Target::End, DepthUse::Off), Shape::flat(ColourFormat::Bgra8));
 }
 
@@ -452,7 +461,7 @@ fn a_compute_pass_draws_into_nothing_and_never_ends_a_frame() {
         frame.passes.insert(0, compute.clone());
         frame.passes[1].does = Does::Draw {
             into: vec![Attachment::keep(Target::Texture(0))],
-            depth: DepthUse::Write(1),
+            depth: DepthUse::Write(Target::Texture(1)),
             reads: Vec::new(),
         };
     });
@@ -486,7 +495,7 @@ fn a_compute_pass_reads_what_any_pass_of_its_frame_writes_and_no_other_target() 
         frame.targets.push(TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::Four });
         let rims = Does::Draw {
             into: vec![Attachment::clear(Target::Texture(4))],
-            depth: DepthUse::Write(3),
+            depth: DepthUse::Write(Target::Texture(3)),
             reads: Vec::new(),
         };
         frame.passes.insert(1, PassSpec::of::<Compute>(rims));
@@ -688,15 +697,18 @@ fn a_pass_whose_depth_is_of_another_scale_than_its_colour_is_refused() {
         frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Quarter, samples: Samples::One });
         frame.passes[1].does = Does::Draw {
             into: vec![Attachment::keep(Target::Texture(0))],
-            depth: DepthUse::Test(4),
+            depth: DepthUse::Test(Target::Texture(4)),
             reads: Vec::new(),
         };
         frame
     };
     let onto_end_at_half = {
         let mut frame = reduced();
-        let onto =
-            Does::Draw { into: vec![Attachment::clear(Target::End)], depth: DepthUse::Test(1), reads: Vec::new() };
+        let onto = Does::Draw {
+            into: vec![Attachment::clear(Target::End)],
+            depth: DepthUse::Test(Target::Texture(1)),
+            reads: Vec::new(),
+        };
         frame.passes.push(PassSpec::of::<Sky>(onto));
         frame
     };
@@ -740,7 +752,7 @@ fn the_builder_describes_a_draw_into_four_samples_reading_a_depth_an_earlier_pas
         vec![full(TargetKind::Float), full(TargetKind::Depth), four(TargetKind::Float), four(TargetKind::Depth)];
     let drawn = Does::Draw {
         into: vec![Attachment::clear(Target::Texture(2))],
-        depth: DepthUse::Write(3),
+        depth: DepthUse::Write(Target::Texture(3)),
         reads: vec![Target::Texture(1)],
     };
 
@@ -888,7 +900,10 @@ fn depth_only_pass_writes_depth16_and_refuses_missing_or_colour_target() {
         panic!("depth-only shadow frame builds: {built:?}");
     };
     assert_eq!(check(&create, &kept), Ok(()));
-    assert_eq!(create.depth_only_shape(DepthUse::Write(0)), Shape::depth_only(DepthFormat::Depth16Unorm));
+    assert_eq!(
+        create.depth_only_shape(DepthUse::Write(Target::Texture(0)), EndFormat::Colour(ColourFormat::Bgra8)),
+        Shape::depth_only(DepthFormat::Depth16Unorm)
+    );
 
     let mut no_depth = create.clone();
     no_depth.passes[0].does = Does::Depth { depth: DepthUse::Off, reads: Vec::new() };
@@ -899,11 +914,12 @@ fn depth_only_pass_writes_depth16_and_refuses_missing_or_colour_target() {
     assert_eq!(check(&colour_as_depth, &kept), refused(0, PassRefused::Depth));
 
     let mut unwritten = create.clone();
-    unwritten.passes[0].does = Does::Depth { depth: DepthUse::Test(0), reads: Vec::new() };
+    unwritten.passes[0].does = Does::Depth { depth: DepthUse::Test(Target::Texture(0)), reads: Vec::new() };
     assert_eq!(check(&unwritten, &kept), refused(0, PassRefused::Unwritten));
 
     let mut reads_self = create;
-    reads_self.passes[0].does = Does::Depth { depth: DepthUse::Write(0), reads: vec![Target::Texture(0)] };
+    reads_self.passes[0].does =
+        Does::Depth { depth: DepthUse::Write(Target::Texture(0)), reads: vec![Target::Texture(0)] };
     assert_eq!(check(&reads_self, &kept), refused(0, PassRefused::Itself));
 }
 
@@ -995,4 +1011,73 @@ fn mrt_draw_pass_refuses_out_of_range_duplicate_mismatched_scale_or_mismatched_s
         ],
     };
     assert_eq!(check(&mixed_samples, &kept), refused(0, PassRefused::Samples));
+}
+
+#[test]
+fn depth_ending_frame_checks_format_size_passes_and_shape() {
+    // Catches `Ends::Depth` accepting `DepthFormat::None`, missing size bounds, allowing colour writes or effects onto
+    // a depth end, allowing `Target::End` depth writes on a colour frame, or reporting the wrong depth-only shape.
+    use crate::frame::builder::OntoDepth;
+
+    let kept = Kept::new();
+    let size = Size { width: 64, height: 64 };
+
+    for format in [DepthFormat::Depth32Float, DepthFormat::Depth16Unorm] {
+        let Ok(frame) = FrameBuilder::on(Ends::Depth { size, format }).finish(Surfaces, OntoDepth(())) else {
+            panic!("depth-ending frame builds for {format:?}");
+        };
+        assert!(frame.targets.is_empty());
+        assert_eq!(check(&frame, &kept), Ok(()));
+        assert_eq!(
+            frame.depth_only_shape(DepthUse::Write(Target::End), EndFormat::Depth(format)),
+            Shape::depth_only(format)
+        );
+    }
+
+    let built = |ends| {
+        FrameBuilder::on(ends).finish(Surfaces, OntoDepth(())).unwrap_or_else(|why| panic!("builder builds: {why:?}"))
+    };
+
+    // `DepthFormat::None` is refused as an invalid depth-end format.
+    let none_format = built(Ends::Depth { size, format: DepthFormat::None });
+    assert_eq!(check(&none_format, &kept), Err(FrameRefused::Format));
+
+    // Zero or oversized dimensions are refused.
+    let zero = built(Ends::Depth { size: Size { width: 0, height: 64 }, format: DepthFormat::Depth32Float });
+    assert_eq!(check(&zero, &kept), Err(FrameRefused::Size { width: 0, height: 64, most: kept.longest() }));
+
+    // Multi-pass depth-ending frame: write `Target::End` then test/draw over `Target::End` succeeds, while testing
+    // before writing is refused as `Unwritten`.
+    let two_pass = CreateFrame {
+        ends: Ends::Depth { size, format: DepthFormat::Depth32Float },
+        targets: Vec::new(),
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Depth { depth: DepthUse::Write(Target::End), reads: Vec::new() }),
+            PassSpec::of::<Splats>(Does::Depth { depth: DepthUse::Test(Target::End), reads: Vec::new() }),
+        ],
+    };
+    assert_eq!(check(&two_pass, &kept), Ok(()));
+
+    let unwritten_end = CreateFrame {
+        ends: Ends::Depth { size, format: DepthFormat::Depth32Float },
+        targets: Vec::new(),
+        passes: vec![PassSpec::of::<Surfaces>(Does::Depth { depth: DepthUse::Test(Target::End), reads: Vec::new() })],
+    };
+    assert_eq!(check(&unwritten_end, &kept), refused(0, PassRefused::Unwritten));
+
+    // Colour draw or effect onto a depth end is refused with `PassRefused::Colour`.
+    let colour_onto_depth = CreateFrame {
+        ends: Ends::Depth { size, format: DepthFormat::Depth32Float },
+        targets: Vec::new(),
+        passes: vec![PassSpec::of::<Surfaces>(Does::Draw {
+            into: vec![Attachment::clear(Target::End)],
+            depth: DepthUse::Off,
+            reads: Vec::new(),
+        })],
+    };
+    assert_eq!(check(&colour_onto_depth, &kept), refused(0, PassRefused::Colour));
+
+    // Depth-only pass writing `Target::End` on a colour frame is refused with `PassRefused::Depth`.
+    let depth_onto_colour = built(Ends::Texture { size, format: TextureFormat::Rgba8 });
+    assert_eq!(check(&depth_onto_colour, &kept), refused(0, PassRefused::Depth));
 }

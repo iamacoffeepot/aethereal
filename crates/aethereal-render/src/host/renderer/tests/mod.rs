@@ -125,7 +125,7 @@ fn kept_for(device: &wgpu::Device, windows: &[WindowId]) -> Kept {
     let windowed = windows
         .iter()
         .map(|window| {
-            let ends = (End::Window(*window), Some(format));
+            let ends = (End::Window(*window), Some(crate::host::check::frame::EndFormat::Colour(format)));
             let Ok(own) = Walk::new(device, CreateFrame::own(*window), ends, Size::PIXEL, effectless) else {
                 panic!("the renderer's own frame is made");
             };
@@ -254,7 +254,7 @@ fn a_frame_that_ends_on_the_window_follows_its_surface_to_each_new_size() {
 
     let onto = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::End)],
-        depth: DepthUse::Write(0),
+        depth: DepthUse::Write(Target::Texture(0)),
         reads: Vec::new(),
     });
     let frame = CreateFrame {
@@ -470,7 +470,10 @@ fn a_frame_ending_in_floats_is_sampled_by_another_frame_s_effect_and_read_back_i
     let Some(glowed) = kept.textures.get(texture.id) else {
         panic!("the texture the frame ends on is kept");
     };
-    let reading = copy_texture(&device, &mut encoder, &glowed.made, glowed.format, Order::Kept);
+    let super::resources::TextureKind::Colour(glow_format) = glowed.kind else {
+        panic!("expected colour texture");
+    };
+    let reading = copy_texture(&device, &mut encoder, &glowed.made, glow_format, Order::Kept);
     queue.submit([encoder.finish()]);
 
     let Reading::Pixels { copied, format, .. } = reading else {
@@ -666,7 +669,7 @@ fn a_frame_of_half_and_quarter_size_targets_is_drawn_at_each_size_its_window_is_
 
     let scene = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::Texture(0))],
-        depth: DepthUse::Write(1),
+        depth: DepthUse::Write(Target::Texture(1)),
         reads: Vec::new(),
     });
     let downsampled = PassSpec::of::<Downsample>(Does::Effect {
@@ -850,12 +853,12 @@ fn rims_frame(lay: ProgramId, reads: Vec<Target>) -> CreateFrame {
     let sampled = |kind, samples| TargetSpec { kind, scale: Scale::Full, samples };
     let floor = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::Texture(0))],
-        depth: DepthUse::Write(1),
+        depth: DepthUse::Write(Target::Texture(1)),
         reads: Vec::new(),
     });
     let rims = PassSpec::of::<Rims>(Does::Draw {
         into: vec![Attachment::clear(Target::Texture(2))],
-        depth: DepthUse::Write(3),
+        depth: DepthUse::Write(Target::Texture(3)),
         reads,
     });
     let laid = PassSpec::of::<Composite>(Does::Effect {

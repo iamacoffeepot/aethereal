@@ -22,7 +22,7 @@ use crate::mesh::{CreateMesh, MeshId, Meshed, VertexLayout};
 use crate::program::{Binding, CreateProgram, PerInstance, ProgramId, ProgramRefused, Programmed};
 
 use crate::host::check::storage;
-use crate::shape::Shape;
+use crate::shape::{DepthFormat, Shape};
 use crate::storage::{CreateStorage, CreateZeroedStorage, Stored, WriteStorage};
 
 use crate::host::check::uniforms;
@@ -41,11 +41,19 @@ pub(super) struct Mesh {
     pub(super) layout: VertexLayout,
 }
 
-/// A texture on the GPU, the view a program samples it through, and its format, which it is read back in.
+/// Whether a kept 2D texture holds colour pixels (sampled as `texture_2d<f32>` and read back) or depth samples
+/// (sampled as `texture_depth_2d`, produced by an `Ends::Depth` frame).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureKind {
+    Colour(TextureFormat),
+    Depth(DepthFormat),
+}
+
+/// A texture on the GPU, the view a program samples it through, and whether it holds colour or depth.
 pub(super) struct Texture {
     pub(super) made: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
-    pub(super) format: TextureFormat,
+    pub(super) kind: TextureKind,
     pub(super) origin: Origin,
 }
 
@@ -160,7 +168,7 @@ pub(super) fn uploaded(
     queue.write_texture(made.as_image_copy(), pixels, layout, size);
     let view = made.create_view(&wgpu::TextureViewDescriptor::default());
 
-    Texture { made, view, format, origin: Origin::Pixels }
+    Texture { made, view, kind: TextureKind::Colour(format), origin: Origin::Pixels }
 }
 
 /// A 3D texture made on `device` and optionally written through `queue` when `pixels` is non-empty, checked before:

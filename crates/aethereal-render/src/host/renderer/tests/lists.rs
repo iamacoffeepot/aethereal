@@ -248,7 +248,7 @@ fn a_pass_draws_the_lists_walked_from_the_root_list_each_child_where_its_parent_
 fn onto_texture() -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::End)],
-        depth: DepthUse::Write(0),
+        depth: DepthUse::Write(Target::Texture(0)),
         reads: Vec::new(),
     });
 
@@ -276,7 +276,7 @@ fn a_texture_frame_is_walked_from_its_maker_and_a_main_frame_replaced_from_the_r
 
     let main = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::End)],
-        depth: DepthUse::Write(0),
+        depth: DepthUse::Write(Target::Texture(0)),
         reads: Vec::new(),
     });
     let depth = TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One };

@@ -4,8 +4,10 @@ use crate::desk::{HEIGHT, Studio, WIDTH};
 use crate::stage::{Effects, casts_frame, main_frame};
 use aethereal_actor::Answered;
 use aethereal_render::effect::{EffectId, Effected, MadeEffect, Reads};
-use aethereal_render::frame::{CreateFrame, Does, Ends, FrameRefused, Framed, PassRefused, Size, Target, TargetKind};
-use aethereal_render::shape::Samples;
+use aethereal_render::frame::{
+    CreateFrame, DepthUse, Does, Ends, FrameRefused, Framed, PassRefused, Size, Target, TargetKind,
+};
+use aethereal_render::shape::{DepthFormat, Samples};
 use aethereal_render::texture::TextureFormat;
 use aethereal_render::uniforms::{Uniformed, UniformsId};
 use aethereal_substrate::harness::Handed;
@@ -63,6 +65,13 @@ fn both_frames_pass_the_renderers_check() -> Result<(), Unheard> {
     let mut studio = Studio::open()?;
     let main = frame(&mut studio);
     let casts = casts_frame().unwrap_or_else(|refused| panic!("it is built: {refused:?}"));
+    assert_eq!(casts.ends, Ends::Depth { size: Size { width: 2048, height: 2048 }, format: DepthFormat::Depth32Float });
+    assert!(casts.targets.is_empty(), "depth-only shadow map needs no auxiliary colour or depth targets");
+    assert!(
+        matches!(casts.passes.as_slice(), [pass] if matches!(pass.does, Does::Depth { depth: DepthUse::Write(Target::End), .. })),
+        "casts frame writes depth directly to Target::End: {:?}",
+        casts.passes
+    );
     for frame in [casts, main] {
         let answered = asked(&mut studio, &frame)?;
         assert!(matches!(answered, Answered::Yes(Framed::Texture { .. })), "{answered:?}");

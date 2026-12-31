@@ -665,13 +665,13 @@ impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Write {
     fn drawn<K>(self, colour: Target<K, S, N>, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::Out<K>) {
         let at = next(targets, TargetSpec { kind: TargetKind::Depth, scale: S::SCALE, samples: N::SAMPLES });
 
-        (DepthUse::Write(at), (colour, Target::at(at)))
+        (DepthUse::Write(super::Target::Texture(at)), (colour, Target::at(at)))
     }
 
     fn drawn_many<T>(self, colours: T, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::ManyOut<T>) {
         let at = next(targets, TargetSpec { kind: TargetKind::Depth, scale: S::SCALE, samples: N::SAMPLES });
 
-        (DepthUse::Write(at), (colours, Target::at(at)))
+        (DepthUse::Write(super::Target::Texture(at)), (colours, Target::at(at)))
     }
 }
 
@@ -683,13 +683,13 @@ impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Write16 {
     fn drawn<K>(self, colour: Target<K, S, N>, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::Out<K>) {
         let at = next(targets, TargetSpec { kind: TargetKind::Depth16, scale: S::SCALE, samples: N::SAMPLES });
 
-        (DepthUse::Write(at), (colour, Target::at(at)))
+        (DepthUse::Write(super::Target::Texture(at)), (colour, Target::at(at)))
     }
 
     fn drawn_many<T>(self, colours: T, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::ManyOut<T>) {
         let at = next(targets, TargetSpec { kind: TargetKind::Depth16, scale: S::SCALE, samples: N::SAMPLES });
 
-        (DepthUse::Write(at), (colours, Target::at(at)))
+        (DepthUse::Write(super::Target::Texture(at)), (colours, Target::at(at)))
     }
 }
 
@@ -699,11 +699,11 @@ impl<S: Scaled, N: Sampled, D: DepthKind> DepthArg<S, N> for depth::Test<'_, S, 
     type ManyOut<T> = T;
 
     fn drawn<K>(self, colour: Target<K, S, N>, _: &mut Vec<TargetSpec>) -> (DepthUse, Target<K, S, N>) {
-        (DepthUse::Test(self.0.at), colour)
+        (DepthUse::Test(super::Target::Texture(self.0.at)), colour)
     }
 
     fn drawn_many<T>(self, colours: T, _: &mut Vec<TargetSpec>) -> (DepthUse, T) {
-        (DepthUse::Test(self.0.at), colours)
+        (DepthUse::Test(super::Target::Texture(self.0.at)), colours)
     }
 }
 
@@ -928,9 +928,15 @@ impl<R: Reads> Effect<R> {
 #[derive(Debug, Clone, Copy)]
 pub struct Onto<D, T = ()>(pub D, pub T);
 
-/// What writes a frame's end, its last pass: an [`Effect`], or a draw, [`Onto`].
+/// A depth-only draw onto an [`Ends::Depth`] frame's end, clearing depth to the far plane (`1.0`) with zero colour
+/// attachments, and reading the targets `T`, `()` for none.
+#[derive(Debug, Clone, Copy)]
+pub struct OntoDepth<T = ()>(pub T);
+
+/// What writes a frame's end, its last pass: an [`Effect`], a draw [`Onto`] its colour end, or [`OntoDepth`] onto its
+/// depth end.
 #[diagnostic::on_unimplemented(
-    message = "a frame ends with an `Effect` or a draw `Onto` its end, not `{Self}`",
+    message = "a frame ends with an `Effect`, `Onto`, or `OntoDepth`, not `{Self}`",
     label = "not a pass that writes the end"
 )]
 pub trait Last {
@@ -950,6 +956,12 @@ impl<D: DepthArg<scale::Full, samples::One>, T: ReadTargets> Last for Onto<D, T>
         let (depth, _) = self.0.drawn(Target::<Float, scale::Full, samples::One>::at(u32::MAX), targets);
 
         Does::Draw { into: vec![Attachment::clear(super::Target::End)], depth, reads: self.1.named() }
+    }
+}
+
+impl<T: ReadTargets> Last for OntoDepth<T> {
+    fn does(self, _: &mut Vec<TargetSpec>) -> Does {
+        Does::Depth { depth: DepthUse::Write(super::Target::End), reads: self.0.named() }
     }
 }
 
@@ -1077,7 +1089,8 @@ impl FrameBuilder {
         reads: impl ReadTargets,
     ) -> Target<K, S, N> {
         let at = next(&mut self.targets, TargetSpec { kind: K::KIND, scale: S::SCALE, samples: N::SAMPLES });
-        let mut pass = PassSpec::of::<P>(Does::Depth { depth: DepthUse::Write(at), reads: reads.named() });
+        let mut pass =
+            PassSpec::of::<P>(Does::Depth { depth: DepthUse::Write(super::Target::Texture(at)), reads: reads.named() });
         pass.picking = super::PassPicking::Skipped;
         self.passes.push(pass);
 
@@ -1092,7 +1105,10 @@ impl FrameBuilder {
         target: Target<K, S, N>,
         reads: impl ReadTargets,
     ) -> Target<K, S, N> {
-        let mut pass = PassSpec::of::<P>(Does::Depth { depth: DepthUse::Test(target.at), reads: reads.named() });
+        let mut pass = PassSpec::of::<P>(Does::Depth {
+            depth: DepthUse::Test(super::Target::Texture(target.at)),
+            reads: reads.named(),
+        });
         pass.picking = super::PassPicking::Skipped;
         self.passes.push(pass);
 
@@ -1152,7 +1168,11 @@ impl FrameBuilder {
     /// when another builder's pass was given to read it.
     pub fn finish<P: Pass>(mut self, _: P, last: impl Last) -> Result<CreateFrame, FrameRefused> {
         let does = last.does(&mut self.targets);
+        let is_depth = matches!(does, Does::Depth { .. });
         self.add::<P>(does);
+        if is_depth {
+            self.unpicked();
+        }
         for (pass, at) in self.passes.iter().zip(0..) {
             let repeated = self.passes[..at as usize].iter().any(|before| before.repeats(pass));
             if repeated {
