@@ -6,7 +6,7 @@
 
 use crate::runtime::swarm::images::{MAX_ARTIFACT_IMAGE_BYTES, validate_artifact_image};
 use crate::runtime::swarm::{
-    AppendAck, ArtifactReadContext, INPUT_BYTES, PendingAppend, PendingEvent, PendingImageRead, SwarmDirector,
+    AppendAck, ArtifactReadContext, PendingAppend, PendingEvent, PendingImageRead, SwarmDirector,
 };
 use aethereal_actor::{Answered, Fault, Reply, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ProjectId, ReadArtifact, SwarmRunId};
@@ -21,63 +21,29 @@ use aethereal_bloomery_swarm::{
     SwarmNodeTransitioned, SwarmRunCompleted, SwarmSlotKey, SwarmSuggestionProposed, SwarmTasteForkRaised,
     SwarmVerdictRecorded, TasteForkId, Verdict, VerdictKind, aggregate_panel_verdicts, select_gate_visual_rounds,
 };
-use aethereal_data::{Budget, Digest, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, ToolSpec};
+use aethereal_data::{Digest, Str, text, to_bytes};
+use aethereal_tools::Called;
 
-/// Dispatches an incoming `Tools` [`Call`] onto the matching Swarm MCP handler.
-pub fn handle_tool_call(
-    director: &mut SwarmDirector,
-    call: &Call,
-    turn: &mut Turn<'_, SwarmDirector>,
-) -> Result<Reply<Called>, Fault> {
-    match call.tool.as_str() {
-        name if name == <SwarmReadBoard as ToolSpec>::NAME => handle_read_board(director, call, turn),
-        name if name == <SwarmPostBoard as ToolSpec>::NAME => handle_post_board(director, call, turn),
-        name if name == <SwarmSubmitArtifact as ToolSpec>::NAME => handle_submit_artifact(director, call, turn),
-        name if name == <SwarmSubmitVerdict as ToolSpec>::NAME => handle_submit_verdict(director, call, turn),
-        name if name == <SwarmProposeSuggestion as ToolSpec>::NAME => handle_propose_suggestion(director, call, turn),
-        name if name == <SwarmPublishReport as ToolSpec>::NAME => handle_publish_report(director, call, turn),
-        name if name == <SwarmRequestArtifact as ToolSpec>::NAME => handle_request_artifact(director, call, turn),
-        name if name == <ReadArtifactImage as ToolSpec>::NAME => handle_read_artifact_image(director, call, turn),
-        _ => Ok(Reply::Now(Called::Refused(text!("SwarmDirector has no tool named `{}`", call.tool)))),
-    }
-}
-
-fn handle_read_board(
-    director: &SwarmDirector,
-    call: &Call,
-    turn: &mut Turn<'_, SwarmDirector>,
-) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmReadBoard>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_read_board` input: {fault}")))),
-    };
-
+/// Answers the posts of a run's board after `since_seq`.
+pub fn handle_read_board(director: &SwarmDirector, request: &SwarmReadBoard) -> Result<SwarmBoardSlice, Str> {
     let Some(state) = director.runs.get(&request.run_id) else {
-        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
+        return Err(text!("unknown swarm run `{}`", request.run_id));
     };
 
     let max_items = usize::try_from(request.limit).unwrap_or(usize::MAX);
     let posts: Vec<SwarmBoardPosted> =
         state.board.iter().filter(|post| post.seq > request.since_seq).take(max_items).cloned().collect();
     let head_seq = posts.last().map_or(request.since_seq, |post| post.seq);
-    let slice = SwarmBoardSlice { posts, head_seq };
-    let bytes = to_bytes(&slice)?;
-    Ok(Reply::Now(Called::output(turn, bytes)))
+
+    Ok(SwarmBoardSlice { posts, head_seq })
 }
 
-fn handle_post_board(
+/// Appends a post to a run's board, answered once it is folded.
+pub fn handle_post_board(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: SwarmPostBoard,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmPostBoard>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_post_board` input: {fault}")))),
-    };
-
     if !director.runs.contains_key(&request.run_id) {
         return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     }
@@ -108,19 +74,12 @@ fn handle_post_board(
     Ok(Reply::Later(later))
 }
 
-fn handle_submit_artifact(
+/// Records a node's work as done, with the artifacts it named and those its session captured.
+pub fn handle_submit_artifact(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: SwarmSubmitArtifact,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmSubmitArtifact>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_submit_artifact` input: {fault}"))));
-        }
-    };
-
     let Some(state) = director.runs.get(&request.run_id) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
@@ -164,19 +123,12 @@ fn handle_submit_artifact(
     Ok(Reply::Later(later))
 }
 
-fn handle_submit_verdict(
+/// Keeps one panelist's verdict, and records the panel's once its quorum is met.
+pub fn handle_submit_verdict(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: SwarmSubmitVerdict,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmSubmitVerdict>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_submit_verdict` input: {fault}"))));
-        }
-    };
-
     let Some(state) = director.runs.get(&request.run_id) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
@@ -391,19 +343,12 @@ fn format_verdict_board_body(verdict_label: &str, aggregated: &PanelVerdict, ver
     Str::from_owned(out)
 }
 
-fn handle_propose_suggestion(
+/// Records a watcher's suggestion, under the number of the one it repeats when it repeats one.
+pub fn handle_propose_suggestion(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: SwarmProposeSuggestion,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmProposeSuggestion>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_propose_suggestion` input: {fault}"))));
-        }
-    };
-
     let Some(state) = director.runs.get(&request.run_id) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
@@ -443,19 +388,12 @@ fn handle_propose_suggestion(
     Ok(Reply::Later(later))
 }
 
-fn handle_publish_report(
+/// Posts a run's report to its board, and completes the run.
+pub fn handle_publish_report(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: SwarmPublishReport,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmPublishReport>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_publish_report` input: {fault}"))));
-        }
-    };
-
     let Some(state) = director.runs.get(&request.run_id) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };
@@ -502,19 +440,12 @@ fn handle_publish_report(
     Ok(Reply::Later(later))
 }
 
-fn handle_read_artifact_image(
+/// Asks the journal for an image, which [`finish_read_artifact_image`] answers.
+pub fn handle_read_artifact_image(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: ReadArtifactImage,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<ReadArtifactImage>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("invalid `read_artifact_image` input: {fault}"))));
-        }
-    };
-
     let read_id = director.alloc_image_read_id();
     let (held, later) = turn.hold();
     director.pending_image_reads.insert(read_id, PendingImageRead { held, digest: request.digest });
@@ -612,18 +543,12 @@ pub fn finish_read_artifact_image(
     Ok(())
 }
 
-fn handle_request_artifact(
+/// Records a request for an artifact of another project.
+pub fn handle_request_artifact(
     director: &mut SwarmDirector,
-    call: &Call,
+    request: SwarmRequestArtifact,
     turn: &mut Turn<'_, SwarmDirector>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<SwarmRequestArtifact>(input, &mut Budget::new(INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_request_artifact` input: {fault}"))));
-        }
-    };
     let Some(state) = director.runs.get(&request.run_id) else {
         return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id))));
     };

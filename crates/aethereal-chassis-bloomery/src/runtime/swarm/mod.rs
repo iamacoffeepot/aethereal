@@ -34,7 +34,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_programs::{
-    ReadArtifactImage, SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard,
+    ReadArtifactImage, SwarmBoardSlice, SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard,
     SwarmRequestArtifact, SwarmSubmitArtifact, SwarmSubmitVerdict,
 };
 use aethereal_bloomery_stage::{DomainReviewCard, StageBus, StageSwarmAction, SubscribeSwarmBridge};
@@ -49,7 +49,7 @@ use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{MAIN_SOURCE, OwnedBranch, Release};
 use aethereal_data::{Bound, Digest, Ephemeral, Plain, Str, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tools, Withdraw};
+use aethereal_tools::{Called, Offer, Offered, Tools, Withdraw, tools};
 use core::mem;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -507,21 +507,6 @@ pub struct SwarmDirector {
 }
 
 impl SwarmDirector {
-    /// Returns the six role-fenced Swarm MCP [`ToolSheet`]s registered with `Tools`.
-    #[must_use]
-    pub fn tool_sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json_spec::<SwarmReadBoard>(),
-            ToolSheet::json_spec::<SwarmPostBoard>(),
-            ToolSheet::json_spec::<SwarmSubmitArtifact>(),
-            ToolSheet::json_spec::<SwarmSubmitVerdict>(),
-            ToolSheet::json_spec::<SwarmProposeSuggestion>(),
-            ToolSheet::json_spec::<SwarmPublishReport>(),
-            ToolSheet::json_spec::<SwarmRequestArtifact>(),
-            ToolSheet::json_spec::<ReadArtifactImage>(),
-        ]
-    }
-
     /// Sends `HibernateSession` for every ACP slot session bound to `run_id` so zero child processes survive stop.
     fn hibernate_run_slot_sessions(&mut self, run_id: SwarmRunId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sessions: Vec<SessionId> = self
@@ -808,6 +793,7 @@ fn answer_failed_ack(ack: AppendAck, reason: Str, turn: &mut Turn<'_, SwarmDirec
     }
 }
 
+#[tools(async)]
 #[actor(depends(AcpSessions, Journal, StageBus, Tools))]
 impl SwarmDirector {
     fn begin(config: SwarmDirectorConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -864,9 +850,68 @@ impl SwarmDirector {
         Ok(())
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        tools::handle_tool_call(self, &call, turn)
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_read_board(&self, request: SwarmReadBoard) -> Result<SwarmBoardSlice, Str> {
+        tools::handle_read_board(self, &request)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_post_board(&mut self, request: SwarmPostBoard, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        tools::handle_post_board(self, request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_submit_artifact(
+        &mut self,
+        request: SwarmSubmitArtifact,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        tools::handle_submit_artifact(self, request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_submit_verdict(
+        &mut self,
+        request: SwarmSubmitVerdict,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        tools::handle_submit_verdict(self, request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_propose_suggestion(
+        &mut self,
+        request: SwarmProposeSuggestion,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        tools::handle_propose_suggestion(self, request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_publish_report(
+        &mut self,
+        request: SwarmPublishReport,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        tools::handle_publish_report(self, request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn swarm_request_artifact(
+        &mut self,
+        request: SwarmRequestArtifact,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        tools::handle_request_artifact(self, request, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn read_artifact_image(
+        &mut self,
+        request: ReadArtifactImage,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        tools::handle_read_artifact_image(self, request, turn)
     }
 
     #[request]
