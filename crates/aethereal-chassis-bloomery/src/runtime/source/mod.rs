@@ -53,7 +53,7 @@ pub use deploy::{linked as linked_build, made_kinds};
 pub use cache::Cache;
 
 use super::asked::Asked;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_actor::{Answered, Anywhere, Bytes, Fault, Held, Level, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, HeadMoved, Journal, ReadArtifact,
     ReadEntries, Ref, Seq, Symbol,
@@ -64,16 +64,15 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{ACTIVE_STAGES, DiffBranch, StageManifestError, StageSet, read_stage_manifest};
-use aethereal_bloomery_tree::programs::SearchTreeInput;
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
-    DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, PROJECT_PREFIX, Release, SyncLink,
-    UPSTREAM_SOURCE, UnlinkBranch,
+    DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, OwnedBranch, PROJECT_PREFIX,
+    Release, SyncLink, UPSTREAM_SOURCE, UnlinkBranch,
 };
 use aethereal_data::{Bare, Bound, Budget, Encode, FixedStr, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_tools::{Called, tools};
 use core::fmt::{Display, Write as _};
 use core::mem;
 use diff::{DiffScope, DiffStage};
@@ -194,8 +193,6 @@ enum Work {
     },
     /// `diff_branch` (strictly read-only).
     Diffing { branch: Symbol, base: Symbol, scope: DiffScope, stage: Box<DiffStage> },
-    /// Native `Vault` search running on `Runner::Io`.
-    Searching,
     /// Appending `batch`, to answer `output` once committed.
     Appending { batch: Bytes, output: Vec<u8> },
 }
@@ -316,146 +313,68 @@ pub struct SourceTools {
     active_stages: Option<Ref<StageSet>>,
 }
 
-/// What a call of the branch tool named `tool` asks for, read from its `input`, or why it is refused.
-fn work_of(tool: &str, input: &[u8]) -> Result<Work, Str> {
-    match tool {
-        ListBranches::NAME => read::<ListBranches>(input).map(|ListBranches| Work::Listing),
-        CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from, owned_branch }| {
-            if let Some(owned) = owned_branch {
-                owned.refuse_create_branch(name.as_str())?;
-            }
-            Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
-        }),
-        CommitWorkspace::NAME => {
-            read::<CommitWorkspace>(input).and_then(|CommitWorkspace { branch, tree, message, owned_branch }| {
-                let branch = symbol(&branch)?;
-                if let Some(owned) = owned_branch {
-                    owned.check_write(branch)?;
-                }
-                committable(branch)?;
-                Ok(Work::Committing { branch, tree, message })
-            })
-        }
-        MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into, owned_branch }| {
-            let into = symbol(&into)?;
-            if let Some(owned) = owned_branch {
-                owned.check_write(into)?;
-            }
-            mergeable_into(into)?;
-            Ok(Work::Merging { from: symbol(&from)?, into, stage: Box::new(MergeStage::Heads) })
-        }),
-        PublishBuild::NAME => {
-            read::<PublishBuild>(input).map(|request| Work::Deploying { request, stage: DeployStage::Heads })
-        }
-        ListLinks::NAME => read::<ListLinks>(input).and_then(|ListLinks { branch }| {
-            Ok(Work::ListingLinks { branch: symbol(&branch)?, stage: Box::new(ListLinksStage::Heads) })
-        }),
-        LinkBranch::NAME => read::<LinkBranch>(input).and_then(
-            |LinkBranch { branch, local_path, head, source_path, follow, owned_branch }| {
-                let branch = symbol(&branch)?;
-                if let Some(owned) = owned_branch {
-                    owned.check_write(branch)?;
-                }
-                committable(branch)?;
-                let upstream = symbol(&head)?;
-                Ok(Work::Linking {
-                    branch,
-                    local_path,
-                    upstream,
-                    source_path,
-                    follow,
-                    stage: Box::new(LinkStage::Heads),
-                })
-            },
-        ),
-        SyncLink::NAME => {
-            read::<SyncLink>(input).and_then(|SyncLink { branch, local_path, follow_only, owned_branch }| {
-                let branch = symbol(&branch)?;
-                if let Some(owned) = owned_branch {
-                    owned.check_write(branch)?;
-                }
-                committable(branch)?;
-                Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
-            })
-        }
-        UnlinkBranch::NAME => {
-            read::<UnlinkBranch>(input).and_then(|UnlinkBranch { branch, local_path, owned_branch }| {
-                let branch = symbol(&branch)?;
-                if let Some(owned) = owned_branch {
-                    owned.check_write(branch)?;
-                }
-                committable(branch)?;
-                Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
-            })
-        }
-        DiffBranch::NAME => read::<DiffBranch>(input).and_then(|request| {
-            let branch = symbol(&request.branch)?;
-            let base = match &request.base {
-                Some(name) if !name.as_str().trim().is_empty() => symbol(name)?,
-                _ => MAIN_SOURCE.symbol(),
-            };
-            let scope = DiffScope::of(&request)?;
-            Ok(Work::Diffing { branch, base, scope, stage: Box::new(DiffStage::Heads) })
-        }),
-        other => Err(text!("Bloomery's source has no tool named `{other}`")),
+/// What `create_branch` asks for, or why it is refused.
+fn creating(CreateBranch { name, from, owned_branch }: CreateBranch) -> Result<Work, Str> {
+    if let Some(owned) = owned_branch {
+        owned.refuse_create_branch(name.as_str())?;
     }
+
+    Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
 }
 
+/// What `commit_workspace` asks for, or why it is refused.
+fn committing(CommitWorkspace { branch, tree, message, owned_branch }: CommitWorkspace) -> Result<Work, Str> {
+    Ok(Work::Committing { branch: writable(&branch, owned_branch.as_ref())?, tree, message })
+}
+
+/// What `merge_branch` asks for, or why it is refused.
+fn merging(MergeBranch { from, into, owned_branch }: MergeBranch) -> Result<Work, Str> {
+    let into = owned(&into, owned_branch.as_ref())?;
+    mergeable_into(into)?;
+
+    Ok(Work::Merging { from: symbol(&from)?, into, stage: Box::new(MergeStage::Heads) })
+}
+
+/// What `link_branch` asks for, or why it is refused.
+fn linking(link: LinkBranch) -> Result<Work, Str> {
+    let LinkBranch { branch, local_path, head, source_path, follow, owned_branch } = link;
+    let branch = writable(&branch, owned_branch.as_ref())?;
+    let upstream = symbol(&head)?;
+
+    Ok(Work::Linking { branch, local_path, upstream, source_path, follow, stage: Box::new(LinkStage::Heads) })
+}
+
+/// What `sync_link` asks for, or why it is refused.
+fn syncing(SyncLink { branch, local_path, follow_only, owned_branch }: SyncLink) -> Result<Work, Str> {
+    let branch = writable(&branch, owned_branch.as_ref())?;
+
+    Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
+}
+
+/// What `unlink_branch` asks for, or why it is refused.
+fn unlinking(UnlinkBranch { branch, local_path, owned_branch }: UnlinkBranch) -> Result<Work, Str> {
+    let branch = writable(&branch, owned_branch.as_ref())?;
+
+    Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
+}
+
+/// What `diff_branch` asks for, or why it is refused.
+fn diffing(request: &DiffBranch) -> Result<Work, Str> {
+    let branch = symbol(&request.branch)?;
+    let base = match &request.base {
+        Some(name) if !name.as_str().trim().is_empty() => symbol(name)?,
+        _ => MAIN_SOURCE.symbol(),
+    };
+    let scope = DiffScope::of(request)?;
+
+    Ok(Work::Diffing { branch, base, scope, stage: Box::new(DiffStage::Heads) })
+}
+
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Journal, Reactors, Library))]
 impl SourceTools {
     fn begin(_: SourceToolsConfig) -> Result<Self, Fault> {
         Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO, stages_cursor: Seq::ZERO, active_stages: None })
-    }
-
-    /// Reads the call's input and asks `BranchView` where the heads point, holding the call until it is answered.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input = turn.read(&call.input);
-        if call.tool.as_str() == NativeSearchTree::NAME {
-            let search_input = match read::<NativeSearchTree>(input) {
-                Ok(parsed) => parsed.input,
-                Err(native_why) => match from_bytes::<SearchTreeInput>(input, &mut Budget::new(INPUT_BYTES)) {
-                    Ok(direct) => direct,
-                    Err(_) => return Ok(Reply::Now(Called::Refused(native_why))),
-                },
-            };
-            let call_id = self.next;
-            self.next += 1;
-            turn.run(&SearchTreeJob { input: search_input }, &Searching { call: call_id })?;
-            let (held, later) = turn.hold();
-            self.calls.insert(call_id, Pending { held, work: Work::Searching });
-
-            return Ok(Reply::Later(later));
-        }
-        if call.tool.as_str() == ApplyTreeEdits::NAME {
-            let parsed = match read::<ApplyTreeEdits>(input) {
-                Ok(parsed) => parsed,
-                Err(why) => return Ok(Reply::Now(Called::Refused(why))),
-            };
-            let call_id = self.next;
-            self.next += 1;
-            let recorded_at_millis = turn.wall_time().millis();
-            turn.run(&ApplyTreeEditsJob { input: parsed, recorded_at_millis }, &ApplyingEdits { call: call_id })?;
-            let (held, later) = turn.hold();
-            self.calls.insert(call_id, Pending { held, work: Work::Searching });
-
-            return Ok(Reply::Later(later));
-        }
-
-        let work = match work_of(call.tool.as_str(), input) {
-            Ok(work) => work,
-            Err(why) => return Ok(Reply::Now(Called::Refused(why))),
-        };
-
-        let call = self.next;
-        self.next += 1;
-        if let Err(why) = ask_view(call, BranchView::NAME, &BranchQuery::All, turn) {
-            return Ok(Reply::Now(Called::Refused(why)));
-        }
-        let (held, later) = turn.hold();
-        self.calls.insert(call, Pending { held, work });
-
-        Ok(Reply::Later(later))
     }
 
     /// What a view answered: the heads every call starts from, or how a deploy's builds stand.
@@ -527,7 +446,7 @@ impl SourceTools {
                     Err(why) => return refuse(held, &why, turn),
                 }
             }
-            other @ (Work::Appending { .. } | Work::Searching) => {
+            other @ Work::Appending { .. } => {
                 self.calls.insert(call, Pending { held, work: other });
                 return Ok(());
             }
@@ -700,44 +619,122 @@ impl SourceTools {
     #[answer]
     fn searched(
         &mut self,
-        (answered, Searching { call }): (Answered<SearchTreeDone>, Searching),
+        (answered, Searching { held }): (Answered<SearchTreeDone>, Searching),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Pending { held, .. }) = self.calls.remove(&call) else {
-            return Ok(());
+        let found = match answered {
+            Answered::Yes(SearchTreeDone::Found(output)) => encoded(&output),
+            Answered::Yes(SearchTreeDone::Failed(why)) => Err(why),
+            Answered::No(why) => Err(text!("native search_tree job did not finish: {why:?}")),
         };
-        match answered {
-            Answered::Yes(SearchTreeDone::Found(output)) => match encoded(&output) {
-                Ok(bytes) => answer(held, bytes, turn),
-                Err(why) => refuse(held, &why, turn),
-            },
-            Answered::Yes(SearchTreeDone::Failed(why)) => refuse(held, &why, turn),
-            Answered::No(why) => refuse(held, &text!("native search_tree job did not finish: {why:?}"), turn),
-        }
+
+        settle(held, found, turn)
     }
 
     /// Native `Vault` tree-edit job completed: answers once all newly staged blobs and Merkle tree nodes are durable.
     #[answer]
     fn edits_applied(
         &mut self,
-        (answered, ApplyingEdits { call }): (Answered<ApplyTreeEditsDone>, ApplyingEdits),
+        (answered, ApplyingEdits { held }): (Answered<ApplyTreeEditsDone>, ApplyingEdits),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Pending { held, .. }) = self.calls.remove(&call) else {
-            return Ok(());
+        let applied = match answered {
+            Answered::Yes(ApplyTreeEditsDone::Applied(output)) => encoded(&output),
+            Answered::Yes(ApplyTreeEditsDone::Failed(why)) => Err(why),
+            Answered::No(why) => Err(text!("apply_tree_edits job did not finish: {why:?}")),
         };
-        match answered {
-            Answered::Yes(ApplyTreeEditsDone::Applied(output)) => match encoded(&output) {
-                Ok(bytes) => answer(held, bytes, turn),
-                Err(why) => refuse(held, &why, turn),
-            },
-            Answered::Yes(ApplyTreeEditsDone::Failed(why)) => refuse(held, &why, turn),
-            Answered::No(why) => refuse(held, &text!("apply_tree_edits job did not finish: {why:?}"), turn),
-        }
+
+        settle(held, applied, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn list_branches(&mut self, _: ListBranches, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(Ok(Work::Listing), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn create_branch(&mut self, input: CreateBranch, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(creating(input), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn commit_workspace(&mut self, input: CommitWorkspace, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(committing(input), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn merge_branch(&mut self, input: MergeBranch, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(merging(input), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn publish_build(&mut self, request: PublishBuild, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(Ok(Work::Deploying { request, stage: DeployStage::Heads }), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn list_links(&mut self, input: ListLinks, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        let stage = Box::new(ListLinksStage::Heads);
+        self.start(symbol(&input.branch).map(|branch| Work::ListingLinks { branch, stage }), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn link_branch(&mut self, input: LinkBranch, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(linking(input), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn sync_link(&mut self, input: SyncLink, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(syncing(input), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn unlink_branch(&mut self, input: UnlinkBranch, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(unlinking(input), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn diff_branch(&mut self, input: DiffBranch, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        self.start(diffing(&input), turn)
+    }
+
+    // The desk sends a bare `SearchTreeInput`, which reads here as a `NativeSearchTree` does: a struct is its fields'
+    // bytes and nothing more (ADR-0002), and this one has that single field.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn search_tree(input: NativeSearchTree, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let (held, later) = turn.hold();
+        turn.run(&SearchTreeJob { input: input.input }, &Searching { held })?;
+
+        Ok(Reply::Later(later))
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn apply_tree_edits(input: ApplyTreeEdits, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let recorded_at_millis = turn.wall_time().millis();
+        let (held, later) = turn.hold();
+        turn.run(&ApplyTreeEditsJob { input, recorded_at_millis }, &ApplyingEdits { held })?;
+
+        Ok(Reply::Later(later))
     }
 }
 
 impl SourceTools {
+    /// Asks `BranchView` where the heads point, which every work starts from, holding the call until it is answered; or
+    /// refuses the call.
+    fn start(&mut self, work: Result<Work, Str>, turn: &mut Turn<'_, Self>) -> Reply<Called> {
+        let call = self.next;
+        let asked = work.and_then(|work| ask_view(call, BranchView::NAME, &BranchQuery::All, turn).map(|()| work));
+        let work = match asked {
+            Ok(work) => work,
+            Err(why) => return Reply::Now(Called::Refused(why)),
+        };
+        self.next += 1;
+        let (held, later) = turn.hold();
+        self.calls.insert(call, Pending { held, work });
+
+        Reply::Later(later)
+    }
+
     /// The journal read a commit or a tree a call asked for: kept, and the call stepped once every read it asked is
     /// answered.
     fn kept(
@@ -983,29 +980,6 @@ impl SourceTools {
     }
 }
 
-impl Tool for SourceTools {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json_spec::<ListBranches>(),
-            ToolSheet::json_spec::<CreateBranch>(),
-            ToolSheet::json_spec::<CommitWorkspace>(),
-            ToolSheet::json_spec::<MergeBranch>(),
-            ToolSheet::json_spec::<PublishBuild>(),
-            ToolSheet::json_spec::<ListLinks>(),
-            ToolSheet::json_spec::<LinkBranch>(),
-            ToolSheet::json_spec::<SyncLink>(),
-            ToolSheet::json_spec::<UnlinkBranch>(),
-            ToolSheet::json_spec::<DiffBranch>(),
-            ToolSheet::json_spec::<NativeSearchTree>(),
-            ToolSheet::json_spec::<ApplyTreeEdits>(),
-        ]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
-    }
-}
-
 /// What a call does once `BranchView` told where the heads point.
 enum Headed {
     /// Its work goes on.
@@ -1124,9 +1098,7 @@ fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<
         Work::ListingLinks { stage, .. } => links::step_list_links(stage, call, turn),
         Work::SyncingLinks { stage, .. } => links::step_sync_links(stage, call, turn),
         Work::Diffing { scope, stage, .. } => diff::step_diff(stage, scope, call, turn),
-        Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } | Work::Searching => {
-            Ok(Next::Wait)
-        }
+        Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } => Ok(Next::Wait),
     }
 }
 
@@ -1429,6 +1401,24 @@ fn head(heads: &BranchSnapshot, symbol: Symbol) -> Result<BranchHead, Str> {
     heads.get(symbol).copied().ok_or_else(|| text!("`{symbol}` is not set: `list_branches` lists the heads that are"))
 }
 
+/// The symbol `name`, once `owned_branch`, when the caller has one, lets it be written.
+fn owned(name: &str, owned_branch: Option<&OwnedBranch>) -> Result<Symbol, Str> {
+    let branch = symbol(name)?;
+    if let Some(owned) = owned_branch {
+        owned.check_write(branch)?;
+    }
+
+    Ok(branch)
+}
+
+/// The branch `name`, which the caller may write and a commit moves.
+fn writable(name: &str, owned_branch: Option<&OwnedBranch>) -> Result<Symbol, Str> {
+    let branch = owned(name, owned_branch)?;
+    committable(branch)?;
+
+    Ok(branch)
+}
+
 /// Why `branch` cannot be committed onto, if it cannot: only a named branch moves by a commit, never one of the
 /// engine's own heads.
 fn committable(branch: Symbol) -> Result<(), Str> {
@@ -1515,7 +1505,10 @@ fn refuse<T>(held: Held<Called>, why: &Str, turn: &mut Turn<'_, T>) -> Result<()
     Ok(())
 }
 
-/// Decodes `bytes` as the input of the tool `T`, or a refusal naming it.
-fn read<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
-    from_bytes::<T>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{}`: {fault}", T::NAME))
+/// Answers `held` with the output `settled` holds, or refuses it with why there is none.
+fn settle<T>(held: Held<Called>, settled: Result<Vec<u8>, Str>, turn: &mut Turn<'_, T>) -> Result<(), Fault> {
+    match settled {
+        Ok(output) => answer(held, output, turn),
+        Err(why) => refuse(held, &why, turn),
+    }
 }
