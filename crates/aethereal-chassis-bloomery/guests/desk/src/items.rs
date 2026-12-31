@@ -304,6 +304,7 @@ pub struct ArchivedProjectItem {
     pub index: u64,
     pub id: StageId,
     pub title: Str,
+    pub confirming_delete: bool,
 }
 
 /// View projection for one queued patch card inside the Queue Pane.

@@ -67,6 +67,8 @@ impl Desk {
         }
         self.strokes.clear();
         self.undone_strokes.clear();
+        self.drawer_cache.markup_history.clear();
+        self.drawer_cache.markup_undone.clear();
         self.pen_preview.clear();
         self.recordings.clear();
         self.state.type_line(cleaned);
@@ -130,6 +132,10 @@ impl Desk {
         }
 
         if self.try_local_slash_command(turn)? {
+            return Ok(());
+        }
+
+        if self.active_agent.is_none() {
             return Ok(());
         }
 
@@ -213,6 +219,20 @@ impl Desk {
         self.sent_attachments = attachments;
         self.tool = ToolMode::None;
         self.pen_preview.clear();
+        if self.is_sandbox() {
+            let requested = DeskRequested {
+                session: aethereal_bloomery_views::DeskSession::first(self.id.clone()),
+                text: base_content,
+                viewport: self.ui.logical_size(),
+                strokes,
+                pins,
+                media: Vec::new(),
+                pin_sources,
+                pin_viewers,
+            };
+            self.clear_submitted_markup();
+            return self.submit_sandbox_prompt(&requested, turn);
+        }
         self.clear_submitted_markup();
         self.presubscribe_agent_prompt_session(agent_id, turn)?;
         let action = StageAgentAction::Prompt { agent_id, content, sources };

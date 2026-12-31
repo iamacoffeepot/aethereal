@@ -1709,6 +1709,7 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
             model: Str::empty(),
             thought_level: StageThoughtLevel::High,
             initial_prompt: None,
+            system_prompt: Str::empty(),
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, 1)?;
@@ -1985,6 +1986,7 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
             model: Str::from_static("gemini-2.5-pro"),
             thought_level: StageThoughtLevel::High,
             initial_prompt: Some(Str::from_static("Build piano score inspector")),
+            system_prompt: Str::empty(),
         }),
     )?;
     wait_for_journal_head(&mut harness, journal, 1)?;

@@ -4,7 +4,7 @@ use crate::canvas::{DockAnchor, Stroke};
 use crate::items::{EffortLevel, RecordedSequence};
 use crate::pins::HeldPin;
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect};
+use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect, StageTabId};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
@@ -220,6 +220,7 @@ impl DeskWindow {
 #[kind(name = "bloomery.desk.active_agent")]
 pub enum ActiveAgent {
     #[default]
+    None,
     Main,
     Agent(AgentId),
     Draft(u64),
@@ -229,7 +230,7 @@ impl ActiveAgent {
     #[must_use]
     pub const fn agent_id(self) -> Option<AgentId> {
         match self {
-            Self::Main | Self::Draft(_) => None,
+            Self::None | Self::Main | Self::Draft(_) => None,
             Self::Agent(id) => Some(id),
         }
     }
@@ -238,8 +239,18 @@ impl ActiveAgent {
     pub const fn draft_id(self) -> Option<u64> {
         match self {
             Self::Draft(id) => Some(id),
-            Self::Main | Self::Agent(_) => None,
+            Self::None | Self::Main | Self::Agent(_) => None,
         }
+    }
+
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    #[must_use]
+    pub const fn has_selection(self) -> bool {
+        !matches!(self, Self::None)
     }
 
     #[must_use]
@@ -277,6 +288,66 @@ pub struct DraftAgentTab {
     pub profile: Str,
     pub model: SessionModelChoice,
     pub effort: EffortLevel,
+}
+
+/// Typed surface key scoping viewport strokes, pins, and recordings strictly to the stage where they were drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.markup_surface_key")]
+pub enum MarkupSurfaceKey {
+    ProjectApp(StageId),
+    StageTab(StageTabId),
+    FileTab(OpenFileTabId),
+}
+
+impl Default for MarkupSurfaceKey {
+    fn default() -> Self {
+        Self::ProjectApp(StageId::Void)
+    }
+}
+
+/// Typed key isolating viewport markup strictly per `(agent, stage_surface)`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.markup_buffer_key")]
+pub struct MarkupBufferKey {
+    pub agent: ActiveAgent,
+    pub surface: MarkupSurfaceKey,
+}
+
+/// One chronological markup action recorded for true LIFO Undo across both strokes and pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkupHistoryEntry {
+    Stroke,
+    Pin(u32),
+}
+
+/// One undone markup item held for Redo across both strokes and pins.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MarkupUndoEntry {
+    Stroke(Stroke),
+    Pin(Box<HeldPin>),
+}
+
+/// Isolated viewport markup buffer (strokes, pins, recordings, and LIFO undo/redo stacks) for one `(agent, surface)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StageMarkup {
+    pub strokes: Vec<Stroke>,
+    pub undone_strokes: Vec<Stroke>,
+    pub pins: Vec<HeldPin>,
+    pub recordings: Vec<RecordedSequence>,
+    pub history: Vec<MarkupHistoryEntry>,
+    pub undone: Vec<MarkupUndoEntry>,
+}
+
+impl StageMarkup {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.strokes.is_empty()
+            && self.undone_strokes.is_empty()
+            && self.pins.is_empty()
+            && self.recordings.is_empty()
+            && self.history.is_empty()
+            && self.undone.is_empty()
+    }
 }
 
 /// Typed key scoping unsent composer drafts strictly to one `(project, chat_tab)` pair.
@@ -873,6 +944,8 @@ pub enum ProjectRenameState {
         stage: ProjectId,
         original: Str,
         draft: Str,
+        /// `true` during the initial inline rename of a freshly clicked `Projects +` project so `Escape` cancels creation.
+        is_new_project: bool,
     },
 }
 
@@ -1086,6 +1159,7 @@ mod scoping_and_undo_tests {
             stage: project,
             original: Str::from_static("Bubble Shiba"),
             draft: Str::empty(),
+            is_new_project: false,
         };
         assert!(rename.is_editing_project(project));
         assert!(!rename.is_editing_project(ProjectId::new(4)));

@@ -57,6 +57,7 @@ struct AgentRecord {
     created_at_seq: Seq,
     updated_at_seq: Seq,
     detail: Str,
+    system_prompt: Str,
     generations: Vec<AgentGeneration>,
     patches: Vec<LinkedPatch>,
     timeline: Vec<AgentTimelineItem>,
@@ -106,6 +107,7 @@ impl AgentRecord {
             created_at_seq: self.created_at_seq,
             updated_at_seq: self.updated_at_seq,
             detail: self.detail.clone(),
+            system_prompt: self.system_prompt.clone(),
         }
     }
 }

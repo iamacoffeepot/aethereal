@@ -76,7 +76,7 @@ impl Desk {
                     turn,
                 )?;
             }
-            ActiveAgent::Main | ActiveAgent::Draft(_) => {
+            ActiveAgent::None | ActiveAgent::Main | ActiveAgent::Draft(_) => {
                 let session_to_cancel = if let SessionLink::Following { sessions, id } = &mut self.link.session {
                     sessions.life = DeskLife::Ended;
                     Some(id.clone())

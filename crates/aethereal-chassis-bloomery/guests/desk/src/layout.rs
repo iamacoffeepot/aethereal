@@ -172,15 +172,18 @@ impl Desk {
         }
     }
 
-    /// Toggles true full-bleed `F1` Play Mode: collapses both sidebars while saving their prior visibility, and
-    /// restores both cleanly on exit.
+    /// Toggles true full-bleed `F1` / `Play` Mode: collapses both sidebars while saving their prior visibility,
+    /// resumes playback on a paused stage automatically, and restores both rails cleanly on exit (`Esc` or `F1`).
     pub fn toggle_true_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.projects_sidebar_open() || self.right_panel_open() {
+        if !self.is_play_mode_active() {
             self.play_mode_saved_rails = PlayModeSavedRails::Saved {
                 projects_open: self.projects_sidebar_open,
                 right_panel_open: self.right_panel_open(),
             };
             self.projects_sidebar_open = false;
+            if self.active_stage_supports_playback() && self.active_stage_paused() {
+                self.set_stage_paused(false, turn)?;
+            }
             return self.enter_play_mode(turn);
         }
         let (restore_projects, restore_right) = match mem::take(&mut self.play_mode_saved_rails) {
@@ -221,6 +224,10 @@ impl Desk {
 
     /// Logical pixel height of the unified Studio Titlebar (`36px` windowed/maximized, `0px` fullscreen).
     #[must_use]
+    pub fn play_mode_exit_top_pixels(&self) -> f32 {
+        self.titlebar_height_pixels() + 8.0
+    }
+
     pub const fn titlebar_height_pixels(&self) -> f32 {
         if matches!(self.window_mode, Mode::Fullscreen) {
             0.0
@@ -966,6 +973,7 @@ impl Desk {
 
     pub fn close_popovers(&mut self) {
         self.ui.shut_popups();
+        self.clear_transient_popover_filters();
     }
 
     pub fn handle_grip_drag(&mut self, action: EventData<DragAction>) {

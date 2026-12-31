@@ -525,14 +525,40 @@ impl Desk {
         self.stage_hub.patches.iter().filter(|patch| self.is_queue_filter_all() || active == patch.stage).collect()
     }
 
+    fn filtered_colony_patches(&self) -> Vec<&aethereal_bloomery_stage::LoadPatch> {
+        let active = self.active_stage_id();
+        self.stage_hub
+            .colony
+            .patches
+            .iter()
+            .filter(|loaded| {
+                let pid = loaded.patch.patch_id.raw();
+                if self.stage_hub.patches.iter().any(|p| p.id == pid) {
+                    return false;
+                }
+                if self.is_queue_filter_all() {
+                    return true;
+                }
+                let owner_project = self
+                    .stage_hub
+                    .colony
+                    .agents
+                    .iter()
+                    .find(|a| a.agent_id == loaded.patch.author)
+                    .map_or(active, |a| a.project);
+                owner_project == active
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn queue_filter_meta_text(&self) -> Str {
-        text!("{} ready", self.filtered_patches().len())
+        text!("{} ready", self.filtered_patches().len() + self.filtered_colony_patches().len())
     }
 
     #[must_use]
     pub fn has_filtered_patches(&self) -> bool {
-        !self.filtered_patches().is_empty()
+        !self.filtered_patches().is_empty() || !self.filtered_colony_patches().is_empty()
     }
 
     #[must_use]
@@ -1341,7 +1367,8 @@ impl Desk {
 
     #[must_use]
     pub fn patch_items(&self) -> Vec<PatchItem> {
-        self.filtered_patches()
+        let mut items: Vec<PatchItem> = self
+            .filtered_patches()
             .into_iter()
             .map(|patch: &QueuedPatch| {
                 let clean = patch.merge_status == MergeStatus::Clean && patch.merge_error.is_empty();
@@ -1392,7 +1419,56 @@ impl Desk {
                     previewing: patch.previewing,
                 }
             })
-            .collect()
+            .collect();
+        for loaded in self.filtered_colony_patches() {
+            let pid = loaded.patch.patch_id.raw();
+            let reviewing = self
+                .stage_hub
+                .viewer
+                .open_stages
+                .iter()
+                .any(|tab| tab.tab_kind == aethereal_bloomery_stage::StageTabKind::Patch(pid));
+            let mut added = 0usize;
+            let mut removed = 0usize;
+            for line in loaded.diff_text.as_str().lines() {
+                if line.starts_with('+') && !line.starts_with("+++") {
+                    added = added.saturating_add(1);
+                } else if line.starts_with('-') && !line.starts_with("---") {
+                    removed = removed.saturating_add(1);
+                }
+            }
+            let owner_project = self
+                .stage_hub
+                .colony
+                .agents
+                .iter()
+                .find(|a| a.agent_id == loaded.patch.author)
+                .map_or(aethereal_bloomery_stage::StageId::Void, |a| a.project);
+            let title = if loaded.patch.summary.is_empty() {
+                text!("Patch #{pid}")
+            } else {
+                loaded.patch.summary.clone()
+            };
+            items.push(PatchItem {
+                id: pid,
+                stage_label: stage_display_name(owner_project, &self.stage_hub.stages),
+                title,
+                files_touched: text!("{}", loaded.patch.source_branch),
+                clean: true,
+                merge_label: Str::from_static("Clean"),
+                added_label: text!("+{added}"),
+                removed_label: text!("-{removed}"),
+                has_diff_stats: added > 0 || removed > 0,
+                has_override_alert: false,
+                override_label: Str::empty(),
+                has_sabi_meta: false,
+                has_sabi_row: false,
+                sabi_meta: Str::empty(),
+                reviewing,
+                previewing: false,
+            });
+        }
+        items
     }
 }
 

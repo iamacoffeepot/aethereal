@@ -120,6 +120,7 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
     // streams token-by-token into the docked chat scroll.
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
 
     key(&mut harness, KeyEvent::KeyDown { code: text!("KeyA"), key: text!("a"), repeat: false })?;
     key(&mut harness, KeyEvent::Text { text: text!("Run full audit") })?;
@@ -207,6 +208,7 @@ fn long_history_thread_virtualizes_chat_scroll_and_handles_wheel_navigation() ->
     // letting `Scroll` window only visible items.
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
     let window = window_of(&mut harness)?;
     // Submit 40 turns (40 user + 40 multi-paragraph Markdown partner turns, settled between turns in viewless Bench).
     for turn_index in 0..40_u32 {
@@ -293,6 +295,7 @@ fn heavy_composer_input_stays_vertically_bounded_and_caches_markdown_preview() -
     // Catches composer layout blowup when pasting a large multi-line prompt or toggling the inline Markdown preview.
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
 
     let mut huge_prompt = String::with_capacity(12_000);
     for line in 0..160_u32 {
@@ -439,6 +442,7 @@ fn scaling_chat_growth_preserves_chrome_shape_and_o_viewport_residency() -> Resu
     // Catches layout drift, composer displacement, or O(N) layout blowup as elements are appended across growth stages.
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
 
     let mut turns_sent = 0_u32;
     let baseline_titlebar =
@@ -585,6 +589,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
         },
     )?;
     run(&mut harness, 3);
+    super::open_desk_chat(&mut harness)?;
 
     assert!(harness.state(desk)?.projects_sidebar_open());
     click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
@@ -628,6 +633,7 @@ fn provider_unavailable_and_detached_unwedge_thinking_and_post_error_notice() ->
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
 
     send_prompt_text(&mut harness, "r u working")?;
     assert!(harness.state(desk)?.is_waiting(), "Desk enters waiting state after submit");
@@ -706,8 +712,10 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     harness.tell(desk, &snap)?;
     run(&mut harness, 3);
 
+    click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    run(&mut harness, 2);
     let draft_state = harness.state(desk)?;
-    assert!(draft_state.active_agent.is_draft(), "non-Void project boots directly into its own local Draft tab");
+    assert!(draft_state.active_agent.is_draft(), "clicking + opens a local Draft tab on the project");
     assert!(!draft_state.is_active_provider_locked(), "Provider stays editable while in Draft");
     assert_eq!(draft_state.draft_agent_tabs().len(), 1);
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
@@ -960,7 +968,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0));
     let pong_btn = pong_popup.child(Segment::Place(0)).child(Segment::Place(0)).child(Segment::Place(1));
     let pong_ctx_open_files = pong_popup.child(Segment::Place(1)).child(Segment::Place(1));
@@ -1114,15 +1122,15 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     harness.tell(bus, &sync)?;
     run(&mut harness, 3);
 
-    // 1. Switch to Void -> owns Main. Switch to Pong -> switches to Pong's own project agent (NO Void Main tab!).
+    // 1. Switch to Void -> no phantom Main chat. Switch to Pong (index 0) -> selects Pong's project agent!
     click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main, "Void owns studio Main chat");
-    assert!(harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
+    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::None, "no phantom Main agent on empty workspace");
+    assert!(!harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1172,7 +1180,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
 
     click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main);
+    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::None);
     super::click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     assert!(
@@ -1194,10 +1202,10 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         "StageAgentAction::Stop transitions peer agent to Idle"
     );
 
-    // 3. Switch to Sandbox -> gets its own clean Sandbox Draft chat (zero bleed from Void or Pong!).
+    // 3. Switch to Sandbox (index 1) -> starts cleanly with no selected agent (zero bleed from Pong!).
     let sandbox_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(2)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1205,8 +1213,11 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     super::click(&mut harness, &sandbox_btn)?;
     run(&mut harness, 2);
     let on_sandbox = harness.state(desk)?;
-    assert!(on_sandbox.active_agent().is_draft(), "Sandbox opens its own fresh project Draft chat");
-    assert!(on_sandbox.chat_items().is_empty(), "Sandbox chat has zero bleed from Pong or Void");
+    assert!(
+        on_sandbox.active_agent().is_none(),
+        "empty project starts with no agent selected rather than bleeding Pong"
+    );
+    assert!(on_sandbox.chat_items().is_empty(), "Sandbox chat has zero bleed from Pong");
 
     // 4. Queue tab has NO workers section, and Merge shows `Merging…` + surfaces `merge_error` if failed.
     super::click(&mut harness, &pong_btn)?;
@@ -1297,7 +1308,7 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
     assert!(harness.state(desk)?.projects_sidebar_open());
     let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))

@@ -1264,7 +1264,11 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
     for kind in [Pong::NAME, Pong::NAME, Sandbox::NAME] {
         harness.tell(
             bus,
-            &StageBusCommand::Viewer(StageViewerAction::OpenStage { pane: PaneId::PRIMARY, actor_kind: kind }),
+            &StageBusCommand::Viewer(StageViewerAction::OpenStage {
+                pane: PaneId::PRIMARY,
+                project: StageId::Void,
+                actor_kind: kind,
+            }),
         )?;
         run(&mut harness, 16);
     }
@@ -1378,7 +1382,7 @@ fn viewer_bridge_publishes_deployed_stages_as_a_program_restarts_whatever_librar
     let bus = harness.root::<StageBus>();
     let board = harness.root::<CorkBoard>();
     run(&mut harness, 32);
-    let open = StageViewerAction::OpenStage { pane: PaneId::PRIMARY, actor_kind: Pong::NAME };
+    let open = StageViewerAction::OpenStage { pane: PaneId::PRIMARY, project: StageId::Void, actor_kind: Pong::NAME };
     harness.tell(bus, &StageBusCommand::Viewer(open))?;
     run(&mut harness, 16);
 
@@ -1813,10 +1817,17 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
     // 3. Open PatchStage and InboxStage via StageBus -> CorkBoard pins both live wasm stages!
     harness.tell(
         bus,
-        &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage { pane: PaneId::PRIMARY, patch_id: 77 }),
+        &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage {
+            pane: PaneId::PRIMARY,
+            project: StageId::Void,
+            patch_id: 77,
+        }),
     )?;
     run(&mut harness, 48);
-    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY }))?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY, project: StageId::Void }),
+    )?;
     run(&mut harness, 48);
 
     let after_ask = harness.ask(bus, &ReadStageSnapshot)?;

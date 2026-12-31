@@ -1144,6 +1144,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         title: Str::from_static("Polish review markdown"),
         config: config.clone(),
         initial_prompt: Some(Str::from_static("Render markdown in review screen.")),
+        system_prompt: Str::empty(),
     };
     let open_session = |seq: u64, created: &AgentCreated| -> SessionOpened {
         let mut run = ReactorRun::new();
@@ -1200,6 +1201,7 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         title: Str::from_static("Main"),
         config,
         initial_prompt: None,
+        system_prompt: Str::empty(),
     };
     let main_opened = open_session(2, &main_created);
     let main_names: Vec<&str> = main_opened.tools.iter().map(|t| t.tool_name.as_str()).collect();
@@ -1247,6 +1249,7 @@ fn agent_turn_completed_and_cancelled_checkpoint_workspace() {
         agent_id: AgentId::new(1),
         role: AgentRole::Agent,
         scope: AgentScope::General,
+        system_prompt: Str::empty(),
         title: Str::from_static("Agent 1"),
         session: agent_session.clone(),
         generation: 1,
@@ -2327,6 +2330,7 @@ fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_s
         title: Str::from_static("Button color"),
         config: config.clone(),
         initial_prompt: Some(Str::from_static(draft_prompt)),
+        system_prompt: Str::empty(),
     };
     let mut run = ReactorRun::new();
     let mut step = run.start::<DeskReactor>(entry(1, &created));
@@ -2366,6 +2370,7 @@ fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_s
         agent_id: AgentId::new(3),
         role: AgentRole::Agent,
         scope: AgentScope::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+        system_prompt: Str::empty(),
         title: Str::from_static("Pong speed"),
         session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(3).session(1)).expect("sid"),
         generation: 1,
@@ -2573,6 +2578,7 @@ fn remote_user_stage_markup_enrichment_resolves_remote_guest_crate_rather_than_d
             thought_level: AgentThoughtLevel::Medium,
         },
         initial_prompt: Some(Str::from_static(draft_prompt)),
+        system_prompt: Str::empty(),
     };
 
     let done = drive_fresh_desk_session(entry(1, &created), &genesis, &artifacts);
@@ -2679,6 +2685,7 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
             thought_level: AgentThoughtLevel::ProviderDefault,
         },
         initial_prompt: None,
+        system_prompt: Str::empty(),
     };
 
     let main_head = BranchHead { head: MAIN_SOURCE.symbol(), commit: main_commit_ref, tree: main_tree };
@@ -2789,5 +2796,91 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
     assert!(
         link_fault.as_str().contains("spawn another agent for a separate branch"),
         "unexpected create_branch refusal: {link_fault}"
+    );
+}
+
+#[test]
+fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
+    use aethereal_bloomery_journal::ProjectId;
+    use aethereal_bloomery_llm::{AgentProfileName, SessionOpened};
+    use aethereal_bloomery_views::{
+        AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel, HeadRef,
+        MAIN_SOURCE,
+    };
+
+    let main_tree = tree("engine-main");
+    let main_commit = Commit { tree: main_tree, parents: Vec::new(), message: text!("main"), author: None };
+    let main_commit_ref = staged(&main_commit);
+    let proj4_tree = tree("project-4-assets");
+    let proj4_commit = Commit { tree: proj4_tree, parents: Vec::new(), message: text!("project 4"), author: None };
+    let proj4_commit_ref = staged(&proj4_commit);
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").expect("version"),
+        source: main_commit_ref,
+        programs: BTreeMap::from([(FixedStr::try_from(TREE_PROGRAMS_KEY).expect("key"), programs)]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let release_ref = staged(&release);
+    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_commit_ref), desk: None };
+
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(release_ref.digest(), read(&release));
+    artifacts.insert(main_commit_ref.digest(), read(&main_commit));
+    artifacts.insert(proj4_commit_ref.digest(), read(&proj4_commit));
+
+    let created = AgentCreated {
+        agent_id: AgentId::new(9),
+        session: aethereal_bloomery_views::agent_wire_session_id(AgentId::new(9).session(1)).expect("sid"),
+        generation: 1,
+        branch: HeadRef::DeskAgent(AgentId::new(9)),
+        role: AgentRole::Agent,
+        scope: AgentScope::Project(ProjectId::new(4)),
+        title: Str::from_static("Watchdog"),
+        config: AgentConfig {
+            profile: AgentProfileName::parse("agy").expect("profile"),
+            model: AgentModelChoice::ProviderDefault,
+            thought_level: AgentThoughtLevel::ProviderDefault,
+        },
+        initial_prompt: Some(Str::from_static("Check build status.")),
+        system_prompt: Str::from_static("CARD_ONLY_PROMPT: Monitor Sabi builds and report failures concisely."),
+    };
+
+    let main_head = BranchHead { head: MAIN_SOURCE.symbol(), commit: main_commit_ref, tree: main_tree };
+    let proj4_head = BranchHead { head: Symbol::new("project/4"), commit: proj4_commit_ref, tree: proj4_tree };
+    let mut run = ReactorRun::new();
+    let mut step = run.start::<DeskReactor>(entry(1, &created));
+    let mut q = 0u32;
+    let done = loop {
+        match step {
+            ReactorStep::Query(_) => {
+                q += 1;
+                let reply = match q {
+                    1 => ViewQueryReply::Fault(text!("no such session")),
+                    2 => answer(&genesis),
+                    3 => answer(&BranchSnapshot { heads: vec![main_head, proj4_head] }),
+                    other => panic!("unexpected query #{other}"),
+                };
+                step = run.resume(ReactorResume::Answers(vec![reply]));
+            }
+            ReactorStep::Read(refs) => {
+                let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step = run.resume(ReactorResume::Artifacts(found));
+            }
+            other => break other,
+        }
+    };
+
+    let opened = emitted::<SessionOpened>(done);
+    assert_eq!(opened.len(), 1, "expected SessionOpened");
+    let sys = opened[0].system.as_str();
+    assert!(
+        sys.contains("CARD_ONLY_PROMPT: Monitor Sabi builds and report failures concisely."),
+        "SessionOpened.system must carry the agent card's own system prompt: {sys}"
+    );
+    assert!(
+        !sys.contains("project-4") && !sys.contains("stage-4") && !sys.contains("Active project"),
+        "SessionOpened.system must NOT inject project folder names: {sys}"
     );
 }

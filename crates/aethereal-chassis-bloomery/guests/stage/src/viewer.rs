@@ -565,6 +565,8 @@ pub enum StageTabKind {
 pub struct OpenStageTab {
     pub tab_id: StageTabId,
     pub pane: PaneId,
+    /// Owning project that created this stage tab (stays strictly inside this project until explicitly moved).
+    pub project: StageId,
     pub tab_kind: StageTabKind,
     pub actor_kind: KindName,
     pub pin_name: PinName,
@@ -643,12 +645,16 @@ pub enum StageViewerAction {
     /// Suspends the active file viewer in `pane` (for example when switching back to the `Stage` tab) while keeping the
     /// file tab open.
     DeactivatePane { pane: PaneId },
-    /// Launches a fresh independent instance of deployed standalone stage `actor_kind` in its own closable tab.
-    OpenStage { pane: PaneId, actor_kind: KindName },
-    /// Opens or focuses the deployed typed `PatchStage` (`Input = Patch`) for `patch_id` in `pane`.
-    OpenPatchStage { pane: PaneId, patch_id: u64 },
-    /// Opens or focuses the deployed typed `InboxStage` (`Input = HumanInbox`) in `pane`.
-    OpenInboxStage { pane: PaneId },
+    /// Launches a fresh independent instance of deployed standalone stage `actor_kind` in its own closable tab scoped to `project`.
+    OpenStage { pane: PaneId, project: StageId, actor_kind: KindName },
+    /// Opens or focuses the deployed typed `PatchStage` (`Input = Patch`) for `patch_id` in `pane` scoped to `project`.
+    OpenPatchStage { pane: PaneId, project: StageId, patch_id: u64 },
+    /// Opens or focuses the deployed typed `InboxStage` (`Input = HumanInbox`) in `pane` scoped to `project`.
+    OpenInboxStage { pane: PaneId, project: StageId },
+    /// Moves an open stage tab explicitly to another owning `project`.
+    MoveStageTab { tab_id: StageTabId, project: StageId },
+    /// Closes every open stage tab owned by `project` (used when deleting a project).
+    CloseProjectStageTabs { pane: PaneId, project: StageId },
     /// Focuses an open standalone stage tab in `pane`, suspending any previously active tab with `SetActive(false)`.
     SelectStageTab { pane: PaneId, tab_id: StageTabId },
     /// Closes an open standalone stage tab in `pane`, unpinning its actor instance immediately.

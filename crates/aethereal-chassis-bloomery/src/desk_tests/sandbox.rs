@@ -174,8 +174,17 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
     assert!(!snap_before.nodes.is_empty(), "sandboxed Desk laid out real widget tree");
     assert!(has_text(&snap_before, "Live Pong"), "sandboxed Desk cloned live StageBus stage");
 
-    // Type and submit a prompt inside the sandboxed Desk (line is already focused on open): should echo locally
-    // without touching live Journal!
+    // Create an agent inside the sandboxed Desk so its composer opens and receives focus, then type and submit.
+    let create_agent_path =
+        aethereal_bloomery_desk::DeskNode::chat(aethereal_bloomery_desk::ChatPaneNode::EmptyChatCreateAgentBtn)
+            .path()
+            .format_str();
+    let created = harness.ask(
+        sandbox,
+        &DriveUiSandbox { sandbox_id: info.sandbox_id, action: SandboxAction::ClickPath { path: create_agent_path } },
+    )?;
+    let _ = harness.answer(created)?;
+    run(&mut harness, 3);
     let typed = harness.ask(
         sandbox,
         &DriveUiSandbox {

@@ -347,7 +347,7 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
         click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     }
     let project_items = harness.state(desk)?.active_project_items();
-    let void_index = project_items.iter().find(|item| item.id == StageId::Void).expect("Void row").index;
+    assert!(project_items.iter().all(|item| item.id != StageId::Void), "no built-in Void row");
     let arcade_index = project_items
         .iter()
         .find(|item| item.id == StageId::Project(ARCADE_PROJECT))
@@ -364,7 +364,6 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
             .format_str()
     };
     let arcade_row_path = row_button_path(arcade_index);
-    let void_row_path = row_button_path(void_index);
 
     send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: arcade_row_path })?;
     let opened_failed = harness.state(desk)?;
@@ -376,9 +375,9 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
     assert_ne!(opened_failed.active_agent, ActiveAgent::Main);
     assert_clean_audit(&inspect(&mut harness, desk)?, "Opened failed-upgrade project stage");
 
-    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: void_row_path.clone() })?;
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
-    assert_eq!(harness.state(desk)?.active_agent, ActiveAgent::Main);
+    assert_eq!(harness.state(desk)?.active_agent, ActiveAgent::None);
 
     click_desk_node(&mut harness, desk, DeskNode::chat(ChatPaneNode::StageUpgradePortBtn))?;
     let after_port = harness.state(desk)?;
@@ -393,10 +392,10 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
         "Porting project must stay active and visible in ProjectsSidebar"
     );
 
-    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: void_row_path })?;
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     let back_on_void = harness.state(desk)?;
     assert_eq!(back_on_void.active_stage_id(), StageId::Void);
-    assert_eq!(back_on_void.active_agent, ActiveAgent::Main);
+    assert_eq!(back_on_void.active_agent, ActiveAgent::None);
     assert!(
         back_on_void.thread.messages().is_empty(),
         "Void's Main chat must not receive the failed stage's port prompt"
@@ -466,7 +465,15 @@ fn archiving_or_deleting_a_project_clears_its_failed_upgrade_for_good() -> Resul
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
+    // First click arms 2-step delete confirmation; second click on `Delete?` confirms permanent removal.
     send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: delete.format_str() })?;
+    assert!(harness.state(desk)?.deleted_stages().is_empty(), "first click arms confirm without deleting immediately");
+    let confirm_delete = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
+        .path()
+        .child(Segment::Item(ItemKey::new(archived[0].index)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(4));
+    send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: confirm_delete.format_str() })?;
     assert_eq!(harness.state(desk)?.deleted_stages(), &[ARCADE_PROJECT]);
     harness.tell(bus, &failed)?;
     run(&mut harness, 4);
@@ -493,7 +500,7 @@ fn desk_lists_the_projects_an_earlier_launch_archived() -> Result<(), Unheard> {
     assert_eq!(listed, vec![StageId::Project(ARCADE_PROJECT)]);
     assert_eq!(state.deleted_stages(), &[RUNNER_PROJECT]);
     let active: Vec<StageId> = state.active_project_items().into_iter().map(|item| item.id).collect();
-    assert_eq!(active, vec![StageId::Void]);
+    assert!(active.is_empty(), "no built-in Void row when all projects are archived or deleted");
 
     Ok(())
 }

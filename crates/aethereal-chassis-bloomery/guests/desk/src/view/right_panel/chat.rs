@@ -290,6 +290,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                             placeholder: "Switch agent…",
                             most_lines: 1,
                             change => self.typed_agent_switcher_search(),
+                            blur => self.sync_closed_popover_filters(),
                         }
                         Scroll { ..,
                             name: agent_switcher_list,
@@ -331,6 +332,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 }
                 Button {
                     name: agent_open_code_btn,
+                    show: self.has_active_agent(),
                     style: hairline_text_btn(self.theme, self.is_code_lens_active()) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
@@ -562,6 +564,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
         }
         Column {
             name: code_source_strip,
+            show: self.has_active_agent(),
             Row { style: code_source_strip(self.theme),
                 Button {
                     name: code_source_file_btn,
@@ -581,14 +584,15 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 Button {
                     name: code_source_promote_btn,
                     show: self.active_code_source_is_override(),
-                    style: hairline_text_btn(self.theme, false) {
+                    disabled: !self.can_promote_active_code_source(),
+                    style: hairline_text_btn(self.theme, self.can_promote_active_code_source()) {
                         height: Length::Pixels(20.0),
                         padding: Edges { left: Space::Pixels(6.0), right: Space::Pixels(6.0), top: Space::Pixels(0.0), bottom: Space::Pixels(0.0) },
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
                     click => self.promote_active_code_override(),
-                    Text { style: hairline_text_btn_label(self.theme, false), "{self.active_code_source_promote_label()}" }
+                    Text { style: hairline_text_btn_label(self.theme, self.can_promote_active_code_source()), "{self.active_code_source_promote_label()}" }
                 }
             }
             Column { style: horizontal_rim(self.header_rim()) }
@@ -719,6 +723,16 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     style: empty_state_hint(self.theme),
                     "{self.empty_state_hint_label()}"
                 }
+                Button {
+                    name: empty_chat_create_agent_btn,
+                    show: !self.has_active_agent(),
+                    style: hairline_text_btn(self.theme, false) {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.create_top_level_colony_agent(),
+                    Text { style: hairline_text_btn_label(self.theme, false), "Create Agent" }
+                }
             }
         }
         subview ChatThread { show: !self.thread.is_empty() }
@@ -802,7 +816,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             }
         }
     }
-        subview composer::Composer { show: !self.is_active_agent_readonly() }
+        subview composer::Composer { show: self.has_active_agent() && !self.is_active_agent_readonly() }
         Row {
             name: agent_readonly_footer,
             show: self.is_active_agent_readonly(),

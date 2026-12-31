@@ -611,6 +611,9 @@ fn the_studio_v3_dock_frames_full_height_stage_with_zero_top_bar() -> Result<(),
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    harness
+        .tell(desk, &aethereal_bloomery_desk::ColonyCommand::SelectAgent(aethereal_bloomery_desk::ActiveAgent::Main))?;
+    run(&mut harness, 2);
     let state = harness.state(desk)?;
     let Some(whole) = state.ui.laid(&root()) else {
         return Err(Unheard::Program(String::from("the desk was not laid out")));

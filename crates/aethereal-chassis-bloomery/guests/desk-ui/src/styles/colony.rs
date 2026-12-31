@@ -75,11 +75,128 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Compact scoped `Agent | Stage` creation popover anchored to a Project row.
+    /// Roomy scoped `Agent | Stage` creation popover anchored to a Project row (`352px` so labels never crush).
     pub tree_create_popover(theme: WorkbenchTheme): desk_popover_surface(theme) {
-        width: Length::Pixels(232.0),
-        padding: pad(8.0, 8.0, 8.0, 8.0),
-        gap: gap(0.0, 6.0),
+        width: Length::Pixels(352.0),
+        padding: pad(10.0, 10.0, 10.0, 10.0),
+        gap: gap(0.0, 8.0),
+    }
+
+    /// Two-line archetype option row inside `tree_create_popover` (unbroken name on top, wrapping description below).
+    pub tree_archetype_row(theme: WorkbenchTheme) {
+        let _ = theme;
+        width: Length::Share(1.0),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        radius: 5.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Start,
+        justify_content: Distribute::Center,
+        gap: gap(0.0, 2.0),
+        shrink: 0.0,
+    }
+
+    /// Unbroken archetype name inside `tree_archetype_row`.
+    pub tree_archetype_name(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+
+    /// Wrapping muted archetype description underneath `tree_archetype_name`.
+    pub tree_archetype_desc(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Calm empty-tree call-to-action card inside the left Projects sidebar when 0 projects and 0 agents exist.
+    pub tree_empty_cta(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        padding: pad(12.0, 12.0, 14.0, 14.0),
+        gap: gap(0.0, 8.0),
+        radius: 8.0,
+        background: palette.drawer_card_bg,
+        border: Border { width: 1.0, colour: palette.card_border },
+        align_items: Alignment::Start,
+    }
+
+    /// Primary title inside `tree_empty_cta`.
+    pub tree_empty_cta_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Secondary guidance text inside `tree_empty_cta`.
+    pub tree_empty_cta_body(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Wraps,
+    }
+
+    /// Horizontal row of hairline action buttons inside `tree_empty_cta`.
+    pub tree_empty_cta_actions {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+    }
+
+    /// Subtle floating top-right `Exit Play · Esc / F1` pill shown during full-bleed Play Mode.
+    pub play_mode_exit_btn(theme: WorkbenchTheme, top_pixels: f32) {
+        let palette = chrome(theme);
+        height: Length::Pixels(24.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        margin: Edges {
+            left: Length::Pixels(0.0),
+            right: Length::Pixels(12.0),
+            top: Length::Pixels(top_pixels),
+            bottom: Length::Pixels(0.0),
+        },
+        radius: 5.0,
+        align_self: SelfAlign::Own(Alignment::Start),
+        justify_self: SelfAlign::Own(Alignment::End),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        background: palette.header_bg,
+        hover_background: palette.btn_bg,
+        press_background: palette.card_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        shrink: 0.0,
+    }
+
+    /// Quiet monospace label inside `play_mode_exit_btn`.
+    pub play_mode_exit_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Inline 2-step confirmation button for permanent removal from the Archive drawer.
+    pub archive_confirm_delete_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(20.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        radius: 4.0,
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.dot_danger },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Danger-tinted label inside `archive_confirm_delete_btn`.
+    pub archive_confirm_delete_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).dot_danger,
+        text_flow: Flow::Unbroken,
     }
 
     /// Segmented `Agent | Stage` tab bar inside the scoped project creation popover.

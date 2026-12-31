@@ -64,6 +64,15 @@ fn click_desk_node(harness: &mut Harness<Bench>, desk: ActorRef<Desk>, node: Des
     click_path(harness, desk, &node.path())
 }
 
+pub(super) fn click_button_containing_in(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    prefix: &str,
+    needle: &str,
+) -> Result<(), Unheard> {
+    click_button_containing(harness, desk, prefix, needle).map(|_| ())
+}
+
 fn click_button_containing(
     harness: &mut Harness<Bench>,
     desk: ActorRef<Desk>,
@@ -469,6 +478,7 @@ fn file_viewer_dropdown_actor_cutout_hex_fault_banner_and_four_themes() -> Resul
     })?;
 
     report_demo_stages(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
 
@@ -729,23 +739,36 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
     run(&mut harness, 6);
 
-    // 1. Open `Stages` launcher in `LensStrip` and click `Pong`, `Pong`, and `Particle Sandbox`.
+    // 1. Create a project and launch `Pong`, `Pong`, and `Particle Sandbox` from its per-project `+` Stage tab.
     //    Simulate host `ViewerBridge` responding with the newly opened `OpenStageTab` entries via `StageViewerSync`.
-    let launcher_menu_prefix = DeskNode::LensStrip(LensStripNode::StagesLauncherItems).path().format_str();
+    report_demo_stages(&mut harness)?;
+    run(&mut harness, 4);
+    let project_stage = harness.state(desk)?.active_stage_id();
+    let create_popup_path = DeskNode::ProjectsSidebar(
+        aethereal_bloomery_desk::ProjectsSidebarNode::ProjectCreatePopup(aethereal_ui::ItemKey::from(0_u64)),
+    )
+    .path();
+    let create_popup_prefix = create_popup_path.format_str();
     let expected_launches = [
         ("Pong", pong_kind.clone(), StageTabId(1)),
         ("Pong", pong_kind.clone(), StageTabId(2)),
         ("Particle Sandbox", sandbox_kind.clone(), StageTabId(3)),
     ];
     for (choice, kind, tab_id) in expected_launches {
-        click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::StagesLauncherBtn))?;
+        super::click(&mut harness, &create_popup_path)?;
         run(&mut harness, 2);
-        click_button_containing(&mut harness, desk, launcher_menu_prefix.as_str(), choice)?;
+        click_button_containing(&mut harness, desk, create_popup_prefix.as_str(), "Stage")?;
+        run(&mut harness, 2);
+        click_button_containing(&mut harness, desk, create_popup_prefix.as_str(), choice)?;
         run(&mut harness, 4);
         assert_eq!(
             harness.state(probe)?.actions.last(),
-            Some(&StageViewerAction::OpenStage { pane: PaneId::PRIMARY, actor_kind: kind.clone() }),
-            "clicking `{choice}` in Stages must emit OpenStage"
+            Some(&StageViewerAction::OpenStage {
+                pane: PaneId::PRIMARY,
+                project: project_stage,
+                actor_kind: kind.clone(),
+            }),
+            "clicking `{choice}` in per-project + Stage tab must emit OpenStage for owning project"
         );
         for existing in &mut viewer_snap.open_stages {
             existing.active = false;
@@ -754,6 +777,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
             tab_id,
             tab_kind: StageTabKind::Standalone,
             pane: PaneId::PRIMARY,
+            project: project_stage,
             actor_kind: kind,
             pin_name: tab_id.pin_name(),
             title: Str::copy_str(choice),
@@ -881,6 +905,7 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
                 tab_id: StageTabId(1),
                 tab_kind: StageTabKind::Standalone,
                 pane: PaneId::PRIMARY,
+                project: StageId::Void,
                 actor_kind: pong_kind,
                 pin_name: StageTabId(1).pin_name(),
                 title: Str::from_static("Pong"),
@@ -896,6 +921,7 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
                 tab_id: StageTabId(2),
                 tab_kind: StageTabKind::Standalone,
                 pane: PaneId::PRIMARY,
+                project: StageId::Void,
                 actor_kind: notes_kind,
                 pin_name: StageTabId(2).pin_name(),
                 title: Str::from_static("Notes"),

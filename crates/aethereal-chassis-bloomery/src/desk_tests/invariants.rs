@@ -150,6 +150,7 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
     snap.available_profiles = vec![Str::from_static("agy")];
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
+    super::open_desk_chat(&mut harness)?;
     assert!(harness.state(desk)?.projects_sidebar_open(), "ProjectsSidebar open by default");
 
     for (label, node) in [

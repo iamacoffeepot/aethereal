@@ -294,6 +294,12 @@ impl Desk {
         self.update_runtime_settings(next, turn)
     }
 
+    pub fn set_hibernation_5m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.idle_hibernation = StageHibernationPolicy::AfterSeconds(300);
+        self.update_runtime_settings(next, turn)
+    }
+
     pub fn set_hibernation_15m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut next = self.runtime_settings();
         next.idle_hibernation = StageHibernationPolicy::AfterSeconds(900);
@@ -658,10 +664,6 @@ impl Desk {
         if let crate::ProjectRenameState::Editing { draft, .. } = &mut self.drawer_cache.project_rename {
             *draft = Str::from_owned(value);
         }
-    }
-
-    pub fn cancel_project_rename(&mut self) {
-        self.drawer_cache.project_rename = crate::ProjectRenameState::Idle;
     }
 
     pub fn typed_git_url(&mut self, value: String) {

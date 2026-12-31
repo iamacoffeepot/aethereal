@@ -29,7 +29,7 @@ impl Desk {
     #[must_use]
     pub fn is_active_provider_locked(&self) -> bool {
         match self.active_agent {
-            ActiveAgent::Draft(_) => false,
+            ActiveAgent::None | ActiveAgent::Draft(_) => false,
             ActiveAgent::Main => !self.thread.is_empty() || self.state.waits(),
             ActiveAgent::Agent(_) => true,
         }
@@ -60,18 +60,27 @@ impl Desk {
         }
     }
 
-    /// Empty-state card heading tailored to the active project agent or Draft tab.
+    /// Empty-state card heading tailored to the active agent, Draft tab, or unselected empty state.
     #[must_use]
     pub fn empty_state_title_label(&self) -> Str {
-        if let Some(draft) = self.active_draft_tab() {
-            return text!("{} · {}", draft.title, self.active_stage_title());
+        if self.active_agent.is_none() {
+            return Str::from_static("Select or create an agent");
         }
-        self.active_agent_summary().map_or_else(|| self.active_stage_title(), |agent| agent.title.clone())
+        if let Some(draft) = self.active_draft_tab() {
+            return draft.title.clone();
+        }
+        self.active_agent_summary()
+            .map_or_else(|| Str::from_static("Select or create an agent"), |agent| agent.title.clone())
     }
 
-    /// Empty-state card description tailored to the active project agent or Draft tab.
+    /// Empty-state card description tailored to the active agent, Draft tab, or unselected empty state.
     #[must_use]
     pub fn empty_state_body_label(&self) -> Str {
+        if self.active_agent.is_none() {
+            return Str::from_static(
+                "Create a Project or Agent from the Projects sidebar, or pick an existing agent from the switcher above.",
+            );
+        }
         if self.active_agent.is_draft() {
             return Str::from_static(
                 "Draft tab — no branch or session initialized yet. Pick provider, model, and effort below, or start typing.",
@@ -79,19 +88,13 @@ impl Desk {
         }
         self.active_agent_summary().map_or_else(
             || {
-                if self.is_on_void() {
-                    Str::from_static(
-                        "Void controls Bloomery Studio and your customizable home canvas. Every change lands via the Patch Queue.",
-                    )
-                } else {
-                    Str::from_static(
-                        "Click the stage to play directly, sketch or pin elements on screen, or message an agent on its own branch.",
-                    )
-                }
+                Str::from_static(
+                    "Click the stage to play directly, sketch or pin elements on screen, or message an agent on its own branch.",
+                )
             },
             |agent| {
                 let scope = match agent.scope {
-                    StageAgentScope::General => Str::from_static("general workspace"),
+                    StageAgentScope::General => Str::from_static("top level"),
                     StageAgentScope::Project(project) => text!("{project}"),
                 };
                 text!("Isolated agent on {} ({scope}). Changes queue into Ready to Review.", agent.branch)
@@ -99,10 +102,12 @@ impl Desk {
         )
     }
 
-    /// Empty-state card shortcut hint tailored to Main vs worker agents.
+    /// Empty-state card shortcut hint tailored to active agent vs unselected state.
     #[must_use]
     pub fn empty_state_hint_label(&self) -> Str {
-        if self.active_agent.is_main() {
+        if self.active_agent.is_none() {
+            Str::from_static("Projects + creates a Project · Per-project + spawns an Agent or Stage")
+        } else if self.active_agent.is_main() {
             Str::from_static("F1 Play Mode · Alt X-Ray · /compact · /state <name>")
         } else {
             Str::from_static("/compact · /hibernate · Ready to Review on submit")
@@ -152,6 +157,7 @@ impl Desk {
     #[must_use]
     pub fn is_active_chat_running(&self) -> bool {
         match self.active_agent {
+            ActiveAgent::None => false,
             ActiveAgent::Main | ActiveAgent::Draft(_) => self.state.waits(),
             ActiveAgent::Agent(agent_id) => {
                 self.state.waits()

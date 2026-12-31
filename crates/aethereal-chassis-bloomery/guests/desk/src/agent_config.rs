@@ -560,6 +560,9 @@ impl Desk {
             return Ok(());
         }
 
+        if self.active_agent.is_none() {
+            return Ok(());
+        }
         let thought_level = effort_to_stage_thought(effort);
         if let ActiveAgent::Agent(agent_id) = self.active_agent {
             let wire_profile = if profile.is_empty() {
@@ -567,12 +570,17 @@ impl Desk {
             } else {
                 profile.clone()
             };
-            let action = StageAgentAction::SwitchConfig {
-                agent_id,
-                profile: wire_profile,
-                model: model.to_wire(),
-                thought_level,
-            };
+            let wire_model = model.to_wire();
+            self.drawer_cache.colony.save_agent_config(agent_id, wire_profile.clone(), model.clone(), effort);
+            if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
+                if !wire_profile.is_empty() {
+                    summary.profile = wire_profile.clone();
+                }
+                summary.model = wire_model.clone();
+                summary.thought_level = thought_level;
+            }
+            let action =
+                StageAgentAction::SwitchConfig { agent_id, profile: wire_profile, model: wire_model, thought_level };
             self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
             let now_secs = turn.wall_time().secs();
             self.wall_now_secs = now_secs;
@@ -610,6 +618,7 @@ impl Desk {
             ActiveAgent::Draft(_) => {
                 self.thread.notice(Str::from_static("*Draft tab has no active context to compact yet.*"), now_secs);
             }
+            ActiveAgent::None => {}
         }
         Ok(())
     }
@@ -637,6 +646,7 @@ impl Desk {
             ActiveAgent::Draft(_) => {
                 self.thread.notice(Str::from_static("*Draft tab has no running session to hibernate.*"), now_secs);
             }
+            ActiveAgent::None => {}
         }
         Ok(())
     }
@@ -650,6 +660,11 @@ impl Desk {
     #[must_use]
     pub fn is_hibernation_off(&self) -> bool {
         self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::Off
+    }
+
+    #[must_use]
+    pub fn is_hibernation_5m(&self) -> bool {
+        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(300)
     }
 
     #[must_use]

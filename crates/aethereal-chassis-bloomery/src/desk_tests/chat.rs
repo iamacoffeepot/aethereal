@@ -147,6 +147,7 @@ fn desk_chat_activity_summary_and_oversized_code_blocks_audit_cleanly_across_all
     // expanded code viewport at <= 220px or copy verbatim source.
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
 
     submit_prompt(&mut harness, desk, "Update audio mixer and dump config")?;
     let session = desk_session("desk", 1)?;
@@ -267,6 +268,7 @@ fn desk_chat_minified_20kb_json_auto_collapses_and_chat_scrollbar_grabs_in_14px_
     // inside the widened 14px edge strip (12px from the right edge, outside the 8px painted bar).
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
     // Push enough turns so chat_col overflows vertically and displays its scrollbar.
     for turn_idx in 0_u64..8 {
         let session = desk_session("desk", turn_idx + 1)?;
@@ -347,6 +349,7 @@ fn desk_chat_minified_20kb_json_auto_collapses_and_chat_scrollbar_grabs_in_14px_
 #[test]
 fn detached_notice_banner_passes_four_theme_audit_without_clipping_continue() -> Result<(), Unheard> {
     let mut harness = program()?;
+    super::open_desk_chat(&mut harness)?;
     run(&mut harness, 16);
     let desk = desk_of(&mut harness)?;
 

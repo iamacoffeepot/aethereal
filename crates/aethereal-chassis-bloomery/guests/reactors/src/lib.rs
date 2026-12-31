@@ -273,18 +273,22 @@ async fn ensure_desk_session_open(
 fn agent_prompt_prefix(
     role: AgentRole,
     title: &Str,
-    scope: AgentScope,
+    system_prompt: &Str,
     branch: &HeadRef,
     reason: Option<&Str>,
 ) -> Option<Str> {
-    if role == AgentRole::Main {
-        return reason.map(|why| text!("Continuing Main thread `{title}` on branch `{branch}` ({why})."));
+    let card_prompt = system_prompt.as_str().trim();
+    if role == AgentRole::Main && card_prompt.is_empty() {
+        return reason.map(|why| text!("Continuing thread `{title}` on branch `{branch}` ({why})."));
     }
 
-    let scope_label = scope.label();
-    let base = text!(
-        "You are an isolated Bloomery agent (`{title}`, scope `{scope_label}`) on branch `{branch}`. Prefer a single          `submit_patch` call with inline `edits` to apply edits, compile via Sabi, and queue into Ready to Review,          then reply concisely."
-    );
+    let base = if !card_prompt.is_empty() {
+        text!("Agent `{title}` on branch `{branch}`.\n\n{card_prompt}")
+    } else {
+        text!(
+            "You are Bloomery agent `{title}` on branch `{branch}`. Prefer a single `submit_patch` call with inline `edits` to apply edits, compile via Sabi, and queue into Ready to Review, then reply concisely."
+        )
+    };
     match reason {
         Some(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
         None => Some(base),
@@ -503,7 +507,8 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(created.role, &created.title, created.scope, &created.branch, None);
+        let prompt_prefix =
+            agent_prompt_prefix(created.role, &created.title, &created.system_prompt, &created.branch, None);
         let opened = open_agent_session(
             OpenSessionSpec {
                 session: created.session.clone(),
@@ -545,7 +550,8 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(summary.role, &summary.title, summary.scope, &summary.branch, None);
+        let prompt_prefix =
+            agent_prompt_prefix(summary.role, &summary.title, &summary.system_prompt, &summary.branch, None);
         let spec = OpenSessionSpec {
             session: summary.session.clone(),
             stage: scope_to_stage(summary.scope),
@@ -582,8 +588,13 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix =
-            agent_prompt_prefix(summary.role, &summary.title, summary.scope, &opened.branch, Some(&opened.reason));
+        let prompt_prefix = agent_prompt_prefix(
+            summary.role,
+            &summary.title,
+            &summary.system_prompt,
+            &opened.branch,
+            Some(&opened.reason),
+        );
         let _ = open_agent_session(
             OpenSessionSpec {
                 session: opened.session,

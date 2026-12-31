@@ -19,6 +19,9 @@ pub struct AgentCreated {
     pub title: Str,
     pub config: AgentConfig,
     pub initial_prompt: Option<Str>,
+    /// System prompt from the agent's own `#[agent(prompt = "...")]` / archetype definition (never project-driven).
+    #[evolve(default)]
+    pub system_prompt: Str,
 }
 
 /// Durable journal event renaming an agent.

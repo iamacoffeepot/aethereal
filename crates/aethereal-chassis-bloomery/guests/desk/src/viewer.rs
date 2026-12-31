@@ -624,21 +624,24 @@ impl Desk {
             .collect()
     }
 
-    /// Whether any standalone Stage tab is currently open in the center tab strip.
+    /// Whether any standalone Stage tab owned by the active project is currently open in the center tab strip.
     #[must_use]
     pub fn has_open_stage_tabs(&self) -> bool {
-        !self.stage_hub.viewer.open_stages.is_empty()
+        let active_project = self.active_stage_id();
+        self.stage_hub.viewer.open_stages.iter().any(|tab| tab.project == active_project)
     }
 
-    /// Open closable standalone Stage tabs projected into `LensStrip`, disambiguating repeated instances
-    /// (`"Pong"`, `"Pong 2"`, etc.).
+    /// Open closable standalone Stage tabs owned by the active project, projected into `LensStrip` and disambiguating
+    /// repeated instances (`"Pong"`, `"Pong 2"`, etc.).
     #[must_use]
     pub fn open_stage_tab_items(&self) -> Vec<OpenStageTabItem> {
+        let active_project = self.active_stage_id();
         let mut seen_counts: std::collections::BTreeMap<Str, u32> = std::collections::BTreeMap::new();
         self.stage_hub
             .viewer
             .open_stages
             .iter()
+            .filter(|tab| tab.project == active_project)
             .map(|tab| {
                 let count = seen_counts.entry(tab.title.clone()).or_insert(0);
                 *count = count.saturating_add(1);
@@ -659,11 +662,23 @@ impl Desk {
         let crate::items::StageLens::StageTab(tab_id) = self.active_lens else {
             return None;
         };
-        self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id)
+        let active_project = self.active_stage_id();
+        self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id && tab.project == active_project)
     }
 
-    /// Launches a new independent instance of the standalone Stage at `index` in `Stages`.
+    /// Launches a new independent instance of the standalone Stage at `index` inside the active project.
     pub fn launch_standalone_stage(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let project = self.active_stage_id();
+        self.launch_standalone_stage_in_project(project, index, turn)
+    }
+
+    /// Launches a new independent instance of the standalone Stage at `index` scoped strictly to `project`.
+    pub fn launch_standalone_stage_in_project(
+        &mut self,
+        project: StageId,
+        index: u64,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
@@ -673,12 +688,17 @@ impl Desk {
         self.send_stage_command(
             &StageBusCommand::Viewer(StageViewerAction::OpenStage {
                 pane: PaneId::PRIMARY,
+                project,
                 actor_kind: manifest.actor_kind,
             }),
             turn,
         )?;
-        if let Some(tab_id) = self.stage_hub.viewer.active_stage_tab {
-            self.set_active_lens(crate::items::StageLens::StageTab(tab_id), turn)?;
+        if self.is_sandbox() {
+            if let Some(tab_id) = self.stage_hub.viewer.active_stage_tab {
+                if self.stage_hub.viewer.open_stages.iter().any(|t| t.tab_id == tab_id && t.project == project) {
+                    self.set_active_lens(crate::items::StageLens::StageTab(tab_id), turn)?;
+                }
+            }
         }
         Ok(())
     }
@@ -686,8 +706,12 @@ impl Desk {
     /// Focuses an already-open standalone Stage tab by its `StageTabId.0`.
     pub fn select_stage_tab(&mut self, turn: &mut Turn<'_, Self>, raw_id: u64) -> Result<(), Fault> {
         let tab_id = StageTabId(raw_id);
-        if !self.stage_hub.viewer.open_stages.iter().any(|tab| tab.tab_id == tab_id) {
+        let Some(owner) = self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id).map(|t| t.project)
+        else {
             return Ok(());
+        };
+        if self.active_stage_id() != owner {
+            self.select_stage(owner, turn)?;
         }
         self.send_stage_command(
             &StageBusCommand::Viewer(StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id }),
@@ -699,16 +723,20 @@ impl Desk {
     /// Closes an open standalone Stage tab by its `StageTabId.0`, unpinning its actor instance immediately.
     pub fn close_stage_tab(&mut self, turn: &mut Turn<'_, Self>, raw_id: u64) -> Result<(), Fault> {
         let tab_id = StageTabId(raw_id);
+        let active_project = self.active_stage_id();
         self.send_stage_command(
             &StageBusCommand::Viewer(StageViewerAction::CloseStageTab { pane: PaneId::PRIMARY, tab_id }),
             turn,
         )?;
         if self.active_lens == crate::items::StageLens::StageTab(tab_id) {
-            let next =
-                self.stage_hub.viewer.open_stages.iter().rev().find(|tab| tab.tab_id != tab_id).map_or_else(
-                    || self.fallback_lens_after_close(),
-                    |tab| crate::items::StageLens::StageTab(tab.tab_id),
-                );
+            let next = self
+                .stage_hub
+                .viewer
+                .open_stages
+                .iter()
+                .rev()
+                .find(|tab| tab.tab_id != tab_id && tab.project == active_project)
+                .map_or_else(|| self.fallback_lens_after_close(), |tab| crate::items::StageLens::StageTab(tab.tab_id));
             if let crate::items::StageLens::StageTab(next_id) = next {
                 self.send_stage_command(
                     &StageBusCommand::Viewer(StageViewerAction::SelectStageTab {
@@ -729,16 +757,31 @@ impl Desk {
         prev_active_stage_tab: Option<StageTabId>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        let active_project = self.active_stage_id();
         let next_active = self.stage_hub.viewer.active_stage_tab;
         if let Some(tab_id) = next_active {
-            if next_active != prev_active_stage_tab && self.active_lens != crate::items::StageLens::StageTab(tab_id) {
-                self.active_lens = crate::items::StageLens::StageTab(tab_id);
-                self.sync_stage_rect(turn)?;
+            let owned_by_active = self
+                .stage_hub
+                .viewer
+                .open_stages
+                .iter()
+                .any(|tab| tab.tab_id == tab_id && tab.project == active_project);
+            if owned_by_active
+                && next_active != prev_active_stage_tab
+                && self.active_lens != crate::items::StageLens::StageTab(tab_id)
+            {
+                self.set_active_lens(crate::items::StageLens::StageTab(tab_id), turn)?;
                 return Ok(());
             }
         }
         if let crate::items::StageLens::StageTab(tab_id) = self.active_lens {
-            if !self.stage_hub.viewer.open_stages.iter().any(|tab| tab.tab_id == tab_id) {
+            let still_valid = self
+                .stage_hub
+                .viewer
+                .open_stages
+                .iter()
+                .any(|tab| tab.tab_id == tab_id && tab.project == active_project);
+            if !still_valid {
                 let fallback = self.fallback_lens_after_close();
                 self.set_active_lens(fallback, turn)?;
             }

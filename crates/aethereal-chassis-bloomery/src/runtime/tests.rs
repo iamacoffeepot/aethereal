@@ -1571,6 +1571,7 @@ pub mod booting {
                     thought_level: AgentThoughtLevel::Medium,
                 },
                 initial_prompt: None,
+                system_prompt: Str::empty(),
             },
             Cause::Seed,
         )?;

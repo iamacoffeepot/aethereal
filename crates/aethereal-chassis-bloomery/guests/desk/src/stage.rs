@@ -20,11 +20,11 @@ use aethereal_ui::prelude::SvgSource;
 
 #[aethereal_ui::events]
 impl Desk {
-    /// 32px Manila Folder Stage Lens Strip shown whenever any Desk panel or stage overlay is active, and hidden in
-    /// full-bleed Play Mode so the tab strip never occludes the unobstructed stage canvas.
+    /// 34px Stage Lens Strip shown whenever Desk is NOT in explicit full-bleed Play Mode (`Play` / `F1`).
+    /// Collapsing both Left and Right sidebars independently keeps the stage tabs and toolbar intact.
     #[must_use]
     pub fn show_stage_lens_strip(&self) -> bool {
-        self.right_panel_open() || self.projects_sidebar_open() || self.has_open_overlay_tab()
+        !self.is_play_mode_active()
     }
 
     #[must_use]
@@ -351,23 +351,37 @@ impl Desk {
         self.active_stage_state().is_some_and(|state| !state.actions.is_empty())
     }
 
-    /// Clear `Project / View` titlebar breadcrumb (`Studio (Void)`, `Pong / App`, `Wren / main.rs`, etc.).
+    /// Clear `Project / Stage` titlebar breadcrumb without duplicate `X / X` or legacy `Studio (Void)` labels.
     #[must_use]
     pub fn titlebar_breadcrumb_label(&self) -> Str {
+        let project_label = if self.is_on_void() {
+            Str::empty()
+        } else {
+            stage_display_name(self.active_stage_id(), &self.stage_hub.stages)
+        };
+        let scope_prefix = if project_label.is_empty() {
+            Str::from_static("Bloomery")
+        } else {
+            project_label.clone()
+        };
         if self.recording.active {
-            return text!("REC {}f · {}", self.recording.frames.len(), self.active_stage_title());
+            return text!("REC {}f · {}", self.recording.frames.len(), scope_prefix.as_str());
         }
         if self.state.waits() {
-            return text!("Working · {}", self.active_stage_title());
+            return text!("Working · {}", scope_prefix.as_str());
         }
-        let project_label = if self.is_on_void() {
-            Str::from_static("Studio (Void)")
-        } else {
-            self.active_stage_title()
+        let format_pair = |view: &str| -> Str {
+            if project_label.is_empty() {
+                Str::copy_str(view)
+            } else if project_label.as_str().eq_ignore_ascii_case(view) {
+                project_label.clone()
+            } else {
+                text!("{} / {view}", project_label.as_str())
+            }
         };
         match self.active_lens {
-            StageLens::Empty => project_label,
-            StageLens::App => text!("{} / App", project_label.as_str()),
+            StageLens::Empty => scope_prefix,
+            StageLens::App => format_pair("App"),
             StageLens::StageTab(tab_id) => {
                 let stage_label = self
                     .stage_hub
@@ -376,12 +390,12 @@ impl Desk {
                     .iter()
                     .find(|tab| tab.tab_id == tab_id)
                     .map_or("Stage", |tab| tab.title.as_str());
-                text!("{} / {}", project_label.as_str(), stage_label)
+                format_pair(stage_label)
             }
-            StageLens::Agent { .. } => text!("{} / Agent", project_label.as_str()),
-            StageLens::History => text!("{} / History", project_label.as_str()),
-            StageLens::Code { .. } => text!("{} / Code", project_label.as_str()),
-            StageLens::Inbox => text!("{} / Inbox", project_label.as_str()),
+            StageLens::Agent { .. } => format_pair("Agent"),
+            StageLens::History => format_pair("History"),
+            StageLens::Code { .. } => format_pair("Code"),
+            StageLens::Inbox => format_pair("Inbox"),
             StageLens::File => {
                 let tab = self.file_tab_label();
                 let view_label = if tab.is_empty() {
@@ -389,7 +403,7 @@ impl Desk {
                 } else {
                     tab
                 };
-                text!("{} / {}", project_label.as_str(), view_label.as_str())
+                format_pair(view_label.as_str())
             }
         }
     }
@@ -416,11 +430,14 @@ impl Desk {
             || self.has_open_file_tab()
     }
 
-    /// Preferred lens when entering or focusing the active project: its open App tab if present, else its open File
-    /// tab if present, else `StageLens::Empty`.
+    /// Preferred lens when entering or focusing the active project: its own open Stage tab if present, else its open
+    /// App tab, else its open File tab, else `StageLens::Empty`.
     #[must_use]
     pub fn default_lens_for_active_stage(&self) -> StageLens {
-        if self.has_open_app_tab() {
+        let active_project = self.active_stage_id();
+        if let Some(tab) = self.stage_hub.viewer.open_stages.iter().rev().find(|t| t.project == active_project) {
+            StageLens::StageTab(tab.tab_id)
+        } else if self.has_open_app_tab() {
             StageLens::App
         } else if self.has_open_file_tab() {
             StageLens::File
@@ -432,7 +449,10 @@ impl Desk {
     /// Next open lens to focus after closing a tab, landing cleanly on `StageLens::Empty` when 0 tabs remain.
     #[must_use]
     pub fn fallback_lens_after_close(&self) -> StageLens {
-        if self.has_open_app_tab() {
+        let active_project = self.active_stage_id();
+        if let Some(tab) = self.stage_hub.viewer.open_stages.iter().rev().find(|t| t.project == active_project) {
+            StageLens::StageTab(tab.tab_id)
+        } else if self.has_open_app_tab() {
             StageLens::App
         } else if self.has_open_file_tab() {
             StageLens::File
@@ -569,16 +589,25 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::TriggerAction { stage: project, action: action_id }, turn)
     }
 
-    /// Switches [`Desk::active_lens`], coordinating file-viewer activation/suspension and stage-rect synchronization.
+    /// Switches [`Desk::active_lens`], coordinating per-`(agent, stage)` markup isolation, file-viewer
+    /// activation/suspension, and stage-rect synchronization.
     pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let was_file = self.active_lens == StageLens::File;
         let was_stage_tab = matches!(self.active_lens, StageLens::StageTab(_));
         let next_is_stage_tab = matches!(next, StageLens::StageTab(_));
         self.active_lens = next;
+        self.sync_active_markup_buffer();
         if (was_file && next != StageLens::File && !next_is_stage_tab)
             || (was_stage_tab && !next_is_stage_tab && next != StageLens::File)
         {
             self.notify_viewer_deactivate(turn)?;
+        } else if let StageLens::StageTab(tab_id) = next {
+            if self.stage_hub.viewer.active_stage_tab != Some(tab_id) {
+                self.send_stage_command(
+                    &StageBusCommand::Viewer(StageViewerAction::SelectStageTab { pane: PaneId::PRIMARY, tab_id }),
+                    turn,
+                )?;
+            }
         } else if next == StageLens::File {
             self.notify_viewer_open_active_file(turn)?;
         }
@@ -601,16 +630,6 @@ impl Desk {
     #[must_use]
     pub fn all_project_entries(&self) -> Vec<(StageId, Str, bool)> {
         let mut entries: Vec<(StageId, Str, bool)> = Vec::new();
-        if let Some(found) = self.stage_hub.stages.iter().find(|item| item.id.is_void()) {
-            let title = if found.title.is_empty() || found.title.as_str() == "Void" {
-                Str::from_static("General")
-            } else {
-                found.title.clone()
-            };
-            entries.push((StageId::Void, title, found.is_blank));
-        } else {
-            entries.push((StageId::Void, Str::from_static("General"), false));
-        }
         for state in &self.stage_hub.stages {
             if state.id.is_void() {
                 continue;
@@ -782,17 +801,30 @@ impl Desk {
 
     #[must_use]
     pub fn archived_project_items(&self) -> Vec<ArchivedProjectItem> {
+        let query = self.drawer_cache.colony.archive_search.as_str().trim().to_ascii_lowercase();
+        let confirm = self.drawer_cache.colony.confirm_delete_archived_project;
         self.all_project_entries()
             .into_iter()
             .enumerate()
             .filter(|(_, (id, _, _))| self.is_stage_archived(*id) && !self.is_stage_deleted(*id))
-            .map(|(index, (id, title, _))| ArchivedProjectItem { index: index as u64, id, title })
+            .filter(|(_, (_, title, _))| {
+                query.is_empty() || title.as_str().to_ascii_lowercase().contains(query.as_str())
+            })
+            .map(|(index, (id, title, _))| ArchivedProjectItem {
+                index: index as u64,
+                id,
+                title,
+                confirming_delete: id.project().is_some_and(|p| confirm == Some(p)),
+            })
             .collect()
     }
 
     #[must_use]
     pub fn archived_project_count(&self) -> usize {
-        self.archived_project_items().len()
+        self.all_project_entries()
+            .into_iter()
+            .filter(|(id, _, _)| self.is_stage_archived(*id) && !self.is_stage_deleted(*id))
+            .count()
     }
 
     #[must_use]

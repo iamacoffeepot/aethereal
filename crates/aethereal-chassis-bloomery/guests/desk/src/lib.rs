@@ -43,9 +43,10 @@ pub use colony::{
 };
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
-    FilesPanelMode, HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab,
-    OpenFileTabId, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, SessionCapabilities,
-    SessionModelChoice, SettingsTab, StorageRefreshState,
+    FilesPanelMode, HistoryFilter, LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey,
+    MarkupUndoEntry, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab, OpenFileTabId, PendingAgentConfig,
+    PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, SessionCapabilities, SessionModelChoice, SettingsTab,
+    StageMarkup, StorageRefreshState,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
@@ -134,6 +135,11 @@ struct DrawerViewCache {
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
     composer_draft_key: ComposerDraftKey,
     composer_drafts: Vec<(ComposerDraftKey, ComposerDraft)>,
+    markup_buffer_key: MarkupBufferKey,
+    markup_buffers: Vec<(MarkupBufferKey, StageMarkup)>,
+    markup_history: Vec<MarkupHistoryEntry>,
+    markup_undone: Vec<MarkupUndoEntry>,
+    pending_open_file: Option<(Str, Option<u32>)>,
     project_rename: ProjectRenameState,
     project_clicks: ProjectClickTracker,
     archive_undo: ArchiveUndoToast,
@@ -184,7 +190,7 @@ pub struct Desk {
     pub projects_sidebar_open: bool,
     #[upgrade(reset = PlayModeSavedRails::Inactive)]
     pub play_mode_saved_rails: PlayModeSavedRails,
-    #[upgrade(default = vec![StageId::Void])]
+    #[upgrade(default = Vec::new())]
     expanded_projects: Vec<StageId>,
     pub archived_stages: Vec<ProjectId>,
     pub deleted_stages: Vec<ProjectId>,
@@ -532,6 +538,22 @@ impl Desk {
         self.active_agent
     }
 
+    /// Whether a real agent or draft agent is currently selected in the Right Panel Chat.
+    #[must_use]
+    pub const fn has_active_agent(&self) -> bool {
+        self.active_agent.has_selection()
+    }
+
+    /// Whether full-bleed Play Mode (`Play` / `F1`) is explicitly active (distinct from collapsing rails independently).
+    #[must_use]
+    pub fn strokes(&self) -> &[Stroke] {
+        &self.strokes
+    }
+
+    pub const fn is_play_mode_active(&self) -> bool {
+        matches!(self.play_mode_saved_rails, PlayModeSavedRails::Saved { .. })
+    }
+
     #[must_use]
     pub const fn agent_notice(&self) -> &AgentConnectionNotice {
         &self.agent_notice
@@ -650,13 +672,15 @@ impl Controls for Desk {
                 } else if self.tool.captures() {
                     self.cancel_active_tool();
                 } else if self.drawer_cache.project_rename.is_editing() {
-                    self.cancel_project_rename();
+                    self.cancel_project_rename(turn)?;
                     self.settle_focus();
                 } else if self.is_renaming_agent() {
                     self.agent_rename.cancel();
                     self.settle_focus();
+                } else if self.is_play_mode_active() {
+                    self.toggle_true_play_mode(turn)?;
                 } else {
-                    self.ui.shut_popups();
+                    self.close_popovers();
                 }
             }
             Some(KeyCode::F1) => self.toggle_desk_mode(turn)?,
@@ -713,11 +737,8 @@ impl Desk {
         };
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
-        let initial_stage_hub = StageHubSnapshot {
-            active_stage: StageId::Void,
-            stages: vec![aethereal_bloomery_stage::void_stage_state(true)],
-            ..StageHubSnapshot::default()
-        };
+        let initial_stage_hub =
+            StageHubSnapshot { active_stage: StageId::Void, stages: Vec::new(), ..StageHubSnapshot::default() };
         let theme = WorkbenchTheme::default();
         let mut desk = Self {
             ui,
@@ -725,7 +746,7 @@ impl Desk {
             rail_side: RailSide::default(),
             projects_sidebar_open: true,
             play_mode_saved_rails: PlayModeSavedRails::Inactive,
-            expanded_projects: vec![StageId::Void],
+            expanded_projects: Vec::new(),
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),
             archived_section_open: false,
@@ -795,7 +816,7 @@ impl Desk {
             stage_hub: initial_stage_hub,
             queued_messages: Vec::new(),
             next_queued_message_id: 1,
-            active_agent: ActiveAgent::Main,
+            active_agent: ActiveAgent::None,
             open_agent_stage: OpenAgentStage::None,
             agent_notice: AgentConnectionNotice::Healthy,
             agent_rename: InlineAgentRename::Idle,
@@ -933,6 +954,7 @@ impl Desk {
             self.request_file_browser_root(turn)?;
         }
         self.reconcile_pending_draft_bind(turn)?;
+        self.reconcile_pending_created_agent(turn)?;
         let live_boot_sync = !self.is_sandbox()
             && !self.drawer_cache.boot_stage_synced
             && !self.stage_hub.available_profiles.is_empty()
