@@ -226,12 +226,6 @@ pub struct HibernateSession {
     pub session: SessionId,
 }
 
-/// Name of the built-in stage-scoped discovery tool exposed to project-scoped ACP sessions.
-pub const LIST_STAGE_TOOLS_NAME: &str = "list_stage_tools";
-
-/// Name of the built-in stage-scoped dispatch tool exposed to project-scoped ACP sessions.
-pub const CALL_STAGE_TOOL_NAME: &str = "call_stage_tool";
-
 /// Which Bloomery stage an ACP session is bound to for live stage tool visibility.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.session_stage")]
@@ -362,30 +356,6 @@ pub enum ProfileModels {
     /// The provider could not be started or did not report models.
     Unavailable { profile: AgentProfileName, detail: Str },
 }
-
-/// Name of the fixed colony discovery tool listing live agents in scope (Bloomery ADR-0005 §2.4).
-pub const LIST_AGENTS_TOOL_NAME: &str = "list_agents";
-
-/// Name of the fixed colony inspection tool returning one agent's metadata and offered tools (Bloomery ADR-0005 §2.4).
-pub const DESCRIBE_AGENT_TOOL_NAME: &str = "describe_agent";
-
-/// Name of the fixed colony dispatch tool invoking one live agent's offered tool (Bloomery ADR-0005 §2.4).
-pub const CALL_AGENT_TOOL_NAME: &str = "call_agent_tool";
-
-/// Name of the fixed colony messaging tool sending asynchronous mail to an agent or Human (Bloomery ADR-0005 §2.4).
-pub const SEND_MAIL_TOOL_NAME: &str = "send_mail";
-
-/// Name of the fixed colony supervision tool spawning a child agent under the caller (Bloomery ADR-0005 §2.4).
-pub const SPAWN_AGENT_TOOL_NAME: &str = "spawn_agent";
-
-/// All five fixed colony tools offered to colony-bound ACP sessions (Bloomery ADR-0005 §2.4).
-pub const FIXED_COLONY_TOOL_NAMES: &[&str] = &[
-    LIST_AGENTS_TOOL_NAME,
-    DESCRIBE_AGENT_TOOL_NAME,
-    CALL_AGENT_TOOL_NAME,
-    SEND_MAIL_TOOL_NAME,
-    SPAWN_AGENT_TOOL_NAME,
-];
 
 /// Which colony agent identity an ACP session acts on behalf of (Bloomery ADR-0005 §2.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -521,6 +491,14 @@ pub struct ColonySnapshot {
     pub agents: Vec<ColonyAgentEntry>,
     /// Host colony dispatcher serving `send_mail` and `spawn_agent`.
     pub dispatcher: ColonyWorker,
+}
+
+impl ColonySnapshot {
+    /// The agent `id`, or none when the colony has no such agent.
+    #[must_use]
+    pub fn agent(&self, id: AgentId) -> Option<&ColonyAgentEntry> {
+        self.agents.iter().find(|entry| entry.agent_id == id)
+    }
 }
 
 /// Associates `session` with `colony` inside [`AcpSessions`](crate::AcpSessions) so colony-bound sessions receive the

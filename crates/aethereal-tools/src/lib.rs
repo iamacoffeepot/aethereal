@@ -52,7 +52,7 @@ pub use host::*;
 pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, RecentEntry, RecentLog};
 #[cfg(feature = "mail")]
 pub use mail::*;
-pub use spec::{Done, Output, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
+pub use spec::{Done, Output, ToolAnswer, ToolAnswered, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
 pub use stalls::{
     DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallDetail, StallEntry, StallHopEntry, StallOrder,
     StallTurnEntry,

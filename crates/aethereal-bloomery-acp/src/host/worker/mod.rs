@@ -2,6 +2,7 @@
 //! the session's turns, and answers the calls the agent makes of the session's tools, which it offers `Mcp` in its
 //! session's scope, by running their programs through the driver, recording each in the journal (ADR-0070).
 
+mod bridge;
 mod calls;
 mod colony;
 mod link;
@@ -11,12 +12,13 @@ mod stage_tools;
 use crate::host::locks::SlotLocks;
 use crate::mail::{
     ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote, ApplySessionStage,
-    ApplyStageTools, CALL_STAGE_TOOL_NAME, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot, FIXED_COLONY_TOOL_NAMES,
-    LIST_STAGE_TOOLS_NAME, Prewarm, Registered, RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionColony,
-    SessionConfig, SessionKey, SessionStage, StageToolSnapshot, StageToolsWorker, StopSession, Undriven,
+    ApplyStageTools, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot, Prewarm, Registered, RemoteEndpointTarget,
+    RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, StageToolSnapshot,
+    StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
+use crate::tools::{FIXED_COLONY_TOOL_NAMES, FIXED_STAGE_TOOL_NAMES};
 use crate::{AcpSessions, AcpSessionsSettings, AcpTurnTelemetry, ConfiguredThoughtLevel};
 use aethereal_acp::protocol::{
     AcpStopReason, AgentCapabilities, AuthMethod, ConfigOptionSet, Initialized, McpServer, PromptContent, Prompted,
@@ -688,30 +690,17 @@ impl AcpSession {
 
     /// The tools the session offers, by name (static program tools plus live stage-scoped tools).
     fn offered(&self) -> Vec<ToolName> {
-        let mut names: Vec<ToolName> = self.opened.tools.iter().map(|offer| offer.tool_name.clone()).collect();
+        let programs = self.opened.tools.iter().map(|offer| offer.tool_name.clone());
+        let mut fixed: Vec<&str> = Vec::new();
         if self.stage_scope.is_project() {
-            if let Ok(list_name) = ToolName::parse(LIST_STAGE_TOOLS_NAME) {
-                names.push(list_name);
-            }
-            if let Ok(call_name) = ToolName::parse(CALL_STAGE_TOOL_NAME) {
-                names.push(call_name);
-            }
-            if matches!(self.stage_tools.worker, StageToolsWorker::Active(_)) {
-                for sheet in &self.stage_tools.tools {
-                    if let Ok(name) = ToolName::parse(sheet.name.as_str()) {
-                        names.push(name);
-                    }
-                }
-            }
+            fixed.extend(FIXED_STAGE_TOOL_NAMES);
+            fixed.extend(self.live_stage_tools().map(|sheet| sheet.name.as_str()));
         }
         if self.colony_scope.is_bound() {
-            for tool_name in FIXED_COLONY_TOOL_NAMES {
-                if let Ok(name) = ToolName::parse(tool_name) {
-                    names.push(name);
-                }
-            }
+            fixed.extend(FIXED_COLONY_TOOL_NAMES);
         }
-        names
+
+        programs.chain(fixed.into_iter().filter_map(|name| ToolName::parse(name).ok())).collect()
     }
 
     /// Refuses each held call with `text`, and forgets it: the session ends, and no call of it settles.

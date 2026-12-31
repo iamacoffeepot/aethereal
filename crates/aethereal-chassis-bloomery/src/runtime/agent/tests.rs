@@ -19,9 +19,9 @@ use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::section as declared;
 use aethereal_actor::{Actor, ActorRef, Answered, Anywhere, Beginning, Declared, Fault, Root, Table as _, Turn, actor};
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpSessionsSettings, AcpStack, CALL_AGENT_TOOL_NAME, ColonyAgentSpawned, ColonySpawnAgent,
-    DESCRIBE_AGENT_TOOL_NAME, FIXED_COLONY_TOOL_NAMES, LIST_AGENTS_TOOL_NAME, SEND_MAIL_TOOL_NAME,
-    SPAWN_AGENT_TOOL_NAME, ThoughtLevel, defaults as acp_stack_defaults,
+    AcpSessions, AcpSessionsSettings, AcpStack, AgentDescribed, AgentList, CallAgentTool, ColonyAgentSpawned,
+    ColonySpawnAgent, DescribeAgent, FIXED_COLONY_TOOL_NAMES, ListAgents, SendAgentMail, SpawnAgent, SpawnedAgent,
+    ThoughtLevel, defaults as acp_stack_defaults,
 };
 use aethereal_bloomery_agent::agent::{
     begin as agent_begin, offer_tools, prompt as agent_prompt, report_status, schedule_after, send_mail,
@@ -38,7 +38,9 @@ use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, ModelId, SessionDriver
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
-use aethereal_data::{ActorPath, Budget, FixedStr, JsonView, Kind, PathSegment, Plain, Str, read_json, to_bytes};
+use aethereal_data::{
+    ActorPath, Budget, FixedStr, Json, JsonView, Kind, PathSegment, Plain, Str, read_json, text, to_bytes,
+};
 use aethereal_files::Files;
 use aethereal_library::Library;
 use aethereal_mcp::Mcp;
@@ -46,7 +48,7 @@ use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tcp::Tcp;
-use aethereal_tools::{Call, Called, Caller, ToolSpec, tools};
+use aethereal_tools::{Call, Called, Caller, ToolAnswer, ToolOutput as _, ToolSpec, tools};
 use std::collections::BTreeMap;
 
 fn profile(name: &'static str) -> AgentProfileName {
@@ -336,14 +338,27 @@ fn call_session_tool(
     }
 }
 
-fn decode_called_json(harness: &mut Harness<Headless>, called: &Called) -> String {
-    match called {
-        Called::Output(bytes) => {
-            let raw = harness.read(bytes).expect("reply blob present");
-            String::from_utf8(raw.to_vec()).expect("valid UTF-8 JSON reply")
-        }
-        other => panic!("expected Called::Output, got {other:?}"),
-    }
+/// Calls the session's fixed tool `T` with `input`, as its agent does.
+fn call_fixed_tool<T: ToolSpec<Input = T> + Plain>(
+    harness: &mut Harness<Headless>,
+    session: &SessionId,
+    input: &T,
+) -> Result<Called, Unheard> {
+    call_session_tool(harness, session, <T as ToolSpec>::NAME, to_bytes(input)?)
+}
+
+/// The output `called` answered, a value of the kind `O`.
+fn output_of<O: Plain>(harness: &mut Harness<Headless>, called: &Called) -> O {
+    let Called::Output(bytes) = called else {
+        panic!("expected Called::Output, got {called:?}");
+    };
+
+    O::from_value_bytes(harness.read(bytes).expect("output blob present")).expect("output of its sheet's schema")
+}
+
+/// The JSON `text` states.
+fn json(text: &str) -> Json {
+    Json::parse(text, &mut Budget::for_json(text)).expect("the text is JSON")
 }
 
 #[test]
@@ -1003,39 +1018,34 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
     });
     assert!(deployed_ok, "ACTIVE_AGENTS bundle did not validate and load on AgentBridge");
 
-    // 2. Call `list_agents` through the session's scoped `Tooling` endpoint.
-    let listed = call_session_tool(&mut harness, &session_id, LIST_AGENTS_TOOL_NAME, b"{}".to_vec())?;
-    let listed_json = decode_called_json(&mut harness, &listed);
-    let listed_tree = read_json(&listed_json, &mut Budget::for_json(&listed_json)).expect("valid JSON");
-    assert_eq!(
-        JsonView::root(&listed_tree).field("self_agent_id").and_then(|v| v.i64()),
-        Some(i64::from(root_id.raw()))
-    );
+    // 2. Call `list_agents` through the session's scoped `Tooling` endpoint: whole, then cut short by its limit.
+    let everyone = ListAgents { parent_id: None, archetype: None, include_archived: None, limit: None };
+    let listed = call_fixed_tool(&mut harness, &session_id, &everyone)?;
+    let listed: AgentList = output_of(&mut harness, &listed);
+    let ids: Vec<AgentId> = listed.agents.iter().map(|agent| agent.agent_id).collect();
+    assert_eq!((listed.self_agent_id, listed.omitted), (root_id, 0));
+    assert!(ids.contains(&root_id), "{ids:?}");
+    let none = call_fixed_tool(&mut harness, &session_id, &ListAgents { limit: Some(0), ..everyone })?;
+    let none: AgentList = output_of(&mut harness, &none);
+    assert_eq!((none.agents.len(), none.omitted as usize), (0, ids.len()));
 
     // 3. Call `describe_agent` and verify `reset_budget` tool sheet appears.
-    let described = call_session_tool(&mut harness, &session_id, DESCRIBE_AGENT_TOOL_NAME, b"{}".to_vec())?;
-    let described_json = decode_called_json(&mut harness, &described);
-    assert!(described_json.contains("reset_budget"), "expected reset_budget in {described_json}");
+    let described = call_fixed_tool(&mut harness, &session_id, &DescribeAgent { agent_id: None })?;
+    let described: AgentDescribed = output_of(&mut harness, &described);
+    assert_eq!(described.agent.agent_id, root_id);
+    assert!(described.tools.iter().any(|tool| tool.name == "reset_budget"), "{described:?}");
 
     // 4. Call `call_agent_tool` -> dispatches live `reset_budget` directly on ProbeAgent!
-    let called = call_session_tool(
-        &mut harness,
-        &session_id,
-        CALL_AGENT_TOOL_NAME,
-        br#"{"tool":"reset_budget","input":{"budget":10}}"#.to_vec(),
-    )?;
-    let called_json = decode_called_json(&mut harness, &called);
-    let called_tree = read_json(&called_json, &mut Budget::for_json(&called_json)).expect("valid JSON");
+    let reset = CallAgentTool { agent_id: None, tool: text!("reset_budget"), input: json(r#"{"budget":10}"#) };
+    let called = call_fixed_tool(&mut harness, &session_id, &reset)?;
+    let ToolAnswer { output } = output_of(&mut harness, &called);
+    let called_tree = read_json(output.as_str(), &mut Budget::for_json(output.as_str())).expect("valid JSON");
     assert_eq!(JsonView::root(&called_tree).field("previous").and_then(|v| v.i64()), Some(3));
     assert_eq!(JsonView::root(&called_tree).field("current").and_then(|v| v.i64()), Some(10));
 
     // 5. Call `send_mail` to `to_human: true` -> lands in AgentBridge's HumanInbox!
-    let mailed_human = call_session_tool(
-        &mut harness,
-        &session_id,
-        SEND_MAIL_TOOL_NAME,
-        br#"{"to_human":true,"body":"Audit complete"}"#.to_vec(),
-    )?;
+    let to_human = SendAgentMail { to_human: Some(true), agent_id: None, body: text!("Audit complete") };
+    let mailed_human = call_fixed_tool(&mut harness, &session_id, &to_human)?;
     assert!(matches!(mailed_human, Called::Output(_)), "send_mail to human failed: {mailed_human:?}");
     let inbox_q = harness.ask(bridge, &ReadColonyInbox)?;
     harness.settle();
@@ -1045,8 +1055,8 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
     assert!(inbox.entries.iter().any(|e| e.body.as_str() == "Audit complete" && e.sender == Recipient::Agent(root_id)));
 
     // 6. Call `send_mail` to self (typed numeric `agent_id`) -> delivered directly to ProbeAgent!
-    let self_mail_json = format!(r#"{{"agent_id":{},"body":"from-mcp-cortex"}}"#, root_id.raw());
-    let mailed_self = call_session_tool(&mut harness, &session_id, SEND_MAIL_TOOL_NAME, self_mail_json.into_bytes())?;
+    let to_self = SendAgentMail { to_human: None, agent_id: Some(root_id), body: text!("from-mcp-cortex") };
+    let mailed_self = call_fixed_tool(&mut harness, &session_id, &to_self)?;
     assert!(matches!(mailed_self, Called::Output(_)), "send_mail to self failed: {mailed_self:?}");
 
     let probe_q = harness.ask(probe_ref, &ReadProbeState)?;
@@ -1057,42 +1067,25 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
     assert!(probe_snap.mail_bodies.iter().any(|b| b.as_str() == "from-mcp-cortex"));
 
     // 7. Call `spawn_agent` -> spawns depth-1 ephemeral child cleanly!
-    let spawned = call_session_tool(
-        &mut harness,
-        &session_id,
-        SPAWN_AGENT_TOOL_NAME,
-        br#"{"label":"Subworker","lifetime":"ephemeral","initial_prompt":"Check shaders"}"#.to_vec(),
-    )?;
-    let spawned_json = decode_called_json(&mut harness, &spawned);
-    let spawned_tree = read_json(&spawned_json, &mut Budget::for_json(&spawned_json)).expect("valid JSON");
-    assert_eq!(JsonView::root(&spawned_tree).field("depth").and_then(|v| v.i64()), Some(1));
-    assert_eq!(JsonView::root(&spawned_tree).field("lifetime").and_then(|v| v.text()), Some("ephemeral"));
-
-    let child_id = aethereal_bloomery_journal::AgentId::new(
-        u32::try_from(
-            JsonView::root(&spawned_tree).field("agent_id").and_then(|v| v.i64()).expect("spawned child agent_id"),
-        )
-        .expect("child agent_id fits u32"),
-    );
+    let subworker = SpawnAgent {
+        label: text!("Subworker"),
+        archetype: None,
+        lifetime: None,
+        initial_prompt: Some(text!("Check shaders")),
+    };
+    let spawned = call_fixed_tool(&mut harness, &session_id, &subworker)?;
+    let SpawnedAgent { agent_id: child_id, depth, lifetime } = output_of(&mut harness, &spawned);
+    assert_eq!((depth, lifetime), (1, AgentLifetime::Ephemeral));
 
     // 8. Rebind session to depth-1 child and verify `spawn_agent` at depth 2 is refused by `max_depth = 1`.
     harness.tell(bridge, &BindAgentSession { agent_id: child_id, session: session_id.clone() })?;
     harness.settle();
-    let too_deep = call_session_tool(
-        &mut harness,
-        &session_id,
-        SPAWN_AGENT_TOOL_NAME,
-        br#"{"label":"TooDeep","lifetime":"ephemeral"}"#.to_vec(),
-    )?;
+    let too_deep = call_fixed_tool(&mut harness, &session_id, &SpawnAgent { label: text!("TooDeep"), ..subworker })?;
     assert!(matches!(too_deep, Called::Refused(_)), "spawn past max_depth must be refused: {too_deep:?}");
 
     // Refuses malformed send_mail setting both to_human and agent_id.
-    let bad_mail = call_session_tool(
-        &mut harness,
-        &session_id,
-        SEND_MAIL_TOOL_NAME,
-        br#"{"to_human":true,"agent_id":1,"body":"ambiguous"}"#.to_vec(),
-    )?;
+    let ambiguous = SendAgentMail { agent_id: Some(root_id), ..to_human };
+    let bad_mail = call_fixed_tool(&mut harness, &session_id, &ambiguous)?;
     assert!(matches!(bad_mail, Called::Refused(_)), "ambiguous send_mail must be refused: {bad_mail:?}");
 
     // 9. Unbinding the session from the colony revokes all 5 fixed colony tools from `Mcp` immediately.

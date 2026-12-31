@@ -13,10 +13,10 @@ use aethereal_data::{
     to_json,
 };
 use aethereal_link::{
-    DescribeTools, DescribedTools, Down, Engine, EngineAnswer, EngineCall, EngineDescription, EngineList,
-    EngineListing, EngineTools, Engines, EnginesSettings, GrantEngine, JsonSheet, Link, LinkSettings, ListEngines,
-    MintFor, MintToken, Minted, Origin, Outcome, PlaceModules, REVISION, RevokeEngine, SpawnEngine, TerminateEngine,
-    Token, ToolSummary, ToolsShown, Trust, Up, Within,
+    DescribeTools, DescribedTools, Down, Engine, EngineCall, EngineDescription, EngineList, EngineListing, EngineTools,
+    Engines, EnginesSettings, GrantEngine, JsonSheet, Link, LinkSettings, ListEngines, MintFor, MintToken, Minted,
+    Origin, Outcome, PlaceModules, REVISION, RevokeEngine, SpawnEngine, TerminateEngine, Token, ToolSummary,
+    ToolsShown, Trust, Up, Within,
 };
 use aethereal_process::Processes;
 use aethereal_store::{Binary, Store, StoreSettings};
@@ -24,8 +24,8 @@ use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{
-    Call, Called, Caller, Holder, Offer, Offered, Output, Table, Tool, ToolInput, ToolScope, ToolSheet, Toolbox,
-    ToolboxConfig, Tooling, Tools, Withdraw,
+    Call, Called, Caller, Holder, Offer, Offered, Output, Table, Tool, ToolAnswer, ToolInput, ToolScope, ToolSheet,
+    Toolbox, ToolboxConfig, Tooling, Tools, Withdraw,
 };
 use std::io::{Read as _, Write as _};
 use std::iter;
@@ -475,7 +475,7 @@ fn call_tool_sends_the_bytes_its_json_input_is_and_answers_the_engines_bytes_as_
     let calling = ask(&mut harness, worker, "call_tool", &call_say(json_of(&say)))?;
     let (down, _stream) = answered_call(&mut harness, stream, Outcome::Output(bytes_of(&said)));
     let answered = harness.answer(calling)?;
-    let answer: EngineAnswer = output(&mut harness, answered);
+    let answer: ToolAnswer = output(&mut harness, answered);
 
     let input = bytes_of(&say);
     assert_eq!(
@@ -489,7 +489,7 @@ fn call_tool_sends_the_bytes_its_json_input_is_and_answers_the_engines_bytes_as_
             caller: Caller::Owner,
         }
     );
-    assert_eq!(answer, EngineAnswer { output: json_of(&said) });
+    assert_eq!(answer, ToolAnswer { output: json_of(&said) });
 
     Ok(())
 }
@@ -512,7 +512,7 @@ fn input_not_of_the_tools_schema_is_refused_and_never_written() -> Result<(), Un
     let calling = ask(&mut harness, worker, "call_tool", &call_say(json_of(&say)))?;
     let (down, _stream) = answered_call(&mut harness, stream, Outcome::Output(bytes_of(&Said { length: 5 })));
     let answered = harness.answer(calling)?;
-    let _: EngineAnswer = output(&mut harness, answered);
+    let _: ToolAnswer = output(&mut harness, answered);
 
     let input = bytes_of(&say);
     assert_eq!(
@@ -597,7 +597,7 @@ fn an_output_not_of_the_tools_schema_is_refused() -> Result<(), Unheard> {
 
 #[test]
 fn call_tool_answers_an_engines_image_as_it_is_and_describe_engine_shows_it_as_an_image() -> Result<(), Unheard> {
-    // Catches an engine's image written as a value of `EngineAnswer`, dropped, or its text lost on the way, and an
+    // Catches an engine's image written as a value of `ToolAnswer`, dropped, or its text lost on the way, and an
     // image tool described by a schema it does not have.
     let dir = Dir::new("image");
     let (mut harness, port, worker) = hub(&dir)?;
@@ -801,7 +801,7 @@ fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revo
     let calling = ask_by(&mut harness, worker, session_five, "call_tool", &call_say(json_of(&say)))?;
     let (down, _trusted_stream) = answered_call(&mut harness, trusted_stream, Outcome::Output(bytes_of(&said)));
     let answered = harness.answer(calling)?;
-    let answer: EngineAnswer = output(&mut harness, answered);
+    let answer: ToolAnswer = output(&mut harness, answered);
     assert_eq!(
         down,
         Down::Call {
@@ -813,7 +813,7 @@ fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revo
             caller: session_five,
         }
     );
-    assert_eq!(answer, EngineAnswer { output: json_of(&said) });
+    assert_eq!(answer, ToolAnswer { output: json_of(&said) });
 
     let terminated = ask_by(&mut harness, worker, session_five, "terminate_engine", &TerminateEngine { engine: 0 })?;
     assert!(refuses(&harness.answer(terminated)?, "only the owner may terminate it"));
