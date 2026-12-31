@@ -4,11 +4,15 @@ use crate::code::{
     code_display_lines, code_line_count, format_code_stats, has_oversized_code, is_oversized_code, language_pill_label,
     pack_code_block_key,
 };
-use crate::desk_state::{ActiveAgent, ComposerDraft, ComposerDraftKey};
+use crate::desk_state::{
+    ActiveAgent, ComposerDraft, ComposerDraftKey, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey,
+    MarkupUndoEntry, StageMarkup,
+};
 use crate::items::{
     AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatPatchChipItem, ChatSegmentItem, PIN_CHIP_TAG, QueuedMessage,
-    QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago,
-    pin_chip_preview, recording_chip_preview, stroke_chip_preview, tool_call_items,
+    QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, StageLens, ThinkingDot, clamp_chip_label, format_exact_utc,
+    format_time_ago, pin_chip_preview, recording_chip_preview, strip_one_token_from_draft, strip_token_from_draft,
+    stroke_chip_preview, tool_call_items,
 };
 use crate::tool_group::PillTone;
 use crate::{ComposerNode, CopiedCodeBlock, Desk, DeskNode};
@@ -93,14 +97,74 @@ impl Desk {
         self.restore_composer_draft_for(next_key);
     }
 
-    /// Captures unsent prompt text, markup attachments, and `MD` preview toggle for `key`.
-    pub fn stash_composer_draft_for(&mut self, key: ComposerDraftKey) {
-        let draft = ComposerDraft {
-            text: Str::copy_str(self.state.draft()),
+    /// Active typed surface key for per-`(agent, stage_surface)` markup isolation.
+    #[must_use]
+    pub fn active_markup_surface_key(&self) -> MarkupSurfaceKey {
+        match self.active_lens {
+            StageLens::StageTab(tab_id) => MarkupSurfaceKey::StageTab(tab_id),
+            StageLens::File => self.active_open_file_tab().map_or_else(
+                || MarkupSurfaceKey::ProjectApp(self.active_stage_id()),
+                |tab| MarkupSurfaceKey::FileTab(tab.id),
+            ),
+            _ => MarkupSurfaceKey::ProjectApp(self.active_stage_id()),
+        }
+    }
+
+    /// Active typed `(agent, stage_surface)` key for viewport strokes, pins, and recordings.
+    #[must_use]
+    pub fn active_markup_buffer_key(&self) -> MarkupBufferKey {
+        MarkupBufferKey { agent: self.active_agent, surface: self.active_markup_surface_key() }
+    }
+
+    /// Switches the active markup buffer strictly per `(agent, stage_surface)` so marks drawn on one stage never bleed
+    /// onto another stage (for example Sandbox marks onto Pong).
+    pub fn sync_active_markup_buffer(&mut self) {
+        let next_key = self.active_markup_buffer_key();
+        let prev_key = self.drawer_cache.markup_buffer_key;
+        if prev_key == next_key {
+            return;
+        }
+        let stashed = StageMarkup {
             strokes: mem::take(&mut self.strokes),
             undone_strokes: mem::take(&mut self.undone_strokes),
             pins: mem::take(&mut self.pins),
             recordings: mem::take(&mut self.recordings),
+            history: mem::take(&mut self.drawer_cache.markup_history),
+            undone: mem::take(&mut self.drawer_cache.markup_undone),
+        };
+        if stashed.is_empty() {
+            self.drawer_cache.markup_buffers.retain(|(k, _)| *k != prev_key);
+        } else if let Some((_, slot)) = self.drawer_cache.markup_buffers.iter_mut().find(|(k, _)| *k == prev_key) {
+            *slot = stashed;
+        } else {
+            self.drawer_cache.markup_buffers.push((prev_key, stashed));
+        }
+
+        self.drawer_cache.markup_buffer_key = next_key;
+        let restored = if let Some(pos) = self.drawer_cache.markup_buffers.iter().position(|(k, _)| *k == next_key) {
+            self.drawer_cache.markup_buffers.swap_remove(pos).1
+        } else {
+            StageMarkup::default()
+        };
+        self.strokes = restored.strokes;
+        self.undone_strokes = restored.undone_strokes;
+        self.pins = restored.pins;
+        self.recordings = restored.recordings;
+        self.drawer_cache.markup_history = restored.history;
+        self.drawer_cache.markup_undone = restored.undone;
+        self.pen_preview.clear();
+        self.tool = ToolMode::None;
+        self.xray_leave();
+    }
+
+    /// Captures unsent prompt text and `MD` preview toggle for `key` (viewport markup is isolated per `(agent, stage)`).
+    pub fn stash_composer_draft_for(&mut self, key: ComposerDraftKey) {
+        let draft = ComposerDraft {
+            text: Str::copy_str(self.state.draft()),
+            strokes: Vec::new(),
+            undone_strokes: Vec::new(),
+            pins: Vec::new(),
+            recordings: Vec::new(),
             md_preview: !self.markdown_raw,
         };
         if draft.is_empty() {
@@ -114,7 +178,7 @@ impl Desk {
         }
     }
 
-    /// Loads any stashed unsent composer state for `key`, or resets the composer to a clean empty draft.
+    /// Loads any stashed unsent composer state for `key` and synchronizes the per-`(agent, stage)` markup buffer.
     pub fn restore_composer_draft_for(&mut self, key: ComposerDraftKey) {
         let restored =
             if let Some(pos) = self.drawer_cache.composer_drafts.iter().position(|(existing, _)| *existing == key) {
@@ -123,13 +187,7 @@ impl Desk {
                 ComposerDraft::default()
             };
         self.state.type_line(String::from(restored.text.as_str()));
-        self.strokes = restored.strokes;
-        self.undone_strokes = restored.undone_strokes;
-        self.pins = restored.pins;
-        self.recordings = restored.recordings;
-        self.pen_preview.clear();
-        self.tool = ToolMode::None;
-        self.xray_leave();
+        self.sync_active_markup_buffer();
         self.markdown_raw = !restored.md_preview;
         self.draft_doc = if self.markdown_raw {
             Document::default()
@@ -148,39 +206,27 @@ impl Desk {
                 *existing = to;
             }
         }
+        if self.drawer_cache.markup_buffer_key.agent == from.agent {
+            self.drawer_cache.markup_buffer_key.agent = to.agent;
+        }
+        for (existing, _) in &mut self.drawer_cache.markup_buffers {
+            if existing.agent == from.agent {
+                existing.agent = to.agent;
+            }
+        }
     }
 
     /// Drops any stashed unsent composer draft belonging to a closed draft tab.
     pub fn discard_composer_draft(&mut self, agent: ActiveAgent) {
         self.drawer_cache.composer_drafts.retain(|(key, _)| key.agent != agent);
+        self.drawer_cache.markup_buffers.retain(|(key, _)| key.agent != agent);
     }
 
-    /// Formats outbound request prose for the agent without cluttering the user's visible chat bubble.
+    /// Returns the user's outbound prompt text directly without injecting project-folder or stage-driven instructions.
+    /// Projects are strictly UI organization; agent system prompts come strictly from each agent's own archetype card.
     #[must_use]
     pub fn outbound_request_text(&self, prompt: &Str) -> Str {
-        if self.is_on_void() {
-            text!(
-                "[Active project: Void (Bloomery Studio shell & home canvas). Route Studio application changes through Void's Patch Queue.]\n\n{}",
-                prompt.as_str()
-            )
-        } else if self.active_stage_is_blank() {
-            let stage_id = self.active_stage_id();
-            let stage_title = self.active_stage_title();
-            let project_num = stage_id.project().map_or(1, ProjectId::number);
-            let pin_label = stage_id.pin_label().unwrap_or_else(|| Str::from_static("project-1"));
-            text!(
-                "[Active project: \"{stage_title}\" (project_id: `{project_num}`, mono-repo workspace). If the user asks to build a new runnable app/stage:\n\
-                 1. Call `describe_sabi_base` first: it lists every pre-packed crate (UI, Lattice, Render, Ichor, Audio, Data, Math) with its `Cargo.toml` line. Do not search the repo for crates.\n\
-                 2. Create `crates/aethereal-chassis-bloomery/guests/<slug>/` with `Cargo.toml` and `src/lib.rs`, as in `guests/pong/`.\n\
-                 3. Screen: annotate `MyScreen` with `#[aethereal_bloomery_stage::stage(label = \"My App\")]` (adding `input = FramedBlob<MyType>` or `bundle = \"my.bundle\"` for file-backed stages) and `#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen, aethereal_bloomery_stage::stage))]`, implementing `Stage` (`title`, plus optional `summary`, `actions`, `paused`, `active`, `tick`, and hooks). Call `stage::begin(&screen, turn)?` in `begin` and `stage::publish(self, turn)?` when state changes. Never hardcode `STAGE_ID` or `ProjectId`: the host assigns them.\n\
-                 4. Export: `#[cfg(aethereal_guest)] aethereal_bloomery_stage::stages!(MyScreen; helpers: HelperA, HelperB);` writes both `aethereal.declared` and `bloomery.stages`.\n\
-                 5. Build and queue with one `submit_patch`, `pin: {{ name: \"{pin_label}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`.\n\
-                 Optional: implement `Tooling` and send `OfferStageTools {{ tools, worker }}` to `path::<StageBus>(()).protocol::<StageGuest>()` from `begin` and `upgrade` for live tools in this chat (`list_stage_tools`, `call_stage_tool`).]\n\n{}",
-                prompt.as_str()
-            )
-        } else {
-            prompt.clone()
-        }
+        prompt.clone()
     }
 
     #[must_use]
@@ -280,7 +326,7 @@ impl Desk {
 
     #[must_use]
     pub fn can_undo_stroke(&self) -> bool {
-        !self.strokes.is_empty()
+        !self.strokes.is_empty() || !self.pins.is_empty()
     }
 
     #[must_use]
@@ -638,18 +684,76 @@ impl Desk {
         styles::bloom_prose(self.theme)
     }
 
+    /// Pops the most recent viewport mark (stroke OR pin) in true chronological LIFO order.
     pub fn undo_stroke(&mut self) {
         if self.pen_preview.finish().is_some() {
             return;
         }
+        while let Some(entry) = self.drawer_cache.markup_history.pop() {
+            match entry {
+                MarkupHistoryEntry::Stroke => {
+                    if let Some(last) = self.strokes.pop() {
+                        self.undone_strokes.push(last.clone());
+                        self.drawer_cache.markup_undone.push(MarkupUndoEntry::Stroke(last));
+                        return;
+                    }
+                }
+                MarkupHistoryEntry::Pin(pin_id) => {
+                    if let Some(pos) = self.pins.iter().position(|held| held.pin.id == pin_id) {
+                        let removed = self.pins.remove(pos);
+                        let still_has_label = self.pins.iter().any(|held| held.pin.label == removed.pin.label);
+                        let cleaned = if still_has_label {
+                            strip_one_token_from_draft(self.state.draft(), removed.pin.label.as_str())
+                        } else {
+                            strip_token_from_draft(self.state.draft(), removed.pin.label.as_str())
+                        };
+                        self.state.type_line(cleaned);
+                        self.sync_draft_doc();
+                        self.drawer_cache.markup_undone.push(MarkupUndoEntry::Pin(Box::new(removed)));
+                        return;
+                    }
+                }
+            }
+        }
         if let Some(last) = self.strokes.pop() {
-            self.undone_strokes.push(last);
+            self.undone_strokes.push(last.clone());
+            self.drawer_cache.markup_undone.push(MarkupUndoEntry::Stroke(last));
+        } else if let Some(removed) = self.pins.pop() {
+            let still_has_label = self.pins.iter().any(|held| held.pin.label == removed.pin.label);
+            let cleaned = if still_has_label {
+                strip_one_token_from_draft(self.state.draft(), removed.pin.label.as_str())
+            } else {
+                strip_token_from_draft(self.state.draft(), removed.pin.label.as_str())
+            };
+            self.state.type_line(cleaned);
+            self.sync_draft_doc();
+            self.drawer_cache.markup_undone.push(MarkupUndoEntry::Pin(Box::new(removed)));
         }
     }
 
+    /// Restores the most recently undone viewport mark (stroke OR pin) in true LIFO order.
     pub fn redo_stroke(&mut self) {
+        if let Some(entry) = self.drawer_cache.markup_undone.pop() {
+            match entry {
+                MarkupUndoEntry::Stroke(stroke) => {
+                    self.strokes.push(stroke);
+                    let _ = self.undone_strokes.pop();
+                    self.drawer_cache.markup_history.push(MarkupHistoryEntry::Stroke);
+                }
+                MarkupUndoEntry::Pin(held) => {
+                    let pin_id = held.pin.id;
+                    let next = crate::pins::append_pin_token_to_draft(self.state.draft(), held.pin.label.as_str());
+                    self.pins.push(*held);
+                    self.state.type_line(next);
+                    self.sync_draft_doc();
+                    self.drawer_cache.markup_history.push(MarkupHistoryEntry::Pin(pin_id));
+                }
+            }
+            return;
+        }
         if let Some(stroke) = self.undone_strokes.pop() {
             self.strokes.push(stroke);
+            self.drawer_cache.markup_history.push(MarkupHistoryEntry::Stroke);
         }
     }
 
@@ -657,12 +761,14 @@ impl Desk {
         self.ui.focus(&DeskNode::composer(ComposerNode::Prompt).path());
     }
 
-    /// Clears active markup strokes, pins, recorded sequences, and drag preview once submitted or captured.
+    /// Clears active markup strokes, pins, recorded sequences, undo history, and drag preview once submitted or captured.
     pub fn clear_submitted_markup(&mut self) {
         self.strokes.clear();
         self.pins.clear();
         self.recordings.clear();
         self.undone_strokes.clear();
+        self.drawer_cache.markup_history.clear();
+        self.drawer_cache.markup_undone.clear();
         self.pen_preview.clear();
     }
 
@@ -735,7 +841,8 @@ impl Desk {
     }
 
     pub fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
-        let trimmed = self.state.draft().trim();
+        let trimmed_owned = Str::copy_str(self.state.draft().trim());
+        let trimmed = trimmed_owned.as_str();
         if trimmed.eq_ignore_ascii_case("/compact") {
             self.state.type_line(String::new());
             self.draft_doc = Document::default();
@@ -793,32 +900,77 @@ impl Desk {
         let action_arg = trimmed.strip_prefix("/state ").or_else(|| trimmed.strip_prefix("/action "));
         if let Some(rest) = action_arg {
             let query = rest.trim();
-            if !query.is_empty() {
-                if let StageId::Project(project) = self.active_stage_id() {
-                    let matched = self.active_stage_state().and_then(|state| {
-                        state.actions.iter().find(|item| {
-                            item.id.as_str().eq_ignore_ascii_case(query)
-                                || item.label.as_str().eq_ignore_ascii_case(query)
-                        })
-                    });
-                    let (action_id, display_label) = matched.map_or_else(
-                        || (Str::copy_str(query), Str::copy_str(query)),
-                        |item| (item.id.clone(), item.label.clone()),
-                    );
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.state.type_line(String::new());
+            self.draft_doc = Document::default();
+            self.chat_open = true;
+            if query.is_empty() {
+                self.thread.notice(Str::from_static("Pass an action name (for example `/action reset`)."), now_secs);
+                return Ok(true);
+            }
+            if let StageLens::StageTab(tab_id) = self.active_lens {
+                let matched = self.active_standalone_stage_tab().and_then(|tab| {
+                    tab.actions.iter().find(|item| {
+                        item.id.as_str().eq_ignore_ascii_case(query) || item.label.as_str().eq_ignore_ascii_case(query)
+                    })
+                });
+                if let Some(item) = matched {
+                    let action_id = item.id.clone();
+                    let display_label = item.label.clone();
+                    self.send_stage_command(
+                        &StageBusCommand::Viewer(aethereal_bloomery_stage::StageViewerAction::ControlStageTab {
+                            pane: aethereal_bloomery_stage::PaneId::PRIMARY,
+                            tab_id,
+                            control: aethereal_bloomery_stage::StageControl::TriggerAction(action_id),
+                        }),
+                        turn,
+                    )?;
+                    self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
+                } else {
+                    self.thread.notice(text!("No stage action `{query}` is declared on the active stage."), now_secs);
+                }
+                return Ok(true);
+            }
+            if let StageId::Project(project) = self.active_stage_id() {
+                let matched = self.active_stage_state().and_then(|state| {
+                    state.actions.iter().find(|item| {
+                        item.id.as_str().eq_ignore_ascii_case(query) || item.label.as_str().eq_ignore_ascii_case(query)
+                    })
+                });
+                if let Some(item) = matched {
+                    let action_id = item.id.clone();
+                    let display_label = item.label.clone();
                     self.send_stage_command(
                         &StageBusCommand::TriggerAction { stage: project, action: action_id },
                         turn,
                     )?;
-                    self.state.type_line(String::new());
-                    self.draft_doc = Document::default();
-                    let now_secs = turn.wall_time().secs();
-                    self.wall_now_secs = now_secs;
                     self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
-                    return Ok(true);
+                } else {
+                    self.thread.notice(text!("No stage action `{query}` is declared on the active stage."), now_secs);
                 }
+                return Ok(true);
             }
+            self.thread.notice(Str::from_static("No active stage is open to receive stage actions."), now_secs);
+            return Ok(true);
         }
-        self.try_direct_agent_tool_slash_command(turn)
+        if self.try_direct_agent_tool_slash_command(turn)? {
+            return Ok(true);
+        }
+        if trimmed.starts_with('/') && self.expand_optimize_command(trimmed).is_none() {
+            let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed).to_owned();
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.state.type_line(String::new());
+            self.draft_doc = Document::default();
+            self.chat_open = true;
+            self.thread.notice(
+                text!("Unknown command `{cmd}`. Available commands: `/compact`, `/hibernate` (or any live tool offered by the selected agent)."),
+                now_secs,
+            );
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Pops and dispatches the front queued outbound message once an active turn settles naturally.

@@ -114,6 +114,7 @@ pub struct AgentSummary {
     pub created_at_seq: Seq,
     pub updated_at_seq: Seq,
     pub detail: Str,
+    pub system_prompt: Str,
 }
 
 /// Full detail snapshot for one agent, including its generation history, linked patches, and append-only timeline.

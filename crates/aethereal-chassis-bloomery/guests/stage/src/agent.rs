@@ -127,6 +127,8 @@ pub enum StageAgentAction {
         model: Str,
         thought_level: StageThoughtLevel,
         initial_prompt: Option<Str>,
+        /// Archetype / `#[agent(prompt = "...")]` system prompt for this agent (never derived from project folder).
+        system_prompt: Str,
     },
     Rename {
         agent_id: AgentId,

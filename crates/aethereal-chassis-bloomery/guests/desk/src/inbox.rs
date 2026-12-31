@@ -169,11 +169,25 @@ impl Desk {
         id
     }
 
-    /// Total unread count combining live pending patches and unread typed inbox alerts.
+    /// Total unread count across the unified `HumanInbox` (live pending patches + colony patches + unread alerts),
+    /// matching both the side-panel `Inbox` tab and Center `InboxStage`.
     #[must_use]
     pub fn inbox_unread_count(&self) -> usize {
         let alerts = self.drawer_cache.inbox.entries.iter().filter(|e| !e.resolved && e.unread).count();
-        self.stage_hub.patches.len() + alerts
+        self.unified_patch_count() + alerts
+    }
+
+    /// Count of deduplicated pending patches across `stage_hub.patches` and `stage_hub.colony.patches`.
+    #[must_use]
+    pub fn unified_patch_count(&self) -> usize {
+        let mut count = self.stage_hub.patches.len();
+        for colony_patch in &self.stage_hub.colony.patches {
+            let pid = colony_patch.patch.patch_id.raw();
+            if !self.stage_hub.patches.iter().any(|p| p.id == pid) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     #[must_use]
@@ -352,8 +366,13 @@ impl Desk {
     /// Opens a typed `Patch` in the deployed `PatchStage` (`Input = Patch`, Bloomery ADR-0006 §2.3).
     pub fn open_patch_stage(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         self.close_popovers();
+        let project = self.active_stage_id();
         self.send_stage_command(
-            &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage { pane: PaneId::PRIMARY, patch_id: id }),
+            &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage {
+                pane: PaneId::PRIMARY,
+                project,
+                patch_id: id,
+            }),
             turn,
         )?;
         self.sync_stage_rect(turn)
@@ -369,7 +388,8 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    /// Opens `Human`'s programmable mailbox actor source (`human.rs`) (Bloomery ADR-0006 §2.1).
+    /// Opens the real `Human` mailbox actor source file (`human_source_path`) from the repository tree (loading
+    /// `BranchView` automatically if the Files tab has not been opened yet — never substituting a fake stub).
     pub fn open_human_code(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let path = if self.stage_hub.colony.human_source_path.is_empty() {
             Str::from_static("human.rs")
@@ -379,19 +399,22 @@ impl Desk {
         if self.active_file_branch_root().is_some() {
             self.open_file_path_at_line(path, None, turn)?;
         } else {
-            let branch = self.file_branch.clone();
+            let branch = if self.file_branch.is_empty() {
+                Str::from_static("engine/main")
+            } else {
+                self.file_branch.clone()
+            };
+            self.file_status = text!("Loading {}…", path.as_str());
             self.open_file_tab_with_lines(
                 branch,
-                path,
-                vec![
-                    Str::from_static("//! Built-in programmable `Human` actor (`Recipient::Human`)."),
-                    Str::from_static(r#"#[aethereal_bloomery_agent::agent(label = "Human", bundle = false)]"#),
-                    Str::from_static("impl HumanActor {}"),
-                ],
+                path.clone(),
+                Vec::new(),
                 None,
-                crate::OpenFileDiffMode::default(),
+                crate::desk_state::OpenFileDiffMode::File,
                 turn,
             )?;
+            self.drawer_cache.pending_open_file = Some((path, None));
+            self.request_file_browser_root(turn)?;
         }
         self.sync_stage_rect(turn)
     }
@@ -414,8 +437,9 @@ impl Desk {
             .any(|stage| stage.input == StageInputKind::BlobKind(<HumanInbox as Kind>::KEY));
         if has_deployed_inbox {
             self.close_popovers();
+            let project = self.active_stage_id();
             self.send_stage_command(
-                &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY }),
+                &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY, project }),
                 turn,
             )?;
             return self.sync_stage_rect(turn);

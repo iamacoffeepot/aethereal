@@ -1244,9 +1244,18 @@ impl AgentBridge {
                 }
             }
             StageColonyAction::PromoteCodeBranch { agent_id, summary, diff_text, diff_blob, build_ids } => {
+                if diff_text.as_str().trim().is_empty() {
+                    return Ok(());
+                }
                 if let Ok(plan) = plan_code_promotion(&self.roster, agent_id, None) {
                     let target = plan.target.clone();
                     let source_branch = plan.source_branch.clone();
+                    let already_pending = self.patches.iter().any(|existing| {
+                        existing.patch.author == agent_id && existing.patch.source_branch == source_branch
+                    });
+                    if already_pending {
+                        return Ok(());
+                    }
                     if complete_code_promotion(&mut self.roster, agent_id).is_ok() {
                         if matches!(target, PromotionTarget::HumanInboxEngineMain) {
                             let patch_id = self.alloc_patch_id();
@@ -1290,11 +1299,17 @@ impl AgentBridge {
                 }
             }
             StageColonyAction::HotSwapCodeBranch { agent_id } => {
+                let mut changed = false;
                 if let Some(record) = self.roster.get_mut(agent_id) {
-                    record.status = AgentStatus::Reflex;
-                    record.status_detail = Str::from_static("hot-swapped codeBranch");
+                    if record.code_branch.is_some() {
+                        record.status = AgentStatus::Reflex;
+                        record.status_detail = Str::from_static("hot-swapped codeBranch");
+                        changed = true;
+                    }
                 }
-                self.publish_colony_snapshot(turn)?;
+                if changed {
+                    self.publish_colony_snapshot(turn)?;
+                }
             }
             StageColonyAction::SendHumanMail { target, body } => {
                 self.circuit_breaker.record_human_input();

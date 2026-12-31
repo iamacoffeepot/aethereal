@@ -262,6 +262,7 @@ fn open_scoped_agent_session(
                     thought_level: AgentThoughtLevel::ProviderDefault,
                 },
                 initial_prompt: None,
+                system_prompt: Str::empty(),
             },
             Cause::Seed,
         )

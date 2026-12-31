@@ -122,7 +122,16 @@ impl Desk {
         if let Some(existing_id) =
             self.drawer_cache.project_open_files.find_existing(project, branch.as_str(), full_path.as_str(), false)
         {
-            return self.focus_existing_file_tab(existing_id, target_line, turn);
+            let has_loaded_lines = self
+                .drawer_cache
+                .project_open_files
+                .tabs_for_project(project)
+                .iter()
+                .find(|tab| tab.id == existing_id)
+                .is_some_and(|tab| !tab.lines.is_empty());
+            if has_loaded_lines {
+                return self.focus_existing_file_tab(existing_id, target_line, turn);
+            }
         }
 
         if let Some(blob) = self.find_cached_blob_for_path(full_path.as_str()) {
@@ -804,6 +813,9 @@ impl Desk {
             {
                 self.request_project_search(turn)?;
             }
+            if let Some((pending_path, pending_line)) = self.drawer_cache.pending_open_file.take() {
+                self.open_file_path_at_line(pending_path, pending_line, turn)?;
+            }
             return Ok(());
         }
 
@@ -815,6 +827,14 @@ impl Desk {
         };
         let head =
             preferred.as_ref().and_then(|name| snapshot.heads.iter().find(|item| item.head.as_str() == name.as_str()));
+        let head = head.or_else(|| {
+            self.drawer_cache.pending_open_file.as_ref().and_then(|_| {
+                snapshot
+                    .get(MAIN_SOURCE.symbol())
+                    .or_else(|| snapshot.get(DEPLOYED_SOURCE.symbol()))
+                    .or_else(|| snapshot.heads.first())
+            })
+        });
         let Some(head) = head else {
             self.file_branch = Str::empty();
             self.file_dir_stack.clear();
@@ -834,6 +854,9 @@ impl Desk {
         self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
         if self.files_panel_mode == FilesPanelMode::Search && !self.project_search_query.as_str().trim().is_empty() {
             self.request_project_search(turn)?;
+        }
+        if let Some((pending_path, pending_line)) = self.drawer_cache.pending_open_file.take() {
+            self.open_file_path_at_line(pending_path, pending_line, turn)?;
         }
         Ok(())
     }

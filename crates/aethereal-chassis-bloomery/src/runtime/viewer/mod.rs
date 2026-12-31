@@ -356,6 +356,7 @@ enum StandaloneStagePhase {
 struct StandaloneStageRecord {
     tab_id: StageTabId,
     pane: PaneId,
+    project: StageId,
     tab_kind: StageTabKind,
     actor_kind: KindName,
     pin_name: PinName,
@@ -894,6 +895,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     fn open_standalone_stage(
         &mut self,
         pane: PaneId,
+        project: StageId,
         actor_kind: KindName,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -915,6 +917,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.stage_tabs.push(StandaloneStageRecord {
             tab_id,
             pane,
+            project,
             tab_kind: StageTabKind::Standalone,
             actor_kind: actor_kind.clone(),
             pin_name: pin_name.clone(),
@@ -938,13 +941,18 @@ impl<D: DefaultPins> ViewerBridge<D> {
     fn open_typed_stage_tab(
         &mut self,
         pane: PaneId,
+        project: StageId,
         tab_kind: StageTabKind,
         input_key: aethereal_data::KindKey,
         title_override: Option<Str>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if let Some(existing_id) =
-            self.state.stage_tabs.iter().find(|tab| tab.pane == pane && tab.tab_kind == tab_kind).map(|tab| tab.tab_id)
+        if let Some(existing_id) = self
+            .state
+            .stage_tabs
+            .iter()
+            .find(|tab| tab.pane == pane && tab.project == project && tab.tab_kind == tab_kind)
+            .map(|tab| tab.tab_id)
         {
             self.select_standalone_stage_tab(pane, existing_id, turn)?;
             self.hydrate_stage_tab(existing_id, turn)?;
@@ -966,6 +974,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.stage_tabs.push(StandaloneStageRecord {
             tab_id,
             pane,
+            project,
             tab_kind,
             actor_kind: manifest.actor_kind.clone(),
             pin_name: pin_name.clone(),
@@ -986,7 +995,13 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.publish_snapshot(turn)
     }
 
-    fn open_patch_stage(&mut self, pane: PaneId, patch_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn open_patch_stage(
+        &mut self,
+        pane: PaneId,
+        project: StageId,
+        patch_id: u64,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let title = self
             .state
             .cached_patches
@@ -994,17 +1009,45 @@ impl<D: DefaultPins> ViewerBridge<D> {
             .map(|payload| payload.patch.summary.clone())
             .filter(|s| !s.is_empty())
             .or_else(|| Some(aethereal_data::text!("Patch #{patch_id}")));
-        self.open_typed_stage_tab(pane, StageTabKind::Patch(patch_id), <Patch as Kind>::KEY, title, turn)
+        self.open_typed_stage_tab(pane, project, StageTabKind::Patch(patch_id), <Patch as Kind>::KEY, title, turn)
     }
 
-    fn open_inbox_stage(&mut self, pane: PaneId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn open_inbox_stage(&mut self, pane: PaneId, project: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.open_typed_stage_tab(
             pane,
+            project,
             StageTabKind::Inbox,
             <HumanInbox as Kind>::KEY,
             Some(Str::from_static("Inbox")),
             turn,
         )
+    }
+
+    fn move_stage_tab(&mut self, tab_id: StageTabId, project: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
+            record.project = project;
+            self.publish_snapshot(turn)?;
+        }
+        Ok(())
+    }
+
+    fn close_project_stage_tabs(
+        &mut self,
+        pane: PaneId,
+        project: StageId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let to_close: Vec<StageTabId> = self
+            .state
+            .stage_tabs
+            .iter()
+            .filter(|rec| rec.pane == pane && rec.project == project)
+            .map(|rec| rec.tab_id)
+            .collect();
+        for tab_id in to_close {
+            self.close_standalone_stage_tab(pane, tab_id, turn)?;
+        }
+        Ok(())
     }
 
     fn hydrate_stage_tab(&self, tab_id: StageTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1268,14 +1311,20 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 self.suspend_active_stage_tab(pane, turn)?;
                 self.publish_snapshot(turn)?;
             }
-            StageViewerAction::OpenStage { pane, actor_kind } => {
-                self.open_standalone_stage(pane, actor_kind, turn)?;
+            StageViewerAction::OpenStage { pane, project, actor_kind } => {
+                self.open_standalone_stage(pane, project, actor_kind, turn)?;
             }
-            StageViewerAction::OpenPatchStage { pane, patch_id } => {
-                self.open_patch_stage(pane, patch_id, turn)?;
+            StageViewerAction::OpenPatchStage { pane, project, patch_id } => {
+                self.open_patch_stage(pane, project, patch_id, turn)?;
             }
-            StageViewerAction::OpenInboxStage { pane } => {
-                self.open_inbox_stage(pane, turn)?;
+            StageViewerAction::OpenInboxStage { pane, project } => {
+                self.open_inbox_stage(pane, project, turn)?;
+            }
+            StageViewerAction::MoveStageTab { tab_id, project } => {
+                self.move_stage_tab(tab_id, project, turn)?;
+            }
+            StageViewerAction::CloseProjectStageTabs { pane, project } => {
+                self.close_project_stage_tabs(pane, project, turn)?;
             }
             StageViewerAction::SelectStageTab { pane, tab_id } => {
                 self.select_standalone_stage_tab(pane, tab_id, turn)?;
@@ -1412,6 +1461,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             .map(|rec| OpenStageTab {
                 tab_id: rec.tab_id,
                 pane: rec.pane,
+                project: rec.project,
                 tab_kind: rec.tab_kind,
                 actor_kind: rec.actor_kind.clone(),
                 pin_name: rec.pin_name.clone(),
@@ -1748,14 +1798,38 @@ impl<D: DefaultPins> ViewerBridge<D> {
     fn on_patch_action(&mut self, action: PatchAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match action {
             PatchAction::Apply(apply) => {
-                turn.to(path::<StageBus>(())).send(&StageBusCommand::CompletePatch(apply.patch_id.raw()))?;
+                let raw_id = apply.patch_id.raw();
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::CompletePatch(raw_id))?;
                 turn.to(path::<StageBus>(()))
                     .send(&StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: apply.patch_id }))?;
+                self.state.cached_patches.remove(&raw_id);
+                let tabs: Vec<(PaneId, StageTabId)> = self
+                    .state
+                    .stage_tabs
+                    .iter()
+                    .filter(|tab| tab.tab_kind == StageTabKind::Patch(raw_id))
+                    .map(|tab| (tab.pane, tab.tab_id))
+                    .collect();
+                for (pane, tab_id) in tabs {
+                    self.close_standalone_stage_tab(pane, tab_id, turn)?;
+                }
             }
             PatchAction::Dismiss(dismiss) => {
-                turn.to(path::<StageBus>(())).send(&StageBusCommand::DiscardPatch(dismiss.patch_id.raw()))?;
+                let raw_id = dismiss.patch_id.raw();
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::DiscardPatch(raw_id))?;
                 turn.to(path::<StageBus>(()))
                     .send(&StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: dismiss.patch_id }))?;
+                self.state.cached_patches.remove(&raw_id);
+                let tabs: Vec<(PaneId, StageTabId)> = self
+                    .state
+                    .stage_tabs
+                    .iter()
+                    .filter(|tab| tab.tab_kind == StageTabKind::Patch(raw_id))
+                    .map(|tab| (tab.pane, tab.tab_id))
+                    .collect();
+                for (pane, tab_id) in tabs {
+                    self.close_standalone_stage_tab(pane, tab_id, turn)?;
+                }
             }
             PatchAction::OpenChat(open_chat) => {
                 turn.to(path::<StageBus>(())).send(&StageBusCommand::ColonyDirective(
@@ -1795,7 +1869,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         })
                         .or_else(|| self.state.cached_patches.keys().next().copied());
                     if let Some(patch_id) = matched_patch_id {
-                        self.open_patch_stage(PaneId::PRIMARY, patch_id, turn)?;
+                        let project = self.state.active_stage;
+                        self.open_patch_stage(PaneId::PRIMARY, project, patch_id, turn)?;
                     }
                 } else if open.kind == InboxEntryKind::CompileError {
                     if let Recipient::Agent(agent_id) = open.sender {

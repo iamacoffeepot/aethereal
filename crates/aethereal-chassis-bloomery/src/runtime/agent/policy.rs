@@ -14,7 +14,7 @@ pub const DEFAULT_COMPACT_AFTER_TOKENS: u64 = 120_000;
 pub const DEFAULT_IDLE_HIBERNATE_SECONDS: u64 = 300;
 
 /// Default maximum consecutive autonomous agent-to-agent hops allowed without human input (Bloomery ADR-0005 §2.7).
-pub const DEFAULT_MAX_AUTONOMOUS_HOPS: u32 = 12;
+pub const DEFAULT_MAX_AUTONOMOUS_HOPS: u32 = 16;
 
 /// Typed `(provider, model)` key for per-model compaction and idle prompt-cache TTL overrides (ADR-0005 §2.5).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]

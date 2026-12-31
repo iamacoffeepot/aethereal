@@ -187,8 +187,11 @@ impl Desk {
 
     /// Holds `held`, appends its token cleanly at the end of the draft without splitting existing tokens, and focuses.
     fn hold(&mut self, held: HeldPin) {
+        let pin_id = held.pin.id;
         let next = append_pin_token_to_draft(self.state.draft(), held.pin.label.as_str());
         self.pins.push(held);
+        self.drawer_cache.markup_history.push(crate::MarkupHistoryEntry::Pin(pin_id));
+        self.drawer_cache.markup_undone.clear();
         self.state.type_line(next);
         self.sync_draft_doc();
         self.tool = super::ToolMode::None;

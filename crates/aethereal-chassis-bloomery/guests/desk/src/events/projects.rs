@@ -186,6 +186,7 @@ impl Desk {
         let Some(project) = stage_id.project() else {
             return Ok(());
         };
+        self.drawer_cache.colony.confirm_delete_archived_project = None;
         self.set_project_roster(project, ProjectRosterState::Deleted, turn)?;
         if self.drawer_cache.archive_undo.project() == Some(project) {
             self.drawer_cache.archive_undo.clear();
@@ -194,6 +195,41 @@ impl Desk {
         if !self.has_archived_projects() {
             self.archived_section_open = false;
         }
+        Ok(())
+    }
+
+    /// Arms 2-step confirmation before permanently removing an archived project from the Archive footer.
+    pub fn request_delete_archived_project(&mut self, index: u64) {
+        if let Some(project) = self.project_entry_id(index).and_then(StageId::project) {
+            self.drawer_cache.colony.confirm_delete_archived_project = Some(project);
+        }
+    }
+
+    /// Cancels a pending 2-step archive project deletion confirmation.
+    pub fn cancel_delete_archived_project(&mut self) {
+        self.drawer_cache.colony.confirm_delete_archived_project = None;
+    }
+
+    /// Cancels inline project rename; if the project was freshly created and unconfirmed, removes the placeholder.
+    pub fn cancel_project_rename(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let state = mem::take(&mut self.drawer_cache.project_rename);
+        let ProjectRenameState::Editing { stage, is_new_project, .. } = state else {
+            return Ok(());
+        };
+        if is_new_project {
+            self.set_project_roster(stage, ProjectRosterState::Deleted, turn)?;
+            self.stage_hub.stages.retain(|item| item.id != StageId::Project(stage));
+            if self.active_stage_id() == StageId::Project(stage) {
+                let fallback = self
+                    .all_project_entries()
+                    .into_iter()
+                    .map(|(id, _, _)| id)
+                    .find(|&id| !self.is_stage_archived(id) && !self.is_stage_deleted(id))
+                    .unwrap_or(StageId::Void);
+                self.select_stage(fallback, turn)?;
+            }
+        }
+        self.settle_focus();
         Ok(())
     }
 
@@ -213,12 +249,16 @@ impl Desk {
         if let Some(stage_id) = self.project_entry_id(index) {
             self.ensure_project_expanded(stage_id);
         }
-        self.start_project_rename(index);
+        self.start_project_rename_with_flag(index, true);
         true
     }
 
     /// Starts in-place renaming directly on the project row with a clean empty draft showing the old title as placeholder.
     pub fn start_project_rename(&mut self, index: u64) {
+        self.start_project_rename_with_flag(index, false);
+    }
+
+    fn start_project_rename_with_flag(&mut self, index: u64, is_new_project: bool) {
         let Ok(idx) = usize::try_from(index) else {
             return;
         };
@@ -228,7 +268,8 @@ impl Desk {
         let Some(stage) = stage_id.project() else {
             return;
         };
-        self.drawer_cache.project_rename = ProjectRenameState::Editing { stage, original: title, draft: Str::empty() };
+        self.drawer_cache.project_rename =
+            ProjectRenameState::Editing { stage, original: title, draft: Str::empty(), is_new_project };
         let input_path =
             DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectRenameInput(ItemKey::from(index))).path();
         self.ui.focus(&input_path);

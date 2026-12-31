@@ -310,36 +310,22 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         );
 
         let items = state.active_project_items();
-        assert_eq!(items[0].title.as_str(), "General", "Void retired in favor of General group");
-        assert!(items[0].is_general);
+        assert_eq!(items[0].title.as_str(), "Pong", "no default General/Void project row");
+        assert!(items.iter().all(|item| !item.is_general), "built-in General row is retired");
+        assert!(
+            state.top_level_agent_tree_items().iter().any(|item| item.title.as_str() == "Watchdog"),
+            "ungrouped top-level agents appear cleanly outside any project folder"
+        );
     }
 
     // 2. Collapsed attention bubbling: Error > NeedsYou > Thinking.
     let project_1_disclosure = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    let general_disclosure = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0));
-
-    // Collapse General (which contains Watchdog in Error state) -> bubbles Error onto General row!
-    click(&mut harness, &general_disclosure)?;
-    run(&mut harness, 2);
-    assert_eq!(
-        harness.state(desk)?.collapsed_project_attention(StageId::Void),
-        Some(AttentionLevel::Error),
-        "collapsed General bubbles Watchdog's Error"
-    );
-    click(&mut harness, &general_disclosure)?;
-    run(&mut harness, 2);
 
     // Project 1 starts collapsed -> contains Builder (Thinking) and ShaderLeaf (NeedsYou) -> bubbles NeedsYou!
     assert_eq!(
@@ -359,7 +345,7 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         .key;
     let overseer_disclosure = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(2))
         .child(Segment::Item(ItemKey::new(overseer_key)))
         .child(Segment::Place(0))
@@ -673,6 +659,458 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     assert_eq!(harness.state(desk)?.colony_settings().model_ttl_rules[0].compaction, CompactionThreshold::Percent85);
     assert_eq!(harness.state(desk)?.colony_settings().model_ttl_rules[0].idle_cache_ttl, IdleCacheTtl::Minutes15);
     click_desk_node(&mut harness, desk, DeskNode::settings(SettingsModalNode::SettingsCloseBtn))?;
+
+    Ok(())
+}
+
+#[test]
+fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_open() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::{ChatPaneNode, DeskNode, ProjectsSidebarNode};
+    use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageId};
+    use aethereal_data::Str;
+    use aethereal_ui::ItemKey;
+    use aethereal_window::KeyEvent;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    run(&mut harness, 3);
+
+    // 1. Fresh launch: 0 projects, no General/Void row, no phantom Main agent, calm empty-chat CTA.
+    {
+        let state = harness.state(desk)?;
+        assert!(state.active_project_items().is_empty(), "fresh launch starts with zero default projects");
+        assert!(state.is_projects_tree_empty(), "fresh launch shows empty-tree CTA");
+        assert!(state.active_agent().is_none(), "fresh launch has no phantom Main agent");
+        assert_eq!(state.active_agent_switcher_label().as_str(), "Select agent");
+        assert_eq!(state.empty_state_title_label().as_str(), "Select or create an agent");
+        assert!(
+            state.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsEmptyCta).path()).is_some(),
+            "empty-tree CTA must be laid out on fresh launch"
+        );
+        assert!(
+            state.ui.laid(&DeskNode::chat(ChatPaneNode::EmptyChatCreateAgentBtn).path()).is_some(),
+            "empty-chat Create Agent button must be laid out when no agent is selected"
+        );
+    }
+
+    // 2. Clicking Projects + starts inline rename; pressing Escape cancels and removes the unconfirmed placeholder.
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.active_project_items().len(), 1, "placeholder project appears during rename");
+    super::key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut harness, 3);
+    assert!(
+        harness.state(desk)?.active_project_items().is_empty(),
+        "Escape during initial rename must cancel and remove the unconfirmed placeholder project"
+    );
+
+    // 3. Create a confirmed project, open its per-project + popover, click Stage/Agent tabs -> popover STAYS open!
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Atelier") })?;
+    run(&mut harness, 4);
+    let active_projects = harness.state(desk)?.active_project_items();
+    assert_eq!(active_projects.len(), 1);
+    let first_project_idx = active_projects[0].index;
+    let create_popup =
+        DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectCreatePopup(ItemKey::from(first_project_idx))).path();
+    let create_prefix = create_popup.format_str();
+    click(&mut harness, &create_popup)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.ui.popup_open(&create_popup), "+ popover opens on click");
+
+    // Click Stage tab inside + popover -> MUST stay open!
+    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Stage")?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.ui.popup_open(&create_popup), "clicking Stage tab inside + popover must NOT close it");
+    assert!(harness.state(desk)?.is_project_create_stage_tab());
+
+    // Click Agent tab inside + popover -> MUST stay open!
+    super::viewer::click_button_containing_in(&mut harness, desk, create_prefix.as_str(), "Agent")?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.ui.popup_open(&create_popup), "clicking Agent tab inside + popover must NOT close it");
+    assert!(harness.state(desk)?.is_project_create_agent_tab());
+
+    // Press Escape -> closes popover and clears any transient filters.
+    super::key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.ui.popup_open(&create_popup), "Escape dismisses + popover");
+    assert!(harness.state(desk)?.project_create_archetype_filter_string().is_empty());
+    assert!(harness.state(desk)?.project_create_stage_filter_string().is_empty());
+
+    // 4. Settings -> Agents defaults match highlighted buttons on first open (5m sleep + 16 autonomous turn cap).
+    {
+        let state = harness.state(desk)?;
+        assert!(state.is_hibernation_5m(), "Idle Agent Sleep default 5m must be highlighted on first open");
+        assert!(state.is_colony_turn_cap_16(), "Autonomous Turn Cap default 16 must be highlighted on first open");
+        assert_eq!(state.active_stage_id(), StageId::Project(ProjectId::new(2)));
+    }
+
+    Ok(())
+}
+
+#[test]
+fn stages_stay_in_creating_project_markup_is_isolated_lifo_undo_and_play_resumes() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::{AppStageNode, ComposerNode, DeskNode, StageLens};
+    use aethereal_bloomery_stage::{
+        OpenStageTab, PaneId, ProjectId, StageBus, StageBusCommand, StageId, StageInputKind, StageManifest, StageTabId,
+        StageTabKind, StageViewerSnapshot, StageViewerSync,
+    };
+    use aethereal_data::{KindName, Str};
+    use aethereal_window::{Button, KeyEvent, Pointed, PointerEvent};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let window = crate::tests::window_of(&mut harness)?;
+    run(&mut harness, 3);
+
+    // Create two user projects (`Arcade` = Project 1, `Physics` = Project 2).
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Arcade") })?;
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Physics") })?;
+    run(&mut harness, 4);
+
+    let p1 = StageId::Project(ProjectId::new(1));
+    let p2 = StageId::Project(ProjectId::new(2));
+    let pong_kind = KindName::new("bloomery.pong");
+    let sandbox_kind = KindName::new("bloomery.sandbox");
+
+    // Mount Pong strictly in Project 1 (paused) and Sandbox strictly in Project 2.
+    let viewer_snap = StageViewerSnapshot {
+        revision: 1,
+        stages: vec![
+            StageManifest {
+                actor_kind: pong_kind.clone(),
+                label: Str::from_static("Pong"),
+                input: StageInputKind::Standalone,
+                supports_probe_pin: false,
+                supports_playback: true,
+            },
+            StageManifest {
+                actor_kind: sandbox_kind.clone(),
+                label: Str::from_static("Particle Sandbox"),
+                input: StageInputKind::Standalone,
+                supports_probe_pin: false,
+                supports_playback: true,
+            },
+        ],
+        open_stages: vec![
+            OpenStageTab {
+                tab_id: StageTabId(1),
+                tab_kind: StageTabKind::Standalone,
+                pane: PaneId::PRIMARY,
+                project: p1,
+                actor_kind: pong_kind,
+                pin_name: StageTabId(1).pin_name(),
+                title: Str::from_static("Pong"),
+                summary: Str::from_static("Paused"),
+                actions: Vec::new(),
+                paused: true,
+                tick: 10,
+                active: true,
+                supports_playback: true,
+                fault_notice: None,
+            },
+            OpenStageTab {
+                tab_id: StageTabId(2),
+                tab_kind: StageTabKind::Standalone,
+                pane: PaneId::PRIMARY,
+                project: p2,
+                actor_kind: sandbox_kind,
+                pin_name: StageTabId(2).pin_name(),
+                title: Str::from_static("Particle Sandbox"),
+                summary: Str::from_static("Running"),
+                actions: Vec::new(),
+                paused: false,
+                tick: 5,
+                active: false,
+                supports_playback: true,
+                fault_notice: None,
+            },
+        ],
+        active_stage_tab: Some(StageTabId(1)),
+        ..StageViewerSnapshot::default()
+    };
+    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap })?;
+    run(&mut harness, 4);
+
+    // Select Project 1 -> sees ONLY Pong in Left tree and LensStrip, breadcrumb is `Arcade / Pong`.
+    harness.tell(bus, &StageBusCommand::SelectStage(p1))?;
+    run(&mut harness, 3);
+    super::open_desk_chat(&mut harness)?;
+    {
+        let state = harness.state(desk)?;
+        let tabs = state.open_stage_tab_items();
+        assert_eq!(tabs.len(), 1, "Project 1 LensStrip must show strictly Project 1 stages");
+        assert_eq!(tabs[0].label.as_str(), "Pong");
+        assert_eq!(state.titlebar_breadcrumb_label().as_str(), "Arcade / Pong");
+    }
+
+    // Draw 1 stroke, drop 1 pin, draw 1 more stroke on Project 1's Pong.
+    let canvas_path = DeskNode::MarkupCanvas.path();
+    let draw_stroke = |harness: &mut Harness<Bench>, x0: f32, x1: f32| -> Result<(), Unheard> {
+        click_desk_node(harness, desk, DeskNode::composer(ComposerNode::PenTrigger))?;
+        let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+        harness.tell(
+            desk,
+            &Pointed { window, entry, event: PointerEvent::PointerDown { x: x0, y: 200.0, button: Button::Main } },
+        )?;
+        harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: x1, y: 220.0 } })?;
+        harness.tell(
+            desk,
+            &Pointed {
+                window,
+                entry,
+                event: PointerEvent::PointerUp {
+                    x: x1,
+                    y: 220.0,
+                    button: Button::Main,
+                    over: aethereal_window::Over::Entry {
+                        actor: desk.protocol::<aethereal_window::Hearer>(),
+                        entry,
+                        x: x1,
+                        y: 220.0,
+                    },
+                },
+            },
+        )?;
+        run(harness, 2);
+        Ok(())
+    };
+    draw_stroke(&mut harness, 320.0, 360.0)?;
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::PinBtn))?;
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    super::click_at(&mut harness, entry, 380.0, 240.0)?;
+    run(&mut harness, 2);
+    draw_stroke(&mut harness, 400.0, 440.0)?;
+    assert_eq!(harness.state(desk)?.strokes().len(), 2);
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
+
+    // Switch to Project 2 -> sees ONLY Particle Sandbox and ZERO leaked strokes/pins from Pong!
+    harness.tell(bus, &StageBusCommand::SelectStage(p2))?;
+    run(&mut harness, 3);
+    super::open_desk_chat(&mut harness)?;
+    {
+        let state = harness.state(desk)?;
+        let tabs = state.open_stage_tab_items();
+        assert_eq!(tabs.len(), 1, "Project 2 LensStrip must show strictly Project 2 stages");
+        assert_eq!(tabs[0].label.as_str(), "Particle Sandbox");
+        assert_eq!(state.active_lens(), StageLens::StageTab(StageTabId(2)));
+        assert!(state.strokes().is_empty(), "Pong strokes must NEVER bleed onto Sandbox");
+        assert!(state.picked_pins().is_empty(), "Pong pins must NEVER bleed onto Sandbox");
+    }
+
+    // Switch back to Project 1 -> Pong's 2 strokes + 1 pin are restored; verify true LIFO Undo (stroke2 -> pin -> stroke1)!
+    harness.tell(bus, &StageBusCommand::SelectStage(p1))?;
+    run(&mut harness, 3);
+    super::open_desk_chat(&mut harness)?;
+    assert_eq!(harness.state(desk)?.strokes().len(), 2);
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
+
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::UndoBtn))?;
+    assert_eq!(harness.state(desk)?.strokes().len(), 1, "1st Undo pops stroke 2");
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
+
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::UndoBtn))?;
+    assert_eq!(harness.state(desk)?.strokes().len(), 1);
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 0, "2nd Undo pops pin in true LIFO order");
+
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::UndoBtn))?;
+    assert_eq!(harness.state(desk)?.strokes().len(), 0, "3rd Undo pops stroke 1");
+
+    // Clicking Play on paused Pong enters Play Mode, resumes playback, shows Exit Play pill, and Esc exits cleanly!
+    click_desk_node(&mut harness, desk, DeskNode::app_stage(AppStageNode::AppPlayBtn))?;
+    run(&mut harness, 2);
+    {
+        let state = harness.state(desk)?;
+        assert!(state.is_play_mode_active());
+        assert!(state.ui.laid(&DeskNode::PlayModeExitBtn.path()).is_some(), "Play Mode exposes subtle Exit Play pill");
+    }
+    super::key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_play_mode_active(), "Escape exits Play Mode");
+
+    Ok(())
+}
+
+#[test]
+fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::{
+        ActiveAgent, AgentColonyMeta, AgentPersistence, CodeSourceState, CodeStageNode, ColonyCommand, ComposerNode,
+        DeskNode, EffortLevel, ProjectsSidebarNode, SessionModelChoice,
+    };
+    use aethereal_bloomery_stage::{
+        AgentId, ProjectId, StageAgentPhase, StageAgentScope, StageBus, StageBusCommand, StageQueueSync,
+        StageThoughtLevel,
+    };
+    use aethereal_data::Str;
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 3);
+
+    // Seed two projects and two agents (with ZERO live offered tools).
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Alpha") })?;
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Beta") })?;
+    run(&mut harness, 3);
+
+    let mut a1 = make_agent(1, "Builder", StageAgentScope::Project(ProjectId::new(1)), StageAgentPhase::Idle);
+    a1.model = Str::from_static("claude-sonnet-5-5-medium");
+    a1.thought_level = StageThoughtLevel::Medium;
+    let mut a2 = make_agent(2, "Reviewer", StageAgentScope::Project(ProjectId::new(2)), StageAgentPhase::Idle);
+    a2.model = Str::from_static("claude-opus-4-6");
+    a2.thought_level = StageThoughtLevel::High;
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: vec![a1, a2],
+            available_profiles: vec![Str::from_static("claude"), Str::from_static("gemini")],
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    // Select Agent 1 -> verify offered tools are empty (no fake /status or /check_steering!).
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(AgentId::new(1))))?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.active_agent_offered_tools().is_empty(), "must never fabricate fake offered tools");
+
+    // Verify per-agent model/effort persistence across switching Agent 1 -> Agent 2 -> Agent 1!
+    assert_eq!(
+        harness.state(desk)?.selected_model(),
+        &SessionModelChoice::Explicit(Str::from_static("claude-sonnet-5-5-medium"))
+    );
+    assert_eq!(harness.state(desk)?.effective_effort(), EffortLevel::Med);
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(AgentId::new(2))))?;
+    run(&mut harness, 2);
+    assert_eq!(
+        harness.state(desk)?.selected_model(),
+        &SessionModelChoice::Explicit(Str::from_static("claude-opus-4-6"))
+    );
+    assert_eq!(harness.state(desk)?.effective_effort(), EffortLevel::High);
+    harness.tell(desk, &ColonyCommand::SelectAgent(ActiveAgent::Agent(AgentId::new(1))))?;
+    run(&mut harness, 2);
+    assert_eq!(
+        harness.state(desk)?.selected_model(),
+        &SessionModelChoice::Explicit(Str::from_static("claude-sonnet-5-5-medium"))
+    );
+    assert_eq!(harness.state(desk)?.effective_effort(), EffortLevel::Med);
+
+    // Submitting `/state Playing` on a stage without that action handles it locally instead of sending to LLM!
+    click_desk_node(&mut harness, desk, DeskNode::composer(ComposerNode::Prompt))?;
+    super::type_text(&mut harness, "/state Playing")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_waiting(), "/state must NOT start an LLM turn");
+    assert!(
+        harness.state(desk)?.thread.messages().iter().any(|m| m.text.rope().to_string().contains("No stage action")),
+        "/state without matching action must print a clear local error"
+    );
+
+    // Submitting an unknown `/bogus foo` command handles it locally with a clear error instead of sending to LLM!
+    super::type_text(&mut harness, "/bogus foo")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_waiting(), "unknown /command must NOT start an LLM turn");
+    assert!(
+        harness.state(desk)?.thread.messages().iter().any(|m| m.text.rope().to_string().contains("Unknown command")),
+        "unknown /command must print a clear local error"
+    );
+
+    // Open Code Stage for Agent 1: unmodified -> Promote disabled/refused, Hot-Swap reports no local changes!
+    harness.tell(
+        desk,
+        &ColonyCommand::UpsertAgentMeta(AgentColonyMeta {
+            agent_id: AgentId::new(1),
+            parent_id: None,
+            persistence: AgentPersistence::Persistent,
+            lifecycle_override: None,
+            archetype: Str::from_static("Builder"),
+            source_file: Str::from_static("guests/agents/src/builder.rs"),
+            source_body: Str::from_static("pub struct Builder;"),
+            code_source: CodeSourceState::FollowingMain,
+            offered_tools: Vec::new(),
+        }),
+    )?;
+    run(&mut harness, 2);
+    click_desk_node(&mut harness, desk, DeskNode::chat(aethereal_bloomery_desk::ChatPaneNode::AgentOpenCodeBtn))?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.can_promote_code_stage(), "FollowingMain cannot promote");
+    click_desk_node(&mut harness, desk, DeskNode::CodeStage(CodeStageNode::CodeStageCustomizeBtn))?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.can_promote_code_stage(), "fresh Customize without edits must NOT enable Promote");
+    click_desk_node(&mut harness, desk, DeskNode::CodeStage(CodeStageNode::CodeStageHotswapBtn))?;
+    run(&mut harness, 2);
+    assert!(
+        harness.state(desk)?.thread.messages().iter().any(|m| m
+            .text
+            .rope()
+            .to_string()
+            .contains("No local changes to hot-swap")),
+        "Hot-Swap must honestly report when there are no local changes"
+    );
+
+    // Now simulate an actual local edit on Agent 1's code branch -> Promote becomes enabled and deduplicated!
+    harness.tell(
+        desk,
+        &ColonyCommand::UpsertAgentMeta(AgentColonyMeta {
+            agent_id: AgentId::new(1),
+            parent_id: None,
+            persistence: AgentPersistence::Persistent,
+            lifecycle_override: None,
+            archetype: Str::from_static("Builder"),
+            source_file: Str::from_static("guests/agents/src/builder.rs"),
+            source_body: Str::from_static("pub struct Builder { pub fast: bool }"),
+            code_source: CodeSourceState::LocalOverride {
+                target_label: Str::from_static("Builder"),
+                branch: aethereal_bloomery_stage::HeadRef::DeskAgent(AgentId::new(1)),
+            },
+            offered_tools: Vec::new(),
+        }),
+    )?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.can_promote_code_stage(), "modified Customized branch can promote");
+    click_desk_node(&mut harness, desk, DeskNode::CodeStage(CodeStageNode::CodeStagePromoteBtn))?;
+    run(&mut harness, 2);
+    assert!(
+        !harness.state(desk)?.can_promote_code_stage(),
+        "duplicate Promote is blocked while patch is already pending"
+    );
+
+    // Archive Alpha and Beta -> archive_search_input filters archived projects cleanly!
+    let archive_btn = |idx: u64| {
+        DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+            .path()
+            .child(Segment::Item(ItemKey::new(idx)))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(3))
+            .child(Segment::Place(0))
+    };
+    click(&mut harness, &archive_btn(0))?;
+    run(&mut harness, 2);
+    click(&mut harness, &archive_btn(1))?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.archived_project_items().len(), 2);
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle))?;
+    run(&mut harness, 2);
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ArchiveSearchInput))?;
+    super::type_text(&mut harness, "Alpha")?;
+    run(&mut harness, 2);
+    let filtered = harness.state(desk)?.archived_project_items();
+    assert_eq!(filtered.len(), 1, "archive search must filter archived projects");
+    assert_eq!(filtered[0].title.as_str(), "Alpha");
 
     Ok(())
 }

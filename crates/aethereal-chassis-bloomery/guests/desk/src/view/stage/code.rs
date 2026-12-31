@@ -38,12 +38,13 @@ aethereal_ui::subview! { CodeStage for Desk, ui,
                 Button {
                     name: code_stage_promote_btn,
                     show: self.code_stage_is_override(),
-                    style: hairline_text_btn(self.theme, true) {
+                    disabled: !self.can_promote_code_stage(),
+                    style: hairline_text_btn(self.theme, self.can_promote_code_stage()) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
                     click => self.promote_active_code_override(),
-                    Text { style: hairline_text_btn_label(self.theme, true), "{self.code_stage_promote_label()}" }
+                    Text { style: hairline_text_btn_label(self.theme, self.can_promote_code_stage()), "{self.code_stage_promote_label()}" }
                 }
                 Button {
                     name: code_stage_reset_btn,

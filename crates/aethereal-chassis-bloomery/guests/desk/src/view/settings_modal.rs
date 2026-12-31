@@ -257,6 +257,12 @@ aethereal_ui::subview! { SettingsModal for Desk, ui,
                                         Text { style: prefs_option_text(self.theme, self.is_hibernation_off()), "Off" }
                                     }
                                     Button {
+                                        name: hibernate_5m_btn,
+                                        style: prefs_option_btn(self.theme, self.is_hibernation_5m()),
+                                        click => self.set_hibernation_5m(),
+                                        Text { style: prefs_option_text(self.theme, self.is_hibernation_5m()), "5m" }
+                                    }
+                                    Button {
                                         name: hibernate_15m_btn,
                                         style: prefs_option_btn(self.theme, self.is_hibernation_15m()),
                                         click => self.set_hibernation_15m(),

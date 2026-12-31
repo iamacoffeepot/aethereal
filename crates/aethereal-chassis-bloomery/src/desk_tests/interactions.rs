@@ -61,6 +61,7 @@ fn send_key(harness: &mut Harness<Bench>, code: &'static str, key: &'static str)
 fn xray_escape_toggle_off_cancel_pill_and_chip_token_sync() -> Result<(), Unheard> {
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    super::open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
     // Enter X-Ray mode via <> button.
@@ -150,10 +151,10 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Switch to Project 1 (Bubble Shiba) and draft text + pin + MD preview on Main.
+    // Switch to Project 1 (index 0) and open an initial Draft tab to draft text + pin + MD preview.
     let project_1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -161,6 +162,8 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     click(&mut harness, &project_1)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Project(ProjectId::new(1)));
+    click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
+    run(&mut harness, 2);
 
     type_text(&mut harness, "Draft for project main")?;
     drop_spot_via_ui(&mut harness, 140.0, 140.0)?;
@@ -190,15 +193,8 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
     assert!(harness.state(desk)?.is_markdown_rendered());
 
-    // Switch project to Void -> completely isolated empty draft.
-    let void_row = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
-        .path()
-        .child(Segment::Item(ItemKey::new(0)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(1));
-    click(&mut harness, &void_row)?;
+    // Switch project to Void via BrandHomeBtn -> completely isolated empty draft.
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
     assert!(harness.state(desk)?.state.draft().is_empty(), "switching to Void isolates draft");
@@ -369,7 +365,7 @@ fn chat_tabs_scroll_with_readable_min_width_sequential_names_draft_menu_and_hist
     run(&mut harness, 2);
 
     let tabs = harness.state(desk)?.open_agent_tab_items();
-    assert_eq!(tabs.len(), 7, "7 sequential project draft tabs");
+    assert_eq!(tabs.len(), 6, "6 sequential project draft tabs");
     for (idx, tab) in tabs.iter().enumerate() {
         assert_eq!(
             tab.title.as_str(),

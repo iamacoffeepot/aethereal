@@ -100,6 +100,7 @@ pub fn handle_spawn_agent(
         title: title_str.clone(),
         config: config.clone(),
         initial_prompt: Some(Str::copy_str(prompt)),
+        system_prompt: Str::empty(),
     };
     let output = AgentSpawned {
         agent_id: worker_id,
@@ -188,8 +189,17 @@ pub fn handle_stage_agent_action(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let pending = match action {
-        StageAgentAction::Create { title, scope, profile, model, thought_level, initial_prompt } => {
-            create_stage_agent_event(bridge, &title, scope, &profile, &model, thought_level, initial_prompt)
+        StageAgentAction::Create { title, scope, profile, model, thought_level, initial_prompt, system_prompt } => {
+            create_stage_agent_event(
+                bridge,
+                &title,
+                scope,
+                &profile,
+                &model,
+                thought_level,
+                initial_prompt,
+                system_prompt,
+            )
         }
         StageAgentAction::Rename { agent_id, title } => {
             let trimmed = title.as_str().trim();
@@ -408,6 +418,7 @@ const fn agent_thought_to_acp(level: AgentThoughtLevel) -> Option<ThoughtLevel> 
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "forwards flat StageAgentAction::Create fields")]
 fn create_stage_agent_event(
     bridge: &mut QueueBridge,
     title: &Str,
@@ -416,6 +427,7 @@ fn create_stage_agent_event(
     model: &Str,
     thought_level: StageThoughtLevel,
     initial_prompt: Option<Str>,
+    system_prompt: Str,
 ) -> Option<PendingJournalEvent> {
     let trimmed_title = title.as_str().trim();
     let agent_id = bridge.alloc_agent_id();
@@ -436,6 +448,7 @@ fn create_stage_agent_event(
         title: title_str,
         config,
         initial_prompt: initial_prompt.filter(|p| !p.as_str().trim().is_empty()),
+        system_prompt,
     };
     Some(PendingJournalEvent::AgentCreated { event: Box::new(event), held: None, output: None })
 }

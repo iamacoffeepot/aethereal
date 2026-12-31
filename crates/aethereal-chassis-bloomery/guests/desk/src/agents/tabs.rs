@@ -77,12 +77,12 @@ impl Desk {
 
     pub fn switch_to_stage_fallback_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let stage = self.active_stage_id();
-        if stage.is_void() {
-            return self.switch_active_agent(ActiveAgent::Main, turn);
-        }
         if let Some(agent) = self.stage_hub.agents.iter().find(|item| {
             item.roster == StageAgentRoster::Active
-                && stage.project().is_some_and(|p| item.scope == StageAgentScope::Project(p))
+                && match stage {
+                    StageId::Void => item.scope == StageAgentScope::General,
+                    StageId::Project(p) => item.scope == StageAgentScope::Project(p),
+                }
                 && self.active_agent != ActiveAgent::Agent(item.id)
         }) {
             let id = agent.id;
@@ -94,7 +94,7 @@ impl Desk {
             let id = draft.id;
             return self.switch_active_agent(ActiveAgent::Draft(id), turn);
         }
-        self.create_new_agent(turn)
+        self.switch_active_agent(ActiveAgent::None, turn)
     }
 
     /// Records the active tab for `project` so returning to that project restores its own chat.
@@ -111,37 +111,34 @@ impl Desk {
             return false;
         }
         match agent {
-            ActiveAgent::Main => project.is_void(),
+            ActiveAgent::None => false,
+            ActiveAgent::Main => false,
             ActiveAgent::Draft(draft_id) => {
                 self.draft_agent_tabs.iter().any(|d| d.id == draft_id && d.project == project)
             }
             ActiveAgent::Agent(agent_id) => self.stage_hub.agents.iter().any(|a| {
                 a.id == agent_id
                     && a.roster == StageAgentRoster::Active
-                    && project.project().is_some_and(|p| a.scope == StageAgentScope::Project(p))
+                    && match project {
+                        StageId::Void => a.scope == StageAgentScope::General,
+                        StageId::Project(p) => a.scope == StageAgentScope::Project(p),
+                    }
             }),
         }
     }
 
-    /// Isolates chats per project when switching stages: Void uses `Main`; every other project uses its own
-    /// primary project-scoped agent or lazy project `Draft` tab.
+    /// Synchronizes the active chat agent when switching projects, preferring the project's remembered or first
+    /// active agent and falling back cleanly to `ActiveAgent::None` when no agent exists yet (never fabricating `Main`).
     pub fn sync_active_agent_for_stage(
         &mut self,
         prev_stage: StageId,
         next_stage: StageId,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.remember_project_agent(prev_stage, self.active_agent);
-        let result = if next_stage.is_void() {
-            let remembered = self
-                .project_active_agent
-                .iter()
-                .find(|(p, _)| p.is_void())
-                .map(|(_, agent)| *agent)
-                .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
-                .unwrap_or(ActiveAgent::Main);
-            self.switch_active_agent(remembered, turn)
-        } else if let Some(remembered) = self
+        if self.active_agent.has_selection() {
+            self.remember_project_agent(prev_stage, self.active_agent);
+        }
+        let result = if let Some(remembered) = self
             .project_active_agent
             .iter()
             .find(|(p, _)| *p == next_stage)
@@ -156,7 +153,10 @@ impl Desk {
                     .iter()
                     .find(|a| {
                         a.roster == StageAgentRoster::Active
-                            && next_stage.project().is_some_and(|p| a.scope == StageAgentScope::Project(p))
+                            && match next_stage {
+                                StageId::Void => a.scope == StageAgentScope::General,
+                                StageId::Project(p) => a.scope == StageAgentScope::Project(p),
+                            }
                     })
                     .map(|a| a.id)
             })
@@ -168,7 +168,7 @@ impl Desk {
         {
             self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn)
         } else {
-            self.create_new_agent(turn)
+            self.switch_active_agent(ActiveAgent::None, turn)
         };
         self.switch_composer_draft(ComposerDraftKey { project: next_stage, agent: self.active_agent });
         result
@@ -261,7 +261,7 @@ impl Desk {
     #[must_use]
     pub fn open_agent_tab_items(&self) -> Vec<AgentTabItem> {
         let project = self.active_stage_id();
-        let show_main = self.is_on_void() || self.active_agent.is_main();
+        let show_main = self.active_agent.is_main();
         let mut tabs = Vec::new();
         if show_main {
             tabs.push(AgentTabItem {
@@ -419,7 +419,7 @@ impl Desk {
         let roster_action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Recent };
         self.send_stage_command(&StageBusCommand::Agent(roster_action), turn)?;
         if self.active_agent.agent_id() == Some(agent_id) {
-            self.switch_active_agent(ActiveAgent::Main, turn)?;
+            self.switch_to_stage_fallback_agent(turn)?;
         }
         Ok(())
     }
@@ -497,7 +497,7 @@ impl Desk {
         if !currently_archived {
             self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
             if self.active_agent.agent_id() == Some(agent_id) {
-                self.switch_active_agent(ActiveAgent::Main, turn)?;
+                self.switch_to_stage_fallback_agent(turn)?;
             }
         }
         Ok(())

@@ -155,6 +155,11 @@ impl Desk {
                 if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
                     stage.paused = *paused;
                 }
+                if let Some(active_tab) = self.stage_hub.viewer.active_stage_tab {
+                    if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|t| t.tab_id == active_tab) {
+                        tab.paused = *paused;
+                    }
+                }
             }
             StageBusCommand::StepFrames(count) => {
                 let active = self.stage_hub.active_stage;
@@ -193,7 +198,80 @@ impl Desk {
                 }
             }
             StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
-            StageBusCommand::Colony(_) | StageBusCommand::ColonyDirective(_) => {}
+            StageBusCommand::Colony(colony_action) => {
+                if let aethereal_bloomery_stage::StageColonyAction::PromoteCodeBranch {
+                    agent_id,
+                    summary,
+                    diff_text,
+                    diff_blob,
+                    build_ids,
+                } = colony_action
+                {
+                    if !diff_text.as_str().trim().is_empty() {
+                        let source_branch = aethereal_bloomery_stage::HeadRef::DeskAgent(*agent_id);
+                        let duplicate = self
+                            .stage_hub
+                            .colony
+                            .patches
+                            .iter()
+                            .any(|existing| existing.patch.source_branch == source_branch);
+                        if !duplicate {
+                            let next_id = self
+                                .stage_hub
+                                .colony
+                                .patches
+                                .iter()
+                                .map(|lp| lp.patch.patch_id.raw())
+                                .chain(self.stage_hub.patches.iter().map(|p| p.id))
+                                .max()
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            let load_patch = aethereal_bloomery_stage::LoadPatch {
+                                patch: aethereal_bloomery_stage::Patch {
+                                    patch_id: aethereal_bloomery_stage::PatchId::new(next_id),
+                                    author: *agent_id,
+                                    source_branch,
+                                    target_branch: aethereal_bloomery_stage::HeadRef::EngineMain,
+                                    summary: summary.clone(),
+                                    diff_blob: *diff_blob,
+                                    build_ids: build_ids.clone(),
+                                    review_card: None,
+                                    sabi_evidence: Vec::new(),
+                                    preview_wasm: None,
+                                },
+                                diff_text: diff_text.clone(),
+                                cost: None,
+                                attention: None,
+                                review_cards: Vec::new(),
+                            };
+                            self.stage_hub.colony.patches.push(load_patch);
+                            let next_entry = self
+                                .stage_hub
+                                .colony
+                                .inbox
+                                .entries
+                                .iter()
+                                .map(|item| item.id.raw())
+                                .max()
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            self.stage_hub.colony.inbox.entries.push(aethereal_bloomery_stage::InboxEntry {
+                                id: aethereal_bloomery_stage::InboxEntryId::new(next_entry),
+                                kind: aethereal_bloomery_stage::InboxEntryKind::Patch,
+                                sender: aethereal_bloomery_stage::Recipient::Agent(*agent_id),
+                                title: summary.clone(),
+                                body: Str::from_static("Local code override ready for review."),
+                                attachments: Vec::new(),
+                                created_at_millis: self.wall_now_secs.saturating_mul(1000),
+                                read: false,
+                                resolved: false,
+                            });
+                            self.sync_colony_inbox_entries();
+                        }
+                    }
+                }
+            }
+            StageBusCommand::ColonyDirective(_) => {}
             StageBusCommand::Git(git_action) => {
                 let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
             }
@@ -300,7 +378,7 @@ impl Desk {
                 }
                 self.stage_hub.viewer.active_stage_tab = None;
             }
-            StageViewerAction::OpenStage { pane, actor_kind } => {
+            StageViewerAction::OpenStage { pane, project, actor_kind } => {
                 let Some(manifest) = self
                     .stage_hub
                     .viewer
@@ -327,6 +405,7 @@ impl Desk {
                 self.stage_hub.viewer.open_stages.push(OpenStageTab {
                     tab_id: next_id,
                     pane: *pane,
+                    project: *project,
                     tab_kind: aethereal_bloomery_stage::StageTabKind::Standalone,
                     actor_kind: actor_kind.clone(),
                     pin_name: next_id.pin_name(),
@@ -377,6 +456,19 @@ impl Desk {
                                 tab.tick = tab.tick.saturating_add(u64::from(*count));
                             }
                         }
+                    }
+                }
+            }
+            StageViewerAction::MoveStageTab { tab_id, project } => {
+                if let Some(tab) = self.stage_hub.viewer.open_stages.iter_mut().find(|tab| tab.tab_id == *tab_id) {
+                    tab.project = *project;
+                }
+            }
+            StageViewerAction::CloseProjectStageTabs { pane, project } => {
+                self.stage_hub.viewer.open_stages.retain(|tab| !(tab.pane == *pane && tab.project == *project));
+                if let Some(active_id) = self.stage_hub.viewer.active_stage_tab {
+                    if !self.stage_hub.viewer.open_stages.iter().any(|tab| tab.tab_id == active_id) {
+                        self.stage_hub.viewer.active_stage_tab = None;
                     }
                 }
             }

@@ -48,12 +48,36 @@ impl Desk {
         self.state.settle();
 
         match target {
+            ActiveAgent::None => {
+                self.followed_agent_session = FollowedAgentSession::None;
+            }
             ActiveAgent::Main => {
                 self.followed_agent_session = FollowedAgentSession::None;
                 self.resubscribe_main_session(turn)?;
             }
             ActiveAgent::Agent(agent_id) => {
+                if let Some(saved) = self.drawer_cache.colony.saved_agent_config(agent_id).cloned() {
+                    if !saved.profile.is_empty() {
+                        self.selected_profile = saved.profile;
+                    }
+                    if saved.model != SessionModelChoice::ProviderDefault {
+                        self.selected_model = saved.model;
+                    }
+                    self.effort = saved.effort;
+                }
                 if let Some(summary) = self.stage_hub.agents.iter().find(|agent| agent.id == agent_id).cloned() {
+                    if self.selected_profile.is_empty() && !summary.profile.is_empty() {
+                        self.selected_profile = summary.profile.clone();
+                    }
+                    if self.selected_model == SessionModelChoice::ProviderDefault && !summary.model.is_empty() {
+                        self.selected_model = SessionModelChoice::Explicit(summary.model.clone());
+                    }
+                    match summary.thought_level {
+                        StageThoughtLevel::Low => self.effort = EffortLevel::Low,
+                        StageThoughtLevel::Medium => self.effort = EffortLevel::Med,
+                        StageThoughtLevel::High => self.effort = EffortLevel::High,
+                        StageThoughtLevel::ProviderDefault => {}
+                    }
                     if let Ok(session) = agent_wire_session_id(summary.session) {
                         self.subscribe_agent_stream(session, turn)?;
                     }
@@ -73,9 +97,10 @@ impl Desk {
                 self.focus_line();
             }
         }
+        self.sync_active_markup_buffer();
         let selected = match target {
             ActiveAgent::Agent(agent_id) => Some(agent_id),
-            ActiveAgent::Main | ActiveAgent::Draft(_) => None,
+            ActiveAgent::None | ActiveAgent::Main | ActiveAgent::Draft(_) => None,
         };
         if !self.is_sandbox() {
             turn.to(path::<StageBus>(()))
@@ -92,7 +117,7 @@ impl Desk {
         self.stage_agent_timeline.clear();
         self.set_active_lens(StageLens::Agent { agent_id }, turn)?;
         if self.active_agent.is_agent(agent_id) {
-            self.switch_active_agent(ActiveAgent::Main, turn)?;
+            self.switch_to_stage_fallback_agent(turn)?;
         }
         self.query_agent_detail(agent_id, true, turn)?;
         self.sync_stage_rect(turn)
@@ -349,6 +374,7 @@ impl Desk {
             model: draft.model.to_wire(),
             thought_level,
             initial_prompt: Some(outbound_prompt.clone()),
+            system_prompt: Str::empty(),
         };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
         self.reconcile_pending_draft_bind(turn)?;
@@ -442,7 +468,7 @@ impl Desk {
                     if let Some(&fallback) = self.open_agent_tabs.last() {
                         self.activate_open_tab(fallback, turn)?;
                     } else {
-                        self.create_new_agent(turn)?;
+                        self.switch_to_stage_fallback_agent(turn)?;
                     }
                 }
             }

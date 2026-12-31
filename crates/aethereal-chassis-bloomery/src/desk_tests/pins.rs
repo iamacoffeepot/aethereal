@@ -30,6 +30,9 @@ fn ask_and_answer(harness: &mut Harness<Bench>, request: Str) -> Result<(), Unhe
     use aethereal_bloomery_views::{DeskId, DeskSession};
 
     let desk = desk_of(harness)?;
+    if harness.state(desk)?.active_agent().is_none() {
+        super::open_desk_chat_on(harness, desk)?;
+    }
     key(harness, KeyEvent::KeyDown { code: text!("KeyQ"), key: text!("q"), repeat: false })?;
     key(harness, KeyEvent::Text { text: request })?;
     key(harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;

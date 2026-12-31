@@ -89,6 +89,7 @@ pub fn on_created(view: &mut AgentView, entry: &Entry, created: AgentCreated) ->
         created_at_seq: entry.seq,
         updated_at_seq: entry.seq,
         detail,
+        system_prompt: created.system_prompt,
         generations: vec![generation_entry],
         patches: Vec::new(),
         timeline: Vec::new(),

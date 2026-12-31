@@ -85,10 +85,25 @@ fn enter(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
     Ok(())
 }
 
+/// Explicitly attaches `desk`'s direct chat session for legacy composer/streaming/pin tests (Desk boots with no agent).
+pub(super) fn open_desk_chat_on(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
+    harness
+        .tell(desk, &aethereal_bloomery_desk::ColonyCommand::SelectAgent(aethereal_bloomery_desk::ActiveAgent::Main))?;
+    run(harness, 2);
+    Ok(())
+}
+
+/// Explicitly attaches the default Desk's direct chat session for legacy composer/streaming/pin tests.
+pub(super) fn open_desk_chat(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    let desk = desk_of(harness)?;
+    open_desk_chat_on(harness, desk)
+}
+
 #[test]
 fn a_request_typed_and_entered_docks_waits_and_pulses_with_time() -> Result<(), Unheard> {
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     enter(&mut harness)?;
     assert_eq!(harness.state(desk)?.state().activity(), &Activity::Idle, "a blank line asks nothing");
     assert_eq!(harness.state(desk)?.state().placement(), Placement::Centered, "blank enter stays centered");
@@ -159,6 +174,7 @@ fn the_stamp_s_blossom_rests_while_idle_and_swirls_against_its_stamens_while_wai
     // turned with the blossom rather than against it.
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     assert_eq!(harness.state(desk)?.bloom_angle(), 0.0);
 
     type_text(&mut harness, "a lantern")?;
@@ -319,6 +335,7 @@ fn annotated_submit_captures_frame_stages_png_and_attaches_media_ref() -> Result
     use aethereal_tools::Called;
 
     let mut harness = program()?;
+    open_desk_chat(&mut harness)?;
     let asked = pin_and_submit(&mut harness)?;
     let window = window_of(&mut harness)?;
     let desk = desk_of(&mut harness)?;
@@ -368,6 +385,7 @@ fn a_capture_whose_frame_comes_late_still_attaches_its_screenshot() -> Result<()
     use core::time::Duration;
 
     let mut harness = program()?;
+    open_desk_chat(&mut harness)?;
     let asked = pin_and_submit(&mut harness)?;
     harness.advance(Duration::from_nanos(CAPTURE_WAIT_NANOS + 1_500_000_000));
     harness.settle();
@@ -393,6 +411,7 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     type_text(&mut harness, "a lantern")?;
     enter(&mut harness)?;
 
@@ -433,6 +452,7 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     type_text(&mut harness, "list the room")?;
     enter(&mut harness)?;
 
@@ -488,6 +508,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     type_text(&mut harness, "list the room")?;
     enter(&mut harness)?;
     let session = desk_session("desk", 1)?;
@@ -568,6 +589,7 @@ fn a_desk_hears_each_chunk_of_the_session_it_asked_for_before_that_session_opens
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     ask_on(&mut harness, desk, "first")?;
     let own = desk_session("desk", 1)?;
 
@@ -600,6 +622,8 @@ fn two_desks_side_by_side_each_ask_a_session_of_their_own_and_hear_only_it() -> 
     let mut harness = program()?;
     let first = desk_of(&mut harness)?;
     let second = pin_desk(&mut harness, PinName::new("desk-b"))?;
+    open_desk_chat_on(&mut harness, first)?;
+    open_desk_chat_on(&mut harness, second)?;
     ask_on(&mut harness, first, "paint the hall")?;
     ask_on(&mut harness, second, "list the files")?;
     let (session_a, session_b) = (desk_session("desk", 1)?, desk_session("desk-b", 1)?);
@@ -659,6 +683,7 @@ fn a_call_denied_permission_shows_denied_in_its_group() -> Result<(), Unheard> {
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     type_text(&mut harness, "list the files")?;
     enter(&mut harness)?;
 
@@ -766,6 +791,7 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let void = void_of(&mut harness)?;
 
@@ -872,6 +898,7 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let initial = harness.state(desk)?;
 
@@ -974,6 +1001,7 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     use aethereal_bloomery_desk::{RailSide, WorkbenchTheme};
 
     let mut harness = program()?;
+    open_desk_chat(&mut harness)?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let void = void_of(&mut harness)?;
@@ -1006,16 +1034,18 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     assert!(!harness.state(desk)?.is_waiting(), "local /state command does not open an LLM turn");
     assert_eq!(harness.state(desk)?.state().draft(), "");
 
-    // Closing ProjectsSidebar + clicking RightPanelBtn folds into Play Mode with slim 20x56px edge-latched `<` handle.
+    // Collapsing both sidebars individually keeps LensStrip + AppStage chrome intact (never triggers fullscreen Play Mode).
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
     run(&mut harness, 2);
     let minimized = harness.state(desk)?;
     assert_eq!(minimized.state().visibility(), Visibility::Minimized);
+    assert!(!minimized.is_play_mode_active(), "collapsing rails independently must not enter Play Mode");
+    assert!(minimized.show_stage_lens_strip(), "LensStrip stays visible when rails collapse independently");
     assert_eq!(
         minimized.computed_stage_rect(),
-        Some(aethereal_bloomery_stage::StageRect { x: 0.0, y: 36.0, width: 1280.0, height: 684.0 })
+        Some(aethereal_bloomery_stage::StageRect { x: 0.0, y: 113.0, width: 1280.0, height: 607.0 })
     );
     assert!(!minimized.active_stage_paused());
     let Some(handle) = minimized.ui.laid(&DeskNode::PillBtn.path()) else {
@@ -1289,21 +1319,20 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         })
     );
 
-    // Void (index 0) is pinned and hides its Archive action completely.
-    let archive_void = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
-        .path()
-        .child(Segment::Item(ItemKey::new(0)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0))
-        .child(Segment::Place(3))
-        .child(Segment::Place(0));
-    assert!(harness.state(desk)?.ui.laid(&archive_void).is_none(), "pinned Void project hides archive button");
+    // No built-in Void/General project row: Pong is index 0 and Particle Sandbox is index 1.
+    assert!(
+        harness
+            .state(desk)?
+            .active_project_items()
+            .iter()
+            .all(|item| item.id != aethereal_bloomery_stage::StageId::Void),
+        "built-in Void/General project row is retired"
+    );
 
-    // Archive Particle Sandbox (index 2), expand Archived (1), and restore it cleanly.
+    // Archive Particle Sandbox (index 1), expand Archived (1), and restore it cleanly.
     let archive_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(2)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1318,7 +1347,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     run(&mut harness, 2);
     let restore_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
         .path()
-        .child(Segment::Item(ItemKey::new(2)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(2));
     click(&mut harness, &restore_sandbox)?;
@@ -1333,15 +1362,23 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     run(&mut harness, 2);
     let delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
         .path()
-        .child(Segment::Item(ItemKey::new(2)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &delete_sandbox)?;
     run(&mut harness, 2);
+    let confirm_delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(4));
+    click(&mut harness, &confirm_delete_sandbox)?;
+    run(&mut harness, 2);
     assert!(harness.state(desk)?.archived_stages().is_empty(), "soft-deleted project removed from archived list");
     assert_eq!(harness.state(desk)?.deleted_stages(), &[aethereal_bloomery_stage::ProjectId::new(2)]);
 
+    open_desk_chat(&mut harness)?;
     click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     type_text(&mut harness, "/restore-project 2")?;
     enter(&mut harness)?;
@@ -1368,10 +1405,10 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Switch to Void via the titlebar Blossom Home button -> Void is a first-class pinned project using the exact same
-    // docked workbench layout as every other project!
+    // Switch to Void via the titlebar Blossom Home button, then open a chat session to verify docked composer layout.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
     run(&mut harness, 2);
+    open_desk_chat(&mut harness)?;
     let void_state = harness.state(desk)?;
     assert_eq!(void_state.stage_hub().active_stage, StageId::Void);
     assert!(void_state.is_on_void());
@@ -1404,10 +1441,9 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         .laid(&DeskNode::composer(ComposerNode::Card).path())
         .expect("Docked composer laid out beside sidebar");
     assert!(docked_card.rect.min.x >= sidebar.rect.max.x);
-    assert_eq!(
-        void_with_sidebar.active_project_items().first().map(|item| item.id),
-        Some(StageId::Void),
-        "Void is pinned as the first project in the sidebar"
+    assert!(
+        void_with_sidebar.active_project_items().iter().all(|item| item.id != StageId::Void),
+        "no built-in Void project row in the sidebar"
     );
 
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
@@ -1446,6 +1482,8 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     );
 
     // Lightweight `/rename <name>` command renames the active stage cleanly.
+    open_desk_chat(&mut harness)?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     type_text(&mut harness, "/rename Neon Arena")?;
     enter(&mut harness)?;
     run(&mut harness, 2);
@@ -1459,6 +1497,7 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
 fn click_to_play_inside_stage_well_unfocuses_prompt_and_unpauses_stage() -> Result<(), Unheard> {
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
     click(&mut harness, &DeskNode::app_stage(AppStageNode::PauseBtn).path())?;
@@ -1494,6 +1533,7 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
 
     // Send first prompt -> Desk enters waiting state and empty composer morphs circular submit_btn into vector Stop.
     type_text(&mut harness, "first turn")?;
@@ -1604,6 +1644,7 @@ fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), 
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
 
@@ -1653,6 +1694,8 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentNewBtn).path())?;
+    run(&mut harness, 2);
     let window = window_of(&mut harness)?;
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
 
@@ -1759,6 +1802,7 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
     // Universal GPU X-ray activates cleanly across Pong, Sandbox, Blank, and Void stages with zero manual target tables.
@@ -1773,7 +1817,7 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     assert!(harness.state(desk)?.projects_sidebar_open());
     let sandbox_row = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(2)))
+        .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -1915,6 +1959,7 @@ fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unhea
     use aethereal_data::{Budget, Kind, from_bytes, to_bytes};
 
     let mut harness = program_with_guests()?;
+    open_desk_chat(&mut harness)?;
     mount_genesis_and_session_views(&mut harness)?;
     let journal = harness.root::<Journal>();
     let reactors_actor = harness.root::<Reactors>();
@@ -2015,6 +2060,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
     // 1. Themes (Sumi / Obsidian / Kuro / Washi) + UI Scale (100% / 115% / 130%)
@@ -2168,8 +2214,6 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let tabs_track_prefix = DeskNode::LensStrip(LensStripNode::LensTabsTrack).path().format_str();
-    let launcher_path = DeskNode::LensStrip(LensStripNode::StagesLauncherBtn).path().format_str();
-
     let void_state = harness.state(desk)?;
     assert_eq!(void_state.active_lens(), StageLens::Empty);
     assert_eq!(void_state.inspect_stage_id().as_str(), "void");
@@ -2181,10 +2225,6 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
         .map(|node| node.text.as_str())
         .collect();
     assert!(void_tabs.is_empty(), "Void lens strip must render 0 phantom tabs before any tab opens: {void_tabs:?}");
-    assert!(
-        void_report.nodes.iter().any(|node| node.path.as_str() == launcher_path.as_str() && node.interactive),
-        "Stages launcher button stays anchored in Void lens strip",
-    );
 
     report_demo_stages(&mut harness)?;
     let project_state = harness.state(desk)?;
@@ -2200,10 +2240,6 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
         project_tabs,
         vec!["Pong", "×"],
         "Playable project auto-opens its closable App tab in the center tab bar",
-    );
-    assert!(
-        project_report.nodes.iter().any(|node| node.path.as_str() == launcher_path.as_str() && node.interactive),
-        "Stages launcher button stays anchored in project lens strip",
     );
 
     click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensAppTab).path())?;
@@ -2468,7 +2504,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     run(&mut harness, 3);
 
     let void_state = harness.state(desk)?;
-    assert_eq!(void_state.active_agent(), ActiveAgent::Main, "clean Void boot starts on Main");
+    assert_eq!(void_state.active_agent(), ActiveAgent::None, "clean boot starts with no phantom Main agent");
     assert!(!void_state.show_main_active_agent_cards(), "Pong-scoped agent must not leak into Void Main cards");
 
     harness.tell(
@@ -2734,6 +2770,7 @@ fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
     type_text(&mut harness, "change pong title")?;
     enter(&mut harness)?;
     let session = desk_session("desk", 1)?;
@@ -2817,6 +2854,7 @@ fn stage_runtime_fault_surfaces_notice_and_unwedges_waiting_desk() -> Result<(),
 
     let mut harness = program_with_guests()?;
     let desk = desk_of(&mut harness)?;
+    open_desk_chat(&mut harness)?;
 
     type_text(&mut harness, "hello runtime")?;
     enter(&mut harness)?;
@@ -2848,8 +2886,6 @@ fn a_blank_stage_s_prompt_starts_from_the_packed_crates_and_fills_in_its_own_pin
     // Catches the starter naming a tool under a name no program has, a brace escape that leaves `{pin_label}` or `{{`
     // in what the agent copies, and the person's own words lost behind the starter.
     use crate::tests::program_with_guests;
-    use aethereal_bloomery_program::Program as _;
-    use aethereal_bloomery_programs::DescribeSabiBaseProgram;
     use aethereal_bloomery_stage::{StageBus, StageBusCommand};
 
     let mut harness = program_with_guests()?;
@@ -2861,14 +2897,11 @@ fn a_blank_stage_s_prompt_starts_from_the_packed_crates_and_fills_in_its_own_pin
 
     let state = harness.state(desk)?;
     let outbound = state.outbound_request_text(&Str::from_static("Build piano"));
-    let program = DescribeSabiBaseProgram::NAME;
-    let tool = program.as_str().rsplit('.').next().unwrap_or_default();
-    assert!(outbound.contains(&format!("1. Call `{tool}` first")), "{outbound}");
-
-    let pin_label = state.active_stage_id().pin_label().expect("a project's stage has a pin label");
-    assert!(outbound.contains(&format!("`pin: {{ name: \"{pin_label}\", ")), "{outbound}");
-    assert!(!outbound.contains("{{") && !outbound.contains("}}"), "{outbound}");
-    assert!(outbound.ends_with("]\n\nBuild piano"), "{outbound}");
+    assert_eq!(
+        outbound.as_str(),
+        "Build piano",
+        "outbound user prompt must never be rewritten by the selected project folder"
+    );
 
     Ok(())
 }
@@ -2889,8 +2922,7 @@ fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chr
     run(&mut harness, 3);
 
     let outbound = harness.state(desk)?.outbound_request_text(&Str::from_static("Build piano"));
-    assert!(outbound.as_str().contains("layer: \"Board\""), "blank stage must instruct Board layer: {outbound}");
-    assert!(!outbound.as_str().contains("layer: \"Back\""), "blank stage must never instruct Back layer: {outbound}");
+    assert_eq!(outbound.as_str(), "Build piano", "projects must never inject project context into prompts");
 
     // Projects sidebar is open by default alongside Right Panel: stage rect is inset below titlebar + lens strip and between panels.
     let both_open = harness.state(desk)?;
@@ -2902,12 +2934,11 @@ fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chr
     assert_eq!(both_rect.width, 1280.0 - both_open.projects_sidebar_width_pixels() - both_open.sidebar_width_pixels());
     assert_eq!(both_rect.height, 720.0 - 70.0);
 
-    // Close Projects sidebar, then close Right Panel (Play Mode): LensStrip hides and stage expands cleanly below 36px titlebar.
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
+    // Enter true full-bleed Play Mode via F1: LensStrip hides and stage expands cleanly below 36px titlebar.
+    key(&mut harness, KeyEvent::KeyDown { code: Str::from_static("F1"), key: Str::from_static("F1"), repeat: false })?;
     run(&mut harness, 2);
     let play_mode = harness.state(desk)?;
+    assert!(play_mode.is_play_mode_active(), "F1 enters true Play Mode");
     assert!(!play_mode.show_stage_lens_strip(), "LensStrip must hide in full-bleed Play Mode");
     assert_eq!(play_mode.computed_stage_rect(), Some(StageRect { x: 0.0, y: 36.0, width: 1280.0, height: 684.0 }));
 
@@ -3205,10 +3236,10 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
         .expect("restored project-2 must appear in ProjectsSidebar");
     assert_eq!(restored_item.title.as_str(), "Amber Kitsune");
 
-    // Archive `stage-1` (index 1 in ProjectsSidebar, right after Void at index 0).
+    // Archive `stage-1` (index 0 in ProjectsSidebar — no built-in Void/General row).
     let archive_stage1 = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
@@ -3235,8 +3266,8 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
     assert_eq!(after_new.stage_hub().active_stage, StageId::Project(ProjectId::new(3)));
     assert_eq!(after_new.active_stage_title().as_str(), "Paper Crane");
     assert!(
-        after_new.active_agent.is_draft(),
-        "new blank project must start on a fresh Draft tab, never old Pong chat"
+        after_new.active_agent.is_none(),
+        "new blank project starts cleanly with no selected agent, never old Pong chat"
     );
     assert!(after_new.thread.is_empty(), "new blank project Draft tab starts with an empty thread");
 
@@ -3263,7 +3294,9 @@ fn draft_first_send_forwards_xray_pins_before_clearing_markup() -> Result<(), Un
 
     harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(ProjectId::new(1))))?;
     run(&mut harness, 3);
-    assert!(harness.state(desk)?.active_agent.is_draft(), "project-1 starts in Draft mode");
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentNewBtn).path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.active_agent.is_draft(), "clicking + opens Draft mode on project-1");
 
     click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
     run(&mut harness, 1);
@@ -3331,6 +3364,11 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         assert!(!state.show_git_remote_section(), "blank project hides Git remote section until files exist");
     }
 
+    // Confirm the auto-focused inline rename bar on the new project while it has focus.
+    type_text(&mut harness, "Draft Notes")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+
     // Open Files tab on the blank project to verify clean empty state.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
     run(&mut harness, 2);
@@ -3338,13 +3376,6 @@ fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
         harness.state(desk)?.ui.laid(&DeskNode::files(FilesPaneNode::FilesEmptyProjectCard).path()).is_some(),
         "Blank project Files pane must render FilesEmptyProjectCard",
     );
-
-    // Dismiss the auto-focused inline rename bar on the new project before clicking its Archive button.
-    key(
-        &mut harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(&mut harness, 2);
 
     // 4. Archive the active blank project -> 1-click Undo toast restores it immediately.
     let blank_index = harness.state(desk)?.active_project_items().len() - 1;

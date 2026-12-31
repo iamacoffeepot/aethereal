@@ -31,9 +31,9 @@ use crate::canvas::{InspectOverlay, MarkupCanvas, WindowResizeEdge};
 use crate::pins::TargetHighlight;
 use crate::styles::{WorkbenchTheme, chrome};
 use crate::styles::{
-    blank_stage_canvas, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock, spacer, tip_box,
-    tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
-    workspace_body, workspace_frame,
+    blank_stage_canvas, compact_glyph_slot, edge_handle_btn, edge_handle_content, edge_handle_dock, play_mode_exit_btn,
+    play_mode_exit_text, spacer, tip_box, tip_text, whole, win_corner_cap, win_edge_horiz, win_edge_vert,
+    win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
 };
 use aethereal_bloomery_desk_ui::canvas::INKS;
 use aethereal_lattice::controls::Modal;
@@ -200,6 +200,13 @@ aethereal_ui::view! { Desk, ui,
             style: xray_cancel_btn(self.theme, self.xray_cancel_top_pixels(), self.xray_cancel_right_pixels()),
             click => self.cancel_xray(),
             Text { style: xray_cancel_text(self.theme), "Exit X-Ray (Esc)" }
+        }
+        Button {
+            name: play_mode_exit_btn,
+            show: self.is_play_mode_active(),
+            style: play_mode_exit_btn(self.theme, self.play_mode_exit_top_pixels()),
+            click => self.toggle_app_play_mode(),
+            Text { style: play_mode_exit_text(self.theme), "Exit Play · Esc / F1" }
         }
         Column {
             show: self.show_window_resize_edges(),

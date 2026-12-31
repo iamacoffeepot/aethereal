@@ -39,6 +39,7 @@ fn create_agent(view: &mut AgentView, seq: u64, id: u32, role: AgentRole, title:
         title: Str::copy_str(title),
         config: default_config(),
         initial_prompt: None,
+        system_prompt: Str::empty(),
     };
     assert!(view.fold_entry(&make_entry(seq, &event)));
 }

@@ -86,6 +86,8 @@ impl Desk {
                     };
                     self.strokes.push(done);
                     self.undone_strokes.clear();
+                    self.drawer_cache.markup_history.push(crate::MarkupHistoryEntry::Stroke);
+                    self.drawer_cache.markup_undone.clear();
                     if self.recording.active {
                         self.record_step_frame(text!("markup {stroke_kind}"), turn)?;
                     }
