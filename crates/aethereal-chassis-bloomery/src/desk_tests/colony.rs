@@ -33,7 +33,7 @@ use aethereal_bloomery_stage::{
 use aethereal_data::Str;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{
-    Focus, InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, SandboxInput,
+    InspectScreen, ItemKey, KeyPath, LayoutFindingKind, LayoutSeverity, Resize, SandboxAction, SandboxInput,
     ScreenInspected, Segment, Viewport,
 };
 
@@ -310,11 +310,15 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         );
 
         let items = state.active_project_items();
-        assert_eq!(items[0].title.as_str(), "Pong", "no default General/Void project row");
-        assert!(items.iter().all(|item| !item.is_general), "built-in General row is retired");
+        assert_eq!(items[0].title.as_str(), "Pong", "user projects come first");
+        assert!(items.iter().any(|item| item.is_general), "General appears conditionally when ungrouped agents exist");
+        let general = items.iter().find(|item| item.is_general).expect("General row present");
         assert!(
-            state.top_level_agent_tree_items().iter().any(|item| item.title.as_str() == "Watchdog"),
-            "ungrouped top-level agents appear cleanly outside any project folder"
+            state
+                .colony_children_for(StageId::Void, general.index)
+                .iter()
+                .any(|item| item.title.as_str() == "Watchdog"),
+            "ungrouped top-level agents appear cleanly under General"
         );
     }
 
@@ -418,26 +422,22 @@ fn unified_tree_horizon_general_group_attention_bubbling_archive_and_move_invari
         assert_eq!(scope, StageAgentScope::Project(ProjectId::new(2)), "agent {id} moved with root subtree");
     }
 
-    // 4. Clicking `+` in `Projects` header immediately creates a project and focuses inline rename.
+    // 4. Clicking `+` in `Projects` header immediately creates a project with its default name (no auto-inline rename).
+    let prev_project_count = harness.state(desk)?.active_project_items().len();
     click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
     run(&mut harness, 2);
     {
         let state = harness.state(desk)?;
-        let new_idx = state.active_project_items().iter().find(|p| p.renaming).map(|p| p.index);
-        let idx = new_idx.expect("clicking + in Projects header starts inline rename on the new project");
-        let expected_focus =
-            DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectRenameInput(ItemKey::new(idx))).path();
         assert_eq!(
-            state.ui.table().focus(),
-            &Focus::On(expected_focus),
-            "inline rename input is focused automatically"
+            state.active_project_items().len(),
+            prev_project_count + 1,
+            "clicking + in Projects header creates a new project immediately"
+        );
+        assert!(
+            state.active_project_items().iter().all(|p| !p.renaming),
+            "clicking + must not auto-enter inline rename"
         );
     }
-    send_sandbox(
-        &mut harness,
-        desk,
-        SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-    )?;
 
     // 5. Searchable Archive footer: search filters archived agents, clicking opens read-only transcript, Restore promotes to Persistent.
     click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle))?;
@@ -547,10 +547,10 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
         assert_eq!(state.hierarchy_current_label().as_str(), "ShaderLeaf");
         assert_eq!(state.hierarchy_current_siblings().len(), 2, "ShaderLeaf + AudioLeaf siblings");
 
-        // 4. Always-visible Code Source strip shows local override + Promote CTA.
+        // 4. Always-visible read-only Code Source strip shows local override label (no human Promote CTA).
         assert_eq!(state.active_code_source_file_short().as_str(), "shader_leaf.rs");
         assert!(state.active_code_source_is_override());
-        assert_eq!(state.active_code_source_promote_label().as_str(), "Promote → main");
+        assert!(state.active_code_source_state_label().as_str().contains("Local override"));
         assert!(state.show_chat_keep_btn(), "ephemeral ShaderLeaf exposes contextual Keep button");
     }
 
@@ -675,39 +675,61 @@ fn fresh_launch_clean_empty_state_escape_cancels_new_project_and_popover_stays_o
     let desk = desk_of(&mut harness)?;
     run(&mut harness, 3);
 
-    // 1. Fresh launch: 0 projects, no General/Void row, no phantom Main agent, calm empty-chat CTA.
+    // 1. Fresh launch: 0 projects, no General/Void row, no phantom Main agent, unified New agent screen + composer.
     {
         let state = harness.state(desk)?;
         assert!(state.active_project_items().is_empty(), "fresh launch starts with zero default projects");
         assert!(state.is_projects_tree_empty(), "fresh launch shows empty-tree CTA");
         assert!(state.active_agent().is_none(), "fresh launch has no phantom Main agent");
         assert_eq!(state.active_agent_switcher_label().as_str(), "Select agent");
-        assert_eq!(state.empty_state_title_label().as_str(), "Select or create an agent");
         assert!(
             state.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsEmptyCta).path()).is_some(),
             "empty-tree CTA must be laid out on fresh launch"
         );
         assert!(
-            state.ui.laid(&DeskNode::chat(ChatPaneNode::EmptyChatCreateAgentBtn).path()).is_some(),
-            "empty-chat Create Agent button must be laid out when no agent is selected"
+            state.ui.laid(&DeskNode::chat(ChatPaneNode::NewAgentEmptyView).path()).is_some(),
+            "unified New agent view must be laid out when no agent is selected"
         );
+        assert!(
+            state.ui.laid(&DeskNode::composer(ComposerNode::Prompt).path()).is_some(),
+            "composer must stay visible on the unified New agent screen"
+        );
+        let archetypes = state.new_agent_archetype_items();
+        assert_eq!(archetypes.len(), 5, "Start as renders first 5 archetypes");
+        assert_eq!(archetypes[0].name.as_str(), "General");
+        assert!(archetypes[0].selected, "General is preselected by default");
     }
 
-    // 2. Clicking Projects + starts inline rename; pressing Escape cancels and removes the unconfirmed placeholder.
+    // 2. Clicking Projects + creates the project immediately with its default generated name (no auto-inline rename).
     click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
     run(&mut harness, 3);
-    assert_eq!(harness.state(desk)?.active_project_items().len(), 1, "placeholder project appears during rename");
-    super::key(
-        &mut harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.active_project_items().len(), 1, "Projects + creates project immediately");
     assert!(
-        harness.state(desk)?.active_project_items().is_empty(),
-        "Escape during initial rename must cancel and remove the unconfirmed placeholder project"
+        harness.state(desk)?.active_project_items().iter().all(|p| !p.renaming),
+        "Projects + must not auto-enter inline rename"
+    );
+    let _ = (
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+        StageId::Void,
     );
 
-    // 3. Create a confirmed project, open its per-project + popover, click Stage/Agent tabs -> popover STAYS open!
+    // 3. Delete the auto-created project via 2-choice modal, then create a named project and test per-project + popover!
+    let first_idx = harness.state(desk)?.active_project_items()[0].index;
+    let delete_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(first_idx)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(3))
+        .child(Segment::Place(0));
+    click(&mut harness, &delete_btn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.delete_project_modal_open(), "Trash button opens 2-choice Delete Project modal");
+    click_desk_node(&mut harness, desk, DeskNode::DeleteProjectWithContentsBtn)?;
+    run(&mut harness, 3);
+    assert!(harness.state(desk)?.active_project_items().is_empty(), "Delete with contents removes project folder");
+
     let bus = harness.root::<StageBus>();
     harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Atelier") })?;
     run(&mut harness, 4);
@@ -1027,40 +1049,7 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
         "unknown /command must print a clear local error"
     );
 
-    // Open Code Stage for Agent 1: unmodified -> Promote disabled/refused, Hot-Swap reports no local changes!
-    harness.tell(
-        desk,
-        &ColonyCommand::UpsertAgentMeta(AgentColonyMeta {
-            agent_id: AgentId::new(1),
-            parent_id: None,
-            persistence: AgentPersistence::Persistent,
-            lifecycle_override: None,
-            archetype: Str::from_static("Builder"),
-            source_file: Str::from_static("guests/agents/src/builder.rs"),
-            source_body: Str::from_static("pub struct Builder;"),
-            code_source: CodeSourceState::FollowingMain,
-            offered_tools: Vec::new(),
-        }),
-    )?;
-    run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::chat(aethereal_bloomery_desk::ChatPaneNode::AgentOpenCodeBtn))?;
-    run(&mut harness, 2);
-    assert!(!harness.state(desk)?.can_promote_code_stage(), "FollowingMain cannot promote");
-    click_desk_node(&mut harness, desk, DeskNode::CodeStage(CodeStageNode::CodeStageCustomizeBtn))?;
-    run(&mut harness, 2);
-    assert!(!harness.state(desk)?.can_promote_code_stage(), "fresh Customize without edits must NOT enable Promote");
-    click_desk_node(&mut harness, desk, DeskNode::CodeStage(CodeStageNode::CodeStageHotswapBtn))?;
-    run(&mut harness, 2);
-    assert!(
-        harness.state(desk)?.thread.messages().iter().any(|m| m
-            .text
-            .rope()
-            .to_string()
-            .contains("No local changes to hot-swap")),
-        "Hot-Swap must honestly report when there are no local changes"
-    );
-
-    // Now simulate an actual local edit on Agent 1's code branch -> Promote becomes enabled and deduplicated!
+    // Open Code Stage for Agent 1 -> pure read-only Rust source inspector (no human Promote/Customize/Hot-Swap controls).
     harness.tell(
         desk,
         &ColonyCommand::UpsertAgentMeta(AgentColonyMeta {
@@ -1079,16 +1068,16 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
         }),
     )?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.can_promote_code_stage(), "modified Customized branch can promote");
-    click_desk_node(&mut harness, desk, DeskNode::CodeStage(CodeStageNode::CodeStagePromoteBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::chat(aethereal_bloomery_desk::ChatPaneNode::AgentOpenCodeBtn))?;
     run(&mut harness, 2);
+    assert!(harness.state(desk)?.has_open_code_stage(), "CodeStage opens in read-only inspector mode");
     assert!(
-        !harness.state(desk)?.can_promote_code_stage(),
-        "duplicate Promote is blocked while patch is already pending"
+        harness.state(desk)?.ui.laid(&DeskNode::CodeStage(CodeStageNode::CodeStageScroll).path()).is_some(),
+        "CodeStage renders read-only Rust source scroll"
     );
 
-    // Archive Alpha and Beta -> archive_search_input filters archived projects cleanly!
-    let archive_btn = |idx: u64| {
+    // Delete Alpha folder only -> Alpha's agent moves cleanly into conditional General!
+    let delete_btn = |idx: u64| {
         DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
             .path()
             .child(Segment::Item(ItemKey::new(idx)))
@@ -1098,19 +1087,102 @@ fn honest_commands_hotswap_promote_model_persistence_and_archive_search() -> Res
             .child(Segment::Place(3))
             .child(Segment::Place(0))
     };
-    click(&mut harness, &archive_btn(0))?;
+    click(&mut harness, &delete_btn(0))?;
     run(&mut harness, 2);
-    click(&mut harness, &archive_btn(1))?;
+    assert!(harness.state(desk)?.delete_project_modal_open());
+    click_desk_node(&mut harness, desk, DeskNode::DeleteProjectFolderOnlyBtn)?;
+    run(&mut harness, 3);
+    let general = harness
+        .state(desk)?
+        .active_project_items()
+        .into_iter()
+        .find(|p| p.is_general)
+        .expect("Delete folder only moves Agent 1 into conditional General");
+    assert!(
+        harness
+            .state(desk)?
+            .colony_children_for(StageId::Void, general.index)
+            .iter()
+            .any(|c| c.agent_id == u64::from(AgentId::new(1).raw())),
+        "Agent 1 is preserved under General after Delete folder only"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn new_agent_screen_selects_archetype_attaches_active_project_on_first_send_and_highlights_collapsed_parent()
+-> Result<(), Unheard> {
+    // Catches: (1) sending from ActiveAgent::None silently dropping the message or ignoring the active project,
+    // (2) clicking a "Start as" archetype spawning prematurely instead of focusing the composer, and
+    // (3) active project rows taking fill when expanded or losing fill when collapsed over an active child.
+    use aethereal_bloomery_desk::{ChatPaneNode, DeskNode, ProjectsSidebarNode};
+    use aethereal_bloomery_stage::{ProjectId, StageAgentScope, StageBus, StageBusCommand};
+    use aethereal_data::Str;
+    use aethereal_ui::{ItemKey, Segment};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Atelier") })?;
+    run(&mut harness, 4);
+
+    // 1. Active project has active=true, row_selected=false (no fill when expanded or without active child).
+    {
+        let items = harness.state(desk)?.active_project_items();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].active, "Atelier is the active project");
+        assert!(!items[0].row_selected, "active project takes no fill without a hidden active child");
+        assert!(harness.state(desk)?.active_agent().is_none());
+    }
+
+    // 2. Click second "Start as" archetype -> updates draft archetype and focuses composer WITHOUT spawning.
+    let second_arch_btn =
+        DeskNode::chat(ChatPaneNode::NewAgentArchetypeList).path().child(Segment::Item(ItemKey::new(1)));
+    click(&mut harness, &second_arch_btn)?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.archived_project_items().len(), 2);
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle))?;
+    assert!(
+        harness.state(desk)?.stage_hub.agents.is_empty(),
+        "clicking Start as archetype must not spawn an agent before first send"
+    );
+    assert!(harness.state(desk)?.new_agent_archetype_items()[1].selected, "clicked archetype becomes selected");
+
+    // 3. Submit directly -> creates agent attached to active project (Atelier) with chosen archetype and submits message!
+    super::type_text(&mut harness, "Build a luminous wave shader")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 4);
+    {
+        let state = harness.state(desk)?;
+        assert_eq!(state.stage_hub.agents.len(), 1, "first send spawns exactly one agent");
+        let spawned = &state.stage_hub.agents[0];
+        assert_eq!(
+            spawned.scope,
+            StageAgentScope::Project(ProjectId::new(1)),
+            "agent spawned from New agent screen attaches to active project"
+        );
+        assert_eq!(state.active_agent(), ActiveAgent::Agent(spawned.id));
+    }
+
+    // 4. Expanded project with active agent -> project row has NO fill; collapse it -> collapsed project takes fill!
+    let project_chevron = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    {
+        let item = &harness.state(desk)?.active_project_items()[0];
+        assert!(item.expanded, "project expands when its agent is active");
+        assert!(!item.row_selected, "expanded project row takes no fill (only active leaf gets fill)");
+    }
+    click(&mut harness, &project_chevron)?;
     run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ArchiveSearchInput))?;
-    super::type_text(&mut harness, "Alpha")?;
-    run(&mut harness, 2);
-    let filtered = harness.state(desk)?.archived_project_items();
-    assert_eq!(filtered.len(), 1, "archive search must filter archived projects");
-    assert_eq!(filtered[0].title.as_str(), "Alpha");
+    {
+        let item = &harness.state(desk)?.active_project_items()[0];
+        assert!(!item.expanded, "project collapsed via chevron");
+        assert!(item.row_selected, "collapsed project hiding active agent must take row_selected fill");
+    }
 
     Ok(())
 }

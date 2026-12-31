@@ -1,13 +1,12 @@
-//! Studio titlebar subview: brand button, Projects sidebar toggle, Settings button, Right Panel toggle, and window controls.
+//! Studio titlebar subview: icon-only Projects sidebar toggle, Settings button, Right Panel toggle, and window controls.
 
 use crate::Desk;
 use crate::canvas::TitlebarDrag;
 use crate::styles::{
-    HERO_STAMP, compact_glyph_slot, header_icon_btn, hero_blossom, horizontal_rim, queue_badge_text,
-    rail_chrome_cluster, stage_picker_row, stamp_layer, status_dot, studio_titlebar_row, studio_titlebar_shell,
-    tip_box, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_rebuild_status,
-    titlebar_rebuild_status_text, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
-    topbar_panel_toggle_btn, topbar_panel_toggle_text, whole, win_ctrl_btn,
+    compact_glyph_slot, header_icon_btn, horizontal_rim, queue_badge_text, rail_chrome_cluster, stage_picker_row,
+    status_dot, studio_titlebar_row, studio_titlebar_shell, tip_box, tip_text, titlebar_drag_slot,
+    titlebar_left_cluster, titlebar_rebuild_status, titlebar_rebuild_status_text, titlebar_sep, titlebar_status_pill,
+    titlebar_status_text, titlebar_win_cluster, topbar_panel_toggle_btn, whole, win_ctrl_btn,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
@@ -37,22 +36,6 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                     column: self.titlebar_left_cluster_column(),
                 },
                 Button {
-                    name: brand_home_btn,
-                    style: titlebar_brand_btn,
-                    tooltip: "Bloomery",
-                    tooltip_delay: self.tip_delay(),
-                    tooltip_style: tip_box(self.theme),
-                    tooltip_text_style: tip_text(self.theme),
-                    click => self.switch_to_void(),
-                    Row { style: stage_picker_row,
-                        Stack { name: hero_stamp, style: hero_blossom,
-                            Svg { .., style: stamp_layer(HERO_STAMP, self.stamp_frame_colour()), source: self.hero_seal(), fit: PictureFit::Contain }
-                            Svg { style: stamp_layer(HERO_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
-                            Svg { style: stamp_layer(HERO_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
-                        }
-                    }
-                }
-                Button {
                     name: projects_sidebar_btn,
                     style: topbar_panel_toggle_btn(self.theme, self.projects_sidebar_open()),
                     tooltip: "{self.projects_sidebar_tooltip()}",
@@ -66,7 +49,6 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                             source: self.projects_sidebar_icon(),
                             fit: PictureFit::Contain,
                         }
-                        Text { style: topbar_panel_toggle_text(self.theme, self.projects_sidebar_open()), "Projects" }
                         Column {
                             name: projects_attention_dot,
                             show: self.show_projects_titlebar_attention_dot(),
@@ -142,7 +124,6 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                             source: self.drawer_panel_icon(),
                             fit: PictureFit::Contain,
                         }
-                        Text { style: topbar_panel_toggle_text(self.theme, self.right_panel_open()), "Panel" }
                         Column {
                             show: self.show_queue_dot(),
                             style: status_dot(self.queue_dot_colour()),

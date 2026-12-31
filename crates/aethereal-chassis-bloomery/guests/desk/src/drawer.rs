@@ -372,18 +372,13 @@ impl Desk {
         "Agent changes appear here for your review before applying to your project."
     }
 
-    /// Whether the active user project has no workspace files or branches yet (prevents leaking host repo files).
+    /// Whether a blank project has no loaded workspace files or branches yet.
     #[must_use]
     pub fn files_project_is_empty(&self) -> bool {
-        if self.is_on_void() {
-            return false;
-        }
-        let no_entries = self.file_entries.is_empty() && self.file_branch_index.is_empty();
-        let no_scoped_branch = self.scoped_branch_names_for_stage(self.active_stage_id()).is_empty();
-        if self.active_stage_is_blank() {
-            return no_entries && no_scoped_branch;
-        }
-        !self.file_branches.is_empty() && no_entries && no_scoped_branch
+        self.active_stage_is_blank()
+            && self.file_branches.is_empty()
+            && self.file_entries.is_empty()
+            && self.file_branch_index.is_empty()
     }
 
     /// Heading for the empty project-scoped Files card (`No files in <Project> yet`).
@@ -1256,7 +1251,7 @@ impl Desk {
 
     #[must_use]
     pub fn file_branch_items(&self) -> Vec<FileBranchItem> {
-        let names = self.scoped_branch_names_for_stage(self.active_stage_id());
+        let names = self.all_file_branch_names();
         names
             .into_iter()
             .enumerate()

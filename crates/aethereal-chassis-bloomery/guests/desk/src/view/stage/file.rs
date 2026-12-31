@@ -67,10 +67,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                         name: file_stage_view_as_candidates,
                         items: self.file_view_as_candidates() as cand key cand.id,
                         Button {
-                            style: agent_dropdown_row(self.theme, cand.active) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
-                            },
+                            style: agent_dropdown_row(self.theme, cand.active),
                             click => self.select_file_viewer_candidate(cand.id),
                             Row { style: file_viewer_candidate_row,
                                 Column { style: file_viewer_check_slot,
@@ -92,20 +89,14 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                     Button {
                         name: file_stage_set_project_default_btn,
                         show: self.can_set_project_viewer_default(),
-                        style: agent_dropdown_row(self.theme, false) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: agent_dropdown_row(self.theme, false),
                         click => self.set_active_viewer_project_default(),
                         Text { style: agent_dropdown_label(self.theme, false), "Default for project" }
                     }
                     Button {
                         name: file_stage_set_studio_default_btn,
                         show: self.can_set_studio_viewer_default(),
-                        style: agent_dropdown_row(self.theme, false) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: agent_dropdown_row(self.theme, false),
                         click => self.set_active_viewer_studio_default(),
                         Text { style: agent_dropdown_label(self.theme, false), "Default for Studio" }
                     }

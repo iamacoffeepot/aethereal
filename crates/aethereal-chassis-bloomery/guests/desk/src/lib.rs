@@ -75,9 +75,9 @@ pub use upgrade::{
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode,
-    FileStageNode, FilesPaneNode, HistoryStageNode, InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode,
-    RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode,
+    HistoryStageNode, InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
+    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -754,7 +754,7 @@ impl Desk {
             rail_side: RailSide::default(),
             projects_sidebar_open: true,
             play_mode_saved_rails: PlayModeSavedRails::Inactive,
-            expanded_projects: Vec::new(),
+            expanded_projects: vec![StageId::Void],
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),
             archived_section_open: false,
@@ -973,11 +973,13 @@ impl Desk {
             let active_profile = self.effective_profile_name();
             self.ensure_profile_models_queried(active_profile.as_str(), turn)?;
         }
+        if next_stage != prev_stage {
+            self.sync_files_for_stage_switch(prev_stage, next_stage, turn)?;
+        }
         if next_stage != prev_stage || live_boot_sync {
             self.drawer_cache.boot_stage_synced = true;
             self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
         }
-        let _ = self.maybe_focus_pending_new_project_rename();
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
         self.sync_colony_snapshot();
         self.reconcile_storage_refresh(prev_storage_loaded);

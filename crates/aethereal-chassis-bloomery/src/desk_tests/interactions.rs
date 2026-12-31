@@ -193,8 +193,10 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
     assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
     assert!(harness.state(desk)?.is_markdown_rendered());
 
-    // Switch project to Void via BrandHomeBtn -> completely isolated empty draft.
-    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    // Switch project to Void via StageBus -> completely isolated empty draft.
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
     assert!(harness.state(desk)?.state.draft().is_empty(), "switching to Void isolates draft");

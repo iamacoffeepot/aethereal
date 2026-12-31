@@ -243,7 +243,6 @@ fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes
     let win_min = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinMinBtn).path()).expect("win_min_btn laid out");
     let win_max = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinMaxBtn).path()).expect("win_max_btn laid out");
     let sep = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::TitlebarSep).path()).expect("titlebar_sep laid out");
-    let brand = state.ui.laid(&DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path()).expect("brand_home_btn laid out");
     let projects = state
         .ui
         .laid(&DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())
@@ -257,15 +256,13 @@ fn desk_titlebar_places_window_controls_on_left_in_macos_order_across_all_themes
         win_close.rect.max.x <= win_min.rect.min.x
             && win_min.rect.max.x <= win_max.rect.min.x
             && win_max.rect.max.x <= sep.rect.min.x
-            && sep.rect.max.x <= brand.rect.min.x
-            && brand.rect.max.x <= projects.rect.min.x
+            && sep.rect.max.x <= projects.rect.min.x
             && projects.rect.max.x <= drag.rect.min.x,
-        "macOS titlebar must order Close -> Min -> Max -> Sep -> Brand -> Projects -> Drag:          close={:?} min={:?} max={:?} sep={:?} brand={:?} projects={:?} drag={:?}",
+        "macOS titlebar must order Close -> Min -> Max -> Sep -> Projects -> Drag: close={:?} min={:?} max={:?} sep={:?} projects={:?} drag={:?}",
         win_close.rect,
         win_min.rect,
         win_max.rect,
         sep.rect,
-        brand.rect,
         projects.rect,
         drag.rect
     );
@@ -546,8 +543,10 @@ fn slash_palette_keyboard_navigation_brand_home_and_platform_undo_tooltip() -> R
     run(&mut linux_harness, 4);
     assert_eq!(linux_harness.state(desk)?.active_lens(), StageLens::App);
 
-    // Clicking brand_home_btn returns cleanly to Home even while tabs are open.
-    click_desk_node(&mut linux_harness, desk, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
+    // Switching to Void returns cleanly to Empty lens even while tabs are open.
+    let bus = linux_harness.root::<aethereal_bloomery_stage::StageBus>();
+    linux_harness
+        .tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Void))?;
     run(&mut linux_harness, 3);
     assert_eq!(linux_harness.state(desk)?.active_lens(), StageLens::Empty);
 

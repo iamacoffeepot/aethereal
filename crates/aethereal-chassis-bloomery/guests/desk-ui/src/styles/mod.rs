@@ -30,5 +30,6 @@ pub use theme::{
     PROJECTS_SIDEBAR_WIDTH_PIXELS, QUEUE_PANE_WIDTH_PIXELS, SAKURA_ROSE, SIDEBAR_WIDTH_PIXELS,
     STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, STAMP_PLUM, THINKING_BUBBLE, THINKING_DOT, THINKING_STAMP,
     TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP, WINDOW_RESIZE_CORNER_PIXELS,
-    WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, bloom_prose, chrome, desk_modal_surface, desk_popover_surface, rgb,
+    WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, bloom_prose, chrome, desk_modal_surface, desk_popover_surface,
+    desk_popup_shadow, rgb,
 };

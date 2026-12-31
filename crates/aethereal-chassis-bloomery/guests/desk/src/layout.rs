@@ -569,12 +569,28 @@ impl Desk {
 
     #[must_use]
     pub fn sidebar_hover_bg(&self) -> Colour {
-        let ink = styles::chrome(self.theme).ink_primary;
-        if matches!(self.theme, WorkbenchTheme::Washi) {
-            Colour { alpha: 0.06, ..ink }
+        styles::chrome(self.theme).row_hover
+    }
+
+    /// Hover background for tree rows so hovering a selected row uses `row_selected_hover` and never erases selection.
+    #[must_use]
+    pub fn tree_row_hover_bg(&self, selected: bool) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if selected {
+            palette.row_selected_hover
         } else {
-            // Linear RGB alpha ~0.018 blends to a calm ~7% sRGB lift over dark chrome.
-            Colour { alpha: 0.018, ..ink }
+            palette.row_hover
+        }
+    }
+
+    /// Hover background for popup menu rows (`popup_selected` when active, `popup_hover` at rest).
+    #[must_use]
+    pub fn popup_row_hover_bg(&self, selected: bool) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if selected {
+            palette.popup_selected
+        } else {
+            palette.popup_hover
         }
     }
 

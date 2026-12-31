@@ -350,20 +350,17 @@ impl Desk {
     #[must_use]
     pub fn model_option_bg(&self, active: bool) -> Colour {
         if active {
-            styles::chrome(self.theme).accent_bg
+            styles::chrome(self.theme).popup_selected
         } else {
             Colour::CLEAR
         }
     }
 
-    /// Border for composer dropdown list rows (borderless at rest so rows never stack box-in-box borders).
+    /// Border for composer dropdown list rows (always borderless inside popups).
     #[must_use]
-    pub fn model_option_border(&self, active: bool) -> Border {
-        if active {
-            Border { width: 1.0, colour: styles::chrome(self.theme).accent_border }
-        } else {
-            Border { width: 0.0, colour: Colour::CLEAR }
-        }
+    pub fn model_option_border(&self, _active: bool) -> Border {
+        let _ = self;
+        Border { width: 0.0, colour: Colour::CLEAR }
     }
 
     /// Scroll thumb colour for bounded composer popovers.

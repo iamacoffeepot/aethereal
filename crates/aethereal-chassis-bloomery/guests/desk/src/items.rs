@@ -242,6 +242,7 @@ pub struct ProjectSidebarItem {
     pub id: StageId,
     pub title: Str,
     pub active: bool,
+    pub row_selected: bool,
     pub disabled: bool,
     pub renaming: bool,
     pub show_divider_after: bool,
@@ -253,6 +254,26 @@ pub struct ProjectSidebarItem {
     pub is_general: bool,
     pub show_attention_dot: bool,
     pub attention_dot_colour: Colour,
+}
+
+/// One archetype choice row in the unified New agent `"Start as"` list (Designer Spec A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAgentArchetypeItem {
+    pub index: u64,
+    pub name: Str,
+    pub description: Str,
+    pub selected: bool,
+}
+
+/// One recent-agent shortcut row in the unified New agent `"Continue"` list (Designer Spec A).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewAgentContinueItem {
+    pub id: u64,
+    pub title: Str,
+    pub status_label: Str,
+    pub icon: aethereal_ui::prelude::SvgSource,
+    pub icon_colour: Colour,
+    pub motion: aethereal_bloomery_desk_ui::marks::MarkMotion,
 }
 
 /// One open tab inside the pure Chat Agent Tab Bar.

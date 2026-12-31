@@ -5,24 +5,25 @@
 use crate::Desk;
 use crate::canvas::ResizeHandle;
 use crate::styles::{
-    agent_dropdown_label, agent_dropdown_panel, agent_dropdown_row, agent_notice_action_btn, agent_notice_action_text,
-    agent_rename_bar, agent_rename_input, archive_confirm_delete_btn, archive_confirm_delete_text,
-    archive_search_input, archive_undo_toast_label, archive_undo_toast_row, archived_project_row,
-    archived_project_title, archived_restore_btn, archived_restore_text, colony_children_list, colony_icon_slot,
-    colony_tree_guide, colony_tree_label, colony_tree_meta, colony_tree_row, colony_tree_select_btn, dropdown_caption,
-    dropdown_list, full_width_popup, hairline_text_btn, hairline_text_btn_label, horizontal_rim, project_action_btn,
-    project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell, project_select_btn,
-    project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
-    projects_archived_toggle, projects_header_add_btn, projects_header_add_text, projects_header_title,
-    projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
-    projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot,
-    tip_box, tip_text, tree_archetype_desc, tree_archetype_name, tree_archetype_row, tree_create_popover,
-    tree_create_tab_btn, tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn, tree_disclosure_spacer,
-    tree_empty_cta, tree_empty_cta_actions, tree_empty_cta_body, tree_empty_cta_title, tree_project_add_btn,
+    agent_dropdown_danger_label, agent_dropdown_label, agent_dropdown_panel, agent_dropdown_row,
+    agent_notice_action_btn, agent_notice_action_text, agent_rename_bar, agent_rename_input,
+    archive_confirm_delete_btn, archive_confirm_delete_text, archive_search_input, archive_undo_toast_label,
+    archive_undo_toast_row, archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text,
+    colony_children_list, colony_icon_slot, colony_tree_guide, colony_tree_label, colony_tree_meta, colony_tree_row,
+    colony_tree_select_btn, dropdown_caption, dropdown_list, full_width_popup, hairline_text_btn,
+    hairline_text_btn_label, horizontal_rim, popup_menu_divider, project_action_btn, project_group, project_meta_text,
+    project_row_content, project_row_inner, project_row_shell, project_select_btn, project_title_text,
+    projects_archived_footer, projects_archived_label, projects_archived_list, projects_archived_toggle,
+    projects_header_add_btn, projects_header_add_text, projects_header_title, projects_sidebar_body,
+    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
+    queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot, tip_box, tip_text,
+    tree_archetype_desc, tree_archetype_name, tree_archetype_row, tree_create_popover, tree_create_tab_btn,
+    tree_create_tab_row, tree_create_tab_text, tree_disclosure_btn, tree_disclosure_spacer, tree_empty_cta,
+    tree_empty_cta_actions, tree_empty_cta_body, tree_empty_cta_title, tree_nested_glyph_slot, tree_project_add_btn,
     tree_provider_chip, tree_provider_chip_text, tree_provider_row,
 };
 use aethereal_bloomery_desk_ui::marks::AgentStatusMark;
-use aethereal_render::text::Colour;
+use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
 
 aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
@@ -36,10 +37,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                 Tooltip { side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: projects_new_btn,
-                        style: projects_header_add_btn(self.theme) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: projects_header_add_btn(self.theme),
                         click => self.create_blank_stage(),
                         Text { style: projects_header_add_text(self.theme), "+" }
                     }
@@ -93,19 +91,13 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                             inside: Inside::Closes,
                             style: full_width_popup,
                             Row {
-                                style: project_row_shell(self.theme, project.active) {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
+                                style: project_row_shell(self.theme, project.row_selected),
                                 Row { style: project_row_content,
                                     Button {
-                                        style: tree_disclosure_btn {
-                                            hover_background: self.sidebar_hover_bg(),
-                                            press_background: self.sidebar_press_bg(),
-                                        },
+                                        style: tree_disclosure_btn,
                                         click => self.toggle_project_expanded(project.index),
                                         Svg { ..,
-                                            style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                            style: tree_nested_glyph_slot(self.theme),
                                             source: self.tree_chevron_icon(project.expanded),
                                             fit: PictureFit::Contain,
                                         }
@@ -114,7 +106,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                         style: project_select_btn,
                                         click => self.project_row_clicked(project.index),
                                         Row { style: project_row_inner,
-                                            Text { style: project_title_text(self.theme, project.active), text: project.title }
+                                            Text { style: project_title_text(self.theme, project.active || project.row_selected), text: project.title }
                                             Column { style: spacer }
                                             Column {
                                                 show: project.show_attention_dot,
@@ -127,14 +119,11 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                         name: project_create_popup,
                                         side: Side::Below,
                                         inside: Inside::Stays,
-                                        style: tree_project_add_btn(self.theme) {
-                                            hover_background: self.sidebar_hover_bg(),
-                                            press_background: self.sidebar_press_bg(),
-                                        },
+                                        style: tree_project_add_btn(self.theme),
                                         Text { style: projects_header_add_text(self.theme), "+" }
                                         Column {
                                             style: tree_create_popover(self.theme),
-                                            Row { style: tree_create_tab_row,
+                                            Row { style: tree_create_tab_row(self.theme),
                                                 Button {
                                                     style: tree_create_tab_btn(self.theme, self.is_project_create_agent_tab()),
                                                     click => self.set_project_create_tab_agent(),
@@ -157,7 +146,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                                     change => self.typed_project_create_archetype_filter(),
                                                     blur => self.sync_closed_popover_filters(),
                                                 }
-                                                Text { style: dropdown_caption(self.theme), "PROVIDER" }
+                                                Text { style: dropdown_caption(self.theme), "Provider" }
                                                 Row {
                                                     style: tree_provider_row,
                                                     items: self.project_create_provider_chips() as prov key prov.id,
@@ -171,10 +160,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                                     style: dropdown_list,
                                                     items: self.project_create_archetype_items(project.index) as arch key arch.id,
                                                     Button {
-                                                        style: tree_archetype_row(self.theme) {
-                                                            hover_background: self.sidebar_hover_bg(),
-                                                            press_background: self.sidebar_press_bg(),
-                                                        },
+                                                        style: tree_archetype_row(self.theme),
                                                         click => self.create_scoped_colony_agent(arch.id),
                                                         Text { style: tree_archetype_name(self.theme), text: arch.name }
                                                         Text { style: tree_archetype_desc(self.theme), text: arch.description }
@@ -196,10 +182,7 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                                     style: dropdown_list,
                                                     items: self.project_create_stage_items(project.index) as st_opt key st_opt.id,
                                                     Button {
-                                                        style: agent_dropdown_row(self.theme, false) {
-                                                            hover_background: self.sidebar_hover_bg(),
-                                                            press_background: self.sidebar_press_bg(),
-                                                        },
+                                                        style: agent_dropdown_row(self.theme, false),
                                                         click => self.create_scoped_colony_stage(st_opt.id),
                                                         Text { style: agent_dropdown_label(self.theme, false), text: st_opt.label }
                                                     }
@@ -209,19 +192,16 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                     }
                                     Tooltip { show: project.can_archive, side: Side::Above, delay: self.tip_delay(),
                                         Button {
-                                            style: project_action_btn {
-                                                hover_background: Colour::CLEAR,
-                                                press_background: self.sidebar_press_bg(),
-                                            },
-                                            click => self.archive_project(project.index),
+                                            style: project_action_btn,
+                                            click => self.request_delete_project(project.index),
                                             Svg { ..,
-                                                style: tiny_glyph_slot(self.muted_chevron_colour()),
-                                                source: self.archive_icon(),
+                                                style: tree_nested_glyph_slot(self.theme),
+                                                source: self.icon(Icon::Trash),
                                                 fit: PictureFit::Contain,
                                             }
                                         }
                                         Column { style: tip_box(self.theme),
-                                            Text { style: tip_text(self.theme), "Archive project" }
+                                            Text { style: tip_text(self.theme), "Delete project" }
                                         }
                                     }
                                 }
@@ -229,32 +209,30 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                             Column {
                                 style: agent_dropdown_panel(self.theme),
                                 Button {
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.project_ctx_new_agent(project.index),
                                     Text { style: agent_dropdown_label(self.theme, false), "New Agent…" }
                                 }
                                 Button {
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.project_ctx_open_files(project.index),
                                     Text { style: agent_dropdown_label(self.theme, false), "Open Files" }
                                 }
                                 Button {
                                     show: project.can_archive,
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.start_project_rename(project.index),
                                     Text { style: agent_dropdown_label(self.theme, false), "Rename" }
                                 }
-                                Button {
+                                Column {
                                     show: project.can_archive,
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                    click => self.archive_project(project.index),
-                                    Text { style: agent_dropdown_label(self.theme, false), "Archive Project" }
+                                    style: popup_menu_divider(self.theme),
                                 }
                                 Button {
                                     show: project.can_archive,
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.delete_project_ctx_clicked(project.index),
-                                    Text { style: agent_dropdown_label(self.theme, false), "Delete Project" }
+                                    Text { style: agent_dropdown_danger_label(self.theme), "Delete Project…" }
                                 }
                             }
                         }
@@ -293,20 +271,14 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                 inside: Inside::Closes,
                                 style: full_width_popup,
                                 Row {
-                                    style: colony_tree_row(self.theme, child.selected, child.indent_pixels) {
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
-                                    },
+                                    style: colony_tree_row(self.theme, child.selected, child.indent_pixels),
                                     Column { show: child.show_guide, style: colony_tree_guide(self.theme) }
                                     Button {
                                         show: child.has_children,
-                                        style: tree_disclosure_btn {
-                                            hover_background: self.sidebar_hover_bg(),
-                                            press_background: self.sidebar_press_bg(),
-                                        },
+                                        style: tree_disclosure_btn,
                                         click => self.toggle_agent_tree_expanded(child.agent_id),
                                         Svg { ..,
-                                            style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                            style: tree_nested_glyph_slot(self.theme),
                                             source: self.tree_chevron_icon(child.expanded),
                                             fit: PictureFit::Contain,
                                         }
@@ -340,43 +312,47 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                     style: agent_dropdown_panel(self.theme),
                                     Button {
                                         show: child.is_agent,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.open_agent_code_stage(child.agent_id),
                                         Text { style: agent_dropdown_label(self.theme, false), "Open Code" }
                                     }
                                     Button {
                                         show: child.is_agent && child.can_keep,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.keep_agent_persistent(child.agent_id),
                                         Text { style: agent_dropdown_label(self.theme, false), "Keep (Persistent)" }
                                     }
                                     Button {
                                         show: child.is_agent && child.is_running,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.stop_colony_agent_turn(child.agent_id),
                                         Text { style: agent_dropdown_label(self.theme, false), "Stop Turn" }
                                     }
                                     Button {
                                         show: child.is_agent,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.toggle_pause_colony_agent(child.agent_id),
                                         Text { style: agent_dropdown_label(self.theme, false), "Pause / Resume" }
                                     }
                                     Button {
                                         show: child.is_agent && child.can_move,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.move_colony_agent_to_project(child.agent_id, child.move_target_project_index),
                                         Text { style: agent_dropdown_label(self.theme, false), text: child.move_target_label }
                                     }
+                                    Column {
+                                        show: child.is_agent,
+                                        style: popup_menu_divider(self.theme),
+                                    }
                                     Button {
                                         show: child.is_agent,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.archive_colony_agent(child.agent_id),
-                                        Text { style: agent_dropdown_label(self.theme, false), "Archive" }
+                                        Text { style: agent_dropdown_danger_label(self.theme), "Archive" }
                                     }
                                     Button {
                                         show: child.is_stage && child.stage_tab_id != 0,
-                                        style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        style: agent_dropdown_row(self.theme, false),
                                         click => self.close_stage_tab(child.stage_tab_id),
                                         Text { style: agent_dropdown_label(self.theme, false), "Close Stage" }
                                     }
@@ -384,73 +360,6 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                             }
                         }
                         Column { show: project.show_divider_after, style: horizontal_rim(self.header_rim()) }
-                    }
-                }
-                Column {
-                    name: top_level_agents_list,
-                    show: !self.top_level_agent_tree_items().is_empty(),
-                    style: colony_children_list,
-                    items: self.top_level_agent_tree_items() as child key child.key,
-                    Popup { ..,
-                        trigger: Trigger::Secondary,
-                        side: Side::Below,
-                        inside: Inside::Closes,
-                        style: full_width_popup,
-                        Row {
-                            style: colony_tree_row(self.theme, child.selected, child.indent_pixels) {
-                                hover_background: self.sidebar_hover_bg(),
-                                press_background: self.sidebar_press_bg(),
-                            },
-                            Button {
-                                show: child.has_children,
-                                style: tree_disclosure_btn {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
-                                click => self.toggle_agent_tree_expanded(child.agent_id),
-                                Svg { ..,
-                                    style: tiny_glyph_slot(self.muted_chevron_colour()),
-                                    source: self.tree_chevron_icon(child.expanded),
-                                    fit: PictureFit::Contain,
-                                }
-                            }
-                            Column { show: !child.has_children, style: tree_disclosure_spacer }
-                            AgentStatusMark {
-                                style: colony_icon_slot(child.icon_colour),
-                                source: child.icon,
-                                fit: PictureFit::Contain,
-                                motion: child.motion,
-                            }
-                            Button {
-                                style: colony_tree_select_btn,
-                                click => self.colony_tree_agent_clicked(child.agent_id),
-                                Text { style: colony_tree_label(self.theme, child.selected), text: child.title }
-                            }
-                            Column {
-                                show: child.show_attention_dot,
-                                style: status_dot(child.attention_dot_colour),
-                            }
-                            Text { show: child.has_meta, style: colony_tree_meta(self.theme), text: child.meta }
-                        }
-                        Column {
-                            style: agent_dropdown_panel(self.theme),
-                            Button {
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.open_agent_code_stage(child.agent_id),
-                                Text { style: agent_dropdown_label(self.theme, false), "Open Code" }
-                            }
-                            Button {
-                                show: child.can_move,
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.move_colony_agent_to_project(child.agent_id, child.move_target_project_index),
-                                Text { style: agent_dropdown_label(self.theme, false), text: child.move_target_label }
-                            }
-                            Button {
-                                style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                click => self.archive_colony_agent(child.agent_id),
-                                Text { style: agent_dropdown_label(self.theme, false), "Archive" }
-                            }
-                        }
                     }
                 }
             }
@@ -578,14 +487,15 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                             Column {
                                 style: agent_dropdown_panel(self.theme),
                                 Button {
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.restore_archived_project(archived.index),
                                     Text { style: agent_dropdown_label(self.theme, false), "Restore project" }
                                 }
+                                Column { style: popup_menu_divider(self.theme) }
                                 Button {
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: agent_dropdown_row(self.theme, false),
                                     click => self.soft_delete_archived_project(archived.index),
-                                    Text { style: agent_dropdown_label(self.theme, false), "Remove archived project" }
+                                    Text { style: agent_dropdown_danger_label(self.theme), "Delete archived project" }
                                 }
                             }
                         }

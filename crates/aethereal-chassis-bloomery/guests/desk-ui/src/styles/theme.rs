@@ -170,6 +170,11 @@ pub struct ChromePalette {
     pub drawer_bg: Colour,
     pub popup_bg: Colour,
     pub popup_border: Colour,
+    pub popup_hover: Colour,
+    pub popup_selected: Colour,
+    pub row_hover: Colour,
+    pub row_selected: Colour,
+    pub row_selected_hover: Colour,
     pub drawer_card_bg: Colour,
     pub drawer_card_border: Colour,
     pub dot_active: Colour,
@@ -213,7 +218,16 @@ pub fn rgb(red: u8, green: u8, blue: u8) -> Colour {
     Colour::opaque(channel(red), channel(green), channel(blue))
 }
 
-/// Shared elevated popover container style for Desk popovers, aligned with `aethereal-lattice` (`RADIUS_POPOVER_PIXELS` + `Shadow::POPUP`).
+/// Warm paper shadow used by elevated popovers and modals on [`WorkbenchTheme::Washi`].
+#[must_use]
+pub fn desk_popup_shadow(theme: WorkbenchTheme) -> Shadow {
+    if theme.is_dark() {
+        return Shadow::POPUP;
+    }
+    Shadow { offset: Vec2::new(0.0, 4.0), blur: 16.0, spread: 0.0, colour: Colour { alpha: 0.20, ..rgb(58, 44, 32) } }
+}
+
+/// Shared elevated popover container style for Desk popovers, aligned with `aethereal-lattice` (`RADIUS_POPOVER_PIXELS`).
 #[must_use]
 pub fn desk_popover_surface(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
@@ -221,14 +235,14 @@ pub fn desk_popover_surface(theme: WorkbenchTheme) -> Style {
         background: palette.popup_bg,
         border: Border { width: 1.0, colour: palette.popup_border },
         radius: RADIUS_POPOVER_PIXELS,
-        shadow: Some(Shadow::POPUP),
+        shadow: Some(desk_popup_shadow(theme)),
         align_items: Alignment::Stretch,
         shrink: 0.0,
         ..Style::default()
     }
 }
 
-/// Shared elevated modal card surface style for Desk dialogs, aligned with `aethereal-lattice` (`RADIUS_MODAL_PIXELS` + `Shadow::POPUP`).
+/// Shared elevated modal card surface style for Desk dialogs, aligned with `aethereal-lattice` (`RADIUS_MODAL_PIXELS`).
 #[must_use]
 pub fn desk_modal_surface(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
@@ -236,7 +250,7 @@ pub fn desk_modal_surface(theme: WorkbenchTheme) -> Style {
         background: palette.popup_bg,
         border: Border { width: 1.0, colour: palette.popup_border },
         radius: RADIUS_MODAL_PIXELS,
-        shadow: Some(Shadow::POPUP),
+        shadow: Some(desk_popup_shadow(theme)),
         align_items: Alignment::Stretch,
         shrink: 0.0,
         ..Style::default()
@@ -323,8 +337,13 @@ fn sumi_chrome() -> ChromePalette {
         swatch_ring: rgb(236, 238, 242),
         scroll_thumb: rgb(68, 74, 92),
         drawer_bg: rgb(19, 21, 26),
-        popup_bg: rgb(29, 32, 41),
-        popup_border: rgb(64, 72, 92),
+        popup_bg: rgb(31, 33, 39),
+        popup_border: rgb(66, 70, 81),
+        popup_hover: rgb(40, 43, 50),
+        popup_selected: rgb(46, 49, 58),
+        row_hover: rgb(23, 25, 30),
+        row_selected: rgb(33, 36, 44),
+        row_selected_hover: rgb(38, 41, 50),
         drawer_card_bg: rgb(24, 27, 34),
         drawer_card_border: rgb(38, 42, 52),
         dot_active: rgb(139, 164, 245),
@@ -424,8 +443,13 @@ fn obsidian_chrome() -> ChromePalette {
         swatch_ring: rgb(240, 242, 245),
         scroll_thumb: rgb(62, 67, 80),
         drawer_bg: rgb(16, 17, 21),
-        popup_bg: rgb(26, 28, 35),
-        popup_border: rgb(58, 63, 78),
+        popup_bg: rgb(28, 29, 33),
+        popup_border: rgb(61, 63, 69),
+        popup_hover: rgb(37, 38, 43),
+        popup_selected: rgb(43, 45, 50),
+        row_hover: rgb(19, 20, 24),
+        row_selected: rgb(30, 32, 37),
+        row_selected_hover: rgb(35, 37, 43),
         drawer_card_bg: rgb(21, 23, 28),
         drawer_card_border: rgb(34, 37, 45),
         dot_active: rgb(96, 168, 255),
@@ -525,8 +549,13 @@ fn kuro_chrome() -> ChromePalette {
         swatch_ring: rgb(239, 233, 224),
         scroll_thumb: rgb(78, 69, 61),
         drawer_bg: rgb(24, 22, 19),
-        popup_bg: rgb(36, 31, 27),
-        popup_border: rgb(78, 68, 60),
+        popup_bg: rgb(37, 33, 29),
+        popup_border: rgb(76, 69, 62),
+        popup_hover: rgb(46, 41, 36),
+        popup_selected: rgb(53, 47, 42),
+        row_hover: rgb(27, 25, 22),
+        row_selected: rgb(40, 35, 31),
+        row_selected_hover: rgb(46, 41, 36),
         drawer_card_bg: rgb(30, 26, 23),
         drawer_card_border: rgb(47, 41, 36),
         dot_active: rgb(223, 140, 98),
@@ -629,7 +658,12 @@ fn washi_chrome() -> ChromePalette {
         scroll_thumb: rgb(146, 136, 126),
         drawer_bg: rgb(248, 244, 238),
         popup_bg: rgb(255, 253, 250),
-        popup_border: rgb(166, 155, 144),
+        popup_border: rgb(190, 181, 170),
+        popup_hover: rgb(246, 241, 234),
+        popup_selected: rgb(238, 231, 222),
+        row_hover: rgb(242, 237, 230),
+        row_selected: rgb(233, 226, 217),
+        row_selected_hover: rgb(227, 219, 209),
         drawer_card_bg: rgb(252, 248, 243),
         drawer_card_border: rgb(212, 204, 194),
         dot_active: plum,
@@ -925,35 +959,81 @@ mod tests {
 
     #[test]
     fn all_desk_popovers_and_modals_share_lattice_radii_and_popup_shadow() {
+        use super::desk_popup_shadow;
         use crate::styles::{
             SETTINGS_MODAL_HEIGHT_PIXELS, SETTINGS_MODAL_WIDTH_PIXELS, agent_dropdown_panel,
-            agent_history_popover_panel, effort_popover_panel, effort_submenu_panel, file_branch_panel,
-            prefs_popover_panel, settings_modal_card,
+            agent_history_popover_panel, agent_switcher_panel, delete_project_modal_card, effort_popover_panel,
+            effort_submenu_panel, file_branch_panel, prefs_popover_panel, settings_modal_card, tree_create_popover,
         };
         use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS};
         use aethereal_ui::Shadow;
 
         for theme in ALL_THEMES {
             let p = chrome(theme);
+            let expected_shadow = desk_popup_shadow(theme);
+            if theme.is_dark() {
+                assert_eq!(expected_shadow, Shadow::POPUP, "{theme:?}: dark themes must keep Shadow::POPUP");
+            } else {
+                assert_ne!(expected_shadow, Shadow::POPUP, "Washi must use warm paper shadow");
+                assert!((expected_shadow.blur - 16.0).abs() < f32::EPSILON);
+                assert!((expected_shadow.offset.y - 4.0).abs() < f32::EPSILON);
+                assert!((expected_shadow.colour.alpha - 0.20).abs() < 0.001);
+            }
             for (name, style) in [
                 ("prefs_popover_panel", prefs_popover_panel(theme)),
                 ("effort_popover_panel", effort_popover_panel(theme)),
                 ("effort_submenu_panel", effort_submenu_panel(theme)),
                 ("agent_dropdown_panel", agent_dropdown_panel(theme)),
+                ("agent_switcher_panel", agent_switcher_panel(theme)),
                 ("agent_history_popover_panel", agent_history_popover_panel(theme)),
                 ("file_branch_panel", file_branch_panel(theme)),
+                ("tree_create_popover", tree_create_popover(theme)),
             ] {
                 assert_eq!(style.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
                 assert_eq!(style.radius, RADIUS_POPOVER_PIXELS, "{theme:?} {name}: must use RADIUS_POPOVER_PIXELS");
-                assert_eq!(style.shadow, Some(Shadow::POPUP), "{theme:?} {name}: must carry Shadow::POPUP");
+                assert_eq!(style.shadow, Some(expected_shadow), "{theme:?} {name}: must carry theme popup shadow");
             }
-            let modal = settings_modal_card(theme, SETTINGS_MODAL_WIDTH_PIXELS, SETTINGS_MODAL_HEIGHT_PIXELS);
-            assert_eq!(modal.background, p.popup_bg, "{theme:?} settings_modal_card: must use popup_bg");
-            assert_eq!(
-                modal.radius, RADIUS_MODAL_PIXELS,
-                "{theme:?} settings_modal_card: must use RADIUS_MODAL_PIXELS"
+            for (name, modal) in [
+                (
+                    "settings_modal_card",
+                    settings_modal_card(theme, SETTINGS_MODAL_WIDTH_PIXELS, SETTINGS_MODAL_HEIGHT_PIXELS),
+                ),
+                ("delete_project_modal_card", delete_project_modal_card(theme)),
+            ] {
+                assert_eq!(modal.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
+                assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} {name}: must use RADIUS_MODAL_PIXELS");
+                assert_eq!(modal.shadow, Some(expected_shadow), "{theme:?} {name}: must carry theme popup shadow");
+            }
+        }
+    }
+
+    #[test]
+    fn tree_and_popup_selection_steps_separate_strictly_in_every_theme() {
+        for theme in ALL_THEMES {
+            let p = chrome(theme);
+
+            let row_hover_dist = perceptual_distance(p.row_hover, p.sidebar_bg);
+            let row_selected_dist = perceptual_distance(p.row_selected, p.sidebar_bg);
+            let row_selected_hover_dist = perceptual_distance(p.row_selected_hover, p.sidebar_bg);
+            assert!(
+                row_selected_dist > row_hover_dist,
+                "{theme:?}: row_selected ({row_selected_dist:.4}) must sit strictly further from sidebar_bg than row_hover ({row_hover_dist:.4})",
             );
-            assert_eq!(modal.shadow, Some(Shadow::POPUP), "{theme:?} settings_modal_card: must carry Shadow::POPUP");
+            assert!(
+                row_selected_hover_dist > row_selected_dist,
+                "{theme:?}: row_selected_hover ({row_selected_hover_dist:.4}) must sit strictly further from sidebar_bg than row_selected ({row_selected_dist:.4})",
+            );
+            assert!(
+                perceptual_distance(p.row_selected_hover, p.row_hover) > 0.01,
+                "{theme:?}: row_selected_hover must stay visually distinct from row_hover",
+            );
+
+            let popup_hover_dist = perceptual_distance(p.popup_hover, p.popup_bg);
+            let popup_selected_dist = perceptual_distance(p.popup_selected, p.popup_bg);
+            assert!(
+                popup_selected_dist > popup_hover_dist,
+                "{theme:?}: popup_selected ({popup_selected_dist:.4}) must sit strictly further from popup_bg than popup_hover ({popup_hover_dist:.4})",
+            );
         }
     }
 }
