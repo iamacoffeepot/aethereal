@@ -5,6 +5,7 @@ use super::asked::{Above, Asked, Marks, Stood, has_ended};
 use super::beginning::Beginning;
 #[cfg(feature = "std")]
 use super::origin::Origin;
+use super::read::StoodUp;
 use super::refused::Refused;
 use crate::Actor;
 use crate::Submitted;
@@ -25,19 +26,48 @@ use crate::{
     Birth, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored, Utf8,
     Utf8Buffer, config_bytes,
 };
-#[cfg(feature = "std")]
-use aethereal_data::ActorKey;
-#[cfg(feature = "std")]
-use aethereal_data::Digest;
 use aethereal_data::{
     ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindKey, KindName, PathSegment, PathTooDeep, Writer,
 };
+#[cfg(feature = "std")]
+use aethereal_data::{ActorKey, Budget, Digest, KeyName, Keyed};
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
+
+/// The published head of an actor kind as the step began: its pinned code blob, content hash, and what its type
+/// declares (ADR-0054, ADR-0075).
+#[cfg(feature = "std")]
+#[derive(Debug, Clone)]
+pub struct PublishedHead {
+    blob: Bytes,
+    hash: Digest,
+    declared: DeclaredRef,
+}
+
+#[cfg(feature = "std")]
+impl PublishedHead {
+    /// A pin on the published code blob.
+    #[must_use]
+    pub const fn blob(&self) -> &Bytes {
+        &self.blob
+    }
+
+    /// The BLAKE3 content hash of the published code blob.
+    #[must_use]
+    pub const fn hash(&self) -> Digest {
+        self.hash
+    }
+
+    /// What the head's actor type declares: its spawner, keying, config schema, dependencies, and handlers.
+    #[must_use]
+    pub const fn declared(&self) -> &DeclaredRef {
+        &self.declared
+    }
+}
 
 /// Whose turn it is, and what every kind of turn works with.
 pub(super) struct Seat<'a> {
@@ -268,6 +298,76 @@ impl Seat<'_> {
     /// Each kind's head with what its publish has moved, and each guest behind its kind's head (ADR-0054).
     pub(super) fn moves(&self) -> Moves {
         self.table.moves()
+    }
+
+    /// Every live actor currently relying on `target`, paired with its path when known, sorted deterministically by path
+    /// then id (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub(super) fn holders_of(&self, target: ActorId) -> Vec<(ActorId, Option<ActorPath>)> {
+        let mut holders = Vec::new();
+        self.table.holders(&mut |holder, holding| {
+            if holding.iter().any(|&(on, _)| on == target) {
+                holders.push((holder, self.table.path_of(holder)));
+            }
+        });
+        holders.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.bits().cmp(&right.0.bits())));
+
+        holders
+    }
+
+    /// Visits every live actor that relies on any guest, with what it relies on each guest for, as the table stood when
+    /// the step began (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub(super) fn holders(&self, mut each: impl FnMut(ActorId, &[(ActorId, crate::Relying)])) {
+        self.table.holders(&mut each);
+    }
+
+    /// Visits every live guest of `kind` as the table stood when the step began (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub(super) fn guests_of(&self, kind: &KindName, mut each: impl FnMut(crate::LiveGuest<'_>)) {
+        self.table.guests_of(kind, &mut each);
+    }
+
+    /// The published head of `kind` as the step began, including its pinned blob, BLAKE3 hash, and declaration
+    /// (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub(super) fn head(&self, instances: &Instances, kind: &KindName) -> Option<PublishedHead> {
+        let blob = self.table.head(kind)?;
+        let made = instances.guests().named(blob.id(), kind)?;
+        let hash = self.table.blob_hash(blob.id()).unwrap_or_else(|| Digest::of(self.read(&blob)));
+
+        Some(PublishedHead { blob, hash, declared: made.declared.clone() })
+    }
+
+    /// The content hash of the blob `id` names when the store held it as the step began (ADR-0014, ADR-0075).
+    #[cfg(feature = "std")]
+    pub(super) fn blob_hash(&self, id: BlobId) -> Option<Digest> {
+        if let Some(hash) = self.table.blob_hash(id) {
+            return Some(hash);
+        }
+
+        self.table.blob(id).map(|stored| Digest::of(stored.bytes()))
+    }
+
+    /// Forcibly terminates `child`, a direct live child of this actor, and its live subtree, without running their
+    /// closing turns (ADR-0075). Returns `false` and asks nothing in a guest or when `child` is not a direct live child
+    /// of this actor.
+    pub(super) fn terminate_child(&mut self, child: ErasedActorRef) -> bool {
+        if matches!(self.keeps, Reach::Claimed) {
+            return false;
+        }
+        let child_id = child.id();
+        let is_table_child = self.table.parent_of(child_id) == Some(self.me.id);
+        let is_made_live = self.made.has_made(child_id) && self.table.is_live(child_id);
+        let is_stood_child = self.asked.stood.iter().any(|stood| {
+            stood.id() == child_id && matches!(stood.above(), Above::Actor(parent, _) if parent.id == self.me.id)
+        });
+        if !(is_table_child || is_made_live || is_stood_child) {
+            return false;
+        }
+        self.ask(What::Terminate { child: child_id });
+
+        true
     }
 
     /// Whether the declaration of the type of the actor `id` stands for lists every one of `kinds`: not when one is
@@ -1021,6 +1121,82 @@ impl Seat<'_> {
         config: &C,
     ) -> Result<ProtocolRef<P>, Refused> {
         let segment = PathSegment::new(kind.clone(), key);
+
+        self.spawn_named_inner::<P>(
+            instances,
+            origin,
+            kind,
+            segment,
+            K::KEYED,
+            |declared, _| {
+                if declared.config() != KindId::of::<C>() {
+                    return Err(Refused::Config);
+                }
+
+                Ok(())
+            },
+            || config_bytes(config).map_err(|_| Refused::NotMade),
+        )
+    }
+
+    /// Stands up a child of the kind named `kind` under dynamic optional `key`, from its published head, validating
+    /// `config_bytes` against `Declared::config_schema()` (ADR-0054, ADR-0059, ADR-0075).
+    #[cfg(feature = "std")]
+    pub(super) fn spawn_named_raw<P: Listed>(
+        &mut self,
+        instances: &mut Instances,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused> {
+        self.spawn_named_raw_from(instances, Origin::Head, kind, key, config_bytes)
+    }
+
+    /// Stands up a child of the kind named `kind` under dynamic optional `key`, from `origin` ([`Origin::Head`],
+    /// [`Origin::Blob`], or [`Origin::Locked`]), validating `config_bytes` against `Declared::config_schema()`
+    /// (ADR-0054, ADR-0059, ADR-0075).
+    #[cfg(feature = "std")]
+    pub fn spawn_named_raw_from<P: Listed>(
+        &mut self,
+        instances: &mut Instances,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused> {
+        let (segment, keyed) = match key {
+            None => (PathSegment::new(kind.clone(), &()), Keyed::Singleton),
+            Some(key) => (PathSegment::instanced(kind.clone(), key.clone()), Keyed::Instanced),
+        };
+
+        self.spawn_named_inner::<P>(
+            instances,
+            origin,
+            kind,
+            segment,
+            keyed,
+            |declared, read_limit| {
+                let schema = declared.config_schema().nodes();
+                let mut budget = Budget::new(read_limit);
+                schema.validate_bytes(config_bytes, &mut budget).map_err(|_| Refused::Config)
+            },
+            || Ok(Config { bytes: config_bytes.to_vec(), held: Vec::new(), carried: Vec::new() }),
+        )
+    }
+
+    /// Shared implementation of `spawn_named_from` and `spawn_named_raw_from`.
+    #[cfg(feature = "std")]
+    #[allow(clippy::too_many_arguments, reason = "origin, kind, segment, keying, validators, and instances")]
+    fn spawn_named_inner<P: Listed>(
+        &mut self,
+        instances: &mut Instances,
+        origin: Origin<'_>,
+        kind: &KindName,
+        segment: PathSegment,
+        keyed: Keyed,
+        check_config: impl FnOnce(&Declared, usize) -> Result<(), Refused>,
+        build_config: impl FnOnce() -> Result<Config, Refused>,
+    ) -> Result<ProtocolRef<P>, Refused> {
         let (path, id) = self.free_child(&segment)?;
         let head;
         let (code, is_locked) = match origin {
@@ -1038,7 +1214,7 @@ impl Seat<'_> {
         // This actor's type names no type of the child's, so where it stands and how it is keyed are read from the blob's
         // declaration, as a guest's host reads a guest's spawn (ADR-0022).
         let stands = declared.admits(self.declared.id());
-        let is_keyed_alike = declared.keyed() == K::KEYED;
+        let is_keyed_alike = declared.keyed() == keyed;
         let is_placed = stands && is_keyed_alike;
         if !is_placed {
             return Err(Refused::Unplaced);
@@ -1048,12 +1224,10 @@ impl Seat<'_> {
         if !P::PROVING.kept_by(&declared) {
             return Err(Refused::Nonconforming);
         }
-        if declared.config() != KindId::of::<C>() {
-            return Err(Refused::Config);
-        }
+        check_config(&declared, instances.read_limit())?;
         self.staged(&declared)?;
         self.reaching(&declared)?;
-        let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
+        let config = build_config()?;
         let from = if is_locked {
             Code::Locked(made.clone())
         } else {
@@ -1212,6 +1386,27 @@ impl Seat<'_> {
         (Seated { id, seat }, before)
     }
 
+    /// Records reliances on behalf of `child` for every live singleton guest in `declared.depends()` (ADR-0022,
+    /// ADR-0054, ADR-0075). Skipped inside a guest's WASM code, where its host records them in `Hosted::stand_keeping`.
+    pub(crate) fn rely_depends_for(&mut self, child: Seated, declared: &Declared, keeping: &mut Keeping) {
+        if matches!(self.keeps, Reach::Claimed) {
+            return;
+        }
+        let (me, my_path, my_declared) = (self.me, self.path, self.declared);
+        let (table, stood) = (self.table, &self.asked.stood_seats);
+        let ended = |id: ActorId| has_ended(table, stood, id);
+        let resolve = |path: &ActorPath, key: KindKey| {
+            if path == my_path {
+                return (my_declared.key() == key).then(|| (me.id, my_declared.clone()));
+            }
+            let seated = table.found(path, key)?;
+            let target = StoodUp::of(stood).declared(seated.id).or_else(|| table.declared(seated.id))?;
+
+            Some((seated.id, target))
+        };
+        keeping.held_mut().rely_depends(child, declared, resolve, &ended, &mut self.asked.buffers.effects);
+    }
+
     /// Stands up the child `me`, at `path`, beneath `above`, of the type `declared`, run by `actor` and keeping
     /// `keeping`, once its `begin` succeeded.
     pub(crate) fn stand(
@@ -1221,8 +1416,9 @@ impl Seat<'_> {
         above: Above,
         declared: DeclaredRef,
         actor: Box<dyn Runs>,
-        keeping: Keeping,
+        mut keeping: Keeping,
     ) {
+        self.rely_depends_for(me, &declared, &mut keeping);
         self.asked.stood_seats.insert(me.id.bits(), (me.seat, declared));
         self.asked.stood.push(Stood { me, path, above, actor, keeping });
     }
@@ -1344,6 +1540,17 @@ macro_rules! delegate_seat_common {
         #[must_use]
         pub const fn path(&self) -> &ActorPath {
             self.seat.path
+        }
+
+        /// This instanced actor's typed key, parsed from the last segment of its own path: `None` when the segment's
+        /// key does not read back as `Me::Key` (ADR-0008, ADR-0075).
+        #[must_use]
+        pub fn key(&self) -> Option<Me::Key>
+        where
+            Me: $crate::ChildOf,
+            Me::Key: aethereal_data::TypedKey,
+        {
+            self.seat.path.last().key().and_then(<Me::Key as aethereal_data::TypedKey>::from_name)
         }
     };
 }

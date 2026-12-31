@@ -9,7 +9,7 @@ fn a_native_actor_and_a_guest_answer_each_other() {
     let Some(parts) = NonZeroUsize::new(4) else {
         panic!("four is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 64));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 64));
     let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -82,7 +82,7 @@ fn a_guest_answers_a_native_actors_request() {
     let Some(parts) = NonZeroUsize::new(4) else {
         panic!("four is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 64));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 64));
     let Ok(questioner) = engine.add_root::<Questioner>(&(), Questioner { code, questioned: Vec::new() }) else {
         panic!("the questioner begins");
     };
@@ -109,7 +109,7 @@ fn guest_code_kept_compiled_by_one_runtime_loads_in_a_fresh_one_and_answers_afte
     assert!(matches!(loaded, Ok(LoadedFrom::Loaded)), "the fresh runtime loads the echo guest: {loaded:?}");
     engine_of_fresh.increment_epoch();
 
-    let (mut engine, code) = with_echo_on(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0), fresh);
+    let (mut engine, code) = with_echo_on(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0), fresh);
     let Ok(questioner) = engine.add_root::<Questioner>(&(), Questioner { code, questioned: Vec::new() }) else {
         panic!("the questioner begins");
     };
@@ -206,7 +206,7 @@ fn a_guest_holds_a_request_and_its_asker_hears_what_became_of_it() {
         let Some(parts) = NonZeroUsize::new(parts) else {
             panic!("no engine has no parts");
         };
-        let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, hops));
+        let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, hops));
         let mut petitioners = Vec::new();
         for how in 0..5 {
             let petitioning = Petitioning { code: code.clone(), how };
@@ -288,7 +288,7 @@ impl Shelving {
 fn a_guest_s_run_of_mail_after_other_mail_holds_its_own_references() {
     // Catches the references in a guest's run of mail placed among the call's sends from the run's own first,
     // which pins the blobs of a run that does not come first on other mail.
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let Ok(shelving) = engine.add_root::<Shelving>(&(), Inquiring { code }) else {
         panic!("the shelving begins");
     };
@@ -358,7 +358,7 @@ fn a_guest_asks_and_is_handed_what_became_of_each_request_with_what_it_kept() {
         let Some(parts) = NonZeroUsize::new(parts) else {
             panic!("no engine has no parts");
         };
-        let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, hops));
+        let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, hops));
         let Ok(inquirer) = engine.add_root::<Inquirer>(&(), Inquiring { code }) else {
             panic!("the inquirer begins");
         };
@@ -416,7 +416,7 @@ fn a_guest_asks_in_its_begin_and_so_does_a_child_its_begin_stands_up() {
         let Some(parts) = NonZeroUsize::new(parts) else {
             panic!("no engine has no parts");
         };
-        let engine = Engine::new(parts, 1024, 0, 1 << 20, hops).with_links(Links::default().with::<echo::Inlet>());
+        let engine = Engine::new(parts, 1024, 0, 1 << 21, hops).with_links(Links::default().with::<echo::Inlet>());
         let (mut engine, code) = with_echo(engine);
         let Ok(opening) = engine.add_root::<Opening>(&(), Inquiring { code }) else {
             panic!("the opening begins");
@@ -473,7 +473,7 @@ fn a_blob_a_guest_s_context_refers_to_is_kept_and_offered_back_with_its_answer()
         let Some(parts) = NonZeroUsize::new(parts) else {
             panic!("no engine has no parts");
         };
-        let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, hops));
+        let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, hops));
         let Ok(stashing) = engine.add_root::<Stashing>(&(), Inquiring { code }) else {
             panic!("the stashing begins");
         };
@@ -538,7 +538,7 @@ fn a_blob_mailed_to_a_guest_and_handed_on_in_a_native_child_s_config_is_kept_and
         let Some(parts) = NonZeroUsize::new(parts) else {
             panic!("no engine has no parts");
         };
-        let engine = Engine::new(parts, 1024, 0, 1 << 20, hops).with_links(Links::default().with::<echo::Nestling>());
+        let engine = Engine::new(parts, 1024, 0, 1 << 21, hops).with_links(Links::default().with::<echo::Nestling>());
         let (mut engine, code) = with_echo(engine);
         let Ok(lender) = engine.add_root::<Lender>(&(), Inquiring { code }) else {
             panic!("the lender begins");
@@ -599,7 +599,7 @@ fn a_guest_that_closes_answers_nothing_after() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -627,7 +627,7 @@ fn a_guest_s_memory_is_counted_and_named_by_its_first_actor() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -679,7 +679,7 @@ fn each_of_a_batch_of_callers_is_answered_once() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -776,7 +776,7 @@ fn a_guest_s_turn_reads_the_time_its_step_was_given() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(_) = engine.add_root_from::<echo::Timekeeper>(&code, &(), &echo::EchoConfig) else {
         panic!("the timekeeper begins");
     };
@@ -824,7 +824,7 @@ fn a_guest_s_turn_reads_the_wall_time_its_step_was_given() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(_) = engine.add_root_from::<echo::Timekeeper>(&code, &(), &echo::EchoConfig) else {
         panic!("the timekeeper begins");
     };
@@ -845,7 +845,7 @@ fn a_guest_subscribes_to_the_lifecycle_and_asks_the_program_to_stop() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(starter) = engine.add_root_from::<echo::Starter>(&code, &(), &echo::EchoConfig) else {
         panic!("the starter begins");
     };

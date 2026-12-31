@@ -73,6 +73,10 @@ impl Table for ActorTable {
         Self::path(self, id)
     }
 
+    fn parent_of(&self, id: ActorId) -> Option<ActorId> {
+        Self::parent(self, id)
+    }
+
     /// The table holds no blobs: a turn reads them through what the engine opens it with, beside the table.
     fn blob(&self, _: BlobId) -> Option<&aethereal_actor::Stored> {
         None

@@ -78,6 +78,7 @@ fn section_of_a_point(state: SchemaNodes) -> Vec<u8> {
         handlers: vec![],
         turns: Turns::InSteps,
         state,
+        config_schema: SchemaNodes::of(&Point::SHAPE),
     };
     let Ok(section) = to_bytes(&vec![point]) else {
         panic!("a section encodes");
@@ -224,6 +225,7 @@ fn a_section_with_a_forged_key_is_refused() {
         handlers: vec![],
         turns: Turns::InSteps,
         state: SchemaNodes::of(&Point::SHAPE),
+        config_schema: SchemaNodes::of(&Point::SHAPE),
     };
     let Ok(written) = to_bytes(&vec![forged]) else {
         panic!("forged section encodes");
@@ -317,4 +319,51 @@ fn concrete_and_narrowed_depends_round_trip_their_frozen_reliances_through_a_sec
     assert_eq!(narrow.relying(), &[Relying::answered(KindId::of::<Ask>(), &[KindId::of::<Reply>()])]);
     assert_eq!(built[0].as_declared(), Declared::of::<ConcreteDep>());
     assert_eq!(built[1].as_declared(), Declared::of::<NarrowDep>());
+}
+
+#[test]
+fn config_schema_round_trips_through_the_declared_section() {
+    // Catches `section::bytes` / `section::read` dropping or mismatching an actor's config schema when its config
+    // type differs from its state, which would break dynamic raw-bytes spawn validation (ADR-0059, ADR-0075).
+    use crate::{Fault, actor};
+    use aethereal_data::{Schema, to_bytes};
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.daemon_config")]
+    struct DaemonConfig {
+        budget_bytes: u64,
+        label: aethereal_data::Str,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.daemon_state")]
+    struct DaemonState {
+        started: bool,
+    }
+
+    #[actor]
+    impl DaemonState {
+        fn begin(_: DaemonConfig) -> Result<Self, Fault> {
+            Ok(Self { started: true })
+        }
+    }
+
+    const TYPES: &[&Declared] = &[Declared::of::<DaemonState>()];
+    const ROOM: usize = room(TYPES);
+    const LEN: usize = len::<ROOM>(TYPES);
+    const BYTES: [u8; LEN] = bytes::<LEN, ROOM>(TYPES);
+
+    let mut budget = Budget::new(1 << 16);
+    let Ok(made) = read(&BYTES, &mut budget) else {
+        panic!("section reads back");
+    };
+    let built = made[0].to_declared();
+    let config_nodes = built.config_schema().nodes();
+    assert_eq!(config_nodes.as_ref(), &SchemaNodes::of(&DaemonConfig::SHAPE));
+
+    let Ok(valid) = to_bytes(&DaemonConfig { budget_bytes: 1024, label: aethereal_data::text!("ok") }) else {
+        panic!("config encodes");
+    };
+    assert!(config_nodes.validate_bytes(&valid, &mut Budget::new(1024)).is_ok());
+    assert!(config_nodes.validate_bytes(&[0xff, 0xff], &mut Budget::new(1024)).is_err());
 }

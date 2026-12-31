@@ -207,6 +207,9 @@ impl Engine {
         for job in lists.cancelled.drain(..) {
             self.stop_job(job);
         }
+        if !lists.terminations.is_empty() {
+            self.terminations.append(&mut lists.terminations);
+        }
         self.deadlines.keep(&mut lists.expiring);
         self.lists[slot] = lists;
     }

@@ -77,6 +77,9 @@ pub enum What {
     Watch { of: ErasedActorRef, seen: Seen },
     /// The asking actor closes.
     Close,
+    /// The asking actor forcibly terminates `child`, a direct live child of it, and its live subtree, without running
+    /// their closing turns (ADR-0075). Ignored by the engine unless `child` is a direct live child of the asking actor.
+    Terminate { child: ActorId },
     /// The asking actor is sent the stage of the program's lifecycle of this kind, each time it runs (ADR-0020).
     Subscribe(KindId),
     /// The asking actor is no longer sent the stage of this kind.
@@ -254,6 +257,12 @@ pub enum Seen {
     /// Ended: its closing turn runs in this step, or has run in one before.
     Ended,
 }
+
+/// The fault recorded when a parent forcibly terminates a direct child actor via
+/// [`Doing::terminate_child`](crate::Doing::terminate_child) (ADR-0075).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.terminated")]
+pub struct Terminated;
 
 /// How much a logged line matters (ADR-0009).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]

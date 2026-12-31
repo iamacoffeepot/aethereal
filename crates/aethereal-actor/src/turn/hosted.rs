@@ -724,16 +724,18 @@ impl<'a> Hosted<'a> {
     }
 
     /// Stands up `me` as [`Self::stand`] does, keeping `keeping`, what its `begin` kept and took.
-    fn stand_keeping(&mut self, me: Seated, runs: Box<dyn Runs>, keeping: Keeping) -> Option<()> {
+    fn stand_keeping(&mut self, me: Seated, runs: Box<dyn Runs>, mut keeping: Keeping) -> Option<()> {
         let child = self.spawned.iter().find(|child| child.me == me)?;
-        let above_declared = if child.by == self.seat.me {
+        let (path, declared, by) = (child.path.clone(), child.declared.clone(), child.by);
+        let above_declared = if by == self.seat.me {
             self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|above| above.me == child.by)?.declared.clone()
+            self.spawned.iter().find(|above| above.me == by)?.declared.clone()
         };
-        let above = Above::Actor(child.by, above_declared);
-        self.seat.asked.stood_seats.insert(me.id.bits(), (me.seat, child.declared.clone()));
-        self.seat.asked.stood.push(Stood { me, path: child.path.clone(), above, actor: runs, keeping });
+        let above = Above::Actor(by, above_declared);
+        self.seat.rely_depends_for(me, &declared, &mut keeping);
+        self.seat.asked.stood_seats.insert(me.id.bits(), (me.seat, declared));
+        self.seat.asked.stood.push(Stood { me, path, above, actor: runs, keeping });
 
         Some(())
     }

@@ -81,7 +81,7 @@ fn brood(parts: usize, children: u64) -> Engine {
     let Some(parts) = NonZeroUsize::new(parts) else {
         panic!("a brood's engine has parts");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(_) = engine.add_root_from::<echo::Brood>(&code, &(), &echo::BroodConfig { children }) else {
         panic!("the brood begins");
     };
@@ -190,7 +190,7 @@ fn a_guest_resolves_a_path_to_the_actor_it_names() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let mut keepers = Vec::new();
     for key in [0, 1] {
         let Ok(keeper) = engine.add_root::<Keeper>(&key, Keeps { key }) else {
@@ -214,7 +214,7 @@ fn a_guest_asks_the_actor_at_a_typed_path_through_its_host() {
     // at a place that holds no actor that its host never answers, rather than answering it `Ended` (ADR-0022).
     let mut rung = Vec::new();
     for has_bell in [true, false] {
-        let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+        let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
         let Ok(keeper) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
             panic!("the keeper begins");
         };
@@ -239,7 +239,7 @@ fn a_guest_asks_the_actor_at_a_typed_path_through_its_host() {
 fn a_guest_root_that_reaches_a_typed_path_of_singletons_is_refused_while_no_actor_of_its_type_is_live_there() {
     // Catches a guest's section that loses the kind of a path it reaches, so the place reads as empty though its
     // actor is live, and a guest root made though the place it reaches is empty (ADR-0022).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let refused = engine.add_root_from::<echo::Sexton>(&code, &(), &echo::EchoConfig).map(|_| ());
     let Ok(_) = engine.add_root_from::<echo::Steeple>(&code, &(), &echo::EchoConfig) else {
         panic!("the steeple begins");
@@ -289,7 +289,7 @@ impl Vestry {
 #[test]
 fn a_native_turn_that_spawns_from_a_guest_s_blob_a_child_that_reaches_an_empty_typed_path_is_refused() {
     // Catches a spawn from a blob that does not check the paths its child's section says it reaches (ADR-0022).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let Ok(first) = engine.add_root::<Vestry>(&0, Vestment { code: code.clone() }) else {
         panic!("the first vestry begins");
     };
@@ -308,7 +308,7 @@ fn a_native_turn_that_spawns_from_a_guest_s_blob_a_child_that_reaches_an_empty_t
 fn a_guest_s_handler_of_a_stage_runs_and_sends() {
     // Catches a guest's stage, sent as mail of its kind, taken for mail the guest does not list, so its handler of
     // the stage never runs and sends nothing (ADR-0020).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let Ok(keeper_id) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
         panic!("the keeper begins");
     };
@@ -327,7 +327,7 @@ fn a_guest_finds_a_child_beneath_a_reference_it_holds_by_its_type_and_key() {
     // Catches a guest's `turn.child` that misses a child its turn stood up, which its host's table does not hold
     // yet, one its host's table holds, or finds one beneath an actor that has none, so what its host answers does
     // not cross intact (ADR-0022).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let Ok(keeper_id) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
         panic!("the keeper begins");
     };
@@ -348,7 +348,7 @@ fn a_guest_casts_a_reference_to_a_protocol_by_what_its_host_reads_of_the_type() 
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let mut keepers = Vec::new();
     for key in [0, 1] {
         let Ok(keeper) = engine.add_root::<Keeper>(&key, Keeps { key }) else {
@@ -441,7 +441,7 @@ fn lit() -> (Engine, Bytes, ActorPath, ActorId) {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let engine = Engine::new(parts, 1024, 0, 1 << 20, 0).with_links(Links::default().with::<echo::Bearer>());
+    let engine = Engine::new(parts, 1024, 0, 1 << 21, 0).with_links(Links::default().with::<echo::Bearer>());
     let (mut engine, code) = with_echo(engine);
     let Ok(shiner) = engine.add_root::<Shiner>(&(), Shining) else {
         panic!("the shiner begins");
@@ -523,7 +523,7 @@ fn a_guest_is_handed_the_endings_of_the_actors_it_watches() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(keeper) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
         panic!("the keeper begins");
     };
@@ -657,7 +657,7 @@ fn a_native_actor_spawns_guests_from_a_blob_that_tell_it_in_later_turns() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(nest) = engine.add_root::<Nest>(&(), Nesting { code, reporters: 4 }) else {
         panic!("the nest begins, with its reporters, and is refused the keeper");
     };
@@ -749,7 +749,7 @@ fn a_guest_spawns_children_of_other_code_that_its_host_begins() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let engine = Engine::new(parts, 1024, 0, 1 << 21, 0).with_links(Links::default().with::<echo::Chick>());
+    let engine = Engine::new(parts, 1024, 0, 1 << 22, 0).with_links(Links::default().with::<echo::Chick>());
     let (mut engine, home) = with_echo(engine);
     let Ok(other) = engine.put_code(salted(ECHO)) else {
         panic!("the echo guest, salted, is fit to run");
@@ -847,7 +847,7 @@ fn a_spawn_from_a_kind_s_head_takes_the_blob_published_last_for_it() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, first) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
+    let (mut engine, first) = with_echo(Engine::new(parts, 1024, 0, 1 << 22, 0));
     let Ok(second) = engine.put_code(ECHO.to_vec()) else {
         panic!("the echo guest is fit to run again, as a blob of its own");
     };
@@ -889,7 +889,7 @@ fn a_guest_spawns_a_child_from_its_kind_s_head_through_its_host() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, home) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
+    let (mut engine, home) = with_echo(Engine::new(parts, 1024, 0, 1 << 22, 0));
     let Ok(reporters) = engine.put_code(salted(ECHO)) else {
         panic!("the echo guest, salted, is fit to run");
     };
@@ -1020,7 +1020,7 @@ impl NativeCompatRootDroppedAsk {
 fn precompiled_wasm_guest_survives_added_private_fields_and_handlers_on_host_root() {
     // Catches a pre-compiled `.wasm` guest breaking when a native host root adds private state fields or new
     // handlers without changing any wire message the guest speaks (ADR-0006, ADR-0022).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let Ok(keeper_id) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
         panic!("keeper begins");
     };
@@ -1043,7 +1043,7 @@ fn precompiled_wasm_guest_survives_added_private_fields_and_handlers_on_host_roo
 fn precompiled_wasm_narrow_guest_survives_unrelated_handler_removal_while_concrete_guest_is_refused() {
     // Catches a pre-compiled `.wasm` guest failing to enforce frozen protocol reliances at spawn time, or a narrowed
     // guest freezing unrelated handlers of the target root (ADR-0016, ADR-0022, ADR-0054).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let Ok(keeper_id) = engine.add_root::<Keeper>(&0, Keeps { key: 0 }) else {
         panic!("keeper begins");
     };
@@ -1072,7 +1072,7 @@ fn precompiled_wasm_narrow_guest_survives_unrelated_handler_removal_while_concre
 fn precompiled_wasm_guests_are_refused_when_relied_handler_is_removed() {
     // Catches either concrete or narrowed pre-compiled `.wasm` guests spawning when a handler in their frozen
     // protocol reliance set has been removed from the live host root (ADR-0022, ADR-0054).
-    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 21, 0));
     let keeper = ActorPath::from_root(&PathSegment::new(Keeper::NAME, &0u64));
     let Ok(_) = engine.add_root::<NativeCompatRootDroppedAsk>(&(), echo::EchoConfig) else {
         panic!("root without ask begins");
@@ -1088,4 +1088,93 @@ fn precompiled_wasm_guests_are_refused_when_relied_handler_is_removed() {
         engine.add_root_from::<echo::CompatNarrowGuest>(&code, &(), &echo::Ring { keeper }).map(|_| ()),
         Err(Refused::Incompatible(echo::CompatRoot::NAME))
     );
+}
+
+#[test]
+fn parent_terminates_wasm_guest_child_reclaiming_its_blobs_and_notifying_watchers() {
+    // Catches `terminate_child` leaking a WASM guest's instance handle or pinned blobs in linear memory, or failing to
+    // deliver `Ended` with `Terminated` when a native parent forcibly evicts a live WASM guest child (ADR-0075).
+    use aethereal_actor::{Ended, How, Terminated};
+
+    #[derive(aethereal_data::Bound)]
+    #[kind(name = "aether.test.wasm_kill.spawn_vault")]
+    struct SpawnVault {
+        code: Bytes,
+        blob: Bytes,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.wasm_kill.evict")]
+    struct Evict;
+
+    #[derive(aethereal_data::Bound)]
+    #[kind(name = "aether.test.wasm_kill.parent")]
+    struct WasmParent {
+        child: Option<ActorRef<echo::Vault>>,
+        terminated_seen: bool,
+    }
+
+    #[actor(spawns(echo::Vault))]
+    impl WasmParent {
+        fn begin(_: echo::EchoConfig) -> Result<Self, Fault> {
+            Ok(Self { child: None, terminated_seen: false })
+        }
+
+        #[tell]
+        fn spawn_vault(&mut self, msg: SpawnVault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let child = turn
+                .spawn_from::<echo::Vault>(Origin::Blob(&msg.code), &(), &echo::VaultConfig { initial: msg.blob })
+                .map_err(|_| Fault::new(&Doom).expect("fault"))?;
+            turn.watch(child);
+            self.child = Some(child);
+
+            Ok(())
+        }
+
+        #[tell]
+        fn evict(&mut self, _: Evict, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            if let Some(child) = self.child {
+                assert!(turn.terminate_child(child), "parent terminates its WASM guest child");
+            }
+
+            Ok(())
+        }
+
+        #[ended]
+        fn child_ended(&mut self, ended: Ended) -> Result<(), Fault> {
+            if let How::Failed(fault) = ended.how()
+                && matches!(fault.read::<Terminated>(&mut Budget::new(1024)), Ok(Some(Terminated)))
+            {
+                self.terminated_seen = true;
+            }
+
+            Ok(())
+        }
+    }
+
+    // Tight blob budget: fits the echo module plus one 8 KiB payload, not two.
+    let budget = ECHO.len() + 12_288;
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, budget, 0));
+    let Ok(parent_id) = engine.add_root::<WasmParent>(&(), echo::EchoConfig) else {
+        panic!("parent begins");
+    };
+    let mut harness = Harness::bare(engine).expect("harness");
+    let parent = harness.root::<WasmParent>();
+    let payload = harness.put(vec![0x5a; 8192]).expect("put payload");
+    harness.tell(parent, &SpawnVault { code, blob: payload }).expect("tell spawn");
+    harness.settle_blocking();
+
+    let child_ref = state::<WasmParent>(aethereal_substrate::harness::Steps::engine(harness.host()), parent_id)
+        .child
+        .expect("wasm child spawned");
+    assert!(aethereal_substrate::harness::Steps::engine(harness.host()).table().is_live(child_ref.id()));
+    assert!(harness.put(vec![0x00; 8192]).is_err(), "blob is pinned inside WASM guest, leaving no room for another");
+
+    harness.tell(parent, &Evict).expect("tell evict");
+    harness.settle_blocking();
+
+    let engine_ref = aethereal_substrate::harness::Steps::engine(harness.host());
+    assert!(!engine_ref.table().is_live(child_ref.id()), "WASM guest child removed from table");
+    assert!(state::<WasmParent>(engine_ref, parent_id).terminated_seen, "parent received Terminated ending");
+    assert!(harness.put(vec![0x00; 8192]).is_ok(), "blob pinned by terminated WASM guest is reclaimed");
 }

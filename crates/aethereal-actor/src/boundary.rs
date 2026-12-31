@@ -103,6 +103,12 @@ pub trait Table {
         None
     }
 
+    /// The live actor directly above `id`, when `id` is live and not a root (ADR-0008, ADR-0075). A table that keeps
+    /// no parent links, as a guest's does, names none.
+    fn parent_of(&self, _id: ActorId) -> Option<ActorId> {
+        None
+    }
+
     /// Whether the table held the actor `id` stands for as the step began, or it was stood up since in this part of
     /// the engine: whether, for whoever holds a reference to it, its ending is still to come (ADR-0008).
     fn held(&self, id: ActorId) -> bool;

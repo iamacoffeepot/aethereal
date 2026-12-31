@@ -114,6 +114,10 @@ pub trait Runs: Any + Send {
     /// The actor's closing turn, which takes the actor.
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault>;
 
+    /// Drops this actor without running its closing turn, releasing any state and blob pins it holds in `instances`
+    /// (ADR-0075). Native actors whose state lives inside `self` need no extra cleanup beyond dropping `self`.
+    fn discard(self: Box<Self>, _instances: &mut Instances) {}
+
     /// What the engine reaches of it to move it onto its kind's head with its publish's group, between steps: none for
     /// code that never moves, as a native actor's is the program's own (ADR-0009, ADR-0054).
     #[cfg(feature = "std")]

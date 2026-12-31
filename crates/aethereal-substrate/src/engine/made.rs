@@ -45,6 +45,14 @@ impl Made {
             }
         }
     }
+
+    /// Appends every child id this actor has made into `out`.
+    pub(super) fn extend_into(&self, out: &mut Vec<ActorId>) {
+        match self {
+            Self::Few { ids, count } => out.extend(ids[..*count].iter().copied().map(ActorId::new)),
+            Self::Many(many) => out.extend(many.iter().copied().map(ActorId::new)),
+        }
+    }
 }
 
 impl Children for Made {

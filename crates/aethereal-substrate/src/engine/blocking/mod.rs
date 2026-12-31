@@ -188,6 +188,11 @@ impl Blocking {
         }
     }
 
+    /// Drops any in-flight tracking entry for a terminated blocking actor (ADR-0075).
+    pub(super) fn forget_flight(&mut self, actor: Seated) {
+        self.flights.retain(|flight| flight.me != actor);
+    }
+
     /// What its stand-ins hand their turns out through.
     pub(super) const fn shard(&self) -> &Arc<BlockingShard> {
         &self.shard

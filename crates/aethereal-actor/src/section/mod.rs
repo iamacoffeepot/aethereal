@@ -42,6 +42,9 @@ pub struct Made {
     /// The schema of an actor's state, its names included, which must be of the layout `id` is made from (ADR-0006,
     /// ADR-0054).
     pub state: SchemaNodes,
+    /// The schema of an actor's config kind, its names included: what dynamic raw-bytes spawn validates config bytes
+    /// against (ADR-0059, ADR-0075).
+    pub config_schema: SchemaNodes,
 }
 
 /// Whether a type has one actor or many, as a section holds it.
@@ -122,9 +125,13 @@ pub const fn room(types: &[&Declared]) -> usize {
     let mut most = 0;
     let mut index = 0;
     while index < types.len() {
-        let shapes = state::shapes(built(types[index]));
-        if shapes > most {
-            most = shapes;
+        let state_shapes = state::shapes(built(types[index]));
+        if state_shapes > most {
+            most = state_shapes;
+        }
+        let config_shapes = state::shapes(built_config(types[index]));
+        if config_shapes > most {
+            most = config_shapes;
         }
         index += 1;
     }
@@ -201,6 +208,7 @@ const fn write<const ROOM: usize>(types: &[&Declared], out: &mut [u8]) -> usize 
         let declared = types[index];
         at = declared_type(out, at, declared);
         at = state::write::<ROOM>(out, at, built(declared));
+        at = state::write::<ROOM>(out, at, built_config(declared));
         index += 1;
     }
 
@@ -296,6 +304,18 @@ const fn turns(out: &mut [u8], at: usize, declared: &Declared) -> usize {
 /// Panics when its state is one a host read from a section, which no build writes again.
 const fn built(declared: &Declared) -> &'static Shape {
     match declared.state() {
+        StateSchema::Built(shape) => shape,
+        StateSchema::Read(_) => panic!("a section is written from the types its code is built with"),
+    }
+}
+
+/// The shape of the config of `declared`, as its code is built: what a section is written from.
+///
+/// # Panics
+///
+/// Panics when its config schema is one a host read from a section, which no build writes again.
+const fn built_config(declared: &Declared) -> &'static Shape {
+    match declared.config_schema() {
         StateSchema::Built(shape) => shape,
         StateSchema::Read(_) => panic!("a section is written from the types its code is built with"),
     }
@@ -491,6 +511,7 @@ impl Made {
         let depends: Box<[TypeSegment]> = self.depends.iter().map(build_path).collect();
         let spawns: Box<[KindId]> = self.spawns.clone().into_boxed_slice();
         let state = StateSchema::Read(Box::new(self.state.clone()));
+        let config_schema = StateSchema::Read(Box::new(self.config_schema.clone()));
         let (blocking, deadline_nanos) = match self.turns {
             Turns::InSteps => (false, None),
             Turns::Apart { deadline_nanos } => (true, deadline_nanos),
@@ -501,6 +522,7 @@ impl Made {
             self.key,
             state,
             self.config,
+            config_schema,
             keyed,
             spawner,
             depends,

@@ -139,6 +139,14 @@ impl Table for Since<'_> {
         self.table.path(id)
     }
 
+    fn parent_of(&self, id: ActorId) -> Option<ActorId> {
+        if let Some((path, _, _)) = self.stood.get(&id.bits()) {
+            return path.parent().as_ref().map(path_id);
+        }
+
+        self.table.parent(id)
+    }
+
     fn blob(&self, id: BlobId) -> Option<&Stored> {
         self.blobs.stored(id)
     }

@@ -395,6 +395,19 @@ impl Runs for Relay {
         }
     }
 
+    fn discard(self: Box<Self>, _instances: &mut Instances) {
+        let Self { state, held_blobs, .. } = *self;
+        drop(held_blobs);
+        match state {
+            State::Home(resident) => {
+                let Resident { actor, mut instances, .. } = *resident;
+                actor.discard(&mut instances);
+            }
+            State::Away(cancel) => cancel.cancel(),
+            State::Back(_) | State::Gone => {}
+        }
+    }
+
     /// The stand-in itself, when the actor's code moves, as a guest's does: it moves the actor between its turns, and
     /// holds its publish's group while a turn is away (ADR-0054, ADR-0072).
     fn moving(&mut self) -> Option<&mut dyn Moving> {

@@ -10,6 +10,7 @@ use super::gift::{Arrival, Gifts};
 #[cfg(any(test, feature = "harness"))]
 use super::outside;
 use super::run::{ending, keep_lines};
+use super::terminate::Termination;
 use super::{Held, Parcel, Room};
 use crate::flight::TurnRecord;
 use crate::heads::Heads;
@@ -49,6 +50,8 @@ pub struct Lists {
     /// The jobs the worker's turns cancelled, which the host is asked to stop once the step's turns are taken in, after
     /// those it is handed (ADR-0018).
     pub(super) cancelled: Vec<JobId>,
+    /// Parent-requested forced child terminations collected from this worker's turns (ADR-0075).
+    pub(super) terminations: Vec<Termination>,
     /// The changes to blobs' pins its turns made, noted on the worker's thread as they ran (ADR-0014).
     pub(super) pins: Vec<Change>,
     /// The changes to how many values hold each debt the part running's turns made, noted on the worker's thread as
@@ -125,6 +128,9 @@ impl Lists {
         }
         for effect in buffers.effects.drain(..) {
             seen.see(&effect, me);
+            if let What::Terminate { child } = effect.what() {
+                self.terminations.push(Termination { by: effect.seated(), child: *child, context });
+            }
             routes.route(&effect, &context);
         }
         for mailed in buffers.mailed.drain(..) {

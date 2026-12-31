@@ -357,6 +357,18 @@ impl Runs for Guest {
         ended
     }
 
+    fn discard(self: Box<Self>, instances: &mut Instances) {
+        let key = self.running.code.key;
+        if let Lives::In { handle, instance } = self.lives
+            && let Some(held) = instances.get::<Instance>(key)
+            && held.number == instance
+        {
+            held.drop_actor(handle);
+            held.actors.retain(|actor| *actor != self.me);
+        }
+        self.leave(instances);
+    }
+
     /// Always: a guest's code moves onto its kind's head with its publish's group (ADR-0054).
     fn moving(&mut self) -> Option<&mut dyn Moving> {
         Some(self)
@@ -456,6 +468,7 @@ impl Moving for Guest {
 
         match checked {
             Ok(Ok((handle, tickets))) => {
+                checking.relies.hold_depends(&declared, |path, key| checking.check.found(path, key));
                 let running = Running { code, pin: head.clone() };
                 let onto = Onto { running, handle, instance };
                 let holds = (checking.relies, tickets);

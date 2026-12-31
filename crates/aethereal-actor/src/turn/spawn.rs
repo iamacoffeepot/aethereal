@@ -10,7 +10,7 @@ use crate::{Actor, ActorRef, ListsChild, PlacesBeneath};
 #[cfg(feature = "std")]
 use crate::{Actors, Listed, ProtocolRef};
 #[cfg(feature = "std")]
-use aethereal_data::{ActorKey, Encode, Kind, KindName};
+use aethereal_data::{ActorKey, Encode, KeyName, Kind, KindName};
 
 /// What spawns a child: a turn, or a `begin`, of an actor of type `Me`, the child's type found in `Me`'s `Spawns` at
 /// `I`, its place, which the compiler infers (ADR-0059). A trait, so the place is inferred while the child's type is
@@ -208,6 +208,45 @@ pub trait Spawn<Me: Actor, I> {
     where
         P: Listed,
         Me::Spawns: ListsChild<Me, P, I>;
+
+    /// Stands up a child of the kind named `kind` under dynamic optional `key` (`None` for a singleton, `Some(key)` for
+    /// an instanced actor), from its published head, validating `config_bytes` against `Declared::config_schema()`
+    /// (ADR-0054, ADR-0059, ADR-0075).
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn_named`](Self::spawn_named) says, with [`Refused::Config`] when `config_bytes` do not validate against
+    /// the head type's config schema.
+    #[cfg(feature = "std")]
+    fn spawn_named_raw<P>(
+        &mut self,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>;
+
+    /// Stands up a child of the kind named `kind` under dynamic optional `key`, from `origin` ([`Origin::Head`],
+    /// [`Origin::Blob`], or [`Origin::Locked`]), validating `config_bytes` against `Declared::config_schema()`
+    /// (ADR-0054, ADR-0059, ADR-0075).
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn_named_raw`](Self::spawn_named_raw) says, plus [`Refused::NotMade`] when an [`Origin::Blob`] or
+    /// [`Origin::Locked`] blob makes no actor of `kind`.
+    #[cfg(feature = "std")]
+    fn spawn_named_raw_from<P>(
+        &mut self,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>;
 }
 
 impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F, super::SyncTurn> {
@@ -258,6 +297,35 @@ impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F, super::SyncTu
     {
         self.seat.spawn_named_from::<P, _, _>(self.instances, origin, kind, key, config)
     }
+
+    #[cfg(feature = "std")]
+    fn spawn_named_raw<P>(
+        &mut self,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named_raw::<P>(self.instances, kind, key, config_bytes)
+    }
+
+    #[cfg(feature = "std")]
+    fn spawn_named_raw_from<P>(
+        &mut self,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named_raw_from::<P>(self.instances, origin, kind, key, config_bytes)
+    }
 }
 
 impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
@@ -307,5 +375,34 @@ impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
         Me::Spawns: ListsChild<Me, P, I>,
     {
         self.seat.spawn_named_from::<P, _, _>(self.instances, origin, kind, key, config)
+    }
+
+    #[cfg(feature = "std")]
+    fn spawn_named_raw<P>(
+        &mut self,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named_raw::<P>(self.instances, kind, key, config_bytes)
+    }
+
+    #[cfg(feature = "std")]
+    fn spawn_named_raw_from<P>(
+        &mut self,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: Option<&KeyName>,
+        config_bytes: &[u8],
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named_raw_from::<P>(self.instances, origin, kind, key, config_bytes)
     }
 }
