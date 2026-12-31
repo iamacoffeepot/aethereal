@@ -44,4 +44,4 @@ pub use stockroom::{
 };
 pub use store::{Store, Uncounted};
 #[cfg(feature = "tools")]
-pub use tools::{Asking, StoreTools, StoreToolsConfig};
+pub use tools::{StoreTools, StoreToolsConfig};
