@@ -33,7 +33,7 @@ pub const WINDOW_RESIZE_EDGE_PIXELS: f32 = 6.0;
 pub const WINDOW_RESIZE_CORNER_PIXELS: f32 = 14.0;
 /// Logical pixel height of the single-row simulation Stage Deck.
 /// Logical pixel height of the contextual Stage Well Lens Strip (shown only when a Review or Demo lens is open).
-pub const STAGE_LENS_STRIP_HEIGHT_PIXELS: f32 = 32.0;
+pub const STAGE_LENS_STRIP_HEIGHT_PIXELS: f32 = 34.0;
 /// Logical pixel width of the slim Play-mode floating pill collapse handle.
 pub const EDGE_HANDLE_WIDTH_PIXELS: f32 = 24.0;
 /// Logical pixel height of the slim Play-mode floating pill collapse handle.
@@ -176,6 +176,8 @@ pub struct ChromePalette {
     pub dot_working: Colour,
     pub dot_ready: Colour,
     pub dot_danger: Colour,
+    pub status_reflex: Colour,
+    pub status_needs_you: Colour,
     pub banner_bg: Colour,
     pub banner_border: Colour,
     pub banner_ink: Colour,
@@ -329,6 +331,8 @@ fn sumi_chrome() -> ChromePalette {
         dot_working: rgb(229, 181, 92),
         dot_ready: rgb(92, 201, 153),
         dot_danger: rgb(229, 107, 124),
+        status_reflex: rgb(72, 198, 190),
+        status_needs_you: rgb(238, 118, 164),
         banner_bg: rgb(42, 37, 25),
         banner_border: rgb(122, 98, 52),
         banner_ink: rgb(245, 224, 174),
@@ -428,6 +432,8 @@ fn obsidian_chrome() -> ChromePalette {
         dot_working: rgb(232, 185, 90),
         dot_ready: rgb(86, 199, 133),
         dot_danger: rgb(235, 108, 120),
+        status_reflex: rgb(66, 204, 196),
+        status_needs_you: rgb(242, 122, 170),
         banner_bg: rgb(38, 33, 22),
         banner_border: rgb(116, 94, 48),
         banner_ink: rgb(245, 224, 170),
@@ -527,6 +533,8 @@ fn kuro_chrome() -> ChromePalette {
         dot_working: rgb(230, 184, 100),
         dot_ready: rgb(114, 196, 148),
         dot_danger: rgb(229, 111, 118),
+        status_reflex: rgb(82, 196, 184),
+        status_needs_you: rgb(238, 124, 162),
         banner_bg: rgb(46, 38, 24),
         banner_border: rgb(130, 102, 52),
         banner_ink: rgb(248, 226, 178),
@@ -628,6 +636,8 @@ fn washi_chrome() -> ChromePalette {
         dot_working: rgb(122, 83, 20),
         dot_ready: rgb(30, 102, 65),
         dot_danger: rgb(143, 36, 56),
+        status_reflex: rgb(18, 114, 110),
+        status_needs_you: rgb(168, 42, 92),
         banner_bg: rgb(250, 239, 214),
         banner_border: rgb(192, 142, 56),
         banner_ink: rgb(102, 66, 16),

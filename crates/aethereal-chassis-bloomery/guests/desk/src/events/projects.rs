@@ -68,9 +68,12 @@ impl Desk {
         let _ = self.open_review.close();
         self.refresh_review_view_cache();
         let min_project = self.next_fresh_project_id();
+        self.drawer_cache.colony.pending_new_project_rename = Some(min_project);
         self.send_stage_command(&StageBusCommand::CreateBlankStageAt { title: Str::empty(), min_project }, turn)?;
         self.sync_stage_rect(turn)?;
-        self.settle_focus();
+        if !self.maybe_focus_pending_new_project_rename() {
+            self.settle_focus();
+        }
         Ok(())
     }
 
@@ -194,6 +197,26 @@ impl Desk {
             self.archived_section_open = false;
         }
         Ok(())
+    }
+
+    /// Focuses inline rename on a newly created project once it arrives in `stage_hub.stages`.
+    pub fn maybe_focus_pending_new_project_rename(&mut self) -> bool {
+        let Some(min_project) = self.drawer_cache.colony.pending_new_project_rename else {
+            return false;
+        };
+        let found_index =
+            self.all_project_entries().into_iter().enumerate().find_map(|(idx, (stage_id, _, _))| {
+                stage_id.project().filter(|p| *p >= min_project).map(|_| idx as u64)
+            });
+        let Some(index) = found_index else {
+            return false;
+        };
+        self.drawer_cache.colony.pending_new_project_rename = None;
+        if let Some(stage_id) = self.project_entry_id(index) {
+            self.ensure_project_expanded(stage_id);
+        }
+        self.start_project_rename(index);
+        true
     }
 
     /// Starts in-place renaming directly on the project row with a clean empty draft showing the old title as placeholder.

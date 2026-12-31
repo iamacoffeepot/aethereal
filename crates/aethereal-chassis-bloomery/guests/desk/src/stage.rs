@@ -35,6 +35,8 @@ impl Desk {
         self.show_review_diff_surface()
             || self.show_agent_stage_surface()
             || self.show_history_stage_surface()
+            || self.show_code_stage_surface()
+            || self.show_inbox_stage_surface()
             || (self.show_file_stage_surface() && !self.is_actor_file_viewer_active())
     }
 
@@ -383,6 +385,8 @@ impl Desk {
             StageLens::Review { .. } => text!("{} / Review", project_label.as_str()),
             StageLens::Agent { .. } => text!("{} / Agent", project_label.as_str()),
             StageLens::History => text!("{} / History", project_label.as_str()),
+            StageLens::Code { .. } => text!("{} / Code", project_label.as_str()),
+            StageLens::Inbox => text!("{} / Inbox", project_label.as_str()),
             StageLens::File => {
                 let tab = self.file_tab_label();
                 let view_label = if tab.is_empty() {
@@ -411,6 +415,8 @@ impl Desk {
         self.has_open_app_tab()
             || self.has_open_stage_tabs()
             || self.has_open_review_tab()
+            || self.has_open_code_stage()
+            || self.has_open_inbox_stage()
             || self.has_open_agent_stage_tab()
             || self.is_history_lens_active()
             || self.has_open_file_tab()
@@ -439,6 +445,10 @@ impl Desk {
         } else if let Some(patch_id) = self.open_review.patch_id() {
             let live_preview = self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.previewing);
             StageLens::Review { patch_id, live_preview }
+        } else if let Some(agent_id) = self.drawer_cache.colony.open_code_agent {
+            StageLens::Code { agent_id }
+        } else if self.has_open_inbox_stage() {
+            StageLens::Inbox
         } else if let super::OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             StageLens::Agent { agent_id }
         } else {
@@ -601,14 +611,14 @@ impl Desk {
     pub fn all_project_entries(&self) -> Vec<(StageId, Str, bool)> {
         let mut entries: Vec<(StageId, Str, bool)> = Vec::new();
         if let Some(found) = self.stage_hub.stages.iter().find(|item| item.id.is_void()) {
-            let title = if found.title.is_empty() {
-                Str::from_static("Void")
+            let title = if found.title.is_empty() || found.title.as_str() == "Void" {
+                Str::from_static("General")
             } else {
                 found.title.clone()
             };
             entries.push((StageId::Void, title, found.is_blank));
         } else {
-            entries.push((StageId::Void, Str::from_static("Void"), false));
+            entries.push((StageId::Void, Str::from_static("General"), false));
         }
         for state in &self.stage_hub.stages {
             if state.id.is_void() {
@@ -758,6 +768,8 @@ impl Desk {
                 let can_archive = !id.is_void() && !is_rebuilding;
                 let renaming = id.project().is_some_and(|p| self.drawer_cache.project_rename.is_editing_project(p));
                 let show_divider_after = id.is_void();
+                let expanded = self.is_project_expanded(id);
+                let attention = self.collapsed_project_attention(id);
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
@@ -770,6 +782,10 @@ impl Desk {
                     dot_colour,
                     meta,
                     has_meta,
+                    expanded,
+                    is_general: id.is_void(),
+                    show_attention_dot: attention.is_some(),
+                    attention_dot_colour: attention.map_or(Colour::CLEAR, |lvl| lvl.colour(self.theme)),
                 }
             })
             .collect()
@@ -802,7 +818,7 @@ impl Desk {
 
     #[must_use]
     pub fn archived_toggle_label(&self) -> Str {
-        text!("Archived ({})", self.archived_project_count())
+        text!("Archive ({})", self.total_archived_count())
     }
 
     #[must_use]

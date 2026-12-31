@@ -3,6 +3,7 @@
 mod agent;
 mod chat;
 mod chrome;
+mod colony;
 mod composer;
 mod drawer;
 mod git;
@@ -15,6 +16,7 @@ mod theme;
 pub use agent::*;
 pub use chat::*;
 pub use chrome::*;
+pub use colony::*;
 pub use composer::*;
 pub use drawer::*;
 pub use git::*;

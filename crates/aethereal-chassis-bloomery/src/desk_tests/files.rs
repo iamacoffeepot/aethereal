@@ -404,7 +404,7 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
 
     // 1. Switch to Void and open Files -> root tree stays cleanly collapsed (`crates` is NOT auto-expanded).
     let sidebar_prefix = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList).path().format_str();
-    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Void")?;
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "General")?;
     run(&mut harness, 3);
     click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabFiles))?;
     harness.settle_blocking();
@@ -539,7 +539,7 @@ fn multi_file_tabs_tree_search_changed_and_line_pinning_end_to_end() -> Result<(
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::File, "closing active tab focuses neighbor file tab");
 
     // 8. Switch back to Void -> Void's Cargo.toml tab is preserved intact!
-    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "Void")?;
+    click_button_containing(&mut harness, desk, sidebar_prefix.as_str(), "General")?;
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.open_file_tab_count(), 1, "Void's open file tab must be restored");
     assert_eq!(harness.state(desk)?.file_open_path(), Some("Cargo.toml"));

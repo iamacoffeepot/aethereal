@@ -34,6 +34,15 @@ pub enum Document {
     ProviderCodex,
     ProviderGemini,
     ProviderGeneric,
+    StageSquare,
+    AgentPersistent,
+    AgentEphemeral,
+    AgentThinking,
+    AgentDone,
+    AgentPaused,
+    AgentError,
+    CodeFile,
+    Inbox,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -59,9 +68,18 @@ static PROVIDER_CLAUDE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Do
 static PROVIDER_CODEX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderCodex.text()));
 static PROVIDER_GEMINI: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderGemini.text()));
 static PROVIDER_GENERIC: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::ProviderGeneric.text()));
+static STAGE_SQUARE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::StageSquare.text()));
+static AGENT_PERSISTENT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentPersistent.text()));
+static AGENT_EPHEMERAL: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentEphemeral.text()));
+static AGENT_THINKING: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentThinking.text()));
+static AGENT_DONE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentDone.text()));
+static AGENT_PAUSED: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentPaused.text()));
+static AGENT_ERROR: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::AgentError.text()));
+static CODE_FILE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::CodeFile.text()));
+static INBOX: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Inbox.text()));
 
 impl Document {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 31] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -84,6 +102,15 @@ impl Document {
         Self::ProviderCodex,
         Self::ProviderGemini,
         Self::ProviderGeneric,
+        Self::StageSquare,
+        Self::AgentPersistent,
+        Self::AgentEphemeral,
+        Self::AgentThinking,
+        Self::AgentDone,
+        Self::AgentPaused,
+        Self::AgentError,
+        Self::CodeFile,
+        Self::Inbox,
     ];
 
     #[must_use]
@@ -111,6 +138,15 @@ impl Document {
             Self::ProviderCodex => "provider_codex",
             Self::ProviderGemini => "provider_gemini",
             Self::ProviderGeneric => "provider_generic",
+            Self::StageSquare => "stage_square",
+            Self::AgentPersistent => "agent_persistent",
+            Self::AgentEphemeral => "agent_ephemeral",
+            Self::AgentThinking => "agent_thinking",
+            Self::AgentDone => "agent_done",
+            Self::AgentPaused => "agent_paused",
+            Self::AgentError => "agent_error",
+            Self::CodeFile => "code_file",
+            Self::Inbox => "inbox",
         }
     }
 
@@ -139,6 +175,15 @@ impl Document {
             Self::ProviderCodex => include_str!("provider_codex.svg"),
             Self::ProviderGemini => include_str!("provider_gemini.svg"),
             Self::ProviderGeneric => include_str!("provider_generic.svg"),
+            Self::StageSquare => include_str!("stage_square.svg"),
+            Self::AgentPersistent => include_str!("agent_persistent.svg"),
+            Self::AgentEphemeral => include_str!("agent_ephemeral.svg"),
+            Self::AgentThinking => include_str!("agent_thinking.svg"),
+            Self::AgentDone => include_str!("agent_done.svg"),
+            Self::AgentPaused => include_str!("agent_paused.svg"),
+            Self::AgentError => include_str!("agent_error.svg"),
+            Self::CodeFile => include_str!("code_file.svg"),
+            Self::Inbox => include_str!("inbox.svg"),
         }
     }
 
@@ -166,6 +211,15 @@ impl Document {
             Self::ProviderCodex => &PROVIDER_CODEX,
             Self::ProviderGemini => &PROVIDER_GEMINI,
             Self::ProviderGeneric => &PROVIDER_GENERIC,
+            Self::StageSquare => &STAGE_SQUARE,
+            Self::AgentPersistent => &AGENT_PERSISTENT,
+            Self::AgentEphemeral => &AGENT_EPHEMERAL,
+            Self::AgentThinking => &AGENT_THINKING,
+            Self::AgentDone => &AGENT_DONE,
+            Self::AgentPaused => &AGENT_PAUSED,
+            Self::AgentError => &AGENT_ERROR,
+            Self::CodeFile => &CODE_FILE,
+            Self::Inbox => &INBOX,
         };
 
         SvgSource::clone(source)
@@ -321,4 +375,58 @@ pub fn provider_icon(profile: &str) -> SvgSource {
         "gemini" => provider_gemini(),
         _ => provider_generic(),
     }
+}
+
+/// Clean rounded square glyph for Stage rows in the unified project tree.
+#[must_use]
+pub fn stage_square() -> SvgSource {
+    STAGE_SQUARE.clone()
+}
+
+/// Circle-core glyph representing a persistent colony agent.
+#[must_use]
+pub fn agent_persistent() -> SvgSource {
+    AGENT_PERSISTENT.clone()
+}
+
+/// Lighter open ring glyph representing an ephemeral colony agent.
+#[must_use]
+pub fn agent_ephemeral() -> SvgSource {
+    AGENT_EPHEMERAL.clone()
+}
+
+/// Arc glyph representing an agent actively executing an LLM cortex turn.
+#[must_use]
+pub fn agent_thinking() -> SvgSource {
+    AGENT_THINKING.clone()
+}
+
+/// Checkmark glyph representing a completed ephemeral agent awaiting auto-archive.
+#[must_use]
+pub fn agent_done() -> SvgSource {
+    AGENT_DONE.clone()
+}
+
+/// Dashed hollow ring glyph representing a paused agent.
+#[must_use]
+pub fn agent_paused() -> SvgSource {
+    AGENT_PAUSED.clone()
+}
+
+/// Exclamation glyph representing a faulted or compile-errored agent.
+#[must_use]
+pub fn agent_error() -> SvgSource {
+    AGENT_ERROR.clone()
+}
+
+/// Code brackets glyph representing an agent Code Stage tab or source button.
+#[must_use]
+pub fn code_file() -> SvgSource {
+    CODE_FILE.clone()
+}
+
+/// Mailbox tray glyph representing the Human Inbox Stage tab.
+#[must_use]
+pub fn inbox() -> SvgSource {
+    INBOX.clone()
 }

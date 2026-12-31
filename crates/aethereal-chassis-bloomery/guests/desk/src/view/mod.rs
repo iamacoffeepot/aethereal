@@ -20,8 +20,8 @@ pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
 pub use stage::{
-    AgentStageNode, AppStageNode, EmptyWorkspaceCardNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode,
-    ReviewPreviewBarNode, ReviewStageNode,
+    AgentStageNode, AppStageNode, CodeStageNode, EmptyWorkspaceCardNode, FileStageNode, HistoryStageNode,
+    InboxStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
 };
 pub use titlebar::TitlebarNode;
 
@@ -124,6 +124,8 @@ aethereal_ui::view! { Desk, ui,
             subview stage::AppStage { show: self.show_app_stage_header() }
             subview stage::FileStage { show: self.show_file_stage_surface() }
             subview stage::HistoryStage { show: self.show_history_stage_surface() }
+            subview stage::CodeStage { show: self.show_code_stage_surface() }
+            subview stage::InboxStage { show: self.show_inbox_stage_surface() }
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
             subview stage::ReviewPreviewBar { show: self.is_review_live_mode() }
             subview stage::ReviewStage { show: self.show_review_diff_surface() }

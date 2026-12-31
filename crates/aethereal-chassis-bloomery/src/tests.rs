@@ -626,8 +626,8 @@ fn the_studio_v3_dock_frames_full_height_stage_with_zero_top_bar() -> Result<(),
     assert_eq!((whole.rect.width(), whole.rect.height()), (1280.0, 720.0));
     assert_eq!(
         state.computed_stage_rect(),
-        Some(StageRect { x: 248.0, y: 68.0, width: 664.0, height: 652.0 }),
-        "embedded stage well sits flush beneath the 36px Studio Titlebar + 32px Manila Folder Lens Strip"
+        Some(StageRect { x: 248.0, y: 70.0, width: 664.0, height: 650.0 }),
+        "embedded stage well sits flush beneath the 36px Studio Titlebar + 34px Lens Strip"
     );
     assert_eq!(
         (sidebar.rect.min.x, sidebar.rect.min.y, sidebar.rect.max.x, sidebar.rect.max.y),

@@ -9,12 +9,14 @@
 
 mod agent_config;
 mod agents;
+mod colony;
 mod composer;
 mod desk_state;
 mod diff;
 mod drawer;
 mod events;
 mod git;
+mod inbox;
 mod items;
 mod layout;
 mod live;
@@ -36,6 +38,11 @@ use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
+pub use colony::{
+    AgentColonyMeta, AgentLifecycleState, AgentPersistence, AgentToolSpec, AttentionLevel, CodeSourceState,
+    ColonyCommand, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold, EphemeralAutoArchive,
+    IdleCacheTtl, MoveOutcome,
+};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
     FilesPanelMode, HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab,
@@ -48,6 +55,7 @@ use desk_state::{
     StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
+pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
     DrawerTab, EffortLevel, FileEntry, FileLineItem, FileTreeRow, HistoryAgentItem, HistoryPopoverItem,
@@ -63,17 +71,17 @@ pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 pub use styles::WorkbenchTheme;
-pub use thread::{ChatMessage, ChatRole, Moment, Thread};
+pub use thread::{ChatMessage, ChatPatchRef, ChatRole, MessageSource, Moment, Thread};
 pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
 pub use upgrade::{
     STAGE_UPGRADE_FAILED_PROMPT, StageUpgradeDiagnosticLine, StageUpgradeEntry, StageUpgradeEntryStatus,
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FileStageNode,
-    FilesPaneNode, HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode,
-    ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode,
-    SettingsViewersPaneNode, TitlebarNode,
+    AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode,
+    FileStageNode, FilesPaneNode, HistoryStageNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode,
+    ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode,
+    SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -149,6 +157,8 @@ struct DrawerViewCache {
     boot_stage_synced: bool,
     open_app_tabs: Vec<ProjectId>,
     known_playable_stages: Vec<ProjectId>,
+    pub colony: colony::ColonyWorkbenchState,
+    pub inbox: inbox::InboxWorkbenchState,
 }
 
 /// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
@@ -660,6 +670,9 @@ impl Controls for Desk {
                     self.settle_focus();
                 } else if self.tool.captures() {
                     self.cancel_active_tool();
+                } else if self.drawer_cache.project_rename.is_editing() {
+                    self.cancel_project_rename();
+                    self.settle_focus();
                 } else if self.is_renaming_agent() {
                     self.agent_rename.cancel();
                     self.settle_focus();
@@ -996,6 +1009,7 @@ impl Desk {
             self.drawer_cache.boot_stage_synced = true;
             self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
         }
+        let _ = self.maybe_focus_pending_new_project_rename();
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
         self.refresh_review_view_cache();
         if self.open_review.patch_id().is_some() {
@@ -1008,6 +1022,11 @@ impl Desk {
             self.query_agent_detail(agent_id, true, turn)?;
         }
         self.sync_stage_rect(turn)
+    }
+
+    #[tell]
+    fn on_colony_command(&mut self, command: ColonyCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_colony_command(command, turn)
     }
 
     #[tell]

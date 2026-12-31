@@ -359,6 +359,8 @@ fn failed_upgrade_project_opens_directly_from_sidebar_and_port_scopes_chat_to_pr
             .child(Segment::Item(ItemKey::new(index)))
             .child(Segment::Place(0))
             .child(Segment::Place(0))
+            .child(Segment::Place(0))
+            .child(Segment::Place(1))
             .format_str()
     };
     let arcade_row_path = row_button_path(arcade_index);
@@ -444,7 +446,7 @@ fn archiving_or_deleting_a_project_clears_its_failed_upgrade_for_good() -> Resul
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
-        .child(Segment::Place(1))
+        .child(Segment::Place(3))
         .child(Segment::Place(0));
     send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: archive.format_str() })?;
     assert_eq!(harness.state(desk)?.archived_stages(), &[ARCADE_PROJECT]);

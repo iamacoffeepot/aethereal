@@ -144,7 +144,7 @@ impl Desk {
     }
 
     pub fn toggle_archived_section(&mut self) {
-        if self.has_archived_projects() {
+        if self.has_any_archived_entries() {
             self.archived_section_open = !self.archived_section_open;
         } else {
             self.archived_section_open = false;
@@ -399,6 +399,7 @@ impl Desk {
     }
 
     pub fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.drawer_cache.inbox.return_bar.clear();
         self.drawer_tab = DrawerTab::Queue;
         self.queue_open = true;
         self.sync_stage_rect(turn)
@@ -423,6 +424,7 @@ impl Desk {
     }
 
     pub fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.drawer_cache.inbox.return_bar.clear();
         self.drawer_tab = DrawerTab::Files;
         self.queue_open = true;
         if self.file_dir_stack.is_empty() {

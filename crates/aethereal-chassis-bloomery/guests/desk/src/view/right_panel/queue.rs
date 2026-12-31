@@ -1,14 +1,15 @@
-//! Right panel Queue tab subview: patch filters and reviewable patch list.
+//! Right panel `Inbox` tab subview: scope filter, `Open Stage` button, unified typed inbox alerts (`Needs You`,
+//! `Compile Error`, `Guardrail`), and bridged reviewable `Patch` cards (Bloomery ADR-0006 §2.4).
 
 use crate::Desk;
 use crate::styles::{
-    drawer_muted_text, files_drawer_pane, horizontal_rim, merge_status_dot, patch_diff_add_text, patch_diff_del_text,
-    patch_override_pill, patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta,
-    patch_status_pill, patch_status_pill_text, queue_card_files, queue_card_title, queue_card_top_row,
-    queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list,
-    queue_pane_scroll, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_toggle,
-    queue_section_toggle_row, queue_section_toggle_text, remove_x_text, spacer, stage_tag, stage_tag_text,
-    tiny_glyph_slot, tip_box, tip_text,
+    agent_dropdown_meta, drawer_muted_text, files_drawer_pane, hairline_text_btn, hairline_text_btn_label,
+    horizontal_rim, merge_status_dot, patch_diff_add_text, patch_diff_del_text, patch_override_pill,
+    patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta, patch_status_pill,
+    patch_status_pill_text, queue_card_files, queue_card_title, queue_card_top_row, queue_filter_bar, queue_filter_btn,
+    queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_scroll, queue_row_meta, queue_row_stack,
+    queue_row_trigger, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text, remove_x_text,
+    spacer, stage_tag, stage_tag_text, status_dot, tiny_glyph_slot, tip_box, tip_text,
 };
 use aethereal_ui::prelude::*;
 
@@ -20,7 +21,7 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
                 name: queue_filter_all_btn,
                 style: queue_filter_btn(self.theme, self.is_queue_filter_all()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                 click => self.set_queue_filter_all(),
-                Text { style: queue_filter_text(self.theme, self.is_queue_filter_all()), "All Projects" }
+                Text { style: queue_filter_text(self.theme, self.is_queue_filter_all()), "All" }
             }
             Button {
                 name: queue_filter_current_btn,
@@ -29,11 +30,54 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
                 Text { style: queue_filter_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }
             }
             Column { style: spacer }
-            Text { style: queue_filter_meta(self.theme), "{self.queue_filter_meta_text()}" }
+            Button {
+                name: inbox_open_stage_btn,
+                style: hairline_text_btn(self.theme, false) {
+                    hover_background: self.sidebar_hover_bg(),
+                    press_background: self.sidebar_press_bg(),
+                },
+                click => self.open_inbox_stage(),
+                Text { style: hairline_text_btn_label(self.theme, false), "Open Stage" }
+            }
         }
         Column { style: horizontal_rim(self.header_rim()) }
         Scroll { ..,
             style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
+            Column {
+                name: inbox_alerts_list,
+                show: self.has_inbox_alerts(),
+                style: queue_list,
+                items: self.inbox_alert_items() as alert key alert.id,
+                Column { style: patch_row_card_style(self.theme, false, false),
+                    Row { style: queue_card_top_row,
+                        Button {
+                            style: queue_row_trigger { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.open_inbox_alert(alert.id),
+                            Column { style: queue_row_stack,
+                                Row { style: queue_card_top_row,
+                                    Column { style: status_dot(alert.dot_colour) }
+                                    Text { style: queue_card_title(self.theme), text: alert.title }
+                                    Text { style: agent_dropdown_meta(self.theme), text: alert.kind_label }
+                                }
+                                Row { style: queue_row_meta,
+                                    Text { style: queue_card_files(self.theme), text: alert.sender_label }
+                                    Text { style: queue_card_files(self.theme), text: alert.summary }
+                                }
+                            }
+                        }
+                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                            Button {
+                                style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                click => self.dismiss_inbox_alert(alert.id),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "Dismiss" }
+                            }
+                        }
+                    }
+                }
+            }
             Button {
                 name: queue_patches_toggle,
                 style: queue_section_toggle { hover_background: self.queue_patches_hover_bg(), press_background: self.queue_patches_press_bg() },
@@ -49,7 +93,7 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
             }
             Text {
                 name: queue_empty_hint,
-                show: !self.has_filtered_patches(),
+                show: !self.has_any_inbox_items(),
                 style: drawer_muted_text(self.theme) {
                     padding: Edges {
                         left: Space::Pixels(10.0),
@@ -102,7 +146,7 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
                                 Text { style: remove_x_text(self.theme), "×" }
                             }
                             Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Discard patch" }
+                                Text { style: tip_text(self.theme), "Dismiss patch" }
                             }
                         }
                     }

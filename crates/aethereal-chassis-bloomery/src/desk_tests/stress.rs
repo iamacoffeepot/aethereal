@@ -962,7 +962,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0));
-    let pong_btn = pong_popup.child(Segment::Place(0));
+    let pong_btn = pong_popup.child(Segment::Place(0)).child(Segment::Place(0)).child(Segment::Place(1));
     let pong_ctx_open_files = pong_popup.child(Segment::Place(1)).child(Segment::Place(1));
     super::right_click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
@@ -996,12 +996,13 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     );
 
     // 3. Switch to live Agent 1, feed reported models, hover model row -> Effort submenu pops flush right -> click Med in 1 click!
-    let agent1_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
+    super::click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentSwitcherBtn).path())?;
+    run(&mut harness, 2);
+    let agent1_row = DeskNode::chat(ChatPaneNode::AgentSwitcherList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    super::click(&mut harness, &agent1_tab)?;
+        .child(Segment::Place(1));
+    super::click(&mut harness, &agent1_row)?;
     run(&mut harness, 2);
 
     let session = SessionId::parse("agent-1-g1").expect("valid session id");
@@ -1123,7 +1124,9 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     super::click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     let on_pong = harness.state(desk)?;
@@ -1196,7 +1199,9 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     super::click(&mut harness, &sandbox_btn)?;
     run(&mut harness, 2);
     let on_sandbox = harness.state(desk)?;
@@ -1296,7 +1301,9 @@ fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     super::click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Agent(aethereal_bloomery_stage::AgentId::new(10)));

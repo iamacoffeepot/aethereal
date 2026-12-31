@@ -1,0 +1,587 @@
+//! Restrained dark/light styles for Bloomery ADR-0007 Unified Colony Workbench chrome:
+//! 34px `Projects` header, unified tree guides & scoped creation popover, `Inbox` header & stage,
+//! `<- Back to Inbox` return strip, searchable Agent tree switcher, collapsible hierarchy trail,
+//! always-visible Code Source strip, message origin headers, typed Patch chips, and `/` tool autocomplete.
+
+use super::theme::{WorkbenchTheme, chrome, desk_popover_surface};
+use aethereal_lattice::styles::{gap, pad};
+use aethereal_render::text::{Colour, Font};
+use aethereal_ui::prelude::*;
+
+fn is_light(theme: WorkbenchTheme) -> bool {
+    !theme.is_dark()
+}
+
+aethereal_ui::style! {
+    /// Quiet section title (`Projects`) aligned left inside the 34px left-sidebar header.
+    pub projects_header_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Quiet 1px neutral hairline `+` icon button aligned right inside the 34px `Projects` header.
+    pub projects_header_add_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Pixels(22.0),
+        height: Length::Pixels(22.0),
+        radius: 5.0,
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Quiet `+` label inside hairline icon add buttons.
+    pub projects_header_add_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 13.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Compact disclosure chevron button on collapsible Project and parent Agent tree rows.
+    pub tree_disclosure_btn {
+        width: Length::Pixels(16.0),
+        height: Length::Pixels(20.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Quiet spacer preserving horizontal alignment on leaf tree rows without a disclosure chevron.
+    pub tree_disclosure_spacer {
+        width: Length::Pixels(16.0),
+        height: Length::Pixels(16.0),
+        shrink: 0.0,
+    }
+
+    /// Subtle per-project `+` trigger button opening the scoped `Agent | Stage` creation popover.
+    pub tree_project_add_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Pixels(20.0),
+        height: Length::Pixels(20.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: Colour::CLEAR },
+        hover_border: Border { width: 1.0, colour: palette.btn_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Compact scoped `Agent | Stage` creation popover anchored to a Project row.
+    pub tree_create_popover(theme: WorkbenchTheme): desk_popover_surface(theme) {
+        width: Length::Pixels(232.0),
+        padding: pad(8.0, 8.0, 8.0, 8.0),
+        gap: gap(0.0, 6.0),
+    }
+
+    /// Segmented `Agent | Stage` tab bar inside the scoped project creation popover.
+    pub tree_create_tab_row {
+        width: Length::Share(1.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+    }
+
+    /// One tab button (`Agent` or `Stage`) inside the scoped creation popover.
+    pub tree_create_tab_btn(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        height: Length::Pixels(24.0),
+        radius: 5.0,
+        background: if active { palette.btn_bg } else { Colour::CLEAR },
+        border: Border {
+            width: 1.0,
+            colour: if active { palette.btn_hover_border } else { palette.btn_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+    }
+
+    /// Label inside `tree_create_tab_btn`.
+    pub tree_create_tab_text(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if active { palette.ink_primary } else { palette.ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Wrap row of creation-time provider chips inside the scoped `Agent` creation popover.
+    pub tree_provider_row {
+        width: Length::Share(1.0),
+        gap: gap(4.0, 4.0),
+        wrap: true,
+        align_items: Alignment::Center,
+    }
+
+    /// Quiet 1px hairline provider chip inside the scoped `Agent` creation popover.
+    pub tree_provider_chip(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        height: Length::Pixels(22.0),
+        padding: pad(7.0, 7.0, 0.0, 0.0),
+        radius: 4.0,
+        background: if active { palette.accent_bg } else { palette.btn_bg },
+        border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.btn_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside `tree_provider_chip`.
+    pub tree_provider_chip_text(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: if active { palette.accent_ink } else { palette.ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Container for nested child Stage and Agent rows beneath an expanded Project.
+    pub colony_children_list {
+        width: Length::Share(1.0),
+        gap: gap(0.0, 1.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// One nested Stage or Agent row inside the unified tree (selection owns background ONLY).
+    pub colony_tree_row(theme: WorkbenchTheme, selected: bool, indent_pixels: f32) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(26.0),
+        radius: 5.0,
+        padding: Edges {
+            left: Space::Pixels(indent_pixels),
+            right: Space::Pixels(4.0),
+            top: Space::Pixels(0.0),
+            bottom: Space::Pixels(0.0),
+        },
+        gap: gap(4.0, 0.0),
+        background: if !selected {
+            Colour::CLEAR
+        } else if is_light(theme) {
+            palette.accent_bg
+        } else {
+            palette.btn_bg
+        },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Quiet 1px vertical tree guide hairline drawn on indented child rows.
+    pub colony_tree_guide(theme: WorkbenchTheme) {
+        width: Length::Pixels(1.0),
+        height: Length::Pixels(20.0),
+        background: chrome(theme).header_rim,
+        shrink: 0.0,
+    }
+
+    /// Icon slot for lifecycle marks (`▢`, `⊙`, `○`, check, dashed, `!`) in tree and switcher rows.
+    pub colony_icon_slot(colour: Colour) {
+        width: Length::Pixels(13.0),
+        height: Length::Pixels(13.0),
+        colour: colour,
+        shrink: 0.0,
+    }
+
+    /// Clickable label span inside a unified tree child row.
+    pub colony_tree_select_btn {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        height: Length::Pixels(24.0),
+        padding: pad(2.0, 4.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+    }
+
+    /// Text label for a Stage or Agent row (selection owns bright ink ONLY).
+    pub colony_tree_label(theme: WorkbenchTheme, selected: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if selected {
+            if is_light(theme) { palette.accent_ink } else { palette.ink_primary }
+        } else {
+            palette.ink_secondary
+        },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet monospace countdown or metadata label on the trailing edge of a tree row (`4m`).
+    pub colony_tree_meta(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+
+    /// Compact search box inside the collapsible Archive footer.
+    pub archive_search_input(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(24.0),
+        padding: pad(8.0, 8.0, 3.0, 3.0),
+        radius: 5.0,
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: palette.ink_primary,
+        background: palette.input_bg,
+        border: Border { width: 1.0, colour: palette.input_border },
+        shrink: 0.0,
+    }
+
+    /// Single quiet `<- Back to Inbox` return strip shown at the top of Chat when jumping from Inbox.
+    pub back_to_inbox_bar(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(30.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        background: palette.header_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Quiet 1px neutral hairline `<- Back to Inbox` button (single return action only).
+    pub back_to_inbox_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(22.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        radius: 5.0,
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside `back_to_inbox_btn`.
+    pub back_to_inbox_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Searchable `<Agent> ▾` switcher trigger filling the left side of the Chat header bar.
+    pub agent_switcher_trigger(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(80.0),
+        height: Length::Pixels(24.0),
+        padding: pad(7.0, 6.0, 0.0, 0.0),
+        radius: 5.0,
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+    }
+
+    /// Elevated searchable full-colony Agent tree switcher popover panel.
+    pub agent_switcher_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
+        width: Length::Pixels(264.0),
+        padding: pad(6.0, 6.0, 6.0, 6.0),
+        gap: gap(0.0, 5.0),
+    }
+
+    /// Scrollable list inside the Agent switcher popover.
+    pub agent_switcher_scroll(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        max_height: Length::Pixels(240.0),
+        colour: chrome(theme).scroll_thumb,
+    }
+
+    /// Quiet 1px neutral hairline text button (`Code`, `Keep`, `Restore`, `Open Stage`) in headers.
+    pub hairline_text_btn(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        height: Length::Pixels(22.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        radius: 5.0,
+        background: if active { palette.accent_bg } else { palette.btn_bg },
+        border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.btn_border },
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.btn_hover_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside `hairline_text_btn`.
+    pub hairline_text_btn_label(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if active { palette.accent_ink } else { palette.ink_primary },
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Single-line collapsible file-path hierarchy trail (`Root › … › Parent › Current [ N children ▾ ]`).
+    pub hierarchy_trail_bar(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(26.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(2.0, 0.0),
+        background: palette.sidebar_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Clickable ancestor or current segment in the hierarchy trail.
+    pub hierarchy_crumb_btn(theme: WorkbenchTheme, current: bool) {
+        height: Length::Pixels(20.0),
+        padding: pad(4.0, 4.0, 0.0, 0.0),
+        radius: 4.0,
+        background: if current { chrome(theme).btn_bg } else { Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+    }
+
+    /// Text label inside a hierarchy trail segment.
+    pub hierarchy_crumb_text(theme: WorkbenchTheme, current: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if current { palette.ink_primary } else { palette.ink_secondary },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Clickable `›` or `…` popover trigger inside the hierarchy trail.
+    pub hierarchy_sep_btn(theme: WorkbenchTheme) {
+        height: Length::Pixels(20.0),
+        padding: pad(3.0, 3.0, 0.0, 0.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+        colour: chrome(theme).ink_muted,
+    }
+
+    /// Quiet `›` / `…` glyph text inside `hierarchy_sep_btn`.
+    pub hierarchy_sep_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Always-visible compact Code Source strip beneath the Chat header/trail.
+    pub code_source_strip(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        height: Length::Pixels(26.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        background: palette.sidebar_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Clickable source filename trigger inside `code_source_strip`.
+    pub code_source_file_btn {
+        height: Length::Pixels(20.0),
+        padding: pad(2.0, 4.0, 0.0, 0.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+    }
+
+    /// Monospace filename and inheritance state text inside `code_source_strip`.
+    pub code_source_file_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet monospace inheritance status (`· Following main` / `· Local override`) inside `code_source_strip`.
+    pub code_source_state_text(theme: WorkbenchTheme, overridden: bool) {
+        let palette = chrome(theme);
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: if overridden { palette.dot_working } else { palette.ink_muted },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Distinct message origin header row (`from <Agent>` or `on <Event>`) above a chat bubble.
+    pub msg_source_row {
+        width: Length::Share(1.0),
+        gap: gap(5.0, 0.0),
+        padding: pad(0.0, 0.0, 0.0, 3.0),
+        align_items: Alignment::Center,
+    }
+
+    /// Quiet tinted origin badge for peer-agent mail (`from`) or subscribed triggers (`on`).
+    pub msg_source_pill(theme: WorkbenchTheme, is_trigger: bool) {
+        let palette = chrome(theme);
+        height: Length::Pixels(18.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        radius: 4.0,
+        background: if is_trigger { palette.banner_bg } else { palette.chip_bg },
+        border: Border {
+            width: 1.0,
+            colour: if is_trigger { palette.banner_border } else { palette.chip_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Text inside `msg_source_pill`.
+    pub msg_source_pill_text(theme: WorkbenchTheme, is_trigger: bool) {
+        let palette = chrome(theme);
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: if is_trigger { palette.banner_ink } else { palette.ink_primary },
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Row holding clickable inline typed `Patch` attachment chips inside a chat bubble.
+    pub chat_patch_chips_row {
+        width: Length::Share(1.0),
+        padding: pad(0.0, 0.0, 4.0, 0.0),
+        gap: gap(6.0, 4.0),
+        wrap: true,
+        align_items: Alignment::Center,
+    }
+
+    /// Clickable typed `Patch` chip button inside a chat message.
+    pub chat_patch_chip_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(22.0),
+        padding: pad(7.0, 7.0, 0.0, 0.0),
+        radius: 5.0,
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.btn_hover_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside `chat_patch_chip_btn`.
+    pub chat_patch_chip_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Compact `/` direct-tool autocomplete tray docked above the composer input when typing `/`.
+    pub slash_tool_tray(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        padding: pad(6.0, 6.0, 5.0, 5.0),
+        gap: gap(0.0, 2.0),
+        radius: 6.0,
+        background: palette.popup_bg,
+        border: Border { width: 1.0, colour: palette.popup_border },
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Clickable tool suggestion row inside `slash_tool_tray`.
+    pub slash_tool_row {
+        width: Length::Share(1.0),
+        height: Length::Pixels(24.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+
+    /// Monospace `/tool_name` label inside `slash_tool_row`.
+    pub slash_tool_name(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+
+    /// Muted tool description inside `slash_tool_row`.
+    pub slash_tool_desc(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Full-width Center Stage body container for `CodeStage` and `InboxStage`.
+    pub colony_stage_body(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        padding: pad(16.0, 16.0, 12.0, 16.0),
+        gap: gap(0.0, 10.0),
+        background: chrome(theme).sidebar_bg,
+        align_items: Alignment::Stretch,
+    }
+
+    /// Compact per-`(provider, model)` TTL row inside Settings -> Agents.
+    pub settings_ttl_row(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 8.0, 8.0),
+        gap: gap(8.0, 6.0),
+        radius: 6.0,
+        background: palette.drawer_card_bg,
+        border: Border { width: 1.0, colour: palette.drawer_card_border },
+        align_items: Alignment::Center,
+        wrap: true,
+        shrink: 0.0,
+    }
+
+    /// Monospace `(provider · model)` identifier label inside `settings_ttl_row`.
+    pub settings_ttl_label(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(120.0),
+        text_flow: Flow::Ellipsis,
+    }
+}

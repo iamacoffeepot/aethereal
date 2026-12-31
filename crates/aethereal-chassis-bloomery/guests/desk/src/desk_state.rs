@@ -976,6 +976,10 @@ pub enum ProjectRenameState {
 impl ProjectRenameState {
     /// Whether `project` is currently being renamed inline.
     #[must_use]
+    pub const fn is_editing(&self) -> bool {
+        matches!(self, Self::Editing { .. })
+    }
+
     pub fn is_editing_project(&self, project: ProjectId) -> bool {
         matches!(self, Self::Editing { stage, .. } if *stage == project)
     }
