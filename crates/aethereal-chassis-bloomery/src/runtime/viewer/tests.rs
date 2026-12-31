@@ -8,10 +8,6 @@ use crate::runtime::vfs::JournalMount;
 use crate::runtime::vfs::bench::{append, deploy_branch_view};
 use crate::tests::{Bench, run};
 use aethereal_actor::{Answered, Beginning, Fault, Held, Prepare, Render, Reply, Services, Tick, Turn, actor, path};
-use aethereal_bloomery_bundle::{
-    BloomEntry, BloomLayer, BloomManifest, BloomVersion, BloomViewerEntry, BloomViewerMatcher, BundleMode,
-    CURRENT_FORMAT_VERSION,
-};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, Journal, ProjectId, StageId, Vault};
 use aethereal_bloomery_reactor::Reactors;
@@ -26,9 +22,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{
-    ActorPath, Bound, Kind, KindKey, KindName, PathSegment, Plain, Str, text, to_bytes, to_framed_bytes,
-};
+use aethereal_data::{ActorPath, Bound, Kind, KindName, PathSegment, Plain, Str, to_bytes, to_framed_bytes};
 use aethereal_files::{Files, Mount};
 use aethereal_library::Library;
 use aethereal_math::Vec2;
@@ -125,51 +119,6 @@ fn inspect_asset_json_parses_kind_and_asset_kind_and_rejects_oversized() {
     assert_eq!(inspect_asset_json(br#"{"name": "no-kind"}"#), None);
     assert_eq!(inspect_asset_json(b"not-json"), None);
     assert_eq!(inspect_asset_json(&vec![b' '; MAX_ASSET_JSON_BYTES + 1]), None);
-}
-
-#[test]
-fn specs_from_manifest_converts_bloom_toml_viewers() {
-    // Catches drift between `aethereal-bloomery-bundle::BloomViewerEntry` and `aethereal-bloomery-stage::ViewerSpec`.
-    let manifest = BloomManifest {
-        format_version: CURRENT_FORMAT_VERSION,
-        id: text!("ichor-pack"),
-        title: text!("Ichor Viewers"),
-        description: text!("Reference viewers"),
-        author: text!("iamacoffeepot"),
-        version: BloomVersion::new(0, 1, 0),
-        min_bloomery_version: BloomVersion::new(0, 1, 0),
-        mode: BundleMode::Hybrid,
-        entry: BloomEntry {
-            pin_name: text!("ichor-pack"),
-            actor_kind: KindName::new("ichor.viewer.character"),
-            layer: BloomLayer::Board,
-        },
-        crate_dir: text!("."),
-        thumbnail_svg: None,
-        viewers: vec![BloomViewerEntry {
-            actor_kind: KindName::new("ichor.viewer.sculpt"),
-            label: text!("3D Sculpt"),
-            matchers: vec![
-                BloomViewerMatcher::Kind(KindName::new("ichor.test.sculpt_contents")),
-                BloomViewerMatcher::AssetBundle(text!("character")),
-                BloomViewerMatcher::Extension(text!("sculpt")),
-            ],
-            supports_probe_pin: true,
-            helper_kinds: vec![KindName::new("ichor.render.stage")],
-        }],
-    };
-    let specs = specs_from_manifest(&manifest, ViewerOrigin::Studio);
-    assert_eq!(specs.len(), 1);
-    assert_eq!(specs[0].actor_kind, KindName::new("ichor.viewer.sculpt"));
-    assert_eq!(specs[0].origin, ViewerOrigin::Studio);
-    assert_eq!(
-        specs[0].matchers,
-        vec![
-            ViewerMatcher::Kind(KindKey::name(&KindName::new("ichor.test.sculpt_contents"))),
-            ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("bundle")),
-            ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("ext")),
-        ]
-    );
 }
 
 #[test]
@@ -551,15 +500,8 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
     let head_ref = HeadRef::Project(p1);
     let stage_path = ActorPath::from_root(&PathSegment::new(StageProbe::NAME, &()));
     harness.tell(bus, &aethereal_bloomery_stage::BindStageActor { actor: stage_path, stage: p1 })?;
-    harness.tell(
-        bus,
-        &StageBusCommand::RegisterImportedStage {
-            id: p1,
-            title: Str::from_static("Wren Studio"),
-            summary: Str::from_static("Live stage"),
-            activate: true,
-        },
-    )?;
+    harness.tell(bus, &StageBusCommand::RegisterRestoredStage { id: p1, title: Str::from_static("Wren Studio") })?;
+    harness.tell(bus, &StageBusCommand::SelectStage(stage1))?;
     run(&mut harness, 8);
 
     // Commit two typed .sculpt files onto project/1 branch in Journal.

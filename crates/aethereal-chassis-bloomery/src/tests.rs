@@ -543,14 +543,6 @@ pub fn run(harness: &mut Harness<Bench>, cycles: u32) {
 }
 
 /// The window the program opened.
-/// Pushes one [`Event`] onto the test window feed.
-pub fn push_window_event(harness: &mut Harness<Bench>, event: Event) -> Result<(), Unheard> {
-    let Some(window) = harness.host().kept().windows.first() else {
-        return Err(Unheard::Program(String::from("the window root opened no window")));
-    };
-    window.push(event).map_err(|_| Unheard::Program(String::from("window feed refused event")))
-}
-
 pub fn window_of(harness: &mut Harness<Bench>) -> Result<WindowId, Unheard> {
     let Some(window) = harness.host().kept().windows.first() else {
         return Err(Unheard::Program(String::from("the window root opened no window")));

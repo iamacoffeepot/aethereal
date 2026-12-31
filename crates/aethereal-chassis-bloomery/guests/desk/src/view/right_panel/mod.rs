@@ -1,4 +1,4 @@
-//! Right Project Panel subview: tab bar, resize handles, and Chat/Queue/Files/Export subview mounts.
+//! Right Project Panel subview: tab bar, resize handles, and Chat/Swarm/Queue/Files subview mounts.
 
 use crate::Desk;
 use crate::canvas::ResizeHandle;
@@ -9,7 +9,6 @@ use crate::styles::{
 use aethereal_ui::prelude::*;
 pub mod chat;
 pub mod composer;
-pub mod export;
 pub mod files;
 pub mod queue;
 pub mod swarm;
@@ -71,12 +70,6 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                         click => self.select_drawer_files(),
                         Text { style: drawer_tab_text(self.theme, self.is_drawer_files()), "Files" }
                     }
-                    Button {
-                        name: panel_tab_export,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_export()),
-                        click => self.select_drawer_export(),
-                        Text { style: drawer_tab_text(self.theme, self.is_drawer_export()), "Export" }
-                    }
                 }
                 Column { style: spacer }
             }
@@ -87,7 +80,6 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
             subview queue::QueuePane { show: self.is_drawer_queue() }
             subview files::FilesPane { show: self.is_drawer_files() }
 
-            subview export::ExportPane { show: self.is_drawer_export() }
         }
         ResizeHandle {
             name: rail_resize_right,

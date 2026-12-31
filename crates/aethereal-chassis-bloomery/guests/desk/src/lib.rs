@@ -9,7 +9,6 @@
 
 mod agent_config;
 mod agents;
-mod bloom;
 mod composer;
 mod desk_state;
 mod drawer;
@@ -36,9 +35,6 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, 
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
-pub use bloom::{
-    BloomActorItem, BloomCapabilityItem, BloomExportState, BloomFilePickTarget, BloomModalState, BloomPickerState,
-};
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
@@ -74,10 +70,10 @@ pub use upgrade::{
     build_stage_port_prompt,
 };
 pub use view::{
-    AgentStageNode, AppStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode,
-    ExportPaneNode, FileStageNode, FilesPaneNode, HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode,
-    ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode,
-    SettingsStoragePaneNode, SettingsViewersPaneNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
+    AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FileStageNode,
+    FilesPaneNode, HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode,
+    ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode,
+    SettingsViewersPaneNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -102,7 +98,7 @@ use aethereal_ui::First;
 use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 use aethereal_window::{
-    Closed, ControlsPlacement, Event as WindowEvent, Mode, ModeSet, PickedFile, ReadControlsPlacement,
+    Closed, ControlsPlacement, Event as WindowEvent, Mode, ModeSet, ReadControlsPlacement,
     Subscribe as WindowSubscribe, Window, Windows,
 };
 use core::time::Duration;
@@ -145,9 +141,6 @@ struct DrawerViewCache {
     project_clicks: ProjectClickTracker,
     archive_undo: ArchiveUndoToast,
     project_open_files: ProjectOpenFiles,
-    bloom_modal: BloomModalState,
-    bloom_export: BloomExportState,
-    bloom_picker: BloomPickerState,
     git_editor: git::GitRemoteEditor,
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
@@ -664,8 +657,6 @@ impl Controls for Desk {
                     self.settle_focus();
                 } else if self.settings_open {
                     self.close_settings_modal();
-                } else if self.bloom_modal_open() {
-                    self.dismiss_bloom_modal();
                     self.settle_focus();
                 } else if self.tool.captures() {
                     self.cancel_active_tool();
@@ -1070,15 +1061,6 @@ impl Desk {
             DeskToolCall::RecordFrame { session_id, frame_index } => {
                 Self::on_record_frame_called(session_id, frame_index, answered, turn)
             }
-            DeskToolCall::InspectBloom => {
-                self.on_bloom_inspected(answered, turn);
-                Ok(())
-            }
-            DeskToolCall::ImportBloom => self.on_bloom_imported(answered, turn),
-            DeskToolCall::ExportBloom => {
-                self.on_bloom_exported(answered, turn);
-                Ok(())
-            }
             DeskToolCall::ListLinks => {
                 self.on_branch_links_listed(answered, turn);
                 Ok(())
@@ -1139,7 +1121,6 @@ impl Desk {
             }
             WindowEvent::FocusGained => self.window_focused = true,
             WindowEvent::FocusLost => self.window_focused = false,
-            WindowEvent::FileDropped { path: dropped_path } => self.on_file_dropped(&dropped_path, turn)?,
             _ => {}
         }
         Ok(())
@@ -1174,15 +1155,6 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_described_entry(&answered, &ctx, turn)
-    }
-
-    #[answer]
-    fn file_picked(
-        &mut self,
-        (answered, target): (Answered<PickedFile>, BloomFilePickTarget),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.on_bloom_file_picked(answered, target, turn)
     }
 }
 

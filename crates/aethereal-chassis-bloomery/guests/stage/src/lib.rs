@@ -548,14 +548,6 @@ pub enum StageBusCommand {
         id: ProjectId,
         title: Str,
     },
-    /// Registers (or updates) an imported `.bloom` project stage so it appears in the Projects sidebar, optionally
-    /// activating it in the foreground.
-    RegisterImportedStage {
-        id: ProjectId,
-        title: Str,
-        summary: Str,
-        activate: bool,
-    },
     RenameStage {
         id: ProjectId,
         title: Str,
@@ -1167,58 +1159,6 @@ impl StageBus {
         self.broadcast_snapshot(turn)
     }
 
-    fn register_imported_stage(
-        &mut self,
-        project: ProjectId,
-        title: Str,
-        summary: Str,
-        activate: bool,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.next_blank_stage = self.next_blank_stage.max(project.next());
-        let id = StageId::Project(project);
-        let resolved_title = if title.as_str().trim().is_empty() {
-            project.codename()
-        } else {
-            title
-        };
-        let resolved_summary = if summary.as_str().trim().is_empty() {
-            Str::from_static("Imported .bloom project")
-        } else {
-            summary
-        };
-        if let Some(existing) = self.stage_states.iter_mut().find(|state| state.id == id) {
-            existing.title = resolved_title;
-            existing.summary = resolved_summary;
-            existing.is_blank = false;
-        } else {
-            self.stage_states.push(StageState {
-                id,
-                title: resolved_title,
-                summary: resolved_summary,
-                actions: Vec::new(),
-                paused: false,
-                active: false,
-                tick: 0,
-                is_blank: false,
-            });
-            self.stage_states.sort_by_key(|state| state.id);
-        }
-        self.reserved_projects.remove(&project);
-        if activate {
-            for state in &mut self.stage_states {
-                state.active = state.id == id;
-            }
-            self.active_stage = id;
-            if !self.viewer_bridges.references().is_empty() {
-                turn.to(&self.viewer_bridges).send(&StageViewerEvent::ActiveStageChanged(id))?;
-            }
-            turn.to(&self.frame_bridges).send(&self.active_frame_pin_update())?;
-            self.sync_active_stages(turn)?;
-        }
-        self.broadcast_snapshot(turn)
-    }
-
     /// Follows the box the desk gives the stage, and tells whoever draws or views it.
     fn set_stage_rect(&mut self, rect: Option<StageRect>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_rect = StageRectState::from_option(rect);
@@ -1812,9 +1752,6 @@ impl StageBus {
             }
             StageBusCommand::RegisterRestoredStage { id, title } => {
                 self.register_restored_stage(id, title, turn)?;
-            }
-            StageBusCommand::RegisterImportedStage { id, title, summary, activate } => {
-                self.register_imported_stage(id, title, summary, activate, turn)?;
             }
             StageBusCommand::RenameStage { id, title } => {
                 self.rename_stage(id, &title, turn)?;

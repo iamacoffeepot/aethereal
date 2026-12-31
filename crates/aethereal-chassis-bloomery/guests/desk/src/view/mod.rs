@@ -1,6 +1,5 @@
 //! Declarative view markup for the Studio v5 [`Desk`](super::Desk) workspace, split into focused [`aethereal_ui::subview!`] modules.
 
-pub mod bloom_modal;
 pub mod lens_strip;
 pub mod projects_sidebar;
 pub mod right_panel;
@@ -10,13 +9,11 @@ mod settings_viewers;
 pub mod stage;
 pub mod titlebar;
 
-pub use bloom_modal::BloomModalNode;
 pub use lens_strip::LensStripNode;
 pub use projects_sidebar::ProjectsSidebarNode;
 pub use right_panel::RightPanelNode;
 pub use right_panel::chat::{ChatPaneNode, ChatThreadNode};
 pub use right_panel::composer::ComposerNode;
-pub use right_panel::export::ExportPaneNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::queue::QueuePaneNode;
 pub use right_panel::swarm::SwarmPaneNode;
@@ -180,13 +177,6 @@ aethereal_ui::view! { Desk, ui,
             }
         }
         Modal {
-            name: bloom_modal_layer,
-            palette: self.lattice_palette(),
-            open: self.bloom_modal_open(),
-            dismiss => self.close_bloom_modal(),
-            subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
-        }
-        Modal {
             name: settings_modal_layer,
             palette: self.lattice_palette(),
             open: self.settings_modal_open(),
@@ -286,12 +276,6 @@ impl DeskNode {
     #[must_use]
     pub const fn swarm_stage(node: SwarmStageNode) -> Self {
         Self::SwarmStage(node)
-    }
-
-    /// Constructs a [`DeskNode`] inside the Right Panel's Export pane.
-    #[must_use]
-    pub const fn export(node: ExportPaneNode) -> Self {
-        Self::RightPanel(RightPanelNode::ExportPane(node))
     }
 
     /// Constructs a [`DeskNode`] inside the centered Settings modal.

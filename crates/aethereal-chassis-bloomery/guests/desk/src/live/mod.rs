@@ -16,7 +16,6 @@ use crate::desk_state::StageRectSync;
 use crate::{Desk, Moment};
 use aethereal_actor::{Beginning, Bytes, Fault, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
-use aethereal_bloomery_bundle::InspectBloom;
 use aethereal_bloomery_journal::{Journal, Listen, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
@@ -35,12 +34,6 @@ pub enum DeskToolCall {
     Capture,
     /// Snapshot PNG capture for one interactive step-recording frame.
     RecordFrame { session_id: u64, frame_index: u32 },
-    /// Static inspection of a `.bloom` project bundle before execution.
-    InspectBloom,
-    /// Importing a `.bloom` project bundle after user capability approval.
-    ImportBloom,
-    /// Packing and exporting a project as a portable `.bloom` bundle.
-    ExportBloom,
     /// Listing mounted cross-branch Merkle links and their live freshness status for the active Files branch.
     ListLinks,
     /// Syncing a stale cross-branch link to its upstream head's current Merkle hash.
@@ -208,7 +201,6 @@ pub struct DeskLink {
     capture_phase: CapturePhase,
     tools_revision: u64,
     has_capture_tool: bool,
-    has_bundle_tools: bool,
     pending: Vec<PendingJournalEvent>,
     session: SessionLink,
     settled_turns: u32,
@@ -220,12 +212,6 @@ impl DeskLink {
     #[must_use]
     pub const fn tools_revision(&self) -> u64 {
         self.tools_revision
-    }
-
-    /// Whether `BundleTools` (`inspect_bloom` / `import_bloom` / `export_bloom`) are offered by `Tools`.
-    #[must_use]
-    pub const fn has_bundle_tools(&self) -> bool {
-        self.has_bundle_tools
     }
 }
 
@@ -261,7 +247,6 @@ impl Desk {
     pub fn on_tools_sheets(&mut self, sheets: &Sheets) {
         self.link.tools_revision = sheets.revision;
         self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
-        self.link.has_bundle_tools = sheets.tools.iter().any(|sheet| sheet.name.as_str() == InspectBloom::NAME);
     }
 
     /// Asks `Reactors` for the desk's latest [`GenesisSnapshot`], coalescing overlapping requests.
