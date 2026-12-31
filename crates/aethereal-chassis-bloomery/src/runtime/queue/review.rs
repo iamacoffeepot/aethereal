@@ -9,11 +9,11 @@ use aethereal_bloomery_stage::{
     ReviewAudioCommand, ReviewCardAttached, VisualComparison, VisualComparisonInput,
 };
 use aethereal_data::{Budget, Str, from_bytes, text};
-use aethereal_tools::{Call, Called};
+use aethereal_tools::Called;
 use std::collections::BTreeMap;
 
 /// Maximum input payload bytes accepted for `attach_review_card` (allows multi-view PNG sheets and audio clips).
-const REVIEW_CARD_INPUT_BYTES: usize = 16 << 20;
+pub const REVIEW_CARD_INPUT_BYTES: usize = 16 << 20;
 
 /// Maximum single image or audio blob size accepted for staging into `Journal` (8 MiB).
 const MAX_MEDIA_BLOB_BYTES: usize = 8 << 20;
@@ -75,17 +75,9 @@ impl ReviewCardStore {
 /// and appends a durable [`DomainReviewAttached`] journal event.
 pub fn handle_attach_review_card(
     bridge: &mut QueueBridge,
-    call: &Call,
+    request: AttachReviewCard,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<Reply<Called>, Fault> {
-    let input = turn.read(&call.input);
-    let request = match from_bytes::<AttachReviewCard>(input, &mut Budget::new(REVIEW_CARD_INPUT_BYTES)) {
-        Ok(request) => request,
-        Err(fault) => {
-            return Ok(Reply::Now(Called::Refused(text!("the input of `attach_review_card`: {fault}"))));
-        }
-    };
-
     if request.title.as_str().trim().is_empty() {
         return Ok(Reply::Now(Called::Refused(Str::from_static("attach_review_card requires a non-empty title"))));
     }
