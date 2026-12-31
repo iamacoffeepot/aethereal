@@ -3,7 +3,7 @@
 use super::picking::Probing;
 use super::readback::{owed_by, take_inspects_by_window};
 use super::render::log_held;
-use super::resources::{Origin, Stages, Texture};
+use super::resources::{Origin, Stages, Texture, TextureKind};
 use super::walk;
 use super::walk::{End, Making, ReadGroup, Walk};
 use super::{Kept, Renderer};
@@ -13,7 +13,7 @@ use crate::frame::{
     CreateFrame, Does, Ends, Frame, FrameId, FrameRefused, Framed, Load, PassRefused, RunFrameOnce, SetFramePaused,
     ShapeOf, Shaped, Size, Target, TargetKind,
 };
-use crate::host::check::frame::{self, EffectReads, Holds};
+use crate::host::check::frame::{self, EffectReads, EndFormat, Holds};
 
 use crate::host::check::placement::Finds;
 use crate::host::made::{Owned, Weighed, Weighs, reweighed};
@@ -22,7 +22,7 @@ use crate::pass::PassName;
 use crate::inspect::Inspected;
 use crate::program::{Access, ProgramId};
 use crate::readback::{Pixels, ReadRefused, Region};
-use crate::shape::{ColourFormat, Samples};
+use crate::shape::{ColourFormat, DepthFormat, Samples};
 use crate::surface::Surfaced;
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Fault, Level, Turn, path};
@@ -104,9 +104,14 @@ impl Windowed {
     /// Why the renderer's own main frame of it was refused.
     pub(super) fn new(device: &wgpu::Device, window: WindowId, format: ColourFormat) -> Result<Self, FrameRefused> {
         // Made again at the first frame's size, as for each frame of a new size.
-        let own =
-            Walk::new(device, CreateFrame::own(window), (End::Window(window), Some(format)), Size::PIXEL, effectless)
-                .map_err(|(pass, why)| FrameRefused::Pass { pass, why })?;
+        let own = Walk::new(
+            device,
+            CreateFrame::own(window),
+            (End::Window(window), Some(EndFormat::Colour(format))),
+            Size::PIXEL,
+            effectless,
+        )
+        .map_err(|(pass, why)| FrameRefused::Pass { pass, why })?;
 
         Ok(Self {
             window,
@@ -445,9 +450,36 @@ impl Kept {
         let texture = self.ids.next();
         let (made, view) = end_texture(device, size, format);
         let origin = Origin::Frame(id);
-        self.textures.keep(texture, maker, Texture { made, view: view.clone(), format, origin });
+        self.textures.keep(
+            texture,
+            maker,
+            Texture { made, view: view.clone(), kind: TextureKind::Colour(format), origin },
+        );
 
         End::Texture { texture, view }
+    }
+
+    /// The depth end of the frame `id`, made for `maker`: a single depth texture of `size` and `format`, kept under a
+    /// `TextureId` for `BindingKind::DepthTexture` bindings with no colour attachment.
+    fn end_depth_of(
+        &mut self,
+        device: &wgpu::Device,
+        id: u64,
+        size: Size,
+        format: DepthFormat,
+        maker: ActorId,
+    ) -> Result<End, FrameRefused> {
+        let wgpu_format = format.wgpu().ok_or(FrameRefused::Format)?;
+        let texture = self.ids.next();
+        let (made, view) = end_depth_texture(device, size, wgpu_format);
+        let origin = Origin::Frame(id);
+        self.textures.keep(
+            texture,
+            maker,
+            Texture { made, view: view.clone(), kind: TextureKind::Depth(format), origin },
+        );
+
+        Ok(End::Texture { texture, view })
     }
 
     /// Fits each frame that follows `window` to it, drawn at `size` this `Render`: one whose size that makes is
@@ -467,7 +499,7 @@ impl Kept {
             let Some(texture) = self.frames.get(id).and_then(Walk::texture) else {
                 continue;
             };
-            let Some(format) = self.textures.get(texture).map(|kept| kept.format) else {
+            let Some(TextureKind::Colour(format)) = self.textures.get(texture).map(|kept| kept.kind) else {
                 continue;
             };
             let (made, view) = end_texture(device, size, format);
@@ -497,7 +529,7 @@ impl Kept {
     pub(super) fn may_make(&self, ends: Ends, by: ActorId) -> Result<(), FrameRefused> {
         match ends {
             Ends::Window(window) => frame::may_replace(self.owner(window), by),
-            Ends::Texture { .. } | Ends::Follows { .. } | Ends::Compute => Ok(()),
+            Ends::Texture { .. } | Ends::Depth { .. } | Ends::Follows { .. } | Ends::Compute => Ok(()),
         }
     }
 
@@ -524,15 +556,20 @@ impl Kept {
         let (end, format, size) = match create.ends {
             Ends::Window(window) => {
                 let format = self.windowed(window).ok_or(FrameRefused::Window)?.format;
-                (End::Window(window), Some(format), Size::PIXEL)
+                (End::Window(window), Some(EndFormat::Colour(format)), Size::PIXEL)
             }
             Ends::Texture { size, format } => {
-                (self.end_of(device, id, size, format, maker), Some(format.colour()), size)
+                (self.end_of(device, id, size, format, maker), Some(EndFormat::Colour(format.colour())), size)
+            }
+            Ends::Depth { size, format } => {
+                (self.end_depth_of(device, id, size, format, maker)?, Some(EndFormat::Depth(format)), size)
             }
             // Made at one pixel and fitted at the first `Render` that draws its window, as a main frame is.
-            Ends::Follows { format, .. } => {
-                (self.end_of(device, id, Size::PIXEL, format, maker), Some(format.colour()), Size::PIXEL)
-            }
+            Ends::Follows { format, .. } => (
+                self.end_of(device, id, Size::PIXEL, format, maker),
+                Some(EndFormat::Colour(format.colour())),
+                Size::PIXEL,
+            ),
             Ends::Compute => (End::Compute, None, Size::PIXEL),
         };
         let texture = match end {
@@ -724,6 +761,28 @@ pub(super) fn end_texture(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+
+    (made, view)
+}
+
+/// A depth texture a depth-only frame ends on, `size` and of `format`, to write depth into and sample as
+/// `texture_depth_2d`, and its view.
+fn end_depth_texture(
+    device: &wgpu::Device,
+    size: Size,
+    format: wgpu::TextureFormat,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let made = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = made.create_view(&wgpu::TextureViewDescriptor::default());

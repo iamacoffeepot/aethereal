@@ -4,7 +4,7 @@
 use super::*;
 use crate::dispatch::Runs;
 use crate::frame::FrameId;
-use crate::host::check::placement::{Fits, Reads, Texture3dInfo};
+use crate::host::check::placement::{Fits, KeptTexture, Reads, Texture3dInfo};
 use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
 use crate::pass::Pass;
@@ -137,8 +137,8 @@ impl Finds for Kept {
         self.texture_3d_uses.iter().filter(|(used, _)| *used == texture).map(|(_, used)| *used).collect()
     }
 
-    fn has_texture(&self, _: TextureId) -> bool {
-        false
+    fn texture(&self, _: TextureId) -> Option<KeptTexture> {
+        None
     }
 
     fn texture_3d(&self, id: Texture3dId) -> Option<Texture3dInfo> {

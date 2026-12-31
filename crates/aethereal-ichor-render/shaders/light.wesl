@@ -4,10 +4,9 @@ import package::scene::{scene, lights, casts};
 
 const CASTS_SIDE: i32 = 2048;
 
-// How near the key light a pixel of `casts` is: 0 where nothing was drawn, which is as far as can be.
+// How near the key light a pixel of `casts` is: 0 where nothing was drawn (depth cleared to 1.0), which is as far as can be.
 fn nearness(pixel: vec2<i32>) -> f32 {
-    let halves = textureLoad(casts, clamp(pixel, vec2(0), vec2(CASTS_SIDE - 1)), 0).xy;
-    return halves.x + halves.y;
+    return 1.0 - textureLoad(casts, clamp(pixel, vec2(0), vec2(CASTS_SIDE - 1)), 0);
 }
 
 // What of the key light reaches `on`, whose surface faces `normal`, past whatever stands between: 0 to 1.

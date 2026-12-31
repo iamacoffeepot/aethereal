@@ -121,7 +121,7 @@ fn totals(kept: &Kept) -> (GpuMemory, Alive) {
 fn following() -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::End)],
-        depth: DepthUse::Write(0),
+        depth: DepthUse::Write(Target::Texture(0)),
         reads: Vec::new(),
     });
 
@@ -163,7 +163,16 @@ fn the_totals_kept_as_things_are_made_resized_and_released_are_what_a_walk_count
     }
     let pixels = kept.ids.next();
     let (made, view) = end_texture(&device, Size { width: 3, height: 5 }, TextureFormat::Rgba8);
-    kept.textures.keep(pixels, MAKER, Texture { made, view, format: TextureFormat::Rgba8, origin: Origin::Pixels });
+    kept.textures.keep(
+        pixels,
+        MAKER,
+        Texture {
+            made,
+            view,
+            kind: super::super::resources::TextureKind::Colour(TextureFormat::Rgba8),
+            origin: Origin::Pixels,
+        },
+    );
     let stored = kept.ids.next();
     kept.storage.keep(stored, MAKER, Storage { buffer: upload(&gpu, &[0; 256], STORAGE_USAGE), size: 256 });
     let lay = laid(&device, &mut kept);

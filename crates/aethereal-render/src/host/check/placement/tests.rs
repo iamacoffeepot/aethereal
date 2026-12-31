@@ -52,6 +52,7 @@ const MESH: MeshId = MeshId { id: 2 };
 const INSTANCES: InstancesId = InstancesId { id: 3 };
 const UNIFORMS: UniformsId = UniformsId { id: 4 };
 const TEXTURE: TextureId = TextureId { id: 5 };
+const DEPTH_TEXTURE: TextureId = TextureId { id: 13 };
 const STORAGE: StorageId = StorageId { id: 6 };
 /// Storage of 256 bytes a placement reads its counts from, and binds nowhere.
 const ARGUMENTS: StorageId = StorageId { id: 12 };
@@ -127,8 +128,12 @@ impl Finds for Kept {
         [STORAGE, ARGUMENTS].contains(&id).then_some(256)
     }
 
-    fn has_texture(&self, id: TextureId) -> bool {
-        [TEXTURE, MAPPED, INSET_TEXTURE].contains(&id)
+    fn texture(&self, id: TextureId) -> Option<KeptTexture> {
+        if id == DEPTH_TEXTURE {
+            Some(KeptTexture::Depth)
+        } else {
+            [TEXTURE, MAPPED, INSET_TEXTURE].contains(&id).then_some(KeptTexture::Colour)
+        }
     }
 
     fn drawn_by(&self, texture: TextureId) -> Option<u64> {
@@ -473,4 +478,31 @@ fn comparison_sampler_binding_matches_only_comparison_sampler() {
     assert_eq!(check(&valid, &kept), Ok(()));
     assert_eq!(check(&swapped_to_filtering, &kept), first(JoinRefused::Mismatch { group: 0, binding: 1 }));
     assert_eq!(check(&swapped_to_comparison, &kept), first(JoinRefused::Mismatch { group: 0, binding: 0 }));
+}
+
+#[test]
+fn depth_texture_binding_accepts_only_depth_textures_and_colour_binding_refuses_depth() {
+    // Catches binding a colour texture to `BindingKind::DepthTexture` or a depth texture (from `Ends::Depth`) to
+    // `BindingKind::Texture`, which WebGPU refuses at bind-group creation.
+    let mut kept = Kept::new();
+    kept.bindings = vec![
+        Binding { group: 0, binding: 0, kind: BindingKind::Texture },
+        Binding { group: 0, binding: 1, kind: BindingKind::DepthTexture },
+    ];
+    let mut valid = place();
+    valid.joins[0].bindings = vec![
+        Bind { group: 0, binding: 0, to: Resource::Texture(TEXTURE) },
+        Bind { group: 0, binding: 1, to: Resource::Texture(DEPTH_TEXTURE) },
+    ];
+    let mut colour_as_depth = valid.clone();
+    colour_as_depth.joins[0].bindings[1].to = Resource::Texture(TEXTURE);
+    let mut depth_as_colour = valid.clone();
+    depth_as_colour.joins[0].bindings[0].to = Resource::Texture(DEPTH_TEXTURE);
+    let mut missing_depth = valid.clone();
+    missing_depth.joins[0].bindings[1].to = Resource::Texture(TextureId { id: 999 });
+
+    assert_eq!(check(&valid, &kept), Ok(()));
+    assert_eq!(check(&colour_as_depth, &kept), first(JoinRefused::Mismatch { group: 0, binding: 1 }));
+    assert_eq!(check(&depth_as_colour, &kept), first(JoinRefused::Mismatch { group: 0, binding: 0 }));
+    assert_eq!(check(&missing_depth, &kept), first(JoinRefused::Missing { group: 0, binding: 1 }));
 }

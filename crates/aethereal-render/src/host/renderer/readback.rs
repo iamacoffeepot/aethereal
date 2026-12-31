@@ -2,6 +2,7 @@
 
 use super::frames::{Last, Shown};
 use super::picking::Stacks;
+use super::resources::TextureKind;
 use super::{Kept, Renderer};
 use crate::frame::TargetKind;
 use crate::host::check::readback::{self, Copied, Order};
@@ -170,8 +171,11 @@ impl Renderer {
                 return Ok(Reply::Later(later));
             }
         };
-        let Some((made, format)) = kept.textures.get(texture.id).map(|kept| (kept.made.clone(), kept.format)) else {
+        let Some((made, kind)) = kept.textures.get(texture.id).map(|kept| (kept.made.clone(), kept.kind)) else {
             return Ok(Reply::Now(Pixels::Refused(ReadRefused::Texture)));
+        };
+        let TextureKind::Colour(format) = kind else {
+            return Ok(Reply::Now(Pixels::Refused(ReadRefused::Format)));
         };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

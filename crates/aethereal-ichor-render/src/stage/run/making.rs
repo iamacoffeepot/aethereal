@@ -13,7 +13,7 @@ use aethereal_data::{Plain, Str, text};
 use aethereal_ichor_mesh::Layer;
 use aethereal_render::Renderer;
 use aethereal_render::effect::{CreateEffect, EffectId, Read, Reads};
-use aethereal_render::frame::builder::{Depth32, Effect, Float, Onto, Uint, depth, samples, scale};
+use aethereal_render::frame::builder::{Depth32, Effect, Float, OntoDepth, Uint, depth, samples, scale};
 use aethereal_render::frame::{CreateFrame, Ends, Frame, FrameBuilder, FrameId, FrameRefused, ShapeOf, Size};
 use aethereal_render::pass::Interface;
 use aethereal_render::placement::{Bind, Filter, Resource, Sampling, Wrap};
@@ -22,7 +22,7 @@ use aethereal_render::program::{
 };
 use aethereal_render::shape::{ColourFormat, Colours, DepthFormat, Samples, Shape};
 use aethereal_render::storage::{CreateStorage, StorageId};
-use aethereal_render::texture::{TextureFormat, TextureId};
+use aethereal_render::texture::TextureId;
 use aethereal_render::uniforms::{CreateUniforms, UniformsId};
 
 /// How everything the stage reads between texels is read.
@@ -152,8 +152,8 @@ pub struct Effects {
 /// The key light's shadow, of a size of its own, so that a small window's is as sharp as a large one's.
 pub fn casts_frame() -> Result<CreateFrame, FrameRefused> {
     let size = Size { width: u32::from(CASTS_SIDE), height: u32::from(CASTS_SIDE) };
-    let ends = Ends::Texture { size, format: TextureFormat::Rgba16Float };
-    FrameBuilder::on(ends).finish(Casts, Onto(depth::Write, ()))
+    let ends = Ends::Depth { size, format: DepthFormat::Depth32Float };
+    FrameBuilder::on(ends).finish(Casts, OntoDepth(()))
 }
 
 /// The passes of the picture that `ends` there, as ICDR-0001 lists them.
@@ -202,7 +202,7 @@ const fn storage(group: u32, binding: u32, bytes: usize) -> Binding {
 
 const SCENE: Binding = uniform(2, 0, SCENE_BYTES);
 const LIGHTS: Binding = storage(2, 1, LIGHTS_BYTES);
-const CASTS: Binding = Binding { group: 2, binding: 2, kind: BindingKind::Texture };
+const CASTS: Binding = Binding { group: 2, binding: 2, kind: BindingKind::DepthTexture };
 const AIR: Binding = uniform(2, 3, AIR_BYTES);
 const ENTITY: Binding = uniform(1, 0, layout::ENTITY_BYTES);
 const PALETTE: Binding = storage(1, 1, 32);
@@ -247,7 +247,7 @@ impl Stage {
             stem: "cast",
             binds: &CASTS_BINDS,
             reads: &[],
-            shape: one,
+            shape: Shape::depth_only(DepthFormat::Depth32Float),
             layer: Layer::Sheet,
         };
         let census = Skinned {
@@ -396,10 +396,15 @@ impl Skinned {
         };
         let stem = self.stem;
         let named = |stage: &str| -> Str { text!("{stem}_{stage}") };
+        let fragment = if self.shape.is_depth_only() {
+            text!("")
+        } else {
+            named("fragment")
+        };
         Ok(CreateProgram {
             wgsl: put(Vec::from(self.wgsl), turn)?,
             vertex: named("vertex"),
-            fragment: named("fragment"),
+            fragment,
             layout: layout::vertices(),
             instances: PerInstance::None,
             bindings: self.binds.to_vec(),

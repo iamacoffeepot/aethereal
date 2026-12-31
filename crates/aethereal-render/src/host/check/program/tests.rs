@@ -830,3 +830,68 @@ fn shade() {}
     let low_bytes = wgpu::Limits { max_color_attachment_bytes_per_sample: 12, ..wgpu::Limits::default() };
     assert_eq!(check(&prepass, &prepass.wgsl, &low_bytes), Err(ProgramRefused::Targets));
 }
+
+#[test]
+fn depth_texture_binding_matches_only_texture_depth_2d_and_counts_toward_sampled_limit() {
+    // Catches `BindingKind::DepthTexture` accepting a colour `texture_2d<f32>`, `BindingKind::Texture` accepting a
+    // `texture_depth_2d`, or depth texture bindings bypassing the per-stage sampled-texture limit.
+    let depth_wgsl = "
+@group(0) @binding(0) var shadow: texture_depth_2d;
+
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.0, 1.0);
+}
+
+@fragment
+fn shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = textureLoad(shadow, vec2<i32>(pos.xy), 0);
+    return vec4(d, d, d, 1.0);
+}
+";
+    let colour_wgsl = "
+@group(0) @binding(0) var albedo: texture_2d<f32>;
+
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.0, 1.0);
+}
+
+@fragment
+fn shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(albedo, vec2<i32>(pos.xy), 0);
+}
+";
+    let with_kind = |wgsl: &str, kind: BindingKind| {
+        let create = CreateProgram {
+            wgsl: blob(),
+            vertex: text!("place"),
+            fragment: text!("shade"),
+            layout: VertexLayout {
+                stride: 8,
+                attributes: vec![Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 }],
+            },
+            instances: PerInstance::None,
+            bindings: vec![Binding { group: 0, binding: 0, kind }],
+            reads: Vec::new(),
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
+            shape: Shape::flat(ColourFormat::Rgba8),
+        };
+
+        Asked::new(create, wgsl)
+    };
+
+    let depth_ok = with_kind(depth_wgsl, BindingKind::DepthTexture);
+    assert_eq!(checked(&depth_ok), Ok(()));
+    assert_eq!(
+        checked(&with_kind(depth_wgsl, BindingKind::Texture)),
+        Err(ProgramRefused::Mismatch { group: 0, binding: 0 })
+    );
+    assert_eq!(
+        checked(&with_kind(colour_wgsl, BindingKind::DepthTexture)),
+        Err(ProgramRefused::Mismatch { group: 0, binding: 0 })
+    );
+
+    let tight = wgpu::Limits { max_sampled_textures_per_shader_stage: 0, ..wgpu::Limits::default() };
+    assert_eq!(check(&depth_ok, &depth_ok.wgsl, &tight), Err(ProgramRefused::Many { kind: BindingKind::Texture }));
+}

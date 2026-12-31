@@ -8,6 +8,7 @@ use crate::frame::{
     Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Load, PassPicking, PassRefused, PassSpec, Scale,
     Size, Target, TargetKind, TargetSpec,
 };
+use crate::host::check::frame::EndFormat;
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
 use crate::placement::Resource;
@@ -171,7 +172,7 @@ impl Walk {
     pub fn new(
         device: &wgpu::Device,
         create: CreateFrame,
-        (end, format): (End, Option<ColourFormat>),
+        (end, format): (End, Option<EndFormat>),
         size: Size,
         mut effect: impl FnMut(Making<'_>) -> Result<Effected, PassRefused>,
     ) -> Result<Self, (u32, PassRefused)> {
@@ -203,9 +204,9 @@ impl Walk {
                     Step::Draw { into: into.clone(), depth: *depth, fits, read, picking, label: pass.label.clone() }
                 }
                 Does::Depth { depth, reads } => {
-                    let _ = format.ok_or((at, PassRefused::ComputeOnly))?;
+                    let format = format.ok_or((at, PassRefused::ComputeOnly))?;
                     let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
-                    let fits = Fits { shape: create.depth_only_shape(*depth), reads: kinds };
+                    let fits = Fits { shape: create.depth_only_shape(*depth, format), reads: kinds };
                     Step::Draw {
                         into: Vec::new(),
                         depth: *depth,
@@ -473,7 +474,7 @@ impl Walk {
     pub fn follows(&self, window: WindowId) -> Option<(Scale, Scale)> {
         match self.create.ends {
             Ends::Follows { window: followed, width, height, .. } if followed == window => Some((width, height)),
-            Ends::Follows { .. } | Ends::Window(_) | Ends::Texture { .. } | Ends::Compute => None,
+            Ends::Follows { .. } | Ends::Window(_) | Ends::Texture { .. } | Ends::Depth { .. } | Ends::Compute => None,
         }
     }
 

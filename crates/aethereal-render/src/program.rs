@@ -152,6 +152,12 @@ impl Binding {
         Self { group, binding, kind: BindingKind::Texture }
     }
 
+    /// Declares a 2D sampled depth texture binding (`texture_depth_2d` in WGSL).
+    #[must_use]
+    pub const fn depth_texture(group: u32, binding: u32) -> Self {
+        Self { group, binding, kind: BindingKind::DepthTexture }
+    }
+
     /// Declares a 3D sampled float texture binding.
     #[must_use]
     pub const fn texture_3d(group: u32, binding: u32) -> Self {
@@ -184,6 +190,9 @@ pub enum BindingKind {
     Storage { bytes: u32, access: Access },
     /// A two-dimensional texture of floats, as every [`TextureFormat`](crate::texture::TextureFormat) is read.
     Texture,
+    /// A two-dimensional depth texture (`texture_depth_2d` in WGSL), such as the output of an
+    /// [`Ends::Depth`](crate::frame::Ends::Depth) frame.
+    DepthTexture,
     /// A three-dimensional sampled texture of floats (`texture_3d<f32>`), readable from any stage.
     Texture3d,
     /// A compute-writable three-dimensional storage texture (`texture_storage_3d<..., write>`), valid only in compute

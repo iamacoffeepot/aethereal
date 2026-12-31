@@ -49,14 +49,16 @@ pub struct CreateFrame {
     pub passes: Vec<PassSpec>,
 }
 
-/// Where a frame ends: shown on a window as its main frame, drawn into a texture of a size and format which any actor
-/// handed its id binds or reads back, following a window's size (ADR-0049), or running compute passes alone with no
-/// render target or window (ADR-0026).
+/// Where a frame ends: shown on a window as its main frame, drawn into a colour texture of a size and format which any
+/// actor handed its id binds or reads back, drawn into a depth-only texture (`Depth16Unorm` or `Depth32Float`) which
+/// any actor handed its id binds as [`BindingKind::DepthTexture`](crate::program::BindingKind::DepthTexture), following
+/// a window's size (ADR-0049), or running compute passes alone with no render target or window (ADR-0026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.ends")]
 pub enum Ends {
     Window(WindowId),
     Texture { size: Size, format: TextureFormat },
+    Depth { size: Size, format: DepthFormat },
     Follows { window: WindowId, width: Scale, height: Scale, format: TextureFormat },
     Compute,
 }
@@ -240,22 +242,25 @@ impl Does {
         match self {
             Self::Draw { into, depth, .. } => {
                 let writes_colour = into.iter().any(|attachment| attachment.target == Target::Texture(at));
-                let writes_depth = *depth == DepthUse::Write(at);
+                let writes_depth = *depth == DepthUse::Write(Target::Texture(at));
                 writes_colour || writes_depth
             }
-            Self::Depth { depth, .. } => *depth == DepthUse::Write(at),
+            Self::Depth { depth, .. } => *depth == DepthUse::Write(Target::Texture(at)),
             Self::Effect { into, .. } => *into == Target::Texture(at),
             Self::Compute { .. } => false,
         }
     }
 
-    /// Whether the pass writes the frame's end (`Target::End`).
+    /// Whether the pass writes the frame's end (`Target::End`), as colour or as depth.
     #[must_use]
     pub fn writes_end(&self) -> bool {
         match self {
-            Self::Draw { into, .. } => into.iter().any(|attachment| attachment.target == Target::End),
+            Self::Draw { into, depth, .. } => {
+                into.iter().any(|attachment| attachment.target == Target::End) || depth.target() == Some(Target::End)
+            }
+            Self::Depth { depth, .. } => depth.target() == Some(Target::End),
             Self::Effect { into, .. } => *into == Target::End,
-            Self::Depth { .. } | Self::Compute { .. } => false,
+            Self::Compute { .. } => false,
         }
     }
 
@@ -277,14 +282,25 @@ pub enum Target {
     Texture(u32),
 }
 
-/// How a draw pass uses depth: none, or the depth target at a place in `targets`, written from the far plane, or
-/// tested as an earlier pass left it.
+/// How a draw or depth-only pass uses depth: none, or a depth target (either one of `targets` or the end of an
+/// [`Ends::Depth`] frame), written from the far plane (`1.0`), or tested/drawn over as an earlier pass left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.depth_use")]
 pub enum DepthUse {
     Off,
-    Write(u32),
-    Test(u32),
+    Write(Target),
+    Test(Target),
+}
+
+impl DepthUse {
+    /// The depth target named by this depth use, or `None` when [`Self::Off`].
+    #[must_use]
+    pub const fn target(self) -> Option<Target> {
+        match self {
+            Self::Off => None,
+            Self::Write(target) | Self::Test(target) => Some(target),
+        }
+    }
 }
 
 /// What a draw pass begins from in a colour target: black `(0, 0, 0, 1)`, all zeros `(0, 0, 0, 0)`, or what an earlier
@@ -366,6 +382,8 @@ pub enum FrameRefused {
     Owned { owner: ActorId },
     /// It ends on a texture with a side of no pixels, or longer than the GPU's longest, `most`.
     Size { width: u32, height: u32, most: u32 },
+    /// An [`Ends::Depth`] frame was given [`DepthFormat::None`] rather than a depth texture format.
+    Format,
     /// It has no passes.
     Empty,
     /// The pass at `pass`, counted from zero, has the name or the label of an earlier pass, or, in a frame that ends on
@@ -478,7 +496,7 @@ impl CreateFrame {
         let compute = PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() });
         let main = PassSpec::of::<Main>(Does::Draw {
             into: vec![Attachment::clear(Target::End)],
-            depth: DepthUse::Write(0),
+            depth: DepthUse::Write(Target::Texture(0)),
             reads: Vec::new(),
         });
 

@@ -464,7 +464,7 @@ fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         passes: vec![
             PassSpec::of::<ScenePass>(Does::Draw {
                 into: vec![Attachment::clear(Target::Texture(0))],
-                depth: DepthUse::Write(1),
+                depth: DepthUse::Write(Target::Texture(1)),
                 reads: Vec::new(),
             }),
             PassSpec::of::<FxGlowPass>(Does::Draw {

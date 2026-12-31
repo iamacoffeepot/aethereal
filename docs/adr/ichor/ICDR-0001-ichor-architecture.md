@@ -767,11 +767,11 @@ impl Pass for Halo {}
 impl Pass for Compose {}
 ```
 
-**What is drawn, in order.** `Casts` is a frame of its own, 2048 by 2048, that ends on a texture. The rest are the main frame, which ends on the stage's window or, for a stage in a texture, on that (ICDR-0004).
+**What is drawn, in order.** `Casts` is a depth-only frame of its own (`Ends::Depth`), 2048 by 2048 in `Depth32Float`, with a vertex-only program and zero colour attachments, bound as `BindingKind::DepthTexture` (`texture_depth_2d`). The rest are the main frame, which ends on the stage's window or, for a stage in a texture, on that (ICDR-0004).
 
 | Pass | Into | Depth | Reads | Draws |
 |---|---|---|---|---|
-| `Casts` | `Rgba16Float` | its own | nothing | the ground, and every entity's solids and sheets, from the key light: depth, in two halves |
+| `Casts` | none (depth-only) | `Depth32Float` (the frame's end) | nothing | the ground, and every entity's solids and sheets, from the key light: 32-bit hardware depth, vertex-only |
 | `Census` | whole numbers, one sample | writes | nothing | what is nearest: its entity in the high 16 bits, its material in the next 8, whether it glows in the next, and in the last 7 how much ink an edge of it takes |
 | `Surfaces` | floats, four samples | writes its own | nothing | solids and sheets, shaded |
 | `Inked` | floats, `Scale::Full` | none | `Surfaces`, `Census`, `Census`'s depth | an effect: the census's edges inked on surfaces, each by its nearest side |
@@ -905,7 +905,6 @@ No oracle is met by this record: each is met by the crate that proves it.
 - **A box grown by a length on every side.** `Aabb` has no such method, as `Rect2::inset` is for a plane. *One user*, `sdf`; it belongs in `aethereal-math` when a second needs it.
 - **The smooth minimum.** `aethereal-render`'s WESL `shape` has one for shaders. *Different meaning*: `sdf` needs the cubic, with its derivatives, on the CPU.
 - **Several colour targets in a pass** (ADR-0025, left for later). Forward shading and optical depth need none.
-- **A frame that ends in depth.** `Casts` writes its depth into two half floats. A depth format for a texture frame belongs in `aethereal-render`, and would give back an effect and half the texture.
 - **A root that draws into another's texture frame.** ADR-0055 walks such a frame from its maker alone, and a parent calls by name only a guest it spawned. Dressing that casts, as a wind-blown hedge might, needs one of them widened. Nothing in M1 to M4 waits on it.
 - **An effect that reads six targets.** `aethereal-render` implements `Reads` and `ReadsAs` for tuples of up to four. Two more would let `Compose` lay the ink and give back the pass `Inked`. **For the owner:** whether to widen it, if `TimeFrame` finds that pass dear. Nothing waits on the answer, and dropping `Inked` would change no type but its own, though a line across a glow would then leave its bloom as it was.
 - **A camera.** The renderer knows none (ADR-0048), so `Look` is Ichor's. *One user*.

@@ -27,6 +27,14 @@ fn interface() -> PassSpec {
     })
 }
 
+/// The format of a drawn frame's end: a colour target (window, colour texture, or window-following texture) or a
+/// depth texture (`Ends::Depth`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndFormat {
+    Colour(ColourFormat),
+    Depth(DepthFormat),
+}
+
 /// What an effect pass is checked against of the effect it draws: what it reads, what it binds besides, and the shape
 /// it was made for.
 pub struct EffectReads<'a> {
@@ -72,18 +80,29 @@ pub fn may_replace(owner: Option<ActorId>, by: ActorId) -> Result<(), FrameRefus
 /// samples, and that its last pass writes its end.
 pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused> {
     let end = match create.ends {
-        Ends::Window(window) => Some(kept.window(window).ok_or(FrameRefused::Window)?),
+        Ends::Window(window) => Some(EndFormat::Colour(kept.window(window).ok_or(FrameRefused::Window)?)),
         Ends::Texture { size: Size { width, height }, format } => {
             let most = kept.longest();
             let fits = (1..=most).contains(&width) && (1..=most).contains(&height);
             if !fits {
                 return Err(FrameRefused::Size { width, height, most });
             }
-            Some(format.colour())
+            Some(EndFormat::Colour(format.colour()))
+        }
+        Ends::Depth { size: Size { width, height }, format } => {
+            if format == DepthFormat::None {
+                return Err(FrameRefused::Format);
+            }
+            let most = kept.longest();
+            let fits = (1..=most).contains(&width) && (1..=most).contains(&height);
+            if !fits {
+                return Err(FrameRefused::Size { width, height, most });
+            }
+            Some(EndFormat::Depth(format))
         }
         Ends::Follows { window, format, .. } => {
             kept.window(window).ok_or(FrameRefused::Window)?;
-            Some(format.colour())
+            Some(EndFormat::Colour(format.colour()))
         }
         Ends::Compute => None,
     };
@@ -97,7 +116,7 @@ pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused
     // The pass the renderer adds after the last of a frame on a window, which no pass of the frame may repeat.
     let added = match create.ends {
         Ends::Window(_) => vec![interface()],
-        Ends::Texture { .. } | Ends::Follows { .. } | Ends::Compute => Vec::new(),
+        Ends::Texture { .. } | Ends::Depth { .. } | Ends::Follows { .. } | Ends::Compute => Vec::new(),
     };
     let mut written = Written { end: false, targets: vec![false; create.targets.len()] };
     let left = left(create);
@@ -187,13 +206,13 @@ impl Does {
 fn check_pass(
     create: &CreateFrame,
     does: &Does,
-    end: ColourFormat,
+    end: EndFormat,
     (written, left): (&mut Written, &Written),
     kept: &impl Holds,
 ) -> Result<(), PassRefused> {
     match does {
         Does::Draw { into, depth, reads } => check_draw(create, (into, *depth, reads), end, written, kept),
-        Does::Depth { depth, reads } => check_depth_pass(create, *depth, reads, written),
+        Does::Depth { depth, reads } => check_depth_pass(create, *depth, reads, end, written),
         Does::Effect { program, reads, into, bindings } => {
             check_effect(create, (*program, reads, *into, bindings), end, written, kept)
         }
@@ -207,7 +226,7 @@ fn check_pass(
 fn check_draw(
     create: &CreateFrame,
     (into, depth, reads): (&[Attachment], DepthUse, &[Target]),
-    end: ColourFormat,
+    end: EndFormat,
     written: &mut Written,
     kept: &impl Holds,
 ) -> Result<(), PassRefused> {
@@ -250,18 +269,18 @@ fn check_draw(
     let mut own: Vec<Target> = into.iter().map(|attachment| attachment.target).collect();
     match depth {
         DepthUse::Off => {}
-        DepthUse::Write(at) | DepthUse::Test(at) => {
-            depth_of(create, at, drawn, samples)?;
-            own.push(Target::Texture(at));
+        DepthUse::Write(target) | DepthUse::Test(target) => {
+            depth_of(create, target, drawn, samples, end)?;
+            own.push(target);
         }
     }
     // What a draw reads is checked against each program that joins it, as the program is made to read it.
     reads_of(create, reads, &own, written)?;
     match depth {
         DepthUse::Off => {}
-        DepthUse::Write(at) => written.write(Target::Texture(at)),
-        DepthUse::Test(at) => {
-            if !written.wrote(Target::Texture(at)) {
+        DepthUse::Write(target) => written.write(target),
+        DepthUse::Test(target) => {
+            if !written.wrote(target) {
                 return Err(PassRefused::Unwritten);
             }
         }
@@ -280,23 +299,21 @@ fn check_depth_pass(
     create: &CreateFrame,
     depth: DepthUse,
     reads: &[Target],
+    end: EndFormat,
     written: &mut Written,
 ) -> Result<(), PassRefused> {
-    let at = match depth {
+    let target = match depth {
         DepthUse::Off => return Err(PassRefused::Depth),
-        DepthUse::Write(at) | DepthUse::Test(at) => at,
+        DepthUse::Write(target) | DepthUse::Test(target) => target,
     };
-    let spec = create.targets.get(at as usize).ok_or(PassRefused::Target)?;
-    if !spec.is_depth() {
-        return Err(PassRefused::Depth);
-    }
-    let own = [Target::Texture(at)];
+    let _ = depth_target_of(create, target, end)?;
+    let own = [target];
     reads_of(create, reads, &own, written)?;
     match depth {
         DepthUse::Off => {}
-        DepthUse::Write(at) => written.write(Target::Texture(at)),
-        DepthUse::Test(at) => {
-            if !written.wrote(Target::Texture(at)) {
+        DepthUse::Write(target) => written.write(target),
+        DepthUse::Test(target) => {
+            if !written.wrote(target) {
                 return Err(PassRefused::Unwritten);
             }
         }
@@ -309,7 +326,7 @@ fn check_depth_pass(
 fn check_effect(
     create: &CreateFrame,
     (program, reads, into, bindings): (ProgramId, &[Target], Target, &[Bind]),
-    end: ColourFormat,
+    end: EndFormat,
     written: &mut Written,
     kept: &impl Holds,
 ) -> Result<(), PassRefused> {
@@ -377,13 +394,17 @@ fn reads_of(
 }
 
 /// The colour format `target` is drawn in, the end being of `end`: refused when it is past the last target or a depth
-/// target.
-fn colour_of(create: &CreateFrame, target: Target, end: ColourFormat) -> Result<ColourFormat, PassRefused> {
-    let Target::Texture(at) = target else {
-        return Ok(end);
-    };
-
-    create.targets.get(at as usize).ok_or(PassRefused::Target)?.colour().ok_or(PassRefused::Colour)
+/// target (including the end of an [`Ends::Depth`] frame).
+fn colour_of(create: &CreateFrame, target: Target, end: EndFormat) -> Result<ColourFormat, PassRefused> {
+    match target {
+        Target::End => match end {
+            EndFormat::Colour(colour) => Ok(colour),
+            EndFormat::Depth(_) => Err(PassRefused::Colour),
+        },
+        Target::Texture(at) => {
+            create.targets.get(at as usize).ok_or(PassRefused::Target)?.colour().ok_or(PassRefused::Colour)
+        }
+    }
 }
 
 /// The scale of `target`, which the check found in the frame: the end is its own size.
@@ -394,17 +415,38 @@ fn scale_of(create: &CreateFrame, target: Target) -> Scale {
     }
 }
 
-/// Checks that the target at `at` is one of depth, of the scale `drawn` and the samples `samples` of the targets its
-/// pass draws into: a pass's targets are all of one size and one count of samples, as WebGPU draws it.
-fn depth_of(create: &CreateFrame, at: u32, drawn: Scale, samples: Samples) -> Result<(), PassRefused> {
-    let spec = create.targets.get(at as usize).ok_or(PassRefused::Target)?;
-    if !spec.is_depth() {
-        return Err(PassRefused::Depth);
+/// Checks that `target` is a depth target (either a depth target in `targets` or the end of an [`Ends::Depth`] frame),
+/// returning its scale and sample count.
+fn depth_target_of(create: &CreateFrame, target: Target, end: EndFormat) -> Result<(Scale, Samples), PassRefused> {
+    match target {
+        Target::End => match end {
+            EndFormat::Depth(_) => Ok((Scale::Full, Samples::One)),
+            EndFormat::Colour(_) => Err(PassRefused::Depth),
+        },
+        Target::Texture(at) => {
+            let spec = create.targets.get(at as usize).ok_or(PassRefused::Target)?;
+            if !spec.is_depth() {
+                return Err(PassRefused::Depth);
+            }
+            Ok((spec.scale, spec.samples))
+        }
     }
-    if spec.scale != drawn {
+}
+
+/// Checks that `target` is one of depth, of the scale `drawn` and the samples `samples` of the targets its pass draws
+/// into: a pass's targets are all of one size and one count of samples, as WebGPU draws it.
+fn depth_of(
+    create: &CreateFrame,
+    target: Target,
+    drawn: Scale,
+    samples: Samples,
+    end: EndFormat,
+) -> Result<(), PassRefused> {
+    let (target_scale, target_samples) = depth_target_of(create, target, end)?;
+    if target_scale != drawn {
         return Err(PassRefused::DepthScale);
     }
-    if spec.samples != samples {
+    if target_samples != samples {
         return Err(PassRefused::Samples);
     }
 
@@ -422,40 +464,41 @@ impl CreateFrame {
     /// The shape of a single-target pass that draws into `into`, using depth as `depth` says, in a frame whose end is
     /// of `end`, as its check let through: of the samples its colour holds, as its depth holds the same. An effect uses
     /// no depth.
-    pub(crate) fn shape(&self, into: Target, depth: DepthUse, end: ColourFormat) -> Shape {
-        let colour = self.colour(into, end).unwrap_or(end);
+    pub(crate) fn shape(&self, into: Target, depth: DepthUse, end: EndFormat) -> Shape {
+        let colour = self.colour(into, end).unwrap_or(ColourFormat::Rgba8);
 
-        Shape { colours: Colours::One(colour), samples: self.samples(into), depth: self.depth_format(depth) }
+        Shape { colours: Colours::One(colour), samples: self.samples(into), depth: self.depth_format(depth, end) }
     }
 
     /// The shape of a draw pass writing `into` colour attachments, using depth as `depth` says, in a frame whose end is
     /// of `end`, as its check let through.
     #[must_use]
-    pub fn draw_shape(&self, into: &[Attachment], depth: DepthUse, end: ColourFormat) -> Shape {
+    pub fn draw_shape(&self, into: &[Attachment], depth: DepthUse, end: EndFormat) -> Shape {
         let formats: Vec<ColourFormat> =
-            into.iter().map(|attachment| self.colour(attachment.target, end).unwrap_or(end)).collect();
-        let colours = Colours::from_slice(&formats).unwrap_or(Colours::One(end));
+            into.iter().filter_map(|attachment| self.colour(attachment.target, end)).collect();
+        let colours = Colours::from_slice(&formats).unwrap_or(Colours::None);
         let samples = into.first().map_or(Samples::One, |attachment| self.samples(attachment.target));
 
-        Shape { colours, samples, depth: self.depth_format(depth) }
+        Shape { colours, samples, depth: self.depth_format(depth, end) }
     }
 
     /// The shape of a depth-only pass writing or testing `depth` with no colour target.
     #[must_use]
-    pub fn depth_only_shape(&self, depth: DepthUse) -> Shape {
-        let samples = match depth {
-            DepthUse::Off => Samples::One,
-            DepthUse::Write(at) | DepthUse::Test(at) => self.samples(Target::Texture(at)),
-        };
+    pub fn depth_only_shape(&self, depth: DepthUse, end: EndFormat) -> Shape {
+        let samples = depth.target().map_or(Samples::One, |target| self.samples(target));
 
-        Shape { colours: Colours::None, samples, depth: self.depth_format(depth) }
+        Shape { colours: Colours::None, samples, depth: self.depth_format(depth, end) }
     }
 
     /// The depth format of `depth`: [`DepthFormat::None`] when off, or the target's depth format.
-    fn depth_format(&self, depth: DepthUse) -> DepthFormat {
-        match depth {
-            DepthUse::Off => DepthFormat::None,
-            DepthUse::Write(at) | DepthUse::Test(at) => {
+    fn depth_format(&self, depth: DepthUse, end: EndFormat) -> DepthFormat {
+        match depth.target() {
+            None => DepthFormat::None,
+            Some(Target::End) => match end {
+                EndFormat::Depth(format) => format,
+                EndFormat::Colour(_) => DepthFormat::None,
+            },
+            Some(Target::Texture(at)) => {
                 self.targets.get(at as usize).and_then(|spec| spec.depth()).unwrap_or(DepthFormat::None)
             }
         }
@@ -470,9 +513,12 @@ impl CreateFrame {
     }
 
     /// The colour format `target` is drawn in, the end being of `end`: none for a depth target, or one past the last.
-    fn colour(&self, target: Target, end: ColourFormat) -> Option<ColourFormat> {
+    fn colour(&self, target: Target, end: EndFormat) -> Option<ColourFormat> {
         match target {
-            Target::End => Some(end),
+            Target::End => match end {
+                EndFormat::Colour(colour) => Some(colour),
+                EndFormat::Depth(_) => None,
+            },
             Target::Texture(at) => self.targets.get(at as usize)?.colour(),
         }
     }

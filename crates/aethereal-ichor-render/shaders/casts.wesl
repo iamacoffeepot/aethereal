@@ -1,4 +1,4 @@
-// The pass `Casts`: how near the key light its nearest surface is, in two halves, as a half float holds eleven bits.
+// The pass `Casts`: depth from the key light, written directly to the depth target with no fragment stage.
 import package::entity::skin;
 import package::scene::scene;
 import package::vertex::Rest;
@@ -16,11 +16,4 @@ fn cast_vertex(rest: Rest) -> @builtin(position) vec4<f32> {
         rest.wash.w,
     );
     return scene.casts_from_world * vec4(skinned.at, 1.0);
-}
-
-@fragment
-fn cast_fragment(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let near = 1.0 - at.z;
-    let coarse = floor(near * 1024.0) / 1024.0;
-    return vec4(coarse, near - coarse, 0.0, 1.0);
 }

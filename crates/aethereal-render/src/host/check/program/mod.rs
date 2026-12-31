@@ -198,6 +198,7 @@ pub fn check_bindings(bindings: &[Binding], textures: u32, limits: &wgpu::Limits
             BindingKind::Uniform { bytes } => Some((bytes, limits.max_uniform_buffer_binding_size)),
             BindingKind::Storage { bytes, .. } => Some((bytes, limits.max_storage_buffer_binding_size)),
             BindingKind::Texture
+            | BindingKind::DepthTexture
             | BindingKind::Texture3d
             | BindingKind::StorageTexture3d { .. }
             | BindingKind::Sampler
@@ -254,7 +255,10 @@ const fn same_kind(one: BindingKind, other: BindingKind) -> bool {
         (one, other),
         (BindingKind::Uniform { .. }, BindingKind::Uniform { .. })
             | (BindingKind::Storage { .. }, BindingKind::Storage { .. })
-            | (BindingKind::Texture | BindingKind::Texture3d, BindingKind::Texture | BindingKind::Texture3d)
+            | (
+                BindingKind::Texture | BindingKind::DepthTexture | BindingKind::Texture3d,
+                BindingKind::Texture | BindingKind::DepthTexture | BindingKind::Texture3d
+            )
             | (BindingKind::StorageTexture3d { .. }, BindingKind::StorageTexture3d { .. })
             | (
                 BindingKind::Sampler | BindingKind::ComparisonSampler,
@@ -478,6 +482,11 @@ pub fn check_uses<U: Into<Used>>(
             (AddressSpace::Handle, TypeInner::Image { dim, arrayed, class }, Used::Listed(BindingKind::Texture)) => {
                 *dim == ImageDimension::D2 && !*arrayed && *class == float_texture
             }
+            (
+                AddressSpace::Handle,
+                TypeInner::Image { dim, arrayed, class },
+                Used::Listed(BindingKind::DepthTexture),
+            ) => *dim == ImageDimension::D2 && !*arrayed && *class == ImageClass::Depth { multi: false },
             (AddressSpace::Handle, TypeInner::Image { dim, arrayed, class }, Used::Listed(BindingKind::Texture3d)) => {
                 *dim == ImageDimension::D3 && !*arrayed && *class == float_texture
             }
