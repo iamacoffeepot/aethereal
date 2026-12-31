@@ -9,9 +9,7 @@ mod tests;
 
 use super::asked::Asked;
 use super::source::Cache;
-use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Fault, Held, Level, NoContext, ProtocolRef, Reply, Turn, actor, path,
-};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Level, NoContext, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Cause, DispatchOutcome, EntriesRead, Follower, GetHead, HeadIs,
     Journal, Listen, Ref, SchemaRead, Symbol, Unfollowed,
@@ -25,7 +23,7 @@ use aethereal_bloomery_tree::git::GitOid;
 use aethereal_bloomery_tree::git::remote::{FetchGit, FetchedGit, GitRemote, PushGit, PushedGit};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use aethereal_tools::{Called, tools};
 use fold::{
     GitRemoteRecord, apply_entry, build_remote_target, check_syncable_head, tracking_head_for, validate_host_config,
 };
@@ -137,11 +135,17 @@ struct PendingOp {
     work: OpWork,
 }
 
+/// What a tool call asks for: an action the stage may ask for too, or a head's status, which only a tool reads.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+enum ToolOrder {
+    Act(StageGitAction),
+    Status { head: Symbol },
+}
+
 /// One tool call queued until the log is folded as far as the Journal has it.
 #[derive(Bound)]
 struct QueuedToolCall {
-    tool: Str,
-    input_bytes: Vec<u8>,
+    order: ToolOrder,
     held: Held<Called>,
 }
 
@@ -158,22 +162,7 @@ pub struct GitBridge {
     next_call: u64,
 }
 
-impl Tool for GitBridge {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![
-            ToolSheet::json_spec::<ConfigureGitRemote>(),
-            ToolSheet::json_spec::<RemoveGitRemote>(),
-            ToolSheet::json_spec::<GitRemoteStatus>(),
-            ToolSheet::json_spec::<PullGitRemote>(),
-            ToolSheet::json_spec::<PushGitRemote>(),
-        ]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
-    }
-}
-
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Journal, GitRemote, StageBus))]
 impl GitBridge {
     fn begin(_: GitBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -203,16 +192,6 @@ impl GitBridge {
         self.queued_actions.push_back(action);
         self.follower.check();
         self.follow(turn)
-    }
-
-    #[request]
-    fn call(&mut self, Call { tool, input, .. }: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input_bytes = turn.read(&input).to_vec();
-        let (held, later) = turn.hold();
-        self.queued_calls.push_back(QueuedToolCall { tool, input_bytes, held });
-        self.follower.check();
-        self.follow(turn)?;
-        Ok(Reply::Later(later))
     }
 
     #[answer]
@@ -454,9 +433,67 @@ impl GitBridge {
             refused => self.fail_op(head, caller, &text!("journal append refused: {refused:?}"), turn),
         }
     }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn configure_git_remote(
+        &mut self,
+        input: ConfigureGitRemote,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let ConfigureGitRemote { head, url, remote_branch, secret_name, author_name, author_email, link_policy } =
+            input;
+        let configure = |head| {
+            let config =
+                GitRemoteConfig { head, url, remote_branch, secret_name, author_name, author_email, link_policy };
+            ToolOrder::Act(StageGitAction::Configure(config))
+        };
+        self.queue(&head, configure, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn remove_git_remote(&mut self, input: RemoveGitRemote, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.queue(&input.head, |head| ToolOrder::Act(StageGitAction::Remove { head }), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn git_remote_status(&mut self, input: GitRemoteStatus, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        self.queue(&input.head, |head| ToolOrder::Status { head }, turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn pull_git_remote(&mut self, input: PullGitRemote, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let PullGitRemote { head, fast_forward_only } = input;
+        self.queue(&head, |head| ToolOrder::Act(StageGitAction::Pull { head, fast_forward_only }), turn)
+    }
+
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn push_git_remote(&mut self, input: PushGitRemote, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let PushGitRemote { head, force } = input;
+        self.queue(&head, |head| ToolOrder::Act(StageGitAction::Push { head, force }), turn)
+    }
 }
 
 impl GitBridge {
+    /// Queues what `order` makes of the head `raw` names until the log is folded as far as the Journal has it, holding
+    /// the call; or refuses a `raw` that names none.
+    fn queue(
+        &mut self,
+        raw: &str,
+        order: impl FnOnce(Symbol) -> ToolOrder,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let order = match parse_head(raw) {
+            Ok(head) => order(head),
+            Err(reason) => return Ok(Reply::Now(Called::Refused(reason))),
+        };
+        let (held, later) = turn.hold();
+        self.queued_calls.push_back(QueuedToolCall { order, held });
+        self.follower.check();
+        self.follow(turn)?;
+
+        Ok(Reply::Later(later))
+    }
+
     fn next_id(&mut self) -> u64 {
         let id = self.next_call;
         self.next_call = self.next_call.saturating_add(1);
@@ -498,100 +535,33 @@ impl GitBridge {
     }
 
     fn drain_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        while let Some(call) = self.queued_calls.pop_front() {
-            self.dispatch_tool_call(call, turn)?;
+        while let Some(QueuedToolCall { order, held }) = self.queued_calls.pop_front() {
+            let caller = OpCaller::Tool(held);
+            match order {
+                ToolOrder::Act(action) => self.act(action, caller, turn)?,
+                ToolOrder::Status { head } => self.tell_status(head, caller, turn)?,
+            }
         }
         while let Some(action) = self.queued_actions.pop_front() {
-            self.dispatch_stage_action(action, turn)?;
+            self.act(action, OpCaller::Stage, turn)?;
         }
         Ok(())
     }
 
-    fn dispatch_tool_call(&mut self, queued: QueuedToolCall, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match queued.tool.as_str() {
-            ConfigureGitRemote::NAME => {
-                let input = match decode_tool_input::<ConfigureGitRemote>(&queued.input_bytes) {
-                    Ok(input) => input,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let head = match parse_head(input.head.as_str()) {
-                    Ok(head) => head,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let config = GitRemoteConfig {
-                    head,
-                    url: input.url,
-                    remote_branch: input.remote_branch,
-                    secret_name: input.secret_name,
-                    author_name: input.author_name,
-                    author_email: input.author_email,
-                    link_policy: input.link_policy,
-                };
-                self.start_configure(&config, OpCaller::Tool(queued.held), turn)
-            }
-            RemoveGitRemote::NAME => {
-                let input = match decode_tool_input::<RemoveGitRemote>(&queued.input_bytes) {
-                    Ok(input) => input,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let head = match parse_head(input.head.as_str()) {
-                    Ok(head) => head,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                self.start_remove(head, OpCaller::Tool(queued.held), turn)
-            }
-            GitRemoteStatus::NAME => {
-                let input = match decode_tool_input::<GitRemoteStatus>(&queued.input_bytes) {
-                    Ok(input) => input,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let head = match parse_head(input.head.as_str()) {
-                    Ok(head) => head,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let outcome =
-                    GitRemoteStatusOutcome { head, remote: self.remotes.get(&head).map(GitRemoteRecord::to_status) };
-                match to_bytes(&outcome) {
-                    Ok(bytes) => finish_caller(OpCaller::Tool(queued.held), bytes, turn),
-                    Err(error) => {
-                        refuse_caller(OpCaller::Tool(queued.held), &text!("failed to encode status: {error}"), turn)
-                    }
-                }
-            }
-            PullGitRemote::NAME => {
-                let input = match decode_tool_input::<PullGitRemote>(&queued.input_bytes) {
-                    Ok(input) => input,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let head = match parse_head(input.head.as_str()) {
-                    Ok(head) => head,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                self.start_pull(head, input.fast_forward_only, OpCaller::Tool(queued.held), turn)
-            }
-            PushGitRemote::NAME => {
-                let input = match decode_tool_input::<PushGitRemote>(&queued.input_bytes) {
-                    Ok(input) => input,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                let head = match parse_head(input.head.as_str()) {
-                    Ok(head) => head,
-                    Err(reason) => return refuse_caller(OpCaller::Tool(queued.held), &reason, turn),
-                };
-                self.start_push(head, input.force, OpCaller::Tool(queued.held), turn)
-            }
-            other => refuse_caller(OpCaller::Tool(queued.held), &text!("unknown git tool `{other}`"), turn),
+    fn act(&mut self, action: StageGitAction, caller: OpCaller, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            StageGitAction::Configure(config) => self.start_configure(&config, caller, turn),
+            StageGitAction::Remove { head } => self.start_remove(head, caller, turn),
+            StageGitAction::Pull { head, fast_forward_only } => self.start_pull(head, fast_forward_only, caller, turn),
+            StageGitAction::Push { head, force } => self.start_push(head, force, caller, turn),
         }
     }
 
-    fn dispatch_stage_action(&mut self, action: StageGitAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match action {
-            StageGitAction::Configure(config) => self.start_configure(&config, OpCaller::Stage, turn),
-            StageGitAction::Remove { head } => self.start_remove(head, OpCaller::Stage, turn),
-            StageGitAction::Pull { head, fast_forward_only } => {
-                self.start_pull(head, fast_forward_only, OpCaller::Stage, turn)
-            }
-            StageGitAction::Push { head, force } => self.start_push(head, force, OpCaller::Stage, turn),
+    fn tell_status(&self, head: Symbol, caller: OpCaller, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let outcome = GitRemoteStatusOutcome { head, remote: self.remotes.get(&head).map(GitRemoteRecord::to_status) };
+        match to_bytes(&outcome) {
+            Ok(bytes) => finish_caller(caller, bytes, turn),
+            Err(error) => refuse_caller(caller, &text!("failed to encode status: {error}"), turn),
         }
     }
 
@@ -955,11 +925,6 @@ fn work_head(work: &OpWork) -> Symbol {
 
 fn parse_head(raw: &str) -> Result<Symbol, Str> {
     Symbol::parse(raw.trim()).map_err(|error| text!("invalid head symbol `{raw}`: {error}"))
-}
-
-fn decode_tool_input<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
-    from_bytes::<T>(bytes, &mut Budget::new(INPUT_BYTES))
-        .map_err(|error| text!("invalid input for `{}`: {error}", T::NAME))
 }
 
 fn decode_pull_outcome(bytes: &[u8]) -> Option<GitPullOutcome> {
