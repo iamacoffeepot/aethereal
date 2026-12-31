@@ -6,8 +6,8 @@ import package::scene::scene;
 import package::sitter::{Beside, on_canvas};
 import package::tooth::flat_noise;
 
-@group(0) @binding(0) var census: texture_2d<u32>;
-@group(0) @binding(1) var depths: texture_depth_2d;
+@group(0) @binding(1) var census: texture_2d<u32>;
+@group(0) @binding(2) var depths: texture_depth_2d;
 
 // A pixel of a sitter, as her own edges are looked for from it.
 struct Look {

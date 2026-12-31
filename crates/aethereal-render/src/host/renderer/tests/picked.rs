@@ -457,9 +457,21 @@ fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let create_frame = CreateFrame {
         ends: Ends::Window(window()),
         targets: vec![
-            TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One },
-            TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One },
-            TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One },
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Depth,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::One,
+            },
         ],
         passes: vec![
             PassSpec::of::<ScenePass>(Does::Draw {

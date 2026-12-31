@@ -9,7 +9,7 @@ mod scene;
 pub use block::Block;
 pub use making::picked;
 #[cfg(test)]
-pub use making::{Effects, casts_frame, main_frame};
+pub use making::{Effects, main_frame};
 #[cfg(test)]
 pub use scene::air_block;
 
@@ -295,7 +295,7 @@ impl Company {
     /// Leaves its textures' frames out of each `Render`, or has them run again: that of the shadow, that of the picture,
     /// and one of another size that is being made ready. The renderer runs a frame whether or not anything of it changed.
     fn pause(&self, is_paused: bool, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
-        let frames = [Some(self.studio.casts_frame), self.studio.screen.offscreen(), self.next_frame()];
+        let frames = [self.studio.screen.offscreen(), self.next_frame()];
         for frame in frames.into_iter().flatten() {
             turn.to(path::<Renderer>(())).send(&SetFramePaused { frame, is_paused })?;
         }
@@ -315,8 +315,7 @@ impl Company {
     /// Arms the shadow and offscreen picture frames to draw once on the next executed `Render`, then pause themselves,
     /// while holding any unswapped resize frame paused until it swaps in.
     fn run_once(&self, turn: &mut Turn<'_, Stage>) -> Result<(), Fault> {
-        let frames = [Some(self.studio.casts_frame), self.studio.screen.offscreen()];
-        for frame in frames.into_iter().flatten() {
+        if let Some(frame) = self.studio.screen.offscreen() {
             turn.to(path::<Renderer>(())).send(&RunFrameOnce { frame })?;
         }
 
@@ -324,8 +323,8 @@ impl Company {
     }
 
     const fn bindings(&self) -> SceneBindings {
-        let Studio { screen, scene, lights, casts, air, .. } = self.studio;
-        SceneBindings { frame: screen.frame(), scene, lights, casts, air }
+        let Studio { screen, scene, lights, air, .. } = self.studio;
+        SceneBindings { frame: screen.frame(), scene, lights, air }
     }
 }
 
@@ -830,9 +829,6 @@ impl Stage {
     ) -> Result<(), Fault> {
         match (fixture, self.target, answered) {
             (Fixture::ResizedFrame, _, answered) => self.framed_again(answered, turn),
-            (Fixture::CastsFrame, _, Answered::Yes(Framed::Texture { frame, texture })) => {
-                self.made(fixture, Made::Casts { frame, texture }, turn)
-            }
             (_, _, Answered::Yes(Framed::Texture { frame, texture })) => {
                 self.stand(Screen::Texture { frame, texture }, turn)
             }

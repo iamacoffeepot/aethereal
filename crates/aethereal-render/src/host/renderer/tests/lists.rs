@@ -254,7 +254,11 @@ fn onto_texture() -> CreateFrame {
 
     CreateFrame {
         ends: Ends::Texture { size: Size { width: 4, height: 4 }, format: TextureFormat::Rgba8 },
-        targets: vec![TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One }],
+        targets: vec![TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::One,
+        }],
         passes: vec![main],
     }
 }
@@ -279,7 +283,11 @@ fn a_texture_frame_is_walked_from_its_maker_and_a_main_frame_replaced_from_the_r
         depth: DepthUse::Write(Target::Texture(0)),
         reads: Vec::new(),
     });
-    let depth = TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One };
+    let depth = TargetSpec {
+        kind: TargetKind::Depth,
+        size: crate::frame::TargetSize::Scaled(Scale::Full),
+        samples: Samples::One,
+    };
     let replacing = CreateFrame { ends: Ends::Window(window()), targets: vec![depth], passes: vec![main] };
     assert!(matches!(kept.frame(gpu.device(), replacing, OTHER), Ok(Framed::Made(_))));
     assert_eq!(drawn_in_main(&kept), vec![listed.id], "the root list's lists draw in the frame another root made");

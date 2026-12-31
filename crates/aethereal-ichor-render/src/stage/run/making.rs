@@ -13,8 +13,8 @@ use aethereal_data::{Plain, Str, text};
 use aethereal_ichor_mesh::Layer;
 use aethereal_render::Renderer;
 use aethereal_render::effect::{CreateEffect, EffectId, Read, Reads};
-use aethereal_render::frame::builder::{Depth32, Effect, Float, OntoDepth, Uint, depth, samples, scale};
-use aethereal_render::frame::{CreateFrame, Ends, Frame, FrameBuilder, FrameId, FrameRefused, ShapeOf, Size};
+use aethereal_render::frame::builder::{Depth32, Effect, Float, Uint, depth, samples, scale};
+use aethereal_render::frame::{CreateFrame, Ends, Frame, FrameBuilder, FrameRefused, ShapeOf, Size};
 use aethereal_render::pass::Interface;
 use aethereal_render::placement::{Bind, Filter, Resource, Sampling, Wrap};
 use aethereal_render::program::{
@@ -22,14 +22,13 @@ use aethereal_render::program::{
 };
 use aethereal_render::shape::{ColourFormat, Colours, DepthFormat, Samples, Shape};
 use aethereal_render::storage::{CreateStorage, StorageId};
-use aethereal_render::texture::TextureId;
 use aethereal_render::uniforms::{CreateUniforms, UniformsId};
 
 /// How everything the stage reads between texels is read.
 const SMOOTHLY: Sampling = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
 
 /// How many fixtures there are before the main frame, which is asked for with them.
-const BEFORE_MAIN: usize = 21;
+const BEFORE_MAIN: usize = 20;
 
 impl Rigging {
     pub fn add(&mut self, fixture: Fixture, made: Made) {
@@ -58,14 +57,6 @@ impl Rigging {
         Some(*id)
     }
 
-    /// The frame of the key light's shadow, and the texture it is drawn into.
-    fn casts(&self) -> Option<(FrameId, TextureId)> {
-        let Made::Casts { frame, texture } = self.found(Fixture::CastsFrame)? else {
-            return None;
-        };
-        Some((*frame, *texture))
-    }
-
     /// The format of what the main frame ends on.
     fn format(&self) -> Option<ColourFormat> {
         let Made::Format(format) = self.found(Fixture::EndFormat)? else {
@@ -90,16 +81,13 @@ impl Rigging {
 
     /// What performers draw with, once all of it is made.
     pub fn studio(&self, screen: Screen) -> Option<Studio> {
-        let (frame, texture) = self.casts()?;
         let format = self.format()?;
 
         Some(Studio {
             screen,
-            casts_frame: frame,
             scene: self.uniforms(Fixture::Scene)?,
             lights: self.storage(Fixture::Lights)?,
             air: self.uniforms(Fixture::Air)?,
-            casts: texture,
             casts_program: self.program(Fixture::CastsProgram)?,
             census_program: self.program(Fixture::CensusProgram)?,
             census_sheets_program: self.program(Fixture::CensusSheetsProgram)?,
@@ -149,24 +137,20 @@ pub struct Effects {
     pub down_wide: UniformsId,
 }
 
-/// The key light's shadow, of a size of its own, so that a small window's is as sharp as a large one's.
-pub fn casts_frame() -> Result<CreateFrame, FrameRefused> {
-    let size = Size { width: u32::from(CASTS_SIDE), height: u32::from(CASTS_SIDE) };
-    let ends = Ends::Depth { size, format: DepthFormat::Depth32Float };
-    FrameBuilder::on(ends).finish(Casts, OntoDepth(()))
-}
-
-/// The passes of the picture that `ends` there, as ICDR-0001 lists them.
+/// The passes of the picture that `ends` there, as ICDR-0001 lists them: Pass 0 renders the key light's fixed-size
+/// shadow map so every viewer shares one pooled shadow map and releases it when paused.
 pub fn main_frame(ends: Ends, effects: &Effects) -> Result<CreateFrame, FrameRefused> {
     let bound = |binding, to| Bind { group: 1, binding, to };
     let scene = bound(0, Resource::Uniforms(effects.scene));
     let smoothly = bound(1, Resource::Sampler(SMOOTHLY));
+    let casts_size = Size { width: u32::from(CASTS_SIDE), height: u32::from(CASTS_SIDE) };
     let mut frame = FrameBuilder::on(ends);
-    let (census, near) = frame.draw(Census, Uint, scale::Full, samples::One, depth::Write, ());
-    let (surfaces, _) = frame.draw(Surfaces, Float, scale::Full, samples::Four, depth::Write, (census, near));
+    let casts = frame.depth(Casts, Depth32, scale::Fixed(casts_size), samples::One, ());
+    let (census, near) = frame.draw(Census, Uint, scale::Full, samples::One, depth::Write, (casts,));
+    let (surfaces, _) = frame.draw(Surfaces, Float, scale::Full, samples::Four, depth::Write, (casts, census, near));
     let inked = Effect::new(&effects.inked, (surfaces, census, near)).bound(vec![scene]);
     let inked = frame.effect(Inked, inked, Float, scale::Full);
-    let veils = frame.draw(Veils, Float, scale::Full, samples::One, depth::Test(&near), (inked, census));
+    let veils = frame.draw(Veils, Float, scale::Full, samples::One, depth::Test(&near), (casts, inked, census));
     let glare = frame.effect(Glare, Effect::new(&effects.glare, (inked, veils)), Float, scale::Half);
     let along = |way| vec![bound(0, Resource::Uniforms(way)), smoothly];
     let across = Effect::new(&effects.soften, (glare,)).bound(along(effects.across));
@@ -202,7 +186,6 @@ const fn storage(group: u32, binding: u32, bytes: usize) -> Binding {
 
 const SCENE: Binding = uniform(2, 0, SCENE_BYTES);
 const LIGHTS: Binding = storage(2, 1, LIGHTS_BYTES);
-const CASTS: Binding = Binding { group: 2, binding: 2, kind: BindingKind::DepthTexture };
 const AIR: Binding = uniform(2, 3, AIR_BYTES);
 const ENTITY: Binding = uniform(1, 0, layout::ENTITY_BYTES);
 const PALETTE: Binding = storage(1, 1, 32);
@@ -210,12 +193,12 @@ const ROWS: Binding = storage(1, 2, 48);
 const DELTAS: Binding = storage(1, 3, 16);
 const SHOWN: Binding = storage(1, 4, layout::LEAST_SHOWN_BYTES);
 
-/// What `Casts` binds of a placement.
+/// What `Casts` and `Census` bind of a placement (the shadow map is read via group 0).
 const CASTS_BINDS: [Binding; 7] = [SCENE, AIR, ENTITY, PALETTE, ROWS, DELTAS, SHOWN];
 /// What `Census` does, which shades by the key light alone.
-const CENSUS_BINDS: [Binding; 8] = [SCENE, CASTS, AIR, ENTITY, PALETTE, ROWS, DELTAS, SHOWN];
+const CENSUS_BINDS: [Binding; 7] = [SCENE, AIR, ENTITY, PALETTE, ROWS, DELTAS, SHOWN];
 /// What `Surfaces` and `Veils` do.
-const SHADED_BINDS: [Binding; 9] = [SCENE, LIGHTS, CASTS, AIR, ENTITY, PALETTE, ROWS, DELTAS, SHOWN];
+const SHADED_BINDS: [Binding; 8] = [SCENE, LIGHTS, AIR, ENTITY, PALETTE, ROWS, DELTAS, SHOWN];
 
 /// What a placement binds in each pass, picked from all it could: what that pass's program lists.
 pub fn picked(pass: Fixture, all: &[Bind]) -> Vec<Bind> {
@@ -254,7 +237,7 @@ impl Stage {
             wgsl: shaders::CENSUS,
             stem: "census",
             binds: &CENSUS_BINDS,
-            reads: &[],
+            reads: <(Depth32,)>::READS,
             shape: depthed(ColourFormat::R32Uint, Samples::One),
             layer: Layer::Solid,
         };
@@ -262,7 +245,7 @@ impl Stage {
             wgsl: shaders::SURFACES,
             stem: "surface",
             binds: &SHADED_BINDS,
-            reads: <(Uint, Depth32)>::READS,
+            reads: <(Depth32, Uint, Depth32)>::READS,
             shape: depthed(float, Samples::Four),
             layer: Layer::Solid,
         };
@@ -270,7 +253,7 @@ impl Stage {
             wgsl: shaders::VEILS,
             stem: "veil",
             binds: &SHADED_BINDS,
-            reads: <(Float, Uint)>::READS,
+            reads: <(Depth32, Float, Uint)>::READS,
             shape: one,
             layer: Layer::Veil,
         };
@@ -291,11 +274,6 @@ impl Stage {
         let glow = floating(put(Vec::from(shaders::GLOW), turn)?, "glow", <(Float, Uint)>::READS, Vec::new());
         let sums = <(Float, Float, Float)>::READS;
         let halo = floating(put(Vec::from(shaders::HALO), turn)?, "halo", sums, vec![way, sampler]);
-        let casts_frame = match casts_frame() {
-            Ok(frame) => frame,
-            Err(refused) => return Err(Fault::new(&refused)?),
-        };
-
         turn.to(path::<Renderer>(()))
             .ask(&CreateUniforms { bytes: scene }, &Fixture::Scene)?
             .ask(&CreateStorage { bytes: lights }, &Fixture::Lights)?
@@ -304,7 +282,6 @@ impl Stage {
             .ask(&CreateUniforms { bytes: down }, &Fixture::Down)?
             .ask(&CreateUniforms { bytes: across_wide }, &Fixture::AcrossWide)?
             .ask(&CreateUniforms { bytes: down_wide }, &Fixture::DownWide)?
-            .ask(&casts_frame, &Fixture::CastsFrame)?
             .ask(&inked, &Fixture::InkedEffect)?
             .ask(&glare, &Fixture::GlareEffect)?
             .ask(&soften, &Fixture::SoftenEffect)?

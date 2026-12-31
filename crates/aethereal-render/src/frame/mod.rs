@@ -64,7 +64,7 @@ pub enum Ends {
 }
 
 /// The size of a texture a frame ends on, in its pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.size")]
 pub struct Size {
     pub width: u32,
@@ -89,20 +89,41 @@ impl Size {
     }
 }
 
-/// A target of a frame besides its end: what it holds, its size, a part of the end's, and how many samples it holds of
-/// each pixel. One of floats or normalised bytes of four samples is two textures, the four a pass draws into and the
-/// one they are resolved into as each pass that draws into it ends, which is what any later pass or frame reads; one
-/// of depth of four is tested and written, and never read; one of whole numbers holds one (ADR-0025).
+/// A target of a frame besides its end: what it holds, its size (a part of the end's or an explicit fixed pixel
+/// size), and how many samples it holds of each pixel. One of floats or normalised bytes of four samples is two
+/// textures, the four a pass draws into and the one they are resolved into as each pass that draws into it ends, which
+/// is what any later pass or frame reads; one of depth of four is tested and written, and never read; one of whole
+/// numbers holds one (ADR-0025).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.target_spec")]
 pub struct TargetSpec {
     pub kind: TargetKind,
-    pub scale: Scale,
+    pub size: TargetSize,
     pub samples: Samples,
 }
 
+/// The size of a frame's target: either a scale of the frame's end size or an explicit viewport-independent pixel size
+/// (such as a fixed-resolution shadow map) (ADR-0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "aether.render.target_size")]
+pub enum TargetSize {
+    Scaled(Scale),
+    Fixed(Size),
+}
+
+impl TargetSize {
+    /// Resolves this target's pixel dimensions against the frame's end size `end`.
+    #[must_use]
+    pub const fn resolve(self, end: Size) -> Size {
+        match self {
+            Self::Scaled(scale) => end.scaled(scale),
+            Self::Fixed(size) => size,
+        }
+    }
+}
+
 /// What a target holds: floats, normalised bytes, whole numbers, 32-bit float depth, or 16-bit normalised depth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.target_kind")]
 pub enum TargetKind {
     /// Four 16-bit floats a pixel (`Rgba16Float`).
@@ -118,7 +139,7 @@ pub enum TargetKind {
 }
 
 /// The size of a target, as a part of its frame's end: each side the end's divided by 1, 2, 4, or 8, and rounded up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.scale")]
 pub enum Scale {
     Full,
@@ -380,7 +401,7 @@ pub enum FrameRefused {
     Window,
     /// The window's main frame is another actor's, `owner`, which alone may replace it.
     Owned { owner: ActorId },
-    /// It ends on a texture with a side of no pixels, or longer than the GPU's longest, `most`.
+    /// It ends on a texture, or declares a fixed-size target, with a side of no pixels or longer than the GPU's longest, `most`.
     Size { width: u32, height: u32, most: u32 },
     /// An [`Ends::Depth`] frame was given [`DepthFormat::None`] rather than a depth texture format.
     Format,
@@ -500,7 +521,8 @@ impl CreateFrame {
             reads: Vec::new(),
         });
 
-        let depth = TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One };
+        let depth =
+            TargetSpec { kind: TargetKind::Depth, size: TargetSize::Scaled(Scale::Full), samples: Samples::One };
 
         Self { ends: Ends::Window(window), targets: vec![depth], passes: vec![compute, main] }
     }

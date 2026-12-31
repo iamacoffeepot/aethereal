@@ -153,7 +153,7 @@ fn glaze() -> EffectId<(Float, Uint)> {
 
 /// A target holding `kind`, of the end's size.
 const fn full(kind: TargetKind) -> TargetSpec {
-    TargetSpec { kind, scale: Scale::Full, samples: Samples::One }
+    TargetSpec { kind, size: crate::frame::TargetSize::Scaled(Scale::Full), samples: Samples::One }
 }
 
 /// The glaze bound to [`TINT`].
@@ -488,11 +488,23 @@ fn a_compute_pass_reads_what_any_pass_of_its_frame_writes_and_no_other_target() 
     let kept = Kept::new();
     let (ids, depth) = (Target::Texture(0), Target::Texture(1));
     let unwritten = |frame: &mut CreateFrame| {
-        frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One });
+        frame.targets.push(TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::One,
+        });
     };
     let sampled = |frame: &mut CreateFrame| {
-        frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::Four });
-        frame.targets.push(TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::Four });
+        frame.targets.push(TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::Four,
+        });
+        frame.targets.push(TargetSpec {
+            kind: TargetKind::Float,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::Four,
+        });
         let rims = Does::Draw {
             into: vec![Attachment::clear(Target::Texture(4))],
             depth: DepthUse::Write(Target::Texture(3)),
@@ -668,15 +680,16 @@ fn reduced() -> CreateFrame {
 fn the_builder_gives_each_target_the_scale_of_the_pass_that_draws_it() {
     // Catches a target described at the end's size whatever scale it was drawn at, and a depth written at another
     // scale than the colour drawn beside it, which WebGPU refuses as the pass begins.
-    let scales: Vec<(TargetKind, Scale)> = reduced().targets.iter().map(|target| (target.kind, target.scale)).collect();
+    let scales: Vec<(TargetKind, crate::frame::TargetSize)> =
+        reduced().targets.iter().map(|target| (target.kind, target.size)).collect();
 
     assert_eq!(
         scales,
         vec![
-            (TargetKind::Float, Scale::Half),
-            (TargetKind::Depth, Scale::Half),
-            (TargetKind::Float, Scale::Quarter),
-            (TargetKind::Uint, Scale::Full),
+            (TargetKind::Float, crate::frame::TargetSize::Scaled(Scale::Half)),
+            (TargetKind::Depth, crate::frame::TargetSize::Scaled(Scale::Half)),
+            (TargetKind::Float, crate::frame::TargetSize::Scaled(Scale::Quarter)),
+            (TargetKind::Uint, crate::frame::TargetSize::Scaled(Scale::Full)),
         ]
     );
     assert_eq!(check(&reduced(), &Kept::new()), Ok(()));
@@ -689,12 +702,16 @@ fn a_pass_whose_depth_is_of_another_scale_than_its_colour_is_refused() {
     let kept = Kept::new();
     let writes_full_depth = {
         let mut frame = reduced();
-        frame.targets[1].scale = Scale::Full;
+        frame.targets[1].size = crate::frame::TargetSize::Scaled(Scale::Full);
         frame
     };
     let tests_quarter_depth = {
         let mut frame = reduced();
-        frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Quarter, samples: Samples::One });
+        frame.targets.push(TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Scaled(Scale::Quarter),
+            samples: Samples::One,
+        });
         frame.passes[1].does = Does::Draw {
             into: vec![Attachment::keep(Target::Texture(0))],
             depth: DepthUse::Test(Target::Texture(4)),
@@ -747,7 +764,7 @@ fn rims_changed(change: impl FnOnce(&mut CreateFrame)) -> CreateFrame {
 fn the_builder_describes_a_draw_into_four_samples_reading_a_depth_an_earlier_pass_wrote() {
     // Catches a target's samples dropped from its description, a depth written at other samples than the colour
     // beside it, and a draw's reads described out of order or not at all.
-    let four = |kind| TargetSpec { kind, scale: Scale::Full, samples: Samples::Four };
+    let four = |kind| TargetSpec { kind, size: crate::frame::TargetSize::Scaled(Scale::Full), samples: Samples::Four };
     let targets =
         vec![full(TargetKind::Float), full(TargetKind::Depth), four(TargetKind::Float), four(TargetKind::Depth)];
     let drawn = Does::Draw {
@@ -770,7 +787,11 @@ fn a_pass_of_colour_and_depth_of_other_samples_or_whole_numbers_or_an_effect_of_
     let colour_of_one = rims_changed(|frame| frame.targets[2].samples = Samples::One);
     let whole = changed(|frame| frame.targets[0].samples = Samples::Four);
     let unnamed = changed(|frame| {
-        frame.targets.push(TargetSpec { kind: TargetKind::Uint, scale: Scale::Full, samples: Samples::Four });
+        frame.targets.push(TargetSpec {
+            kind: TargetKind::Uint,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::Four,
+        });
     });
     let effect = rims_changed(|frame| {
         let made = Does::Effect { program: SKY, reads: Vec::new(), into: Target::Texture(2), bindings: Vec::new() };
@@ -860,7 +881,11 @@ fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes(
 
     let with_targets = CreateFrame {
         ends: Ends::Compute,
-        targets: vec![TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One }],
+        targets: vec![TargetSpec {
+            kind: TargetKind::Float,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::One,
+        }],
         passes: vec![PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() })],
     };
     assert_eq!(check(&with_targets, &kept), Err(FrameRefused::Targets));
@@ -980,8 +1005,16 @@ fn mrt_draw_pass_refuses_out_of_range_duplicate_mismatched_scale_or_mismatched_s
     let mixed_scale = CreateFrame {
         ends: Ends::Window(window(0)),
         targets: vec![
-            TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One },
-            TargetSpec { kind: TargetKind::Rgba8, scale: Scale::Half, samples: Samples::One },
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Rgba8,
+                size: crate::frame::TargetSize::Scaled(Scale::Half),
+                samples: Samples::One,
+            },
         ],
         passes: vec![
             PassSpec::of::<Surfaces>(Does::Draw {
@@ -998,8 +1031,16 @@ fn mrt_draw_pass_refuses_out_of_range_duplicate_mismatched_scale_or_mismatched_s
     let mixed_samples = CreateFrame {
         ends: Ends::Window(window(0)),
         targets: vec![
-            TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One },
-            TargetSpec { kind: TargetKind::Rgba8, scale: Scale::Full, samples: Samples::Four },
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Rgba8,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::Four,
+            },
         ],
         passes: vec![
             PassSpec::of::<Surfaces>(Does::Draw {
@@ -1080,4 +1121,118 @@ fn depth_ending_frame_checks_format_size_passes_and_shape() {
     // Depth-only pass writing `Target::End` on a colour frame is refused with `PassRefused::Depth`.
     let depth_onto_colour = built(Ends::Texture { size, format: TextureFormat::Rgba8 });
     assert_eq!(check(&depth_onto_colour, &kept), refused(0, PassRefused::Depth));
+}
+
+#[test]
+fn fixed_target_size_validates_bounds_and_same_pass_size_matching() {
+    // Catches a `TargetSize::Fixed` target bypassing the `1..=max_texture_dimension_2d` bounds check or a draw pass
+    // combining mismatched fixed/scaled colour and depth attachments that WebGPU would reject at render time.
+    let kept = Kept::new();
+    let fixed_size = Size { width: 128, height: 64 };
+    let depth_pass =
+        PassSpec::of::<Surfaces>(Does::Depth { depth: DepthUse::Write(Target::Texture(0)), reads: Vec::new() });
+    let main_pass = PassSpec::of::<Splats>(Does::Draw {
+        into: vec![Attachment::clear(Target::End)],
+        depth: DepthUse::Off,
+        reads: vec![Target::Texture(0)],
+    });
+    let valid = CreateFrame {
+        ends: Ends::Window(window(0)),
+        targets: vec![TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Fixed(fixed_size),
+            samples: Samples::One,
+        }],
+        passes: vec![depth_pass.clone(), main_pass.clone()],
+    };
+    assert_eq!(check(&valid, &kept), Ok(()));
+
+    for bad in [
+        Size { width: 0, height: 64 },
+        Size { width: 64, height: 0 },
+        Size { width: kept.longest() + 1, height: 64 },
+        Size { width: 64, height: kept.longest() + 1 },
+    ] {
+        let mut frame = valid.clone();
+        frame.targets[0].size = crate::frame::TargetSize::Fixed(bad);
+        assert_eq!(
+            check(&frame, &kept),
+            Err(FrameRefused::Size { width: bad.width, height: bad.height, most: kept.longest() }),
+        );
+    }
+
+    // Matching fixed colour + fixed depth in one pass succeeds; mismatched fixed dimensions or fixed vs scaled fails.
+    let fixed_draw = |colour_size, depth_size| CreateFrame {
+        ends: Ends::Texture { size: Size { width: 32, height: 32 }, format: TextureFormat::Rgba8 },
+        targets: vec![
+            TargetSpec { kind: TargetKind::Float, size: colour_size, samples: Samples::One },
+            TargetSpec { kind: TargetKind::Depth, size: depth_size, samples: Samples::One },
+        ],
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw {
+                into: vec![Attachment::clear(Target::Texture(0))],
+                depth: DepthUse::Write(Target::Texture(1)),
+                reads: Vec::new(),
+            }),
+            PassSpec::of::<Splats>(Does::Draw {
+                into: vec![Attachment::clear(Target::End)],
+                depth: DepthUse::Off,
+                reads: vec![Target::Texture(0)],
+            }),
+        ],
+    };
+    assert_eq!(
+        check(
+            &fixed_draw(crate::frame::TargetSize::Fixed(fixed_size), crate::frame::TargetSize::Fixed(fixed_size),),
+            &kept,
+        ),
+        Ok(()),
+    );
+    assert_eq!(
+        check(
+            &fixed_draw(
+                crate::frame::TargetSize::Fixed(fixed_size),
+                crate::frame::TargetSize::Fixed(Size { width: 64, height: 64 }),
+            ),
+            &kept,
+        ),
+        Err(FrameRefused::Pass { pass: 0, why: PassRefused::DepthScale }),
+    );
+    assert_eq!(
+        check(
+            &fixed_draw(crate::frame::TargetSize::Fixed(fixed_size), crate::frame::TargetSize::Scaled(Scale::Full),),
+            &kept,
+        ),
+        Err(FrameRefused::Pass { pass: 0, why: PassRefused::DepthScale }),
+    );
+
+    // Mismatched MRT colour targets (fixed vs scaled or two different fixed sizes) are refused with `TargetScale`.
+    let mrt_mismatch = CreateFrame {
+        ends: Ends::Texture { size: Size { width: 32, height: 32 }, format: TextureFormat::Rgba8 },
+        targets: vec![
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Fixed(Size { width: 64, height: 64 }),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Rgba8,
+                size: crate::frame::TargetSize::Fixed(Size { width: 32, height: 32 }),
+                samples: Samples::One,
+            },
+        ],
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw {
+                into: vec![Attachment::clear(Target::Texture(0)), Attachment::clear(Target::Texture(1))],
+                depth: DepthUse::Off,
+                reads: Vec::new(),
+            }),
+            PassSpec::of::<Splats>(Does::Draw {
+                into: vec![Attachment::clear(Target::End)],
+                depth: DepthUse::Off,
+                reads: vec![Target::Texture(0)],
+            }),
+        ],
+    };
+    assert_eq!(check(&mrt_mismatch, &kept), Err(FrameRefused::Pass { pass: 0, why: PassRefused::TargetScale }),);
 }

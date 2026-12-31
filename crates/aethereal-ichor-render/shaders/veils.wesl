@@ -7,8 +7,8 @@ import package::scene::scene;
 import package::sitter::{ALONE, on_canvas};
 import package::vertex::{Between, Rest, between, dabbed};
 
-@group(0) @binding(0) var inked: texture_2d<f32>;
-@group(0) @binding(1) var census: texture_2d<u32>;
+@group(0) @binding(1) var inked: texture_2d<f32>;
+@group(0) @binding(2) var census: texture_2d<u32>;
 
 @vertex
 fn veil_vertex(rest: Rest) -> Between {

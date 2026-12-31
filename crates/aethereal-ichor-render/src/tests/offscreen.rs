@@ -134,12 +134,12 @@ fn a_stage_says_where_it_draws_and_shares_that_frame() -> Result<(), Unheard> {
     let mut hidden = Studio::offscreen(PANE, TextureFormat::Rgba8Srgb)?;
     let stage = hidden.harness.root::<Stage>();
     let asked = hidden.harness.ask(stage, &Share)?;
-    let Answered::Yes(Shared::Shared(SceneBindings { frame, casts, .. })) = hidden.hear(asked)? else {
+    let Answered::Yes(Shared::Shared(SceneBindings { frame, .. })) = hidden.hear(asked)? else {
         panic!("the stage shares what it is lit by");
     };
     assert!(matches!(frame, Frame::Texture(_)), "{frame:?}");
     let texture = output(&mut hidden)?;
-    assert!(texture.is_some_and(|texture| texture != casts), "{texture:?} beside the shadow's {casts:?}");
+    assert!(texture.is_some(), "offscreen stage exposes its output texture");
 
     let mut shown = Studio::open()?;
     let window = shown.harness.host().kept().window();
@@ -416,6 +416,69 @@ fn a_stage_on_a_window_answers_a_resize_with_the_window() -> Result<(), Unheard>
     }
     let scene = &shown.stage()?.scene;
     assert_ne!((scene.width, scene.height), (WIDE.width, WIDE.height));
+
+    Ok(())
+}
+
+#[test]
+fn live_stages_share_one_casts_and_scratch_set_and_release_them_when_paused() -> Result<(), Unheard> {
+    // Catches folding `Casts` into `main_frame` or pooling transient targets in `ScratchPool` failing to share 1x
+    // shadow + scratch VRAM across concurrent stages, or failing to reclaim scratch VRAM back to 0 B when all stages
+    // pause and go idle.
+    use super::closing::counted;
+    use super::spawned::{OWNED, hung};
+    use crate::{StageConfig, StageTarget, StorybookMood};
+
+    let config = || StageConfig {
+        target: StageTarget::Texture { size: SMALL, format: TextureFormat::Rgba8Srgb },
+        mood: StorybookMood::default(),
+        look: crate::Look::default(),
+        baker: OWNED,
+    };
+    let output_bytes = u64::from(SMALL.width) * u64::from(SMALL.height) * 4;
+    let casts_bytes = 2048_u64 * 2048_u64 * 4;
+
+    let (mut empty, _) = hung(Vec::new())?;
+    let bare_active = counted(&mut empty)?.memory.targets_bytes;
+    for _ in 0..65 {
+        empty.cycle(FRAME);
+    }
+    let bare_idle = counted(&mut empty)?.memory.targets_bytes;
+
+    let (mut one, stages_one) = hung(vec![config()])?;
+    super::spawned::enter(&mut one, stages_one[0])?;
+    let one_active = counted(&mut one)?.memory.targets_bytes;
+
+    let (mut four, stages_four) = hung(vec![config(), config(), config(), config()])?;
+    for &stage in &stages_four {
+        super::spawned::enter(&mut four, stage)?;
+    }
+    let four_active = counted(&mut four)?.memory.targets_bytes;
+
+    assert!(
+        one_active >= bare_active + casts_bytes + output_bytes,
+        "one live stage allocates casts + scratch + output: one={one_active}, bare={bare_active}",
+    );
+    assert_eq!(
+        four_active,
+        one_active + output_bytes * 3,
+        "four concurrent stages share 1x casts + 1x scratch VRAM and add only 3 output textures",
+    );
+
+    // Pause all four stages (time_scale = 0 -> settles after one draw and pauses offscreen frames) and advance past
+    // the 60-cycle scratch idle TTL: scratch + shadow map drop to 0 B, leaving only the four frozen output textures.
+    for stage in stages_four {
+        four.harness.tell(stage, &crate::SetTimeScale { scale: 0.0 })?;
+    }
+    for _ in 0..65 {
+        four.cycle(FRAME);
+    }
+    let four_paused = counted(&mut four)?.memory.targets_bytes;
+    assert_eq!(
+        four_paused,
+        bare_idle + output_bytes * 4,
+        "pausing all four stages drops shared casts + scratch VRAM to 0 B, keeping only the four frozen output textures",
+    );
 
     Ok(())
 }

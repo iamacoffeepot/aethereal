@@ -83,4 +83,3 @@ public struct Lights {
 
 @group(2) @binding(0) public var<uniform> scene: Scene;
 @group(2) @binding(1) public var<storage, read> lights: Lights;
-@group(2) @binding(2) public var casts: texture_depth_2d;
