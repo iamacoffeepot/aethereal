@@ -4,8 +4,8 @@
 //! `place_modules` its `PlaceModules` (ADR-0040).
 
 use crate::{PlaceModules, SpawnEngine};
-use aethereal_data::{FilePath, Json, Plain, Schema, SchemaNodes, Str};
-use aethereal_tools::{Output, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
+use aethereal_data::{FilePath, Json, Plain, Str};
+use aethereal_tools::{ToolAnswered, ToolSpec};
 
 /// Which of an engine's tools `describe_engine` shows, and how much of each.
 #[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
@@ -81,7 +81,7 @@ pub struct JsonSheet {
 #[kind(name = "aether.link.engine_call")]
 #[tool(
     name = "call_tool",
-    output = EngineAnswered,
+    output = ToolAnswered,
     doc = "Calls an engine's tool and answers its output. The input is of the tool's input schema, and the \
            answer is its output, or the image and text it answers when its output is `\"image\"`. Describe the \
            engine again when a call is refused because its tools changed. A session may call only the engines \
@@ -97,34 +97,6 @@ pub struct EngineCall {
     /// The tool's input, as JSON of its input schema.
     #[flag(position)]
     pub input: Json,
-}
-
-/// What an engine's tool answered, as JSON of its output schema.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.link.engine_answer")]
-pub struct EngineAnswer {
-    pub output: Json,
-}
-
-/// What `call_tool` answers, as the engine's tool did: a value, or an image as it is (ADR-0043).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EngineAnswered {
-    Value(EngineAnswer),
-    Image(ToolImage),
-}
-
-impl ToolOutput for EngineAnswered {
-    fn output() -> Output {
-        Output::ValueOrImage(SchemaNodes::of(&EngineAnswer::SHAPE))
-    }
-
-    fn from_value_bytes(bytes: &[u8]) -> Result<Self, ToolReplyError> {
-        EngineAnswer::from_value_bytes(bytes).map(Self::Value)
-    }
-
-    fn from_image(image: ToolImage) -> Result<Self, ToolReplyError> {
-        Ok(Self::Image(image))
-    }
 }
 
 /// An engine the hub spawned, linked: its id, as `list_engines` shows it.

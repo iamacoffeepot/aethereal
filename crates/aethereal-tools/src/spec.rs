@@ -2,10 +2,10 @@
 //! what it answers with. Plain data with no actor, so a program that only calls a tool, such as a Bloomery module built
 //! for `wasm32-unknown-unknown`, names the tool's own types from the crate that owns it.
 
-use aethereal_data::{Budget, DecodeError, Plain, SchemaNodes, Str, from_bytes};
+use aethereal_data::{Budget, DecodeError, Json, Plain, Schema, SchemaNodes, Str, from_bytes, to_json};
 use alloc::vec::Vec;
 use core::error::Error;
-use core::fmt;
+use core::{fmt, str};
 
 /// How many bytes a tool's output read back from its plain bytes may allocate for each byte it is written in. A value
 /// in memory is larger than its bytes by a factor its schema bounds, and an output's schema is any tool's: an element
@@ -92,6 +92,34 @@ impl ToolOutput for ToolImage {
     }
 }
 
+/// What a tool that calls another's answers when that one answered a value: the value, as JSON of its output schema.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.tools.tool_answer")]
+pub struct ToolAnswer {
+    pub output: Json,
+}
+
+/// What a tool that calls another's answers, as the other did: a value, or an image as it is (ADR-0043).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolAnswered {
+    Value(ToolAnswer),
+    Image(ToolImage),
+}
+
+impl ToolOutput for ToolAnswered {
+    fn output() -> Output {
+        Output::ValueOrImage(SchemaNodes::of(&ToolAnswer::SHAPE))
+    }
+
+    fn from_value_bytes(bytes: &[u8]) -> Result<Self, ToolReplyError> {
+        ToolAnswer::from_value_bytes(bytes).map(Self::Value)
+    }
+
+    fn from_image(image: ToolImage) -> Result<Self, ToolReplyError> {
+        Ok(Self::Image(image))
+    }
+}
+
 /// Why what a call answered is not its tool's output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolReplyError {
@@ -131,6 +159,23 @@ pub enum Output {
     /// Either JSON text as its UTF-8 bytes or a PNG image with text beside it: for a dynamic tool whose result may
     /// carry media attachments.
     JsonOrImage,
+}
+
+impl Output {
+    /// The value a call answered as `bytes`, as JSON; what reading and writing it holds is charged to `budget`. None
+    /// when the bytes are not a value of this output, as no bytes are of an image's.
+    #[must_use]
+    pub fn json(&self, bytes: &[u8], budget: &mut Budget) -> Option<Json> {
+        match self {
+            Self::Value(schema) | Self::ValueOrImage(schema) => {
+                to_json(schema, bytes, budget).and_then(|text| Json::parse(text, budget)).ok()
+            }
+            Self::Json | Self::JsonOrImage => {
+                str::from_utf8(bytes).ok().and_then(|text| Json::parse(text, &mut Budget::for_json(text)).ok())
+            }
+            Self::Image => None,
+        }
+    }
 }
 
 /// What a tool answers that has nothing to tell but that it was done.

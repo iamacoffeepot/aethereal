@@ -8,7 +8,7 @@ use aethereal_actor::{
     Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
 };
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpSessionsSettings, AcpStack, CALL_STAGE_TOOL_NAME, LIST_STAGE_TOOLS_NAME,
+    AcpSessions, AcpSessionsSettings, AcpStack, CallStageTool, FIXED_STAGE_TOOL_NAMES, ListStageTools, StageToolList,
     defaults as acp_stack_defaults,
 };
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, JournalSettings, Seq};
@@ -22,14 +22,16 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    ActorPath, Bound, Budget, JsonView, Kind, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
+    ActorPath, Bound, Budget, Json, JsonView, Kind, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
 };
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tcp::Tcp;
-use aethereal_tools::{Call, Called, Caller, ToolError, ToolSheet, ToolSpec, Toolbox, Tools, tools};
+use aethereal_tools::{
+    Call, Called, Caller, ToolAnswer, ToolError, ToolOutput as _, ToolSheet, ToolSpec, Toolbox, Tools, tools,
+};
 use core::mem;
 use std::collections::BTreeMap;
 
@@ -344,13 +346,32 @@ fn call_session_tool(
     }
 }
 
-fn decode_called_json(harness: &mut Harness<Headless>, called: &Called) -> String {
-    match called {
-        Called::Output(bytes) => {
-            String::from_utf8(harness.read(bytes).expect("output blob present").to_vec()).expect("UTF-8 JSON output")
-        }
-        other => panic!("expected Called::Output, got {other:?}"),
-    }
+/// Calls the session's fixed tool `T` with `input`, as its agent does.
+fn call_fixed_tool<T: ToolSpec<Input = T> + Plain>(
+    harness: &mut Harness<Headless>,
+    session: &SessionId,
+    input: &T,
+) -> Result<Called, Unheard> {
+    call_session_tool(harness, session, <T as ToolSpec>::NAME, to_bytes(input)?)
+}
+
+/// The output `called` answered, a value of the kind `O`.
+fn output_of<O: Plain>(harness: &mut Harness<Headless>, called: &Called) -> O {
+    let Called::Output(bytes) = called else {
+        panic!("expected Called::Output, got {called:?}");
+    };
+
+    O::from_value_bytes(harness.read(bytes).expect("output blob present")).expect("output of its sheet's schema")
+}
+
+/// The JSON `text` states.
+fn json(text: &str) -> Json {
+    Json::parse(text, &mut Budget::for_json(text)).expect("the text is JSON")
+}
+
+/// The names of the tools `listed`, in order.
+fn names_of(listed: &StageToolList) -> Vec<&str> {
+    listed.tools.iter().map(|tool| tool.name.as_str()).collect()
 }
 
 #[test]
@@ -383,32 +404,27 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     let (_head, void_session) = open_scoped_agent_session(&mut harness, head, 3, "agent-3-g1", AgentScope::General)?;
 
     wait_until_mcp_has_tool(&mut harness, &stage1_session, "piano_insert_note", true);
-    wait_until_mcp_has_tool(&mut harness, &stage2_session, LIST_STAGE_TOOLS_NAME, true);
+    wait_until_mcp_has_tool(&mut harness, &stage2_session, <ListStageTools as ToolSpec>::NAME, true);
 
     // stage-1 sees bridge tools + piano_insert_note in Mcp.
     let s1_names = scoped_tool_names(&mut harness, &stage1_session)?;
     assert!(s1_names.contains(&Str::from_static("piano_insert_note")));
-    assert!(s1_names.contains(&Str::from_static(LIST_STAGE_TOOLS_NAME)));
-    assert!(s1_names.contains(&Str::from_static(CALL_STAGE_TOOL_NAME)));
+    assert!(FIXED_STAGE_TOOL_NAMES.iter().all(|name| s1_names.contains(&Str::from_static(name))), "{s1_names:?}");
 
     // stage-2 sees ONLY bridge tools (NOT piano_insert_note).
     let s2_names = scoped_tool_names(&mut harness, &stage2_session)?;
     assert!(!s2_names.contains(&Str::from_static("piano_insert_note")));
-    assert!(s2_names.contains(&Str::from_static(LIST_STAGE_TOOLS_NAME)));
-    assert!(s2_names.contains(&Str::from_static(CALL_STAGE_TOOL_NAME)));
+    assert!(FIXED_STAGE_TOOL_NAMES.iter().all(|name| s2_names.contains(&Str::from_static(name))), "{s2_names:?}");
 
     // void sees ZERO stage tools in Mcp.
     let void_names = scoped_tool_names(&mut harness, &void_session)?;
     assert!(void_names.is_empty(), "void session must not expose stage tools: {void_names:?}");
 
     // stage-1 calls list_stage_tools -> sees piano_insert_note at revision 1.
-    let listed = call_session_tool(&mut harness, &stage1_session, LIST_STAGE_TOOLS_NAME, b"{}".to_vec())?;
-    let listed_json = decode_called_json(&mut harness, &listed);
-    let tree = read_json(&listed_json, &mut Budget::new(1 << 16)).expect("valid list_stage_tools JSON");
-    let root_view = JsonView::root(&tree);
-    assert_eq!(root_view.field("project_id").and_then(|v| v.i64()), Some(1));
-    assert_eq!(root_view.field("revision").and_then(|v| v.i64()), Some(1));
-    assert!(listed_json.contains("piano_insert_note"), "list_stage_tools output: {listed_json}");
+    let listed = call_fixed_tool(&mut harness, &stage1_session, &ListStageTools {})?;
+    let listed: StageToolList = output_of(&mut harness, &listed);
+    assert_eq!((listed.project_id, listed.revision), (Some(aethereal_bloomery_journal::ProjectId::new(1)), 1));
+    assert_eq!(names_of(&listed), ["piano_insert_note"]);
 
     // stage-1 calls piano_insert_note DIRECTLY (typed bare bytes as Mcp forwards them).
     let direct_bytes = to_bytes(&InsertNote { pitch: 60, beat: 1 }).expect("encode InsertNote");
@@ -422,43 +438,28 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     assert_eq!(decoded, NoteInserted { count: 1, pitch: 60, beat: 1 });
 
     // stage-1 calls piano_insert_note VIA call_stage_tool bridge (JSON in -> JSON out).
-    let bridge_input = br#"{"tool":"piano_insert_note","input":{"pitch":64,"beat":2}}"#.to_vec();
-    let bridge_reply = call_session_tool(&mut harness, &stage1_session, CALL_STAGE_TOOL_NAME, bridge_input)?;
-    let bridge_json = decode_called_json(&mut harness, &bridge_reply);
-    let bridge_tree = read_json(&bridge_json, &mut Budget::new(1 << 16)).expect("valid bridge JSON");
+    let insert = |input| CallStageTool { tool: text!("piano_insert_note"), input: json(input) };
+    let bridge_reply = call_fixed_tool(&mut harness, &stage1_session, &insert(r#"{"pitch":64,"beat":2}"#))?;
+    let ToolAnswer { output } = output_of(&mut harness, &bridge_reply);
+    let bridge_tree = read_json(output.as_str(), &mut Budget::new(1 << 16)).expect("valid bridge JSON");
     assert_eq!(JsonView::root(&bridge_tree).field("count").and_then(|v| v.i64()), Some(2));
     assert_eq!(JsonView::root(&bridge_tree).field("pitch").and_then(|v| v.i64()), Some(64));
     assert_eq!(harness.state(stage1_actor)?.notes, vec![(60, 1), (64, 2)]);
 
     // A tool's own refusal propagates through call_stage_tool as Called::Refused without faulting the stage.
-    let invalid_pitch = call_session_tool(
-        &mut harness,
-        &stage1_session,
-        CALL_STAGE_TOOL_NAME,
-        br#"{"tool":"piano_insert_note","input":{"pitch":200,"beat":3}}"#.to_vec(),
-    )?;
+    let invalid_pitch = call_fixed_tool(&mut harness, &stage1_session, &insert(r#"{"pitch":200,"beat":3}"#))?;
     assert!(matches!(invalid_pitch, Called::Refused(_)), "out-of-range pitch must be refused: {invalid_pitch:?}");
 
     // stage-2 calls list_stage_tools -> empty tools for stage-2; call_stage_tool refuses piano_insert_note.
-    let s2_listed = call_session_tool(&mut harness, &stage2_session, LIST_STAGE_TOOLS_NAME, b"{}".to_vec())?;
-    let s2_listed_json = decode_called_json(&mut harness, &s2_listed);
-    assert!(!s2_listed_json.contains("piano_insert_note"), "stage-2 must not list stage-1 tools: {s2_listed_json}");
+    let s2_listed = call_fixed_tool(&mut harness, &stage2_session, &ListStageTools {})?;
+    let s2_listed: StageToolList = output_of(&mut harness, &s2_listed);
+    assert!(s2_listed.tools.is_empty(), "stage-2 must not list stage-1 tools: {s2_listed:?}");
 
-    let s2_refused = call_session_tool(
-        &mut harness,
-        &stage2_session,
-        CALL_STAGE_TOOL_NAME,
-        br#"{"tool":"piano_insert_note","input":{"pitch":60,"beat":1}}"#.to_vec(),
-    )?;
+    let s2_refused = call_fixed_tool(&mut harness, &stage2_session, &insert(r#"{"pitch":60,"beat":1}"#))?;
     assert!(matches!(s2_refused, Called::Refused(_)), "stage-2 must be refused: {s2_refused:?}");
 
     // void session attempting call_stage_tool directly is cleanly refused.
-    let void_refused = call_session_tool(
-        &mut harness,
-        &void_session,
-        CALL_STAGE_TOOL_NAME,
-        br#"{"tool":"piano_insert_note","input":{"pitch":60,"beat":1}}"#.to_vec(),
-    )?;
+    let void_refused = call_fixed_tool(&mut harness, &void_session, &insert(r#"{"pitch":60,"beat":1}"#))?;
     assert!(matches!(void_refused, Called::Refused(_)), "void session must be refused: {void_refused:?}");
     Ok(())
 }
@@ -500,10 +501,9 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     assert!(names.contains(&Str::from_static("piano_transpose")));
     assert!(!names.contains(&Str::from_static("piano_insert_note")));
 
-    let listed = call_session_tool(&mut harness, &stage1_session, LIST_STAGE_TOOLS_NAME, b"{}".to_vec())?;
-    let listed_json = decode_called_json(&mut harness, &listed);
-    assert!(listed_json.contains("piano_transpose"));
-    assert!(!listed_json.contains("piano_insert_note"));
+    let listed = call_fixed_tool(&mut harness, &stage1_session, &ListStageTools {})?;
+    let listed: StageToolList = output_of(&mut harness, &listed);
+    assert_eq!(names_of(&listed), ["piano_transpose"]);
 
     // Calling new tool directly AND via call_stage_tool hits stage_v2.
     let direct_bytes = to_bytes(&TransposeInput { semitones: 5 }).expect("encode TransposeInput");
@@ -516,43 +516,27 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
             .expect("decode TransposeOutput");
     assert_eq!(decoded, TransposeOutput { version: 2, shifted_by: 5 });
 
-    let bridge_reply = call_session_tool(
-        &mut harness,
-        &stage1_session,
-        CALL_STAGE_TOOL_NAME,
-        br#"{"tool":"piano_transpose","input":{"semitones":2}}"#.to_vec(),
-    )?;
-    let bridge_json = decode_called_json(&mut harness, &bridge_reply);
-    let bridge_tree = read_json(&bridge_json, &mut Budget::new(1 << 16)).expect("valid bridge JSON");
+    let insert = |input| CallStageTool { tool: text!("piano_insert_note"), input: json(input) };
+    let transpose = |input| CallStageTool { tool: text!("piano_transpose"), input: json(input) };
+    let bridge_reply = call_fixed_tool(&mut harness, &stage1_session, &transpose(r#"{"semitones":2}"#))?;
+    let ToolAnswer { output } = output_of(&mut harness, &bridge_reply);
+    let bridge_tree = read_json(output.as_str(), &mut Budget::new(1 << 16)).expect("valid bridge JSON");
     assert_eq!(JsonView::root(&bridge_tree).field("version").and_then(|v| v.i64()), Some(2));
     assert_eq!(JsonView::root(&bridge_tree).field("shifted_by").and_then(|v| v.i64()), Some(7));
 
     // Old tool is cleanly refused via call_stage_tool.
-    let old_refused = call_session_tool(
-        &mut harness,
-        &stage1_session,
-        CALL_STAGE_TOOL_NAME,
-        br#"{"tool":"piano_insert_note","input":{"pitch":60,"beat":1}}"#.to_vec(),
-    )?;
+    let old_refused = call_fixed_tool(&mut harness, &stage1_session, &insert(r#"{"pitch":60,"beat":1}"#))?;
     assert!(matches!(old_refused, Called::Refused(_)), "old tool must be refused: {old_refused:?}");
 
     // 3. Ending active stage_v2 worker (unpin/crash) withdraws piano_transpose immediately from Mcp & bridge.
     harness.tell(stage_v2, &CloseStage)?;
     wait_until_mcp_has_tool(&mut harness, &stage1_session, "piano_transpose", false);
 
-    let listed_after_end = call_session_tool(&mut harness, &stage1_session, LIST_STAGE_TOOLS_NAME, b"{}".to_vec())?;
-    let listed_after_end_json = decode_called_json(&mut harness, &listed_after_end);
-    let end_tree = read_json(&listed_after_end_json, &mut Budget::new(1 << 16)).expect("valid JSON");
-    let end_tools =
-        JsonView::root(&end_tree).field("tools").and_then(|v| v.elements()).map_or(usize::MAX, Iterator::count);
-    assert_eq!(end_tools, 0, "ended stage must leave zero tools: {listed_after_end_json}");
+    let listed_after_end = call_fixed_tool(&mut harness, &stage1_session, &ListStageTools {})?;
+    let listed_after_end: StageToolList = output_of(&mut harness, &listed_after_end);
+    assert!(listed_after_end.tools.is_empty(), "ended stage must leave zero tools: {listed_after_end:?}");
 
-    let ended_refused = call_session_tool(
-        &mut harness,
-        &stage1_session,
-        CALL_STAGE_TOOL_NAME,
-        br#"{"tool":"piano_transpose","input":{"semitones":1}}"#.to_vec(),
-    )?;
+    let ended_refused = call_fixed_tool(&mut harness, &stage1_session, &transpose(r#"{"semitones":1}"#))?;
     assert!(matches!(ended_refused, Called::Refused(_)), "ended stage tool must be refused: {ended_refused:?}");
 
     // 4. Re-register on stage_v1 and verify AgentRescoped to General immediately revokes stage tools from Mcp.

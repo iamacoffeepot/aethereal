@@ -21,17 +21,16 @@ use aethereal_files::Files;
 use aethereal_guest_echo as echo;
 use aethereal_library::{Library, LibraryTool, Publish, PublishRecord};
 use aethereal_link::{
-    Down, EngineAnswer, EngineCall, EngineList, EngineListing, EngineTools, EngineToolsConfig, Engines,
-    EnginesSettings, ExitedEngine, Link, LinkSettings, ListEngines, MintFor, Minted, Origin, PlaceModules,
-    PlacedModules, REVISION, Refusal, Spawn, SpawnEngine, SpawnFor, SpawnedEngine, TerminateEngine, Terminated, Token,
-    Trust, Up,
+    Down, EngineCall, EngineList, EngineListing, EngineTools, EngineToolsConfig, Engines, EnginesSettings,
+    ExitedEngine, Link, LinkSettings, ListEngines, MintFor, Minted, Origin, PlaceModules, PlacedModules, REVISION,
+    Refusal, Spawn, SpawnEngine, SpawnFor, SpawnedEngine, TerminateEngine, Terminated, Token, Trust, Up,
 };
 use aethereal_process::{ExitStatus, Processes, ProcessesSettings};
 use aethereal_store::{Binary, CheckIn, CheckedIn, Store, StoreName, StoreSettings, StoredBinary, module_file};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle, Program};
 use aethereal_tcp::Tcp;
-use aethereal_tools::{Call, Called, Caller, Done, Toolbox, Tooling, Tools};
+use aethereal_tools::{Call, Called, Caller, Done, ToolAnswer, Toolbox, Tooling, Tools};
 use std::io::{self, Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -728,7 +727,7 @@ fn published(harness: &mut Harness<Headless>, engine: u32, paths: Vec<FilePath>)
 
         !is_opening
     });
-    let EngineAnswer { output } = output(harness, calling?);
+    let ToolAnswer { output } = output(harness, calling?);
     let read = from_json(&SchemaNodes::of(&PublishRecord::SHAPE), output.as_str(), &mut Budget::new(WALK_BYTES));
     let record = read.ok().and_then(|bytes| from_bytes(&bytes, &mut Budget::new(WALK_BYTES)).ok());
     let Some(record) = record else {

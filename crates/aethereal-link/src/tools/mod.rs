@@ -7,8 +7,8 @@ mod kinds;
 mod tests;
 
 pub use kinds::{
-    DescribeTools, DescribedTools, EngineAnswer, EngineAnswered, EngineCall, EngineDescription, JsonSheet,
-    PlacedModules, SpawnedEngine, ToolSummary, ToolsShown,
+    DescribeTools, DescribedTools, EngineCall, EngineDescription, JsonSheet, PlacedModules, SpawnedEngine, ToolSummary,
+    ToolsShown,
 };
 
 use crate::{
@@ -17,10 +17,12 @@ use crate::{
     SpawnFor, TerminateEngine, Terminated,
 };
 use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Budget, Json, JsonError, Plain, SchemaNodes, Str, json_schema, text, to_bytes, to_json};
+use aethereal_data::{Bound, Budget, Json, JsonError, Plain, SchemaNodes, Str, json_schema, text, to_bytes};
 use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, Placed};
-use aethereal_tools::{Call, Called, Caller, Done, ForwardedCall, Output, ToolSheet, first_sentence, tools};
+use aethereal_tools::{
+    Call, Called, Caller, Done, ForwardedCall, Output, ToolAnswer, ToolSheet, first_sentence, tools,
+};
 use std::collections::BTreeMap;
 
 /// The most bytes one decode of an input, or one walk between JSON and bytes or a schema and JSON Schema, may take.
@@ -637,18 +639,9 @@ fn output_of(
     tool: &str,
     output: &Output,
 ) -> Result<Outcome, Fault> {
-    let (bytes, schema) = match (answered, output) {
-        (Answered::Yes(Called::Output(bytes)), Output::Value(schema) | Output::ValueOrImage(schema)) => (bytes, schema),
+    let bytes = match (answered, output) {
         (Answered::Yes(Called::Image { png, text }), Output::Image | Output::ValueOrImage(_) | Output::JsonOrImage) => {
             return Ok(Outcome::Image { png: turn.read(&png).to_vec(), text });
-        }
-        (Answered::Yes(Called::Output(bytes)), Output::Json | Output::JsonOrImage) => {
-            let text = str::from_utf8(turn.read(&bytes)).map_err(|_| ());
-            let parsed = text.and_then(|text| Json::parse(text, &mut Budget::for_json(text)).map_err(|_| ()));
-            let Ok(output) = parsed else {
-                return Ok(refused(text!("the engine's output of `{tool}` is not JSON")));
-            };
-            return Ok(Outcome::Output(to_bytes(&EngineAnswer { output })?));
         }
         (Answered::Yes(Called::Output(_)), Output::Image) => {
             return Ok(refused(text!("`{tool}` answered a value, and its sheet says an image")));
@@ -656,14 +649,13 @@ fn output_of(
         (Answered::Yes(Called::Image { .. }), Output::Value(_) | Output::Json) => {
             return Ok(refused(text!("`{tool}` answered an image, and its sheet says a value")));
         }
+        (Answered::Yes(Called::Output(bytes)), _) => bytes,
         (Answered::Yes(Called::Refused(why)), _) => return Ok(Outcome::Refused(why)),
         (Answered::No(_), _) => return Ok(refused(text!("the engine went before it answered"))),
     };
-    let budget = &mut Budget::new(WALK_BYTES);
-    let written = to_json(schema, turn.read(&bytes), budget).and_then(|text| Json::parse(text, budget));
-    let Ok(output) = written else {
+    let Some(output) = output.json(turn.read(&bytes), &mut Budget::new(WALK_BYTES)) else {
         return Ok(refused(text!("the engine's output is not of `{tool}`'s output schema")));
     };
 
-    Ok(Outcome::Output(to_bytes(&EngineAnswer { output })?))
+    Ok(Outcome::Output(to_bytes(&ToolAnswer { output })?))
 }
