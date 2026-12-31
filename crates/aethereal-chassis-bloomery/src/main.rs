@@ -47,7 +47,7 @@ mod native {
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildSandboxTool, BuildTools, GitBridge, HostWriteTool, JournalMount, JournalMountSettings,
         MOST_BLOB_BYTES, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools,
-        StorageBridge, StorageBridgeSettings, SwarmDirector, ViewerBridge, ViewerBridgeSettings,
+        StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -245,7 +245,6 @@ mod native {
                 Tools,
             >>()
             .root::<HostWriteTool>()
-            .root::<SwarmDirector>()
             .root_with::<Boot<StudioPins>>(runtime.boot)
             .draws::<(StudioBoard, BootSplash)>()
             .flags(|flags| {

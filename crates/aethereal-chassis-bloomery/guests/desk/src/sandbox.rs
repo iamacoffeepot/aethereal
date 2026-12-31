@@ -12,7 +12,7 @@ use aethereal_bloomery_stage::{
     ProjectId, QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus,
     StageBusCommand, StageControl, StageHubSnapshot, StageId, StageState, StageTabId, StageViewerAction,
     SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
-    WorkerPhase, apply_stage_agent_action, apply_stage_git_action, apply_stage_swarm_action,
+    WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -202,9 +202,6 @@ impl Desk {
             StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
             StageBusCommand::Git(git_action) => {
                 let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
-            }
-            StageBusCommand::Swarm(swarm_action) => {
-                let _ = apply_stage_swarm_action(&mut self.stage_hub.swarm, swarm_action);
             }
             StageBusCommand::SetProjectRoster(changed) => {
                 self.stage_hub.project_roster.retain(|entry| entry.project != changed.project);

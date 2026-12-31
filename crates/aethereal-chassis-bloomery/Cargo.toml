@@ -22,10 +22,6 @@ bundled = [
 name = "bloomery"
 path = "src/main.rs"
 
-[[bin]]
-name = "bloomery-swarm"
-path = "src/bin/swarm.rs"
-
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
 
@@ -54,7 +50,6 @@ aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
 aethereal-bloomery-reactors = { path = "guests/reactors", default-features = false }
 aethereal-bloomery-sandbox = { path = "guests/sandbox" }
 aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
-aethereal-bloomery-swarm = { path = "../aethereal-bloomery-swarm", features = ["manifest"] }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "git-http", "programs", "vault"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }

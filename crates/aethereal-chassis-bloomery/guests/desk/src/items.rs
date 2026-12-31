@@ -69,7 +69,7 @@ impl EffortLevel {
     }
 }
 
-/// Active Center Well lens: Empty Workspace (0 tabs open) or a closable instanced App, Swarm, Review, Agent,
+/// Active Center Well lens: Empty Workspace (0 tabs open) or a closable instanced App, Review, Agent,
 /// History, or File tab (Bloomery ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.stage_lens")]
@@ -81,12 +81,8 @@ pub enum StageLens {
     App,
     /// Closable standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) backed by its own per-tab actor (ADR-0009).
     StageTab(StageTabId),
-    /// Interactive Center Stage Swarm Topology Map (`SwarmStage`).
-    Swarm,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
-    /// Full-width Stage Well Visual Review for a Swarm `TasteFork` or visual Stage Outcome (`DomainReviewCard`).
-    SwarmReview,
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
     Agent { agent_id: AgentId },
     /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.
@@ -131,8 +127,6 @@ pub enum DrawerTab {
     /// Multi-tab project agent chat.
     #[default]
     Chat,
-    /// Multi-stage swarm graph inspector, Stage Outcomes, Board, and Advisor table.
-    Swarm,
     /// Background workers & ready-to-review patches.
     Queue,
     /// Live workspace source tree & file viewer.
@@ -276,8 +270,6 @@ pub struct ProjectSidebarItem {
     pub dot_colour: Colour,
     pub meta: Str,
     pub has_meta: bool,
-    pub swarm_badge: Str,
-    pub has_swarm_badge: bool,
 }
 
 /// One open tab inside the pure Chat Agent Tab Bar.

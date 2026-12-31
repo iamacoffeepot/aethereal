@@ -3,7 +3,6 @@
 //! handling, and invalid payload rejection.
 
 use super::QueueBridge;
-use super::ReviewCardStore;
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::Acp;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
@@ -17,11 +16,6 @@ use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparisonInput, CritiqueVerdict, DomainReviewCard, MetricStatus, ReviewAudioCommand,
     ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, StageBus, StageBusCommand, StageHubSnapshot,
     StageRuntimeFault, SubscribeObserver, VisualComparisonInput,
-};
-use aethereal_bloomery_swarm::{
-    MustFixItem, NodeId, NodeKind, NodePhase, PanelVerdict, QuorumRule, SwarmGraph, SwarmNodeTransitioned,
-    SwarmRunStarted, SwarmVerdictRecorded, Verdict, VerdictKind, aggregate_panel_verdicts, foundry,
-    portrait_autopsy_panel,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_chassis_headless::Headless;
@@ -309,18 +303,6 @@ fn encode_test_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 }
 
 fn build_sample_attach_request(patch_id: u64, before_png: Vec<u8>, after_png: Vec<u8>) -> AttachReviewCard {
-    let critique_spec = portrait_autopsy_panel();
-    let aggregated = aggregate_panel_verdicts(
-        QuorumRule::UnanimousPassOrOverlapRework,
-        &[Verdict {
-            judge_id: Str::from_static("critic-1"),
-            kind: VerdictKind::Pass,
-            summary: Str::from_static("20/20 views pass"),
-            must_fix: Vec::new(),
-            do_not_regress: vec![Str::from_static("Eye socket depth")],
-        }],
-    );
-
     AttachReviewCard {
         patch_id: Some(patch_id),
         branch: Str::empty(),
@@ -356,7 +338,14 @@ fn build_sample_attach_request(patch_id: u64, before_png: Vec<u8>, after_png: Ve
                 budget_limit: Some(300.0),
             },
         ],
-        critiques: vec![ReviewCritique::from_panel_verdict(&critique_spec, &aggregated)],
+        critiques: vec![ReviewCritique {
+            card_id: Str::from_static("portrait-autopsy"),
+            reviewer_role: Str::from_static("Portrait Autopsy Panel"),
+            verdict: CritiqueVerdict::Approve,
+            score_percent: Some(100),
+            summary: Str::from_static("Panel passed (1/1 pass votes)"),
+            findings: vec![Str::from_static("Keep: Eye socket depth")],
+        }],
         audio_ab: Some(AudioComparisonInput {
             label: Str::from_static("Footstep Foley Mix"),
             before_audio: None,
@@ -455,98 +444,6 @@ fn attach_review_card_stages_blobs_persists_across_restart_and_loads_audio() -> 
 }
 
 #[test]
-fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Result<(), Unheard> {
-    let dir = Scratch::new("swarm_auto_attach");
-    let mut harness = boot_harness_on_journal(dir.named("journal"))?;
-    let observer = harness.root::<ReviewObserver>();
-
-    let (head, commit, tree) = seed_patch_artifacts(&mut harness, Seq::ZERO)?;
-    let _patch_id = enqueue_sample_patch(&mut harness, "branch/swarm-character", commit, tree)?;
-
-    // Build a graph whose ExpertGate carries portrait_autopsy_panel() and emit a SwarmVerdictRecorded.
-    let mut graph: SwarmGraph = foundry(Str::from_static("character-portrait"), Vec::new());
-    let gate_id = graph
-        .nodes
-        .iter_mut()
-        .find_map(|node| {
-            if let NodeKind::ExpertGate { card, .. } = &mut node.kind {
-                *card = portrait_autopsy_panel();
-                Some(node.id.clone())
-            } else {
-                None
-            }
-        })
-        .expect("foundry graph includes an ExpertGate");
-    let worker_id = graph
-        .nodes
-        .iter()
-        .find_map(|node| matches!(node.kind, NodeKind::Worker { .. }).then(|| node.id.clone()))
-        .unwrap_or_else(|| NodeId::from_static("worker"));
-
-    let mut swarm_batch = Batch::new();
-    swarm_batch
-        .event(
-            &SwarmRunStarted {
-                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
-                stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
-                goal: Str::from_static("Sculpt hero character portrait"),
-                graph,
-            },
-            Cause::Seed,
-        )
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    swarm_batch
-        .event(
-            &SwarmNodeTransitioned {
-                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
-                node_id: worker_id,
-                phase: NodePhase::Done,
-                branch: Some(aethereal_bloomery_journal::HeadRef::Branch(Str::from_static("swarm-character"))),
-                summary: Str::from_static("Rendered 5-view contact sheet"),
-                metrics: Vec::new(),
-                artifact_digests: Vec::new(),
-            },
-            Cause::Seed,
-        )
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    swarm_batch
-        .event(
-            &SwarmVerdictRecorded {
-                run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
-                gate_id,
-                verdict: PanelVerdict {
-                    kind: VerdictKind::Rework,
-                    pass_votes: 1,
-                    rework_votes: 2,
-                    taste_fork_votes: 0,
-                    must_fix: vec![MustFixItem {
-                        location: Str::from_static("eye:left"),
-                        observable_defect: Str::from_static("Catchlight offset breaks gaze convergence"),
-                        concrete_fix_target: Str::from_static("Align corneal highlight with right eye vector"),
-                    }],
-                    do_not_regress: vec![Str::from_static("Hairline silhouette")],
-                },
-            },
-            Cause::Seed,
-        )
-        .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, head, &swarm_batch)?;
-    harness.settle();
-
-    let snap = harness.state(observer)?.latest.clone();
-    assert_eq!(snap.patches.len(), 1);
-    assert_eq!(snap.patches[0].review_cards.len(), 1);
-    let card = &snap.patches[0].review_cards[0];
-    assert_eq!(card.domain, ReviewDomain::Visual);
-    assert_eq!(card.critiques.len(), 1);
-    assert_eq!(card.critiques[0].reviewer_role.as_str(), "Portrait Autopsy Panel");
-    assert_eq!(card.critiques[0].verdict, CritiqueVerdict::Block);
-    assert_eq!(card.critiques[0].score_percent, Some(33));
-    assert!(card.critiques[0].findings.iter().any(|f| f.as_str().contains("[eye:left]")));
-    Ok(())
-}
-
-#[test]
 fn attach_review_card_refuses_invalid_inputs() -> Result<(), Unheard> {
     let dir = Scratch::new("refuses_invalid");
     let mut harness = boot_harness_on_journal(dir.named("journal"))?;
@@ -603,123 +500,6 @@ fn attach_review_card_refuses_invalid_inputs() -> Result<(), Unheard> {
     assert!(matches!(call_tool_raw::<AttachReviewCard>(&mut harness, &missing_target)?, Called::Refused(_)));
 
     Ok(())
-}
-
-#[test]
-#[allow(clippy::too_many_lines, reason = "end-to-end multi-round Atelier visual review card test")]
-fn atelier_visual_rounds_and_verdict_auto_attach_side_by_side_domain_review_card() {
-    // Catches QueueBridge failing to assemble Oracle reference vs. candidate visual comparisons, metric deltas, and
-    // blind panel CritiqueCard verdicts when folding an Atelier Swarm run.
-    let mut store = ReviewCardStore::default();
-    let ref_digest = aethereal_data::Digest::of(b"oracle-ref-png");
-    let r1_digest = aethereal_data::Digest::of(b"round-1-png");
-    let r2_digest = aethereal_data::Digest::of(b"round-2-png");
-    let run = aethereal_bloomery_journal::SwarmRunId::new(2);
-    let branch = aethereal_bloomery_journal::HeadRef::SwarmWorker { run, lane: Str::from_static("lookdev") };
-    let graph = aethereal_bloomery_swarm::atelier(
-        Str::from_static("assets/hero"),
-        vec![
-            aethereal_bloomery_swarm::OracleRef::pinned(
-                Str::from_static("refs/canon.png"),
-                aethereal_bloomery_journal::ProjectId::new(90),
-                ref_digest,
-            ),
-            aethereal_bloomery_swarm::OracleRef::with_threshold(
-                Str::from_static("Triangles <= 260000"),
-                aethereal_bloomery_swarm::OracleThreshold::max(
-                    Str::from_static("triangles"),
-                    Str::from_static("Triangles"),
-                    Str::from_static("tris"),
-                    260_000_000_000,
-                    Str::from_static("260000"),
-                ),
-            ),
-            aethereal_bloomery_swarm::OracleRef::with_threshold(
-                Str::from_static("Frame Time <= 1.0 millis"),
-                aethereal_bloomery_swarm::OracleThreshold::max(
-                    Str::from_static("frame_millis"),
-                    Str::from_static("Frame Time"),
-                    Str::from_static("millis"),
-                    1_000_000,
-                    Str::from_static("1.0"),
-                ),
-            ),
-        ],
-    );
-    store.record_swarm_run(&SwarmRunStarted {
-        run_id: run,
-        stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(91)),
-        goal: Str::from_static("Hero portrait lookdev"),
-        graph,
-    });
-    store.record_swarm_transition(&SwarmNodeTransitioned {
-        run_id: run,
-        node_id: NodeId::from_static("lookdev-lane"),
-        phase: NodePhase::Done,
-        branch: Some(branch.clone()),
-        summary: Str::from_static("Round 1"),
-        metrics: vec![
-            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                Str::from_static("triangles"),
-                Str::from_static("tris"),
-                Str::from_static("274000"),
-            ),
-            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                Str::from_static("frame_millis"),
-                Str::from_static("millis"),
-                Str::from_static("1.15"),
-            ),
-        ],
-        artifact_digests: vec![r1_digest],
-    });
-    store.record_swarm_transition(&SwarmNodeTransitioned {
-        run_id: run,
-        node_id: NodeId::from_static("lookdev-lane"),
-        phase: NodePhase::Done,
-        branch: Some(branch.clone()),
-        summary: Str::from_static("Round 2"),
-        metrics: vec![
-            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                Str::from_static("triangles"),
-                Str::from_static("tris"),
-                Str::from_static("248000"),
-            ),
-            aethereal_bloomery_swarm::MetricReadout::lower_is_better(
-                Str::from_static("frame_millis"),
-                Str::from_static("millis"),
-                Str::from_static("0.82"),
-            ),
-        ],
-        artifact_digests: vec![r2_digest],
-    });
-
-    let recorded = SwarmVerdictRecorded {
-        run_id: run,
-        gate_id: NodeId::from_static("blind-visual-panel"),
-        verdict: PanelVerdict {
-            kind: VerdictKind::Pass,
-            pass_votes: 3,
-            rework_votes: 0,
-            taste_fork_votes: 0,
-            must_fix: Vec::new(),
-            do_not_regress: vec![Str::from_static("Warm jawline shadow plane")],
-        },
-    };
-    let (resolved_branch, card) = store.record_swarm_verdict(&recorded).expect("visual domain review card");
-    assert_eq!(resolved_branch, branch);
-    assert_eq!(card.domain, ReviewDomain::Visual);
-    assert_eq!(card.comparisons.len(), 1);
-    assert_eq!(card.comparisons[0].before_blob.map(|b| b.digest()), Some(ref_digest));
-    assert_eq!(card.comparisons[0].after_blob.digest(), r2_digest);
-    assert_eq!(card.metrics.len(), 2);
-    assert_eq!(card.metrics[0].before, Some(274_000.0));
-    assert_eq!(card.metrics[0].after, 248_000.0);
-    assert_eq!(card.metrics[0].budget_limit, Some(260_000.0));
-    assert_eq!(card.metrics[0].status(), MetricStatus::Pass);
-    assert_eq!(card.metrics[1].status(), MetricStatus::Pass);
-    assert_eq!(card.critiques.len(), 1);
-    assert_eq!(card.critiques[0].verdict, CritiqueVerdict::Approve);
-    assert!(card.critiques[0].findings.iter().any(|f| f.as_str().contains("Warm jawline shadow plane")));
 }
 
 fn seed_large_diff_fixture(harness: &mut Harness<Headless>) -> Result<(Ref<Commit>, Ref<Tree>), Unheard> {

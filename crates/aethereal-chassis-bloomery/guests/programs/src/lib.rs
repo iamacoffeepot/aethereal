@@ -3,7 +3,7 @@
 //!   `submit_patch`, `inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, and
 //!   `describe_sabi_base`, which lists the crates packed for guests.
 //! - `Main` orchestrator tools (+3): `manage_board`, `manage_agents`, and `manage_git_links`.
-//! - Plus swarm-fenced internal programs and shared host tool specs.
+//! - Plus shared host tool specs.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -28,7 +28,6 @@ mod sandbox;
 mod search;
 mod steer;
 mod submit;
-mod swarm;
 
 pub use aethereal_bloomery_views::{
     BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,
@@ -72,13 +71,6 @@ pub use submit::{
     ApplyTreeEdits, AttentionDischargeInput, EnqueuePatch, FilePatch, PatchEnqueued, PatchSubmitted, SubmitMode,
     SubmitPatch, SubmitPatchOutput, SubmitPatchProgram, TreeEditsApplied,
 };
-pub use swarm::{
-    ReadArtifactImage, ReadArtifactImageOutput, ReadArtifactImageProgram, SwarmBoardAck, SwarmBoardSlice,
-    SwarmPostBoard, SwarmPostBoardProgram, SwarmProposeSuggestion, SwarmProposeSuggestionProgram, SwarmPublishReport,
-    SwarmPublishReportProgram, SwarmReadBoard, SwarmReadBoardProgram, SwarmReportAck, SwarmRequestArtifact,
-    SwarmRequestArtifactAck, SwarmRequestArtifactProgram, SwarmSubmissionAck, SwarmSubmitArtifact,
-    SwarmSubmitArtifactProgram, SwarmSubmitVerdict, SwarmSubmitVerdictProgram, SwarmSuggestionAck, SwarmVerdictAck,
-};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
@@ -104,13 +96,5 @@ aethereal_bloomery_program::bundle!(
     CommitWorkspaceProgram,
     OpenBuildUiSandboxProgram,
     InspectUiSandboxProgram,
-    CaptureUiSandboxProgram,
-    SwarmReadBoardProgram,
-    SwarmPostBoardProgram,
-    SwarmSubmitArtifactProgram,
-    SwarmSubmitVerdictProgram,
-    SwarmProposeSuggestionProgram,
-    SwarmPublishReportProgram,
-    SwarmRequestArtifactProgram,
-    ReadArtifactImageProgram
+    CaptureUiSandboxProgram
 );

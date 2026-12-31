@@ -807,11 +807,11 @@ impl Desk {
         self.files_panel_mode = mode;
         match mode {
             FilesPanelMode::Tree => {
-                self.drawer_cache.swarm.file_diff_vs_main = false;
+                self.drawer_cache.file_diff.file_diff_vs_main = false;
                 self.refresh_file_tree_cache();
             }
             FilesPanelMode::Search => {
-                self.drawer_cache.swarm.file_diff_vs_main = false;
+                self.drawer_cache.file_diff.file_diff_vs_main = false;
                 if !self.project_search_query.as_str().trim().is_empty()
                     && !self.drawer_cache.project_search.in_flight
                     && self.drawer_cache.project_search.rows.is_empty()
@@ -820,8 +820,8 @@ impl Desk {
                 }
             }
             FilesPanelMode::Changed => {
-                self.drawer_cache.swarm.file_diff_vs_main = self.file_can_diff_vs_main();
-                if self.file_can_diff_vs_main() && self.drawer_cache.swarm.file_branch_diff.is_none() {
+                self.drawer_cache.file_diff.file_diff_vs_main = self.file_can_diff_vs_main();
+                if self.file_can_diff_vs_main() && self.drawer_cache.file_diff.file_branch_diff.is_none() {
                     self.request_branch_diff(turn)?;
                 }
             }
@@ -1250,7 +1250,7 @@ impl Desk {
         if !self.file_can_diff_vs_main() {
             return true;
         }
-        self.drawer_cache.swarm.file_branch_diff.as_ref().is_some_and(|diff| diff.files.is_empty())
+        self.drawer_cache.file_diff.file_branch_diff.as_ref().is_some_and(|diff| diff.files.is_empty())
     }
 
     /// Quiet empty-state message shown in `Changed` mode when on `engine/main` or when a branch has zero diffs.
@@ -1399,48 +1399,18 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn is_swarm_review_active(&self) -> bool {
-        self.active_lens == StageLens::SwarmReview && self.drawer_cache.domain_review.swarm_review.is_some()
-    }
-
-    #[must_use]
     pub fn is_patch_review_active(&self) -> bool {
-        !self.is_swarm_review_active()
-    }
-
-    #[must_use]
-    pub fn is_swarm_review_fork_open(&self) -> bool {
-        self.is_swarm_review_active()
-            && self.drawer_cache.domain_review.swarm_review.as_ref().is_some_and(|rev| rev.fork_id.is_some())
-    }
-
-    #[must_use]
-    pub fn swarm_review_approve_label(&self) -> Str {
-        self.drawer_cache
-            .domain_review
-            .swarm_review
-            .as_ref()
-            .map_or_else(|| Str::from_static("Approve & Advance"), |rev| rev.approve_label.clone())
-    }
-
-    #[must_use]
-    pub fn swarm_review_rework_label(&self) -> Str {
-        self.drawer_cache
-            .domain_review
-            .swarm_review
-            .as_ref()
-            .map_or_else(|| Str::from_static("Request Changes"), |rev| rev.rework_label.clone())
+        self.open_review_patch().is_some()
     }
 
     #[must_use]
     pub fn has_open_review_tab(&self) -> bool {
-        self.open_review_patch().is_some() || self.drawer_cache.domain_review.swarm_review.is_some()
+        self.open_review_patch().is_some()
     }
 
     #[must_use]
     pub fn is_review_lens_active(&self) -> bool {
         matches!(self.active_lens, StageLens::Review { patch_id, .. } if self.open_review.is_patch(patch_id))
-            || self.is_swarm_review_active()
     }
 
     #[must_use]
@@ -1455,16 +1425,11 @@ impl Desk {
 
     #[must_use]
     pub fn show_review_diff_surface(&self) -> bool {
-        self.is_review_diff_mode() || self.is_swarm_review_active()
+        self.is_review_diff_mode()
     }
 
     #[must_use]
     pub fn review_tab_label(&self) -> Str {
-        if let Some(swarm_review) = &self.drawer_cache.domain_review.swarm_review {
-            if self.active_lens == StageLens::SwarmReview || self.open_review_patch().is_none() {
-                return text!("Review: {}", swarm_review.title.as_str());
-            }
-        }
         let Some(patch) = self.open_review_patch() else {
             return Str::empty();
         };
@@ -1507,14 +1472,6 @@ impl Desk {
 
     #[must_use]
     pub fn review_branch_and_files(&self) -> Str {
-        if self.is_swarm_review_active() {
-            return self
-                .drawer_cache
-                .domain_review
-                .swarm_review
-                .as_ref()
-                .map_or_else(Str::empty, |rev| rev.subtitle.clone());
-        }
         let Some(patch) = self.open_review_patch() else {
             return Str::empty();
         };
@@ -1527,22 +1484,11 @@ impl Desk {
 
     #[must_use]
     pub fn review_patch_title(&self) -> Str {
-        if self.is_swarm_review_active() {
-            return self
-                .drawer_cache
-                .domain_review
-                .swarm_review
-                .as_ref()
-                .map_or_else(Str::empty, |rev| rev.title.clone());
-        }
         self.open_review_patch().map_or_else(Str::empty, |patch| patch.title.clone())
     }
 
     #[must_use]
     pub fn review_patch_clean(&self) -> bool {
-        if self.is_swarm_review_active() {
-            return !self.is_swarm_review_fork_open();
-        }
         self.open_review_patch().is_some_and(|patch| patch.merge_status == MergeStatus::Clean)
     }
 
@@ -1619,14 +1565,6 @@ impl Desk {
 
     #[must_use]
     pub fn review_merge_badge_label(&self) -> Str {
-        if self.is_swarm_review_active() {
-            return self
-                .drawer_cache
-                .domain_review
-                .swarm_review
-                .as_ref()
-                .map_or_else(|| Str::from_static("Visual"), |rev| rev.badge_label.clone());
-        }
         if self.review_patch_clean() {
             Str::from_static("Clean")
         } else {
