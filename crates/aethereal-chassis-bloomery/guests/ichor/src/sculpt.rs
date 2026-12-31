@@ -5,10 +5,9 @@ use crate::state::{
     build_sculpt_preview_character, format_pin_uv, mood_label, stage_fault, studio_palette, viewport_key_path,
 };
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
-use aethereal_bloomery_stage::{OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetRef, stage};
-use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, unframe_kind};
+use aethereal_bloomery_stage::{OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetKind, stage};
+use aethereal_data::{Bound, Budget, FilePath, Plain, Str, from_bytes, text, unframe_kind};
+use aethereal_files::{FileRead, Files, ReadFile};
 use aethereal_ichor_mesh::{BakerConfig, Sculpt, SculptContents};
 use aethereal_ichor_render::{
     BakerSource, Enter, Entered, Grounded, Look, Output, Replace, Replaced, Stage as IchorStage, StageConfig,
@@ -26,7 +25,7 @@ use aethereal_render::pass::Interface;
 use aethereal_render::texture::TextureFormat;
 use aethereal_ui::prelude::*;
 
-/// Ask context tracking an in-flight sculpt blob read from `Journal`.
+/// Ask context tracking an in-flight sculpt file read from [`Files`].
 #[derive(Debug, Clone, Copy, Plain)]
 #[kind(name = "bloomery.ichor.sculpt_read")]
 pub struct SculptReadCtx {
@@ -51,7 +50,7 @@ struct SculptMeta {
     first_piece: Str,
 }
 
-/// Interactive 3D viewer for Ichor sculpt blobs (`ichor.mesh.sculpt_contents`).
+/// Interactive 3D viewer for Ichor sculpt files (`ichor.mesh.sculpt_contents`).
 #[derive(Bound, Portability, Upgrades)]
 #[kind(name = "bloomery.ichor.sculpt_viewer")]
 pub struct SculptViewer {
@@ -67,7 +66,7 @@ pub struct SculptViewer {
     dark: bool,
     entity_entered: bool,
     generation: u64,
-    current_path: Option<TreePath>,
+    current_path: Option<FilePath>,
     meta: SculptMeta,
     rect: Option<StageRect>,
 }
@@ -136,7 +135,7 @@ impl SculptViewer {
     parent = Anywhere,
     key = u64,
     with(aethereal_ui::screen),
-    depends(Journal),
+    depends(Files),
     spawns(IchorStage)
 )]
 impl SculptViewer {
@@ -214,7 +213,7 @@ impl SculptViewer {
     #[stage]
     fn on_open(&mut self, open: OpenTarget, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.generation = self.generation.saturating_add(1);
-        self.current_path = Some(open.path);
+        self.current_path = Some(open.path.clone());
         self.viewport.state_mut().set_asset(AssetStatus::Loading);
 
         if let Some(saved_bytes) = open.saved_state {
@@ -227,14 +226,14 @@ impl SculptViewer {
             }
         }
 
-        let ViewerTargetRef::Blob(blob_ref) = open.target else {
+        if open.kind != ViewerTargetKind::File {
             self.viewport
                 .state_mut()
-                .set_asset(AssetStatus::Error { detail: Str::from_static("Sculpt viewer expects a sculpt file blob") });
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Sculpt viewer expects a sculpt file") });
             return Ok(());
-        };
-        turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: blob_ref.digest() }, &SculptReadCtx { generation: self.generation })?;
+        }
+        let read = ReadFile { mount: open.mount, path: open.path };
+        turn.to(path::<Files>(())).ask(&read, &SculptReadCtx { generation: self.generation })?;
         Ok(())
     }
 
@@ -276,26 +275,21 @@ impl SculptViewer {
     }
 
     #[answer]
-    fn on_artifact_read(
+    fn on_file_read(
         &mut self,
-        (answered, ctx): (Answered<ArtifactRead>, SculptReadCtx),
+        (answered, ctx): (Answered<FileRead>, SculptReadCtx),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if ctx.generation != self.generation {
             return Ok(());
         }
-        let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-            self.viewport.state_mut().set_asset(AssetStatus::Error { detail: Str::from_static("Sculpt blob missing") });
-            return Ok(());
-        };
-        let raw = turn.read(&payload).to_vec();
-        let mut budget = Budget::new(32 * 1024 * 1024);
-        let Ok(Blob(bytes)) = from_bytes::<Blob>(&raw, &mut budget) else {
+        let Answered::Yes(FileRead::Read { bytes }) = answered else {
             self.viewport
                 .state_mut()
-                .set_asset(AssetStatus::Error { detail: Str::from_static("Unreadable sculpt blob") });
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Sculpt file could not be read") });
             return Ok(());
         };
+        let bytes = turn.read(&bytes).to_vec();
 
         // Support both raw `.sculpt` mesh files (`Sculpt::to_file`) and ADR-0063 framed `SculptContents` headers.
         if let Ok(sculpt) = Sculpt::from_file(&bytes) {

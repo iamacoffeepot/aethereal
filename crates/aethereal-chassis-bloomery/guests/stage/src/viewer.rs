@@ -8,9 +8,10 @@
 
 use crate::{PublishStageState, StageAction, StageActor, StageControl, StageManifest, StageRect};
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
-use aethereal_bloomery_journal::{Blob, HeadRef, ProjectId, Ref, StageId};
-use aethereal_bloomery_tree::{Tree, TreePath};
-use aethereal_data::{ActorPath, Bound, KeyName, KindKey, KindName, Plain, Str};
+use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
+use aethereal_bloomery_tree::TreePath;
+use aethereal_data::{ActorPath, Bound, FilePath, KeyName, KindKey, KindName, Plain, Str};
+use aethereal_files::Mount;
 use aethereal_math::Vec2;
 use aethereal_ui::PinName;
 use core::fmt;
@@ -329,21 +330,27 @@ pub struct ViewerSpec {
     pub origin: ViewerOrigin,
 }
 
-/// Whether the opened target is a single file [`Blob`] or a bundle directory [`Tree`].
+/// Whether the opened target is one file or a bundle directory of its mount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.viewer.target_ref")]
-pub enum ViewerTargetRef {
-    Blob(Ref<Blob>),
-    Tree(Ref<Tree>),
+#[kind(name = "bloomery.viewer.target_kind")]
+pub enum ViewerTargetKind {
+    /// One file, read with a [`ReadFile`](aethereal_files::ReadFile).
+    File,
+    /// A directory, whose files are listed with a [`ListEntries`](aethereal_files::ListEntries).
+    Directory,
 }
 
-/// Sent by host `ViewerBridge` when opening a file/bundle or when its branch commits a new tree.
+/// Sent by host `ViewerBridge` when opening a file/bundle, and again each time its branch moves, so the viewer reads
+/// the target anew. It names where the target is and carries none of its contents, so a viewer reads any mount
+/// [`Files`](aethereal_files::Files) serves.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer.open_target")]
 pub struct OpenTarget {
-    pub head: HeadRef,
-    pub path: TreePath,
-    pub target: ViewerTargetRef,
+    /// The mount the target is in.
+    pub mount: Mount,
+    /// Where it is in the mount.
+    pub path: FilePath,
+    pub kind: ViewerTargetKind,
     /// Optional studio-local saved state blob (`ADR-0042` handle) for `(project, path, viewer_kind)`.
     pub saved_state: Option<Bytes>,
 }
@@ -448,7 +455,8 @@ pub struct SubscribeViewer {
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer.save_state")]
 pub struct SaveViewerState {
-    pub path: TreePath,
+    /// The [`OpenTarget::path`] the state is of.
+    pub path: FilePath,
     /// Studio-local viewer state payload (`ADR-0042` handle, capped at [`MAX_VIEWER_STATE_BYTES`]).
     pub state: Bytes,
 }
@@ -688,7 +696,7 @@ mod tests {
     use super::*;
     use aethereal_bloomery_journal::{HeadRef, ProjectId};
     use aethereal_bloomery_tree::TreePath;
-    use aethereal_data::{Budget, Digest, from_bytes, to_bytes};
+    use aethereal_data::{Budget, from_bytes, to_bytes};
 
     #[test]
     fn file_extension_parse_normalizes_and_rejects_invalid_inputs() {
@@ -756,13 +764,6 @@ mod tests {
     #[test]
     fn viewer_protocol_types_round_trip_through_plain_codec() {
         // Catches missing `Plain` wire coverage or schema drift on ADR-0007 viewer protocol structs and enums.
-        let target =
-            ViewerTargetRef::Blob(crate::blob_ref_from_digest(Digest::of(b"sculpt-bytes")).expect("valid blob ref"));
-        let encoded_target = to_bytes(&target).expect("encode ViewerTargetRef");
-        let decoded_target: ViewerTargetRef =
-            from_bytes(&encoded_target, &mut Budget::new(4096)).expect("decode ViewerTargetRef");
-        assert_eq!(decoded_target, target);
-
         let action = StageViewerAction::OpenFile {
             pane: PaneId::PRIMARY,
             stage: StageId::Project(ProjectId::new(2)),
