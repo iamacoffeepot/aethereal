@@ -599,11 +599,21 @@ fn tools(harness: &mut Harness<Headless>) -> ProtocolRef<Tooling> {
     tools.protocol()
 }
 
-/// What the hub's tools answer a call of `tool` with `input`.
+/// What the hub's tools answer the owner's call of `tool` with `input`.
 fn called<T: Plain>(harness: &mut Harness<Headless>, tool: &str, input: &T) -> Result<Answered<Called>, Unheard> {
+    called_by(harness, Caller::Owner, tool, input)
+}
+
+/// What the hub's tools answer `caller`'s call of `tool` with `input`.
+fn called_by<T: Plain>(
+    harness: &mut Harness<Headless>,
+    caller: Caller,
+    tool: &str,
+    input: &T,
+) -> Result<Answered<Called>, Unheard> {
     let worker = tools(harness);
     let input = harness.put(bytes_of(input))?;
-    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller: Caller::Owner })?;
+    let asked = harness.ask(worker, &Call { tool: Str::copy_str(tool), input, caller })?;
 
     harness.answer(asked)
 }
@@ -631,20 +641,23 @@ fn refuses(called: &Answered<Called>, says: &str) -> bool {
 #[test]
 fn spawn_engine_answers_the_linked_engine_and_terminate_engine_answers_done_or_refuses() -> Result<(), Unheard> {
     // Catches the tools asking `Engines` nothing or something else, a linked spawn's id lost or answered as a refusal,
-    // a failed spawn answered as an output or with a reason that does not say how it failed, and a termination of no
-    // engine answered as done.
+    // a failed spawn answered as an output or with a reason that does not say how it failed, a termination of no
+    // engine answered as done, and a session's spawn asked of `Engines` as the owner's, whose engine would be trusted
+    // (ADR-0057).
     let dir = Dir::new("tools");
     let (mut harness, _, _) = hub(&dir, 60_000)?;
     let Ok(missing) = StoreName::parse("never-checked-in") else {
         panic!("the name conforms");
     };
 
-    let linking = called(
+    let linking = called_by(
         &mut harness,
+        Caller::Session { session: 4 },
         "spawn_engine",
         &SpawnEngine { binary: spawnee(), args: Some(args(Behaviour::Links, &dir)) },
     )?;
     let linked: SpawnedEngine = output(&mut harness, linking);
+    let trusts: Vec<Trust> = listed(&mut harness)?.engines.iter().map(|listed| listed.trust).collect();
     let not_stored = called(&mut harness, "spawn_engine", &SpawnEngine { binary: Binary::Named(missing), args: None })?;
     let exited = called(
         &mut harness,
@@ -656,6 +669,7 @@ fn spawn_engine_answers_the_linked_engine_and_terminate_engine_answers_done_or_r
     let done: Done = output(&mut harness, terminating);
 
     assert_eq!(linked, SpawnedEngine { engine: 0 });
+    assert_eq!(trusts, vec![Trust::Untrusted { session: 4 }]);
     assert!(refuses(&not_stored, "no binary"), "{not_stored:?}");
     assert!(refuses(&exited, "with code 3"), "{exited:?}");
     assert!(refuses(&exited, GAVE_UP), "{exited:?}");

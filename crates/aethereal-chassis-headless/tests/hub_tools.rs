@@ -3,28 +3,29 @@
 //! on a thread of its own where it waits on the hub, or by a real `Link` started with what `mint_token` answers.
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
-use aethereal_actor::{Answered, Fault, ProtocolRef, actor};
+use aethereal_actor::{Answered, Beginning, Fault, ProtocolRef, actor};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    Bound, Budget, Json, Plain, Schema, SchemaNodes, Str, from_bytes, json_schema, text, to_bytes, to_json,
+    Bound, Budget, Digest, Json, Plain, Schema, SchemaNodes, Str, fixed, from_bytes, json_schema, text, to_bytes,
+    to_json,
 };
 use aethereal_link::{
     DescribeTools, DescribedTools, Down, Engine, EngineAnswer, EngineCall, EngineDescription, EngineList,
     EngineListing, EngineTools, Engines, EnginesSettings, GrantEngine, JsonSheet, Link, LinkSettings, ListEngines,
-    MintFor, MintToken, Minted, Origin, Outcome, REVISION, RevokeEngine, TerminateEngine, Token, ToolSummary,
-    ToolsShown, Trust, Up, Within,
+    MintFor, MintToken, Minted, Origin, Outcome, PlaceModules, REVISION, RevokeEngine, SpawnEngine, TerminateEngine,
+    Token, ToolSummary, ToolsShown, Trust, Up, Within,
 };
 use aethereal_process::Processes;
-use aethereal_store::{Store, StoreSettings};
+use aethereal_store::{Binary, Store, StoreSettings};
 use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{
-    Call, Called, Caller, Holder, Offer, Offered, Output, Table, ToolInput, ToolSheet, Toolbox, ToolboxConfig, Tooling,
-    Tools, Withdraw,
+    Call, Called, Caller, Holder, Offer, Offered, Output, Table, Tool, ToolInput, ToolScope, ToolSheet, Toolbox,
+    ToolboxConfig, Tooling, Tools, Withdraw,
 };
 use std::io::{Read as _, Write as _};
 use std::iter;
@@ -83,6 +84,25 @@ impl Stand {
         self.table.withdraw(&withdraw.tool, withdraw.worker);
 
         Ok(())
+    }
+}
+
+/// What [`Scoper`] is made from: nothing.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.scoper_config")]
+struct ScoperConfig;
+
+/// Mints a scope, as only an actor may.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.test.scoper")]
+struct Scoper {
+    scope: ToolScope,
+}
+
+#[actor]
+impl Scoper {
+    fn begin(_: ScoperConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { scope: ToolScope::beginning(turn, fixed!("run")) })
     }
 }
 
@@ -806,6 +826,63 @@ fn grant_engine_lets_a_session_drive_a_trusted_engine_with_its_caller_until_revo
     let after_revoke =
         ask_by(&mut harness, worker, session_five, "describe_engine", &DescribeTools { engine: 0, show: None })?;
     assert!(refuses(&harness.answer(after_revoke)?, "not one this session started or was granted"));
+
+    Ok(())
+}
+
+#[test]
+fn a_scoped_caller_is_refused_every_tool() -> Result<(), Unheard> {
+    // Catches one of the tools left open to a caller that is neither the owner nor a session, such as an agent a stack
+    // placed in a scope, which could then list, start, or drive the hub's engines (ADR-0057).
+    let dir = Dir::new("scoped");
+    let (mut harness, _, worker) = hub(&dir)?;
+    harness.add_root::<Scoper>(&(), ScoperConfig)?;
+    let scoper = harness.root::<Scoper>();
+    let caller = Caller::Scoped { scope: harness.state(scoper)?.scope };
+    let say = call_say(json_of(&Say { text: String::from("hello") }));
+    let spawn = SpawnEngine { binary: Binary::Hash(Digest::from_bytes([0; 32])), args: None };
+    let calls = [
+        ("list_engines", bytes_of(&ListEngines)),
+        ("describe_engine", bytes_of(&sheets_of(0, &["say"]))),
+        ("call_tool", bytes_of(&say)),
+        ("mint_token", bytes_of(&MintToken)),
+        ("spawn_engine", bytes_of(&spawn)),
+        ("place_modules", bytes_of(&PlaceModules { engine: 0, modules: Vec::new() })),
+        ("terminate_engine", bytes_of(&TerminateEngine { engine: 0 })),
+        ("grant_engine", bytes_of(&GrantEngine { engine: 0, session: 5 })),
+        ("revoke_engine", bytes_of(&RevokeEngine { engine: 0, session: 5 })),
+    ];
+    let offered: Vec<Str> = EngineTools::sheets().into_iter().map(|sheet| sheet.name).collect();
+    assert_eq!(offered, calls.each_ref().map(|(tool, _)| *tool), "every tool is called");
+
+    for (tool, input) in calls {
+        let input = harness.put(input)?;
+        let asked = harness.ask(worker, &Call { tool: Str::from_static(tool), input, caller })?;
+        let answered = harness.answer(asked)?;
+        assert!(refuses(&answered, "only by the owner and its sessions"), "`{tool}`: {answered:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_call_larger_than_the_engine_reads_in_one_piece_leaves_the_tools_running() -> Result<(), Unheard> {
+    // Catches what a caller wrote kept in the context of an ask, which is read back within the engine's `read_limit`: a
+    // context past it fails the turn, which ends the tools, so one large call would take them from every caller.
+    let dir = Dir::new("large_call");
+    let (mut harness, port, worker) = hub(&dir)?;
+    let _stream = linked_engine(&mut harness, port, vec![sheet()]);
+    let call = call_say(json_of(&Say { text: "a".repeat(2 * MOST_BYTES as usize) }));
+
+    let asked = ask_by(&mut harness, worker, Caller::Session { session: 5 }, "call_tool", &call)?;
+    let by_session = harness.answer(asked)?;
+    assert!(refuses(&by_session, "not one this session started or was granted"), "{by_session:?}");
+    let by_owner = called(&mut harness, worker, "call_tool", &call)?;
+    assert!(matches!(by_owner, Answered::Yes(Called::Refused(_))), "{by_owner:?}");
+
+    let listing = called(&mut harness, worker, "list_engines", &ListEngines)?;
+    let list: EngineList = output(&mut harness, listing);
+    assert_eq!(list.engines.len(), 1);
 
     Ok(())
 }
