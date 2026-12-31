@@ -739,6 +739,7 @@ impl Renderer {
             Owned::Unknown => turn.log(Level::Warn, format_args!("{release:?} was not released: no such thing")),
         }
         self.untell_gone(turn)?;
+        self.refuse_gone_pending_targets(turn)?;
 
         self.tell_unjoined(turn)
     }

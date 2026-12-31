@@ -1,7 +1,9 @@
 //! A frame as the renderer walks it at each `Render`: its description, what each pass does, made, with the shape of
-//! each pass that draws and what it reads, and its targets made at the sizes their scales make of its end's.
+//! each pass that draws and what it reads, and its targets made at the sizes their scales make of its end's, with
+//! transient physical slot aliasing and precomputed store operations (ADR-0025, ADR-0048).
 
 use super::groups::Groups;
+use super::plan::{FramePlan, SlotSpec, TargetBinding};
 use super::read_layout;
 use crate::effect::Read;
 use crate::frame::{
@@ -10,27 +12,27 @@ use crate::frame::{
 };
 use crate::host::check::frame::EndFormat;
 use crate::host::check::placement::Fits;
+use crate::host::check::stats;
 use crate::pass::PassName;
 use crate::placement::Resource;
-use aethereal_data::Str;
-
-use crate::host::check::stats;
 use crate::shape::{ColourFormat, Samples, Shape};
-
+use aethereal_data::Str;
 use aethereal_window::WindowId;
 
 /// A frame, checked and made: what it does, where it ends, what each pass does with what it was made with, the
-/// textures and the storage its effects bind, and its targets, each of the size its scale makes of its end's as it was
-/// last drawn, `size`, with their bytes, counted as they are made (ADR-0053).
+/// textures and the storage its effects bind, and its deduplicated physical targets, each of the size its scale makes
+/// of its end's as it was last drawn, `size`, with their bytes, counted as they are made (ADR-0025, ADR-0053).
 pub(super) struct Walk {
     create: CreateFrame,
     end: End,
+    plan: FramePlan,
     steps: Vec<Step>,
     binds: Vec<u64>,
     stored: Vec<(PassName, u64)>,
     textures_3d: Vec<(PassName, u64)>,
     uniforms: Vec<u64>,
-    targets: Vec<Image>,
+    slots: Vec<wgpu::TextureView>,
+    transient_saves_memory: bool,
     targets_bytes: u64,
     size: Size,
     dirty: bool,
@@ -45,45 +47,46 @@ enum Pace {
     Paused,
 }
 
-/// One target of a frame, made: one texture, which a pass draws into and a later pass reads, or for a target of
-/// floats of four samples, the four a pass draws into and the one each pass that draws into it resolves them into as
-/// it ends, which a later pass reads (ADR-0025). A depth of four samples is one texture, never read.
-pub(super) enum Image {
-    Single(wgpu::TextureView),
-    Resolved { samples: wgpu::TextureView, resolved: wgpu::TextureView },
+/// One logical target of a frame resolved to its physical texture views: what a pass draws into, what a 4x colour pass
+/// resolves into, and what later passes or readbacks read.
+#[derive(Clone, Copy)]
+pub struct TargetRef<'a> {
+    drawn: &'a wgpu::TextureView,
+    resolved: Option<&'a wgpu::TextureView>,
+    read: &'a wgpu::TextureView,
 }
 
-impl Image {
+impl<'a> TargetRef<'a> {
     /// What a pass draws into, or tests and writes as its depth.
-    pub const fn drawn(&self) -> &wgpu::TextureView {
-        match self {
-            Self::Single(view) | Self::Resolved { samples: view, .. } => view,
-        }
+    pub const fn drawn(&self) -> &'a wgpu::TextureView {
+        self.drawn
     }
 
     /// What a pass that draws into it resolves its samples into as it ends: none for one texture.
-    pub const fn resolved(&self) -> Option<&wgpu::TextureView> {
-        match self {
-            Self::Single(_) => None,
-            Self::Resolved { resolved, .. } => Some(resolved),
-        }
+    pub const fn resolved(&self) -> Option<&'a wgpu::TextureView> {
+        self.resolved
     }
 
     /// What a later pass reads: the one texture, or the samples resolved.
-    pub const fn read(&self) -> &wgpu::TextureView {
-        match self {
-            Self::Single(view) | Self::Resolved { resolved: view, .. } => view,
-        }
+    pub const fn read(&self) -> &'a wgpu::TextureView {
+        self.read
     }
+}
 
-    /// The bytes of its textures, the samples and what they resolve into alike (ADR-0053).
-    pub fn bytes(&self) -> u64 {
-        match self {
-            Self::Single(view) => stats::texture_bytes(view.texture()),
-            Self::Resolved { samples, resolved } => {
-                stats::texture_bytes(samples.texture()) + stats::texture_bytes(resolved.texture())
-            }
-        }
+/// Borrowed physical texture slots and logical-to-physical bindings for building pass read bind groups.
+#[derive(Clone, Copy)]
+pub struct TargetViews<'a> {
+    slots: &'a [wgpu::TextureView],
+    targets: &'a [TargetBinding],
+}
+
+impl<'a> TargetViews<'a> {
+    /// The texture view bound when a pass reads logical target `at`.
+    fn read(self, at: u32) -> &'a wgpu::TextureView {
+        let binding = self.targets[at as usize];
+        let slot = binding.read_slot.unwrap_or(binding.drawn_slot);
+
+        &self.slots[slot.0]
     }
 }
 
@@ -106,7 +109,16 @@ pub(super) enum TargetEnd<'a> {
 pub(super) enum Step {
     /// The placements that join it draw into `into`, using depth as `depth` says, each with a program made against
     /// `fits`, binding the targets it reads in `read`, bound at group 0 when it reads any.
-    Draw { into: Vec<Attachment>, depth: DepthUse, fits: Fits, read: ReadGroup, picking: PassPicking, label: Str },
+    Draw {
+        into: Vec<Attachment>,
+        colour_stores: Vec<wgpu::StoreOp>,
+        depth: DepthUse,
+        depth_store: wgpu::StoreOp,
+        fits: Fits,
+        read: ReadGroup,
+        picking: PassPicking,
+        label: Str,
+    },
     /// An effect drawn over the whole of its target.
     Effect { effect: Effected, shape: Shape },
     /// The dispatches that join it run, each of a compute program that reads the targets it reads as `reads` says,
@@ -137,7 +149,7 @@ impl ReadGroup {
     /// reads each, in order, and the group they are bound in of `targets`, to the stage `visibility` names.
     fn of(
         device: &wgpu::Device,
-        (create, targets): (&CreateFrame, &[Image]),
+        (create, targets): (&CreateFrame, TargetViews<'_>),
         reads: &[Target],
         visibility: wgpu::ShaderStages,
     ) -> (Vec<Read>, Self) {
@@ -149,7 +161,12 @@ impl ReadGroup {
     }
 
     /// The targets at `reads` of `targets`, bound in order through `layout`.
-    pub fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout, reads: Vec<u32>, targets: &[Image]) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: wgpu::BindGroupLayout,
+        reads: Vec<u32>,
+        targets: TargetViews<'_>,
+    ) -> Self {
         let group = read_group(device, &layout, &reads, targets);
 
         Self { reads, layout, group }
@@ -157,12 +174,12 @@ impl ReadGroup {
 }
 
 /// What an effect pass is made from as the frame is made: what it does, whether an earlier pass wrote what it draws
-/// into, and the frame's targets.
+/// into, and the frame's target views.
 #[derive(Clone, Copy)]
 pub(super) struct Making<'a> {
     pub does: &'a Does,
     pub written: bool,
-    pub targets: &'a [Image],
+    pub targets: TargetViews<'a>,
 }
 
 impl Walk {
@@ -180,14 +197,18 @@ impl Walk {
             End::Window(_) => create.interfaced(),
             End::Texture { .. } | End::Compute => create,
         };
-        let targets = made(device, &create.targets, size);
+        let plan = FramePlan::of(&create);
+        let transient_saves_memory = device.adapter_info().transient_saves_memory == Some(true);
+        let slots = made(device, &plan.slots, size);
+        let views = TargetViews { slots: &slots, targets: &plan.targets };
         let mut written: Vec<Target> = Vec::new();
         let mut steps = Vec::with_capacity(create.passes.len());
         for (pass, at) in create.passes.iter().zip(0..) {
+            let pass_ops = &plan.passes[at as usize];
             let step = match &pass.does {
                 Does::Draw { into, depth, reads } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
+                    let (kinds, read) = ReadGroup::of(device, (&create, views), reads, wgpu::ShaderStages::FRAGMENT);
                     let fits = Fits { shape: create.draw_shape(into, *depth, format), reads: kinds };
                     let all_uint = !into.is_empty()
                         && into.iter().all(|attachment| {
@@ -201,15 +222,26 @@ impl Walk {
                     } else {
                         pass.picking
                     };
-                    Step::Draw { into: into.clone(), depth: *depth, fits, read, picking, label: pass.label.clone() }
+                    Step::Draw {
+                        into: into.clone(),
+                        colour_stores: pass_ops.colour_stores.clone(),
+                        depth: *depth,
+                        depth_store: pass_ops.depth_store,
+                        fits,
+                        read,
+                        picking,
+                        label: pass.label.clone(),
+                    }
                 }
                 Does::Depth { depth, reads } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
+                    let (kinds, read) = ReadGroup::of(device, (&create, views), reads, wgpu::ShaderStages::FRAGMENT);
                     let fits = Fits { shape: create.depth_only_shape(*depth, format), reads: kinds };
                     Step::Draw {
                         into: Vec::new(),
+                        colour_stores: Vec::new(),
                         depth: *depth,
+                        depth_store: pass_ops.depth_store,
                         fits,
                         read,
                         picking: PassPicking::Skipped,
@@ -218,12 +250,12 @@ impl Walk {
                 }
                 Does::Effect { into, .. } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    let making = Making { does: &pass.does, written: written.contains(into), targets: &targets };
+                    let making = Making { does: &pass.does, written: written.contains(into), targets: views };
                     let made = effect(making).map_err(|why| (at, why))?;
                     Step::Effect { effect: made, shape: create.shape(*into, DepthUse::Off, format) }
                 }
                 Does::Compute { reads } => {
-                    let (reads, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::COMPUTE);
+                    let (reads, read) = ReadGroup::of(device, (&create, views), reads, wgpu::ShaderStages::COMPUTE);
                     Step::Compute { reads, read }
                 }
             };
@@ -232,17 +264,19 @@ impl Walk {
         }
         let EffectBindings { binds, stored, textures_3d, uniforms } = effect_bindings(&create.passes);
 
-        let targets_bytes = bytes_of(&targets);
+        let targets_bytes = bytes_of(&slots, transient_saves_memory);
 
         Ok(Self {
             create,
             end,
+            plan,
             steps,
             binds,
             stored,
             textures_3d,
             uniforms,
-            targets,
+            slots,
+            transient_saves_memory,
             targets_bytes,
             size,
             dirty: true,
@@ -412,29 +446,48 @@ impl Walk {
         })
     }
 
-    /// The target at `at`, which its check found among its targets.
-    pub fn target(&self, at: u32) -> &Image {
-        &self.targets[at as usize]
+    /// The logical target at `at`, resolved to its physical texture views.
+    pub fn target(&self, at: u32) -> TargetRef<'_> {
+        let binding = self.plan.targets[at as usize];
+        let drawn = &self.slots[binding.drawn_slot.0];
+        let resolved = binding.resolved_slot.map(|slot| &self.slots[slot.0]);
+        let read = binding.read_slot.map_or(drawn, |slot| &self.slots[slot.0]);
+
+        TargetRef { drawn, resolved, read }
     }
 
-    /// The target at `at`, as asked of it from outside: how it was asked for, and what a copy reads, the one texture
-    /// or the samples resolved. None when it has no target at `at`.
-    pub fn copied(&self, at: u32) -> Option<(TargetSpec, &wgpu::Texture)> {
+    /// The target at `at`, as asked of it from outside: how it was asked for, what a copy reads (the one texture or
+    /// the samples resolved), and whether its contents remain preserved after all passes of a `Render` complete. None
+    /// when it has no target at `at`.
+    pub fn copied(&self, at: u32) -> Option<(TargetSpec, &wgpu::Texture, bool)> {
         let spec = self.create.targets.get(at as usize)?;
-        let image = self.targets.get(at as usize)?;
+        let binding = self.plan.targets.get(at as usize)?;
+        let slot = binding.read_slot.unwrap_or(binding.drawn_slot);
 
-        Some((*spec, image.read().texture()))
+        Some((*spec, self.slots[slot.0].texture(), binding.preserved_after_render))
     }
 
-    /// The bytes of its targets, each texture its passes draw into or read, as they were last made (ADR-0053).
+    /// The pass index after which logical target `at` holds its final pixels for inline readback capture.
+    pub fn capture_pass(&self, at: u32) -> Option<usize> {
+        self.plan.targets.get(at as usize).and_then(|binding| binding.capture_pass)
+    }
+
+    /// The bytes of its deduplicated physical targets, as they were last made (ADR-0025, ADR-0053).
     pub const fn targets_bytes(&self) -> u64 {
         self.targets_bytes
     }
 
-    /// The bytes of its targets, each counted again: what [`targets_bytes`](Self::targets_bytes) answers, were it kept.
+    /// The bytes of its deduplicated physical targets, each counted again: what [`targets_bytes`](Self::targets_bytes)
+    /// answers, were it kept.
     #[cfg(test)]
     pub fn targets_bytes_counted(&self) -> u64 {
-        bytes_of(&self.targets)
+        bytes_of(&self.slots, self.transient_saves_memory)
+    }
+
+    /// How many deduplicated physical texture slots this frame holds.
+    #[cfg(test)]
+    pub const fn physical_slot_count(&self) -> usize {
+        self.slots.len()
     }
 
     /// The size its end was last drawn at.
@@ -496,22 +549,23 @@ impl Walk {
         }
     }
 
-    /// Makes its targets again when its end is drawn at another size, `size`, so each is the size its scale makes of
-    /// it, both textures of one of four samples, and the bind groups its passes read them through.
+    /// Makes its deduplicated physical targets again when its end is drawn at another size, `size`, so each is the
+    /// size its scale makes of it, and rebuilds the bind groups its passes read them through.
     pub fn fit(&mut self, device: &wgpu::Device, size: Size) {
         if size == self.size {
             return;
         }
-        self.targets = made(device, &self.create.targets, size);
-        self.targets_bytes = bytes_of(&self.targets);
+        self.slots = made(device, &self.plan.slots, size);
+        self.targets_bytes = bytes_of(&self.slots, self.transient_saves_memory);
         self.size = size;
+        let views = TargetViews { slots: &self.slots, targets: &self.plan.targets };
         for step in &mut self.steps {
             let read = match step {
                 Step::Draw { read, .. }
                 | Step::Effect { effect: Effected { read, .. }, .. }
                 | Step::Compute { read, .. } => read,
             };
-            read.group = read_group(device, &read.layout, &read.reads, &self.targets);
+            read.group = read_group(device, &read.layout, &read.reads, views);
         }
     }
 }
@@ -548,9 +602,20 @@ fn effect_bindings(passes: &[PassSpec]) -> EffectBindings {
     EffectBindings { binds, stored, textures_3d, uniforms }
 }
 
-/// The bytes of `targets`, each texture of each (ADR-0053).
-fn bytes_of(targets: &[Image]) -> u64 {
-    targets.iter().map(Image::bytes).sum()
+/// The bytes of `slots`, excluding memoryless transient attachments on adapters where `TRANSIENT_ATTACHMENT` avoids
+/// backing memory allocation (ADR-0053).
+fn bytes_of(slots: &[wgpu::TextureView], transient_saves_memory: bool) -> u64 {
+    slots
+        .iter()
+        .map(|view| {
+            let texture = view.texture();
+            if transient_saves_memory && texture.usage().contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT) {
+                0
+            } else {
+                stats::texture_bytes(texture)
+            }
+        })
+        .sum()
 }
 
 /// The place of `target` among a frame's targets: none for its end.
@@ -566,60 +631,58 @@ fn read_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     reads: &[u32],
-    targets: &[Image],
+    targets: TargetViews<'_>,
 ) -> wgpu::BindGroup {
     let entries: Vec<wgpu::BindGroupEntry<'_>> = (0..)
         .zip(reads)
         .map(|(binding, at)| wgpu::BindGroupEntry {
             binding,
-            resource: wgpu::BindingResource::TextureView(targets[*at as usize].read()),
+            resource: wgpu::BindingResource::TextureView(targets.read(*at)),
         })
         .collect();
 
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
 }
 
-/// Each of `targets`, made at the size its scale makes of the end's, `end`, to draw into, read, and copy from: one of
-/// floats of four samples as the four and the one they are resolved into, and one of depth of four as the four alone,
-/// as it is never read or copied (ADR-0048).
-fn made(device: &wgpu::Device, targets: &[TargetSpec], end: Size) -> Vec<Image> {
-    targets
+/// Allocates each deduplicated physical texture slot in `slots` at the size its scale makes of `end`. Single-sample
+/// slots are draw-, sample-, and copy-capable (ADR-0048); 4x MSAA slots use `RENDER_ATTACHMENT` alone and add
+/// `TRANSIENT_ATTACHMENT` on native adapters when every touching pass clears on load and discards on store.
+fn made(device: &wgpu::Device, slots: &[SlotSpec], end: Size) -> Vec<wgpu::TextureView> {
+    let allow_transient = device.adapter_info().backend != wgpu::Backend::BrowserWebGpu;
+    slots
         .iter()
-        .map(|target| {
-            let format = match target.kind {
+        .map(|slot| {
+            let format = match slot.kind {
                 TargetKind::Float => ColourFormat::Rgba16Float.wgpu(),
                 TargetKind::Rgba8 => ColourFormat::Rgba8.wgpu(),
                 TargetKind::Uint => ColourFormat::R32Uint.wgpu(),
                 TargetKind::Depth => wgpu::TextureFormat::Depth32Float,
                 TargetKind::Depth16 => wgpu::TextureFormat::Depth16Unorm,
             };
-            let Size { width, height } = end.scaled(target.scale);
-            let texture = |sample_count, usage| {
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: None,
-                        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                        mip_level_count: 1,
-                        sample_count,
-                        dimension: wgpu::TextureDimension::D2,
-                        format,
-                        usage,
-                        view_formats: &[],
-                    })
-                    .create_view(&wgpu::TextureViewDescriptor::default())
-            };
-            let read = wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC;
-            let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
-            let four = Samples::Four.count();
-            match (target.colour(), target.samples) {
-                (_, Samples::One) => Image::Single(texture(1, read)),
-                (Some(_), Samples::Four) => {
-                    Image::Resolved { samples: texture(four, drawn), resolved: texture(1, read) }
+            let Size { width, height } = end.scaled(slot.scale);
+            let usage = match (slot.samples, slot.transient && allow_transient) {
+                (Samples::One, _) => {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC
                 }
-                (None, Samples::Four) => Image::Single(texture(four, drawn)),
-            }
+                (Samples::Four, true) => {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+                }
+                (Samples::Four, false) => wgpu::TextureUsages::RENDER_ATTACHMENT,
+            };
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: slot.samples.count(),
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
         })
         .collect()
 }

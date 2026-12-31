@@ -1,7 +1,7 @@
 //! Windows, render frames, target resizing, surface changes, and pass graph ordering.
 
 use super::picking::Probing;
-use super::readback::{owed_by, take_inspects_by_window};
+use super::readback::{owed_by, take_inspects_by_window, take_pending_target_reads_by_window};
 use super::render::log_held;
 use super::resources::{Origin, Stages, Texture, TextureKind};
 use super::walk;
@@ -21,7 +21,7 @@ use crate::pass::PassName;
 
 use crate::inspect::Inspected;
 use crate::program::{Access, ProgramId};
-use crate::readback::{Pixels, ReadRefused, Region};
+use crate::readback::{Pixels, ReadRefused, Region, TargetPixels};
 use crate::shape::{ColourFormat, DepthFormat, Samples};
 use crate::surface::Surfaced;
 use crate::texture::{TextureFormat, TextureId};
@@ -134,6 +134,14 @@ pub(super) enum Main {
     Own,
     /// The frame an actor made, under this id.
     Made(u64),
+}
+
+/// Validated metadata for reading back a frame's target region (ADR-0048).
+pub struct CopyableTarget {
+    pub kind: TargetKind,
+    pub region: Region,
+    pub texture: wgpu::Texture,
+    pub preserved: bool,
 }
 
 /// A window's previous main frame displaced by a frame step, held until a [`CreateBundle`](crate::bundle::CreateBundle)
@@ -272,6 +280,7 @@ impl Renderer {
                     kept.mark_dirty();
                 }
                 let held = kept.reorder_after_release();
+                let target_reads = take_pending_target_reads_by_window(&mut kept.pending_targets, window);
                 if !closed {
                     turn.log(Level::Warn, format_args!("window {window:?} was closed, and was not drawn to"));
                 }
@@ -281,6 +290,11 @@ impl Renderer {
                 }
                 for held in take_inspects_by_window(&mut self.owed.inspects, window) {
                     turn.answer(held, &Inspected::Unshown)?;
+                }
+                for read in target_reads {
+                    for held in owed_by(&mut self.owed.targets, read) {
+                        turn.answer(held, &TargetPixels::Refused(ReadRefused::Frame))?;
+                    }
                 }
                 self.tell_unjoined(turn)?;
             }
@@ -295,11 +309,17 @@ impl Renderer {
                     windowed.shown = Shown::Hidden;
                     windowed.probing.clear_inspects();
                 }
+                let target_reads = take_pending_target_reads_by_window(&mut kept.pending_targets, window);
                 for read in owed_by(&mut self.owed.frames, window) {
                     turn.answer(read.held, &Pixels::Refused(ReadRefused::Unshown))?;
                 }
                 for held in take_inspects_by_window(&mut self.owed.inspects, window) {
                     turn.answer(held, &Inspected::Unshown)?;
+                }
+                for read in target_reads {
+                    for held in owed_by(&mut self.owed.targets, read) {
+                        turn.answer(held, &TargetPixels::Refused(ReadRefused::Unshown))?;
+                    }
                 }
             }
         }
@@ -373,23 +393,19 @@ impl Kept {
     }
 
     /// What the copy of `region`, in the end's pixels, of the target at `target` of `frame` reads: the target's kind,
-    /// the region in its pixels, and its texture. Refused when there is no such frame or target, when the target holds
-    /// four samples of depth, and when none of the region is within the end.
-    pub(super) fn copyable(
-        &self,
-        frame: Frame,
-        target: u32,
-        region: Region,
-    ) -> Result<(TargetKind, Region, wgpu::Texture), ReadRefused> {
+    /// the region in its pixels, its texture, and whether its physical slot remains preserved after `Render`. Refused
+    /// when there is no such frame or target, when the target holds four samples of depth, and when none of the region
+    /// is within the end.
+    pub(super) fn copyable(&self, frame: Frame, target: u32, region: Region) -> Result<CopyableTarget, ReadRefused> {
         let walk = self.walk(frame).ok_or(ReadRefused::Frame)?;
-        let (spec, texture) = walk.copied(target).ok_or(ReadRefused::Target)?;
+        let (spec, texture, preserved) = walk.copied(target).ok_or(ReadRefused::Target)?;
         let is_multisampled = spec.samples == Samples::Four && spec.is_depth();
         if is_multisampled {
             return Err(ReadRefused::Multisampled);
         }
         let scaled = region.scaled(walk.size(), spec.scale).ok_or(ReadRefused::Outside)?;
 
-        Ok((spec.kind, scaled, texture.clone()))
+        Ok(CopyableTarget { kind: spec.kind, region: scaled, texture: texture.clone(), preserved })
     }
 
     /// Fits the main frame of `window` to its window, drawn at `size` this `Render`, and each frame that follows it:
