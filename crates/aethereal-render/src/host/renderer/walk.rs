@@ -5,6 +5,7 @@
 use super::groups::Groups;
 use super::plan::{FramePlan, SlotSpec, TargetBinding};
 use super::read_layout;
+use super::scratch::{ScratchKey, ScratchPool, allocate_target, texture_resident_bytes};
 use crate::effect::Read;
 use crate::frame::{
     Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Load, PassPicking, PassRefused, PassSpec, Scale,
@@ -12,16 +13,24 @@ use crate::frame::{
 };
 use crate::host::check::frame::EndFormat;
 use crate::host::check::placement::Fits;
-use crate::host::check::stats;
 use crate::pass::PassName;
 use crate::placement::Resource;
-use crate::shape::{ColourFormat, Samples, Shape};
+use crate::shape::Shape;
 use aethereal_data::Str;
 use aethereal_window::WindowId;
 
+/// Identity of the physical texture last bound to one frame slot, distinguishing private pinned slots from pooled
+/// scratch entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotGen {
+    Pinned(u64),
+    Scratch(u64),
+}
+
 /// A frame, checked and made: what it does, where it ends, what each pass does with what it was made with, the
-/// textures and the storage its effects bind, and its deduplicated physical targets, each of the size its scale makes
-/// of its end's as it was last drawn, `size`, with their bytes, counted as they are made (ADR-0025, ADR-0053).
+/// textures and the storage its effects bind, its privately owned pinned slots (`reads_last` or untouched targets),
+/// and the generations last bound into its passes' read bind groups so steady-state frames borrow from
+/// [`ScratchPool`] with zero bind-group rebuilds (ADR-0025, ADR-0053).
 pub(super) struct Walk {
     create: CreateFrame,
     end: End,
@@ -31,12 +40,18 @@ pub(super) struct Walk {
     stored: Vec<(PassName, u64)>,
     textures_3d: Vec<(PassName, u64)>,
     uniforms: Vec<u64>,
-    slots: Vec<wgpu::TextureView>,
+    pinned_slots: Vec<Option<(wgpu::TextureView, u64)>>,
+    next_pinned_generation: u64,
+    bound_generations: Vec<SlotGen>,
+    last_rendered_size: Option<Size>,
+    allow_transient: bool,
     transient_saves_memory: bool,
     targets_bytes: u64,
     size: Size,
     dirty: bool,
     pace: Pace,
+    #[cfg(test)]
+    read_group_rebuilds: u64,
 }
 
 /// Whether a frame runs at each `Render`, as its maker last said (ADR-0025).
@@ -137,49 +152,51 @@ pub(super) struct Effected {
 }
 
 /// The targets a pass reads, by their places among the frame's targets, and the bind group they are bound in through
-/// `layout`, made again when the targets are.
+/// `layout`, built lazily on first render and rebuilt only when a borrowed slot's generation changes.
 pub(super) struct ReadGroup {
     pub reads: Vec<u32>,
     pub layout: wgpu::BindGroupLayout,
-    pub group: wgpu::BindGroup,
+    pub group: Option<wgpu::BindGroup>,
 }
 
 impl ReadGroup {
     /// How the pass of the frame `create` that names `reads`, which the check found among its targets and none its end,
-    /// reads each, in order, and the group they are bound in of `targets`, to the stage `visibility` names.
+    /// reads each, in order, to the stage `visibility` names.
     fn of(
         device: &wgpu::Device,
-        (create, targets): (&CreateFrame, TargetViews<'_>),
+        create: &CreateFrame,
         reads: &[Target],
         visibility: wgpu::ShaderStages,
     ) -> (Vec<Read>, Self) {
         let at: Vec<u32> = reads.iter().filter_map(|read| texture_of(*read)).collect();
         let kinds: Vec<Read> = at.iter().map(|at| create.targets[*at as usize].read()).collect();
-        let read = Self::new(device, read_layout(device, &kinds, visibility), at, targets);
+        let read = Self::new(device, read_layout(device, &kinds, visibility), at);
 
         (kinds, read)
     }
 
-    /// The targets at `reads` of `targets`, bound in order through `layout`.
-    pub fn new(
-        device: &wgpu::Device,
-        layout: wgpu::BindGroupLayout,
-        reads: Vec<u32>,
-        targets: TargetViews<'_>,
-    ) -> Self {
-        let group = read_group(device, &layout, &reads, targets);
+    /// Creates a read group for `reads` through `layout`. An empty read list binds an empty group at once; non-empty
+    /// read lists are bound when the frame prepares its physical slots before rendering.
+    pub fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout, reads: Vec<u32>) -> Self {
+        let group = reads.is_empty().then(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[] })
+        });
 
         Self { reads, layout, group }
     }
+
+    /// Returns the currently bound group for this pass.
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        self.group.as_ref().expect("pass read group is bound before execution")
+    }
 }
 
-/// What an effect pass is made from as the frame is made: what it does, whether an earlier pass wrote what it draws
-/// into, and the frame's target views.
+/// What an effect pass is made from as the frame is made: what it does and whether an earlier pass wrote what it draws
+/// into.
 #[derive(Clone, Copy)]
 pub(super) struct Making<'a> {
     pub does: &'a Does,
     pub written: bool,
-    pub targets: TargetViews<'a>,
 }
 
 impl Walk {
@@ -198,9 +215,11 @@ impl Walk {
             End::Texture { .. } | End::Compute => create,
         };
         let plan = FramePlan::of(&create);
-        let transient_saves_memory = device.adapter_info().transient_saves_memory == Some(true);
-        let slots = made(device, &plan.slots, size);
-        let views = TargetViews { slots: &slots, targets: &plan.targets };
+        let info = device.adapter_info();
+        let allow_transient = info.backend != wgpu::Backend::BrowserWebGpu;
+        let transient_saves_memory = info.transient_saves_memory == Some(true);
+        let mut next_pinned_generation = 1;
+        let pinned_slots = make_pinned(device, &plan.slots, size, allow_transient, &mut next_pinned_generation);
         let mut written: Vec<Target> = Vec::new();
         let mut steps = Vec::with_capacity(create.passes.len());
         for (pass, at) in create.passes.iter().zip(0..) {
@@ -208,7 +227,7 @@ impl Walk {
             let step = match &pass.does {
                 Does::Draw { into, depth, reads } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    let (kinds, read) = ReadGroup::of(device, (&create, views), reads, wgpu::ShaderStages::FRAGMENT);
+                    let (kinds, read) = ReadGroup::of(device, &create, reads, wgpu::ShaderStages::FRAGMENT);
                     let fits = Fits { shape: create.draw_shape(into, *depth, format), reads: kinds };
                     let all_uint = !into.is_empty()
                         && into.iter().all(|attachment| {
@@ -235,7 +254,7 @@ impl Walk {
                 }
                 Does::Depth { depth, reads } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    let (kinds, read) = ReadGroup::of(device, (&create, views), reads, wgpu::ShaderStages::FRAGMENT);
+                    let (kinds, read) = ReadGroup::of(device, &create, reads, wgpu::ShaderStages::FRAGMENT);
                     let fits = Fits { shape: create.depth_only_shape(*depth, format), reads: kinds };
                     Step::Draw {
                         into: Vec::new(),
@@ -250,12 +269,12 @@ impl Walk {
                 }
                 Does::Effect { into, .. } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    let making = Making { does: &pass.does, written: written.contains(into), targets: views };
+                    let making = Making { does: &pass.does, written: written.contains(into) };
                     let made = effect(making).map_err(|why| (at, why))?;
                     Step::Effect { effect: made, shape: create.shape(*into, DepthUse::Off, format) }
                 }
                 Does::Compute { reads } => {
-                    let (reads, read) = ReadGroup::of(device, (&create, views), reads, wgpu::ShaderStages::COMPUTE);
+                    let (reads, read) = ReadGroup::of(device, &create, reads, wgpu::ShaderStages::COMPUTE);
                     Step::Compute { reads, read }
                 }
             };
@@ -264,7 +283,7 @@ impl Walk {
         }
         let EffectBindings { binds, stored, textures_3d, uniforms } = effect_bindings(&create.passes);
 
-        let targets_bytes = bytes_of(&slots, transient_saves_memory);
+        let targets_bytes = bytes_of_pinned(&pinned_slots, transient_saves_memory);
 
         Ok(Self {
             create,
@@ -275,12 +294,18 @@ impl Walk {
             stored,
             textures_3d,
             uniforms,
-            slots,
+            pinned_slots,
+            next_pinned_generation,
+            bound_generations: Vec::new(),
+            last_rendered_size: None,
+            allow_transient,
             transient_saves_memory,
             targets_bytes,
             size,
             dirty: true,
             pace: Pace::Running,
+            #[cfg(test)]
+            read_group_rebuilds: 0,
         })
     }
 
@@ -446,25 +471,139 @@ impl Walk {
         })
     }
 
-    /// The logical target at `at`, resolved to its physical texture views.
-    pub fn target(&self, at: u32) -> TargetRef<'_> {
+    /// Borrows transient physical slots from `scratch` for `owner`, pairs them with this frame's private pinned slots,
+    /// and rebuilds pass read bind groups only if any slot's generation changed.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        scratch: &mut ScratchPool,
+        owner: Frame,
+    ) -> Vec<wgpu::TextureView> {
+        scratch.begin_walk();
+        let count = self.plan.slots.len();
+        let mut views = Vec::with_capacity(count);
+        let mut generations = Vec::with_capacity(count);
+        for (index, slot) in self.plan.slots.iter().enumerate() {
+            if slot.pinned {
+                let (view, generation) =
+                    self.pinned_slots[index].as_ref().expect("pinned frame slot is allocated before render");
+                views.push(view.clone());
+                generations.push(SlotGen::Pinned(*generation));
+            } else {
+                let key = ScratchKey {
+                    size: slot.size.resolve(self.size),
+                    kind: slot.kind,
+                    samples: slot.samples,
+                    transient: slot.transient,
+                };
+                let (view, generation) = scratch.borrow(device, key, owner);
+                views.push(view);
+                generations.push(SlotGen::Scratch(generation));
+            }
+        }
+        if generations != self.bound_generations {
+            let targets = TargetViews { slots: &views, targets: &self.plan.targets };
+            for step in &mut self.steps {
+                let read = match step {
+                    Step::Draw { read, .. }
+                    | Step::Effect { effect: Effected { read, .. }, .. }
+                    | Step::Compute { read, .. } => read,
+                };
+                if !read.reads.is_empty() {
+                    read.group = Some(read_group(device, &read.layout, &read.reads, targets));
+                    #[cfg(test)]
+                    {
+                        self.read_group_rebuilds += 1;
+                    }
+                }
+            }
+            self.bound_generations = generations;
+        }
+        self.last_rendered_size = Some(self.size);
+
+        views
+    }
+
+    /// Resolves logical target `at` against this frame's pinned slots and the renderer's `scratch` pool after render.
+    #[cfg(test)]
+    pub fn target_in_pool<'a>(&'a self, at: u32, scratch: &'a ScratchPool) -> TargetRef<'a> {
         let binding = self.plan.targets[at as usize];
-        let drawn = &self.slots[binding.drawn_slot.0];
-        let resolved = binding.resolved_slot.map(|slot| &self.slots[slot.0]);
-        let read = binding.read_slot.map_or(drawn, |slot| &self.slots[slot.0]);
+        let resolve = |slot: super::plan::SlotIndex| -> &'a wgpu::TextureView {
+            match self.bound_generations.get(slot.0).copied() {
+                Some(SlotGen::Pinned(_)) => &self.pinned_slots[slot.0].as_ref().expect("pinned slot allocated").0,
+                Some(SlotGen::Scratch(generation)) => {
+                    scratch.view_by_generation(generation).expect("scratch slot resident")
+                }
+                None => panic!("slot {} was not bound before inspection", slot.0),
+            }
+        };
+        let drawn = resolve(binding.drawn_slot);
+        let resolved = binding.resolved_slot.map(resolve);
+        let read = binding.read_slot.map_or(drawn, resolve);
 
         TargetRef { drawn, resolved, read }
     }
 
-    /// The target at `at`, as asked of it from outside: how it was asked for, what a copy reads (the one texture or
-    /// the samples resolved), and whether its contents remain preserved after all passes of a `Render` complete. None
-    /// when it has no target at `at`.
-    pub fn copied(&self, at: u32) -> Option<(TargetSpec, &wgpu::Texture, bool)> {
-        let spec = self.create.targets.get(at as usize)?;
+    /// The logical target at `at`, resolved against the active cycle's physical `slots`.
+    pub fn target_in<'a>(&self, at: u32, slots: &'a [wgpu::TextureView]) -> TargetRef<'a> {
+        let binding = self.plan.targets[at as usize];
+        let drawn = &slots[binding.drawn_slot.0];
+        let resolved = binding.resolved_slot.map(|slot| &slots[slot.0]);
+        let read = binding.read_slot.map_or(drawn, |slot| &slots[slot.0]);
+
+        TargetRef { drawn, resolved, read }
+    }
+
+    /// Resolves `target`'s pixel dimensions at the frame's current end size.
+    pub fn resolved_size(&self, target: Target) -> Size {
+        match target {
+            Target::End => self.size,
+            Target::Texture(at) => self.create.targets[at as usize].size.resolve(self.size),
+        }
+    }
+
+    /// The target spec at `at`, if present.
+    pub fn target_spec(&self, at: u32) -> Option<TargetSpec> {
+        self.create.targets.get(at as usize).copied()
+    }
+
+    /// The privately owned pinned texture for logical target `at`, if its physical slot is pinned.
+    pub fn pinned_texture(&self, at: u32) -> Option<&wgpu::Texture> {
         let binding = self.plan.targets.get(at as usize)?;
         let slot = binding.read_slot.unwrap_or(binding.drawn_slot);
 
-        Some((*spec, self.slots[slot.0].texture(), binding.preserved_after_render))
+        self.pinned_slots.get(slot.0)?.as_ref().map(|(view, _)| view.texture())
+    }
+
+    /// Looks up logical target `at` for ADR-0048 readback: returns its spec together with `Some(texture)` when its
+    /// contents remain preserved from the last `Render` (either privately pinned or still owned by `frame` in
+    /// `scratch`), or `None` for the texture when inline capture on the next `Render` is required.
+    pub fn copyable_target(
+        &self,
+        at: u32,
+        scratch: &ScratchPool,
+        frame: Frame,
+    ) -> Option<(TargetSpec, Option<wgpu::Texture>)> {
+        let spec = *self.create.targets.get(at as usize)?;
+        let binding = *self.plan.targets.get(at as usize)?;
+        let slot = binding.read_slot.unwrap_or(binding.drawn_slot);
+        let slot_spec = self.plan.slots[slot.0];
+        if slot_spec.pinned {
+            let texture = binding
+                .preserved_after_render
+                .then(|| self.pinned_slots[slot.0].as_ref().map(|(view, _)| view.texture().clone()))
+                .flatten();
+            return Some((spec, texture));
+        }
+        if !binding.preserved_after_render || self.last_rendered_size != Some(self.size) {
+            return Some((spec, None));
+        }
+        let texture = match self.bound_generations.get(slot.0).copied() {
+            Some(SlotGen::Scratch(generation)) => scratch.view_if_owned_by(generation, frame).cloned(),
+            Some(SlotGen::Pinned(_)) | None => None,
+        };
+
+        Some((spec, texture))
     }
 
     /// The pass index after which logical target `at` holds its final pixels for inline readback capture.
@@ -472,22 +611,28 @@ impl Walk {
         self.plan.targets.get(at as usize).and_then(|binding| binding.capture_pass)
     }
 
-    /// The bytes of its deduplicated physical targets, as they were last made (ADR-0025, ADR-0053).
+    /// The bytes of this frame's privately owned pinned physical targets (ADR-0025, ADR-0053). Transient targets are
+    /// owned by [`ScratchPool`] and accounted globally.
     pub const fn targets_bytes(&self) -> u64 {
         self.targets_bytes
     }
 
-    /// The bytes of its deduplicated physical targets, each counted again: what [`targets_bytes`](Self::targets_bytes)
-    /// answers, were it kept.
+    /// The bytes of this frame's privately owned pinned targets, recounted from live GPU textures.
     #[cfg(test)]
     pub fn targets_bytes_counted(&self) -> u64 {
-        bytes_of(&self.slots, self.transient_saves_memory)
+        bytes_of_pinned(&self.pinned_slots, self.transient_saves_memory)
     }
 
-    /// How many deduplicated physical texture slots this frame holds.
+    /// How many deduplicated physical texture slots this frame's plan requires.
     #[cfg(test)]
     pub const fn physical_slot_count(&self) -> usize {
-        self.slots.len()
+        self.plan.slots.len()
+    }
+
+    /// How many times this frame rebuilt a non-empty pass read bind group.
+    #[cfg(test)]
+    pub const fn read_group_rebuilds(&self) -> u64 {
+        self.read_group_rebuilds
     }
 
     /// The size its end was last drawn at.
@@ -506,16 +651,16 @@ impl Walk {
     }
 
     /// The size of what a pass drawing into `into` draws, to its end's, across and down: one for its end, and for a
-    /// target, the share its scale makes of its end's size (ADR-0055).
+    /// target, its resolved size relative to the end's size (ADR-0055).
     pub fn scale_of(&self, into: Target) -> [f32; 2] {
-        let scale = match into {
+        let target_size = match into {
             Target::End => None,
-            Target::Texture(at) => self.create.targets.get(at as usize).map(|target| target.scale),
+            Target::Texture(at) => self.create.targets.get(at as usize).map(|target| target.size),
         };
-        let Some(scale) = scale else {
+        let Some(target_size) = target_size else {
             return [1.0, 1.0];
         };
-        let drawn = self.size.scaled(scale);
+        let drawn = target_size.resolve(self.size);
         // A frame's sides are far fewer pixels than an `f32` counts exactly.
         #[allow(clippy::cast_precision_loss)]
         let share = |part: u32, whole: u32| part as f32 / whole.max(1) as f32;
@@ -549,24 +694,16 @@ impl Walk {
         }
     }
 
-    /// Makes its deduplicated physical targets again when its end is drawn at another size, `size`, so each is the
-    /// size its scale makes of it, and rebuilds the bind groups its passes read them through.
+    /// Updates this frame's end size and reallocates only privately owned pinned slots; transient slots are borrowed
+    /// lazily from [`ScratchPool`] on the next `Render`.
     pub fn fit(&mut self, device: &wgpu::Device, size: Size) {
         if size == self.size {
             return;
         }
-        self.slots = made(device, &self.plan.slots, size);
-        self.targets_bytes = bytes_of(&self.slots, self.transient_saves_memory);
         self.size = size;
-        let views = TargetViews { slots: &self.slots, targets: &self.plan.targets };
-        for step in &mut self.steps {
-            let read = match step {
-                Step::Draw { read, .. }
-                | Step::Effect { effect: Effected { read, .. }, .. }
-                | Step::Compute { read, .. } => read,
-            };
-            read.group = read_group(device, &read.layout, &read.reads, views);
-        }
+        self.pinned_slots =
+            make_pinned(device, &self.plan.slots, size, self.allow_transient, &mut self.next_pinned_generation);
+        self.targets_bytes = bytes_of_pinned(&self.pinned_slots, self.transient_saves_memory);
     }
 }
 
@@ -602,20 +739,9 @@ fn effect_bindings(passes: &[PassSpec]) -> EffectBindings {
     EffectBindings { binds, stored, textures_3d, uniforms }
 }
 
-/// The bytes of `slots`, excluding memoryless transient attachments on adapters where `TRANSIENT_ATTACHMENT` avoids
-/// backing memory allocation (ADR-0053).
-fn bytes_of(slots: &[wgpu::TextureView], transient_saves_memory: bool) -> u64 {
-    slots
-        .iter()
-        .map(|view| {
-            let texture = view.texture();
-            if transient_saves_memory && texture.usage().contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT) {
-                0
-            } else {
-                stats::texture_bytes(texture)
-            }
-        })
-        .sum()
+/// The bytes of privately owned pinned slots in `pinned_slots` (ADR-0053).
+fn bytes_of_pinned(pinned_slots: &[Option<(wgpu::TextureView, u64)>], transient_saves_memory: bool) -> u64 {
+    pinned_slots.iter().flatten().map(|(view, _)| texture_resident_bytes(view.texture(), transient_saves_memory)).sum()
 }
 
 /// The place of `target` among a frame's targets: none for its end.
@@ -644,45 +770,26 @@ fn read_group(
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
 }
 
-/// Allocates each deduplicated physical texture slot in `slots` at the size its scale makes of `end`. Single-sample
-/// slots are draw-, sample-, and copy-capable (ADR-0048); 4x MSAA slots use `RENDER_ATTACHMENT` alone and add
-/// `TRANSIENT_ATTACHMENT` on native adapters when every touching pass clears on load and discards on store.
-fn made(device: &wgpu::Device, slots: &[SlotSpec], end: Size) -> Vec<wgpu::TextureView> {
-    let allow_transient = device.adapter_info().backend != wgpu::Backend::BrowserWebGpu;
+/// Allocates privately owned GPU textures only for `pinned` slots in `slots` at `end`, leaving transient slots as
+/// `None` to be borrowed from [`ScratchPool`].
+fn make_pinned(
+    device: &wgpu::Device,
+    slots: &[SlotSpec],
+    end: Size,
+    allow_transient: bool,
+    next_generation: &mut u64,
+) -> Vec<Option<(wgpu::TextureView, u64)>> {
     slots
         .iter()
         .map(|slot| {
-            let format = match slot.kind {
-                TargetKind::Float => ColourFormat::Rgba16Float.wgpu(),
-                TargetKind::Rgba8 => ColourFormat::Rgba8.wgpu(),
-                TargetKind::Uint => ColourFormat::R32Uint.wgpu(),
-                TargetKind::Depth => wgpu::TextureFormat::Depth32Float,
-                TargetKind::Depth16 => wgpu::TextureFormat::Depth16Unorm,
-            };
-            let Size { width, height } = end.scaled(slot.scale);
-            let usage = match (slot.samples, slot.transient && allow_transient) {
-                (Samples::One, _) => {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC
-                }
-                (Samples::Four, true) => {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
-                }
-                (Samples::Four, false) => wgpu::TextureUsages::RENDER_ATTACHMENT,
-            };
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: slot.samples.count(),
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+            if !slot.pinned {
+                return None;
+            }
+            let size = slot.size.resolve(end);
+            let view = allocate_target(device, size, slot.kind, slot.samples, slot.transient && allow_transient);
+            let generation = *next_generation;
+            *next_generation = next_generation.saturating_add(1);
+            Some((view, generation))
         })
         .collect()
 }

@@ -12,6 +12,7 @@ mod plan;
 mod readback;
 mod render;
 mod resources;
+mod scratch;
 // The tests draw on a device that draws nothing, which only a native build has.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -60,6 +61,7 @@ use readback::{copy_frame, copy_texture, mapped_bytes};
 use render::{Drawable, Issued, MOST_TIMED_PASSES, SPARE_STAMP_READS};
 use render::{StampPool, log_held};
 use resources::{Compute, Instances, Mesh, Origin, Program, Storage, Texture, Texture3d, Uniforms};
+use scratch::ScratchPool;
 
 /// What the renderer is made from: the GPU the chassis opened; the front the chassis hands it each window's frame
 /// through, with a slot for each window's surface it keeps ([`WindowSurface::new`](crate::surface::WindowSurface::new)),
@@ -120,6 +122,7 @@ pub struct Kept {
     text: Texts,
     picker: Picker,
     stamps: StampPool,
+    scratch: ScratchPool,
     /// Tracks whether `wgpu::Queue` has unflushed staging writes or deferred resource drops waiting for a submit/poll
     /// during undrawn window cycles.
     queue_work: QueueWork,
@@ -288,6 +291,7 @@ impl Kept {
             text: Texts::new(device, longest, picker.layout(), faces),
             picker,
             stamps: StampPool::Unmade,
+            scratch: ScratchPool::new(device),
             queue_work: QueueWork::Clean,
             dirty: Arc::new(AtomicBool::new(true)),
         }

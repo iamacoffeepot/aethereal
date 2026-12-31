@@ -88,6 +88,7 @@ impl Kept {
         ] {
             memory.add(made);
         }
+        memory.targets_bytes = memory.targets_bytes.saturating_add(self.scratch.resident_bytes());
         let alive = Alive {
             meshes: self.meshes.alive(),
             textures: self.textures.alive().saturating_add(self.textures_3d.alive()),

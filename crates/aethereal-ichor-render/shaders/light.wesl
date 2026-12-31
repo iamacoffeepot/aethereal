@@ -1,6 +1,8 @@
 // Light and shadow, which read only places in the world.
 import package::points::WorldPoint;
-import package::scene::{scene, lights, casts};
+import package::scene::{scene, lights};
+
+@group(0) @binding(0) var casts: texture_depth_2d;
 
 const CASTS_SIDE: i32 = 2048;
 

@@ -362,7 +362,11 @@ fn a_placement_is_refused_a_pass_that_reads_targets_a_pass_twice_and_a_text_or_f
     });
     let create = CreateFrame {
         ends: Ends::Texture { size: Size { width: 4, height: 4 }, format: TextureFormat::Rgba8 },
-        targets: vec![TargetSpec { kind: TargetKind::Float, scale: frame::Scale::Full, samples: Samples::One }],
+        targets: vec![TargetSpec {
+            kind: TargetKind::Float,
+            size: crate::frame::TargetSize::Scaled(frame::Scale::Full),
+            samples: Samples::One,
+        }],
         passes: vec![glow, over],
     };
     assert_eq!(frame_check::check(&create, &kept), Ok(()));

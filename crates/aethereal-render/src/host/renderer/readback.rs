@@ -214,7 +214,7 @@ impl Renderer {
             Ok(copied) => copied,
             Err(why) => return Ok(Reply::Now(TargetPixels::Refused(why))),
         };
-        if !copyable.preserved {
+        let Some(texture) = copyable.texture else {
             if let Frame::Main(window) = frame {
                 if kept.windowed(window).is_some_and(|windowed| windowed.shown == Shown::Hidden) {
                     return Ok(Reply::Now(TargetPixels::Refused(ReadRefused::Unshown)));
@@ -227,10 +227,10 @@ impl Renderer {
             let (held, later) = turn.hold();
             self.owed.targets.push((read, held));
             return Ok(Reply::Later(later));
-        }
+        };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let reading = copy_region(&device, &mut encoder, &copyable.texture, copyable.region, copyable.kind);
+        let reading = copy_region(&device, &mut encoder, &texture, copyable.region, copyable.kind);
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();

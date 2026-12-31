@@ -92,7 +92,10 @@ fn walked(kept: &Kept) -> (GpuMemory, Alive) {
     let memory = GpuMemory {
         meshes_bytes: kept.meshes.values().map(|mesh| mesh.vertices.size() + mesh.indices.size()).sum(),
         textures_bytes: of(|origin| matches!(origin, Origin::Pixels)),
-        targets_bytes: frames + windows + of(|origin| matches!(origin, Origin::Frame(_))),
+        targets_bytes: frames
+            + windows
+            + kept.scratch.resident_bytes_counted()
+            + of(|origin| matches!(origin, Origin::Frame(_))),
         buffers_bytes: instances + uniforms + storage,
         atlas_bytes: kept.text.atlas().1,
     };
@@ -127,7 +130,11 @@ fn following() -> CreateFrame {
 
     CreateFrame {
         ends: Ends::Follows { window: window(), width: Scale::Half, height: Scale::Full, format: TextureFormat::Rgba8 },
-        targets: vec![TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One }],
+        targets: vec![TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::One,
+        }],
         passes: vec![main],
     }
 }
@@ -222,6 +229,10 @@ fn an_actor_s_end_takes_what_it_made_out_of_the_totals() {
     assert_ne!(totals(&kept), before, "what it made is counted");
 
     kept.ended(MAKER);
+    assert_eq!(totals(&kept), walked(&kept));
+    // Once pooled scratch targets expire after their idle window, total memory returns to `before`.
+    kept.scratch.set_idle_cycles(1);
+    kept.scratch.advance_and_sweep();
 
     assert_eq!(totals(&kept), before);
     assert_eq!(totals(&kept), walked(&kept));

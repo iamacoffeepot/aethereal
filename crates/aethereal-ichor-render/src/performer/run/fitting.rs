@@ -10,7 +10,6 @@ use aethereal_ichor_mesh::{BakedForm, Layer, Morphs, RestVertex};
 use aethereal_ichor_rig::Posed;
 use aethereal_math::Aabb;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
-use aethereal_render::frame::Frame;
 use aethereal_render::mesh::CreateMesh;
 use aethereal_render::placement::{Bind, Drawn, Join, Place, Resource};
 use aethereal_render::storage::{CreateStorage, CreateZeroedStorage, StorageId, WriteStorage};
@@ -163,7 +162,6 @@ impl Wardrobe {
         let all = [
             bind(2, 0, Resource::Uniforms(studio.scene)),
             bind(2, 1, Resource::Storage(studio.lights)),
-            bind(2, 2, Resource::Texture(studio.casts)),
             bind(2, 3, Resource::Uniforms(studio.air)),
             bind(1, 0, Resource::Uniforms(self.uniforms(Piece::Entity)?)),
             bind(1, 1, Resource::Storage(self.storage(Piece::Palette)?)),
@@ -177,11 +175,7 @@ impl Wardrobe {
             Layer::Solid => (studio.census_program, studio.surfaces_program),
             Layer::Sheet | Layer::Veil => (studio.census_sheets_program, studio.surfaces_sheets_program),
         };
-        let casts = Join::to::<Casts>(
-            Frame::Texture(studio.casts_frame),
-            studio.casts_program,
-            picked(Fixture::CastsProgram, &all),
-        );
+        let casts = Join::to::<Casts>(main, studio.casts_program, picked(Fixture::CastsProgram, &all));
         let seen = [
             Join::to::<Census>(main, census, picked(Fixture::CensusProgram, &all)),
             Join::to::<Surfaces>(main, surfaces, picked(Fixture::SurfacesProgram, &all)),

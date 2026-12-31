@@ -342,7 +342,11 @@ fn offscreen_frame(width: u32, height: u32) -> CreateFrame {
         depth: DepthUse::Off,
         reads: Vec::new(),
     });
-    let depth = TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One };
+    let depth = TargetSpec {
+        kind: TargetKind::Depth,
+        size: aethereal_render::frame::TargetSize::Scaled(Scale::Full),
+        samples: Samples::One,
+    };
 
     CreateFrame {
         ends: Ends::Texture { size: Size { width, height }, format: TextureFormat::Rgba8Srgb },

@@ -323,7 +323,11 @@ impl BundleDriver {
         );
         let frame = bundle.frame(BundleFrame::new(
             Ends::Texture { size: Size { width: 4, height: 4 }, format: TextureFormat::Rgba8 },
-            vec![TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One }],
+            vec![TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Full),
+                samples: Samples::One,
+            }],
             vec![
                 BundlePassSpec::of::<BundleScene>(BundleDoes::Draw {
                     into: vec![Attachment::clear(Target::Texture(0))],

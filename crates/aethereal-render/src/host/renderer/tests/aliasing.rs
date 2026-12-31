@@ -243,16 +243,17 @@ fn on_a_gpu_aliased_ping_pong_and_transient_msaa_frame_produces_exact_pixels_wit
 
     let walk = main(&kept);
     // 4 logical targets (5 unaliased textures: 4x Float, 1x Float resolved, 4x Depth, 1x Float, 1x Float)
-    // collapse to 4 physical slots (1x resolved shares with target 3).
+    // collapse to 4 physical slots (1x resolved shares with target 3), allocated lazily in `ScratchPool`.
     assert_eq!(walk.physical_slot_count(), 4);
+    assert_eq!(walk.targets_bytes(), 0, "transient slots are owned by ScratchPool, not privately by Walk");
     let single_float_bytes = u64::from(FRAME_SIDE) * u64::from(FRAME_SIDE) * 8;
     let unaliased_bytes = single_float_bytes * 9;
+    let pooled_bytes = kept.scratch.resident_bytes();
     assert!(
-        walk.targets_bytes() < unaliased_bytes,
-        "aliased targets_bytes ({}) must be strictly less than unaliased ({unaliased_bytes})",
-        walk.targets_bytes(),
+        pooled_bytes > 0 && pooled_bytes < unaliased_bytes,
+        "pooled targets_bytes ({pooled_bytes}) must be non-zero and strictly less than unaliased ({unaliased_bytes})",
     );
-    assert_eq!(walk.targets_bytes(), walk.targets_bytes_counted());
+    assert_eq!(pooled_bytes, kept.scratch.resident_bytes_counted());
     assert_eq!(pixels[0], [255, 255, 255, 255], "magenta + aliased cyan combine to white");
 }
 
@@ -766,7 +767,7 @@ fn on_a_gpu_read_frame_target_overrides_discarded_depth_store_to_return_exact_de
 fn on_a_gpu_bloom_frame_reduces_targets_bytes_at_1080p_and_4k() {
     // Catches regressions in physical target aliasing or `targets_bytes` accounting on a 14-target / 13-pass MSAA +
     // bloom frame matching the production stage pipeline.
-    let Some((device, _queue, _adapter)) = adapter_device("bloom frame target bytes measurement") else {
+    let Some((device, queue, _adapter)) = adapter_device("bloom frame target bytes measurement") else {
         return;
     };
     let mut kept = kept(&device);
@@ -804,7 +805,7 @@ fn on_a_gpu_bloom_frame_reduces_targets_bytes_at_1080p_and_4k() {
     let fx_halo = make_fx(&mut kept, &[Read::Float, Read::Float, Read::Float], ColourFormat::Rgba16Float);
     let fx_compose = make_fx(&mut kept, &[Read::Float, Read::Float, Read::Float, Read::Float], ColourFormat::Bgra8);
 
-    let spec = |kind, scale, samples| TargetSpec { kind, scale, samples };
+    let spec = |kind, scale, samples| TargetSpec { kind, size: crate::frame::TargetSize::Scaled(scale), samples };
     let draw = |pass: PassSpec| pass.unpicked();
     crate::pass! {
         struct P0 = "aether.test.aliasing.bloom.p0";
@@ -922,27 +923,30 @@ fn on_a_gpu_bloom_frame_reduces_targets_bytes_at_1080p_and_4k() {
     assert!(matches!(kept.frame(&device, create, MAKER), Ok(Framed::Made(_))));
 
     let transient_saves = device.adapter_info().transient_saves_memory == Some(true);
+    kept.scratch.set_idle_cycles(1);
+
+    // Fitting alone does not allocate transient scratch targets until a frame actually runs.
+    kept.fit(&device, window(), Size { width: 1920, height: 1080 });
+    assert_eq!(main(&kept).physical_slot_count(), 12);
+    assert_eq!(kept.scratch.resident_bytes(), 0);
 
     // 1920x1080: unaliased 15 textures = 174,960,000 B.
-    kept.fit(&device, window(), Size { width: 1920, height: 1080 });
-    let walk = main(&kept);
-    assert_eq!(walk.physical_slot_count(), 12);
+    drawn_at(&device, &queue, &mut kept, (1920, 1080));
     let expected_1080p = if transient_saves {
         57_542_400
     } else {
         157_075_200
     };
-    assert_eq!(walk.targets_bytes(), expected_1080p);
-    assert_eq!(walk.targets_bytes_counted(), expected_1080p);
+    assert_eq!(kept.scratch.resident_bytes(), expected_1080p);
+    assert_eq!(kept.scratch.resident_bytes_counted(), expected_1080p);
 
-    // 3840x2160 (4K): unaliased 15 textures = 699,840,000 B.
-    kept.fit(&device, window(), Size { width: 3840, height: 2160 });
-    let walk = main(&kept);
+    // 3840x2160 (4K): unaliased 15 textures = 699,840,000 B; idle 1080p slots expire on sweep.
+    drawn_at(&device, &queue, &mut kept, (3840, 2160));
     let expected_4k = if transient_saves {
         230_169_600
     } else {
         628_300_800
     };
-    assert_eq!(walk.targets_bytes(), expected_4k);
-    assert_eq!(walk.targets_bytes_counted(), expected_4k);
+    assert_eq!(kept.scratch.resident_bytes(), expected_4k);
+    assert_eq!(kept.scratch.resident_bytes_counted(), expected_4k);
 }

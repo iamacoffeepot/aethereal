@@ -1,7 +1,6 @@
 use aethereal_data::Plain;
 use aethereal_render::frame::Frame;
 use aethereal_render::storage::StorageId;
-use aethereal_render::texture::TextureId;
 use aethereal_render::uniforms::UniformsId;
 
 /// Asks [`Stage`](crate::Stage) what a program of the world's own binds to be lit as the stage is. Answered with
@@ -31,8 +30,6 @@ pub struct SceneBindings {
     pub scene: UniformsId,
     /// The glows and the soles chosen for this frame.
     pub lights: StorageId,
-    /// The key light's shadow.
-    pub casts: TextureId,
     /// The moving air, which `air` of the package reads: its wind, its gusts, and its wakes.
     pub air: UniformsId,
 }

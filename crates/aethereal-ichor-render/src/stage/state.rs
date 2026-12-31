@@ -13,11 +13,10 @@ use aethereal_data::{Bound, Plain};
 use aethereal_ichor_mesh::Baker;
 use aethereal_ichor_rig::{Air, Wake, Wind};
 use aethereal_render::effect::MadeEffect;
-use aethereal_render::frame::{FrameId, Size};
+use aethereal_render::frame::Size;
 use aethereal_render::program::ProgramId;
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::storage::StorageId;
-use aethereal_render::texture::TextureId;
 use aethereal_render::uniforms::UniformsId;
 
 /// Whether the stage's frames are made.
@@ -190,10 +189,8 @@ pub struct Turning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub struct Studio {
     pub screen: Screen,
-    pub casts_frame: FrameId,
     pub scene: UniformsId,
     pub lights: StorageId,
-    pub casts: TextureId,
     pub air: UniformsId,
     pub casts_program: ProgramId,
     pub census_program: ProgramId,
@@ -210,7 +207,6 @@ pub struct Studio {
 pub enum Made {
     Uniforms(UniformsId),
     Storage(StorageId),
-    Casts { frame: FrameId, texture: TextureId },
     Format(ColourFormat),
     Effect(MadeEffect),
     Program(ProgramId),

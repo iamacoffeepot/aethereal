@@ -1,7 +1,7 @@
 //! Reading back: the frame just drawn, a texture, a region of a frame's target, or storage, copied off the GPU and
 //! answered as a blob, once the host has mapped the copy (ADR-0019, ADR-0023, ADR-0026, ADR-0048).
 
-use crate::frame::{Frame, Scale, Size, TargetKind};
+use crate::frame::{Frame, Scale, Size, TargetKind, TargetSize};
 use crate::storage::StorageId;
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::Bytes;
@@ -171,6 +171,16 @@ impl Region {
         let (x, y) = (self.x / by, self.y / by);
 
         Some(Self { x, y, width: right.div_ceil(by) - x, height: bottom.div_ceil(by) - y })
+    }
+
+    /// The region of a target of `size` that covers this one: for [`TargetSize::Scaled`], cut to `end` and scaled as
+    /// [`Self::scaled`]; for [`TargetSize::Fixed`], cut directly to the target's fixed pixel dimensions.
+    #[must_use]
+    pub const fn for_target(self, end: Size, size: TargetSize) -> Option<Self> {
+        match size {
+            TargetSize::Scaled(scale) => self.scaled(end, scale),
+            TargetSize::Fixed(fixed) => self.scaled(fixed, Scale::Full),
+        }
     }
 }
 

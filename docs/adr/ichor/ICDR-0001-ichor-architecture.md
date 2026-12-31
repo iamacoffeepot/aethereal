@@ -680,7 +680,6 @@ pub struct SceneBindings {
     pub frame: Frame,             // the frame it joins
     pub scene: UniformsId,        // the camera, the mood, the key light and its shadow's projection
     pub lights: StorageId,        // the `LocalLight`s chosen for this frame
-    pub casts: TextureId,         // the key light's shadow
     pub air: UniformsId,          // the moving air: its wind, its gusts, and its wakes (ICDR-0007)
 }
 
@@ -767,15 +766,15 @@ impl Pass for Halo {}
 impl Pass for Compose {}
 ```
 
-**What is drawn, in order.** `Casts` is a depth-only frame of its own (`Ends::Depth`), 2048 by 2048 in `Depth32Float`, with a vertex-only program and zero colour attachments, bound as `BindingKind::DepthTexture` (`texture_depth_2d`). The rest are the main frame, which ends on the stage's window or, for a stage in a texture, on that (ICDR-0004).
+**What is drawn, in order.** Everything is one frame (`main_frame`), which ends on the stage's window or, for a stage in a texture, on that (ICDR-0004). Pass 0 (`Casts`) is a depth-only pass writing a fixed-size `2048×2048` `Depth32Float` target (`TargetSize::Fixed`), read by `Census`, `Surfaces`, and `Veils` at `@group(0) @binding(0)` (`texture_depth_2d`). Folding `Casts` into `main_frame` lets the renderer's `ScratchPool` (ADR-0025) share one `2048×2048` shadow map across all active stages regardless of viewport size and drop it to 0 B when stages pause.
 
 | Pass | Into | Depth | Reads | Draws |
 |---|---|---|---|---|
-| `Casts` | none (depth-only) | `Depth32Float` (the frame's end) | nothing | the ground, and every entity's solids and sheets, from the key light: 32-bit hardware depth, vertex-only |
-| `Census` | whole numbers, one sample | writes | nothing | what is nearest: its entity in the high 16 bits, its material in the next 8, whether it glows in the next, and in the last 7 how much ink an edge of it takes |
-| `Surfaces` | floats, four samples | writes its own | nothing | solids and sheets, shaded |
+| `Casts` | none (depth-only) | `Depth32Float`, `TargetSize::Fixed(2048×2048)` | nothing | the ground, and every entity's solids and sheets, from the key light: 32-bit hardware depth, vertex-only |
+| `Census` | whole numbers, one sample | writes | `Casts` | what is nearest: its entity in the high 16 bits, its material in the next 8, whether it glows in the next, and in the last 7 how much ink an edge of it takes |
+| `Surfaces` | floats, four samples | writes its own | `Casts`, `Census`, `Census`'s depth | solids and sheets, shaded |
 | `Inked` | floats, `Scale::Full` | none | `Surfaces`, `Census`, `Census`'s depth | an effect: the census's edges inked on surfaces, each by its nearest side |
-| `Veils` | floats, one sample | tests `Census`'s | `Inked`, `Census` | veils, `Blend::Additive`; a translucent lens is tinted by what is behind it |
+| `Veils` | floats, one sample | tests `Census`'s | `Casts`, `Inked`, `Census` | veils, `Blend::Additive`; a translucent lens is tinted by what is behind it |
 | `Glare` | floats, `Scale::Half` | none | `Inked`, `Veils` | an effect: veils laid over what is inked, and only what is past 1 kept |
 | `SoftenAcross` | floats, `Scale::Quarter` | none | `Glare` | an effect: blurred one way |
 | `SoftenDown` | floats, `Scale::Quarter` | none | `SoftenAcross` | the same effect: blurred the other way |
@@ -854,7 +853,7 @@ impl Pass for Compose {}
   - **Landmarks and ground**, which cast: trees, arches, steps, and lanterns are entities, each a `Form` with a still `RigSpec`, and the ground is `SetGround`. They are drawn in every pass, and shaded, inked, and lit by the same path that draws characters.
   - **Dressing**, which is lit and shadowed and casts nothing: grass, water, and sky are roots of the world's own. One asks `Stage` with `Share`, held until the frames are made, and makes placements that join `Census`, `Surfaces`, or `Veils` of `SceneBindings::frame` by type, with programs that import the package `aethereal_ichor_render` and bind what `SceneBindings` names. Those ids stand for as long as the stage does. A texture's frame is drawn from its maker's list alone, so only a stage on a window has dressing that is drawn. The frame of `Casts` is not handed out: a join to it from another root would be accepted and never drawn.
   - Dressing writes 0 in `Census`, which is lineless and does not glow, keeping grass and distant vistas uninked. It owns the edges it is in front of, so it takes no ink from what it covers, and it still hides a veil behind it.
-- **What `Share` hands out is bound in group 2**, as group 0 is what a program reads of its frame's targets. `Surfaces` reads `Census` and its depth there, to drop what is hidden and to paint by what lies beside, so a program that joins `Surfaces` declares the same two `reads`.
+- **What `Share` hands out is bound in group 2**, as group 0 is what a program reads of its frame's targets: `Census` reads `Casts` (`Depth32`) at binding 0, `Surfaces` reads `(Casts, Census, Census depth)` at bindings 0..=2, and `Veils` reads `(Casts, Inked, Census)` at bindings 0..=2, so any dressing program joining those passes declares the matching `reads`.
 - **A dressing root is a sibling of `Stage` in the program's root list, and is handed its reference:** its bootstrap needs the `ActorRef<Stage>` that the stage's provides, so it is listed after it, `.root::<Stage>().root::<Meadow>()`, `.draws::<(Stage, Meadow, Overlay)>()`. Either order of the two draws the same picture: `Census` and `Surfaces` test depth, and `Veils` is a sum.
 
 ### What crosses, and how
@@ -944,7 +943,7 @@ No oracle is met by this record: each is met by the crate that proves it.
 - **The bake as a job** (ADR-0018). A job keeps nothing between runs, so each slab would carry the partial mesh there and back.
 - **A deferred renderer with its G-buffer drawn one target a pass.** The geometry again for each target, to end with ids that must be packed into bits, which is what ran out before.
 - **Every world actor joining every pass by itself.** The engine draws a texture frame from its maker's list, so the world would stand in the light and cast no shadow, with no refusal to say why.
-- **`Casts` as a pass of the window's frame.** Any root could then join it, and its depth could be read as depth. Its size would be the window's, so a small page would have coarse shadows and a golden scene would change with its window.
+- **`Casts` as a separate `Ends::Depth` frame.** Kept its `2048×2048` size independent of the window before `TargetSize::Fixed` existed, but forced every stage to hold its own dedicated 16 MiB shadow map even while paused and doubled frame pause/resume bookkeeping. Folding `Casts` into Pass 0 of `main_frame` with `TargetSize::Fixed` keeps fixed `2048×2048` shadow quality while sharing one pooled shadow map across all active stages.
 - **One material table for the scene, kept by the stage.** Storage has one size for life (ADR-0023), so the table would need a capacity, a refusal when it is full, and a rule for the gaps that entities leave. A `Replace` would hold two sets of its rows, and would need the stage's turn as well as the performer's.
 - **Every performer subscribing to `Tick` itself.** Each would then need the stage's scale, its pause, and its steps told to it, and one that entered or was told late would part from the others and from the air.
 - **Holding performers back until the new ground is told**, so that each steps after it. It would still have to replant, as a frame is drawn between two steps and the first was taken on the old ground, and a frame may hold no whole step at all.

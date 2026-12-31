@@ -15,6 +15,7 @@ mod once;
 mod packed_vertices;
 mod picked;
 mod runs;
+mod scratch;
 mod shadow_depth;
 mod textures_3d;
 mod told;
@@ -221,7 +222,11 @@ fn an_effect_binding_a_sampler_none_has_made_is_made_and_drawn() {
     });
     let frame = CreateFrame {
         ends: Ends::Texture { size: Size { width: 4, height: 4 }, format: TextureFormat::Rgba8 },
-        targets: vec![TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One }],
+        targets: vec![TargetSpec {
+            kind: TargetKind::Float,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::One,
+        }],
         passes: vec![glow, composite],
     };
     assert_eq!(frame::check(&frame, &kept), Ok(()));
@@ -260,7 +265,11 @@ fn a_frame_that_ends_on_the_window_follows_its_surface_to_each_new_size() {
     });
     let frame = CreateFrame {
         ends: Ends::Window(window()),
-        targets: vec![TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One }],
+        targets: vec![TargetSpec {
+            kind: TargetKind::Depth,
+            size: crate::frame::TargetSize::Scaled(Scale::Full),
+            samples: Samples::One,
+        }],
         passes: vec![onto],
     };
     assert_eq!(frame::check(&frame, &kept), Ok(()));
@@ -637,7 +646,7 @@ impl Pass for Downsample {}
 /// The sides of each target of the window's main frame of `kept`, in order.
 fn sides(kept: &Kept, targets: u32) -> Vec<(u32, u32)> {
     (0..targets)
-        .map(|at| main(kept).target(at).drawn().texture())
+        .map(|at| main(kept).target_in_pool(at, &kept.scratch).drawn().texture())
         .map(|texture| (texture.width(), texture.height()))
         .collect()
 }
@@ -688,9 +697,21 @@ fn a_frame_of_half_and_quarter_size_targets_is_drawn_at_each_size_its_window_is_
     let frame = CreateFrame {
         ends: Ends::Window(window()),
         targets: vec![
-            TargetSpec { kind: TargetKind::Float, scale: Scale::Half, samples: Samples::One },
-            TargetSpec { kind: TargetKind::Depth, scale: Scale::Half, samples: Samples::One },
-            TargetSpec { kind: TargetKind::Float, scale: Scale::Quarter, samples: Samples::One },
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Half),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Depth,
+                size: crate::frame::TargetSize::Scaled(Scale::Half),
+                samples: Samples::One,
+            },
+            TargetSpec {
+                kind: TargetKind::Float,
+                size: crate::frame::TargetSize::Scaled(Scale::Quarter),
+                samples: Samples::One,
+            },
         ],
         passes: vec![scene, downsampled, composited],
     };
@@ -703,9 +724,13 @@ fn a_frame_of_half_and_quarter_size_targets_is_drawn_at_each_size_its_window_is_
     drawn_at(&device, &queue, &mut kept, (40, 3));
     assert_eq!(sides(&kept, 3), vec![(20, 2), (20, 2), (10, 1)]);
 
-    let fitted = main(&kept).target(2).drawn().clone();
+    let fitted = main(&kept).target_in_pool(2, &kept.scratch).drawn().clone();
     drawn_at(&device, &queue, &mut kept, (40, 3));
-    assert_eq!(main(&kept).target(2).drawn(), &fitted, "a frame drawn again at its size keeps its targets");
+    assert_eq!(
+        main(&kept).target_in_pool(2, &kept.scratch).drawn(),
+        &fitted,
+        "a frame drawn again at its size keeps its targets"
+    );
 }
 
 #[test]
@@ -851,7 +876,7 @@ fn rim_placed(gpu: &Gpu, kept: &mut Kept) -> u64 {
 /// samples with a depth of their own, reading `reads`; and the rims laid on the window by `lay`, which reads one target
 /// of floats.
 fn rims_frame(lay: ProgramId, reads: Vec<Target>) -> CreateFrame {
-    let sampled = |kind, samples| TargetSpec { kind, scale: Scale::Full, samples };
+    let sampled = |kind, samples| TargetSpec { kind, size: crate::frame::TargetSize::Scaled(Scale::Full), samples };
     let floor = PassSpec::of::<Main>(Does::Draw {
         into: vec![Attachment::clear(Target::Texture(0))],
         depth: DepthUse::Write(Target::Texture(1)),
@@ -916,13 +941,13 @@ fn a_target_of_four_samples_is_drawn_into_as_four_and_read_as_the_one_they_resol
 
     drawn_at(&device, &queue, &mut kept, (8, 6));
     let samples = |image: &wgpu::TextureView| image.texture().sample_count();
-    let rims = main(&kept).target(2);
+    let rims = main(&kept).target_in_pool(2, &kept.scratch);
     assert_eq!((samples(rims.drawn()), samples(rims.read())), (4, 1));
     assert_eq!(rims.resolved(), Some(rims.read()), "a pass into it resolves into what is read");
-    assert_eq!(samples(main(&kept).target(3).drawn()), 4);
+    assert_eq!(samples(main(&kept).target_in_pool(3, &kept.scratch).drawn()), 4);
 
     drawn_at(&device, &queue, &mut kept, (16, 12));
-    let rims = main(&kept).target(2);
+    let rims = main(&kept).target_in_pool(2, &kept.scratch);
     let sides = |image: &wgpu::TextureView| (image.texture().width(), image.texture().height());
     assert_eq!((sides(rims.drawn()), sides(rims.read())), ((16, 12), (16, 12)));
 }

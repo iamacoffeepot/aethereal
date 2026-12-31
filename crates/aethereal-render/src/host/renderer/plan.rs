@@ -1,6 +1,8 @@
 //! Precomputed physical target aliasing and per-pass store operations for a checked frame (ADR-0025, ADR-0048).
 
-use crate::frame::{Attachment, CreateFrame, DepthUse, Does, Load, PassSpec, Scale, Target, TargetKind, TargetSpec};
+use crate::frame::{
+    Attachment, CreateFrame, DepthUse, Does, Load, PassSpec, Target, TargetKind, TargetSize, TargetSpec,
+};
 use crate::shape::Samples;
 
 /// Index into a frame's deduplicated physical texture slots.
@@ -11,11 +13,15 @@ pub struct SlotIndex(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotSpec {
     pub kind: TargetKind,
-    pub scale: Scale,
+    pub size: TargetSize,
     pub samples: Samples,
     /// True when every render pass touching this 4x attachment clears on load and discards on store, making it safe
     /// for `wgpu::TextureUsages::TRANSIENT_ATTACHMENT` (memoryless tile storage on Apple Silicon and mobile Vulkan).
     pub transient: bool,
+    /// True when this slot carries cross-frame state (`reads_last`), starts with `Load::Keep`/`DepthUse::Test`, or is
+    /// untouched by any pass and must remain privately owned by its frame rather than borrowed from the global scratch
+    /// pool.
+    pub pinned: bool,
 }
 
 /// Mapping from one logical target in `CreateFrame::targets` to its physical slot(s) and readback capture state.
@@ -125,7 +131,13 @@ impl FramePlan {
                 requests.push(Allocation {
                     target,
                     role: Role::Single,
-                    spec: SlotSpec { kind: spec.kind, scale: spec.scale, samples: Samples::One, transient: false },
+                    spec: SlotSpec {
+                        kind: spec.kind,
+                        size: spec.size,
+                        samples: Samples::One,
+                        transient: false,
+                        pinned,
+                    },
                     interval,
                     pinned,
                 });
@@ -137,7 +149,7 @@ impl FramePlan {
                 requests.push(Allocation {
                     target,
                     role: Role::Multisample,
-                    spec: SlotSpec { kind: spec.kind, scale: spec.scale, samples: Samples::Four, transient },
+                    spec: SlotSpec { kind: spec.kind, size: spec.size, samples: Samples::Four, transient, pinned },
                     interval,
                     pinned,
                 });
@@ -543,13 +555,13 @@ fn allocate_slots(requests: &[Allocation]) -> (Vec<SlotSpec>, Vec<SlotIndex>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::{Ends, Size};
+    use crate::frame::{Ends, Scale, Size};
     use crate::pass::PassName;
     use crate::program::ProgramId;
     use crate::texture::TextureFormat;
 
     fn target(kind: TargetKind, scale: Scale, samples: Samples) -> TargetSpec {
-        TargetSpec { kind, scale, samples }
+        TargetSpec { kind, size: TargetSize::Scaled(scale), samples }
     }
 
     fn effect_pass(id: u32, reads: Vec<Target>, into: Target) -> PassSpec {

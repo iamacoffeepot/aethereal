@@ -140,8 +140,9 @@ pub(super) enum Main {
 pub struct CopyableTarget {
     pub kind: TargetKind,
     pub region: Region,
-    pub texture: wgpu::Texture,
-    pub preserved: bool,
+    /// `Some` when the target's contents remain intact from the last `Render` and may be copied at once; `None` when
+    /// inline capture on the next `Render` is required.
+    pub texture: Option<wgpu::Texture>,
 }
 
 /// A window's previous main frame displaced by a frame step, held until a [`CreateBundle`](crate::bundle::CreateBundle)
@@ -341,6 +342,9 @@ impl Kept {
         if let Main::Made(id) = closed.main {
             self.frames.forget(id);
         }
+        if self.frames.alive() == 0 && self.windows.is_empty() && self.scratch.clear() {
+            self.mark_queue_release();
+        }
 
         true
     }
@@ -398,14 +402,14 @@ impl Kept {
     /// is within the end.
     pub(super) fn copyable(&self, frame: Frame, target: u32, region: Region) -> Result<CopyableTarget, ReadRefused> {
         let walk = self.walk(frame).ok_or(ReadRefused::Frame)?;
-        let (spec, texture, preserved) = walk.copied(target).ok_or(ReadRefused::Target)?;
+        let (spec, texture) = walk.copyable_target(target, &self.scratch, frame).ok_or(ReadRefused::Target)?;
         let is_multisampled = spec.samples == Samples::Four && spec.is_depth();
         if is_multisampled {
             return Err(ReadRefused::Multisampled);
         }
-        let scaled = region.scaled(walk.size(), spec.scale).ok_or(ReadRefused::Outside)?;
+        let scaled = region.for_target(walk.size(), spec.size).ok_or(ReadRefused::Outside)?;
 
-        Ok(CopyableTarget { kind: spec.kind, region: scaled, texture: texture.clone(), preserved })
+        Ok(CopyableTarget { kind: spec.kind, region: scaled, texture })
     }
 
     /// Fits the main frame of `window` to its window, drawn at `size` this `Render`, and each frame that follows it:
@@ -451,6 +455,9 @@ impl Kept {
             if let Some(texture) = texture {
                 self.textures.forget(texture);
             }
+        }
+        if self.frames.alive() == 0 && self.windows.is_empty() && self.scratch.clear() {
+            self.mark_queue_release();
         }
     }
 
@@ -688,7 +695,7 @@ impl Kept {
             })
             .collect::<Result<_, _>>()?;
         let layout = made.groups.first().ok_or(PassRefused::Effect)?.clone();
-        let read = ReadGroup::new(device, layout, reads, making.targets);
+        let read = ReadGroup::new(device, layout, reads);
         let groups = self
             .bind_groups(device, made.groups.get(1..).unwrap_or_default(), bindings, 1)
             .map_err(|why| PassRefused::Bindings { why })?;

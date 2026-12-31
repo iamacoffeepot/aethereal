@@ -8,7 +8,7 @@ mod target;
 
 pub use run::{Block, picked};
 #[cfg(test)]
-pub use run::{Effects, air_block, casts_frame, main_frame};
+pub use run::{Effects, air_block, main_frame};
 pub use state::Studio;
 pub use target::{Output, OutputTexture, Resize, Screen, StageTarget};
 
@@ -114,7 +114,6 @@ pub enum Fixture {
     Down,
     AcrossWide,
     DownWide,
-    CastsFrame,
     MainFrame,
     /// The main frame at another size.
     ResizedFrame,

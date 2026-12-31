@@ -72,6 +72,9 @@ impl Renderer {
         // (headless), offscreen texture and compute-only frames still run on `Render`.
         let frames = kept.ordered(handed);
         if !self.needs_render(kept, &frames) {
+            if kept.scratch.advance_and_sweep() {
+                kept.mark_queue_release();
+            }
             kept.flush_undrawn_queue(&device, &queue);
             return self.handle_undrawn_cycle(render.elapsed_nanos, budget, now, turn);
         }
@@ -375,7 +378,7 @@ impl Kept {
                 deferred.push(pending);
                 continue;
             }
-            let Some((spec, texture, _)) = walk.copied(target) else {
+            let Some(spec) = walk.target_spec(target) else {
                 refused.push((read, ReadRefused::Target));
                 continue;
             };
@@ -383,7 +386,7 @@ impl Kept {
                 refused.push((read, ReadRefused::Multisampled));
                 continue;
             }
-            let Some(scaled) = region.scaled(walk.size(), spec.scale) else {
+            let Some(scaled) = region.for_target(walk.size(), spec.size) else {
                 refused.push((read, ReadRefused::Outside));
                 continue;
             };
@@ -399,6 +402,10 @@ impl Kept {
                     });
                 }
                 None => {
+                    let Some(texture) = walk.pinned_texture(target) else {
+                        refused.push((read, ReadRefused::Target));
+                        continue;
+                    };
                     let reading = copy_region(device, encoder, texture, scaled, spec.kind);
                     immediate.push(CapturedTarget { read, reading });
                 }
@@ -419,6 +426,7 @@ impl Kept {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         issued: FrameIssued<'_>,
+        slots: &[wgpu::TextureView],
         stamps: Option<u32>,
         (tally, stepped): (&mut Tally, &wgpu::BindGroup),
         captures: &mut Vec<InlineTargetCapture>,
@@ -477,7 +485,9 @@ impl Kept {
                         compute_end = true;
                         break;
                     }
-                    (Target::Texture(target), _) => (walk.target(target).drawn(), walk.target(target).resolved()),
+                    (Target::Texture(target), _) => {
+                        (walk.target_in(target, slots).drawn(), walk.target_in(target, slots).resolved())
+                    }
                 };
                 let load = match attachment.load {
                     Load::Clear => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -501,7 +511,7 @@ impl Kept {
                     let view = match (target, end) {
                         (Target::End, TargetEnd::View(view)) => view,
                         (Target::End, TargetEnd::Compute) => continue,
-                        (Target::Texture(target), _) => walk.target(target).drawn(),
+                        (Target::Texture(target), _) => walk.target_in(target, slots).drawn(),
                     };
                     let load = if matches!(depth, DepthUse::Write(_)) {
                         wgpu::LoadOp::Clear(1.0)
@@ -524,7 +534,7 @@ impl Kept {
                     }
                     Step::Effect { effect, .. } => {
                         recording.set_pipeline(&effect.pipeline);
-                        recording.set_bind_group(0, &effect.read.group, &[]);
+                        recording.set_bind_group(0, effect.read.bind_group(), &[]);
                         for (group, bound) in effect.groups.each() {
                             recording.set_bind_group(group, bound, &[]);
                         }
@@ -538,7 +548,7 @@ impl Kept {
                 for capture in
                     captures.extract_if(.., |capture| capture.frame == frame && capture.capture_pass == step_index)
                 {
-                    let texture = walk.target(capture.target).read().texture();
+                    let texture = walk.target_in(capture.target, slots).read().texture();
                     let reading = copy_region(device, encoder, texture, capture.region, capture.kind);
                     captured.push(CapturedTarget { read: capture.read, reading });
                 }
@@ -637,21 +647,76 @@ impl Kept {
         captured: &mut Vec<CapturedTarget>,
     ) -> (Vec<u64>, Vec<Stacks>, usize) {
         let (device, queue) = gpu;
+        let prepared_slots = self.prepare_active_slots(device, windows);
         let mut picking = self.picking(queue, windows);
         let issued = self.issue_all(windows, &mut picking);
         let recorded = self.picker.bound(gpu, picking);
         let mut once = Vec::new();
         for frame in issued {
             let stepped = recorded.group(frame.frame);
-            once.extend(self.run(device, encoder, frame, stamps, (tally, stepped), captures, captured));
+            let slots = prepared_slots
+                .iter()
+                .find_map(|(prepared, views)| (*prepared == frame.frame).then_some(views.as_slice()))
+                .unwrap_or(&[]);
+            once.extend(self.run(device, encoder, frame, slots, stamps, (tally, stepped), captures, captured));
         }
 
         let past = recorded.past();
         let (calls, probed) = recorded.finish();
         self.picker.keep(calls);
         let stacks = probed.into_iter().map(|framed| framed.copied(device, encoder)).collect();
+        drop(prepared_slots);
+        if self.scratch.sweep() {
+            self.mark_queue_release();
+        }
 
         (once, stacks, past)
+    }
+
+    /// Borrows transient scratch targets and updates pass read bind groups for every frame that will execute in this
+    /// `Render` cycle, in execution order (offscreen frames first, then shown window main frames).
+    fn prepare_active_slots(
+        &mut self,
+        device: &wgpu::Device,
+        windows: &[(WindowId, wgpu::TextureView)],
+    ) -> Vec<(Frame, Vec<wgpu::TextureView>)> {
+        self.scratch.begin_cycle();
+        let mut prepared = Vec::new();
+        for &id in &self.order {
+            if !self.frames.get(id).is_some_and(Walk::should_run) {
+                continue;
+            }
+            let scratch = &mut self.scratch;
+            let mut slot_entry = None;
+            self.frames.change(id, |walk| {
+                let frame = walk.frame(id);
+                let views = walk.prepare(device, scratch, frame);
+                slot_entry = Some((frame, views));
+            });
+            if let Some(entry) = slot_entry {
+                prepared.push(entry);
+            }
+        }
+        for windowed in &mut self.windows {
+            if !windows.iter().any(|(window, _)| *window == windowed.window) {
+                continue;
+            }
+            let frame = Frame::Main(windowed.window);
+            let scratch = &mut self.scratch;
+            let views = match windowed.main {
+                super::frames::Main::Own => windowed.own.prepare(device, scratch, frame),
+                super::frames::Main::Made(id) => {
+                    let mut views = None;
+                    self.frames.change(id, |walk| {
+                        views = Some(walk.prepare(device, scratch, frame));
+                    });
+                    views.unwrap_or_else(|| windowed.own.prepare(device, scratch, frame))
+                }
+            };
+            prepared.push((frame, views));
+        }
+
+        prepared
     }
 
     /// Every frame a `Render` that draws into `windows` runs, in the order it runs them, walked and issued before any
@@ -678,28 +743,32 @@ impl Kept {
                     steps.push(Vec::new());
                     continue;
                 };
-                let (attachment, scale_target) = if let Some(first) = into.first() {
+                let (attachment_size, scale_target) = if let Some(first) = into.first() {
                     match (first.target, end) {
-                        (Target::End, TargetEnd::View(view)) => (view.texture(), Target::End),
+                        (Target::End, TargetEnd::View(view)) => {
+                            ([view.texture().width(), view.texture().height()], Target::End)
+                        }
                         (Target::End, TargetEnd::Compute) => {
                             steps.push(Vec::new());
                             continue;
                         }
                         (Target::Texture(target), _) => {
-                            (walk.target(target).drawn().texture(), Target::Texture(target))
+                            let resolved = walk.resolved_size(Target::Texture(target));
+                            ([resolved.width, resolved.height], Target::Texture(target))
                         }
                     }
                 } else {
                     match *depth {
                         DepthUse::Write(Target::End) | DepthUse::Test(Target::End) => match end {
-                            TargetEnd::View(view) => (view.texture(), Target::End),
+                            TargetEnd::View(view) => ([view.texture().width(), view.texture().height()], Target::End),
                             TargetEnd::Compute => {
                                 steps.push(Vec::new());
                                 continue;
                             }
                         },
                         DepthUse::Write(Target::Texture(target)) | DepthUse::Test(Target::Texture(target)) => {
-                            (walk.target(target).drawn().texture(), Target::Texture(target))
+                            let resolved = walk.resolved_size(Target::Texture(target));
+                            ([resolved.width, resolved.height], Target::Texture(target))
                         }
                         DepthUse::Off => {
                             steps.push(Vec::new());
@@ -722,7 +791,7 @@ impl Kept {
                     picked,
                     tests_depth: *depth != DepthUse::Off,
                     scale: walk.scale_of(scale_target),
-                    size: [attachment.width(), attachment.height()],
+                    size: attachment_size,
                     per_pixel: walk.per_pixel(),
                 };
                 steps.push(self.issue((frame, pass), fits, (picking, &in_pass)));
@@ -747,7 +816,7 @@ impl Kept {
         // group 0.
         let reads = !read.reads.is_empty();
         if reads {
-            recording.set_bind_group(0, &read.group, &[]);
+            recording.set_bind_group(0, read.bind_group(), &[]);
         }
         let mut pipeline = 0;
         for (_, dispatch) in joined {
@@ -890,7 +959,7 @@ impl Kept {
         // The targets it reads are bound once, for every program that joins it, which lists nothing in group 0.
         let reads = !read.reads.is_empty();
         if reads {
-            recording.set_bind_group(0, &read.group, &[]);
+            recording.set_bind_group(0, read.bind_group(), &[]);
         }
         let mut pipeline = 0;
         for IssuedDraw { drawable, scissor: [x, y, width, height], offset } in draws {

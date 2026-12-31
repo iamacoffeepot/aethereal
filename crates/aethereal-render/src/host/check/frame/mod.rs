@@ -7,7 +7,7 @@ pub use super::frame_order::{ordered, reaches};
 use crate::effect::Read;
 use crate::frame::{
     Attachment, CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassRefused, PassSpec, Scale, Size, Target,
-    TargetKind,
+    TargetKind, TargetSize,
 };
 use crate::host::check::placement::{self, Finds};
 use crate::pass::Interface;
@@ -111,6 +111,15 @@ pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused
     }
     if end.is_none() && !create.targets.is_empty() {
         return Err(FrameRefused::Targets);
+    }
+    let most = kept.longest();
+    for spec in &create.targets {
+        if let TargetSize::Fixed(Size { width, height }) = spec.size {
+            let fits = (1..=most).contains(&width) && (1..=most).contains(&height);
+            if !fits {
+                return Err(FrameRefused::Size { width, height, most });
+            }
+        }
     }
 
     // The pass the renderer adds after the last of a frame on a window, which no pass of the frame may repeat.
@@ -242,7 +251,7 @@ fn check_draw(
     }
 
     let first_colour = colour_of(create, into[0].target, end)?;
-    let drawn = scale_of(create, into[0].target);
+    let drawn = size_of(create, into[0].target);
     let samples = create.samples(into[0].target);
     if samples != Samples::One && first_colour.is_whole() {
         return Err(PassRefused::Samples);
@@ -250,7 +259,7 @@ fn check_draw(
     for attachment in into {
         let colour = colour_of(create, attachment.target, end)?;
         let target_samples = create.samples(attachment.target);
-        let target_scale = scale_of(create, attachment.target);
+        let target_scale = size_of(create, attachment.target);
         if target_samples != Samples::One && colour.is_whole() {
             return Err(PassRefused::Samples);
         }
@@ -407,20 +416,20 @@ fn colour_of(create: &CreateFrame, target: Target, end: EndFormat) -> Result<Col
     }
 }
 
-/// The scale of `target`, which the check found in the frame: the end is its own size.
-fn scale_of(create: &CreateFrame, target: Target) -> Scale {
+/// The size of `target`, which the check found in the frame: the end is its own full size.
+fn size_of(create: &CreateFrame, target: Target) -> TargetSize {
     match target {
-        Target::End => Scale::Full,
-        Target::Texture(at) => create.targets[at as usize].scale,
+        Target::End => TargetSize::Scaled(Scale::Full),
+        Target::Texture(at) => create.targets[at as usize].size,
     }
 }
 
 /// Checks that `target` is a depth target (either a depth target in `targets` or the end of an [`Ends::Depth`] frame),
-/// returning its scale and sample count.
-fn depth_target_of(create: &CreateFrame, target: Target, end: EndFormat) -> Result<(Scale, Samples), PassRefused> {
+/// returning its target size and sample count.
+fn depth_target_of(create: &CreateFrame, target: Target, end: EndFormat) -> Result<(TargetSize, Samples), PassRefused> {
     match target {
         Target::End => match end {
-            EndFormat::Depth(_) => Ok((Scale::Full, Samples::One)),
+            EndFormat::Depth(_) => Ok((TargetSize::Scaled(Scale::Full), Samples::One)),
             EndFormat::Colour(_) => Err(PassRefused::Depth),
         },
         Target::Texture(at) => {
@@ -428,22 +437,22 @@ fn depth_target_of(create: &CreateFrame, target: Target, end: EndFormat) -> Resu
             if !spec.is_depth() {
                 return Err(PassRefused::Depth);
             }
-            Ok((spec.scale, spec.samples))
+            Ok((spec.size, spec.samples))
         }
     }
 }
 
-/// Checks that `target` is one of depth, of the scale `drawn` and the samples `samples` of the targets its pass draws
-/// into: a pass's targets are all of one size and one count of samples, as WebGPU draws it.
+/// Checks that `target` is one of depth, of the target size `drawn` and the samples `samples` of the targets its pass
+/// draws into: a pass's targets are all of one size and one count of samples, as WebGPU draws it.
 fn depth_of(
     create: &CreateFrame,
     target: Target,
-    drawn: Scale,
+    drawn: TargetSize,
     samples: Samples,
     end: EndFormat,
 ) -> Result<(), PassRefused> {
-    let (target_scale, target_samples) = depth_target_of(create, target, end)?;
-    if target_scale != drawn {
+    let (target_size, target_samples) = depth_target_of(create, target, end)?;
+    if target_size != drawn {
         return Err(PassRefused::DepthScale);
     }
     if target_samples != samples {
