@@ -28,9 +28,9 @@ mod transcript;
 mod volumes;
 
 pub use asks::{
-    Archive, Archived, AwakeSession, Hibernate, Hibernated, Interrupt, Interrupted, ListSessions,
-    Listed as SessionsListed, NewSession, Opened, ReadTranscript, Refusal, Said, Say, Transcribed, Unbootstrapped,
-    Wake,
+    Archive, Archived, AwakeSession, DEFAULT_LISTED, DEFAULT_READ, Hibernate, Hibernated, Interrupt, Interrupted,
+    ListSessions, Listed as SessionsListed, MOST_READ, NewSession, Opened, READ_BYTES, ReadTranscript, Refusal, Said,
+    Say, SessionsShown, Transcribed, Unbootstrapped, Wake,
 };
 pub use bearers::Bearer;
 pub use chat::{Chat, Chatted, Joined, ShowAsk, ShowDeclined, ShowEvents, ShowSessions, Showing};

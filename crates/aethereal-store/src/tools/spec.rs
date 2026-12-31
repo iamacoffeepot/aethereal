@@ -17,25 +17,26 @@ impl ToolSpec for CheckIn {
 
 impl ToolSpec for ListStored {
     const NAME: &'static str = "list_stored";
-    const DOC: &'static str = "Lists binaries in the store, the last checked in first, up to `limit` (20 by default) \
-        and reporting how many matching entries were `omitted`. By default (`show: kept`), lists entries that have a \
-        name, are pinned, or are held by an engine; pass `show: all` for every entry in the store. Each entry has its \
-        hash, names, byte length, pin flag, and hold flag.";
+    const DOC: &'static str = "Lists binaries in the store, the last checked in first, up to `limit` (20 when left \
+        out), after passing over `skip` of them, and says how many more there are after those as `omitted`. `show` is \
+        `Kept` for entries that have a name, are pinned, or are held by an engine (when left out), or `All` for every \
+        entry in the store. Each entry has its hash, names, byte length, pin flag, and hold flag.";
     type Input = Self;
     type Output = Stored;
 }
 
 impl ToolSpec for Pin {
     const NAME: &'static str = "pin";
-    const DOC: &'static str = "Keeps the binary of a hash from being pruned, until it is unpinned.";
+    const DOC: &'static str = "Keeps a stored binary, by a name or its 64-digit hash, from being pruned until it is \
+        unpinned. A name pins the bytes it points at now, which stay pinned when the name moves to newer ones.";
     type Input = Self;
     type Output = Done;
 }
 
 impl ToolSpec for Unpin {
     const NAME: &'static str = "unpin";
-    const DOC: &'static str =
-        "Clears the pin of the binary of a hash. Its names and the engines that hold it still keep it.";
+    const DOC: &'static str = "Clears the pin of a stored binary, by a name or its 64-digit hash. Its names and the \
+        engines that hold it still keep it.";
     type Input = Self;
     type Output = Done;
 }

@@ -1,7 +1,7 @@
 //! The store's index: its entries, names, and holds, and how a check-in is fitted into its budget (ADR-0039).
 
 use crate::record::{Record, Recorded};
-use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, LaunchCopy, ListStored, Pinned, StoreName, Stored, StoredShown};
+use crate::{Binary, DEFAULT_LIST_LIMIT, Entry, Held, LaunchCopy, ListStored, StoreName, Stored, StoredShown};
 use aethereal_actor::ErasedActorRef;
 use aethereal_data::Bound;
 use aethereal_data::Digest;
@@ -104,9 +104,12 @@ impl Shelves {
             })
             .collect();
         listed.sort_by_key(|(_, record)| Reverse(record.checked_in));
-        let omitted = u32::try_from(listed.len().saturating_sub(limit)).unwrap_or(u32::MAX);
+        let skip = usize::try_from(list.skip.unwrap_or(0)).unwrap_or(usize::MAX);
+        let omitted = listed.len().saturating_sub(skip).saturating_sub(limit);
+        let omitted = u32::try_from(omitted).unwrap_or(u32::MAX);
         let entries = listed
             .into_iter()
+            .skip(skip)
             .take(limit)
             .map(|(hash, record)| Entry {
                 hash: *hash,
@@ -142,14 +145,13 @@ impl Shelves {
         !is_kept
     }
 
-    /// Pins `hash`, or clears its pin, as `pinned` says.
-    pub fn set_pin(&mut self, hash: Digest, pinned: bool) -> Pinned {
-        let Some(record) = self.entries.get_mut(&hash) else {
-            return Pinned::NotStored;
-        };
-        record.pinned = pinned;
+    /// Pins the entry `binary` names, or clears its pin, as `pinned` says, and answers its hash: none when nothing is
+    /// stored by it.
+    pub fn set_pin(&mut self, binary: &Binary, pinned: bool) -> Option<Digest> {
+        let hash = self.find(binary)?;
+        self.entries.get_mut(&hash)?.pinned = pinned;
 
-        Pinned::Done
+        Some(hash)
     }
 
     /// Holds `hash` for `holder` until it ends, counting it as a use.

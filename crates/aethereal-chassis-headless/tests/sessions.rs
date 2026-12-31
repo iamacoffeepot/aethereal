@@ -27,9 +27,9 @@ use aethereal_mcp::Mcp;
 use aethereal_sessions::{
     Archive, Archived, AwakeSession, BOOTSTRAP_FAILED, Bearer, Chat, Chatted, Connection as Housed, Conversation,
     Docker, DockerSettings, Effort, Ended, Entry, Hibernate, Hibernated, Index, Interrupt, Interrupted, Joined,
-    ListSessions, NewSession, Note, Numbered, Opened, ReadTranscript, Record, Refusal, Repository, Said, Say,
-    SessionRow, Sessions, SessionsListed, SessionsSettings, SessionsTools, ShowAsk, ShowDeclined, ShowEvents,
-    ShowSessions, Speaker, Standing, State, Transcribed, Transcript, Unbootstrapped, Unfound, Wake,
+    ListSessions, MOST_READ, NewSession, Note, Numbered, Opened, ReadTranscript, Record, Refusal, Repository, Said,
+    Say, SessionRow, Sessions, SessionsListed, SessionsSettings, SessionsShown, SessionsTools, ShowAsk, ShowDeclined,
+    ShowEvents, ShowSessions, Speaker, Standing, State, Transcribed, Transcript, Unbootstrapped, Unfound, Wake,
 };
 use aethereal_store::{Store, StoreSettings};
 use aethereal_substrate::harness::{Budget as HarnessBudget, Harness, Unheard};
@@ -95,7 +95,7 @@ enum Order {
     New(NewSession),
     Say(Say),
     Read(ReadTranscript),
-    List,
+    List(ListSessions),
     Interrupt(Interrupt),
     Hibernate(Hibernate),
     Wake(Wake),
@@ -149,7 +149,7 @@ impl Caller {
             Order::New(new) => turn.to(sessions).ask(&new, &Asked)?,
             Order::Say(say) => turn.to(sessions).ask(&say, &Asked)?,
             Order::Read(read) => turn.to(sessions).ask(&read, &Asked)?,
-            Order::List => turn.to(sessions).ask(&ListSessions, &Asked)?,
+            Order::List(list) => turn.to(sessions).ask(&list, &Asked)?,
             Order::Interrupt(interrupt) => turn.to(sessions).ask(&interrupt, &Asked)?,
             Order::Hibernate(hibernate) => turn.to(sessions).ask(&hibernate, &Asked)?,
             Order::Wake(wake) => turn.to(sessions).ask(&wake, &Asked)?,
@@ -905,7 +905,7 @@ fn read(
     after: u64,
 ) -> Result<Vec<Numbered>, Unheard> {
     let before = caller(harness)?.read.len();
-    order(harness, &Order::Read(ReadTranscript { session, after, most: 0 }))?;
+    order(harness, &Order::Read(ReadTranscript { session, after: Some(after), before: None, most: Some(MOST_READ) }))?;
     until(harness, daemon, |caller, _| caller.read.len() > before);
     let Some(Transcribed::Entries { entries, .. }) = caller(harness)?.read.last().cloned() else {
         panic!("the transcript is read: {:?}", caller(harness)?.read);
@@ -941,7 +941,7 @@ fn wake(harness: &mut Harness<Headless>, daemon: &mut Daemon, session: u32) -> R
 /// The row `session` is listed as.
 fn row(harness: &mut Harness<Headless>, daemon: &mut Daemon, session: u32) -> Result<SessionRow, Unheard> {
     let before = caller(harness)?.listed.len();
-    order(harness, &Order::List)?;
+    order(harness, &Order::List(ListSessions::all()))?;
     until(harness, daemon, |caller, _| caller.listed.len() > before);
     let listed = caller(harness)?.listed.last().cloned();
     let found = listed.and_then(|listed| listed.sessions.into_iter().find(|listed| listed.session == session));
@@ -2412,7 +2412,7 @@ fn a_hub_that_starts_again_reattaches_to_a_running_session_reads_only_what_it_mi
     assert_eq!(claude_events(&entries), 6, "each event once, the missed ones after the others: {entries:?}");
     let numbers: Vec<u64> = entries.iter().map(|numbered| numbered.number).collect();
     assert_eq!(numbers, (1..=9).collect::<Vec<u64>>());
-    order(&mut harness, &Order::List)?;
+    order(&mut harness, &Order::List(ListSessions::all()))?;
     until(&mut harness, &mut daemon, |caller, _| !caller.listed.is_empty());
     let listed = caller(&mut harness)?.listed.last().cloned();
     assert_eq!(listed.map(|listed| listed.strays), Some(vec![text!("someone-elses")]));
@@ -2475,10 +2475,10 @@ fn a_hub_that_starts_again_and_cannot_list_its_containers_fails_and_leaves_every
     Ok(())
 }
 
-/// Every session listed, by number, with its name and state.
+/// Every session listed, the newest first, by number, with its name and state.
 fn listed(harness: &mut Harness<Headless>, daemon: &mut Daemon) -> Result<Vec<(u32, Str, State)>, Unheard> {
     let before = caller(harness)?.listed.len();
-    order(harness, &Order::List)?;
+    order(harness, &Order::List(ListSessions::all()))?;
     until(harness, daemon, |caller, _| caller.listed.len() > before);
     let listed = caller(harness)?.listed.last().cloned().map(|listed| listed.sessions).unwrap_or_default();
 
@@ -2532,8 +2532,8 @@ fn a_hub_that_starts_again_reads_its_sessions_back_through_files_by_the_index_wi
         sessions.len() == 2
     });
     let names: Vec<(u32, Str)> = sessions.iter().map(|(number, name, _)| (*number, name.clone())).collect();
-    assert_eq!(names, [(1, text!("first")), (2, text!("second"))]);
-    assert_eq!(sessions[1].2, State::Archived);
+    assert_eq!(names, [(2, text!("second")), (1, text!("first"))]);
+    assert_eq!(sessions[0].2, State::Archived);
     let archived = read(&mut harness, &mut daemon, second, 0)?;
     assert!(!archived.is_empty(), "an archived session reads with no container");
     let number = say(&mut harness, &mut daemon, first, "again")?;
@@ -2595,6 +2595,51 @@ fn with_no_index_there_are_no_sessions_whatever_else_save_holds() -> Result<(), 
     let names: Vec<Str> = listed(&mut harness, &mut daemon)?.into_iter().map(|(_, name, _)| name).collect();
     assert_eq!(names, ["fresh"], "no session is read without the index");
     until(&mut harness, &mut daemon, |_, daemon| index(daemon) == [1]);
+
+    Ok(())
+}
+
+#[test]
+fn a_list_shows_the_sessions_asked_for_the_newest_first_a_page_at_a_time() -> Result<(), Unheard> {
+    // Catches archived sessions listed when none are asked for, or not when they are; one hibernating listed as awake;
+    // the oldest listed first, so what is being worked on is left out; and a page that repeats or passes over a
+    // session, or counts wrongly how many are left.
+    let mut daemon = Daemon::new("list-page");
+    let standings = [Standing::Hibernating, Standing::Archived, Standing::Hibernating, Standing::Hibernating];
+    let mut files = vec![(daemon.saved("sessions/index"), to_bytes(&Index { sessions: vec![1, 2, 3, 4] })?)];
+    for (number, kept) in (1..).zip(standings) {
+        let conversation = Conversation::Unbegun;
+        let record = Record { name: text!("kept"), conversation, runs: 1, kept, effort: None };
+        files.push((daemon.saved(&format!("sessions/{number}/record")), to_bytes(&record)?));
+    }
+    for (file, bytes) in files {
+        let written = file.parent().map(fs::create_dir_all).transpose().and_then(|_| fs::write(&file, bytes));
+        assert!(written.is_ok(), "the test writes what a hub before left");
+    }
+    let mut harness = hub(&daemon, daemon.sessions(4, 3600))?;
+    // Answered only once the sessions are read back.
+    assert_eq!(open(&mut harness, &mut daemon, "fresh")?, 5);
+
+    let mut list = |list: ListSessions| -> Result<(Vec<u32>, u32), Unheard> {
+        let before = caller(&mut harness)?.listed.len();
+        order(&mut harness, &Order::List(list))?;
+        until(&mut harness, &mut daemon, |caller, _| caller.listed.len() > before);
+        let Some(listed) = caller(&mut harness)?.listed.last().cloned() else {
+            panic!("the list is answered");
+        };
+
+        Ok((listed.sessions.iter().map(|row| row.session).collect(), listed.omitted))
+    };
+    let show = |show| ListSessions { show: Some(show), ..ListSessions::default() };
+
+    assert_eq!(list(ListSessions::default())?, (vec![5, 4, 3, 1], 0));
+    assert_eq!(list(show(SessionsShown::Awake))?, (vec![5], 0));
+    assert_eq!(list(show(SessionsShown::Archived))?, (vec![2], 0));
+    assert_eq!(list(ListSessions::all())?, (vec![5, 4, 3, 2, 1], 0));
+    let page = |skip| ListSessions { limit: Some(2), skip: Some(skip), show: None };
+    assert_eq!(list(page(0))?, (vec![5, 4], 2));
+    assert_eq!(list(page(2))?, (vec![3, 1], 0));
+    assert_eq!(list(page(9))?, (vec![], 0));
 
     Ok(())
 }
@@ -3510,7 +3555,10 @@ fn a_session_runs_on_the_machines_own_daemon_and_claude() -> Result<(), Unheard>
         |harness: &mut Harness<Headless>, entries: &mut Vec<Numbered>, done: &dyn Fn(&[Numbered]) -> bool| {
             within(harness, LIVE_BUDGET, |harness| {
                 let before = caller(harness)?.read.len();
-                harness.tell(caller_ref, &Order::Read(ReadTranscript { session, after: 0, most: 0 }))?;
+                harness.tell(
+                    caller_ref,
+                    &Order::Read(ReadTranscript { session, after: None, before: None, most: Some(MOST_READ) }),
+                )?;
                 within(harness, BUDGET, |harness| Ok((harness.state(caller_ref)?.read.len() > before).then_some(())))?;
                 let last = caller(harness)?.read.last().cloned();
                 if let Some(Transcribed::Entries { entries: read, .. }) = last {
@@ -3878,7 +3926,7 @@ fn an_untrusted_engine_s_chat_is_dropped_and_it_is_shown_none_of_it() -> Result<
     assert_eq!(said.count(), 0, "nothing the untrusted engine sent reached the session: {entries:?}");
     assert_eq!(daemon.stdin(&id), Vec::<String>::new());
     let listed = caller(&mut harness)?.listed.len();
-    order(&mut harness, &Order::List)?;
+    order(&mut harness, &Order::List(ListSessions::all()))?;
     until(&mut harness, &mut daemon, |caller, _| caller.listed.len() > listed);
     let sessions_listed = caller(&mut harness)?.listed.last().map(|listed| listed.sessions.len());
     assert_eq!(sessions_listed, Some(1), "no session was made");

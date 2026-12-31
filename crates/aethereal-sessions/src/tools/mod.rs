@@ -107,7 +107,7 @@ impl SessionsTools {
         ForwardedCall::ask(turn, path::<Sessions>(()), &read)
     }
 
-    #[tool(spec, json, input_bytes = INPUT_BYTES)]
+    #[tool(spec, input_bytes = INPUT_BYTES)]
     fn list_sessions(list: ListSessions, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         ForwardedCall::ask(turn, path::<Sessions>(()), &list)
     }

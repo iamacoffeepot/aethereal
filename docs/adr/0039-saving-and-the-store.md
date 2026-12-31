@@ -159,9 +159,9 @@ pub struct Entry  { pub hash: Digest, pub names: Vec<StoreName>, pub bytes: u64,
 
 ```
 check_in { path: String, name: String }   -> { hash, bytes, fresh }
-list_stored {}                            -> { entries: [{ hash, names, bytes, pinned, held }] }
-pin { hash }                              -> {}
-unpin { hash }                            -> {}
+list_stored { limit?, show?, skip? }      -> { entries: [{ hash, names, bytes, pinned, held }], omitted }
+pin { binary }                            -> {}        // by a name or a hash (ADR-0040: `Binary`)
+unpin { binary }                          -> {}
 ```
 
 ## Consequences

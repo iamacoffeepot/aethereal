@@ -142,6 +142,23 @@ pub enum Counted {
     Bootstrap(u32),
 }
 
+/// How many of `entries`, taken in turn, fit in `most` of them and `most_bytes`: the first always does.
+fn fitting<'e>(entries: impl Iterator<Item = &'e Numbered>, most: usize, most_bytes: usize) -> usize {
+    let mut room = most_bytes;
+
+    entries
+        .take(most)
+        .enumerate()
+        .take_while(|(at, numbered)| {
+            let bytes = to_bytes(*numbered).map_or(usize::MAX, |bytes| bytes.len());
+            let fits = *at == 0 || bytes <= room;
+            room = room.saturating_sub(bytes);
+
+            fits
+        })
+        .count()
+}
+
 /// Whether the latest container's session has a turn running, as far as the transcript shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Turning {
@@ -268,6 +285,22 @@ impl Transcript {
         let start = self.entries.partition_point(|numbered| numbered.number <= after);
 
         self.entries[start..].iter().take(most).cloned().collect()
+    }
+
+    /// The entries between the numbers `after` and `before`, neither among them, in order: the first of them when
+    /// `after` is given, and otherwise the last. They are at most `most`, and at most `most_bytes` of what they are
+    /// written as, but for a first that is larger, which comes alone so a reader always gets on.
+    #[must_use]
+    pub fn page(&self, after: Option<u64>, before: Option<u64>, most: usize, most_bytes: usize) -> Vec<Numbered> {
+        let start = after.map_or(0, |after| self.entries.partition_point(|numbered| numbered.number <= after));
+        let end = before
+            .map_or(self.entries.len(), |before| self.entries.partition_point(|numbered| numbered.number < before));
+        let within = &self.entries[start..end.max(start)];
+        if after.is_some() {
+            return within[..fitting(within.iter(), most, most_bytes)].to_vec();
+        }
+
+        within[within.len() - fitting(within.iter().rev(), most, most_bytes)..].to_vec()
     }
 
     /// Which container's output it counts: the latest whose start it notes.

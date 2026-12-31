@@ -218,6 +218,11 @@ impl Session {
         }
     }
 
+    /// Whether it is archived, or is being.
+    pub fn is_archived(&self) -> bool {
+        self.state(0) == State::Archived
+    }
+
     /// Whether it is awake, and so counts against the most awake at once: its container is being started, runs, or is
     /// being stopped and removed.
     pub const fn counts(&self) -> bool {

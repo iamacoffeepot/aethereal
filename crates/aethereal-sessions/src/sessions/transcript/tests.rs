@@ -54,6 +54,52 @@ fn a_transcript_read_back_numbers_on_and_leaves_out_a_frame_cut_short() {
     assert_eq!(whole.after(1, 1).len(), 1, "a read answers at most its most");
 }
 
+/// A transcript of one line for each of `lengths`, that many bytes long.
+fn lines(lengths: &[usize]) -> Transcript {
+    let mut transcript = Transcript::new();
+    for &length in lengths {
+        transcript.add(Entry::Said { by: Speaker::Caller, text: Str::from_owned("x".repeat(length)) }, AT);
+    }
+
+    transcript
+}
+
+/// The numbers of the page of `transcript` read so.
+fn numbers(transcript: &Transcript, after: Option<u64>, before: Option<u64>, most: usize, bytes: usize) -> Vec<u64> {
+    transcript.page(after, before, most, bytes).iter().map(|numbered| numbered.number).collect()
+}
+
+#[test]
+fn a_transcript_is_paged_from_either_end_with_no_entry_twice_or_passed_over() {
+    // Catches a page that is not the latest when nothing says where to begin, one read back that repeats or passes over
+    // the entry it is read before, one whose entries come out of order, and bounds that cross taken as a range.
+    let transcript = lines(&[1; 7]);
+    let page = |after, before| numbers(&transcript, after, before, 3, usize::MAX);
+    let none: [u64; 0] = [];
+
+    assert_eq!(page(None, None), [5, 6, 7]);
+    assert_eq!(page(None, Some(5)), [2, 3, 4]);
+    assert_eq!(page(None, Some(2)), [1]);
+    assert_eq!(page(Some(0), None), [1, 2, 3]);
+    assert_eq!(page(Some(3), None), [4, 5, 6]);
+    assert_eq!(page(Some(3), Some(5)), [4]);
+    assert_eq!(page(Some(5), Some(3)), none);
+    assert_eq!(page(Some(7), None), none);
+    assert_eq!(numbers(&Transcript::new(), None, None, 3, usize::MAX), none);
+}
+
+#[test]
+fn a_page_is_cut_at_its_bytes_and_an_entry_larger_than_them_comes_alone() {
+    // Catches a page of a few entries that each hold a whole file answered at any size, and one entry past the limit
+    // answered as no entries, where a reader would ask for the same page for good.
+    let transcript = lines(&[100, 100, 5000, 100, 100, 100]);
+
+    assert_eq!(numbers(&transcript, None, None, 10, 300), [5, 6]);
+    assert_eq!(numbers(&transcript, Some(0), None, 10, 300), [1, 2]);
+    assert_eq!(numbers(&transcript, Some(2), None, 10, 300), [3]);
+    assert_eq!(numbers(&transcript, None, Some(4), 10, 300), [3]);
+}
+
 #[test]
 fn the_output_a_transcript_holds_is_counted_from_the_latest_container_s_start() {
     // Catches a re-attach that skips the wrong number of bytes of the logs, so lines are recorded twice or lost: each
