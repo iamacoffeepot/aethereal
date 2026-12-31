@@ -4,11 +4,9 @@ use super::host::{HostPath, HostReader, HostReaderConfig, StreamHostFile};
 use super::target::{MountInput, resolved};
 use super::{INPUT_BYTES, MOST_BYTES, refused};
 use crate::{FileWritten, Files, MOUNT_PARAMS_BYTES, MountResolved, ResolveMount, WriteFile, Writes};
-use aethereal_actor::{
-    ActorRef, Answered, Anyone, Anywhere, Bytes, Fault, Forwarded, Held, ProtocolRef, Reply, Spawn, Turn, actor, path,
-};
-use aethereal_data::{Bound, Budget, FilePath, Plain, Str, base64, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Caller, Tool, ToolOutput, ToolSheet, Tooling};
+use aethereal_actor::{Answered, Anyone, Anywhere, Bytes, Fault, Forwarded, Held, Reply, Spawn, Turn, actor, path};
+use aethereal_data::{Bound, FilePath, Plain, Str, base64, text, to_bytes};
+use aethereal_tools::{Call, Called, Caller, ToolSpec, tools};
 
 /// The most bytes of a file the tool writes from its input, which bounds the input as an answer bounds the read tool's.
 const MOST_WRITE_BYTES: usize = MOST_BYTES;
@@ -28,9 +26,20 @@ pub enum WriteContent {
     HostPath(Str),
 }
 
+// What `write_file` says of itself names the most as a number.
+const _: () = assert!(MOST_WRITE_BYTES == 262_144);
+
 /// A file at `path` in `mount`, as an agent writes it: a `WriteFile`'s bytes are a blob, which has no JSON form.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.files.write_file_input")]
+#[tool(
+    name = "write_file",
+    output = FileWrittenOutput,
+    doc = "Writes a file, whole, to a mount `list_mounts` lists as `writable`. `mount.params` is `{}` (or `null`) for \
+           a mount with no fields, and a JSON object such as `{\"bucket\":\"a\"}` otherwise. `content` is \
+           `{\"Text\":\"..\"}` or `{\"Base64\":\"..\"}`, up to 262144 bytes of file, or `{\"HostPath\":\"..\"}`, a \
+           file of any size at that path on the machine that runs the program, where the program allows it.",
+)]
 pub struct WriteFileInput {
     /// The mount the file is in, one that is written.
     pub mount: MountInput,
@@ -124,28 +133,15 @@ impl WriteTool {
         Ok(Self { allow_host_path: config.allow_host_path, next: 0 })
     }
 
+    /// Hands the call to its tool, unless its input is larger than any the tool writes: it is refused here, as one the
+    /// budget cut short would be refused without saying that the content is what is too large.
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let written = turn.read(&call.input);
-        if written.len() > WRITE_INPUT_BYTES {
+        if turn.read(&call.input).len() > WRITE_INPUT_BYTES {
             return Ok(Reply::Now(refused(TOO_LARGE)));
         }
-        let input = match from_bytes::<WriteFileInput>(written, &mut Budget::new(WRITE_INPUT_BYTES)) {
-            Ok(input) => input,
-            // The schema says a string of any spelling, and a path is narrower: the fault says which rule it broke.
-            Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `write_file`: {fault}")))),
-        };
-        let WriteFileInput { mount, path: file, content } = input;
-        let source = match self.source(content, call.caller, turn) {
-            Ok(source) => source,
-            Err(refusal) => return Ok(Reply::Now(refusal)),
-        };
 
-        let (held, later) = turn.hold();
-        let resolving = Resolving { held, path: file, source };
-        turn.to(path::<Files>(())).ask(&ResolveMount::from(mount), &resolving)?;
-
-        Ok(Reply::Later(later))
+        self.dispatch_tool(&call, turn)
     }
 
     #[answer]
@@ -201,6 +197,29 @@ impl WriteTool {
 
 /// What is said of a file its input holds that is larger than the tool writes from one.
 const TOO_LARGE: &str = "the content is too large to write from the input";
+
+#[tools(host, async)]
+impl WriteTool {
+    #[tool(spec, input_bytes = WRITE_INPUT_BYTES)]
+    fn write_file(
+        &self,
+        input: WriteFileInput,
+        caller: Caller,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let WriteFileInput { mount, path: file, content } = input;
+        let source = match self.source(content, caller, turn) {
+            Ok(source) => source,
+            Err(refusal) => return Ok(Reply::Now(refusal)),
+        };
+
+        let (held, later) = turn.hold();
+        let resolving = Resolving { held, path: file, source };
+        turn.to(path::<Files>(())).ask(&ResolveMount::from(mount), &resolving)?;
+
+        Ok(Reply::Later(later))
+    }
+}
 
 impl WriteTool {
     /// What `content`, which `caller` asks to write, is written from, its bytes put as a blob; or why it is refused.
@@ -261,24 +280,4 @@ fn inline(bytes: Vec<u8>, turn: &mut Turn<'_, WriteTool>) -> Result<Source, Call
     let bytes = turn.put(bytes).map_err(|_| refused("the engine had no room to hold the content"))?;
 
     Ok(Source::Inline { bytes, bytes_written })
-}
-
-impl Tool for WriteTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::json::<WriteFileInput>(
-            text!("write_file"),
-            text!(
-                "Writes a file, whole, to a mount `list_mounts` lists as `writable`. `mount.params` is `{{}}` (or `null`) \
-                 for a mount with no fields, and a JSON object such as `{{\"bucket\":\"a\"}}` otherwise. `content` is \
-                 `{{\"Text\":\"..\"}}` or `{{\"Base64\":\"..\"}}`, up to {MOST_WRITE_BYTES} bytes of file, or \
-                 `{{\"HostPath\":\"..\"}}`, a file of any size at that path on the machine that runs the program, where \
-                 the program allows it."
-            ),
-            FileWrittenOutput::output(),
-        )]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
-    }
 }

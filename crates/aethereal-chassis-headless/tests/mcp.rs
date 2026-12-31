@@ -2,7 +2,7 @@
 //! its tools' worker (ADR-0037, ADR-0036).
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
-use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, ProtocolRef, Turn, Unanswered, actor};
+use aethereal_actor::{ActorName, ActorRef, Answered, Anywhere, Fault, Turn, Unanswered, actor};
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_data::{
@@ -21,8 +21,8 @@ use aethereal_substrate::harness::{Askable, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Lifecycle, Program, Unbooted};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tools::{
-    Call, Called, Caller, Offer, OfferScoped, Offered, Output, Tool, ToolInput, ToolScope, ToolSheet, Toolbox,
-    ToolboxConfig, Tooling, Withdraw,
+    Call, Called, Caller, Offer, OfferScoped, Offered, Output, ToolInput, ToolScope, ToolSheet, Toolbox, ToolboxConfig,
+    Tooling, Withdraw, tools,
 };
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -1224,35 +1224,24 @@ fn an_offer_past_the_read_limit_is_answered_unreadable_and_mcp_takes_the_next() 
 #[kind(name = "aether.test.listed_config")]
 struct ListedConfig;
 
-/// A tool to list, of the kind `$kind`, that offers each of `$name` and says how long a text is.
+/// A tool to list, of the kind `$kind`, that is offered as `$name` and says how long a text is.
 macro_rules! listed {
-    ($actor:ident, $kind:literal, $( $name:literal ),+) => {
+    ($actor:ident, $kind:literal, $name:literal) => {
         #[derive(Debug, Plain)]
         #[kind(name = $kind)]
         struct $actor;
 
+        #[tools(host)]
         #[actor(parent = Anywhere)]
         impl $actor {
             fn begin(_: ListedConfig) -> Result<Self, Fault> {
                 Ok(Self)
             }
 
-            #[request]
-            fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-                let say = from_bytes::<Say>(turn.read(&call.input), &mut Budget::new(1024))?;
-                let length = u32::try_from(say.text.len()).unwrap_or(u32::MAX);
-
-                Ok(Called::output(turn, to_bytes(&Said { length })?))
-            }
-        }
-
-        impl Tool for $actor {
-            fn sheets() -> Vec<ToolSheet> {
-                vec![$(sheet($name)),+]
-            }
-
-            fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-                me.protocol()
+            /// Says how long a text is
+            #[tool(name = $name)]
+            fn say(text: String) -> Said {
+                Said { length: u32::try_from(text.len()).unwrap_or(u32::MAX) }
             }
         }
     };
@@ -1267,26 +1256,16 @@ listed!(Other, "aether.test.other", "other");
 #[kind(name = "aether.test.unbegun")]
 struct Unbegun;
 
+#[tools(host)]
 #[actor(parent = Anywhere)]
 impl Unbegun {
     fn begin(_: ListedConfig) -> Result<Self, Fault> {
         Err(Fault::new(&Self)?)
     }
 
-    #[request]
-    fn call(&mut self, _: Call) -> Result<Called, Fault> {
-        Ok(Called::Refused(Str::empty()))
-    }
-}
-
-impl Tool for Unbegun {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![sheet("unbegun")]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
-    }
+    /// Never called.
+    #[tool]
+    fn unbegun() {}
 }
 
 /// The program every toolbox test starts from: `Mcp` served, on a port of its choosing.
