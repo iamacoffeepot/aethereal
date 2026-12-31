@@ -3,15 +3,17 @@
 //! session's scope, by running their programs through the driver, recording each in the journal (ADR-0070).
 
 mod calls;
+mod colony;
 mod link;
 mod prompt;
 mod stage_tools;
 
 use crate::host::locks::SlotLocks;
 use crate::mail::{
-    ApplySessionConfig, ApplySessionRemote, ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME,
-    LIST_STAGE_TOOLS_NAME, Prewarm, Registered, RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionConfig,
-    SessionKey, SessionStage, StageToolSnapshot, StageToolsWorker, StopSession, Undriven,
+    ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote, ApplySessionStage,
+    ApplyStageTools, CALL_STAGE_TOOL_NAME, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot, FIXED_COLONY_TOOL_NAMES,
+    LIST_STAGE_TOOLS_NAME, Prewarm, Registered, RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionColony,
+    SessionConfig, SessionKey, SessionStage, StageToolSnapshot, StageToolsWorker, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -32,6 +34,7 @@ use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_mcp::Mcp;
 use aethereal_tools::{Call, Called, Offered, ToolScope};
 use calls::Pending;
+use colony::{ColonySyncState, ColonyToolsState, PendingColonyCall};
 use core::mem;
 use stage_tools::{BridgeToolsState, PendingStageCall, StageSyncState};
 use std::collections::BTreeMap;
@@ -46,6 +49,8 @@ pub struct WorkerConfig {
     pub scope: ToolScope,
     pub stage: SessionStage,
     pub stage_tools: StageToolSnapshot,
+    pub colony: SessionColony,
+    pub colony_snapshot: ColonySnapshot,
     pub opened: SessionOpened,
     pub bound_external_session: Option<ExternalSessionId>,
     pub slots: BTreeMap<SlotName, SlotDecl>,
@@ -230,14 +235,30 @@ pub struct Registering;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.offering")]
 pub enum Offering {
-    Initial { stage_names: Vec<Str>, offered_bridge: bool },
+    Initial { stage_names: Vec<Str>, offered_bridge: bool, offered_colony: bool },
     StageSync { names: Vec<Str>, offered_bridge: bool },
+    ColonySync,
 }
 
-/// What the worker keeps for an in-flight proxied call to the bound stage's [`Tooling`] actor.
+/// What the worker keeps for an in-flight proxied [`Tooling`](aethereal_tools::Tooling) call (bound stage or colony agent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.stage_tool_calling")]
-pub struct StageToolCalling {
+#[kind(name = "bloomery.acp.proxied_tool_calling")]
+pub enum ProxiedToolCalling {
+    Stage { number: u64 },
+    Colony { number: u64 },
+}
+
+/// What the worker keeps for an in-flight `send_mail` call to [`ColonyDispatcher`](crate::ColonyDispatcher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_mail_calling")]
+pub struct ColonyMailCalling {
+    pub number: u64,
+}
+
+/// What the worker keeps for an in-flight `spawn_agent` call to [`ColonyDispatcher`](crate::ColonyDispatcher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_spawn_calling")]
+pub struct ColonySpawnCalling {
     pub number: u64,
 }
 
@@ -294,12 +315,17 @@ pub struct AcpSession {
     offered_stage_tools: Vec<Str>,
     bridge_tools: BridgeToolsState,
     stage_sync: StageSyncState,
+    colony_scope: SessionColony,
+    colony_snapshot: ColonySnapshot,
+    colony_tools: ColonyToolsState,
+    colony_sync: ColonySyncState,
     slots: BTreeMap<SlotName, SlotDecl>,
     toolbox: Toolbox,
     link: Link,
     turning: Turning,
     calls: BTreeMap<u64, Pending>,
     stage_calls: BTreeMap<u64, PendingStageCall>,
+    colony_calls: BTreeMap<u64, PendingColonyCall>,
     locks: SlotLocks,
     /// The ends of runs told before their requests' appends were answered.
     early: BTreeMap<Seq, RunOutcome>,
@@ -348,12 +374,17 @@ impl AcpSession {
             offered_stage_tools: Vec::new(),
             bridge_tools: BridgeToolsState::Unoffered,
             stage_sync: StageSyncState::Idle,
+            colony_scope: config.colony,
+            colony_snapshot: config.colony_snapshot,
+            colony_tools: ColonyToolsState::Unoffered,
+            colony_sync: ColonySyncState::Idle,
             slots: config.slots,
             toolbox: Toolbox::Unread,
             link: Link::Closed,
             turning: Turning::Idle,
             calls: BTreeMap::new(),
             stage_calls: BTreeMap::new(),
+            colony_calls: BTreeMap::new(),
             locks: SlotLocks::default(),
             early: BTreeMap::new(),
             lane: Lane::default(),
@@ -390,6 +421,18 @@ impl AcpSession {
     #[tell]
     fn apply_stage_tools_msg(&mut self, apply: ApplyStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_stage_tools(apply, turn)
+    }
+
+    /// Updates this worker's bound colony agent identity and colony snapshot.
+    #[tell]
+    fn apply_session_colony_msg(&mut self, apply: ApplySessionColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_session_colony(apply, turn)
+    }
+
+    /// Updates this worker's in-memory colony snapshot without churning `Mcp` schemas.
+    #[tell]
+    fn apply_colony_snapshot_msg(&mut self, apply: ApplyColonySnapshot) -> Result<(), Fault> {
+        self.apply_colony_snapshot(apply)
     }
 
     /// Runs the prompt its session took.
@@ -460,23 +503,47 @@ impl AcpSession {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match offering {
-            Offering::Initial { stage_names, offered_bridge } => {
-                self.take_offered(&answered, stage_names, offered_bridge, turn)
+            Offering::Initial { stage_names, offered_bridge, offered_colony } => {
+                self.take_offered(&answered, stage_names, offered_bridge, offered_colony, turn)
             }
             Offering::StageSync { names, offered_bridge } => {
                 self.take_stage_sync_offered(&answered, names, offered_bridge, turn)
             }
+            Offering::ColonySync => self.take_colony_sync_offered(&answered, turn),
         }
     }
 
-    /// A live stage actor answered a proxied stage tool call.
+    /// A live stage or colony agent actor answered a proxied [`Tooling`](aethereal_tools::Tooling) call.
     #[answer]
-    fn stage_tool_answered(
+    fn proxied_tool_answered(
         &mut self,
-        (answered, StageToolCalling { number }): (Answered<Called>, StageToolCalling),
+        (answered, calling): (Answered<Called>, ProxiedToolCalling),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.take_stage_tool_answered(number, answered, turn)
+        match calling {
+            ProxiedToolCalling::Stage { number } => self.take_stage_tool_answered(number, answered, turn),
+            ProxiedToolCalling::Colony { number } => self.take_colony_tool_answered(number, answered, turn),
+        }
+    }
+
+    /// The host colony dispatcher answered a proxied `send_mail` call.
+    #[answer]
+    fn colony_mail_answered(
+        &mut self,
+        (answered, ColonyMailCalling { number }): (Answered<ColonyMailSent>, ColonyMailCalling),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_colony_mail_answered(number, answered, turn)
+    }
+
+    /// The host colony dispatcher answered a proxied `spawn_agent` call.
+    #[answer]
+    fn colony_spawn_answered(
+        &mut self,
+        (answered, ColonySpawnCalling { number }): (Answered<ColonyAgentSpawned>, ColonySpawnCalling),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_colony_spawn_answered(number, answered, turn)
     }
 
     /// The agent's connection opened, or did not.
@@ -637,6 +704,13 @@ impl AcpSession {
                 }
             }
         }
+        if self.colony_scope.is_bound() {
+            for tool_name in FIXED_COLONY_TOOL_NAMES {
+                if let Ok(name) = ToolName::parse(tool_name) {
+                    names.push(name);
+                }
+            }
+        }
         names
     }
 
@@ -647,6 +721,7 @@ impl AcpSession {
             turn.answer(held, &Called::Refused(text.clone()))?;
         }
         self.fail_stage_calls(text, turn)?;
+        self.fail_colony_calls(text, turn)?;
         self.locks = SlotLocks::default();
 
         Ok(())

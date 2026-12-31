@@ -1,0 +1,309 @@
+//! Nearest-ancestor `codeBranch` inheritance, strictly monotonic promotion, and last-known-good `.wasm` rollback on
+//! self-edit compile failures (Bloomery ADR-0005 §2.6–2.7, ADR-0006 §2.2).
+
+use super::roster::AgentRoster;
+use aethereal_bloomery_agent::{
+    AgentLifetime, AgentStatus, DataLink, InboxEntry, InboxEntryId, InboxEntryKind, Recipient,
+};
+use aethereal_bloomery_journal::{AgentId, Blob, HeadRef, Ref};
+use aethereal_data::{Plain, Str, text};
+use core::fmt;
+use std::collections::BTreeSet;
+
+/// Effective `#[agent]` Rust source branch resolved for one agent via nearest-ancestor inheritance (ADR-0005 §2.6).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.code_source")]
+pub enum CodeSource {
+    /// Inherited from canonical `engine/main` (no self or ancestor `codeBranch` override).
+    EngineMain,
+    /// Owned by `owner` (either this persistent agent itself or its nearest persistent ancestor with a `codeBranch`).
+    Branch { owner: AgentId, branch: HeadRef },
+}
+
+impl CodeSource {
+    /// Resolved journal head holding this agent's Rust code.
+    #[must_use]
+    pub fn head(&self) -> HeadRef {
+        match self {
+            Self::EngineMain => HeadRef::EngineMain,
+            Self::Branch { branch, .. } => branch.clone(),
+        }
+    }
+
+    /// Owning agent of the code branch, or `None` when inheriting `engine/main`.
+    #[must_use]
+    pub const fn owner(&self) -> Option<AgentId> {
+        match self {
+            Self::EngineMain => None,
+            Self::Branch { owner, .. } => Some(*owner),
+        }
+    }
+}
+
+/// Strictly monotonic promotion target computed for one agent's local `codeBranch` (Bloomery ADR-0005 §2.6).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.promotion_target")]
+pub enum PromotionTarget {
+    /// Merge into the nearest persistent ancestor that owns a `codeBranch`.
+    AncestorBranch { owner: AgentId, branch: HeadRef },
+    /// No ancestor owns a `codeBranch`; emit a typed `Patch` to `Human`'s `Inbox` targeting `engine/main`.
+    HumanInboxEngineMain,
+}
+
+impl PromotionTarget {
+    /// Canonical target [`HeadRef`] that promotion merges into (or proposes a `Patch` against).
+    #[must_use]
+    pub fn target_head(&self) -> HeadRef {
+        match self {
+            Self::AncestorBranch { branch, .. } => branch.clone(),
+            Self::HumanInboxEngineMain => HeadRef::EngineMain,
+        }
+    }
+}
+
+/// Validated plan to promote `agent`'s local `codeBranch` monotonically without skipping any code-owning ancestor.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.promotion_plan")]
+pub struct PromotionPlan {
+    /// Agent whose local `codeBranch` is being promoted.
+    pub agent: AgentId,
+    /// Local `codeBranch` being promoted.
+    pub source_branch: HeadRef,
+    /// Required strictly monotonic promotion target.
+    pub target: PromotionTarget,
+}
+
+/// Outcome of recording a self-edit compile failure against an agent's `codeBranch` (Bloomery ADR-0005 §2.7).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.compile_failure_report")]
+pub struct CompileFailureReport {
+    /// Agent that transitioned to [`AgentStatus::Error`].
+    pub agent: AgentId,
+    /// Previous last-known-good `.wasm` blob kept intact (or `None` if this agent had no prior good build).
+    pub retained_wasm: Option<Ref<Blob>>,
+    /// Typed [`InboxEntryKind::CompileError`] ready to append into `HumanInbox`.
+    pub inbox_entry: InboxEntry,
+}
+
+/// Why a `codeBranch` open, resolution, promotion, or build-recording operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.code_error")]
+pub enum CodeError {
+    /// No agent exists with this [`AgentId`].
+    UnknownAgent(AgentId),
+    /// Ephemeral agents strictly inherit code branches and cannot own a local `codeBranch`.
+    EphemeralCannotOwnCodeBranch(AgentId),
+    /// The agent has no local `codeBranch` to promote.
+    NoLocalCodeBranch(AgentId),
+    /// Caller attempted to skip over a code-owning ancestor (for example straight to `engine/main`), which would cause
+    /// grandchildren to regress onto the ancestor's stale branch.
+    PromotionSkippedAncestor {
+        agent: AgentId,
+        requested_target: HeadRef,
+        required_ancestor: Option<AgentId>,
+        required_target: HeadRef,
+    },
+}
+
+impl fmt::Display for CodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownAgent(id) => write!(f, "unknown agent {id}"),
+            Self::EphemeralCannotOwnCodeBranch(id) => {
+                write!(f, "ephemeral agent {id} inherits its ancestor codeBranch and cannot open its own")
+            }
+            Self::NoLocalCodeBranch(id) => write!(f, "agent {id} has no local codeBranch to promote"),
+            Self::PromotionSkippedAncestor { agent, requested_target, required_ancestor, required_target } => {
+                match required_ancestor {
+                    Some(owner) => write!(
+                        f,
+                        "cannot promote agent {agent} directly to `{}`: nearest code-owning ancestor {owner} requires promotion to `{}`",
+                        requested_target.to_ref_name(),
+                        required_target.to_ref_name()
+                    ),
+                    None => write!(
+                        f,
+                        "cannot promote agent {agent} to `{}`: required target is `{}`",
+                        requested_target.to_ref_name(),
+                        required_target.to_ref_name()
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// Opens a local `codeBranch` on a [`AgentLifetime::Persistent`] agent, rejecting ephemeral agents (ADR-0005 §2.6).
+pub fn open_code_branch(roster: &mut AgentRoster, agent_id: AgentId, branch: HeadRef) -> Result<(), CodeError> {
+    let Some(record) = roster.get_mut(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+    if record.lifetime != AgentLifetime::Persistent {
+        return Err(CodeError::EphemeralCannotOwnCodeBranch(agent_id));
+    }
+
+    record.code_branch = Some(branch);
+    Ok(())
+}
+
+/// Resolves the effective `#[agent]` Rust source branch for `agent_id` by walking up the nearest persistent ancestor
+/// owning a `codeBranch`, falling back to `engine/main` (Bloomery ADR-0005 §2.6).
+pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<CodeSource, CodeError> {
+    if roster.get(agent_id).is_none() {
+        return Err(CodeError::UnknownAgent(agent_id));
+    }
+
+    let mut cursor = Some(agent_id);
+    let mut visited = BTreeSet::new();
+    while let Some(id) = cursor {
+        if !visited.insert(id) {
+            break;
+        }
+        let Some(record) = roster.get(id) else {
+            break;
+        };
+        if record.lifetime == AgentLifetime::Persistent {
+            if let Some(branch) = &record.code_branch {
+                return Ok(CodeSource::Branch { owner: id, branch: branch.clone() });
+            }
+        }
+        cursor = record.parent;
+    }
+
+    Ok(CodeSource::EngineMain)
+}
+
+/// Resolves the strictly monotonic promotion target for `agent_id`: the nearest persistent ancestor owning a
+/// `codeBranch`, or [`PromotionTarget::HumanInboxEngineMain`] when none does (Bloomery ADR-0005 §2.6).
+pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<PromotionTarget, CodeError> {
+    let Some(record) = roster.get(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+
+    let mut cursor = record.parent;
+    let mut visited = BTreeSet::new();
+    visited.insert(agent_id);
+
+    while let Some(id) = cursor {
+        if !visited.insert(id) {
+            break;
+        }
+        let Some(ancestor) = roster.get(id) else {
+            break;
+        };
+        if ancestor.lifetime == AgentLifetime::Persistent {
+            if let Some(branch) = &ancestor.code_branch {
+                return Ok(PromotionTarget::AncestorBranch { owner: id, branch: branch.clone() });
+            }
+        }
+        cursor = ancestor.parent;
+    }
+
+    Ok(PromotionTarget::HumanInboxEngineMain)
+}
+
+/// Validates and constructs a [`PromotionPlan`] for `agent_id`'s local `codeBranch`.
+///
+/// Rejects any `requested_target` that skips a code-owning parent (for example attempting to jump straight to
+/// `engine/main` while an ancestor holds an active `codeBranch`).
+pub fn plan_code_promotion(
+    roster: &AgentRoster,
+    agent_id: AgentId,
+    requested_target: Option<&HeadRef>,
+) -> Result<PromotionPlan, CodeError> {
+    let Some(record) = roster.get(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+    let Some(source_branch) = record.code_branch.clone() else {
+        return Err(CodeError::NoLocalCodeBranch(agent_id));
+    };
+
+    let target = nearest_code_ancestor(roster, agent_id)?;
+    let required_target = target.target_head();
+    if let Some(requested) = requested_target {
+        if requested != &required_target {
+            let required_ancestor = match &target {
+                PromotionTarget::AncestorBranch { owner, .. } => Some(*owner),
+                PromotionTarget::HumanInboxEngineMain => None,
+            };
+            return Err(CodeError::PromotionSkippedAncestor {
+                agent: agent_id,
+                requested_target: requested.clone(),
+                required_ancestor,
+                required_target,
+            });
+        }
+    }
+
+    Ok(PromotionPlan { agent: agent_id, source_branch, target })
+}
+
+/// Clears `agent_id`'s local `codeBranch` override after its promotion has merged into its target, returning the
+/// cleared branch head so `agent_id` and its descendants now cleanly inherit from the ancestor (or `engine/main`).
+pub fn complete_code_promotion(roster: &mut AgentRoster, agent_id: AgentId) -> Result<HeadRef, CodeError> {
+    let Some(record) = roster.get_mut(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+    let Some(cleared) = record.code_branch.take() else {
+        return Err(CodeError::NoLocalCodeBranch(agent_id));
+    };
+
+    Ok(cleared)
+}
+
+/// Records a newly compiled valid `.wasm` blob as `agent_id`'s last-known-good binary.
+pub fn record_good_wasm(roster: &mut AgentRoster, agent_id: AgentId, wasm: Ref<Blob>) -> Result<(), CodeError> {
+    let Some(record) = roster.get_mut(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+    record.last_known_good_wasm = Some(wasm);
+    if record.status == AgentStatus::Error {
+        record.status = AgentStatus::Resting;
+        record.status_detail = Str::empty();
+    }
+
+    Ok(())
+}
+
+/// Handles a failed self-edit Sabi compilation on `agent_id`'s `codeBranch` (Bloomery ADR-0005 §2.7, ADR-0006 §2.2).
+///
+/// Retains `agent_id`'s previous `last_known_good_wasm` untouched, transitions strictly `agent_id` (never siblings or
+/// parents) to [`AgentStatus::Error`], and produces a typed [`InboxEntryKind::CompileError`] for `HumanInbox`.
+pub fn record_compile_failure(
+    roster: &mut AgentRoster,
+    agent_id: AgentId,
+    source_branch: &HeadRef,
+    diagnostic: Str,
+    created_at_millis: u64,
+    entry_id: InboxEntryId,
+    attachment: Option<DataLink>,
+) -> Result<CompileFailureReport, CodeError> {
+    let Some(record) = roster.get_mut(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+
+    let retained_wasm = record.last_known_good_wasm;
+    let label = record.label.clone();
+    record.status = AgentStatus::Error;
+    record.status_detail = diagnostic.clone();
+
+    let title = text!("Compile error in {label} ({})", source_branch.to_ref_name());
+    let mut attachments = Vec::new();
+    if let Some(link) = attachment {
+        attachments.push(link);
+    }
+
+    let inbox_entry = InboxEntry {
+        id: entry_id,
+        kind: InboxEntryKind::CompileError,
+        sender: Recipient::Agent(agent_id),
+        title,
+        body: diagnostic,
+        attachments,
+        created_at_millis,
+        read: false,
+        resolved: false,
+    };
+
+    Ok(CompileFailureReport { agent: agent_id, retained_wasm, inbox_entry })
+}

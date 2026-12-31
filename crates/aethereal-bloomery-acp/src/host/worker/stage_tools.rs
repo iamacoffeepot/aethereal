@@ -4,10 +4,10 @@
 //! bound `stage_id` alone, exposes provider-safe `list_stage_tools` and `call_stage_tool` bridge tools, and proxies
 //! direct and bridged calls to the stage's live [`Tooling`] actor with bounded timeouts.
 
-use super::{AcpSession, Link, Offering, StageToolCalling, Turning};
+use super::{AcpSession, Link, Offering, ProxiedToolCalling, Turning};
 use crate::mail::{
-    ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME, LIST_STAGE_TOOLS_NAME, SessionStage, StageToolSnapshot,
-    StageToolsWorker,
+    ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME, FIXED_COLONY_TOOL_NAMES, LIST_STAGE_TOOLS_NAME,
+    SessionStage, StageToolSnapshot, StageToolsWorker,
 };
 use aethereal_actor::{Answered, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, path};
 use aethereal_data::{
@@ -284,6 +284,7 @@ impl AcpSession {
                 if static_names.contains(sheet.name.as_str())
                     || sheet.name.as_str() == LIST_STAGE_TOOLS_NAME
                     || sheet.name.as_str() == CALL_STAGE_TOOL_NAME
+                    || FIXED_COLONY_TOOL_NAMES.contains(&sheet.name.as_str())
                 {
                     continue;
                 }
@@ -406,7 +407,7 @@ impl AcpSession {
         let (held, later) = turn.hold();
         let due = turn.now() + Duration::from_millis(STAGE_TOOL_CALL_TIMEOUT_MILLIS);
         let forwarded = Call { tool: tool.clone(), input, caller };
-        turn.to(worker).within(due).ask(&forwarded, &StageToolCalling { number })?;
+        turn.to(worker).within(due).ask(&forwarded, &ProxiedToolCalling::Stage { number })?;
         self.stage_calls.insert(number, PendingStageCall { held, tool, via_bridge, output });
         Ok(Reply::Later(later))
     }
@@ -421,7 +422,8 @@ impl AcpSession {
         for sheet in &self.stage_tools.tools {
             let collides = static_names.contains(sheet.name.as_str())
                 || sheet.name.as_str() == LIST_STAGE_TOOLS_NAME
-                || sheet.name.as_str() == CALL_STAGE_TOOL_NAME;
+                || sheet.name.as_str() == CALL_STAGE_TOOL_NAME
+                || FIXED_COLONY_TOOL_NAMES.contains(&sheet.name.as_str());
             if collides {
                 turn.log(
                     Level::Warn,

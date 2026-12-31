@@ -11,15 +11,15 @@
 mod tests;
 
 use crate::mail::{
-    BindSessionRemote, BindSessionStage, HibernateSession, McpListening, ProfileModels, QueryProfileModels, Register,
-    Registered, RemoteEndpointTarget, SessionConfig, SessionKey, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
-    UpdateStageTools,
+    BindSessionColony, BindSessionRemote, BindSessionStage, ColonySnapshot, HibernateSession, McpListening,
+    ProfileModels, QueryProfileModels, Register, Registered, RemoteEndpointTarget, SessionConfig, SessionKey,
+    SetSessionConfig, SetThoughtLevel, StageToolSnapshot, UpdateColonySnapshot, UpdateStageTools,
 };
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, ReportedModels, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
 use aethereal_actor::{ActorRef, Held, JobId, ProtocolRef, Reply, Time, Top, actor};
-use aethereal_bloomery_journal::{Advanced, Lane, ProjectId, Seq};
+use aethereal_bloomery_journal::{Advanced, AgentId, Lane, ProjectId, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_tools::ToolScope;
@@ -201,6 +201,8 @@ pub struct AcpSessions {
     pub session_stages: BTreeMap<SessionId, ProjectId>,
     pub session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
     pub stage_tools: BTreeMap<ProjectId, StageToolSnapshot>,
+    pub session_colonies: BTreeMap<SessionId, AgentId>,
+    pub colony_snapshot: ColonySnapshot,
     pub(crate) hibernated: BTreeSet<SessionId>,
     pub(crate) next: SessionKey,
 }
@@ -320,6 +322,18 @@ impl AcpSessions {
     #[tell]
     fn update_stage_tools(&mut self, update: UpdateStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_update_stage_tools(update, turn)
+    }
+
+    /// Associates `bind.session` with `bind.colony` so colony-bound sessions receive the five fixed colony tools.
+    #[tell]
+    fn bind_session_colony(&mut self, bind: BindSessionColony, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_bind_session_colony(&bind, turn)
+    }
+
+    /// Updates the live colony snapshot and fans it out to all colony-bound session workers.
+    #[tell]
+    fn update_colony_snapshot(&mut self, update: UpdateColonySnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_update_colony_snapshot(update, turn)
     }
 
     /// A worker ended, which revokes its session's bearer; a subscriber did, which is forgotten; or a stage tool

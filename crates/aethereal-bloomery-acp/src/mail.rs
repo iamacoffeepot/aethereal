@@ -1,10 +1,11 @@
 //! What the peer driver's actors tell and ask each other (ADR-0070).
 
 use crate::Token;
-use aethereal_actor::ProtocolRef;
-use aethereal_bloomery_journal::{ErasedRef, ProjectId, Seq};
+use aethereal_actor::{ProtocolRef, protocol};
+use aethereal_bloomery_agent::{AgentLifetime, AgentMail, AgentStatus, Recipient, SpawnAgentSpec};
+use aethereal_bloomery_journal::{AgentId, ErasedRef, ProjectId, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
-use aethereal_data::{Bound, FixedStr, Key, Plain, Str, text};
+use aethereal_data::{Bound, FixedStr, Key, KindName, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
@@ -360,4 +361,196 @@ pub enum ProfileModels {
     AuthRequired { profile: AgentProfileName, detail: Str },
     /// The provider could not be started or did not report models.
     Unavailable { profile: AgentProfileName, detail: Str },
+}
+
+/// Name of the fixed colony discovery tool listing live agents in scope (Bloomery ADR-0005 §2.4).
+pub const LIST_AGENTS_TOOL_NAME: &str = "list_agents";
+
+/// Name of the fixed colony inspection tool returning one agent's metadata and offered tools (Bloomery ADR-0005 §2.4).
+pub const DESCRIBE_AGENT_TOOL_NAME: &str = "describe_agent";
+
+/// Name of the fixed colony dispatch tool invoking one live agent's offered tool (Bloomery ADR-0005 §2.4).
+pub const CALL_AGENT_TOOL_NAME: &str = "call_agent_tool";
+
+/// Name of the fixed colony messaging tool sending asynchronous mail to an agent or Human (Bloomery ADR-0005 §2.4).
+pub const SEND_MAIL_TOOL_NAME: &str = "send_mail";
+
+/// Name of the fixed colony supervision tool spawning a child agent under the caller (Bloomery ADR-0005 §2.4).
+pub const SPAWN_AGENT_TOOL_NAME: &str = "spawn_agent";
+
+/// All five fixed colony tools offered to colony-bound ACP sessions (Bloomery ADR-0005 §2.4).
+pub const FIXED_COLONY_TOOL_NAMES: &[&str] = &[
+    LIST_AGENTS_TOOL_NAME,
+    DESCRIBE_AGENT_TOOL_NAME,
+    CALL_AGENT_TOOL_NAME,
+    SEND_MAIL_TOOL_NAME,
+    SPAWN_AGENT_TOOL_NAME,
+];
+
+/// Which colony agent identity an ACP session acts on behalf of (Bloomery ADR-0005 §2.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.session_colony")]
+pub enum SessionColony {
+    /// Not bound to a colony agent; fixed colony tools are not offered.
+    #[default]
+    Unbound,
+    /// Bound to the durable colony agent identified by this [`AgentId`].
+    Agent(AgentId),
+}
+
+impl SessionColony {
+    /// Whether this session is bound to a colony agent and receives the fixed colony toolset.
+    #[must_use]
+    pub const fn is_bound(self) -> bool {
+        matches!(self, Self::Agent(_))
+    }
+
+    /// Bound [`AgentId`] when [`Self::Agent`].
+    #[must_use]
+    pub const fn agent(self) -> Option<AgentId> {
+        match self {
+            Self::Unbound => None,
+            Self::Agent(agent) => Some(agent),
+        }
+    }
+}
+
+/// Request from an ACP session to the host colony bridge to deliver mail on behalf of `sender`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_send_mail")]
+pub struct ColonySendMail {
+    /// Sending agent identity owned by the calling ACP session.
+    pub sender: AgentId,
+    /// Typed addressee (`Recipient::Agent` or `Recipient::Human`).
+    pub recipient: Recipient,
+    /// Message payload to route through the colony host runtime.
+    pub mail: AgentMail,
+}
+
+/// Answer to [`ColonySendMail`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_mail_sent")]
+pub enum ColonyMailSent {
+    /// Mail was accepted and routed (or appended to `HumanInbox`).
+    Delivered,
+    /// Mail was refused (for example unknown/archived target or autonomous turn circuit breaker).
+    Refused { reason: Str },
+}
+
+/// Request from an ACP session to the host colony bridge to spawn a child agent under `parent`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_spawn_agent")]
+pub struct ColonySpawnAgent {
+    /// Supervising parent agent identity owned by the calling ACP session.
+    pub parent: AgentId,
+    /// Child archetype, label, lifetime, and optional initial prompt.
+    pub spec: SpawnAgentSpec,
+}
+
+/// Answer to [`ColonySpawnAgent`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_agent_spawned")]
+pub enum ColonyAgentSpawned {
+    /// Child agent was registered in the colony supervision tree.
+    Spawned { agent_id: AgentId, depth: u16, lifetime: AgentLifetime },
+    /// Spawn was refused (for example `max_depth` exceeded or paused parent).
+    Refused { reason: Str },
+}
+
+/// Protocol spoken by the host colony runtime (`AgentBridge`) to serve `send_mail` and `spawn_agent` tool calls from
+/// colony-bound ACP sessions.
+#[protocol(ColonySendMail(answers = ColonyMailSent), ColonySpawnAgent(answers = ColonyAgentSpawned))]
+pub struct ColonyDispatcher;
+
+/// Live [`ColonyDispatcher`] actor endpoint backing colony-wide `send_mail` and `spawn_agent` calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.colony_worker")]
+pub enum ColonyWorker {
+    /// No active colony host bridge is registered.
+    #[default]
+    Absent,
+    /// Live colony bridge actor serving [`ColonyDispatcher`] requests.
+    Active(ProtocolRef<ColonyDispatcher>),
+}
+
+/// Active [`Tooling`] actor endpoint backing one colony agent's offered tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.agent_tools_worker")]
+pub enum AgentToolsWorker {
+    /// Agent has no active live [`Tooling`] worker.
+    #[default]
+    Absent,
+    /// Live agent actor serving [`Tooling`] calls.
+    Active(ProtocolRef<Tooling>),
+}
+
+/// Live metadata and offered tools for one agent in a [`ColonySnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.colony_agent_entry")]
+pub struct ColonyAgentEntry {
+    /// Durable typed agent identifier.
+    pub agent_id: AgentId,
+    /// Direct parent agent in the supervision tree, or `None` for root agents.
+    pub parent: Option<AgentId>,
+    /// Supervision tree depth (`0` for root agents).
+    pub depth: u16,
+    /// Qualified Aethereal actor kind name of this agent's archetype.
+    pub archetype: KindName,
+    /// Human-readable display label (never used for internal routing).
+    pub label: Str,
+    /// Persistent or ephemeral lifetime policy.
+    pub lifetime: AgentLifetime,
+    /// Live execution status.
+    pub status: AgentStatus,
+    /// Whether this agent is currently archived.
+    pub archived: bool,
+    /// Live `aethereal-tools` tool sheets offered by this agent.
+    pub tools: Vec<ToolSheet>,
+    /// Live [`Tooling`] worker endpoint when tools are offered.
+    pub worker: AgentToolsWorker,
+}
+
+/// Live colony roster, per-agent [`Tooling`] workers, and [`ColonyDispatcher`] endpoint pushed into
+/// [`AcpSessions`](crate::AcpSessions).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.colony_snapshot")]
+pub struct ColonySnapshot {
+    /// Monotonically increasing colony snapshot revision.
+    pub revision: u64,
+    /// All known colony agents in deterministic `AgentId` order.
+    pub agents: Vec<ColonyAgentEntry>,
+    /// Host colony dispatcher serving `send_mail` and `spawn_agent`.
+    pub dispatcher: ColonyWorker,
+}
+
+/// Associates `session` with `colony` inside [`AcpSessions`](crate::AcpSessions) so colony-bound sessions receive the
+/// five fixed colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, `spawn_agent`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.bind_session_colony")]
+pub struct BindSessionColony {
+    pub session: SessionId,
+    pub colony: SessionColony,
+}
+
+/// Pushes an updated live [`ColonySnapshot`] into [`AcpSessions`](crate::AcpSessions), fanning it out to all
+/// colony-bound workers without churning their `Mcp` tool schemas.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.update_colony_snapshot")]
+pub struct UpdateColonySnapshot {
+    pub snapshot: ColonySnapshot,
+}
+
+/// Internal worker command updating a running `AcpSession`'s bound colony agent identity and snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.apply_session_colony")]
+pub struct ApplySessionColony {
+    pub colony: SessionColony,
+    pub snapshot: ColonySnapshot,
+}
+
+/// Internal worker command pushing an updated [`ColonySnapshot`] into a running `AcpSession`.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.apply_colony_snapshot")]
+pub struct ApplyColonySnapshot {
+    pub snapshot: ColonySnapshot,
 }

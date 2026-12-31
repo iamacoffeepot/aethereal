@@ -216,4 +216,31 @@ mod tests {
             PermissionDecision::Cancelled
         );
     }
+
+    #[test]
+    fn fixed_colony_tools_require_server_prefix_and_offered_membership() {
+        // Catches an unbound session accidentally allowing fixed colony tools, or a colony-bound session accepting
+        // unprefixed built-in tool names that collide with `spawn_agent` or `send_mail`.
+        let colony_offered: Vec<ToolName> = crate::FIXED_COLONY_TOOL_NAMES
+            .iter()
+            .map(|name| ToolName::parse(name).expect("valid colony tool name"))
+            .collect();
+        let policy = PermissionPolicy::OfferedToolsOnly;
+
+        for name in crate::FIXED_COLONY_TOOL_NAMES {
+            let prefixed = aethereal_data::text!("mcp__bloomery__{name}");
+            assert_eq!(
+                policy.verdict(&request(Some(prefixed.as_str()), None), None, &colony_offered),
+                Verdict::Allowed
+            );
+            assert_eq!(
+                policy.verdict(&request(Some(name), None), None, &colony_offered),
+                Verdict::Refused(Refusal::NotOffered)
+            );
+            assert_eq!(
+                policy.verdict(&request(Some(prefixed.as_str()), None), None, &offered()),
+                Verdict::Refused(Refusal::NotOffered)
+            );
+        }
+    }
 }
