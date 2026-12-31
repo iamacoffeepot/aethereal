@@ -1,5 +1,5 @@
 //! Remote Streamable HTTP/WebSocket ACP transport parity built directly on [`crate::AcpMachine`] (ADR-0070,
-//! Bloomery ADR-0006 Phase 4).
+//! ADR-0070).
 //!
 //! Reuses the exact sans-I/O JSON-RPC 2.0 state machine as `stdio` while speaking Streamable HTTP (`POST` JSON-RPC +
 //! `text/event-stream` SSE / `application/x-ndjson` / `application/json` responses) through `aethereal-http`'s

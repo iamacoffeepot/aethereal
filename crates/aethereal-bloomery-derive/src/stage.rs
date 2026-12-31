@@ -1,4 +1,4 @@
-//! Implementation of the stacked `#[stage(...)]` attribute macro (Bloomery ADR-0009).
+//! Implementation of the stacked `#[stage(...)]` attribute macro (Bloomery ADR-0003).
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};

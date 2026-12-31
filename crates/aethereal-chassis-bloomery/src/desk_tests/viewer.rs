@@ -1,4 +1,4 @@
-//! End-to-end `UiSandbox`, `StageBus`, and 4-theme strict `Screen::inspect` tests for Bloomery ADR-0007 Phase 1b:
+//! End-to-end `UiSandbox`, `StageBus`, and 4-theme strict `Screen::inspect` tests for Bloomery ADR-0004:
 //! - Hairline viewer picker switching between registered actor viewers, `Text`, and `Hex`
 //! - Transparent header-only actor cutout (`has_stage_well_overlay() == false`) and `FILE_STAGE_HEADER_HEIGHT_PIXELS + 1`
 //!   inset on `computed_stage_rect()` while an actor viewer is pinned on `CorkBoard` `Board`
@@ -691,7 +691,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     // Catches missing or clipped `Stages` launcher button in `LensStrip`, broken `OpenStage` / `SelectStageTab` /
     // `ControlStageTab` / `CloseStageTab` command emission from Desk, broken multi-instance tab disambiguation
     // (`"Pong"`, `"Pong 2"`, `"Particle Sandbox"`), or contrast/overflow regressions across all 4 themes at `1280x720`
-    // and `1024x700` (Bloomery ADR-0009 Phase 2B).
+    // and `1024x700` (Bloomery ADR-0003).
     use aethereal_bloomery_desk::AppStageNode;
     use aethereal_bloomery_stage::{OpenStageTab, StageControl, StageInputKind, StageManifest, StageTabId};
     use aethereal_ui::{Resize, Viewport};

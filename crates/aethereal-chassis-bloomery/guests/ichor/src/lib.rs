@@ -1,5 +1,5 @@
 //! Bundled Bloomery multi-stage guest declaring Ichor Character and Sculpt file viewers via `bloomery.stages`
-//! (Bloomery ADR-0009 Phase 3).
+//! (Bloomery ADR-0003).
 //!
 //! Both [`CharacterViewer`] (`AssetBundle("character")`) and [`SculptViewer`] (`SculptContents`) are compiled into one
 //! `.wasm` module alongside their internal helper actors (`Stage`, `Performer`, `Baker`, `BakeWorker`), which are

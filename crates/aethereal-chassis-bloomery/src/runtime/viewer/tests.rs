@@ -1002,7 +1002,7 @@ fn viewer_bridge_probes_active_viewer_sanitizes_context_and_falls_back_on_deadli
 
 #[test]
 fn bloom_toml_is_treated_as_plain_utf8_text_without_runnable_app_overloading() {
-    // Catches regressions reintroducing `bloom.toml` runnable-app overloading (Bloomery ADR-0009): `bloom.toml` files
+    // Catches regressions reintroducing `bloom.toml` runnable-app overloading (Bloomery ADR-0003): `bloom.toml` files
     // and directories containing `bloom.toml` must resolve as ordinary text/directory targets, never as a synthetic
     // `App (...)` viewer candidate.
     let pong_toml = concat!(
@@ -1078,7 +1078,7 @@ fn minimal_stage_wasm(declared_bytes: &[u8], manifest: &aethereal_bloomery_stage
 fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and_file_viewers() -> Result<(), Unheard> {
     // Catches ViewerBridge failing to watch `stages/active`, decode `bloomery.stages` custom sections from deployed
     // `.wasm` blobs, expose standalone stages in `StageViewerSnapshot::stages`, or register file-input stages in
-    // `ViewerRegistry` (Bloomery ADR-0009 Phase 2).
+    // `ViewerRegistry` (Bloomery ADR-0003).
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageBundleManifest, StageInputKind, StageManifest, StageSet};
     use aethereal_data::FixedStr;
 
@@ -1182,7 +1182,7 @@ fn viewer_bridge_loads_active_stages_from_journal_exposing_standalone_stages_and
 #[test]
 fn bundled_pong_and_sandbox_wasm_modules_embed_validated_bloomery_stages_section() {
     // Catches `stage!()` failing to subsume `guest!()`, omitting `bloomery.stages` from real compiled `wasm32`
-    // binaries, or drifting from `aethereal.declared` (Bloomery ADR-0009 Phase 1).
+    // binaries, or drifting from `aethereal.declared` (Bloomery ADR-0003).
     use aethereal_bloomery_pong::Pong;
     use aethereal_bloomery_sandbox::Sandbox;
     use aethereal_bloomery_stage::{StageInputKind, read_stage_manifest};
@@ -1214,7 +1214,7 @@ fn viewer_bridge_opens_multiple_independent_standalone_stage_tabs_with_isolated_
 -> Result<(), Unheard> {
     // Catches broken 1-tab = 1-actor standalone Stage instancing: opening two Pong tabs and one Sandbox tab must
     // spawn three separate CorkBoard actors from the code ViewerBridge itself published from `ACTIVE_STAGES`, suspend background tabs with SetActive(false), isolate ControlStageTab
-    // commands to the targeted tab, and unpin only the closed tab on CloseStageTab (Bloomery ADR-0009 Phase 2B).
+    // commands to the targeted tab, and unpin only the closed tab on CloseStageTab (Bloomery ADR-0003).
     use aethereal_bloomery_pong::Pong;
     use aethereal_bloomery_sandbox::Sandbox;
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};

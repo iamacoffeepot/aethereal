@@ -1,5 +1,5 @@
 //! Bounded LRU cache of compiled GPU shader modules and draw/effect/compute pipelines shared transparently across
-//! actors on one [`Renderer`](crate::rendering::Renderer) (Bloomery ADR-0009).
+//! actors on one [`Renderer`](crate::rendering::Renderer) (Bloomery ADR-0003).
 
 use super::resources::{Compute, Program};
 use crate::compute::CreateCompute;

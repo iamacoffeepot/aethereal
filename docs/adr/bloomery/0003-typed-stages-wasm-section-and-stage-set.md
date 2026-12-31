@@ -1,0 +1,68 @@
+# Bloomery ADR-0003: Typed Stages, `bloomery.stages` WASM Section & `StageSet`
+
+- **Status:** Accepted
+- **Date:** 2026-12-30
+- **Scope:** Bloomery (`aethereal-bloomery-derive`, `aethereal-bloomery-stage`, `aethereal-bloomery-pong`, `aethereal-bloomery-sandbox`, `aethereal-bloomery-ichor`, `aethereal-bloomery-desk`, `aethereal-chassis-bloomery`, `aethereal-render`)
+- **Depends on:** ADR-0001, ADR-0015, ADR-0054, ADR-0063, ADR-0064, ADR-0065, ADR-0071, Bloomery ADR-0001, Bloomery ADR-0002
+
+## 1. Context
+
+Bloomery's headless guest primitives follow one compile-time-verified WebAssembly custom-section pattern:
+- **Programs** (`aethereal-bloomery-program`): `bundle!(...)` emits `bloomery.programs`.
+- **Views** (`aethereal-bloomery-reactor`): `views!(...)` emits `bloomery.views`.
+- **Reactors** (`aethereal-bloomery-reactor`): `reactors!(...)` emits `bloomery.reactors`, deployed via `ReactorSet` at Journal head `reactors/active`.
+
+Interactive center tabs—standalone apps (`Pong`, `Sandbox`), file/asset viewers (Ichor Character and Sculpt viewers), and typed studio views (`Patch`, `Inbox`, Code)—must share this exact compile-time typed mechanism instead of duplicating actor kinds and matchers in external manifests or sharding multiple tabs through one shared actor instance.
+
+## 2. Decision
+
+Unify standalone apps, file viewers, and typed data viewers into one **Stage** primitive:
+
+### 2.1 Typed `Stage::Input` Defines the Trigger
+Every Bloomery Stage implements `aethereal_bloomery_stage::Stage` and specifies `type Input: IntoKinds<Kinds: StageInputForm>` (reusing `aethereal_data::IntoKinds`, mirroring `aethereal_bloomery_reactor::ConfigForm`):
+- `type Input = ()` (`StageInputSpec::Standalone`): launchable directly with no input (games, sandboxes, studio tools).
+- `type Input = SculptContents` (any `Kind`, zero wrapper -> `StageInputSpec::BlobKind(T::KEY)`): opens any 16-byte ADR-0063 framed typed blob or typed inbox data reference matching `T::KEY` (including `Patch` and `HumanInbox` per Bloomery ADR-0006).
+- `type Input = AssetBundle<T>` (`StageInputSpec::AssetBundle("character")`): opens any bundle whose `ichor.asset.json` or `asset.json` holds a matching `"kind"`. The stage matches that file directly and resolves sibling slots in the file's parent folder.
+- `type Input = Extension<T>` (`StageInputSpec::Extension("wgsl")`): opens unframed files matching a validated lowercase extension.
+
+The Rust `Input` type *is* the trigger—there is no separate TOML manifest or stringly-typed trigger list that can drift from the actor's implementation.
+
+### 2.2 Stacked `#[stage(...)]` & `stages!(...)` Subsume `guest!(...)` and Emit `bloomery.stages`
+- **Single-stage crates** stack `#[stage(label = "Pong", supports_transport = true)]` (with optional `input = Type`, `probe_pin`, `supports_transport`, `helpers(...)`) directly above `#[actor(...)]` on one unified `impl` block—automatically injecting `with(aethereal_bloomery_stage::stage)`, generating `impl Stage`, and expanding `stages!(...)` (zero separate `impl Stage`, `stages!`, or `guest!` calls).
+- **Multi-stage `.wasm` crates** pass `bundle = false` on each `#[stage(...)]` block and write one crate-root `stages!(CharacterViewer, SculptViewer; helpers: IchorRenderStage, Performer, Baker);`.
+- **Opt-in transport controls (`supports_transport: bool`, default `false`):** Only stages that explicitly declare `supports_transport = true` (animated scenes, playable games, live audio/physics sandboxes) display the contextual `Pause | Rec | +1 | +5 | +30` transport strip in their stage header. Static viewers, code editors, `Patch` stages, and `Inbox` stages omit transport controls cleanly (Bloomery ADR-0007).
+
+Expanding `stages!(...)`:
+1. Generates `StageControl` and `Unpin` handlers for every listed stage.
+2. Checks at compile time that all listed stages have distinct `actor_kind` names, non-empty labels, and valid `AssetBundle` / `Extension` identifiers.
+3. Under `#[cfg(aethereal_guest)]`, expands `aethereal_actor::guest!(...)` over all stages **and** helpers (eliminating separate `guest!(...)` calls) and writes the `bloomery.stages` WebAssembly custom section containing **only** the listed stages (internal helpers are excluded automatically).
+
+### 2.3 `StageSet` at `stages/active` and Deployed-Only Execution
+Mirroring `ReactorSet` at `reactors/active`, deployed stage `.wasm` modules live at Journal head `ACTIVE_STAGES` (`stages/active`):
+```rust
+#[kind(name = "bloomery.stage_set")]
+pub struct StageSet {
+    pub bundles: BTreeMap<FixedStr<64>, Ref<Blob>>,
+}
+```
+- `StageSet` stores only content-addressed `.wasm` `Ref<Blob>` references (never duplicated metadata).
+- The host inspects `bloomery.stages` and `aethereal.declared` directly from each `.wasm` via `read_stage_manifest` (reusing `aethereal_bloomery_program::read_wasm_section` and `aethereal_actor::section::read`), rejecting any stage whose `actor_kind` is missing from `aethereal.declared`.
+- **`ViewerBridge` publishes what it offers:** on every move of `stages/active`, `ViewerBridge` publishes each module through `Library::PublishBytes` before offering the stages it declares.
+  - Because `Library` refuses publishes until `Code` is published on boot, `ViewerBridge` first asks `Library` for an empty `Defaults` handshake.
+  - Each module publishes in its own group so one refused module (e.g. built against an older engine ABI) is logged without blocking any other module.
+  - Already-published bundle digests are not re-published, and a newer set loads only after the prior publish completes.
+- **Deployed-only execution:** Live Bloomery tabs run deployed Stages from `StageSet` / `Library` heads (`engine/deployed`). Agents verify unmerged stage builds via `UiSandbox` (Bloomery ADR-0002) before sending a `Patch` to `Human`'s `Inbox`.
+
+### 2.4 One Tab = One Stage Actor Instance
+Every open Stage tab owns its own `CorkBoard` pin (`PinName` per tab -> fresh `key = u64` actor instance under `CorkBoard`), whether `Input = ()` or typed/file-backed:
+- **Open tab:** `CorkBoard` pins a dedicated actor instance; file-backed stages receive `OpenTarget`, naming their target by mount and path (Bloomery ADR-0004), and again each time its branch moves.
+- **Switch tabs:** Backgrounded tabs receive `SetActive(false)` (zero simulation ticks and zero GPU draw passes while keeping live camera, playback, or game state intact in memory); foreground tabs receive `SetActive(true)`.
+- **Close tab:** `Unpin` tears down the actor and releases its textures cleanly.
+- **Shared heavy GPU resources:** Compiled `ShaderModule`s and pipelines are cached transparently inside `aethereal-render::Renderer` so multiple concurrent stage tabs share GPU compilation cost without sharding actor state.
+
+## 3. Consequences
+
+- One uniform WASM custom-section architecture across all Bloomery guest primitives (`bloomery.programs`, `bloomery.views`, `bloomery.reactors`, `bloomery.stages`, and `bloomery.agents` in Bloomery ADR-0005).
+- Compiler-checked `KindKey`s and `KindName`s eliminate external manifest drift and `helper_kinds` blocklists.
+- Clean unsharded per-tab actor state with transparent GPU shader/pipeline sharing in `Renderer`.
+- Opt-in `supports_transport` keeps non-animated stages free of dead playback chrome.

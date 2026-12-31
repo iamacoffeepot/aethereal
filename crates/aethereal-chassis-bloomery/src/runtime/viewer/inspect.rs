@@ -1,4 +1,4 @@
-//! Cheap, bounded target inspection for actor-routed file viewers (Bloomery ADR-0007 / ADR-0009).
+//! Cheap, bounded target inspection for actor-routed file viewers (Bloomery ADR-0003 / ADR-0004).
 //!
 //! Inspection reads only:
 //! - the 16-byte ADR-0063 framed header (`peek_kind`) and a bounded UTF-8 prefix for file blobs,

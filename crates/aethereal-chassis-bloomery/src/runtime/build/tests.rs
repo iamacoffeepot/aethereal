@@ -1462,7 +1462,7 @@ fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
 
     // Catches host SourceTools allowing an agent to mutate engine/main, project/*, another agent's branch, any
     // arbitrary static branch, or create unowned branches, while still allowing mutations on its own branch and
-    // read-only cross-branch links/merges into its own branch (Bloomery ADR-0008).
+    // read-only cross-branch links/merges into its own branch (Bloomery ADR-0001).
     let dir = Dir::new("owned-branch-isolation");
     let mut harness = engine(&dir, SabiSeedSettings::default())?;
     let _ = deploy_and_stage_app(&mut harness)?;
@@ -1651,7 +1651,7 @@ fn source_tools_enforces_actor_owned_branch_isolation() -> Result<(), Unheard> {
 fn publish_build_updates_active_stages_head_and_preserves_existing_bundles() -> Result<(), Unheard> {
     // Catches `SourceTools::publish_build` dropping `bloomery.stages` modules from `stages/active`, failing to
     // preserve previously deployed `StageSet` entries, or failing to update `ACTIVE_STAGES` atomically with
-    // `BuildDeployed` (Bloomery ADR-0009 Phase 2).
+    // `BuildDeployed` (Bloomery ADR-0003).
     use crate::runtime::release::bundled_pong_wasm;
     use aethereal_bloomery_journal::{EntriesRead, Entry, HeadMoved, ReadArtifact, ReadEntries};
     use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};

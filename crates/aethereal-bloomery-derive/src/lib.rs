@@ -1,7 +1,7 @@
 //! Procedural attribute macros for Bloomery guests:
 //!
 //! - `#[view]` and `#[reactor]` (ADR-0065): typed `#[on]` handler dispatch for `aethereal-bloomery-reactor`.
-//! - `#[stage]` (Bloomery ADR-0009): stacked attribute above `#[actor(...)]` unifying `Stage`, `with(stage)`,
+//! - `#[stage]` (Bloomery ADR-0003): stacked attribute above `#[actor(...)]` unifying `Stage`, `with(stage)`,
 //!   `guest!(...)`, and the `bloomery.stages` custom section for `aethereal-bloomery-stage`.
 
 mod reactor;
@@ -46,7 +46,7 @@ pub fn reactor(attr: TokenStream, item: TokenStream) -> TokenStream {
     reactor::expand_reactor(args, impl_block).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
-/// Unifies a Bloomery `Stage` declaration with its `#[actor(...)]` block (Bloomery ADR-0009).
+/// Unifies a Bloomery `Stage` declaration with its `#[actor(...)]` block (Bloomery ADR-0003).
 ///
 /// Arguments:
 /// - `label = "..."` (required): static display label embedded in `bloomery.stages`.

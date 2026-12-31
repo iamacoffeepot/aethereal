@@ -1,5 +1,5 @@
 //! Actor-routed typed file viewer protocol, matcher newtypes, warm slot keys, and `StageBus` bridge types
-//! (Bloomery ADR-0007).
+//! (Bloomery ADR-0004).
 //!
 //! Viewers are ordinary `wasm32` `Screen` actors pinned on `CorkBoard` (`PinLayer::Board`) bounded to Desk's center
 //! viewport rectangle beneath the `Top`-layer Markup Canvas. This module holds only `#[no_std]`-compatible plain
@@ -159,7 +159,7 @@ impl PaneId {
 }
 
 /// Unique host-allocated identifier for one open actor-backed tab (either a file-backed viewer tab or a standalone
-/// Stage tab; Bloomery ADR-0009).
+/// Stage tab; Bloomery ADR-0003).
 ///
 /// Every open tab owns its own `CorkBoard` actor instance under [`Self::pin_name`], never sharing or sharding state
 /// across multiple open tabs of the same stage kind.
@@ -542,7 +542,7 @@ pub struct ViewerActiveSlot {
 }
 
 /// One open standalone Stage tab (`type Input = ()`, e.g. `Pong`, `Particle Sandbox`) backed by its own `CorkBoard`
-/// actor instance (Bloomery ADR-0009).
+/// actor instance (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.open_stage_tab")]
 pub struct OpenStageTab {

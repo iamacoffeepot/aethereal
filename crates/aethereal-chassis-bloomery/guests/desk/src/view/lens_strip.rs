@@ -1,5 +1,5 @@
 //! Center workspace tab strip subview: pure closable instanced App, Review, Agent, History, and multi-file
-//! tabs with `min_width` and horizontal scrolling (Bloomery ADR-0008).
+//! tabs with `min_width` and horizontal scrolling (Bloomery ADR-0007).
 
 use crate::Desk;
 use crate::styles::{

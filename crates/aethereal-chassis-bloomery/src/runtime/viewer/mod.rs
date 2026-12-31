@@ -1,5 +1,5 @@
 //! Host-side actor-routed file viewer runtime: [`ViewerBridge`], [`ViewerRegistry`], studio-local mutable
-//! [`ViewerPrefsStore`], and bounded target inspection (Bloomery ADR-0007).
+//! [`ViewerPrefsStore`], and bounded target inspection (Bloomery ADR-0004).
 //!
 //! [`ViewerBridge`] subscribes to [`StageBus`], `CorkBoard`, and [`Journal`], and reads what it opens from [`Files`]:
 //! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or the whole of
@@ -12,7 +12,7 @@
 //! - Watches `Journal` head moves (`HeadMoved`): `stages/active` loads the [`StageSet`] deployed, and a branch's pushes a
 //!   live [`OpenTarget`] hot-reload to each open file of that branch.
 //! - Publishes each module of the [`StageSet`] through [`Library`] before the stages it declares are offered, so
-//!   `CorkBoard` finds code for every stage it is asked to pin (Bloomery ADR-0009).
+//!   `CorkBoard` finds code for every stage it is asked to pin (Bloomery ADR-0003).
 //! - Persists studio-local viewer preferences and per-file opaque state in `viewer-prefs.json` outside both Git trees
 //!   and the append-only `Journal`.
 
@@ -139,7 +139,7 @@ pub struct ListingTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.reading_stages")]
 pub enum ReadingStages {
-    /// Reading the [`StageSet`] artifact referenced by [`ACTIVE_STAGES`] (Bloomery ADR-0009).
+    /// Reading the [`StageSet`] artifact referenced by [`ACTIVE_STAGES`] (Bloomery ADR-0003).
     StageSet { generation: u64 },
     /// Reading one `.wasm` bundle listed inside [`StageSet`] to decode its `bloomery.stages` section.
     StageBundle { generation: u64, key: FixedStr<64>, module: Ref<Blob> },
@@ -316,7 +316,7 @@ struct LoadedTarget {
     target: FileTarget,
 }
 
-/// Per-tab `CorkBoard` file viewer actor instance keyed by [`StageTabId`] (Bloomery ADR-0009: 1 tab = 1 actor).
+/// Per-tab `CorkBoard` file viewer actor instance keyed by [`StageTabId`] (Bloomery ADR-0003: 1 tab = 1 actor).
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.warm_slot")]
 struct WarmSlot {
@@ -553,7 +553,7 @@ impl ViewerBridgeState {
 }
 
 /// Host actor coordinating typed file viewer resolution, warm `CorkBoard` viewer slots, studio-local preferences, and
-/// live branch-commit hot-reloads (Bloomery ADR-0007).
+/// live branch-commit hot-reloads (Bloomery ADR-0004).
 pub struct ViewerBridge<D = ()> {
     state: ViewerBridgeState,
     board: PhantomData<fn() -> D>,

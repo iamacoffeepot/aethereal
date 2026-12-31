@@ -1,5 +1,5 @@
 //! Contextual 42px runnable App header bar pinned above a live `Board`-layer stage when its closable App tab is
-//! active (Bloomery ADR-0008). Houses runtime transport controls (`Pause`, `Step`, `Record`, `Play` fullscreen) and
+//! active (Bloomery ADR-0007). Houses runtime transport controls (`Pause`, `Step`, `Record`, `Play` fullscreen) and
 //! custom stage actions strictly inside runnable App tabs, leaving code/asset/doc tabs and the studio titlebar clean.
 
 use crate::Desk;
