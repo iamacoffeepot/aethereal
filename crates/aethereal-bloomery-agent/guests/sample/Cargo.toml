@@ -1,0 +1,19 @@
+[package]
+name = "aethereal-guest-agent-sample"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sample #[agent] + #[tools] + #[actor] guest crate compiled to wasm32-unknown-unknown for bloomery.agents verification (Bloomery ADR-0005)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-agent = { path = "../.." }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-tools = { path = "../../../aethereal-tools", default-features = false, features = ["mail"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(aethereal_guest)"] }

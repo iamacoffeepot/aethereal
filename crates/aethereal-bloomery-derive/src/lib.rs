@@ -3,7 +3,10 @@
 //! - `#[view]` and `#[reactor]` (ADR-0065): typed `#[on]` handler dispatch for `aethereal-bloomery-reactor`.
 //! - `#[stage]` (Bloomery ADR-0003): stacked attribute above `#[actor(...)]` unifying `Stage`, `with(stage)`,
 //!   `guest!(...)`, and the `bloomery.stages` custom section for `aethereal-bloomery-stage`.
+//! - `#[agent]` (Bloomery ADR-0005): stacked attribute above `#[actor(...)]` (composing with `#[tools]`) unifying
+//!   `Agent`, `with(agent)`, `guest!(...)`, and the `bloomery.agents` custom section for `aethereal-bloomery-agent`.
 
+mod agent;
 mod reactor;
 mod stage;
 
@@ -62,4 +65,24 @@ pub fn stage(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as stage::StageArgs);
     let item = parse_macro_input!(item as ItemImpl);
     stage::expand(args, item).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Unifies a Bloomery `Agent` declaration with its `#[actor(...)]` block (Bloomery ADR-0005).
+///
+/// Composes cleanly with `#[tools]` from `aethereal-tools` stacked on the same inherent `impl` block.
+///
+/// Arguments:
+/// - `label = "..."` (required): static display label embedded in `bloomery.agents`.
+/// - `prompt = "..."` (optional, defaults to `""`): default system or bootstrap prompt embedded in `bloomery.agents`.
+/// - `on = [KindA, ...]` (optional, defaults to `[]`): journal or stage event types subscribed to at `0` LLM tokens.
+/// - `helpers(HelperA, HelperB)` (optional): internal helper actors exported alongside this agent in `guest!(...)`
+///   without appearing in `bloomery.agents`.
+/// - `bundle = true|false` (optional, defaults to `true`): set `false` to omit the crate-level `agents!(...)` emission
+///   in multi-agent `.wasm` crates that call `agents!(AgentA, AgentB; helpers: ...)` once at crate root.
+/// - `crate = path` (optional): override the `aethereal_bloomery_agent` crate path (used in internal tests).
+#[proc_macro_attribute]
+pub fn agent(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as agent::AgentArgs);
+    let item = parse_macro_input!(item as ItemImpl);
+    agent::expand(args, item).unwrap_or_else(syn::Error::into_compile_error).into()
 }

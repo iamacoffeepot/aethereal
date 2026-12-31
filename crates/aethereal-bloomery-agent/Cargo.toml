@@ -1,0 +1,31 @@
+[package]
+name = "aethereal-bloomery-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Programmable #[agent] actor contract, colony mail vocabulary, HumanInbox, Patch, and bloomery.agents WASM section (Bloomery ADR-0005, ADR-0006)"
+
+[features]
+default = []
+# Compiles the sample `#[agent]` guest crate at `guests/sample` to `wasm32-unknown-unknown` with `--cfg aethereal_guest`
+# on native targets so tests verify real compiled `.wasm` custom sections.
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-derive = { path = "../aethereal-bloomery-derive" }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
+aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-guest-agent-sample = { path = "guests/sample" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true
