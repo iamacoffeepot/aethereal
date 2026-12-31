@@ -4,13 +4,17 @@ use super::refused;
 use super::write::{Landing, READ_ONLY, WriteTool};
 use crate::{CommitStaged, DiscardStaged, FileWritten, Files, Mount, OpenStaged, Staged, StagedOpened, WritePart};
 use aethereal_actor::{ActorRef, Answered, BlockingTurn, Fault, Handle, Held, Later, Resource, actor, path};
-use aethereal_data::{Bound, FilePath, Plain, Str};
+use aethereal_data::{Bound, BoundedStr, FilePath, Plain};
 use aethereal_tools::Called;
 use std::fs::{self, File};
 use std::io::{self, Read};
 
 /// The most bytes of the file one part holds, and so the most of it in memory at once.
 const PART_BYTES: usize = 512 * 1024;
+
+/// Where a file is on the host, as the host spells it, bounded at the longest path Linux opens. The tool keeps it in
+/// the context of an ask, which fails its turn when it is not read back within the engine's `read_limit`.
+pub type HostPath = BoundedStr<4096>;
 
 /// A file of the host's, open to read.
 pub struct HostFile(File);
@@ -46,7 +50,7 @@ impl HostFile {
 #[derive(Debug, Plain)]
 #[kind(name = "aether.files.stream_host_file")]
 pub struct StreamHostFile {
-    pub host_path: Str,
+    pub host_path: HostPath,
     pub mount: Mount,
     pub path: FilePath,
 }

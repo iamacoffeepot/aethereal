@@ -147,6 +147,24 @@ fn a_host_s_path_that_holds_no_file_is_refused_with_nothing_opened() -> Result<(
 }
 
 #[test]
+fn a_host_s_path_too_long_to_carry_is_refused_and_the_next_write_runs() -> Result<(), Unheard> {
+    // Catches a path kept, whatever its length, while the mount is resolved: past the engine's `read_limit` it is not
+    // read back, which closes the tool, so every later call goes unanswered.
+    let (mut harness, tool) = holding::<WriteTool>(ALLOWED, Vec::new())?;
+    let long = Str::from_owned("/x".repeat(READ_LIMIT));
+
+    let asked = call(&mut harness, tool, &save(WriteContent::HostPath(long)), Caller::Owner)?;
+
+    let refused = outcome::<FileWrittenOutput>(&mut harness, asked)?;
+    assert!(is_refused(&refused, "a host path is at most"), "{refused:?}");
+    let host = HostSide::holding("after-long", b"short");
+    let again = call(&mut harness, tool, &save(host.content()), Caller::Owner)?;
+    assert_eq!(outcome(&mut harness, again)?, Ok(FileWrittenOutput { bytes_written: 5 }));
+
+    Ok(())
+}
+
+#[test]
 fn a_part_that_fails_discards_the_staged_write_and_the_next_write_runs() -> Result<(), Unheard> {
     // Catches a stream that goes on past a part the mount refused, commits what is short of one, or leaves the staged
     // write open, which holds back every later write of its file.

@@ -21,6 +21,8 @@ use std::num::NonZeroUsize;
 /// A budget for blobs that holds a file at the tools' limit, asked and answered, and less than the file a host path
 /// test streams.
 const ROOMY: usize = 5 << 18;
+/// The most bytes one read of mail, or of an ask's context, may take: the engine's own default.
+const READ_LIMIT: usize = 1 << 16;
 
 /// A mount of the test's own: the files of one bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -63,7 +65,7 @@ fn checked(path: &str) -> FilePath {
 
 /// An engine with nothing on it.
 fn bare() -> Result<Harness<Bench>, Unheard> {
-    Harness::bare(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, ROOMY, 0).ready())
+    Harness::bare(Engine::new(NonZeroUsize::MIN, READ_LIMIT, 0, ROOMY, 0).ready())
 }
 
 /// Adds `Files` to `harness`, serving the mounts every host has and buckets through `handler`.
