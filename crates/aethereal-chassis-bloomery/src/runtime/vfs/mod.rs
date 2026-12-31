@@ -17,11 +17,13 @@
 //!   ─ QueryView ─> BranchView              where the head points there, or later
 //!   ─ ReadEntries ─> Journal               the head's moves since: where it points at the log's head
 //!   ─ ReadArtifact ─> Journal              the commit, and the trees and blobs the call walks
+//!   ─ StatArtifact, StatArtifacts ─> Journal    how large the blobs it only measures are, and when each was kept
 //!   ─ Append { blob, trees, commit, head } ─> Journal     ─ HeadMoved ─> from the top
 //! ```
 
 mod call;
 mod host;
+mod measure;
 mod step;
 #[cfg(all(test, feature = "bundled"))]
 mod tests;
@@ -32,8 +34,8 @@ use super::MOST_ARTIFACT_BYTES;
 use super::asked::Asked;
 use aethereal_actor::{Answered, Beginning, Fault, Later, Level, Reply, Top, Turn, actor, path};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Blob, DispatchOutcome, EntriesRead, Entry, HeadMoved, Journal, ReadArtifact,
-    ReadEntries, Ref, Seq, Symbol,
+    Append, Appended, ArtifactRead, ArtifactStat, ArtifactsStat, Blob, DispatchOutcome, EntriesRead, Entry, HeadMoved,
+    Journal, JournalSettings, ReadArtifact, ReadEntries, Ref, Seq, StatArtifact, StatArtifacts, Symbol,
 };
 use aethereal_bloomery_reactor::{InspectReactors, QueryView, Reactors, ReactorsSnapshot, View, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Commit, Tree, TreePath};
@@ -47,6 +49,7 @@ use aethereal_files::{
 };
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use call::{Batched, Call, Failure, Stage, Tip, Work};
+use measure::Measured;
 use std::collections::BTreeMap;
 use step::{Next, Wanted};
 
@@ -54,6 +57,9 @@ use step::{Next, Wanted};
 const PAGE_ENTRIES: u32 = 256;
 /// The least a page of entries may allocate as it is read.
 const LEAST_PAGE_BYTES: usize = 1 << 20;
+/// The most blobs one batch of stats names, so neither the ask nor its answer outgrows a piece of mail however many
+/// files a branch holds.
+const MOST_MEASURED: usize = 1024;
 
 /// The mount of one branch: the files of the tree its head points at (ADR-0068).
 ///
@@ -97,6 +103,45 @@ fn tree_path(path: &FilePath) -> Result<TreePath, Failure> {
     TreePath::parse(path.as_str()).map_err(|_| Failure::Missing)
 }
 
+/// The most bytes a file holds whose blob a journal keeping artifacts of at most `most_artifact_bytes` keeps: fewer by
+/// what a blob is written with before its bytes.
+const fn most_file_bytes(most_artifact_bytes: u64) -> u64 {
+    match Blob::byte_len_from_payload_bytes(most_artifact_bytes) {
+        Some(bytes) => bytes,
+        None => 0,
+    }
+}
+
+/// The settings of [`JournalMount`] (section `journal_mount`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal_mount.settings")]
+#[settings]
+pub struct JournalMountSettings {
+    /// The most bytes one file it writes holds, whole, appended to, or staged.
+    pub most_file_bytes: u64,
+}
+
+/// As many as Bloomery's journal keeps in one artifact, unless it is set otherwise.
+impl Default for JournalMountSettings {
+    fn default() -> Self {
+        Self { most_file_bytes: most_file_bytes(MOST_ARTIFACT_BYTES) }
+    }
+}
+
+impl JournalMountSettings {
+    /// Files as large as a journal of the settings `journal` keeps, so one the mount takes is never too large for it.
+    #[must_use]
+    pub const fn from_journal(journal: &JournalSettings) -> Self {
+        Self { most_file_bytes: most_file_bytes(journal.most_artifact_bytes) }
+    }
+
+    /// What the mount is made from.
+    #[must_use]
+    pub const fn config(self) -> JournalMountConfig {
+        JournalMountConfig { most_file_bytes: self.most_file_bytes }
+    }
+}
+
 /// What the mount is made from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.journal_mount.config")]
@@ -105,10 +150,10 @@ pub struct JournalMountConfig {
     pub most_file_bytes: u64,
 }
 
-/// As many as Bloomery's journal keeps in one artifact.
+/// What the default settings make it from.
 impl Default for JournalMountConfig {
     fn default() -> Self {
-        Self { most_file_bytes: MOST_ARTIFACT_BYTES }
+        JournalMountSettings::default().config()
     }
 }
 
@@ -130,6 +175,14 @@ pub struct Stepping {
 pub struct Reading {
     call: u64,
     wanted: Wanted,
+}
+
+/// What the mount keeps for a stat of blobs: which call it is of, and what was asked, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal_mount.measuring")]
+pub struct Measuring {
+    call: u64,
+    blobs: Vec<Ref<Blob>>,
 }
 
 /// A staged write open: the file it lands as, and the parts written, which are in no journal until they land.
@@ -280,17 +333,20 @@ impl JournalMount {
         Ok(Reply::Later(later))
     }
 
+    /// A path the branch's tree lets no write land on, as one a read-only link holds, is refused before a part of it is
+    /// written. Its commit checks again, as the branch may move while the parts are.
     #[request]
-    fn open_staged(&mut self, open: MountOpenStaged) -> Result<FileWritten, Fault> {
+    fn open_staged(&mut self, open: MountOpenStaged, turn: &mut Turn<'_, Self>) -> Result<Reply<FileWritten>, Fault> {
         let MountOpenStaged { number, mount, path } = open;
         let placed = written_branch_of(&mount).and_then(|branch| Ok((branch, tree_path(&path)?)));
         let (branch, path) = match placed {
             Ok(placed) => placed,
-            Err(failure) => return Ok(failure.into()),
+            Err(failure) => return Ok(Reply::Now(failure.into())),
         };
-        self.staged.insert(number, Staging { branch, path, bytes: Vec::new() });
+        let (held, later) = turn.hold();
+        self.start(branch, Work::OpenStaged { held, number, path }, turn)?;
 
-        Ok(FileWritten::Written)
+        Ok(Reply::Later(later))
     }
 
     /// A part past the most a file holds lets go of every part before it, as the write can never land.
@@ -441,9 +497,6 @@ impl JournalMount {
             Wanted::Blob(blob) => {
                 turn.artifact::<Blob>(blob.digest(), answered).map(|read| pending.cache.keep_blob(blob, read))
             }
-            Wanted::Size(blob) => turn.artifact::<Blob>(blob.digest(), answered).map(|Blob(read)| {
-                pending.sizes.insert(blob, u64::try_from(read.len()).unwrap_or(u64::MAX));
-            }),
         };
         if let Err(why) = kept {
             turn.log(Level::Warn, format_args!("a file of `{}` does not read: {why}", pending.branch));
@@ -455,6 +508,36 @@ impl JournalMount {
         }
 
         self.advance(call, pending, turn)
+    }
+
+    /// What the journal recorded of the one blob a call measures.
+    #[answer]
+    fn stated(
+        &mut self,
+        (answered, Measuring { call, blobs }): (Answered<ArtifactStat>, Measuring),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let stats = match answered {
+            Answered::Yes(stat) => vec![stat],
+            Answered::No(_) => Vec::new(),
+        };
+
+        self.measured(call, &blobs, stats, turn)
+    }
+
+    /// What the journal recorded of a batch of the blobs a call measures.
+    #[answer]
+    fn stated_many(
+        &mut self,
+        (answered, Measuring { call, blobs }): (Answered<ArtifactsStat>, Measuring),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let stats = match answered {
+            Answered::Yes(ArtifactsStat::Read { items }) => items,
+            Answered::Yes(ArtifactsStat::Failed) | Answered::No(_) => Vec::new(),
+        };
+
+        self.measured(call, &blobs, stats, turn)
     }
 
     /// What became of a change's batch: answered once committed, and made again from where the head points when another
@@ -518,6 +601,79 @@ impl JournalMount {
         Ok(())
     }
 
+    /// Keeps the `stats` of `blobs`, one for each in order, for the call, which goes on once all it asked is answered:
+    /// failed when any is not measured.
+    fn measured(
+        &mut self,
+        call: u64,
+        blobs: &[Ref<Blob>],
+        stats: Vec<ArtifactStat>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(mut pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        if stats.len() != blobs.len() {
+            turn.log(Level::Warn, format_args!("the journal did not measure the files of `{}`", pending.branch));
+            return pending.fail(Failure::Failed, turn);
+        }
+        for (&blob, stat) in blobs.iter().zip(stats) {
+            match Measured::of(stat) {
+                Ok(measured) => pending.measured.insert(blob, measured),
+                Err(why) => {
+                    let digest = blob.digest();
+                    turn.log(Level::Warn, format_args!("a file of `{}`, {digest}: {why}", pending.branch));
+                    return pending.fail(Failure::Failed, turn);
+                }
+            };
+        }
+        if !pending.cache.answered() {
+            self.calls.insert(call, pending);
+            return Ok(());
+        }
+
+        self.advance(call, pending, turn)
+    }
+
+    /// Asks the journal what it recorded of `blobs`: of one alone, or of many in batches.
+    fn measure(
+        &mut self,
+        call: u64,
+        mut pending: Call,
+        blobs: &[Ref<Blob>],
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let [blob] = blobs {
+            let measuring = Measuring { call, blobs: vec![*blob] };
+            turn.to(path::<Journal>(())).ask(&StatArtifact { digest: blob.digest() }, &measuring)?;
+            pending.cache.asked();
+        } else {
+            for batch in blobs.chunks(MOST_MEASURED) {
+                let digests = batch.iter().map(|blob| blob.digest()).collect();
+                let measuring = Measuring { call, blobs: batch.to_vec() };
+                turn.to(path::<Journal>(())).ask(&StatArtifacts { digests }, &measuring)?;
+                pending.cache.asked();
+            }
+        }
+        self.calls.insert(call, pending);
+
+        Ok(())
+    }
+
+    /// Opens the staged write `pending` asks for, its path one a write lands on.
+    fn open(&mut self, pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let branch = pending.branch;
+        match pending.work {
+            Work::OpenStaged { held, number, path } => {
+                self.staged.insert(number, Staging { branch, path, bytes: Vec::new() });
+                turn.answer(held, &FileWritten::Written)?;
+
+                Ok(())
+            }
+            work => Call::new(branch, work).fail(Failure::Failed, turn),
+        }
+    }
+
     /// Runs the call as far as what it has read goes: it asks for what it reads next, appends its change, or is
     /// answered.
     fn advance(&mut self, call: u64, mut pending: Call, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -534,6 +690,8 @@ impl JournalMount {
                 self.calls.insert(call, pending);
                 return Ok(());
             }
+            Next::Measure(blobs) => return self.measure(call, pending, &blobs, turn),
+            Next::Open => return self.open(pending, turn),
             Next::Answer(answer) => return pending.answer(answer, turn),
             Next::Fail(failure) => return pending.fail(failure, turn),
             Next::Append => match &pending.batched {
@@ -574,15 +732,19 @@ fn moved_to(entry: &Entry, branch: Symbol) -> Result<Tip, Failure> {
     }
 }
 
-/// It stands up on every host, with no settings of its own.
+/// It stands up on every host.
 impl<H: Host> Bootstrap<H> for JournalMount {
     const SECTION: &'static str = "journal_mount";
-    type Settings = ();
+    type Settings = JournalMountSettings;
     type Needs = ();
     type Provides = ();
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), JournalMountConfig::default())?;
+    async fn bootstrap(
+        settings: JournalMountSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, H, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), settings.config())?;
 
         Ok(())
     }

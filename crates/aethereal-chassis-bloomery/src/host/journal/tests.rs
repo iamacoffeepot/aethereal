@@ -2,10 +2,11 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
 use super::*;
-use aethereal_bloomery_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, Text, Unkept};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Decision, ErasedRef, Found, Ref, StoredStat, Text, Unkept};
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{Plain, text, to_bytes};
+use aethereal_data::{KIND_PREFIX_BYTES, Kind, Plain, text, to_bytes};
 use std::error::Error;
+use std::fs;
 
 #[test]
 fn a_read_before_the_vault_opens_is_refused_and_makes_nothing() {
@@ -185,6 +186,57 @@ fn read_artifacts_returns_inline_file_and_missing_in_order() -> Result<(), Box<d
     assert!(matches!(&batch[0], Found::Found(stored) if stored.kind_id == KindId::of::<Blob>()));
     assert!(matches!(&batch[1], Found::Missing));
     assert!(matches!(&batch[2], Found::Found(stored) if stored.kind_id == KindId::of::<Text>()));
+
+    Ok(())
+}
+
+#[test]
+fn artifacts_are_stated_from_their_records_with_no_blob_on_disk() -> Result<(), Box<dyn Error>> {
+    // Catches a stat that opens an artifact's file, says its payload's size for its framed one or a time that is not
+    // the first it was kept at, or answers a batch out of order or failed by a digest not kept.
+    let scratch = Scratch::new("stat-artifacts");
+    let root = scratch.path("journal");
+    let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
+    let small_payload = to_bytes(&Text(text!("small-inline")))?;
+    let large_payload = to_bytes(&Blob(vec![0xAB; 32 << 10]))?;
+    let small_stat = StoredStat {
+        kind_key: Text::KEY,
+        kind_id: KindId::of::<Text>(),
+        framed_bytes: (KIND_PREFIX_BYTES + small_payload.len()) as u64,
+        recorded_at_millis: 1_000,
+    };
+    let large_stat = StoredStat {
+        kind_key: Blob::KEY,
+        kind_id: KindId::of::<Blob>(),
+        framed_bytes: (KIND_PREFIX_BYTES + large_payload.len()) as u64,
+        recorded_at_millis: 2_000,
+    };
+
+    let vault = JournalDirectory::new(&settings);
+    assert_eq!(pollster::block_on(vault.open()), Ok(Seq::ZERO));
+    let stage = |schema, payload, recorded_at_millis| {
+        pollster::block_on(vault.stage(schema, payload, recorded_at_millis)).map_err(|_| "the artifact stages")
+    };
+    let small = stage(KindSchema::of::<Text>(), small_payload, 1_000)?.digest;
+    let large = stage(KindSchema::of::<Blob>(), large_payload.clone(), 2_000)?.digest;
+    assert!(!stage(KindSchema::of::<Blob>(), large_payload, 3_000)?.fresh);
+    let missing = Digest::of(b"never-staged");
+
+    fs::remove_dir_all(root.join("blobs"))?;
+    let read = pollster::block_on(vault.read_artifact(large));
+    let one = pollster::block_on(vault.stat_artifact(large));
+    let none = pollster::block_on(vault.stat_artifact(missing));
+    let many = pollster::block_on(vault.stat_artifacts(vec![large, missing, small]));
+    drop(vault);
+
+    // A file that is gone reads as no bytes, which the journal's job answers corrupt.
+    assert!(
+        matches!(read, Ok(Found::Found(stored)) if stored.framed.is_empty()),
+        "the large artifact's bytes are gone"
+    );
+    assert_eq!(one, Ok(Found::Found(large_stat)));
+    assert_eq!(none, Ok(Found::Missing));
+    assert_eq!(many, Ok(vec![Found::Found(large_stat), Found::Missing, Found::Found(small_stat)]));
 
     Ok(())
 }

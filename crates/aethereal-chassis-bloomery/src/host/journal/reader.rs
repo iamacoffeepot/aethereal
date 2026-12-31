@@ -5,8 +5,8 @@
 use super::blobs::Blobs;
 use super::tables::{DATABASE, LOCK, head, number, plain, sql};
 use aethereal_bloomery_journal::{
-    ArtifactKindStats, Cause, Entry, EntryPage, ErasedRef, Found, HeadMoved, KindSchema, Seq, Stored, Symbol, Unkept,
-    VaultStats,
+    ArtifactKindStats, Cause, Entry, EntryPage, ErasedRef, Found, HeadMoved, KindSchema, Seq, Stored, StoredStat,
+    Symbol, Unkept, VaultStats,
 };
 use aethereal_chassis_headless::Deliver;
 use aethereal_data::{Digest, Kind, KindId, KindKey, KindName, SchemaNodes, Str, to_bytes};
@@ -25,6 +25,10 @@ pub enum ReadWork {
     Artifact { digest: Digest, done: Deliver<Result<Found<Stored>, Unkept>> },
     /// Read every artifact in `digests` in one read transaction.
     Artifacts { digests: Vec<Digest>, done: Deliver<Result<Vec<Found<Stored>>, Unkept>> },
+    /// Read what is recorded of the artifact `digest` names, and none of its bytes.
+    Stat { digest: Digest, done: Deliver<Result<Found<StoredStat>, Unkept>> },
+    /// Read what is recorded of every artifact in `digests` in one read transaction, and none of their bytes.
+    StatMany { digests: Vec<Digest>, done: Deliver<Result<Vec<Found<StoredStat>>, Unkept>> },
     /// Read what the artifact `digest` names cites.
     Citations { digest: Digest, done: Deliver<Result<Found<Vec<ErasedRef>>, Unkept>> },
     /// Read the schema of the kind `kind_id`.
@@ -64,6 +68,10 @@ impl Reader {
             }
             ReadWork::Artifact { digest, done } => done.deliver(self.artifact(digest)),
             ReadWork::Artifacts { digests, done } => done.deliver(self.artifacts(&digests)),
+            ReadWork::Stat { digest, done } => done.deliver(self.read(|reading| stat(reading, digest))),
+            ReadWork::StatMany { digests, done } => {
+                done.deliver(self.read(|reading| digests.iter().map(|&digest| stat(reading, digest)).collect()));
+            }
             ReadWork::Citations { digest, done } => done.deliver(self.read(|reading| citations(reading, digest))),
             ReadWork::Schema { kind_id, done } => done.deliver(self.read(|reading| schema(reading, kind_id))),
             ReadWork::Stats { done } => done.deliver(self.stats()),
@@ -215,6 +223,27 @@ fn entries(reading: &Transaction<'_>, since: Seq, limit: u32) -> Result<EntryPag
     Ok(EntryPage { entries, head })
 }
 
+/// What is recorded of the artifact `digest` names, as `reading` sees it: its row in `artifacts` alone, whichever tier
+/// holds its bytes.
+fn stat(reading: &Transaction<'_>, digest: Digest) -> Result<Found<StoredStat>, Unkept> {
+    let mut statement = reading
+        .prepare_cached("SELECT kind_key, kind_id, size_bytes, recorded_at_millis FROM artifacts WHERE digest = ?1")
+        .map_err(|_| Unkept)?;
+    let row = statement
+        .query_row([&digest.bytes()[..]], |row| {
+            Ok(StatRow {
+                kind_key: row.get(0)?,
+                kind_id: row.get(1)?,
+                size_bytes: row.get(2)?,
+                recorded_at_millis: row.get(3)?,
+            })
+        })
+        .optional()
+        .map_err(|_| Unkept)?;
+
+    row.map_or(Ok(Found::Missing), |row| row.stat().map(Found::Found))
+}
+
 /// What the artifact `digest` names cites, in order, as `reading` sees it: missing when no artifact of that digest is
 /// kept, and none when one is kept that cites nothing.
 fn citations(reading: &Transaction<'_>, digest: Digest) -> Result<Found<Vec<ErasedRef>>, Unkept> {
@@ -323,6 +352,26 @@ impl EntryRow {
             recorded_at_millis: number(self.recorded_at_millis)?,
             payload: self.payload,
             citations,
+        })
+    }
+}
+
+/// What an artifact's row records of it.
+struct StatRow {
+    kind_key: Vec<u8>,
+    kind_id: Vec<u8>,
+    size_bytes: i64,
+    recorded_at_millis: i64,
+}
+
+impl StatRow {
+    /// The stat the row holds.
+    fn stat(self) -> Result<StoredStat, Unkept> {
+        Ok(StoredStat {
+            kind_key: plain(&self.kind_key)?,
+            kind_id: plain(&self.kind_id)?,
+            framed_bytes: number(self.size_bytes)?,
+            recorded_at_millis: number(self.recorded_at_millis)?,
         })
     }
 }

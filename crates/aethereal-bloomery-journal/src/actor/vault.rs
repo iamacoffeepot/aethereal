@@ -64,6 +64,19 @@ pub struct Stored {
     pub framed: Vec<u8>,
 }
 
+/// What the vault recorded of an artifact as it kept it, without its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredStat {
+    /// The key of its kind, as the vault recorded it.
+    pub kind_key: KindKey,
+    /// The id of its kind, as the vault recorded it.
+    pub kind_id: KindId,
+    /// How many framed bytes it holds, its kind's key and id among them.
+    pub framed_bytes: u64,
+    /// When the vault first kept it, in milliseconds after the Unix epoch.
+    pub recorded_at_millis: u64,
+}
+
 /// What a lookup in the vault found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found<T> {
@@ -99,6 +112,10 @@ pub type VaultPaging<'a> = VaultFuture<'a, Result<EntryPage, Unkept>>;
 pub type VaultFetching<'a> = VaultFuture<'a, Result<Found<Stored>, Unkept>>;
 /// A batched read of multiple artifacts, as the vault does it.
 pub type VaultFetchingMany<'a> = VaultFuture<'a, Result<Vec<Found<Stored>>, Unkept>>;
+/// A read of what the vault recorded of one artifact, as the vault does it.
+pub type VaultStating<'a> = VaultFuture<'a, Result<Found<StoredStat>, Unkept>>;
+/// A batched read of what the vault recorded of multiple artifacts, as the vault does it.
+pub type VaultStatingMany<'a> = VaultFuture<'a, Result<Vec<Found<StoredStat>>, Unkept>>;
 /// A read of what one artifact cites, as the vault does it.
 pub type VaultTracing<'a> = VaultFuture<'a, Result<Found<Vec<ErasedRef>>, Unkept>>;
 /// One artifact kind's aggregate footprint inside the journal vault.
@@ -197,6 +214,12 @@ pub trait Vault: Send + Sync + 'static {
         })
     }
 
+    /// Reads what it recorded of the artifact `digest` names as it kept it, without reading the artifact's bytes.
+    fn stat_artifact(&self, digest: Digest) -> VaultStating<'_>;
+
+    /// Reads what it recorded of every artifact in `digests`, in order, without reading any artifact's bytes.
+    fn stat_artifacts(&self, digests: Vec<Digest>) -> VaultStatingMany<'_>;
+
     /// Reads what the artifact `digest` names cites, in the order its bytes hold the references: none for a leaf or one
     /// [`stage`](Self::stage) kept, and missing when it keeps no artifact of that digest.
     fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_>;
@@ -257,6 +280,17 @@ mod tests {
         assert!(artifacts.is_ready());
         let Poll::Ready(Ok(batch)) = poll_once(&mut artifacts) else {
             panic!("in-memory read_artifacts must complete on first poll");
+        };
+        assert!(matches!(batch.as_slice(), [Found::Found(_), Found::Missing]));
+
+        let mut stat = memory.stat_artifact(kept.digest);
+        assert!(stat.is_ready());
+        assert!(matches!(poll_once(&mut stat), Poll::Ready(Ok(Found::Found(_)))));
+
+        let mut stats = memory.stat_artifacts(vec![kept.digest, Digest::of(b"missing")]);
+        assert!(stats.is_ready());
+        let Poll::Ready(Ok(batch)) = poll_once(&mut stats) else {
+            panic!("in-memory stat_artifacts must complete on first poll");
         };
         assert!(matches!(batch.as_slice(), [Found::Found(_), Found::Missing]));
 

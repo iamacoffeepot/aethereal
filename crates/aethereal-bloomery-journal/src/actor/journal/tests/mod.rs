@@ -2,6 +2,7 @@
 //! in its own time (ADR-0036, ADR-0063).
 
 mod citations;
+mod stats;
 
 use super::*;
 use crate::actor::jobs::{Commit, Open, Page};

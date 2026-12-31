@@ -1,15 +1,15 @@
 //! [`JournalMount`] over the journal and the bundled `BranchView`, asked through `Files` and through the engine's tools,
 //! as an agent of the hub asks it (ADR-0032, ADR-0068).
 
-use super::{BranchMount, HostWriteTool, JournalMount};
+use super::{BranchMount, HostWriteTool, JournalMount, JournalMountSettings, MOST_MEASURED};
 use crate::runtime::ACTIVE_REACTORS;
 use crate::runtime::release::bundled_views_wasm;
 use crate::tests::{Bench, run};
-use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
+use aethereal_actor::{ActorRef, Actors, Answered, Beginning, Fault, Prepare, Render, Services, Tick, WallTime, actor};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs, HeadMoved, Journal,
-    ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
+    JournalSettings, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View, ViewQueried, ViewRef};
 use aethereal_bloomery_tree::{BranchLink, Commit, LinkTarget, Name, Node, Tree};
@@ -20,7 +20,7 @@ use aethereal_data::{
     Budget, Decode, Encode, FilePath, Json, Kind, KindName, Plain, Str, base64, fixed, from_bytes, text, to_bytes,
 };
 use aethereal_files::{
-    CommitStaged, DiscardStaged, EntriesListed, FileContents, FileEncoding, FileRead, FileRemoved, FileStat,
+    CommitStaged, DiscardStaged, EntriesListed, FileContents, FileEncoding, FileEntry, FileRead, FileRemoved, FileStat,
     FileWritten, FileWrittenOutput, Files, FilesListed, ListEntries, ListFiles, ListMounts, ListMountsTool, Mount,
     MountCapabilities, MountInput, MountListOutput, OpenStaged, RangeRead, ReadFile, ReadFileInput, ReadRange,
     ReadTool, RemoveFile, Staged, StagedOpened, StatFile, WriteContent, WriteFile, WriteFileInput, WritePart,
@@ -64,8 +64,16 @@ fn varied(count: usize) -> Vec<u8> {
     (0_u32..).flat_map(u32::to_le_bytes).take(count).collect()
 }
 
+/// The wall time everything a test journals is kept at, unless it moves the clock on.
+const NOW: WallTime = WallTime::from_millis(1_700_000_000_000);
+
 /// Bloomery's mount and file tools over a journal in memory, `BranchView` deployed.
 fn mounted() -> Result<Harness<Bench>, Unheard> {
+    mounted_with(JournalMountSettings::default(), JournalSettings::default())
+}
+
+/// As [`mounted`], the mount of the settings `mount` over a journal of the settings `journal`.
+fn mounted_with(mount: JournalMountSettings, journal: JournalSettings) -> Result<Harness<Bench>, Unheard> {
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
     let built = Bench::program()
         .with_cycle::<(Tick, Prepare, Render)>()
@@ -73,15 +81,16 @@ fn mounted() -> Result<Harness<Bench>, Unheard> {
         .with_guests(Arc::new(Runtime::default()))
         .root::<Files>()
         .root::<Tools>()
-        .root::<Journal>()
+        .root_with::<Journal>(journal)
         .root::<Reactors>()
-        .root::<JournalMount>()
+        .root_with::<JournalMount>(mount)
         .root::<Toolbox<(ReadTool, ListMountsTool), Tools>>()
         .root::<HostWriteTool>()
         .draws::<()>()
         .build()
         .map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
+    harness.set_wall_time(NOW);
     let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
     Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
@@ -495,7 +504,7 @@ fn files_are_read_through_a_link_and_never_written_through_one() -> Result<(), U
     for at in ["linked/models/hero.obj", "one.obj"] {
         assert_eq!(held(&mut harness, &mount, at)?.as_deref(), Some(&b"hero"[..]), "{at}");
         let stat = files(&mut harness, &StatFile { mount: mount.clone(), path: path(at) })?;
-        assert_eq!(stat, FileStat::Found { bytes: 4, modified: None }, "{at}");
+        assert_eq!(stat, FileStat::Found { bytes: 4, modified: Some(NOW) }, "{at}");
     }
     let listed = files(&mut harness, &ListFiles { mount: mount.clone() })?;
     let paths = ["linked/models/hero.obj", "one.obj", "own"].map(path).to_vec();
@@ -574,7 +583,7 @@ fn files_are_removed_stated_and_listed_as_the_branch_s_tree_holds_them() -> Resu
     assert_eq!(entries(&mut harness, Some("src"))?, Some(beneath));
     assert_eq!(entries(&mut harness, Some("absent"))?, None);
     let stat = |at: &str| StatFile { mount: branch("branch/listed"), path: path(at) };
-    assert_eq!(files(&mut harness, &stat("src/b.txt"))?, FileStat::Found { bytes: 2, modified: None });
+    assert_eq!(files(&mut harness, &stat("src/b.txt"))?, FileStat::Found { bytes: 2, modified: Some(NOW) });
     assert_eq!(files(&mut harness, &stat("src"))?, FileStat::Missing);
 
     assert_eq!(files(&mut harness, &remove("src/in/c.txt"))?, FileRemoved::Removed);
@@ -620,6 +629,131 @@ fn a_staged_write_reaches_the_journal_only_once_committed() -> Result<(), Unhear
     assert_eq!(answer(&mut harness, asked)?, FileWritten::Written);
     assert_eq!(held(&mut harness, &mount, "f")?.as_deref(), Some(&b"kept"[..]));
     assert_eq!(head(&mut harness)?.value(), before.value() + 1);
+
+    Ok(())
+}
+
+#[test]
+fn a_stat_and_a_listing_say_each_file_s_size_and_when_it_was_kept() -> Result<(), Unheard> {
+    // Catches a size that counts what a blob is written with, a time of the listing or of the branch's last commit
+    // given to every file, and two files of the same bytes measured once but listed once too.
+    let mut harness = mounted()?;
+    let mount = branch("branch/measured");
+    let later = WallTime::from_millis(NOW.millis() + 60_000);
+    let large = varied(70_000);
+    assert_eq!(put(&mut harness, &mount, "early", b"early")?, FileWritten::Written);
+    harness.set_wall_time(later);
+    assert_eq!(put(&mut harness, &mount, "large", &large)?, FileWritten::Written);
+    assert_eq!(put(&mut harness, &mount, "empty", b"")?, FileWritten::Written);
+    assert_eq!(put(&mut harness, &mount, "twin", b"early")?, FileWritten::Written);
+
+    // The twin's bytes are the early file's, kept once, so its time is theirs.
+    let expected = [("early", 5, NOW), ("empty", 0, later), ("large", 70_000, later), ("twin", 5, NOW)];
+    for (at, bytes, modified) in expected {
+        let stat = files(&mut harness, &StatFile { mount: mount.clone(), path: path(at) })?;
+        assert_eq!(stat, FileStat::Found { bytes, modified: Some(modified) }, "{at}");
+    }
+    let entries = expected.map(|(at, bytes, modified)| FileEntry { path: path(at), bytes, modified }).to_vec();
+    let listed = files(&mut harness, &ListEntries { mount, prefix: None })?;
+    assert_eq!(listed, EntriesListed::Listed { entries });
+
+    Ok(())
+}
+
+#[test]
+fn a_listing_of_more_files_than_one_batch_measures_lists_them_all() -> Result<(), Unheard> {
+    // Catches a listing answered once its first batch of stats is, short of the files of the next, or one that gives a
+    // batch's sizes to another's files.
+    let mut harness = mounted()?;
+    let mut batch = Batch::new();
+    let mut entries = BTreeMap::new();
+    for count in 0..=MOST_MEASURED {
+        let blob = batch.stage(&Blob(varied(count)))?;
+        entries.insert(name(&format!("f{count:05}")), Node::File(blob));
+    }
+    let tree = batch.stage(&Tree::new(entries))?;
+    commit(&mut harness, batch, "branch/many", tree)?;
+
+    let listed = files(&mut harness, &ListEntries { mount: branch("branch/many"), prefix: None })?;
+    let EntriesListed::Listed { entries } = listed else {
+        panic!("the branch is listed");
+    };
+    let sizes: Vec<u64> = entries.iter().map(|entry| entry.bytes).collect();
+    assert_eq!(sizes, (0..=MOST_MEASURED as u64).collect::<Vec<u64>>());
+
+    Ok(())
+}
+
+/// Commits to `branch` a tree of one read-only link, `linked`, to a directory of one file, `hero.obj`.
+fn commit_link(harness: &mut Harness<Bench>, branch: &str, linked: &str) -> Result<(), Unheard> {
+    let mut batch = Batch::new();
+    let hero = batch.stage(&Blob(b"hero".to_vec()))?;
+    let upstream = batch.stage(&Tree::new(BTreeMap::from([(name("hero.obj"), Node::File(hero))])))?;
+    let tree = batch.stage(&Tree::new(BTreeMap::from([(name(linked), link(LinkTarget::Tree(upstream)))])))?;
+
+    commit(harness, batch, branch, tree)
+}
+
+#[test]
+fn a_staged_write_on_a_link_is_refused_as_it_opens() -> Result<(), Unheard> {
+    // Catches a link met only by the commit, after every part of a large file is written, and an opening that refuses
+    // the paths beside a link.
+    let mut harness = mounted()?;
+    commit_link(&mut harness, "branch/linking", "linked")?;
+    let mount = branch("branch/linking");
+    let before = head(&mut harness)?;
+
+    for at in ["linked", "linked/hero.obj", "linked/new"] {
+        let opened = files(&mut harness, &OpenStaged { mount: mount.clone(), path: path(at) })?;
+        assert_eq!(opened, StagedOpened::ReadOnly, "{at}");
+    }
+    let beside = files(&mut harness, &OpenStaged { mount, path: path("beside") })?;
+    assert!(matches!(beside, StagedOpened::Opened { .. }), "{beside:?}");
+    assert_eq!(head(&mut harness)?, before);
+
+    Ok(())
+}
+
+#[test]
+fn a_staged_write_whose_path_becomes_a_link_is_refused_as_it_commits() -> Result<(), Unheard> {
+    // Catches a commit that trusts what its opening found, so a file lands over a link another writer put there since.
+    let mut harness = mounted()?;
+    let mount = branch("branch/raced");
+    let open = staged(&mut harness, &mount, b"over")?;
+    commit_link(&mut harness, "branch/raced", "f")?;
+    let before = head(&mut harness)?;
+
+    let asked = harness.ask(open, &CommitStaged)?;
+    assert_eq!(answer(&mut harness, asked)?, FileWritten::ReadOnly);
+    assert_eq!(head(&mut harness)?, before);
+    assert_eq!(held(&mut harness, &mount, "f/hero.obj")?.as_deref(), Some(&b"hero"[..]));
+
+    Ok(())
+}
+
+#[test]
+fn a_file_as_large_as_the_journal_keeps_is_written_and_one_byte_more_is_refused() -> Result<(), Unheard> {
+    // Catches a cap that leaves out what a blob is written with, so a file the mount takes is too large for the
+    // journal, and a staged write or an append held to another cap than a whole write.
+    // Room for the bundled views, which the journal keeps too.
+    const MOST_ARTIFACT_BYTES: u64 = 2 << 20;
+    let journal = JournalSettings { most_artifact_bytes: MOST_ARTIFACT_BYTES, ..JournalSettings::default() };
+    let settings = JournalMountSettings::from_journal(&journal);
+    let most = usize::try_from(settings.most_file_bytes).expect("the cap is small");
+    assert_eq!(to_bytes(&Blob(varied(most)))?.len() as u64, MOST_ARTIFACT_BYTES);
+    let mut harness = mounted_with(settings, journal)?;
+    let mount = branch("branch/capped");
+
+    assert_eq!(put(&mut harness, &mount, "whole", &varied(most))?, FileWritten::Written);
+    assert_eq!(put(&mut harness, &mount, "over", &varied(most + 1))?, FileWritten::Failed);
+    let append = write(&mut harness, &mount, "whole", b"+", Writes::Append)?;
+    assert_eq!(files(&mut harness, &append)?, FileWritten::Failed);
+
+    let open = staged(&mut harness, &mount, &varied(most))?;
+    let bytes = harness.put(vec![0])?;
+    let asked = harness.ask(open, &WritePart { bytes })?;
+    assert_eq!(answer(&mut harness, asked)?, FileWritten::Failed);
+    assert_eq!(held(&mut harness, &mount, "over")?, None);
 
     Ok(())
 }
