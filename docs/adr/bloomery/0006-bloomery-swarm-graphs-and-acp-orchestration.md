@@ -1,6 +1,6 @@
 # Bloomery ADR-0006: `aethereal-bloomery-swarm` — Composable Multi-Stage Swarm Graphs & ACP Orchestration
 
-- **Status:** Accepted
+- **Status:** Superseded (retired in favor of programmable `#[agent]` actors and Colony Mailbox; `DomainReviewCard` in `aethereal-bloomery-stage` is preserved for rich patch/media review)
 - **Date:** 2026-12-26
 - **Scope:** Bloomery (`aethereal-bloomery-swarm`, `aethereal-bloomery-acp`, `aethereal-bloomery-stage`, `aethereal-bloomery-desk`, `aethereal-ui`, `aethereal-chassis-bloomery`)
 - **Depends on:** ADR-0006, ADR-0056, ADR-0062, ADR-0068, ADR-0069, ADR-0070, Bloomery ADR-0001, Bloomery ADR-0002, Bloomery ADR-0003, Bloomery ADR-0004, Bloomery ADR-0005

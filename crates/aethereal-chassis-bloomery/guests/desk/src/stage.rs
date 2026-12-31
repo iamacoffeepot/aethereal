@@ -11,8 +11,8 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageArtifactRequestStatus, StageBusCommand, StageControl,
-    StageId, StageRect, StageState, StageViewerAction, WorkerPhase,
+    PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageBusCommand, StageControl, StageId, StageRect,
+    StageState, StageViewerAction, WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -36,7 +36,6 @@ impl Desk {
             || self.show_agent_stage_surface()
             || self.show_history_stage_surface()
             || (self.show_file_stage_surface() && !self.is_actor_file_viewer_active())
-            || self.show_swarm_stage_surface()
     }
 
     #[must_use]
@@ -359,8 +358,7 @@ impl Desk {
                     .map_or("Stage", |tab| tab.title.as_str());
                 text!("{} / {}", project_label.as_str(), stage_label)
             }
-            StageLens::Swarm => text!("{} / Swarm", project_label.as_str()),
-            StageLens::Review { .. } | StageLens::SwarmReview => text!("{} / Review", project_label.as_str()),
+            StageLens::Review { .. } => text!("{} / Review", project_label.as_str()),
             StageLens::Agent { .. } => text!("{} / Agent", project_label.as_str()),
             StageLens::History => text!("{} / History", project_label.as_str()),
             StageLens::File => {
@@ -385,12 +383,11 @@ impl Desk {
         }
     }
 
-    /// Whether any closable instanced lens tab (App, Swarm, Review, Agent, History, or File) is currently open.
+    /// Whether any closable instanced lens tab (App, Review, Agent, History, or File) is currently open.
     #[must_use]
     pub fn has_any_instanced_lens_tab(&self) -> bool {
         self.has_open_app_tab()
             || self.has_open_stage_tabs()
-            || self.has_open_swarm_tab()
             || self.has_open_review_tab()
             || self.has_open_agent_stage_tab()
             || self.is_history_lens_active()
@@ -417,8 +414,6 @@ impl Desk {
             StageLens::App
         } else if self.has_open_file_tab() {
             StageLens::File
-        } else if self.has_open_swarm_tab() {
-            StageLens::Swarm
         } else if let Some(patch_id) = self.open_review.patch_id() {
             let live_preview = self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.previewing);
             StageLens::Review { patch_id, live_preview }
@@ -455,7 +450,7 @@ impl Desk {
     }
 
     /// Reconciles closable runnable App tabs whenever `StageHubSnapshot` reports newly playable stages (for example
-    /// on boot, `.bloom` import, or completing a build), auto-opening their App tab without reopening tabs the user
+    /// on boot or completing a build), auto-opening their App tab without reopening tabs the user
     /// explicitly closed.
     pub fn reconcile_playable_app_tabs(&mut self, prev_stage: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let active_stage = self.active_stage_id();
@@ -577,20 +572,7 @@ impl Desk {
         if other_worker_or_patch {
             return true;
         }
-        let other_active_swarm = self.stage_hub.swarm.runs.iter().any(|run| {
-            run.is_active()
-                && run.stage != current
-                && !self.is_stage_archived(run.stage)
-                && !self.is_stage_deleted(run.stage)
-        });
-        let other_inbound_request = self.stage_hub.swarm.artifact_requests.iter().any(|req| {
-            let target = StageId::Project(req.target_project);
-            target != current
-                && !self.is_stage_archived(target)
-                && !self.is_stage_deleted(target)
-                && matches!(req.status, StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress)
-        });
-        other_active_swarm || other_inbound_request || self.has_stage_upgrades()
+        self.has_stage_upgrades()
     }
 
     #[must_use]
@@ -687,11 +669,6 @@ impl Desk {
                 bump(project, &mut next);
             }
         }
-        for run in &self.stage_hub.swarm.runs {
-            if let Some(project) = run.stage.project() {
-                bump(project, &mut next);
-            }
-        }
         next
     }
 
@@ -749,8 +726,6 @@ impl Desk {
                     Str::empty()
                 };
                 let has_meta = !meta.is_empty();
-                let swarm_badge = self.project_swarm_badge(id);
-                let has_swarm_badge = !swarm_badge.is_empty();
                 let dot_colour = if is_rebuilding {
                     Colour { alpha: 0.55, ..styles::chrome(self.theme).ink_muted }
                 } else if is_upgrade_failed || is_porting {
@@ -773,8 +748,6 @@ impl Desk {
                     dot_colour,
                     meta,
                     has_meta,
-                    swarm_badge,
-                    has_swarm_badge,
                 }
             })
             .collect()

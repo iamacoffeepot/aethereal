@@ -1,25 +1,30 @@
 //! Host-side actor-routed file viewer runtime: [`ViewerBridge`], [`ViewerRegistry`], studio-local mutable
 //! [`ViewerPrefsStore`], and bounded target inspection (Bloomery ADR-0007).
 //!
-//! [`ViewerBridge`] subscribes to [`StageBus`], `CorkBoard`, and [`Journal`]:
-//! - Resolves opened files and `asset.json` bundles against the 4-tier OS-style default cascade.
+//! [`ViewerBridge`] subscribes to [`StageBus`], `CorkBoard`, and [`Journal`], and reads what it opens from [`Files`]:
+//! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or the whole of
+//!   a bundle's `ichor.asset.json` / `asset.json`, or, where no file is, a directory's descriptor found by a
+//!   [`ListEntries`].
+//! - Resolves opened files and asset bundles against the 4-tier OS-style default cascade.
 //! - Keeps one warm `CorkBoard` `PinLayer::Board` viewer actor per [`ViewerSlotKey`] (`(pane, actor_kind)`), reusing
 //!   it via [`OpenTarget`] across files of the same type and unpinning it cleanly when the last open tab using that
 //!   viewer closes or when switching projects.
-//! - Watches `Journal` branch head moves (`HeadMoved`) and pushes live [`OpenTarget`] hot-reloads whenever an open
-//!   file's branch commits an updated blob or bundle tree.
+//! - Watches `Journal` head moves (`HeadMoved`): `stages/active` loads the [`StageSet`] deployed, and a branch's pushes a
+//!   live [`OpenTarget`] hot-reload to each open file of that branch.
+//! - Publishes each module of the [`StageSet`] through [`Library`] before the stages it declares are offered, so
+//!   `CorkBoard` finds code for every stage it is asked to pin (Bloomery ADR-0009).
 //! - Persists studio-local viewer preferences and per-file opaque state in `viewer-prefs.json` outside both Git trees
 //!   and the append-only `Journal`.
 
 pub mod inspect;
 pub mod prefs;
 pub mod registry;
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled"))]
 mod tests;
 
 pub use inspect::{
-    InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES, inspect_asset_json, inspect_blob_bytes,
-    inspect_tree_bundle, specs_from_manifest,
+    BUNDLE_DESCRIPTORS, DESCRIPTOR_READ_BYTES, InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES,
+    inspect_asset_json, inspect_blob_bytes, inspect_tree_bundle, inspected_bytes, is_bundle_descriptor,
 };
 pub use prefs::{
     FileViewerChoice, MAX_SAVED_STATE_ENTRIES, SavedViewerStateEntry, VIEWER_PREFS_FORMAT_VERSION, ViewerPrefsDocument,
@@ -27,7 +32,8 @@ pub use prefs::{
 };
 pub use registry::{ViewerRegistry, ViewerResolution};
 
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, ProtocolRef, Turn, actor, path};
+use super::vfs::BranchMount;
+use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, ProtocolRef, Turn, actor, path};
 use aethereal_bloomery_journal::{
     Advanced, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, JournalSettings, Listen,
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
@@ -38,13 +44,15 @@ use aethereal_bloomery_stage::{
     StageAction, StageActor, StageBus, StageControl, StageManifest, StageRect, StageSet, StageTabId, StageViewerAction,
     StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge,
     ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
-    ViewerTargetRef, read_stage_manifest,
+    ViewerTargetKind, read_stage_manifest,
 };
-use aethereal_bloomery_tree::{Commit, LinkTarget, Node, Tree, TreePath};
+use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{
-    ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FixedStr, Kind, KindName, Plain,
-    Reader, Schema, Shape, Str, Writer, from_bytes,
+    ActorPath, Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, FilePath, FixedStr, Kind, KindName,
+    Plain, Reader, Schema, Shape, Str, Writer, from_bytes,
 };
+use aethereal_files::{EntriesListed, Files, ListEntries, Mount, RangeRead, ReadRange};
+use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishBytes};
 use aethereal_math::Vec2;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_ui::{
@@ -59,8 +67,8 @@ use std::path::Path;
 /// Maximum journal entries fetched per head-scan page.
 const HEAD_SCAN_PAGE_ENTRIES: u32 = 128;
 
-/// Maximum decode budget for `Commit` / `Tree` / `Blob` artifacts inspected for viewer routing.
-const INSPECT_DECODE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum decode budget for journal entries and the `StageSet`, and the least one stage bundle is read within.
+const JOURNAL_DECODE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
 /// Settings for [`ViewerBridge`] (section `viewer`).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
@@ -110,38 +118,44 @@ pub struct ViewerBridgeConfig {
 #[kind(name = "bloomery.viewer_bridge.scanning_heads")]
 pub struct ScanningHeads;
 
-/// Ask context for `Journal::ReadArtifact` while resolving an opened file or bundle target.
+/// Ask context for a ranged read from `Files` while inspecting an opened path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.reading_target")]
 pub enum ReadingTarget {
-    Commit {
-        job_id: u64,
-    },
-    TreeStep {
-        job_id: u64,
-        segment_index: u32,
-    },
-    Blob {
-        job_id: u64,
-        blob_ref: Ref<Blob>,
-    },
-    BundleDir {
-        job_id: u64,
-        tree_ref: Ref<Tree>,
-    },
-    AssetJson {
-        job_id: u64,
-        tree_ref: Ref<Tree>,
-    },
+    /// Reading the path as a file: its first bytes, or the whole of a bundle's descriptor ([`inspected_bytes`]).
+    Prefix { job_id: u64 },
+    /// Reading the `asset.json` of the path, a bundle directory.
+    Descriptor { job_id: u64 },
+}
+
+/// Ask context for the listing of an opened path that is no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.listing_target")]
+pub struct ListingTarget {
+    job_id: u64,
+}
+
+/// Ask context for `Journal::ReadArtifact` while loading the deployed stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.reading_stages")]
+pub enum ReadingStages {
     /// Reading the [`StageSet`] artifact referenced by [`ACTIVE_STAGES`] (Bloomery ADR-0009).
-    StageSet {
-        generation: u64,
-    },
+    StageSet { generation: u64 },
     /// Reading one `.wasm` bundle listed inside [`StageSet`] to decode its `bloomery.stages` section.
-    StageBundle {
-        generation: u64,
-        key: FixedStr<64>,
-    },
+    StageBundle { generation: u64, key: FixedStr<64>, module: Ref<Blob> },
+}
+
+/// Ask context for the wait on `Library` to have published `Code`, before which it refuses a [`PublishBytes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.opening_library")]
+pub struct OpeningLibrary;
+
+/// Ask context for `Library::PublishBytes` of one module of the [`StageSet`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.publishing_stage_module")]
+pub struct PublishingStageModule {
+    key: FixedStr<64>,
+    module: Ref<Blob>,
 }
 
 /// Decoded stages collected for one bundle during an in-flight `StageSet` reload.
@@ -150,6 +164,24 @@ pub enum ReadingTarget {
 struct LoadedStageBundle {
     key: FixedStr<64>,
     stages: Vec<StageManifest>,
+}
+
+/// One `.wasm` module of the [`StageSet`] being loaded, read and not yet published.
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.viewer_bridge.unpublished_stage_module")]
+struct UnpublishedStageModule {
+    key: FixedStr<64>,
+    module: Ref<Blob>,
+    wasm: Bytes,
+}
+
+/// Whether the modules of a [`StageSet`] are being published. No other set is loaded meanwhile, so an older set's module
+/// never becomes a kind's head after a newer one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.stage_publishing")]
+enum StagePublishing {
+    Idle,
+    Underway,
 }
 
 /// Ask context for `CorkBoard` pin/unpin operations.
@@ -186,7 +218,7 @@ struct OpenFileEntry {
     inspected: InspectedTarget,
     selected: ViewerKind,
     candidates: Vec<ViewerCandidate>,
-    target: Option<ViewerTargetRef>,
+    target: Option<FileTarget>,
     fault_notice: Option<Str>,
 }
 
@@ -234,6 +266,38 @@ struct InspectJob {
     activate: bool,
 }
 
+/// An [`InspectJob`] being read from `Files`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.inspection")]
+struct Inspection {
+    job: InspectJob,
+    mount: Mount,
+    path: FilePath,
+    revision: Seq,
+}
+
+impl Inspection {
+    /// The job, and the target it found to be a `kind`.
+    fn found(self, kind: ViewerTargetKind) -> (InspectJob, FileTarget) {
+        let Self { job, mount, path, revision } = self;
+        (job, FileTarget { mount, path, kind, revision })
+    }
+}
+
+/// Where an inspected file or bundle is, and as of which move of its branch.
+///
+/// A path names whatever its branch holds there now, so `revision` is what tells a target to open anew from the one a
+/// viewer already loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer_bridge.file_target")]
+struct FileTarget {
+    mount: Mount,
+    path: FilePath,
+    kind: ViewerTargetKind,
+    /// The entry that last moved the branch's head, as of the inspection.
+    revision: Seq,
+}
+
 /// Lifecycle phase of one per-tab `CorkBoard` file viewer actor.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.warm_slot_phase")]
@@ -248,9 +312,8 @@ enum WarmSlotPhase {
 #[kind(name = "bloomery.viewer_bridge.loaded_target")]
 struct LoadedTarget {
     stage: StageId,
-    head: HeadRef,
     path: TreePath,
-    target: ViewerTargetRef,
+    target: FileTarget,
 }
 
 /// Per-tab `CorkBoard` file viewer actor instance keyed by [`StageTabId`] (Bloomery ADR-0009: 1 tab = 1 actor).
@@ -355,18 +418,23 @@ struct ViewerBridgeState {
     scanned_seq: Seq,
     scanning_heads: bool,
     initial_head_scan_done: bool,
-    head_commits: BTreeMap<Symbol, Ref<Commit>>,
+    /// The entry that last moved each head.
+    head_moves: BTreeMap<Symbol, Seq>,
     moved_heads_in_scan: Vec<Symbol>,
     latest_stage_set: Option<Ref<StageSet>>,
     loaded_stage_set: Option<Ref<StageSet>>,
     stage_set_generation: u64,
     pending_stage_bundles_remaining: u32,
     pending_stage_bundles: Vec<LoadedStageBundle>,
+    unpublished_stage_modules: Vec<UnpublishedStageModule>,
+    stage_publishing: StagePublishing,
+    /// The module last published for each bundle, so a set that changes one bundle publishes that one alone.
+    published_stage_modules: BTreeMap<FixedStr<64>, Ref<Blob>>,
     deployed_stages: Vec<StageManifest>,
     queued_opens: Vec<InspectJob>,
     next_job_id: u64,
     next_tab_id: StageTabId,
-    inspect_jobs: BTreeMap<u64, InspectJob>,
+    inspections: BTreeMap<u64, Inspection>,
     open_files: Vec<OpenFileRecord>,
     active_files: Vec<ActivePaneFile>,
     active_slots: Vec<ActivePaneSlot>,
@@ -556,19 +624,17 @@ impl<D: DefaultPins> ViewerBridge<D> {
             return Ok(());
         }
 
-        let symbol = job.head.to_symbol().ok();
-        let commit_ref = symbol.as_ref().and_then(|sym| self.state.head_commits.get(sym).copied());
-        let Some(commit_ref) = commit_ref else {
-            let inspected = fallback_inspected_for_path(&job.path);
-            self.finish_inspect(job, inspected, None, turn)?;
-            return Ok(());
+        let Some((branch, mount, file_path)) = placed(&job) else {
+            return self.finish_unresolved(job, turn);
         };
+        let revision = self.state.head_moves.get(&branch).copied().unwrap_or(Seq::ZERO);
 
+        let bytes = inspected_bytes(&job.path);
+        let read = ReadRange { mount: mount.clone(), path: file_path.clone(), offset: 0, bytes };
         let job_id = self.state.next_job_id;
         self.state.next_job_id = self.state.next_job_id.saturating_add(1);
-        self.state.inspect_jobs.insert(job_id, job);
-        turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: commit_ref.digest() }, &ReadingTarget::Commit { job_id })?;
+        self.state.inspections.insert(job_id, Inspection { job, mount, path: file_path, revision });
+        turn.to(path::<Files>(())).ask(&read, &ReadingTarget::Prefix { job_id })?;
         Ok(())
     }
 
@@ -576,13 +642,13 @@ impl<D: DefaultPins> ViewerBridge<D> {
         &mut self,
         job: InspectJob,
         inspected: InspectedTarget,
-        target: Option<ViewerTargetRef>,
+        target: Option<FileTarget>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let key = OpenFileKey { pane: job.pane, stage: job.stage, path: job.path.clone() };
         let resolution = self.state.registry.resolve(&self.state.prefs, job.stage, &job.path, &inspected);
         let prev_entry = self.state.get_open_file(&key).cloned();
-        let prev_target = prev_entry.as_ref().and_then(|entry| entry.target);
+        let prev_target = prev_entry.as_ref().and_then(|entry| entry.target.clone());
         let prev_selected = prev_entry.as_ref().map(|entry| entry.selected.clone());
         let prev_tab_id = prev_entry.as_ref().map(|entry| entry.tab_id);
         let fault_notice = if prev_target == target {
@@ -605,7 +671,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 inspected,
                 selected: resolution.selected,
                 candidates: resolution.candidates,
-                target,
+                target: target.clone(),
                 fault_notice,
             },
         );
@@ -651,12 +717,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
         }
 
-        let desired = entry.target.map(|target| LoadedTarget {
-            stage: active_key.stage,
-            head: entry.head.clone(),
-            path: active_key.path.clone(),
-            target,
-        });
+        let desired =
+            entry.target.map(|target| LoadedTarget { stage: active_key.stage, path: active_key.path.clone(), target });
 
         self.state.set_active_slot(pane, tab_id, actor_kind.clone());
 
@@ -742,9 +804,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     .saved_state(target.stage, &target.path, &actor_kind)
                     .and_then(|raw| turn.put(raw).ok());
                 turn.to(actor).send(&OpenTarget {
-                    head: target.head.clone(),
-                    path: target.path.clone(),
-                    target: target.target,
+                    mount: target.target.mount.clone(),
+                    path: target.target.path.clone(),
+                    kind: target.target.kind,
                     saved_state: saved_bytes,
                 })?;
                 if let Some(slot_mut) = self.state.get_warm_slot_mut(tab_id) {
@@ -1174,7 +1236,10 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let Some((stage, actor_kind)) = owner else {
             return;
         };
-        if self.state.prefs.put_saved_state(stage, save.path.clone(), actor_kind, raw_bytes) {
+        let Ok(saved_path) = TreePath::parse(save.path.as_str()) else {
+            return;
+        };
+        if self.state.prefs.put_saved_state(stage, saved_path, actor_kind, raw_bytes) {
             self.persist_prefs();
         }
     }
@@ -1251,160 +1316,18 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
-    fn finish_unresolved(&mut self, job_id: u64, job: InspectJob, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.state.inspect_jobs.remove(&job_id);
+    /// Finishes `job` with nothing found at its path, routed by its name alone.
+    fn finish_unresolved(&mut self, job: InspectJob, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let inspected = fallback_inspected_for_path(&job.path);
         self.finish_inspect(job, inspected, None, turn)
     }
 
-    /// Reads what `tree` holds under the job's path segment `segment_index`: the next tree down, or, at the last
-    /// segment, the file or bundle itself.
-    fn step_into_tree(
-        &mut self,
-        job_id: u64,
-        job: InspectJob,
-        segment_index: u32,
-        tree: &Tree,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let segments: Vec<&str> = job.path.segments().collect();
-        let idx = usize::try_from(segment_index).unwrap_or(usize::MAX);
-        let Some(&segment) = segments.get(idx) else {
-            return self.finish_unresolved(job_id, job, turn);
-        };
-        let Some(node) = tree.get(segment) else {
-            return self.finish_unresolved(job_id, job, turn);
-        };
-
-        let is_last = idx + 1 == segments.len();
-        if !is_last {
-            if let Some(next_tree) = node.readable_tree() {
-                turn.to(path::<Journal>(())).ask(
-                    &ReadArtifact { digest: next_tree.digest() },
-                    &ReadingTarget::TreeStep { job_id, segment_index: segment_index.saturating_add(1) },
-                )?;
-            } else {
-                self.finish_unresolved(job_id, job, turn)?;
-            }
-            return Ok(());
-        }
-
-        match node {
-            Node::File(blob_ref) | Node::Executable(blob_ref) => {
-                turn.to(path::<Journal>(())).ask(
-                    &ReadArtifact { digest: blob_ref.digest() },
-                    &ReadingTarget::Blob { job_id, blob_ref: *blob_ref },
-                )?;
-            }
-            Node::Directory(tree_ref) => {
-                turn.to(path::<Journal>(())).ask(
-                    &ReadArtifact { digest: tree_ref.digest() },
-                    &ReadingTarget::BundleDir { job_id, tree_ref: *tree_ref },
-                )?;
-            }
-            Node::Link(link) => match link.target {
-                LinkTarget::Blob(blob_ref) => {
-                    turn.to(path::<Journal>(()))
-                        .ask(&ReadArtifact { digest: blob_ref.digest() }, &ReadingTarget::Blob { job_id, blob_ref })?;
-                }
-                LinkTarget::Tree(tree_ref) => {
-                    turn.to(path::<Journal>(())).ask(
-                        &ReadArtifact { digest: tree_ref.digest() },
-                        &ReadingTarget::BundleDir { job_id, tree_ref },
-                    )?;
-                }
-            },
-            Node::Symlink(_) => {
-                self.finish_unresolved(job_id, job, turn)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn on_target_artifact_read(
-        &mut self,
-        context: ReadingTarget,
-        answered: Answered<ArtifactRead>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let job_id = match &context {
-            ReadingTarget::Commit { job_id }
-            | ReadingTarget::TreeStep { job_id, .. }
-            | ReadingTarget::Blob { job_id, .. }
-            | ReadingTarget::BundleDir { job_id, .. }
-            | ReadingTarget::AssetJson { job_id, .. } => *job_id,
-            ReadingTarget::StageSet { .. } | ReadingTarget::StageBundle { .. } => return Ok(()),
-        };
-        let Some(job) = self.state.inspect_jobs.get(&job_id).cloned() else {
-            return Ok(());
-        };
-        let payload_bytes = match answered {
-            Answered::Yes(ArtifactRead::Found { payload, .. }) => turn.read(&payload).to_vec(),
-            Answered::Yes(_) | Answered::No(_) => {
-                return self.finish_unresolved(job_id, job, turn);
-            }
-        };
-
-        let mut budget = Budget::new(INSPECT_DECODE_BUDGET_BYTES);
-        match context {
-            ReadingTarget::Commit { .. } => {
-                let Ok(commit) = from_bytes::<Commit>(&payload_bytes, &mut budget) else {
-                    return self.finish_unresolved(job_id, job, turn);
-                };
-                turn.to(path::<Journal>(())).ask(
-                    &ReadArtifact { digest: commit.tree.digest() },
-                    &ReadingTarget::TreeStep { job_id, segment_index: 0 },
-                )?;
-            }
-            ReadingTarget::TreeStep { segment_index, .. } => {
-                let Ok(tree) = from_bytes::<Tree>(&payload_bytes, &mut budget) else {
-                    return self.finish_unresolved(job_id, job, turn);
-                };
-                self.step_into_tree(job_id, job, segment_index, &tree, turn)?;
-            }
-            ReadingTarget::Blob { blob_ref, .. } => {
-                self.state.inspect_jobs.remove(&job_id);
-                let raw_bytes = match from_bytes::<Blob>(&payload_bytes, &mut budget) {
-                    Ok(Blob(bytes)) => bytes,
-                    Err(_) => payload_bytes,
-                };
-                let known_keys = self.state.registry.registered_kind_keys();
-                let inspected = inspect_blob_bytes(&job.path, &raw_bytes, &known_keys);
-                self.finish_inspect(job, inspected, Some(ViewerTargetRef::Blob(blob_ref)), turn)?;
-            }
-            ReadingTarget::BundleDir { tree_ref, .. } => {
-                let Ok(tree) = from_bytes::<Tree>(&payload_bytes, &mut budget) else {
-                    self.state.inspect_jobs.remove(&job_id);
-                    let inspected = inspect_tree_bundle(None);
-                    return self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn);
-                };
-                if let Some(asset_blob) =
-                    tree.get("ichor.asset.json").or_else(|| tree.get("asset.json")).and_then(Node::blob)
-                {
-                    turn.to(path::<Journal>(())).ask(
-                        &ReadArtifact { digest: asset_blob.digest() },
-                        &ReadingTarget::AssetJson { job_id, tree_ref },
-                    )?;
-                } else {
-                    self.state.inspect_jobs.remove(&job_id);
-                    let inspected = inspect_tree_bundle(None);
-                    self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn)?;
-                }
-            }
-            ReadingTarget::AssetJson { tree_ref, .. } => {
-                self.state.inspect_jobs.remove(&job_id);
-                let raw_bytes = match from_bytes::<Blob>(&payload_bytes, &mut budget) {
-                    Ok(Blob(bytes)) => bytes,
-                    Err(_) => payload_bytes,
-                };
-                let inspected = inspect_tree_bundle(Some(&raw_bytes));
-                self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn)?;
-            }
-            ReadingTarget::StageSet { .. } | ReadingTarget::StageBundle { .. } => {}
-        }
-        Ok(())
-    }
+    /// Loads the [`StageSet`] last deployed, unless it is loaded, or another's modules are being published: it is then
+    /// loaded once they are.
     fn maybe_load_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.state.stage_publishing == StagePublishing::Underway {
+            return Ok(());
+        }
         let Some(target) = self.state.latest_stage_set else {
             return Ok(());
         };
@@ -1416,8 +1339,64 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let generation = self.state.stage_set_generation;
         self.state.pending_stage_bundles_remaining = 0;
         self.state.pending_stage_bundles.clear();
+        self.state.unpublished_stage_modules.clear();
         turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: target.digest() }, &ReadingTarget::StageSet { generation })?;
+            .ask(&ReadArtifact { digest: target.digest() }, &ReadingStages::StageSet { generation })?;
+        Ok(())
+    }
+
+    /// Keeps the module `payload` of the bundle `key` holds, with the stages it declares, to be published once every
+    /// bundle of the set is read. One already published for the bundle is not published again.
+    fn keep_stage_bundle(&mut self, key: FixedStr<64>, module: Ref<Blob>, payload: &Bytes, turn: &mut Turn<'_, Self>) {
+        let bytes = turn.read(payload);
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(JOURNAL_DECODE_BUDGET_BYTES));
+        let wasm = match from_bytes::<Blob>(bytes, &mut budget) {
+            Ok(Blob(raw)) => raw,
+            Err(_) => bytes.to_vec(),
+        };
+        let Ok(manifest) = read_stage_manifest(&wasm) else {
+            return;
+        };
+        self.state.pending_stage_bundles.push(LoadedStageBundle { key, stages: manifest.stages });
+
+        if self.state.published_stage_modules.get(&key) == Some(&module) {
+            return;
+        }
+        match turn.put(wasm) {
+            Ok(wasm) => self.state.unpublished_stage_modules.push(UnpublishedStageModule { key, module, wasm }),
+            Err(refused) => {
+                turn.log(Level::Warn, format_args!("stage bundle `{key}` was not published: {refused:?}"));
+            }
+        }
+    }
+
+    /// Every bundle of the set is read: publishes the modules not yet published, or finishes at once when there are none.
+    ///
+    /// `Library` refuses a publish while it is still publishing `Code` as the program starts, which a journal that
+    /// already holds a set can outrun. It holds [`Defaults`] until then, so asking for none is answered once it is open.
+    fn publish_stage_set(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.state.unpublished_stage_modules.is_empty() {
+            return self.finish_stage_set_load(turn);
+        }
+        self.state.unpublished_stage_modules.sort_by_key(|unpublished| unpublished.key);
+        self.state.stage_publishing = StagePublishing::Underway;
+        turn.to(path::<Library>(())).ask(&Defaults { modules: Vec::new() }, &OpeningLibrary)?;
+        Ok(())
+    }
+
+    /// Publishes the next module, or finishes the load once none is left.
+    ///
+    /// Each is a group of its own, so one `Library` refuses, as a stage built against an older engine, keeps no other
+    /// from its code. The last by key goes first, so of two bundles that make one kind the first by key is its head, as
+    /// it is the one [`Self::finish_stage_set_load`] offers.
+    fn publish_next_stage_module(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(UnpublishedStageModule { key, module, wasm }) = self.state.unpublished_stage_modules.pop() else {
+            self.state.stage_publishing = StagePublishing::Idle;
+            self.finish_stage_set_load(turn)?;
+            return self.maybe_load_stage_set(turn);
+        };
+        let publish = PublishBytes { modules: vec![wasm] };
+        turn.to(path::<Library>(())).ask(&publish, &PublishingStageModule { key, module })?;
         Ok(())
     }
 
@@ -1459,7 +1438,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 }
 
-#[actor(depends(Journal, StageBus, CorkBoard<D>))]
+#[actor(depends(Journal, Files, Library, StageBus, CorkBoard<D>))]
 impl<D: DefaultPins> ViewerBridge<D> {
     fn begin(config: ViewerBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let prefs = config
@@ -1486,18 +1465,21 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 scanned_seq: Seq::ZERO,
                 scanning_heads: true,
                 initial_head_scan_done: false,
-                head_commits: BTreeMap::new(),
+                head_moves: BTreeMap::new(),
                 moved_heads_in_scan: Vec::new(),
                 latest_stage_set: None,
                 loaded_stage_set: None,
                 stage_set_generation: 0,
                 pending_stage_bundles_remaining: 0,
                 pending_stage_bundles: Vec::new(),
+                unpublished_stage_modules: Vec::new(),
+                stage_publishing: StagePublishing::Idle,
+                published_stage_modules: BTreeMap::new(),
                 deployed_stages: Vec::new(),
                 queued_opens: Vec::new(),
                 next_job_id: 1,
                 next_tab_id: StageTabId::FIRST,
-                inspect_jobs: BTreeMap::new(),
+                inspections: BTreeMap::new(),
                 open_files: Vec::new(),
                 active_files: Vec::new(),
                 active_slots: Vec::new(),
@@ -1638,7 +1620,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             return Ok(());
         };
 
-        let mut budget = Budget::new(INSPECT_DECODE_BUDGET_BYTES);
+        let mut budget = Budget::new(JOURNAL_DECODE_BUDGET_BYTES);
         let entries: Vec<Entry> = from_bytes(turn.read(&entries_blob), &mut budget).unwrap_or_default();
         let empty = BTreeMap::new();
         for entry in &entries {
@@ -1648,8 +1630,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     if let Some(stages_ref) = moved.to.typed::<StageSet>() {
                         self.state.latest_stage_set = Some(stages_ref);
                     }
-                } else if let Some(commit_ref) = moved.to.typed::<Commit>() {
-                    self.state.head_commits.insert(moved.symbol, commit_ref);
+                } else {
+                    self.state.head_moves.insert(moved.symbol, entry.seq);
                     if self.state.initial_head_scan_done && !self.state.moved_heads_in_scan.contains(&moved.symbol) {
                         self.state.moved_heads_in_scan.push(moved.symbol);
                     }
@@ -1692,21 +1674,92 @@ impl<D: DefaultPins> ViewerBridge<D> {
         Ok(())
     }
 
+    /// The first bytes of an opened file, or the descriptor of an opened bundle directory. A path no file is at may be a directory,
+    /// which is listed next.
     #[answer]
     fn on_target_read(
         &mut self,
-        (answered, context): (Answered<ArtifactRead>, ReadingTarget),
+        (answered, context): (Answered<RangeRead>, ReadingTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (ReadingTarget::Prefix { job_id } | ReadingTarget::Descriptor { job_id }) = context;
+        let Some(inspection) = self.state.inspections.remove(&job_id) else {
+            return Ok(());
+        };
+        match (context, answered) {
+            (ReadingTarget::Prefix { .. }, Answered::Yes(RangeRead::Read { bytes, .. })) => {
+                let known_keys = self.state.registry.registered_kind_keys();
+                let inspected = inspect_blob_bytes(&inspection.job.path, turn.read(&bytes), &known_keys);
+                let (job, target) = inspection.found(ViewerTargetKind::File);
+                self.finish_inspect(job, inspected, Some(target), turn)
+            }
+            (ReadingTarget::Prefix { .. }, Answered::Yes(RangeRead::Missing)) => {
+                let list = ListEntries { mount: inspection.mount.clone(), prefix: Some(inspection.path.clone()) };
+                self.state.inspections.insert(job_id, inspection);
+                turn.to(path::<Files>(())).ask(&list, &ListingTarget { job_id })?;
+                Ok(())
+            }
+            (ReadingTarget::Prefix { .. }, _) => self.finish_unresolved(inspection.job, turn),
+            (ReadingTarget::Descriptor { .. }, answered) => {
+                let descriptor = match &answered {
+                    Answered::Yes(RangeRead::Read { bytes, .. }) => Some(turn.read(bytes)),
+                    _ => None,
+                };
+                let inspected = inspect_tree_bundle(descriptor);
+                let (job, target) = inspection.found(ViewerTargetKind::Directory);
+                self.finish_inspect(job, inspected, Some(target), turn)
+            }
+        }
+    }
+
+    /// The files of an opened directory: its descriptor is read next, if it holds one.
+    #[answer]
+    fn on_target_listed(
+        &mut self,
+        (answered, ListingTarget { job_id }): (Answered<EntriesListed>, ListingTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(inspection) = self.state.inspections.remove(&job_id) else {
+            return Ok(());
+        };
+        let entries = match answered {
+            Answered::Yes(EntriesListed::Listed { entries }) => entries,
+            Answered::Yes(_) | Answered::No(_) => Vec::new(),
+        };
+        if entries.is_empty() {
+            return self.finish_unresolved(inspection.job, turn);
+        }
+
+        let descriptor = BUNDLE_DESCRIPTORS
+            .iter()
+            .filter_map(|name| FilePath::parse(format!("{}/{name}", inspection.path)).ok())
+            .find(|descriptor| entries.iter().any(|entry| entry.path == *descriptor));
+        let Some(descriptor) = descriptor else {
+            let (job, target) = inspection.found(ViewerTargetKind::Directory);
+            return self.finish_inspect(job, inspect_tree_bundle(None), Some(target), turn);
+        };
+        let mount = inspection.mount.clone();
+        let read = ReadRange { mount, path: descriptor, offset: 0, bytes: DESCRIPTOR_READ_BYTES };
+        self.state.inspections.insert(job_id, inspection);
+        turn.to(path::<Files>(())).ask(&read, &ReadingTarget::Descriptor { job_id })?;
+        Ok(())
+    }
+
+    #[answer]
+    fn on_stages_read(
+        &mut self,
+        (answered, context): (Answered<ArtifactRead>, ReadingStages),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match context {
-            ReadingTarget::StageSet { generation } => {
+            ReadingStages::StageSet { generation } => {
                 if generation != self.state.stage_set_generation {
                     return Ok(());
                 }
                 let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
                     return Ok(());
                 };
-                let mut budget = Budget::new(INSPECT_DECODE_BUDGET_BYTES);
+                let mut budget = Budget::new(JOURNAL_DECODE_BUDGET_BYTES);
                 let Ok(stage_set) = from_bytes::<StageSet>(turn.read(&payload), &mut budget) else {
                     return Ok(());
                 };
@@ -1718,35 +1771,58 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 for (key, blob_ref) in stage_set.bundles {
                     turn.to(path::<Journal>(())).ask(
                         &ReadArtifact { digest: blob_ref.digest() },
-                        &ReadingTarget::StageBundle { generation, key },
+                        &ReadingStages::StageBundle { generation, key, module: blob_ref },
                     )?;
                 }
                 Ok(())
             }
-            ReadingTarget::StageBundle { generation, key } => {
+            ReadingStages::StageBundle { generation, key, module } => {
                 if generation != self.state.stage_set_generation {
                     return Ok(());
                 }
                 if let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered {
-                    let bytes = turn.read(&payload);
-                    let mut budget = Budget::new(bytes.len().saturating_mul(4).max(INSPECT_DECODE_BUDGET_BYTES));
-                    let wasm = match from_bytes::<Blob>(bytes, &mut budget) {
-                        Ok(Blob(raw)) => raw,
-                        Err(_) => bytes.to_vec(),
-                    };
-                    if let Ok(manifest) = read_stage_manifest(&wasm) {
-                        self.state.pending_stage_bundles.push(LoadedStageBundle { key, stages: manifest.stages });
-                    }
+                    self.keep_stage_bundle(key, module, &payload, turn);
                 }
                 self.state.pending_stage_bundles_remaining =
                     self.state.pending_stage_bundles_remaining.saturating_sub(1);
                 if self.state.pending_stage_bundles_remaining == 0 {
-                    return self.finish_stage_set_load(turn);
+                    return self.publish_stage_set(turn);
                 }
                 Ok(())
             }
-            other => self.on_target_artifact_read(other, answered, turn),
         }
+    }
+
+    /// `Library` has published `Code`, and takes the modules of the set.
+    #[answer]
+    fn on_library_opened(
+        &mut self,
+        (answered, OpeningLibrary): (Answered<Defaulted>, OpeningLibrary),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !matches!(answered, Answered::Yes(Defaulted::Taken { .. })) {
+            turn.log(Level::Error, format_args!("deployed stages were not published: {answered:?}"));
+            self.state.unpublished_stage_modules.clear();
+        }
+
+        self.publish_next_stage_module(turn)
+    }
+
+    /// What became of one module of the set. The stages of one refused are still offered, so opening one says why it has
+    /// no code rather than the stage being missing.
+    #[answer]
+    fn on_stage_module_published(
+        &mut self,
+        (answered, PublishingStageModule { key, module }): (Answered<BytesPublished>, PublishingStageModule),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(BytesPublished::Published { .. }) = answered {
+            self.state.published_stage_modules.insert(key, module);
+        } else {
+            turn.log(Level::Warn, format_args!("stage bundle `{key}` was not published: {answered:?}"));
+        }
+
+        self.publish_next_stage_module(turn)
     }
 
     #[answer]
@@ -1825,6 +1901,15 @@ impl<D: DefaultPins> ViewerBridge<D> {
             BoardOp::Unpin(_) | BoardOp::UnpinStageTab(_) => Ok(()),
         }
     }
+}
+
+/// The branch `job` opens its path in, the branch's mount, and where the path is in it: none when no mount or file of one
+/// is so named.
+fn placed(job: &InspectJob) -> Option<(Symbol, Mount, FilePath)> {
+    let branch = job.head.to_symbol().ok()?;
+    let mount = Mount::of(&BranchMount { branch }).ok()?;
+    let path = FilePath::parse(job.path.as_str()).ok()?;
+    Some((branch, mount, path))
 }
 
 fn fallback_inspected_for_path(path: &TreePath) -> InspectedTarget {

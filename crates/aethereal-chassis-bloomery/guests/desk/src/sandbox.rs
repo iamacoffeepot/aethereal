@@ -12,7 +12,7 @@ use aethereal_bloomery_stage::{
     ProjectId, QueuedPatch, ReadStageSnapshot, ResolvedFileViewer, StageAction, StageAgentApplyOutcome, StageBus,
     StageBusCommand, StageControl, StageHubSnapshot, StageId, StageState, StageTabId, StageViewerAction,
     SteeringCadence, TrajectoryPhase, ViewerCandidate, ViewerDefaultEntry, ViewerKind, ViewerMatcher, WorkerJob,
-    WorkerPhase, apply_stage_agent_action, apply_stage_git_action, apply_stage_swarm_action,
+    WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -50,9 +50,6 @@ impl Desk {
             }
             "fixture-scale" => {
                 self.seed_scale_fixture(now_seconds);
-            }
-            "fixture-bloom" => {
-                self.seed_bloom_fixture(now_seconds);
             }
             _ => {
                 turn.to(path::<StageBus>(())).ask(&ReadStageSnapshot, &DeskStageSnapshot)?;
@@ -113,32 +110,6 @@ impl Desk {
         }
     }
 
-    /// Registers or updates an imported `.bloom` stage purely in-memory inside this offscreen sandbox.
-    fn sandbox_register_imported_stage(&mut self, project: ProjectId, title: &Str, summary: &Str, activate: bool) {
-        let id = StageId::Project(project);
-        if let Some(existing) = self.stage_hub.stages.iter_mut().find(|s| s.id == id) {
-            existing.title = title.clone();
-            existing.summary = summary.clone();
-            existing.is_blank = false;
-        } else {
-            self.stage_hub.stages.push(StageState {
-                id,
-                title: title.clone(),
-                summary: summary.clone(),
-                actions: Vec::new(),
-                paused: false,
-                active: activate,
-                tick: 0,
-                is_blank: false,
-            });
-        }
-        if activate {
-            self.sandbox_select_stage(id);
-        } else {
-            self.sync_sandbox_app_tabs(false);
-        }
-    }
-
     fn sandbox_register_restored_stage(&mut self, id: ProjectId, title: &Str) {
         let stage_id = StageId::Project(id);
         if self.stage_hub.stages.iter().any(|stage| stage.id == stage_id) {
@@ -164,9 +135,6 @@ impl Desk {
     pub fn apply_sandbox_stage_command(&mut self, command: &StageBusCommand) {
         match command {
             StageBusCommand::SelectStage(selected) => self.sandbox_select_stage(*selected),
-            StageBusCommand::RegisterImportedStage { id, title, summary, activate } => {
-                self.sandbox_register_imported_stage(*id, title, summary, *activate);
-            }
             StageBusCommand::CreateBlankStage { title } => {
                 self.sandbox_create_blank_stage(title, ProjectId::new(1));
             }
@@ -234,9 +202,6 @@ impl Desk {
             StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
             StageBusCommand::Git(git_action) => {
                 let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
-            }
-            StageBusCommand::Swarm(swarm_action) => {
-                let _ = apply_stage_swarm_action(&mut self.stage_hub.swarm, swarm_action);
             }
             StageBusCommand::SetProjectRoster(changed) => {
                 self.stage_hub.project_roster.retain(|entry| entry.project != changed.project);

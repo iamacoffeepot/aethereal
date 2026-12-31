@@ -2,12 +2,13 @@
 
 use crate::Desk;
 use crate::styles::{
-    files_drawer_pane, horizontal_rim, merge_status_dot, patch_diff_add_text, patch_diff_del_text, patch_override_pill,
-    patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta, patch_status_pill,
-    patch_status_pill_text, queue_card_files, queue_card_title, queue_card_top_row, queue_filter_bar, queue_filter_btn,
-    queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_scroll, queue_row_meta,
-    queue_row_stack, queue_row_trigger, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text,
-    remove_x_text, spacer, stage_tag, stage_tag_text, swarm_muted_text, tiny_glyph_slot, tip_box, tip_text,
+    drawer_muted_text, files_drawer_pane, horizontal_rim, merge_status_dot, patch_diff_add_text, patch_diff_del_text,
+    patch_override_pill, patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta,
+    patch_status_pill, patch_status_pill_text, queue_card_files, queue_card_title, queue_card_top_row,
+    queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list,
+    queue_pane_scroll, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_toggle,
+    queue_section_toggle_row, queue_section_toggle_text, remove_x_text, spacer, stage_tag, stage_tag_text,
+    tiny_glyph_slot, tip_box, tip_text,
 };
 use aethereal_ui::prelude::*;
 
@@ -49,7 +50,7 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
             Text {
                 name: queue_empty_hint,
                 show: !self.has_filtered_patches(),
-                style: swarm_muted_text(self.theme) {
+                style: drawer_muted_text(self.theme) {
                     padding: Edges {
                         left: Space::Pixels(10.0),
                         right: Space::Pixels(10.0),

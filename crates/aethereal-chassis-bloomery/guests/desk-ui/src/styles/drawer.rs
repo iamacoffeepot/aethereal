@@ -452,7 +452,7 @@ aethereal_ui::style! {
         height: Length::Pixels(FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0),
         background: Colour::CLEAR,
     }
-    /// Quiet 1px neutral hairline `"View as: … ▾"` dropdown trigger inside `file_stage_header`.
+    /// Quiet 1px neutral hairline viewer picker trigger inside `file_stage_header`.
     pub file_stage_view_as_btn(theme: WorkbenchTheme) {
         let palette = chrome(theme);
         height: Length::Pixels(26.0),
@@ -467,6 +467,24 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
+    /// Label and chevron row inside [`file_stage_view_as_btn`].
+    pub file_stage_view_as_row {
+        gap: gap(5.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Checkmark slot and label row inside one viewer picker candidate.
+    pub file_viewer_candidate_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Fixed slot holding the active candidate's checkmark, kept by the others so every label starts at one edge.
+    pub file_viewer_check_slot {
+        width: Length::Pixels(12.0),
+        height: Length::Pixels(12.0),
+        shrink: 0.0,
+    }
     /// Label text inside [`file_stage_view_as_btn`].
     pub file_stage_view_as_text(theme: WorkbenchTheme) {
         font_size: 11.5,
@@ -479,7 +497,7 @@ aethereal_ui::style! {
         padding: pad(16.0, 16.0, 10.0, 4.0),
         shrink: 0.0,
     }
-    /// Monospace hex offset column inside the built-in `Binary / Hex` file viewer.
+    /// Monospace hex offset column inside the built-in `Hex` file viewer.
     pub file_hex_offset(theme: WorkbenchTheme) {
         width: Length::Pixels(76.0),
         font: Font::Mono,
@@ -488,7 +506,7 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
         shrink: 0.0,
     }
-    /// Monospace hex bytes column inside the built-in `Binary / Hex` file viewer.
+    /// Monospace hex bytes column inside the built-in `Hex` file viewer.
     pub file_hex_bytes(theme: WorkbenchTheme) {
         width: Length::Pixels(368.0),
         font: Font::Mono,
@@ -497,7 +515,7 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
         shrink: 0.0,
     }
-    /// Monospace ASCII gutter column inside the built-in `Binary / Hex` file viewer.
+    /// Monospace ASCII gutter column inside the built-in `Hex` file viewer.
     pub file_hex_ascii(theme: WorkbenchTheme) {
         font: Font::Mono,
         font_size: 11.5,

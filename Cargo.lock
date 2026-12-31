@@ -122,20 +122,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aethereal-bloomery-bundle"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-bloomery-journal",
- "aethereal-bloomery-tree",
- "aethereal-data",
- "aethereal-tools",
- "miniz_oxide 0.9.1",
- "toml 1.1.8+spec-1.1.0",
- "wasmparser 0.254.2",
-]
-
-[[package]]
 name = "aethereal-bloomery-derive"
 version = "0.1.0"
 dependencies = [
@@ -153,14 +139,12 @@ dependencies = [
  "aethereal-audio",
  "aethereal-bloomery-acp",
  "aethereal-bloomery-backdrop",
- "aethereal-bloomery-bundle",
  "aethereal-bloomery-desk-ui",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-stage",
- "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
@@ -211,10 +195,9 @@ name = "aethereal-bloomery-ichor"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
- "aethereal-bloomery-journal",
  "aethereal-bloomery-stage",
- "aethereal-bloomery-tree",
  "aethereal-data",
+ "aethereal-files",
  "aethereal-guest-build",
  "aethereal-ichor-asset",
  "aethereal-ichor-mesh",
@@ -287,7 +270,6 @@ dependencies = [
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-reactor",
- "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
@@ -365,22 +347,13 @@ dependencies = [
  "aethereal-bloomery-derive",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-program",
- "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-data",
+ "aethereal-files",
  "aethereal-math",
  "aethereal-substrate",
  "aethereal-tools",
  "aethereal-ui",
-]
-
-[[package]]
-name = "aethereal-bloomery-swarm"
-version = "0.1.0"
-dependencies = [
- "aethereal-bloomery-journal",
- "aethereal-data",
- "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
@@ -410,7 +383,6 @@ dependencies = [
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-reactor",
- "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-math",
@@ -427,7 +399,6 @@ dependencies = [
  "aethereal-bloomery-acp",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-build",
- "aethereal-bloomery-bundle",
  "aethereal-bloomery-desk",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-ichor",
@@ -442,7 +413,6 @@ dependencies = [
  "aethereal-bloomery-sabi-base",
  "aethereal-bloomery-sandbox",
  "aethereal-bloomery-stage",
- "aethereal-bloomery-swarm",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-chassis-desktop",

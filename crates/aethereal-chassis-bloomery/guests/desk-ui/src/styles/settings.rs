@@ -330,6 +330,29 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
 
+    /// Primary confirmation button inside Settings forms (e.g. `Save Remote`).
+    pub settings_primary_btn(theme: WorkbenchTheme, enabled: bool) {
+        height: Length::Pixels(28.0),
+        padding: pad(14.0, 14.0, 0.0, 0.0),
+        radius: 5.0,
+        background: if enabled { chrome(theme).send_ready_bg } else { chrome(theme).send_idle_bg },
+        border: Border {
+            width: 1.0,
+            colour: if enabled { chrome(theme).send_ready_border } else { chrome(theme).send_idle_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside [`settings_primary_btn`].
+    pub settings_primary_btn_text(theme: WorkbenchTheme, enabled: bool) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if enabled { chrome(theme).send_ready_ink } else { chrome(theme).send_idle_ink },
+        text_flow: Flow::Unbroken,
+    }
+
     /// Calm empty-state card shown in `Settings -> Git Remotes` before any remote is configured.
     pub settings_empty_card(theme: WorkbenchTheme) {
         width: Length::Share(1.0),

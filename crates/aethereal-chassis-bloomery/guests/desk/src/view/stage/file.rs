@@ -1,5 +1,5 @@
-//! Full-stage file viewer subview: `"View as: … ▾"` hairline dropdown, transparent cutout over live `CorkBoard`
-//! `Board`-layer viewer actors, instant built-in `Binary / Hex`, and `Rendered | Plain` Markdown / code lines with `+`
+//! Full-stage file viewer subview: viewer picker hairline dropdown, transparent cutout over live `CorkBoard`
+//! `Board`-layer viewer actors, instant built-in `Hex`, and `Rendered | Plain` Markdown / code lines with `+`
 //! line-to-chat pinning (Bloomery ADR-0007).
 
 use crate::Desk;
@@ -7,13 +7,14 @@ use crate::styles::{
     agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, compact_glyph_slot,
     file_code_gutter, file_code_line, file_code_text, file_hex_ascii, file_hex_bytes, file_hex_offset,
     file_markdown_card, file_stage_fault_wrap, file_stage_header, file_stage_lines_scroll, file_stage_scroll,
-    file_stage_shell, file_stage_title, file_stage_view_as_btn, file_stage_view_as_text, horizontal_rim,
-    md_bubble_body, review_diff_pin_btn, review_diff_pin_text, swarm_pill, swarm_pill_text, swarm_segment_bar,
-    swarm_segment_btn, swarm_segment_btn_text,
+    file_stage_shell, file_stage_title, file_stage_view_as_btn, file_stage_view_as_row, file_stage_view_as_text,
+    file_viewer_candidate_row, file_viewer_check_slot, horizontal_rim, md_bubble_body, review_diff_pin_btn,
+    review_diff_pin_text, segment_bar, segment_btn, segment_btn_text, tone_pill, tone_pill_text, tool_chevron,
 };
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_data::Str;
 use aethereal_lattice::controls::{AlertTone, InlineAlert};
+use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::{Flow as RichFlow, Rich};
@@ -37,8 +38,8 @@ aethereal_ui::subview! { FileStage for Desk, ui,
             Text { style: file_stage_title(self.theme), "{self.file_stage_path_label()}" }
             Column {
                 name: file_stage_readonly_badge,
-                style: swarm_pill(self.theme, SabiTone::Muted),
-                Text { style: swarm_pill_text(self.theme, SabiTone::Muted), "Read-only" }
+                style: tone_pill(self.theme, SabiTone::Muted),
+                Text { style: tone_pill_text(self.theme, SabiTone::Muted), "Read-only" }
             }
             Text { style: agent_dropdown_meta(self.theme), "{self.file_stage_meta_label()}" }
             Popup { ..,
@@ -46,10 +47,17 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                 side: Side::Below,
                 inside: Inside::Closes,
                 style: file_stage_view_as_btn(self.theme),
-                Text {
-                    name: file_stage_view_as_label,
-                    style: file_stage_view_as_text(self.theme),
-                    "{self.file_view_as_button_label()}"
+                Row { style: file_stage_view_as_row,
+                    Text {
+                        name: file_stage_view_as_label,
+                        style: file_stage_view_as_text(self.theme),
+                        "{self.file_viewer_button_label()}"
+                    }
+                    Svg { ..,
+                        style: tool_chevron(self.chevron_colour()),
+                        source: self.icon(Icon::ChevronDown),
+                        fit: PictureFit::Contain,
+                    }
                 }
                 Column {
                     name: file_stage_view_as_menu,
@@ -63,7 +71,17 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                                 press_background: self.sidebar_press_bg(),
                             },
                             click => self.select_file_viewer_candidate(cand.id),
-                            Text { style: agent_dropdown_label(self.theme, cand.active), text: cand.label }
+                            Row { style: file_viewer_candidate_row,
+                                Column { style: file_viewer_check_slot,
+                                    Svg { ..,
+                                        show: cand.active,
+                                        style: compact_glyph_slot(self.chevron_colour()),
+                                        source: self.icon(Icon::Check),
+                                        fit: PictureFit::Contain,
+                                    }
+                                }
+                                Text { style: agent_dropdown_label(self.theme, cand.active), text: cand.label }
+                            }
                         }
                     }
                     Column {
@@ -78,7 +96,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                             press_background: self.sidebar_press_bg(),
                         },
                         click => self.set_active_viewer_project_default(),
-                        Text { style: agent_dropdown_label(self.theme, false), "Set as default for this project" }
+                        Text { style: agent_dropdown_label(self.theme, false), "Default for project" }
                     }
                     Button {
                         name: file_stage_set_studio_default_btn,
@@ -88,31 +106,31 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                             press_background: self.sidebar_press_bg(),
                         },
                         click => self.set_active_viewer_studio_default(),
-                        Text { style: agent_dropdown_label(self.theme, false), "Set as Studio default" }
+                        Text { style: agent_dropdown_label(self.theme, false), "Default for Studio" }
                     }
                 }
             }
             Row {
                 name: file_stage_md_toggle_bar,
                 show: self.show_file_markdown_toggle(),
-                style: swarm_segment_bar(self.theme),
+                style: segment_bar(self.theme),
                 Button {
                     name: file_stage_md_rendered_btn,
-                    style: swarm_segment_btn(self.theme, self.file_markdown_rendered) {
+                    style: segment_btn(self.theme, self.file_markdown_rendered) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
                     click => self.set_file_markdown_rendered(),
-                    Text { style: swarm_segment_btn_text(self.theme, self.file_markdown_rendered), "Rendered" }
+                    Text { style: segment_btn_text(self.theme, self.file_markdown_rendered), "Rendered" }
                 }
                 Button {
                     name: file_stage_md_plain_btn,
-                    style: swarm_segment_btn(self.theme, !self.file_markdown_rendered) {
+                    style: segment_btn(self.theme, !self.file_markdown_rendered) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
                     click => self.set_file_markdown_plain(),
-                    Text { style: swarm_segment_btn_text(self.theme, !self.file_markdown_rendered), "Plain" }
+                    Text { style: segment_btn_text(self.theme, !self.file_markdown_rendered), "Plain" }
                 }
             }
         }
@@ -125,7 +143,7 @@ aethereal_ui::subview! { FileStage for Desk, ui,
                 name: file_stage_fault_alert,
                 palette: self.lattice_palette(),
                 tone: AlertTone::Warn,
-                title: Str::from_static("Viewer unavailable — showing raw fallback"),
+                title: Str::from_static("Viewer unavailable"),
                 detail: self.file_viewer_fault_notice(),
                 dismissible: true,
                 dismiss => self.dismiss_file_viewer_fault_notice(),
