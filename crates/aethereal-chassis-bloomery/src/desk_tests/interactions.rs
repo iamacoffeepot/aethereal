@@ -21,6 +21,18 @@ use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{Focus, ItemKey, Resize, Segment, Viewport};
 use aethereal_window::{KeyEvent, Keyed};
 
+fn switch_agent_via_switcher(harness: &mut Harness<Bench>, key: u64) -> Result<(), Unheard> {
+    click_node(harness, DeskNode::chat(ChatPaneNode::AgentSwitcherBtn))?;
+    run(harness, 2);
+    let row_btn = DeskNode::chat(ChatPaneNode::AgentSwitcherList)
+        .path()
+        .child(Segment::Item(ItemKey::new(key)))
+        .child(Segment::Place(1));
+    click(harness, &row_btn)?;
+    run(harness, 2);
+    Ok(())
+}
+
 fn drop_spot_via_ui(harness: &mut Harness<Bench>, x: f32, y: f32) -> Result<(), Unheard> {
     let desk = desk_of(harness)?;
     click_node(harness, DeskNode::composer(ComposerNode::PinBtn))?;
@@ -143,7 +155,9 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     click(&mut harness, &project_1)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Project(ProjectId::new(1)));
@@ -171,13 +185,7 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
 
     // Switch back to first tab (Chat 1) -> restores original text, pin, and MD preview state.
     let first_tab_key = harness.state(desk)?.open_agent_tab_items()[0].key;
-    let main_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
-        .path()
-        .child(Segment::Item(ItemKey::new(first_tab_key)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &main_tab)?;
-    run(&mut harness, 2);
+    switch_agent_via_switcher(&mut harness, first_tab_key)?;
     assert_eq!(harness.state(desk)?.state.draft(), main_draft_text.as_str());
     assert_eq!(harness.state(desk)?.picked_pins().len(), 1);
     assert!(harness.state(desk)?.is_markdown_rendered());
@@ -187,7 +195,9 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
         .path()
         .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     click(&mut harness, &void_row)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_stage_id(), StageId::Void);
@@ -215,13 +225,7 @@ fn composer_draft_is_isolated_across_chat_tabs_and_projects() -> Result<(), Unhe
         .expect("second draft tab present")
         .key;
     assert!(tab1_key != 0 && draft_id != 0);
-    let tab1_node = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
-        .path()
-        .child(Segment::Item(ItemKey::new(tab1_key)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &tab1_node)?;
-    run(&mut harness, 2);
+    switch_agent_via_switcher(&mut harness, tab1_key)?;
     assert_eq!(harness.state(desk)?.state.draft(), "Draft on tab 1");
     assert!(harness.state(desk)?.picked_pins().is_empty());
     assert!(harness.state(desk)?.is_markdown_raw());
@@ -279,13 +283,7 @@ fn model_picker_deduplicates_clamps_in_1024x700_and_locks_provider_after_send() 
     )?;
     run(&mut harness, 2);
 
-    let agent1_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &agent1_tab)?;
-    run(&mut harness, 2);
+    switch_agent_via_switcher(&mut harness, 1)?;
 
     // On a live existing session (Agent 1), provider chip is locked and non-interactive.
     {
@@ -380,31 +378,19 @@ fn chat_tabs_scroll_with_readable_min_width_sequential_names_draft_menu_and_hist
         );
     }
 
-    // Every tab keeps >= 80px width inside the horizontally scrollable tab strip (never dot-stubs).
-    let strip = DeskNode::chat(ChatPaneNode::AgentTabsStrip).path();
-    for tab in &tabs {
-        let tab_path = strip.child(Segment::Item(ItemKey::new(tab.key)));
-        let laid =
-            harness.state(desk)?.ui.laid(&tab_path).expect("each open tab in horizontal scroll strip is laid out");
-        assert!(laid.rect.width() >= 80.0, "tab {:?} width {:.1}px must stay >= 80px", tab.title, laid.rect.width());
-    }
-
-    // Active draft tab (Chat 6) has a working `...` button that opens its menu with Rename chat.
-    let active_draft = tabs.last().expect("active draft tab");
-    assert!(active_draft.show_more_btn, "active draft tab shows working `...` menu button");
-    assert!(active_draft.can_rename, "active draft tab supports inline rename");
-    let more_popup =
-        strip.child(Segment::Item(ItemKey::new(active_draft.key))).child(Segment::Place(0)).child(Segment::Place(1));
-    click(&mut harness, &more_popup)?;
+    // Searchable Agent tree switcher lists all draft chats cleanly and allows switching via popover.
+    click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentSwitcherBtn))?;
     run(&mut harness, 2);
-    let rename_btn = more_popup.child(Segment::Place(1)).child(Segment::Place(2));
-    click(&mut harness, &rename_btn)?;
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::chat(ChatPaneNode::AgentSwitcherPopover).path()).is_some(),
+        "Agent switcher popover opens cleanly"
+    );
+    let switcher_items = harness.state(desk)?.agent_switcher_tree_items();
+    assert!(switcher_items.iter().filter(|i| !i.is_header).count() >= 6, "all 6 drafts listed in colony switcher");
+    send_key(&mut harness, "Escape", "Escape")?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.is_renaming_agent(), "clicking Rename chat on draft tab opens rename bar");
 
     // Cancel rename and open CHAT HISTORY -> Filter chats... input is automatically focused.
-    send_key(&mut harness, "Escape", "Escape")?;
-    assert!(!harness.state(desk)?.is_renaming_agent());
     click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentHistoryBtn))?;
     run(&mut harness, 2);
     let search_path = DeskNode::chat(ChatPaneNode::AgentHistorySearchInput).path();
@@ -427,7 +413,9 @@ fn f1_true_play_mode_toggles_both_rails_shows_symmetric_reopen_tabs_and_clamps_1
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
-        .child(Segment::Place(0));
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     click(&mut harness, &project_1)?;
     harness.tell(desk, &Resize { viewport: Viewport::window(1024, 700, 1.0) })?;
     run(&mut harness, 2);
@@ -531,13 +519,7 @@ fn queued_patch_chat_card_shows_inline_preview_and_review_actions() -> Result<()
     run(&mut harness, 2);
 
     // Switch to Agent 1 and emit a completed stage_queue_patch tool call so Chat renders a Queued patch card.
-    let agent1_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &agent1_tab)?;
-    run(&mut harness, 2);
+    switch_agent_via_switcher(&mut harness, 1)?;
 
     let session =
         agent_wire_session_id(AgentId::new(1).session(1)).map_err(|why| Unheard::Program(format!("{why:?}")))?;

@@ -89,6 +89,10 @@ pub enum StageLens {
     History,
     /// Full-width Stage Well source and Markdown viewer for the active workspace file.
     File,
+    /// Full-width Stage Well Rust source editor/viewer for one agent's `codeBranch` (Bloomery ADR-0007 §2.4).
+    Code { agent_id: AgentId },
+    /// Full-width Stage Well view of `Recipient::Human`'s `Inbox` (Bloomery ADR-0006 §2.4).
+    Inbox,
 }
 
 /// One custom stage action projected into the runnable [`AppStage`](crate::view::stage::AppStage) 42px header bar.
@@ -248,6 +252,10 @@ pub struct ProjectSidebarItem {
     pub dot_colour: Colour,
     pub meta: Str,
     pub has_meta: bool,
+    pub expanded: bool,
+    pub is_general: bool,
+    pub show_attention_dot: bool,
+    pub attention_dot_colour: Colour,
 }
 
 /// One open tab inside the pure Chat Agent Tab Bar.
@@ -462,6 +470,13 @@ pub struct ChatSegmentItem {
     pub code_lines: Vec<CodeLineItem>,
 }
 
+/// View projection for one clickable inline typed `Patch` chip inside a chat message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatPatchChipItem {
+    pub patch_id: u64,
+    pub label: Str,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
 pub struct ChatItem {
@@ -491,6 +506,11 @@ pub struct ChatItem {
     pub queued_patch_id: u64,
     pub has_queued_patch: bool,
     pub queued_patch_previewing: bool,
+    pub has_source_header: bool,
+    pub source_is_trigger: bool,
+    pub source_label: Str,
+    pub patch_chips: Vec<ChatPatchChipItem>,
+    pub has_patch_chips: bool,
 }
 
 /// Formats a compact human-readable relative age (`just now`, `14s ago`, `3m ago`, `2h ago`, `1d ago`).
@@ -549,13 +569,21 @@ pub fn format_exact_utc(seconds: u64) -> Str {
 /// Short human-readable stage title from live [`StageState`], falling back to the project's deterministic codename.
 #[must_use]
 pub fn stage_display_name(stage: StageId, stages: &[StageState]) -> Str {
+    if stage.is_void() {
+        if let Some(found) = stages.iter().find(|item| item.id == stage) {
+            if !found.title.is_empty() && found.title.as_str() != "Void" {
+                return found.title.clone();
+            }
+        }
+        return Str::from_static("General");
+    }
     if let Some(found) = stages.iter().find(|item| item.id == stage) {
         if !found.title.is_empty() {
             return found.title.clone();
         }
     }
     match stage {
-        StageId::Void => Str::from_static("Void"),
+        StageId::Void => Str::from_static("General"),
         StageId::Project(project) => project.codename(),
     }
 }
@@ -833,7 +861,7 @@ mod stage_display_name_tests {
         assert_eq!(stage_display_name(StageId::Project(ProjectId::new(1)), &[custom]).as_str(), "LLM Sales Deck");
         assert_eq!(stage_display_name(StageId::Project(ProjectId::new(1)), &[]).as_str(), "Bubble Shiba");
         assert_eq!(stage_display_name(StageId::Project(ProjectId::new(2)), &[]).as_str(), "Amber Kitsune");
-        assert_eq!(stage_display_name(StageId::Void, &[]).as_str(), "Void");
+        assert_eq!(stage_display_name(StageId::Void, &[]).as_str(), "General");
     }
 
     #[test]

@@ -6,9 +6,9 @@ use crate::code::{
 };
 use crate::desk_state::{ActiveAgent, ComposerDraft, ComposerDraftKey};
 use crate::items::{
-    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatSegmentItem, PIN_CHIP_TAG, QueuedMessage, QueuedMessageItem,
-    REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago, pin_chip_preview,
-    recording_chip_preview, stroke_chip_preview, tool_call_items,
+    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatPatchChipItem, ChatSegmentItem, PIN_CHIP_TAG, QueuedMessage,
+    QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago,
+    pin_chip_preview, recording_chip_preview, stroke_chip_preview, tool_call_items,
 };
 use crate::tool_group::PillTone;
 use crate::{ComposerNode, CopiedCodeBlock, Desk, DeskNode};
@@ -16,7 +16,7 @@ use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
-use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole};
+use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole, MessageSource};
 use aethereal_bloomery_stage::{ProjectId, ProjectRosterState, StageBusCommand, StageId};
 use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge, format_markup_prompt};
 use aethereal_data::{Str, text};
@@ -574,6 +574,14 @@ impl Desk {
             }
         };
         let tools_has_outcome = !tools_outcome.is_empty();
+        let (has_source_header, source_is_trigger, source_label) = match &msg.source {
+            MessageSource::Direct => (false, false, Str::empty()),
+            MessageSource::PeerAgent { sender } => (true, false, text!("from {}", sender.as_str())),
+            MessageSource::SubscribedTrigger { event } => (true, true, text!("on {}", event.as_str())),
+        };
+        let patch_chips: Vec<ChatPatchChipItem> =
+            msg.patch_refs.iter().map(|r| ChatPatchChipItem { patch_id: r.patch_id, label: r.label.clone() }).collect();
+        let has_patch_chips = !patch_chips.is_empty();
 
         ChatItem {
             id: msg.id,
@@ -602,6 +610,11 @@ impl Desk {
             queued_patch_id: 0,
             has_queued_patch: false,
             queued_patch_previewing: false,
+            has_source_header,
+            source_is_trigger,
+            source_label,
+            patch_chips,
+            has_patch_chips,
         }
     }
 
@@ -805,7 +818,7 @@ impl Desk {
                 }
             }
         }
-        Ok(false)
+        self.try_direct_agent_tool_slash_command(turn)
     }
 
     /// Pops and dispatches the front queued outbound message once an active turn settles naturally.

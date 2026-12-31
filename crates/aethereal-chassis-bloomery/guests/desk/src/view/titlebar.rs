@@ -39,7 +39,7 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                 Button {
                     name: brand_home_btn,
                     style: titlebar_brand_btn,
-                    tooltip: "Bloomery Studio (Void)",
+                    tooltip: "Bloomery Studio (General)",
                     tooltip_delay: self.tip_delay(),
                     tooltip_style: tip_box(self.theme),
                     tooltip_text_style: tip_text(self.theme),
@@ -68,8 +68,9 @@ aethereal_ui::subview! { Titlebar for Desk, ui,
                         }
                         Text { style: topbar_panel_toggle_text(self.theme, self.projects_sidebar_open()), "Projects" }
                         Column {
-                            show: self.other_stage_has_activity(),
-                            style: status_dot(self.working_dot_colour()),
+                            name: projects_attention_dot,
+                            show: self.show_projects_titlebar_attention_dot(),
+                            style: status_dot(self.projects_titlebar_attention_colour()),
                         }
                     }
                 }

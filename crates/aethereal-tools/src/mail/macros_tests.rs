@@ -99,6 +99,18 @@ impl DemoActor {
         AddSum { sum: input.left + input.right }
     }
 
+    /// Takes a label of a few bytes.
+    #[tool(input_bytes = 8)]
+    fn tag(label: Str) -> Str {
+        label
+    }
+
+    /// Fails its turn.
+    #[tool]
+    fn fail() -> Result<Done, ToolError> {
+        Err(Fault::new(&DemoConfig)?.into())
+    }
+
     #[tool(spec)]
     fn snap(input: SnapFrame) -> ToolImage {
         ToolImage { png: vec![0x89, 0x50, 0x4E, 0x47], text: input.label }
@@ -156,6 +168,11 @@ fn read_blob<'a>(harness: &'a mut Harness<Bench>, blob: &aethereal_actor::Bytes)
     bytes
 }
 
+/// Whether `called` is a refusal that says `why`.
+fn is_refused(called: &Called, why: &str) -> bool {
+    matches!(called, Called::Refused(refusal) if refusal.contains(why))
+}
+
 #[test]
 fn derive_tool_spec_populates_name_doc_and_types() {
     assert_eq!(AddNumbers::NAME, "add_numbers");
@@ -175,7 +192,10 @@ fn tools_macro_generates_sheets_flags_and_dispatches_all_shapes() -> Result<(), 
 
     let sheets = DemoActor::sheets();
     let names: Vec<&str> = sheets.iter().map(|sheet| sheet.name.as_str()).collect();
-    assert_eq!(names, ["demo_insert_note", "reset_score", "demo_whoami", "add_numbers", "snap"]);
+    assert_eq!(
+        names,
+        ["demo_insert_note", "reset_score", "demo_whoami", "add_numbers", "demo_tag", "demo_fail", "snap"]
+    );
 
     let insert_sheet = &sheets[0];
     assert_eq!(insert_sheet.description.as_str(), "Inserts a note into the demo score.");
@@ -185,7 +205,7 @@ fn tools_macro_generates_sheets_flags_and_dispatches_all_shapes() -> Result<(), 
 
     assert_eq!(sheets[3].flags.len(), 2);
     assert!(CommandLine::of(&sheets[3]).is_ok());
-    assert_eq!(sheets[4].output, Output::Image);
+    assert_eq!(sheets[6].output, Output::Image);
 
     let engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0)
         .with_cycle::<()>()
@@ -248,6 +268,32 @@ fn tools_macro_generates_sheets_flags_and_dispatches_all_shapes() -> Result<(), 
 
     let reply = ask_tool(&mut harness, worker, "does_not_exist", empty, Caller::Owner)?;
     assert_eq!(reply, Called::Refused(Str::from_static("unknown tool `does_not_exist`")));
+
+    Ok(())
+}
+
+#[test]
+fn an_input_that_does_not_read_is_refused_and_a_fault_is_not() -> Result<(), Unheard> {
+    // Catches an input cut short, or past its tool's `input_bytes`, failing the worker's turn, which would end the
+    // worker, and a method's fault answered to the caller as a refusal.
+    let engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0)
+        .with_cycle::<()>()
+        .add_root::<DemoActor>(&(), DemoConfig)?
+        .ready();
+    let mut harness = Harness::bare(engine)?;
+    let worker = harness.root::<DemoActor>().protocol();
+
+    let cut_short = ask_tool(&mut harness, worker, "demo_insert_note", vec![0xFF], Caller::Owner)?;
+    let past_budget = to_bytes(&text!("a label longer than eight bytes"))?;
+    let past_budget = ask_tool(&mut harness, worker, "demo_tag", past_budget, Caller::Owner)?;
+    let input = harness.put(Vec::new())?;
+    let failing = Call { tool: text!("demo_fail"), input, caller: Caller::Owner };
+    let failing = harness.ask(worker, &failing)?;
+    let failed = harness.answer(failing)?;
+
+    assert!(is_refused(&cut_short, "the input of `demo_insert_note`"), "{cut_short:?}");
+    assert!(is_refused(&past_budget, "the input of `demo_tag`"), "{past_budget:?}");
+    assert!(matches!(failed, Answered::No(_)), "{failed:?}");
 
     Ok(())
 }

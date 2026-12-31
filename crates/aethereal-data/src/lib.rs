@@ -21,6 +21,7 @@ mod budget;
 pub mod config;
 pub mod constant;
 mod digest;
+mod envelope;
 mod ephemeral;
 mod error;
 mod evolve;
@@ -44,6 +45,12 @@ pub use boundary::{Bare, Boundary, Decode, Element, Encode, Reader, Writer};
 pub use bounded_str::BoundedStr;
 pub use budget::Budget;
 pub use digest::Digest;
+#[cfg(feature = "json")]
+pub use envelope::envelope_to_json;
+pub use envelope::{
+    Envelope, EnvelopeError, EnvelopeParts, from_envelope_bytes, peek_envelope_kind, split_envelope, to_envelope_bytes,
+    wrap_in_envelope,
+};
 pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};
 pub use evolve::{Evolve, EvolveError, evolve_field, evolve_nested};
