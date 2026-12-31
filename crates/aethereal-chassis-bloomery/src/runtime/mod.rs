@@ -62,6 +62,7 @@
 //! driver's and the reactors' flags of one name, `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`,
 //! stand side by side unrenamed (ADR-0028).
 
+pub mod agent;
 mod asked;
 mod boot;
 pub mod build;
@@ -84,6 +85,7 @@ mod tool_inputs;
 pub mod vfs;
 pub mod viewer;
 
+pub use agent::{AgentBridge, AgentBridgeConfig, AgentBridgeSettings};
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use data::Platform;

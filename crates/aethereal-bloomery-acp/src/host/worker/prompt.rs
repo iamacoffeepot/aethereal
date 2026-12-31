@@ -267,7 +267,10 @@ impl AcpSession {
 
     /// Records the prompt's end and its turn telemetry once the agent has ended it and every call it made has settled.
     pub(super) fn finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !matches!(self.turning, Turning::Finishing { .. }) || !self.calls.is_empty() || !self.stage_calls.is_empty()
+        if !matches!(self.turning, Turning::Finishing { .. })
+            || !self.calls.is_empty()
+            || !self.stage_calls.is_empty()
+            || !self.colony_calls.is_empty()
         {
             return Ok(());
         }

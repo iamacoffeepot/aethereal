@@ -4,10 +4,11 @@
 
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
-    ApplySessionConfig, ApplySessionRemote, ApplySessionStage, ApplyStageTools, BindSessionRemote, BindSessionStage,
-    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig, SessionKey, SessionStage,
-    SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped,
-    Unspawned, Untracked, UpdateStageTools,
+    AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
+    ApplySessionStage, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage, ColonySnapshot,
+    ColonyWorker, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionColony, SessionConfig,
+    SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession,
+    ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot, UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -56,6 +57,8 @@ impl AcpSessions {
             session_stages: BTreeMap::new(),
             session_remotes: BTreeMap::new(),
             stage_tools: BTreeMap::new(),
+            session_colonies: BTreeMap::new(),
+            colony_snapshot: ColonySnapshot::default(),
             hibernated: BTreeSet::new(),
             next: SessionKey(0),
         })
@@ -270,6 +273,62 @@ impl AcpSessions {
         Ok(())
     }
 
+    pub fn handle_bind_session_colony(
+        &mut self,
+        bind: &BindSessionColony,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let colony = bind.colony;
+        match colony {
+            SessionColony::Agent(agent_id) => {
+                self.session_colonies.insert(bind.session.clone(), agent_id);
+            }
+            SessionColony::Unbound => {
+                self.session_colonies.remove(&bind.session);
+            }
+        }
+        let snapshot = if colony.is_bound() {
+            self.colony_snapshot.clone()
+        } else {
+            ColonySnapshot::default()
+        };
+        let worker_actor = self.workers.values().find(|worker| worker.session == bind.session).map(|w| w.actor);
+        if let Some(actor) = worker_actor {
+            turn.to(actor).send(&ApplySessionColony { colony, snapshot })?;
+        }
+        Ok(())
+    }
+
+    pub fn handle_update_colony_snapshot(
+        &mut self,
+        update: UpdateColonySnapshot,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if update.snapshot.revision < self.colony_snapshot.revision {
+            return Ok(());
+        }
+        if let ColonyWorker::Active(dispatcher) = update.snapshot.dispatcher {
+            turn.watch(dispatcher);
+        }
+        for entry in &update.snapshot.agents {
+            if let AgentToolsWorker::Active(worker) = entry.worker {
+                turn.watch(worker);
+            }
+        }
+        self.colony_snapshot = update.snapshot;
+        self.fan_out_colony_snapshot(turn)
+    }
+
+    fn fan_out_colony_snapshot(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let update = ApplyColonySnapshot { snapshot: self.colony_snapshot.clone() };
+        for worker in self.workers.values() {
+            if self.session_colonies.contains_key(&worker.session) {
+                turn.to(worker.actor).send(&update)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn handle_ended(&mut self, ended: &Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let id = ended.actor().id();
         self.workers.retain(|_, worker| worker.actor.id() != id);
@@ -290,6 +349,27 @@ impl AcpSessions {
         }
         for (project, snapshot) in cleared {
             self.fan_out_stage_tools(project, &snapshot, turn)?;
+        }
+
+        let mut colony_changed = false;
+        if let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher {
+            if dispatcher.id() == id {
+                self.colony_snapshot.dispatcher = ColonyWorker::Absent;
+                colony_changed = true;
+            }
+        }
+        for entry in &mut self.colony_snapshot.agents {
+            if let AgentToolsWorker::Active(worker) = entry.worker {
+                if worker.id() == id {
+                    entry.tools.clear();
+                    entry.worker = AgentToolsWorker::Absent;
+                    colony_changed = true;
+                }
+            }
+        }
+        if colony_changed {
+            self.colony_snapshot.revision = self.colony_snapshot.revision.saturating_add(1);
+            self.fan_out_colony_snapshot(turn)?;
         }
         Ok(())
     }
@@ -541,12 +621,20 @@ impl AcpSessions {
             SessionStage::Project(project) => self.stage_tools.get(&project).cloned().unwrap_or_default(),
             SessionStage::Unscoped => StageToolSnapshot::default(),
         };
+        let colony = self.session_colonies.get(session).copied().map_or(SessionColony::Unbound, SessionColony::Agent);
+        let colony_snapshot = if colony.is_bound() {
+            self.colony_snapshot.clone()
+        } else {
+            ColonySnapshot::default()
+        };
         let config = WorkerConfig {
             key,
             root: turn.me(),
             scope,
             stage,
             stage_tools,
+            colony,
+            colony_snapshot,
             opened: tracked.opened().clone(),
             bound_external_session: tracked.external_session_id().cloned(),
             slots: tracked.slots().clone(),

@@ -2,6 +2,7 @@
 //! drawn and registered with the root, the tools offered to `Mcp` in the session's scope, and the agent started,
 //! initialized, and its session opened (ADR-0070).
 
+use super::colony::{ColonySyncState, ColonyToolsState};
 use super::stage_tools::{BridgeToolsState, StageSyncState};
 use super::{
     AcpSession, Commit, Describing, DesiredMode, DesiredModel, JoinAttempt, Link, Linking, Minting, Offering,
@@ -111,7 +112,7 @@ impl AcpSession {
     /// Draws the session's bearer, to offer its tools and open its agent once they are declared; a session that offers
     /// no tools opens its agent at once, told of no server.
     pub(super) fn connect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.opened.tools.is_empty() && !self.stage_scope.is_project() {
+        if self.opened.tools.is_empty() && !self.stage_scope.is_project() && !self.colony_scope.is_bound() {
             return self.open(Vec::new(), turn);
         }
         turn.run(&Draw, &Minting)?;
@@ -185,8 +186,11 @@ impl AcpSession {
             .collect();
         let (stage_sheets, stage_names, offered_bridge) = self.initial_stage_tool_sheets(turn);
         tools.extend(stage_sheets);
+        let (colony_sheets, offered_colony) = self.initial_colony_tool_sheets();
+        tools.extend(colony_sheets);
         let offer = OfferScoped { scope: self.scope, tools, worker: turn.me().protocol::<Tooling>() };
-        turn.to(path::<Mcp>(())).ask(&offer, &Offering::Initial { stage_names, offered_bridge })?;
+        let initial = Offering::Initial { stage_names, offered_bridge, offered_colony };
+        turn.to(path::<Mcp>(())).ask(&offer, &initial)?;
         self.link = Link::Offering { url, bearer };
 
         Ok(())
@@ -199,6 +203,7 @@ impl AcpSession {
         answered: &Answered<Offered>,
         stage_names: Vec<Str>,
         offered_bridge: bool,
+        offered_colony: bool,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Link::Offering { url, bearer } = &self.link else {
@@ -215,8 +220,16 @@ impl AcpSession {
                 } else {
                     BridgeToolsState::Unoffered
                 };
+                self.colony_tools = if offered_colony {
+                    ColonyToolsState::Offered
+                } else {
+                    ColonyToolsState::Unoffered
+                };
                 if self.stage_sync == StageSyncState::Dirty {
                     self.sync_stage_tools_to_mcp(turn)?;
+                }
+                if self.colony_sync == ColonySyncState::Dirty {
+                    self.sync_colony_tools_to_mcp(turn)?;
                 }
             }
             Answered::Yes(refused) => {
