@@ -64,7 +64,7 @@ aethereal_ui::subview! { AppStage for Desk, ui,
             Row {
                 name: stage_transport,
                 style: composer_transport_row,
-                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                Tooltip { show: self.active_stage_supports_playback(), side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: pause_btn,
                         style: transport_icon_btn(self.theme, self.active_stage_paused()),
@@ -79,7 +79,7 @@ aethereal_ui::subview! { AppStage for Desk, ui,
                         Text { style: tip_text(self.theme), "{self.pause_tooltip()}" }
                     }
                 }
-                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                Tooltip { show: self.active_stage_supports_playback(), side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: rec_btn,
                         style: composer_rec_dot_btn(self.theme, self.is_recording()),
@@ -90,7 +90,7 @@ aethereal_ui::subview! { AppStage for Desk, ui,
                         Text { style: tip_text(self.theme), "{self.rec_tooltip()}" }
                     }
                 }
-                Tooltip { show: self.show_composer_step_buttons(), side: Side::Below, delay: self.tip_delay(),
+                Tooltip { show: self.show_stage_step_buttons(), side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: step_btn,
                         style: composer_step_btn(self.theme),
@@ -101,7 +101,7 @@ aethereal_ui::subview! { AppStage for Desk, ui,
                         Text { style: tip_text(self.theme), "Step 1 fixed 16ms frame" }
                     }
                 }
-                Tooltip { show: self.show_composer_step_buttons(), side: Side::Below, delay: self.tip_delay(),
+                Tooltip { show: self.show_stage_step_buttons(), side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: step_five_btn,
                         style: composer_step_btn(self.theme),
@@ -112,7 +112,7 @@ aethereal_ui::subview! { AppStage for Desk, ui,
                         Text { style: tip_text(self.theme), "Step 5 fixed 16ms frames" }
                     }
                 }
-                Tooltip { show: self.show_composer_step_buttons(), side: Side::Below, delay: self.tip_delay(),
+                Tooltip { show: self.show_stage_step_buttons(), side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: step_thirty_btn,
                         style: composer_step_btn(self.theme),

@@ -6,11 +6,14 @@
 //! manifest. Hosts inspect [`StageBundleManifest`] directly from compiled `.wasm` bytes without instantiating the
 //! module, cross-checking every declared stage against `aethereal.declared`.
 
-use crate::{AssetBundleKind, FileExtension, Stage, ViewerMatcher, ViewerOrigin, ViewerSpec};
+use crate::{AssetBundleKind, FileExtension, Stage, StagePlayback, ViewerMatcher, ViewerOrigin, ViewerSpec};
 use aethereal_actor::section as declared;
 use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Blob, Head, Ref, Symbol};
 use aethereal_bloomery_program::{WasmError, read_wasm_section};
-use aethereal_data::{Budget, DecodeError, FixedStr, IntoKinds, Kind, KindKey, KindName, Plain, Str, from_bytes};
+use aethereal_data::{
+    Budget, DecodeError, EncodeError, FixedStr, IntoKinds, Kind, KindId, KindKey, KindName, Plain, Str, from_bytes,
+    to_bytes,
+};
 use core::error::Error;
 use core::fmt;
 use core::marker::PhantomData;
@@ -161,7 +164,28 @@ impl StageInputKind {
     }
 }
 
-/// Metadata for one exported [`Stage`] actor decoded from `bloomery.stages` (Bloomery ADR-0003).
+/// Raw stage entry written into the `bloomery.stages` custom section by [`crate::stages!`].
+///
+/// Deliberately omits `supports_playback` so playback capability is always derived authoritatively from
+/// `aethereal.declared` by [`read_stage_manifest`] and can never drift from actual actor behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.section_entry")]
+struct RawStageEntry {
+    actor_kind: KindName,
+    label: Str,
+    input: StageInputKind,
+    supports_probe_pin: bool,
+}
+
+/// Wire layout of the `bloomery.stages` WebAssembly custom section.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.section")]
+struct RawStageSection {
+    stages: Vec<RawStageEntry>,
+}
+
+/// Metadata for one exported [`Stage`] actor decoded from `bloomery.stages` and `aethereal.declared`
+/// (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.manifest")]
 pub struct StageManifest {
@@ -173,6 +197,9 @@ pub struct StageManifest {
     pub input: StageInputKind,
     /// Whether this stage answers semantic [`ProbePin`](crate::ProbePin) requests on `:pin_N:` drops.
     pub supports_probe_pin: bool,
+    /// Whether this stage declares a `#[tell]` handler for [`StagePlayback`] in `aethereal.declared`
+    /// (Bloomery ADR-0003 §2.2, ADR-0007 §2.4).
+    pub supports_playback: bool,
 }
 
 impl StageManifest {
@@ -192,6 +219,7 @@ impl StageManifest {
             label: self.label.clone(),
             matchers: vec![matcher],
             supports_probe_pin: self.supports_probe_pin,
+            supports_playback: self.supports_playback,
             origin,
         })
     }
@@ -211,6 +239,41 @@ impl StageBundleManifest {
     pub fn stage(&self, actor_kind: &KindName) -> Option<&StageManifest> {
         self.stages.iter().find(|entry| &entry.actor_kind == actor_kind)
     }
+
+    /// Encodes the stage declarations in this manifest into the `bloomery.stages` custom-section wire payload.
+    ///
+    /// `supports_playback` is intentionally omitted from the section bytes because [`read_stage_manifest`] always
+    /// derives it authoritatively from `aethereal.declared`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EncodeError`] if plain encoding fails.
+    pub fn to_section_bytes(&self) -> Result<Vec<u8>, EncodeError> {
+        let raw = RawStageSection {
+            stages: self
+                .stages
+                .iter()
+                .map(|stage| RawStageEntry {
+                    actor_kind: stage.actor_kind.clone(),
+                    label: stage.label.clone(),
+                    input: stage.input.clone(),
+                    supports_probe_pin: stage.supports_probe_pin,
+                })
+                .collect(),
+        };
+        to_bytes(&raw)
+    }
+}
+
+fn declared_handles_playback(made: &declared::Made) -> bool {
+    let playback_id = KindId::of::<StagePlayback>();
+    made.handlers.iter().any(|handled| {
+        matches!(
+            handled,
+            declared::Handled::Kind { kind, name, answers: declared::Answers::Nothing }
+                if *kind == playback_id && *name == StagePlayback::NAME
+        )
+    })
 }
 
 /// Why reading or validating a `.wasm` module's `bloomery.stages` section failed.
@@ -281,10 +344,10 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
         .map_err(StageManifestError::Wasm)?
         .ok_or(StageManifestError::MissingSection)?;
     let mut stage_budget = Budget::new(stage_bytes.len().saturating_mul(BYTES_PER_WRITTEN).max(1024));
-    let manifest =
-        from_bytes::<StageBundleManifest>(stage_bytes, &mut stage_budget).map_err(StageManifestError::Decode)?;
+    let raw_section =
+        from_bytes::<RawStageSection>(stage_bytes, &mut stage_budget).map_err(StageManifestError::Decode)?;
 
-    if manifest.stages.is_empty() {
+    if raw_section.stages.is_empty() {
         return Err(StageManifestError::EmptyBundle);
     }
 
@@ -294,36 +357,46 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
     let mut declared_budget = Budget::new(declared_bytes.len().saturating_mul(BYTES_PER_WRITTEN).max(4096));
     let declared_actors =
         declared::read(declared_bytes, &mut declared_budget).map_err(|_| StageManifestError::InvalidDeclaredSection)?;
-    let declared_names: BTreeSet<&str> = declared_actors.iter().map(|made| made.name.as_str()).collect();
+    let declared_by_name: BTreeMap<&str, &declared::Made> =
+        declared_actors.iter().map(|made| (made.name.as_str(), made)).collect();
 
     let mut seen = BTreeSet::new();
-    for stage in &manifest.stages {
+    let mut stages = Vec::with_capacity(raw_section.stages.len());
+    for stage in raw_section.stages {
         if !seen.insert(stage.actor_kind.clone()) {
-            return Err(StageManifestError::RepeatedStage { actor_kind: stage.actor_kind.clone() });
+            return Err(StageManifestError::RepeatedStage { actor_kind: stage.actor_kind });
         }
         let label = stage.label.as_str().trim();
         if label.is_empty() || label.len() > MAX_STAGE_LABEL_BYTES {
-            return Err(StageManifestError::InvalidLabel { actor_kind: stage.actor_kind.clone() });
+            return Err(StageManifestError::InvalidLabel { actor_kind: stage.actor_kind });
         }
         match &stage.input {
             StageInputKind::Standalone | StageInputKind::BlobKind(_) => {}
             StageInputKind::AssetBundle(bundle) => {
                 if AssetBundleKind::parse(bundle.as_str()).as_ref() != Some(bundle) {
-                    return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind.clone() });
+                    return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind });
                 }
             }
             StageInputKind::Extension(ext) => {
                 if FileExtension::parse(ext.as_str()).as_ref() != Some(ext) {
-                    return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind.clone() });
+                    return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind });
                 }
             }
         }
-        if !declared_names.contains(stage.actor_kind.as_str()) {
-            return Err(StageManifestError::UndeclaredActor { actor_kind: stage.actor_kind.clone() });
-        }
+        let Some(made) = declared_by_name.get(stage.actor_kind.as_str()) else {
+            return Err(StageManifestError::UndeclaredActor { actor_kind: stage.actor_kind });
+        };
+        let supports_playback = declared_handles_playback(made);
+        stages.push(StageManifest {
+            actor_kind: stage.actor_kind,
+            label: stage.label,
+            input: stage.input,
+            supports_probe_pin: stage.supports_probe_pin,
+            supports_playback,
+        });
     }
 
-    Ok(manifest)
+    Ok(StageBundleManifest { stages })
 }
 
 /// Compile-time `const` writer for the `bloomery.stages` WebAssembly custom section (invoked by [`crate::stages!`]).
@@ -509,8 +582,8 @@ pub mod section {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_actor::{Beginning, Declared, Fault, actor};
-    use aethereal_data::{Plain, Str, to_bytes};
+    use aethereal_actor::{Beginning, Declared, Fault, Turn, actor};
+    use aethereal_data::{Plain, Str};
 
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.stage.test.sculpt_blob")]
@@ -699,21 +772,26 @@ mod tests {
         assert!(standalone.is_standalone());
         assert_eq!(standalone.label.as_str(), "Standalone Test");
         assert!(!standalone.supports_probe_pin);
+        assert!(!standalone.supports_playback);
         assert!(standalone.to_viewer_spec(ViewerOrigin::Studio).is_none());
 
         let sculpt = parsed.stage(&SculptStage::NAME).expect("sculpt stage");
         assert_eq!(sculpt.input, StageInputKind::BlobKind(TestSculptBlob::KEY));
         assert!(sculpt.supports_probe_pin);
+        assert!(!sculpt.supports_playback);
         let sculpt_spec = sculpt.to_viewer_spec(ViewerOrigin::Studio).expect("viewer spec");
         assert_eq!(sculpt_spec.matchers, vec![ViewerMatcher::Kind(TestSculptBlob::KEY)]);
+        assert!(!sculpt_spec.supports_playback);
 
         let character = parsed.stage(&CharStage::NAME).expect("char stage");
         assert_eq!(character.input, StageInputKind::AssetBundle(AssetBundleKind::parse("character").expect("bundle")));
         assert!(character.supports_probe_pin);
+        assert!(!character.supports_playback);
 
         let wgsl = parsed.stage(&WgslStage::NAME).expect("wgsl stage");
         assert_eq!(wgsl.input, StageInputKind::Extension(FileExtension::parse("wgsl").expect("ext")));
         assert!(!wgsl.supports_probe_pin);
+        assert!(!wgsl.supports_playback);
     }
 
     #[test]
@@ -754,16 +832,18 @@ mod tests {
                     label: Str::from_static("First"),
                     input: StageInputKind::Standalone,
                     supports_probe_pin: false,
+                    supports_playback: false,
                 },
                 StageManifest {
                     actor_kind: StandaloneStage::NAME,
                     label: Str::from_static("Second"),
                     input: StageInputKind::Standalone,
                     supports_probe_pin: false,
+                    supports_playback: false,
                 },
             ],
         };
-        let dup_bytes = to_bytes(&dup_manifest).expect("encode dup manifest");
+        let dup_bytes = dup_manifest.to_section_bytes().expect("encode dup manifest");
         let dup_wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &dup_bytes)]);
         assert_eq!(
             read_stage_manifest(&dup_wasm),
@@ -824,5 +904,82 @@ mod tests {
         assert_eq!(parsed.stages[0].label.as_str(), "Stacked Sculpt");
         assert_eq!(parsed.stages[0].input, StageInputKind::BlobKind(TestSculptBlob::KEY));
         assert!(parsed.stages[0].supports_probe_pin);
+        assert!(!parsed.stages[0].supports_playback);
+    }
+
+    #[derive(Debug, Clone, Plain)]
+    #[kind(name = "bloomery.stage.test.playback_cfg")]
+    struct PlaybackCfg;
+
+    #[derive(Debug, Clone, Plain)]
+    #[kind(name = "bloomery.stage.test.playback_stage")]
+    struct PlaybackTestStage {
+        paused: bool,
+        ticks: u64,
+    }
+
+    #[crate::stage(crate = crate, label = "Playable Stage")]
+    #[actor]
+    impl PlaybackTestStage {
+        fn begin(_: PlaybackCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self { paused: false, ticks: 0 })
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_playback(&mut self, playback: StagePlayback, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            match playback {
+                StagePlayback::SetPaused(paused) => self.paused = paused,
+                StagePlayback::StepFrames(frames) => self.ticks = self.ticks.saturating_add(u64::from(frames)),
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn read_stage_manifest_derives_supports_playback_strictly_from_aethereal_declared() {
+        // Catches `read_stage_manifest` failing to inspect `aethereal.declared` for `StagePlayback` handlers or
+        // allowing a forged `bloomery.stages` flag to override `aethereal.declared` (Bloomery ADR-0003 §2.2).
+        use crate::PlaybackStage;
+        use aethereal_actor::Conforms;
+
+        fn assert_playback_stage<T: Conforms<PlaybackStage>>() {}
+        assert_playback_stage::<PlaybackTestStage>();
+
+        const STAGES: &[&section::DeclaredStage] =
+            &[&section::DeclaredStage::of::<PlaybackTestStage>(), &section::DeclaredStage::of::<StandaloneStage>()];
+        const STAGE_LEN: usize = section::len(STAGES);
+        const STAGE_BYTES: [u8; STAGE_LEN] = section::bytes::<STAGE_LEN>(STAGES);
+
+        const ACTORS: &[&Declared] = &[Declared::of::<PlaybackTestStage>(), Declared::of::<StandaloneStage>()];
+        const ROOM: usize = declared::room(ACTORS);
+        const DECL_LEN: usize = declared::len::<ROOM>(ACTORS);
+        const DECL_BYTES: [u8; DECL_LEN] = declared::bytes::<DECL_LEN, ROOM>(ACTORS);
+
+        let wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &STAGE_BYTES)]);
+        let parsed = read_stage_manifest(&wasm).expect("valid mixed playback/static stage bundle");
+
+        let playable = parsed.stage(&PlaybackTestStage::NAME).expect("playable stage");
+        assert!(playable.supports_playback, "stage handling StagePlayback must report supports_playback = true");
+
+        let static_stage = parsed.stage(&StandaloneStage::NAME).expect("static stage");
+        assert!(!static_stage.supports_playback, "stage omitting StagePlayback must report supports_playback = false");
+
+        // Even if a caller builds a `StageBundleManifest` claiming `supports_playback: true` for `StandaloneStage`,
+        // `to_section_bytes` omits the boolean and `read_stage_manifest` always derives `false` from `aethereal.declared`.
+        let forged = StageBundleManifest {
+            stages: vec![StageManifest {
+                actor_kind: StandaloneStage::NAME,
+                label: Str::from_static("Claimed Playable"),
+                input: StageInputKind::Standalone,
+                supports_probe_pin: false,
+                supports_playback: true,
+            }],
+        };
+        let forged_bytes = forged.to_section_bytes().expect("encode section bytes");
+        let forged_wasm =
+            minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (STAGE_SECTION_NAME, &forged_bytes)]);
+        let decoded = read_stage_manifest(&forged_wasm).expect("forged section decodes cleanly");
+        assert!(!decoded.stages[0].supports_playback, "supports_playback must come strictly from aethereal.declared");
     }
 }

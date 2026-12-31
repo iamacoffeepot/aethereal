@@ -11,8 +11,8 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{
-    PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageBusCommand, StageControl, StageId, StageRect,
-    StageState, StageViewerAction, WorkerPhase,
+    PaneId, ProjectId, ProjectRosterState, StageAgentScope, StageBusCommand, StageControl, StageId, StagePlayback,
+    StageRect, StageState, StageViewerAction, WorkerPhase,
 };
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
@@ -215,12 +215,28 @@ impl Desk {
         self.active_stage_id().pin_label().unwrap_or_else(|| Str::from_static("void"))
     }
 
+    /// Whether the currently focused stage declares handling `StagePlayback` in `aethereal.declared`
+    /// (Bloomery ADR-0003 §2.2, ADR-0007 §2.4).
+    #[must_use]
+    pub fn active_stage_supports_playback(&self) -> bool {
+        if let Some(tab) = self.active_standalone_stage_tab() {
+            return tab.supports_playback;
+        }
+        self.active_stage_state().is_some_and(|state| state.supports_playback)
+    }
+
+    /// Whether the `+1 | +5 | +30` deterministic frame-step buttons should render in the active stage header.
+    #[must_use]
+    pub fn show_stage_step_buttons(&self) -> bool {
+        self.active_stage_supports_playback() && self.show_composer_step_buttons()
+    }
+
     #[must_use]
     pub fn active_stage_paused(&self) -> bool {
         if let Some(tab) = self.active_standalone_stage_tab() {
-            return tab.paused;
+            return tab.supports_playback && tab.paused;
         }
-        self.active_stage_state().is_some_and(|state| state.paused)
+        self.active_stage_state().is_some_and(|state| state.supports_playback && state.paused)
     }
 
     #[must_use]
@@ -279,13 +295,19 @@ impl Desk {
     /// Whether the center well is wide enough to show the secondary status/summary readout beside the title.
     #[must_use]
     pub fn show_app_stage_meta(&self) -> bool {
-        self.stage_well_width_pixels() >= 580.0
+        if self.stage_well_width_pixels() < 580.0 {
+            return false;
+        }
+        self.active_stage_supports_playback() || !self.active_stage_summary().is_empty()
     }
 
     /// Quiet status/tick readout rendered beside the title inside the runnable App tab's 42px header bar.
     #[must_use]
     pub fn app_stage_meta_label(&self) -> Str {
         let summary = self.active_stage_summary();
+        if !self.active_stage_supports_playback() {
+            return Str::copy_str(summary);
+        }
         let tick = self.active_stage_tick();
         if self.active_stage_paused() {
             if summary.is_empty() {
@@ -946,6 +968,12 @@ impl Desk {
     }
 
     pub fn enqueue_animated_step(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.active_stage_supports_playback() {
+            return Ok(());
+        }
+        if matches!(self.active_lens, StageLens::StageTab(_)) {
+            return self.step_stage_frames(count, turn);
+        }
         let StageId::Project(project) = self.active_stage_id() else {
             return Ok(());
         };
@@ -966,13 +994,16 @@ impl Desk {
     }
 
     pub fn step_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.active_stage_supports_playback() {
+            return Ok(());
+        }
         if let StageLens::StageTab(tab_id) = self.active_lens {
             self.set_stage_paused(true, turn)?;
             self.send_stage_command(
-                &StageBusCommand::Viewer(StageViewerAction::ControlStageTab {
+                &StageBusCommand::Viewer(StageViewerAction::PlaybackStageTab {
                     pane: PaneId::PRIMARY,
                     tab_id,
-                    control: StageControl::StepFrames(count),
+                    playback: StagePlayback::StepFrames(count),
                 }),
                 turn,
             )?;

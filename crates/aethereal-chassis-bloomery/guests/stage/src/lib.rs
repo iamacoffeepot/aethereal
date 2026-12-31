@@ -49,7 +49,7 @@ pub use sabi::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
-pub use stage::{Stage, StageActor};
+pub use stage::{PlaybackStage, Stage, StageActor};
 pub use storage::{
     BlobCategory, BlobCategoryStat, JournalStorageStats, StageStorageAction, StageStorageSnapshot, StageStorageSync,
     StorageLocationKind, StorageLocationStat, StorageLocationStatus, SubscribeStorageBridge, classify_blob_category,
@@ -73,7 +73,8 @@ pub use viewer::{
 };
 
 use aethereal_actor::{
-    Beginning, Conforms, Ended, Fault, Held, ProtocolRef, Reply, Speaks, Subscribers, Turn, actor, protocol,
+    Beginning, Checks, Conforms, Ended, Fault, Guard, Held, Kinds, Listed, ProtocolRef, Reply, Sender, SenderTypes,
+    Sent, SentBy, Speaks, Subscribers, Turn, actor, protocol,
 };
 use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
@@ -291,6 +292,7 @@ pub fn void_stage_state(active: bool) -> StageState {
         active,
         tick: 0,
         is_blank: false,
+        supports_playback: false,
     }
 }
 
@@ -342,6 +344,7 @@ impl PublishStageState {
             active: self.active,
             tick: self.tick,
             is_blank: self.is_blank,
+            supports_playback: false,
         }
     }
 }
@@ -358,6 +361,8 @@ pub struct StageState {
     pub active: bool,
     pub tick: u64,
     pub is_blank: bool,
+    /// Whether the bound stage actor declares handling [`StagePlayback`] in `aethereal.declared`.
+    pub supports_playback: bool,
 }
 
 /// Lifecycle phase of one background worker job dispatched by Main.
@@ -470,33 +475,51 @@ impl Default for StageHubSnapshot {
     }
 }
 
-/// Control messages routed from [`StageBus`] to subscribed stages.
+/// Universal lifecycle and action control messages routed from [`StageBus`] to every subscribed [`StageActor`].
 ///
-/// Active, pause, frame-step, and action controls are targeted strictly to the stage actor bound to the destination
-/// [`ProjectId`]; theme changes broadcast to every subscribed stage.
+/// Active and action controls are targeted strictly to the stage actor bound to the destination [`ProjectId`];
+/// theme changes broadcast to every subscribed stage. Opt-in pause and frame-step controls live on [`StagePlayback`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.control")]
 pub enum StageControl {
     /// Tells this stage whether it is currently foreground (`true`) or parked in the background (`false`).
     SetActive(bool),
-    /// Pauses or resumes simulation and game hotkeys on this stage.
-    SetPaused(bool),
-    /// Advances this stage by `count` deterministic 1/60s frames.
-    StepFrames(u32),
     /// Fires one project-declared [`StageAction`] on this stage.
     TriggerAction(Str),
     /// Switches themed void/stage surfaces between Sumi Dark (`true`) and Washi Light (`false`).
     SetThemeDark(bool),
 }
 
-/// Sends one [`StageControl`] command directly to a subscribed stage actor (live or sandboxed) by `ActorPath`.
+/// Opt-in playback transport messages routed from [`StageBus`] or `ViewerBridge` strictly to stages that declare
+/// handling `StagePlayback` in `aethereal.declared` (Bloomery ADR-0003 §2.2, ADR-0007 §2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.playback")]
+pub enum StagePlayback {
+    /// Pauses (`true`) or resumes (`false`) simulation and game hotkeys on this stage.
+    SetPaused(bool),
+    /// Advances this stage by `count` deterministic 1/60s frames.
+    StepFrames(u32),
+}
+
+/// Command dispatched by [`ControlStageActor`] to a subscribed stage actor: either a universal [`StageControl`] or an
+/// opt-in [`StagePlayback`] transport command.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.actor_command")]
+pub enum StageActorCommand {
+    /// Universal stage control delivered to any [`StageActor`].
+    Control(StageControl),
+    /// Opt-in playback command delivered only to stages declaring [`StagePlayback`].
+    Playback(StagePlayback),
+}
+
+/// Sends one [`StageActorCommand`] directly to a subscribed stage actor (live or sandboxed) by `ActorPath`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.control_actor")]
 pub struct ControlStageActor {
     /// Exact actor path of the target stage actor (e.g. from `SandboxInfo::actor` or `PinnedScreen::actor`).
     pub actor: ActorPath,
-    /// Stage control command to deliver (`StepFrames`, `TriggerAction`, `SetPaused`, `SetActive`, `SetThemeDark`).
-    pub command: StageControl,
+    /// Stage command to deliver (`Control(...)` or `Playback(...)`).
+    pub command: StageActorCommand,
 }
 
 /// Reply to [`ControlStageActor`].
@@ -507,6 +530,8 @@ pub enum ControlStageActorReply {
     Delivered,
     /// No subscribed stage actor matched `actor`.
     NotSubscribed(Str),
+    /// Target stage actor is subscribed, but does not declare handling [`StagePlayback`].
+    Unsupported(Str),
 }
 
 /// Control messages forwarded from [`StageBus`] exclusively to subscribed void backdrop actors.
@@ -739,12 +764,47 @@ struct PendingViewerProbe {
     held: Held<ProbePinReply>,
 }
 
+/// Checked sender handed to [`StageBus::subscribe_stage`]: every stage speaks [`StageActor`], and stages opting
+/// into playback controls additionally speak [`PlaybackStage`] as declared in `aethereal.declared`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageSubscriber {
+    pub actor: ProtocolRef<StageActor>,
+    pub playback: Option<ProtocolRef<PlaybackStage>>,
+}
+
+/// Guard for [`SubscribeStage`]: admits any actor speaking [`StageActor`] and probes whether it also speaks
+/// [`PlaybackStage`] via `aethereal.declared` (Bloomery ADR-0003 §2.2).
+pub struct SubscribesStage;
+
+impl Guard<StageBus> for SubscribesStage {
+    type Sent = StageSubscriber;
+}
+
+impl Checks<StageBus, SubscribeStage> for SubscribesStage {
+    fn admits(_: &StageBus, _: &SubscribeStage, sender: &Sender<'_>) -> Option<StageSubscriber> {
+        StageSubscriber::from_sender(sender)
+    }
+}
+
+impl Sent for StageSubscriber {
+    const TYPES: SenderTypes = SenderTypes::Speaking(<<StageActor as Listed>::Kinds as Kinds>::KINDS);
+
+    fn from_sender(sender: &Sender<'_>) -> Option<Self> {
+        let actor = sender.speaking::<StageActor>()?;
+        let playback = sender.speaking::<PlaybackStage>();
+        Some(Self { actor, playback })
+    }
+}
+
+impl<Me: Conforms<StageActor>> SentBy<Me, ()> for StageSubscriber {}
+
 /// One subscribed stage actor currently bound to its host-assigned [`ProjectId`].
 #[derive(Bound)]
 #[kind(name = "bloomery.stage.bound_actor")]
 struct BoundStageActor {
     stage: ProjectId,
     actor: ProtocolRef<StageActor>,
+    playback: Option<ProtocolRef<PlaybackStage>>,
     path: ActorPath,
     last_active_sent: bool,
 }
@@ -755,6 +815,7 @@ struct BoundStageActor {
 struct UnboundStageActor {
     path: ActorPath,
     actor: ProtocolRef<StageActor>,
+    playback: Option<ProtocolRef<PlaybackStage>>,
 }
 
 /// Held [`OfferStageTools`] request buffered until [`BindStageActor`] assigns the caller's [`ProjectId`].
@@ -1010,6 +1071,10 @@ impl StageBus {
         Ok(())
     }
 
+    fn project_supports_playback(&self, project: ProjectId) -> bool {
+        self.bound_stages.iter().any(|bound| bound.stage == project && bound.playback.is_some())
+    }
+
     fn send_to_project_stage(
         &self,
         project: ProjectId,
@@ -1019,6 +1084,22 @@ impl StageBus {
         for bound in &self.bound_stages {
             if bound.stage == project {
                 turn.to(bound.actor).send(control)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send_playback_to_project_stage(
+        &self,
+        project: ProjectId,
+        playback: &StagePlayback,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        for bound in &self.bound_stages {
+            if bound.stage == project {
+                if let Some(target) = bound.playback {
+                    turn.to(target).send(playback)?;
+                }
             }
         }
         Ok(())
@@ -1054,6 +1135,7 @@ impl StageBus {
     ) -> Result<(), Fault> {
         let mut state = report.into_stage_state(StageId::Project(project));
         state.active = self.active_stage == StageId::Project(project);
+        state.supports_playback = self.project_supports_playback(project);
         self.upsert_stage_state(state, turn)
     }
 
@@ -1084,6 +1166,7 @@ impl StageBus {
             active: true,
             tick: 0,
             is_blank: true,
+            supports_playback: false,
         });
         self.active_stage = id;
         if !self.viewer_bridges.references().is_empty() {
@@ -1123,6 +1206,7 @@ impl StageBus {
             active,
             tick: 0,
             is_blank: false,
+            supports_playback: false,
         });
         self.stage_states.sort_by_key(|state| state.id);
         self.broadcast_snapshot(turn)
@@ -1140,10 +1224,15 @@ impl StageBus {
 
     fn set_active_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let StageId::Project(stage) = self.active_stage {
+            let allows_playback = self.project_supports_playback(stage)
+                || self.stage_states.iter().any(|item| item.id == self.active_stage && item.supports_playback);
+            if !allows_playback {
+                return Ok(());
+            }
             if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == self.active_stage) {
                 state.paused = paused;
             }
-            self.send_to_project_stage(stage, &StageControl::SetPaused(paused), turn)?;
+            self.send_playback_to_project_stage(stage, &StagePlayback::SetPaused(paused), turn)?;
             self.broadcast_snapshot(turn)?;
         }
         Ok(())
@@ -1152,10 +1241,15 @@ impl StageBus {
     fn step_active_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let steps = count.clamp(1, 300);
         if let StageId::Project(stage) = self.active_stage {
+            let allows_playback = self.project_supports_playback(stage)
+                || self.stage_states.iter().any(|item| item.id == self.active_stage && item.supports_playback);
+            if !allows_playback {
+                return Ok(());
+            }
             if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == self.active_stage) {
                 state.tick = state.tick.saturating_add(u64::from(steps));
             }
-            self.send_to_project_stage(stage, &StageControl::StepFrames(steps), turn)?;
+            self.send_playback_to_project_stage(stage, &StagePlayback::StepFrames(steps), turn)?;
             self.broadcast_snapshot(turn)?;
         }
         Ok(())
@@ -1240,12 +1334,8 @@ impl StageBus {
     }
 
     #[tell]
-    fn subscribe_stage(
-        &mut self,
-        _: SubscribeStage,
-        turn: &mut Turn<'_, Self, Speaks<StageActor>>,
-    ) -> Result<(), Fault> {
-        let who = *turn.from();
+    fn subscribe_stage(&mut self, _: SubscribeStage, turn: &mut Turn<'_, Self, SubscribesStage>) -> Result<(), Fault> {
+        let StageSubscriber { actor: who, playback } = *turn.from();
         if !self.stages.subscribe(turn, who) {
             return Ok(());
         }
@@ -1257,21 +1347,31 @@ impl StageBus {
                 self.bound_stages.push(BoundStageActor {
                     stage: project,
                     actor: who,
+                    playback,
                     path: actor_path,
                     last_active_sent: is_active,
                 });
+                let supports_playback = self.project_supports_playback(project);
+                if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == StageId::Project(project)) {
+                    state.supports_playback = supports_playback;
+                }
                 turn.to(who).send(&StageControl::SetActive(is_active))?;
                 turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
                 if self.is_project_paused(project) {
-                    turn.to(who).send(&StageControl::SetPaused(true))?;
+                    if let Some(target) = playback {
+                        turn.to(target).send(&StagePlayback::SetPaused(true))?;
+                    }
                 }
                 return Ok(());
             }
             self.unbound_stages.retain(|item| item.actor.id() != who.id() && item.path != actor_path);
-            self.unbound_stages.push(UnboundStageActor { path: actor_path.clone(), actor: who });
+            self.unbound_stages.push(UnboundStageActor { path: actor_path.clone(), actor: who, playback });
             if !self.viewer_bridges.references().is_empty() {
-                turn.to(&self.viewer_bridges)
-                    .send(&StageViewerEvent::StageAttached { actor: who, path: actor_path })?;
+                turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageAttached {
+                    actor: who,
+                    playback,
+                    path: actor_path,
+                })?;
             }
         }
         turn.to(who).send(&StageControl::SetActive(false))?;
@@ -1292,17 +1392,28 @@ impl StageBus {
             self.bound_stages.push(BoundStageActor {
                 stage: project,
                 actor: unbound.actor,
+                playback: unbound.playback,
                 path: unbound.path,
                 last_active_sent: is_active,
             });
+            let supports_playback = self.project_supports_playback(project);
+            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == StageId::Project(project)) {
+                state.supports_playback = supports_playback;
+            }
             if is_active {
                 turn.to(unbound.actor).send(&StageControl::SetActive(true))?;
             }
             if self.is_project_paused(project) {
-                turn.to(unbound.actor).send(&StageControl::SetPaused(true))?;
+                if let Some(target) = unbound.playback {
+                    turn.to(target).send(&StagePlayback::SetPaused(true))?;
+                }
             }
         } else if let Some(existing) = self.bound_stages.iter_mut().find(|item| item.path == actor) {
             existing.stage = project;
+            let supports_playback = self.project_supports_playback(project);
+            if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == StageId::Project(project)) {
+                state.supports_playback = supports_playback;
+            }
             self.sync_active_stages(turn)?;
         }
 
@@ -1356,17 +1467,36 @@ impl StageBus {
             .bound_stages
             .iter()
             .find(|item| item.path == request.actor)
-            .map(|item| item.actor)
-            .or_else(|| self.unbound_stages.iter().find(|item| item.path == request.actor).map(|item| item.actor));
-        let Some(who) = target else {
+            .map(|item| (item.actor, item.playback))
+            .or_else(|| {
+                self.unbound_stages
+                    .iter()
+                    .find(|item| item.path == request.actor)
+                    .map(|item| (item.actor, item.playback))
+            });
+        let Some((who, playback)) = target else {
             return Ok(ControlStageActorReply::NotSubscribed(text!(
                 "stage actor `{}` is not subscribed to StageBus",
                 request.actor
             )));
         };
 
-        turn.to(who).send(&request.command)?;
-        Ok(ControlStageActorReply::Delivered)
+        match request.command {
+            StageActorCommand::Control(control) => {
+                turn.to(who).send(&control)?;
+                Ok(ControlStageActorReply::Delivered)
+            }
+            StageActorCommand::Playback(cmd) => {
+                let Some(target) = playback else {
+                    return Ok(ControlStageActorReply::Unsupported(text!(
+                        "stage actor `{}` does not handle StagePlayback",
+                        request.actor
+                    )));
+                };
+                turn.to(target).send(&cmd)?;
+                Ok(ControlStageActorReply::Delivered)
+            }
+        }
     }
 
     #[request]
@@ -1498,8 +1628,11 @@ impl StageBus {
                 })?;
             }
             for unbound in &self.unbound_stages {
-                turn.to(who)
-                    .send(&StageViewerEvent::StageAttached { actor: unbound.actor, path: unbound.path.clone() })?;
+                turn.to(who).send(&StageViewerEvent::StageAttached {
+                    actor: unbound.actor,
+                    playback: unbound.playback,
+                    path: unbound.path.clone(),
+                })?;
             }
             for (path, report) in &self.pending_reports {
                 turn.to(who)
@@ -1975,9 +2108,10 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for StageBu
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        AllocateProjectId, BackdropControl, BindStageActor, HeadRef, OfferStageTools, ProjectId, PublishStageState,
-        Stage, StageAction, StageActor, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest,
-        StageHubSnapshot, StageId, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice, StageUpgradeState,
+        AllocateProjectId, BackdropControl, BindStageActor, ControlStageActor, ControlStageActorReply, HeadRef,
+        OfferStageTools, PlaybackStage, ProjectId, PublishStageState, Stage, StageAction, StageActor,
+        StageActorCommand, StageBus, StageBusCommand, StageBusConfig, StageControl, StageGuest, StageHubSnapshot,
+        StageId, StagePlayback, StageRuntimeFault, StageToolsOffered, StageUpgradeNotice, StageUpgradeState,
         SubscribeBackdrop, SubscribeObserver, SubscribeStage, WithdrawStageTools, stage,
     };
     use aethereal_actor::{
@@ -2016,14 +2150,6 @@ mod tests {
             self.received.push(StageControl::SetThemeDark(dark));
         }
 
-        fn on_paused(&mut self, paused: bool) {
-            self.received.push(StageControl::SetPaused(paused));
-        }
-
-        fn on_step(&mut self, frames: u32) {
-            self.received.push(StageControl::StepFrames(frames));
-        }
-
         fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
             self.received.push(StageControl::TriggerAction(Str::copy_str(action)));
             Ok(())
@@ -2052,6 +2178,7 @@ mod tests {
     struct MultiStageProbe {
         title: Str,
         received: Vec<StageControl>,
+        playback: Vec<StagePlayback>,
     }
 
     impl Stage for MultiStageProbe {
@@ -2074,14 +2201,6 @@ mod tests {
             self.received.push(StageControl::SetThemeDark(dark));
         }
 
-        fn on_paused(&mut self, paused: bool) {
-            self.received.push(StageControl::SetPaused(paused));
-        }
-
-        fn on_step(&mut self, frames: u32) {
-            self.received.push(StageControl::StepFrames(frames));
-        }
-
         fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
             self.received.push(StageControl::TriggerAction(Str::copy_str(action)));
             Ok(())
@@ -2093,9 +2212,16 @@ mod tests {
     #[actor(key = u64, with(crate::stage))]
     impl MultiStageProbe {
         fn begin(config: MultiStageProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            let probe = Self { title: config.title, received: Vec::new() };
+            let probe = Self { title: config.title, received: Vec::new(), playback: Vec::new() };
             stage::begin(&probe, turn)?;
             Ok(probe)
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+        fn on_playback(&mut self, cmd: StagePlayback) -> Result<(), Fault> {
+            self.playback.push(cmd);
+            Ok(())
         }
     }
 
@@ -2251,14 +2377,6 @@ mod tests {
 
         fn on_theme(&mut self, dark: bool) {
             self.controls.push(StageControl::SetThemeDark(dark));
-        }
-
-        fn on_paused(&mut self, paused: bool) {
-            self.controls.push(StageControl::SetPaused(paused));
-        }
-
-        fn on_step(&mut self, frames: u32) {
-            self.controls.push(StageControl::StepFrames(frames));
         }
 
         fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -2557,15 +2675,22 @@ mod tests {
                 StageControl::SetActive(false),
                 StageControl::SetThemeDark(true),
                 StageControl::SetActive(true),
-                StageControl::SetPaused(true),
-                StageControl::StepFrames(3),
                 StageControl::TriggerAction(Str::from_static("playing")),
             ]
+        );
+        assert_eq!(
+            harness.state(probe_a)?.playback,
+            vec![StagePlayback::SetPaused(true), StagePlayback::StepFrames(3)],
+            "Alpha must receive opt-in StagePlayback commands"
         );
         assert_eq!(
             harness.state(probe_b)?.received,
             vec![StageControl::SetActive(false), StageControl::SetThemeDark(true)],
             "Beta must remain untouched by Alpha's targeted controls"
+        );
+        assert!(
+            harness.state(probe_b)?.playback.is_empty(),
+            "Beta must remain untouched by Alpha's targeted StagePlayback commands"
         );
 
         // Switching to Beta deactivates Alpha and activates Beta; global theme broadcast reaches both.
@@ -2645,14 +2770,6 @@ mod tests {
             self.theme_dark = dark;
         }
 
-        fn on_paused(&mut self, paused: bool) {
-            self.paused = paused;
-        }
-
-        fn on_step(&mut self, frames: u32) {
-            self.ticks = self.ticks.saturating_add(u64::from(frames));
-        }
-
         fn on_action(&mut self, action: &str, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
             self.last_action = Str::copy_str(action);
             Ok(())
@@ -2679,6 +2796,15 @@ mod tests {
             };
             stage::begin(&demo, turn)?;
             Ok(demo)
+        }
+
+        #[tell]
+        fn on_playback(&mut self, playback: StagePlayback, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            match playback {
+                StagePlayback::SetPaused(paused) => self.paused = paused,
+                StagePlayback::StepFrames(frames) => self.ticks = self.ticks.saturating_add(u64::from(frames)),
+            }
+            stage::publish(self, turn)
         }
     }
 
@@ -2728,6 +2854,7 @@ mod tests {
         assert_eq!(bus_state.summary.as_str(), "boost");
         assert!(bus_state.active);
         assert!(bus_state.paused);
+        assert!(bus_state.supports_playback);
         assert_eq!(bus_state.tick, 5);
 
         // Sending Unpin via the StageActor protocol closes the stage actor cleanly.
@@ -2786,6 +2913,75 @@ mod tests {
             harness.state(incomplete)?.received.is_empty(),
             "StageBus must refuse SubscribeStage from an actor that does not conform to StageActor (missing Unpin)"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_bus_detects_playback_from_declared_protocol_and_refuses_playback_on_static_stages() -> Result<(), Unheard>
+    {
+        // Catches `StageBus` broadcasting `StagePlayback` to static stages or failing to distinguish playback-capable
+        // stages from static stages via `SubscribesStage` / `aethereal.declared` (Bloomery ADR-0003 §2.2).
+        fn assert_playback_stage<T: Conforms<PlaybackStage>>() {}
+        assert_playback_stage::<LifecycleStage>();
+
+        let engine = Engine::new(NonZeroUsize::MIN, 1 << 16, 0, 1 << 20, 0)
+            .with_cycle::<()>()
+            .add_root::<StageBus>(&(), StageBusConfig)?
+            .add_root::<StageProbe>(&(), StageProbeConfig)?
+            .add_root::<LifecycleStage>(&(), LifecycleStageConfig)?
+            .ready();
+        let mut harness = Harness::<Bench>::bare(engine)?;
+        let bus = harness.root::<StageBus>();
+        let static_path = ActorPath::from_root(&PathSegment::new(StageProbe::NAME, &()));
+        let playable_path = ActorPath::from_root(&PathSegment::new(LifecycleStage::NAME, &()));
+        let static_project = ProjectId::new(1);
+        let playable_project = ProjectId::new(2);
+        harness.settle();
+
+        harness.tell(bus, &BindStageActor { actor: static_path.clone(), stage: static_project })?;
+        harness.tell(bus, &BindStageActor { actor: playable_path.clone(), stage: playable_project })?;
+        harness.settle();
+
+        let bus_state = harness.state(bus)?;
+        let static_state = bus_state
+            .stage_states
+            .iter()
+            .find(|entry| entry.id == StageId::Project(static_project))
+            .expect("static stage state");
+        assert!(!static_state.supports_playback, "static stage must report supports_playback = false");
+
+        let playable_state = bus_state
+            .stage_states
+            .iter()
+            .find(|entry| entry.id == StageId::Project(playable_project))
+            .expect("playable stage state");
+        assert!(playable_state.supports_playback, "playback stage must report supports_playback = true");
+
+        // ControlStageActor rejects Playback on static stages and delivers Playback on playback-capable stages.
+        let static_ask = harness.ask(
+            bus,
+            &ControlStageActor {
+                actor: static_path,
+                command: StageActorCommand::Playback(StagePlayback::StepFrames(2)),
+            },
+        )?;
+        let playable_ask = harness.ask(
+            bus,
+            &ControlStageActor {
+                actor: playable_path,
+                command: StageActorCommand::Playback(StagePlayback::StepFrames(4)),
+            },
+        )?;
+        harness.settle();
+
+        assert!(
+            matches!(harness.answer(static_ask)?, Answered::Yes(ControlStageActorReply::Unsupported(_))),
+            "Playback command on static stage must return Unsupported"
+        );
+        assert_eq!(harness.answer(playable_ask)?, Answered::Yes(ControlStageActorReply::Delivered));
+
+        let playable = harness.root::<LifecycleStage>();
+        assert_eq!(harness.state(playable)?.ticks, 4);
         Ok(())
     }
 }

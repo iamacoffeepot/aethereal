@@ -711,6 +711,7 @@ fn demo_pong_stage_state() -> aethereal_bloomery_stage::StageState {
         active: true,
         tick: 1,
         is_blank: false,
+        supports_playback: true,
     }
 }
 
@@ -730,6 +731,7 @@ fn demo_sandbox_stage_state() -> aethereal_bloomery_stage::StageState {
         active: false,
         tick: 1,
         is_blank: false,
+        supports_playback: true,
     }
 }
 
@@ -3221,6 +3223,7 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
             active: true,
             tick: 0,
             is_blank: false,
+            supports_playback: true,
         }),
     )?;
     harness.tell(bus, &StageBusCommand::RegisterRestoredStage { id: ProjectId::new(2), title: Str::empty() })?;

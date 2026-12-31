@@ -109,6 +109,7 @@ fn sample_sculpt_spec() -> ViewerSpec {
         label: Str::from_static("Ichor Sculpt"),
         matchers: vec![ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))],
         supports_probe_pin: true,
+        supports_playback: false,
         origin: ViewerOrigin::Studio,
     }
 }
@@ -119,6 +120,7 @@ fn sample_character_spec() -> ViewerSpec {
         label: Str::from_static("Ichor Character"),
         matchers: vec![ViewerMatcher::AssetBundle(AssetBundleKind::parse("character").expect("valid bundle kind"))],
         supports_probe_pin: true,
+        supports_playback: false,
         origin: ViewerOrigin::Project(ProjectId::new(1)),
     }
 }
@@ -693,7 +695,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     // (`"Pong"`, `"Pong 2"`, `"Particle Sandbox"`), or contrast/overflow regressions across all 4 themes at `1280x720`
     // and `1024x700` (Bloomery ADR-0003).
     use aethereal_bloomery_desk::AppStageNode;
-    use aethereal_bloomery_stage::{OpenStageTab, StageControl, StageInputKind, StageManifest, StageTabId};
+    use aethereal_bloomery_stage::{OpenStageTab, StageInputKind, StageManifest, StagePlayback, StageTabId};
     use aethereal_ui::{Resize, Viewport};
 
     let mut harness = program()?;
@@ -711,12 +713,14 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
             label: Str::from_static("Pong"),
             input: StageInputKind::Standalone,
             supports_probe_pin: false,
+            supports_playback: true,
         },
         StageManifest {
             actor_kind: sandbox_kind.clone(),
             label: Str::from_static("Particle Sandbox"),
             input: StageInputKind::Standalone,
             supports_probe_pin: false,
+            supports_playback: true,
         },
     ];
 
@@ -757,6 +761,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
             paused: false,
             tick: 0,
             active: true,
+            supports_playback: true,
             fault_notice: None,
         });
         viewer_snap.active_stage_tab = Some(tab_id);
@@ -774,16 +779,16 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(3)));
     assert!(harness.state(desk)?.show_app_stage_header(), "standalone stage tab must display contextual 42px header");
 
-    // 2. Toggle pause via the contextual `AppStage` header bar -> emits ControlStageTab(SetPaused(true)).
+    // 2. Toggle pause via the contextual `AppStage` header bar -> emits PlaybackStageTab(SetPaused(true)).
     click_desk_node(&mut harness, desk, DeskNode::app_stage(AppStageNode::PauseBtn))?;
     run(&mut harness, 4);
     assert!(harness.state(desk)?.active_stage_paused(), "Pause button must pause the active standalone stage tab");
     assert_eq!(
         harness.state(probe)?.actions.last(),
-        Some(&StageViewerAction::ControlStageTab {
+        Some(&StageViewerAction::PlaybackStageTab {
             pane: PaneId::PRIMARY,
             tab_id: StageTabId(3),
-            control: StageControl::SetPaused(true),
+            playback: StagePlayback::SetPaused(true),
         }),
     );
 
@@ -833,6 +838,131 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
     run(&mut harness, 4);
     assert_eq!(harness.state(desk)?.open_stage_tab_items().len(), 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::StageTab(StageTabId(1)));
+
+    Ok(())
+}
+
+#[test]
+fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() -> Result<(), Unheard> {
+    // Catches Desk rendering `Pause | Rec | +1 | +5 | +30` transport controls on static stages whose `aethereal.declared`
+    // omits `StagePlayback`, or failing layout audits when those controls are hidden (Bloomery ADR-0003 §2.2, ADR-0007 §2.4).
+    use aethereal_bloomery_desk::AppStageNode;
+    use aethereal_bloomery_stage::{OpenStageTab, StageInputKind, StageManifest, StageTabId};
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 4);
+
+    let pong_kind = KindName::new("bloomery.pong");
+    let notes_kind = KindName::new("bloomery.static_notes");
+    let viewer_snap = StageViewerSnapshot {
+        revision: 1,
+        stages: vec![
+            StageManifest {
+                actor_kind: pong_kind.clone(),
+                label: Str::from_static("Pong"),
+                input: StageInputKind::Standalone,
+                supports_probe_pin: false,
+                supports_playback: true,
+            },
+            StageManifest {
+                actor_kind: notes_kind.clone(),
+                label: Str::from_static("Notes"),
+                input: StageInputKind::Standalone,
+                supports_probe_pin: false,
+                supports_playback: false,
+            },
+        ],
+        open_stages: vec![
+            OpenStageTab {
+                tab_id: StageTabId(1),
+                pane: PaneId::PRIMARY,
+                actor_kind: pong_kind,
+                pin_name: StageTabId(1).pin_name(),
+                title: Str::from_static("Pong"),
+                summary: Str::from_static("0 - 0"),
+                actions: Vec::new(),
+                paused: false,
+                tick: 12,
+                active: false,
+                supports_playback: true,
+                fault_notice: None,
+            },
+            OpenStageTab {
+                tab_id: StageTabId(2),
+                pane: PaneId::PRIMARY,
+                actor_kind: notes_kind,
+                pin_name: StageTabId(2).pin_name(),
+                title: Str::from_static("Notes"),
+                summary: Str::empty(),
+                actions: Vec::new(),
+                paused: false,
+                tick: 0,
+                active: true,
+                supports_playback: false,
+                fault_notice: None,
+            },
+        ],
+        active_stage_tab: Some(StageTabId(2)),
+        ..StageViewerSnapshot::default()
+    };
+    harness.tell(bus, &StageViewerSync { snapshot: viewer_snap.clone() })?;
+    run(&mut harness, 6);
+
+    let playback_buttons = [
+        AppStageNode::PauseBtn,
+        AppStageNode::RecBtn,
+        AppStageNode::StepBtn,
+        AppStageNode::StepFiveBtn,
+        AppStageNode::StepThirtyBtn,
+    ];
+
+    // On the static stage tab (`supports_playback == false`), none of Pause/Rec/+1/+5/+30 appear in the inspect tree,
+    // while `Play` remains visible and all 4 themes pass layout audits cleanly.
+    assert!(!harness.state(desk)?.active_stage_supports_playback());
+    let static_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&static_report, "Static stage tab header (default)");
+    for button in playback_buttons {
+        let path = DeskNode::app_stage(button).path().format_str();
+        assert!(
+            static_report.nodes.iter().all(|node| node.path.as_str() != path.as_str()),
+            "static stage must omit playback control `{path}`"
+        );
+    }
+    let play_path = DeskNode::app_stage(AppStageNode::AppPlayBtn).path().format_str();
+    assert!(
+        static_report.nodes.iter().any(|node| node.path.as_str() == play_path.as_str()),
+        "static stage must still keep fullscreen Play button `{play_path}`"
+    );
+
+    for (width, height) in [(1280_u32, 720_u32), (1024_u32, 700_u32)] {
+        harness.tell(desk, &Resize { viewport: Viewport::window(width, height, 1.0) })?;
+        run(&mut harness, 3);
+        let report = inspect(&mut harness, desk)?;
+        assert_clean_audit(&report, &format!("Static stage tab ({width}x{height})"));
+    }
+
+    // Switching to the playback-capable `Pong` tab reveals all 5 transport controls cleanly.
+    let mut playable_snap = viewer_snap;
+    playable_snap.open_stages[0].active = true;
+    playable_snap.open_stages[1].active = false;
+    playable_snap.active_stage_tab = Some(StageTabId(1));
+    playable_snap.revision += 1;
+    harness.tell(bus, &StageViewerSync { snapshot: playable_snap })?;
+    run(&mut harness, 6);
+
+    assert!(harness.state(desk)?.active_stage_supports_playback());
+    let playable_report = inspect(&mut harness, desk)?;
+    assert_clean_audit(&playable_report, "Playable stage tab header");
+    for button in playback_buttons {
+        let path = DeskNode::app_stage(button).path().format_str();
+        assert!(
+            playable_report.nodes.iter().any(|node| node.path.as_str() == path.as_str()),
+            "playback-capable stage must render transport control `{path}`"
+        );
+    }
 
     Ok(())
 }

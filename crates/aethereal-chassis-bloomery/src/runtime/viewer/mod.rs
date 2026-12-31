@@ -40,11 +40,11 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_stage::{
     ACTIVE_STAGES, BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId,
-    ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
-    StageAction, StageActor, StageBus, StageControl, StageManifest, StageRect, StageSet, StageTabId, StageViewerAction,
-    StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge,
-    ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
-    ViewerTargetKind, read_stage_manifest,
+    PlaybackStage, ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState, SetViewerActive,
+    SetViewerRect, StageAction, StageActor, StageBus, StageControl, StageManifest, StagePlayback, StageRect, StageSet,
+    StageTabId, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
+    SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin,
+    ViewerSlotKey, ViewerSpec, ViewerTargetKind, read_stage_manifest,
 };
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{
@@ -336,7 +336,7 @@ struct WarmSlot {
 enum StandaloneStagePhase {
     Pinning,
     WaitingAttach { actor_path: ActorPath },
-    Ready { actor: ProtocolRef<StageActor>, actor_path: ActorPath },
+    Ready { actor: ProtocolRef<StageActor>, playback: Option<ProtocolRef<PlaybackStage>>, actor_path: ActorPath },
 }
 
 /// One open standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) owning its own `CorkBoard` actor instance.
@@ -354,6 +354,7 @@ struct StandaloneStageRecord {
     paused: bool,
     tick: u64,
     active: bool,
+    supports_playback: bool,
     fault_notice: Option<Str>,
 }
 
@@ -371,6 +372,7 @@ struct PendingAttach {
 #[kind(name = "bloomery.viewer_bridge.pending_stage_attach")]
 struct PendingStageAttach {
     actor: ProtocolRef<StageActor>,
+    playback: Option<ProtocolRef<PlaybackStage>>,
     path: ActorPath,
 }
 
@@ -905,6 +907,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             paused: false,
             tick: 0,
             active: true,
+            supports_playback: manifest.supports_playback,
             fault_notice: None,
         });
         self.state.set_active_stage_tab(pane, tab_id);
@@ -960,11 +963,29 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let Some(record) = self.state.get_stage_tab_mut(tab_id) else {
             return Ok(());
         };
-        if let StageControl::SetPaused(paused) = control {
-            record.paused = paused;
-        }
         if let StandaloneStagePhase::Ready { actor, .. } = &record.phase {
             turn.to(*actor).send(&control)?;
+        }
+        self.publish_snapshot(turn)
+    }
+
+    fn playback_standalone_stage_tab(
+        &mut self,
+        tab_id: StageTabId,
+        playback: StagePlayback,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(record) = self.state.get_stage_tab_mut(tab_id) else {
+            return Ok(());
+        };
+        if !record.supports_playback {
+            return Ok(());
+        }
+        if let StagePlayback::SetPaused(paused) = playback {
+            record.paused = paused;
+        }
+        if let StandaloneStagePhase::Ready { playback: Some(target), .. } = &record.phase {
+            turn.to(*target).send(&playback)?;
         }
         self.publish_snapshot(turn)
     }
@@ -982,6 +1003,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     fn handle_standalone_stage_attached(
         &mut self,
         actor: ProtocolRef<StageActor>,
+        playback: Option<ProtocolRef<PlaybackStage>>,
         actor_path: ActorPath,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -1005,7 +1027,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 .position(|item| item.path == actor_path)
                 .map(|idx| self.state.pending_stage_reports.swap_remove(idx).report);
             if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
-                record.phase = StandaloneStagePhase::Ready { actor, actor_path };
+                record.phase = StandaloneStagePhase::Ready { actor, playback, actor_path };
+                record.supports_playback = playback.is_some();
                 active_now = record.active;
                 paused_now = record.paused;
                 if let Some(report) = pending_report {
@@ -1014,12 +1037,14 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             turn.to(actor).send(&StageControl::SetActive(active_now))?;
             if paused_now {
-                turn.to(actor).send(&StageControl::SetPaused(true))?;
+                if let Some(target) = playback {
+                    turn.to(target).send(&StagePlayback::SetPaused(true))?;
+                }
             }
             self.publish_snapshot(turn)?;
         } else {
             self.state.pending_stage_attaches.retain(|item| item.path != actor_path);
-            self.state.pending_stage_attaches.push(PendingStageAttach { actor, path: actor_path });
+            self.state.pending_stage_attaches.push(PendingStageAttach { actor, playback, path: actor_path });
         }
         Ok(())
     }
@@ -1129,6 +1154,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             StageViewerAction::ControlStageTab { pane: _, tab_id, control } => {
                 self.control_standalone_stage_tab(tab_id, control, turn)?;
+            }
+            StageViewerAction::PlaybackStageTab { pane: _, tab_id, playback } => {
+                self.playback_standalone_stage_tab(tab_id, playback, turn)?;
             }
             StageViewerAction::RegisterSpecs { specs } => {
                 self.state.registry.register_all(specs);
@@ -1261,6 +1289,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 paused: rec.paused,
                 tick: rec.tick,
                 active: rec.active,
+                supports_playback: rec.supports_playback,
                 fault_notice: rec.fault_notice.clone(),
             })
             .collect();
@@ -1508,7 +1537,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 self.state.pending_attaches.retain(|item| item.path != path);
                 Ok(())
             }
-            StageViewerEvent::StageAttached { actor, path } => self.handle_standalone_stage_attached(actor, path, turn),
+            StageViewerEvent::StageAttached { actor, playback, path } => {
+                self.handle_standalone_stage_attached(actor, playback, path, turn)
+            }
             StageViewerEvent::StageStateReported { path, report } => {
                 self.handle_standalone_stage_reported(path, report, turn)
             }
@@ -1854,7 +1885,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         .pending_stage_attaches
                         .iter()
                         .position(|item| item.path == actor_path)
-                        .map(|idx| self.state.pending_stage_attaches.swap_remove(idx).actor);
+                        .map(|idx| self.state.pending_stage_attaches.swap_remove(idx));
                     let pre_report = self
                         .state
                         .pending_stage_reports
@@ -1866,17 +1897,24 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         if let Some(report) = pre_report {
                             Self::apply_stage_report_to_record(record, &report);
                         }
-                        if let Some(actor) = pre_attached {
-                            record.phase = StandaloneStagePhase::Ready { actor, actor_path };
-                            notify_ready = Some((actor, record.active, record.paused));
+                        if let Some(attached) = pre_attached {
+                            record.supports_playback = attached.playback.is_some();
+                            record.phase = StandaloneStagePhase::Ready {
+                                actor: attached.actor,
+                                playback: attached.playback,
+                                actor_path,
+                            };
+                            notify_ready = Some((attached.actor, attached.playback, record.active, record.paused));
                         } else if matches!(record.phase, StandaloneStagePhase::Pinning) {
                             record.phase = StandaloneStagePhase::WaitingAttach { actor_path };
                         }
                     }
-                    if let Some((actor, active, paused)) = notify_ready {
+                    if let Some((actor, playback, active, paused)) = notify_ready {
                         turn.to(actor).send(&StageControl::SetActive(active))?;
                         if paused {
-                            turn.to(actor).send(&StageControl::SetPaused(true))?;
+                            if let Some(target) = playback {
+                                turn.to(target).send(&StagePlayback::SetPaused(true))?;
+                            }
                         }
                     }
                     self.publish_snapshot(turn)

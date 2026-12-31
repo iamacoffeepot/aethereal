@@ -18,8 +18,6 @@ const VALID_STAGE_METHODS: &[&str] = &[
     "stage_state",
     "on_active",
     "on_theme",
-    "on_paused",
-    "on_step",
     "on_action",
     "on_open",
     "on_viewer_active",

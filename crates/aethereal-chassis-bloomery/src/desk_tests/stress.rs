@@ -539,6 +539,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
             active: idx == 0,
             tick: u64::from(idx) * 100,
             is_blank: false,
+            supports_playback: true,
         });
     }
     let mut workers = Vec::with_capacity(30);
@@ -763,6 +764,7 @@ fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() ->
             active: idx == 0,
             tick: 0,
             is_blank: false,
+            supports_playback: true,
         });
     }
     for idx in 1..=26_u64 {
@@ -809,6 +811,7 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
                 active: true,
                 tick: 1,
                 is_blank: false,
+                supports_playback: true,
             },
         ],
         ..StageHubSnapshot::default()
@@ -880,6 +883,7 @@ fn sample_pr3_workbench_snapshot() -> aethereal_bloomery_stage::StageHubSnapshot
                 active: true,
                 tick: 1,
                 is_blank: false,
+                supports_playback: true,
             },
         ],
         agents: vec![

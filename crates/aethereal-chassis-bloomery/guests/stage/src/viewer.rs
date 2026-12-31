@@ -6,7 +6,9 @@
 //! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
 //! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
 
-use crate::{PublishStageState, StageAction, StageActor, StageControl, StageManifest, StageRect};
+use crate::{
+    PlaybackStage, PublishStageState, StageAction, StageActor, StageControl, StageManifest, StagePlayback, StageRect,
+};
 use aethereal_actor::{Bytes, ProtocolRef, protocol};
 use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
 use aethereal_bloomery_tree::TreePath;
@@ -328,6 +330,7 @@ pub struct ViewerSpec {
     pub label: Str,
     pub matchers: Vec<ViewerMatcher>,
     pub supports_probe_pin: bool,
+    pub supports_playback: bool,
     pub origin: ViewerOrigin,
 }
 
@@ -559,6 +562,8 @@ pub struct OpenStageTab {
     pub paused: bool,
     pub tick: u64,
     pub active: bool,
+    /// Whether this stage declares handling [`StagePlayback`] in `aethereal.declared` (Bloomery ADR-0003 §2.2).
+    pub supports_playback: bool,
     pub fault_notice: Option<Str>,
 }
 
@@ -629,8 +634,10 @@ pub enum StageViewerAction {
     SelectStageTab { pane: PaneId, tab_id: StageTabId },
     /// Closes an open standalone stage tab in `pane`, unpinning its actor instance immediately.
     CloseStageTab { pane: PaneId, tab_id: StageTabId },
-    /// Forwards a [`StageControl`] command (`SetPaused`, `StepFrames`, `TriggerAction`) to one standalone stage tab.
+    /// Forwards a universal [`StageControl`] command (`TriggerAction`) to one standalone stage tab.
     ControlStageTab { pane: PaneId, tab_id: StageTabId, control: StageControl },
+    /// Forwards an opt-in [`StagePlayback`] command (`SetPaused`, `StepFrames`) to one playback-capable stage tab.
+    PlaybackStageTab { pane: PaneId, tab_id: StageTabId, playback: StagePlayback },
     /// Registers or refreshes viewer specs from a manifest or bundle (host/test action).
     RegisterSpecs { specs: Vec<ViewerSpec> },
 }
@@ -651,7 +658,7 @@ pub enum StageViewerEvent {
     /// A previously attached viewer actor ended.
     Detached { path: ActorPath },
     /// An unbound standalone [`StageActor`] subscribed to [`StageBus`](crate::StageBus) via `SubscribeStage`.
-    StageAttached { actor: ProtocolRef<StageActor>, path: ActorPath },
+    StageAttached { actor: ProtocolRef<StageActor>, playback: Option<ProtocolRef<PlaybackStage>>, path: ActorPath },
     /// An unbound standalone [`StageActor`] reported updated live state via [`PublishStageState`].
     StageStateReported { path: ActorPath, report: PublishStageState },
     /// A previously attached standalone [`StageActor`] ended.

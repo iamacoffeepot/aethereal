@@ -2122,6 +2122,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
             active: true,
             tick: 1,
             is_blank: false,
+            supports_playback: true,
         }),
     )?;
     harness.settle();
