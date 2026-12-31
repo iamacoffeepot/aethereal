@@ -9,12 +9,23 @@ use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_process::ExitStatus;
 use aethereal_store::Binary;
-use aethereal_tools::{Caller, ToolSheet};
+use aethereal_tools::{Caller, Done, ToolSheet, ToolSpec};
 
 /// Asks `Engines`, at `path::<Engines>(())`, for every engine linked that has said `Hello`, answered with an
 /// [`EngineList`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.link.list_engines")]
+#[tool(
+    output = EngineList,
+    doc = "Lists the engines linked to this hub and those that last ended. Each linked engine is listed with \
+           its id, name, count of tools, link revision, optional build, and origin, the binary and hash it was \
+           spawned from or `External` for \
+           one started by hand. Also lists the last engines the hub spawned that have ended (at most \
+           `most_exited`, 8 unless set), each with its binary, exit status, and its stderr: its first 1 KiB \
+           and its last 512 bytes, cut at lines, with a line saying how many lines and bytes were left out \
+           between them, and every line past 200 characters cut with `…`. A session is shown only the engines \
+           it started or was granted access to.",
+)]
 pub struct ListEngines;
 
 /// Every engine linked that has said `Hello`, in the order of their ids, and the last engines the hub spawned that
@@ -116,8 +127,14 @@ pub enum EngineAccess {
 
 /// Grants `session` access to the trusted engine linked as `engine`, answered with [`EngineGranted`] at once
 /// (ADR-0057).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.link.grant_engine")]
+#[tool(
+    output = Done,
+    doc = "Grants a session access to a trusted engine's tools (`describe_engine`, `call_tool`, and \
+           `place_modules`, not `terminate_engine`) until revoked or the engine ends. Owner-only; refused if \
+           the engine is not linked or is untrusted.",
+)]
 pub struct GrantEngine {
     /// The engine to grant access to, by its id.
     #[flag(position)]
@@ -129,8 +146,13 @@ pub struct GrantEngine {
 
 /// Revokes `session`'s grant to the trusted engine linked as `engine`, answered with [`EngineGranted`] at once
 /// (ADR-0057).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.link.revoke_engine")]
+#[tool(
+    output = Done,
+    doc = "Revokes a session's granted access to a trusted engine. Owner-only; refused if the engine is not \
+           linked or is untrusted.",
+)]
 pub struct RevokeEngine {
     /// The engine to revoke access to, by its id.
     #[flag(position)]

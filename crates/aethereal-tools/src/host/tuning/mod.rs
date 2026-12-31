@@ -6,7 +6,7 @@ mod overlay;
 mod tests;
 
 use crate::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};
-use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
+use crate::{Called, Tool, ToolSheet, ToolSpec, Tooling, tools};
 use aethereal_actor::{
     Actor, ActorRef, Answered, Anywhere, ChildOf, Depends, Each, Fault, Held, PathTo, ProtocolRef, ReadTuning, Reply,
     Rooted, Tunable, Tune, Tuned, Tunes, Tuning, Turn, actor, path,
@@ -14,7 +14,7 @@ use aethereal_actor::{
 use aethereal_data::config::Settings;
 use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Json, JsonError, Kind, KindName, Plain,
-    Reader, Schema, SchemaNodes, Shape, Str, Writer, from_bytes, from_json, json_schema, text, to_bytes, to_json,
+    Reader, Schema, SchemaNodes, Shape, Str, Writer, from_json, json_schema, text, to_bytes, to_json,
 };
 use core::marker::PhantomData;
 use overlay::{Unlaid, named, overlay, picked};
@@ -82,21 +82,21 @@ tunables! {
     (A B C D E F G H)
 }
 
-/// What the tool keeps for a read of a root's tuning: the call it is for, and the root's place in the list, with
-/// the fields to set when the read is the first half of a `tune`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// What the tool keeps for a read of a root's tuning: the root's place in the list, and the number of the
+/// `list_tuning` it is for, or the `tune` it is the first half of, with the fields to set.
+#[derive(Bound)]
 #[kind(name = "aether.tuning.reading")]
 pub enum Reading {
     Listing { call: u64, at: u32 },
-    Tuning { call: u64, at: u32, values: Json },
+    Tuning { held: Held<Called>, at: u32, values: Json },
 }
 
-/// What the tool keeps for a tuning sent whole: the call it is for, the root's place in the list, and the names of
+/// What the tool keeps for a tuning sent whole: the `tune` it is for, the root's place in the list, and the names of
 /// the fields the `tune` set, which it answers.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Bound)]
 #[kind(name = "aether.tuning.setting")]
 pub struct Setting {
-    call: u64,
+    held: Held<Called>,
     at: u32,
     names: Vec<Str>,
 }
@@ -106,28 +106,19 @@ pub struct Setting {
 #[kind(name = "aether.tuning.tuning_tool_config")]
 pub struct TuningToolConfig;
 
-/// A call not yet answered.
+/// A `list_tuning` not yet answered, waiting on `left` reads, with the tuning of each root read so far by its place in
+/// the list.
 #[derive(Bound)]
-enum Pending {
-    /// A `list_tuning`, waiting on `left` reads, with the tuning of each root read so far by its place in the list.
-    Listing { held: Held<Called>, read: BTreeMap<u32, ActorTuning>, left: u32 },
-    /// A `tune`, waiting on its read or its tuning sent.
-    Tuning { held: Held<Called> },
+struct Listing {
+    held: Held<Called>,
+    read: BTreeMap<u32, ActorTuning>,
+    left: u32,
 }
 
-impl Pending {
-    /// The call it answers.
-    fn into_held(self) -> Held<Called> {
-        match self {
-            Self::Listing { held, .. } | Self::Tuning { held } => held,
-        }
-    }
-}
-
-/// The calls the tool holds, by number, and the number of the next.
+/// Each `list_tuning` the tool holds, by number, and the number of the next.
 #[derive(Bound)]
 struct Calls {
-    pending: BTreeMap<u64, Pending>,
+    listings: BTreeMap<u64, Listing>,
     next: u64,
 }
 
@@ -165,65 +156,51 @@ where
     }
 }
 
+#[tools(flagged, async)]
 #[actor(parent = Anywhere, depends(L))]
 impl<L: TunableList> TuningTool<L> {
     fn begin(_: TuningToolConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: Calls { pending: BTreeMap::new(), next: 0 }, list: PhantomData })
+        Ok(Self { calls: Calls { listings: BTreeMap::new(), next: 0 }, list: PhantomData })
     }
 
-    /// Reads each root's tuning for `list_tuning`, or the one root's for `tune`, and holds the call.
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let number = self.calls.next;
-        let input = turn.read(&call.input);
-        let mut budget = Budget::new(INPUT_BYTES);
-        let (pending, later) = match call.tool.as_str() {
-            <ListTuning as ToolSpec>::NAME => {
-                let Ok(ListTuning) = from_bytes::<ListTuning>(input, &mut budget) else {
-                    return Ok(refused(text!("that is not what `{}` takes", <ListTuning as ToolSpec>::NAME)));
-                };
-                let mut left = 0;
-                for (at, place) in (0..L::listed().len()).zip(0..) {
-                    let Some(tuned) = L::found(turn, at) else {
-                        continue;
-                    };
-                    turn.to(tuned).ask(&ReadTuning, &Reading::Listing { call: number, at: place })?;
-                    left += 1;
-                }
-                if left == 0 {
-                    let called = Called::output(turn, to_bytes(&TuningList { actors: Vec::new() })?);
-                    return Ok(Reply::Now(called));
-                }
-                let (held, later) = turn.hold();
-                (Pending::Listing { held, read: BTreeMap::new(), left }, later)
-            }
-            <TuneFields as ToolSpec>::NAME => {
-                let Ok(TuneFields { actor, values }) = from_bytes::<TuneFields>(input, &mut budget) else {
-                    return Ok(refused(text!("that is not what `{}` takes", <TuneFields as ToolSpec>::NAME)));
-                };
-                let listed = L::listed();
-                let Some(at) = listed.iter().position(|listed| listed.actor == actor) else {
-                    let named: Vec<&str> = listed.iter().map(|listed| listed.actor.as_str()).collect();
-                    return Ok(refused(text!("no root at `{actor}` is tuned here; these are: {}", named.join(", "))));
-                };
-                let Some(tuned) = L::found(turn, at) else {
-                    return Ok(refused(text!("`{actor}` is not live")));
-                };
-                let place = u32::try_from(at).unwrap_or(u32::MAX);
-                turn.to(tuned).ask(&ReadTuning, &Reading::Tuning { call: number, at: place, values })?;
-                let (held, later) = turn.hold();
-                (Pending::Tuning { held }, later)
-            }
-            _ => {
-                return Ok(refused(text!(
-                    "this worker serves {} and {}",
-                    <ListTuning as ToolSpec>::NAME,
-                    <TuneFields as ToolSpec>::NAME
-                )));
-            }
-        };
-        self.calls.pending.insert(number, pending);
+    /// Reads each root's tuning, and holds the call until every one has answered.
+    #[tool(spec, json, input_bytes = INPUT_BYTES)]
+    fn list_tuning(&mut self, _: ListTuning, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let call = self.calls.next;
+        let mut left = 0;
+        for (at, place) in (0..L::listed().len()).zip(0..) {
+            let Some(tuned) = L::found(turn, at) else {
+                continue;
+            };
+            turn.to(tuned).ask(&ReadTuning, &Reading::Listing { call, at: place })?;
+            left += 1;
+        }
+        if left == 0 {
+            let called = Called::output(turn, to_bytes(&TuningList { actors: Vec::new() })?);
+            return Ok(Reply::Now(called));
+        }
+        let (held, later) = turn.hold();
+        self.calls.listings.insert(call, Listing { held, read: BTreeMap::new(), left });
         self.calls.next += 1;
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Reads the root's tuning, to lay the fields given over.
+    #[tool(spec, input_bytes = INPUT_BYTES)]
+    fn tune(tune: TuneFields, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let TuneFields { actor, values } = tune;
+        let listed = L::listed();
+        let Some(at) = listed.iter().position(|listed| listed.actor == actor) else {
+            let named: Vec<&str> = listed.iter().map(|listed| listed.actor.as_str()).collect();
+            return Ok(refused(text!("no root at `{actor}` is tuned here; these are: {}", named.join(", "))));
+        };
+        let Some(tuned) = L::found(turn, at) else {
+            return Ok(refused(text!("`{actor}` is not live")));
+        };
+        let (held, later) = turn.hold();
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        turn.to(tuned).ask(&ReadTuning, &Reading::Tuning { held, at, values })?;
 
         Ok(Reply::Later(later))
     }
@@ -237,7 +214,7 @@ impl<L: TunableList> TuningTool<L> {
     ) -> Result<(), Fault> {
         match reading {
             Reading::Listing { call, at } => self.listing(call, at, answered, turn),
-            Reading::Tuning { call, at, values } => self.tuning(call, at, answered, &values, turn),
+            Reading::Tuning { held, at, values } => tuning::<L>(held, at, answered, &values, turn),
         }
     }
 
@@ -245,12 +222,9 @@ impl<L: TunableList> TuningTool<L> {
     #[answer]
     fn sent(
         &mut self,
-        (answered, Setting { call, at, names }): (Answered<Tuned>, Setting),
+        (answered, Setting { held, at, names }): (Answered<Tuned>, Setting),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(pending) = self.calls.pending.remove(&call) else {
-            return Ok(());
-        };
         let called = match answered {
             Answered::Yes(Tuned::Tuned(tuning)) => match set::<L>(at, turn.read(&tuning.bytes), &names) {
                 Ok(set) => Called::output(turn, to_bytes(&set)?),
@@ -260,25 +234,23 @@ impl<L: TunableList> TuningTool<L> {
             Answered::Yes(Tuned::Unread) => Called::Refused(text!("the actor did not read the tuning as its")),
             Answered::No(why) => Called::Refused(text!("the actor did not answer: {why:?}")),
         };
-        turn.answer(pending.into_held(), &called)?;
+        turn.answer(held, &called)?;
 
         Ok(())
     }
 }
 
 impl<L: TunableList> Tool for TuningTool<L> {
+    /// `list_tuning` says which roots are listed, which only `L` knows.
     fn sheets() -> Vec<ToolSheet> {
         let roots = L::listed();
         let named: Vec<&str> = roots.iter().map(|listed| listed.actor.as_str()).collect();
-        let listed = named.join(", ");
+        let mut sheets = Self::tool_sheets();
+        for sheet in sheets.iter_mut().filter(|sheet| sheet.name == <ListTuning as ToolSpec>::NAME) {
+            sheet.description = text!("{} The roots tuned here: {}.", ListTuning::DOC, named.join(", "));
+        }
 
-        vec![
-            ToolSheet::json_spec_with_doc::<ListTuning>(text!(
-                "{} The roots tuned here: {listed}.",
-                <ListTuning as ToolSpec>::DOC
-            )),
-            ToolSheet::of_spec::<TuneFields>(),
-        ]
+        sheets
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
@@ -295,7 +267,7 @@ impl<L: TunableList> TuningTool<L> {
         answered: Answered<Tuning>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(Pending::Listing { read, left, .. }) = self.calls.pending.get_mut(&call) else {
+        let Some(Listing { read, left, .. }) = self.calls.listings.get_mut(&call) else {
             return Ok(());
         };
         // A root that did not answer, or answered what is not its tuning, is left out of the list.
@@ -308,7 +280,7 @@ impl<L: TunableList> TuningTool<L> {
         if *left > 0 {
             return Ok(());
         }
-        let Some(Pending::Listing { read, held, .. }) = self.calls.pending.remove(&call) else {
+        let Some(Listing { read, held, .. }) = self.calls.listings.remove(&call) else {
             return Ok(());
         };
         let list = TuningList { actors: read.into_values().collect() };
@@ -317,49 +289,44 @@ impl<L: TunableList> TuningTool<L> {
 
         Ok(())
     }
+}
 
-    /// Lays `values` over the root at `at`'s tuning, as read, and sends it back whole: the `tune` `call` is refused
-    /// when what it sets is not of the tuning's schema.
-    fn tuning(
-        &mut self,
-        call: u64,
-        at: u32,
-        answered: Answered<Tuning>,
-        values: &Json,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Answered::Yes(tuning) = answered else {
-            return self.refused(call, text!("the actor did not answer: {answered:?}"), turn);
-        };
-        let listed = L::listed();
-        let Some(listed) = listed.get(at as usize) else {
-            return Ok(());
-        };
-        let laid = laid(&listed.schema, turn.read(&tuning.bytes), values);
-        let (bytes, names) = match laid {
-            Ok(laid) => laid,
-            Err(why) => return self.refused(call, why, turn),
-        };
-        let Some(tuned) = L::found(turn, at as usize) else {
-            return self.refused(call, text!("`{}` is not live", listed.actor), turn);
-        };
-        let Ok(bytes) = turn.put(bytes) else {
-            return self.refused(call, text!("the engine had no room to hold the tuning"), turn);
-        };
-        turn.to(tuned).ask(&Tune { bytes }, &Setting { call, at, names })?;
+/// Lays `values` over the tuning of the root at `at` of `L`, as read, and sends it back whole: the `tune` `held` is
+/// refused when what it sets is not of the tuning's schema.
+fn tuning<L: TunableList>(
+    held: Held<Called>,
+    at: u32,
+    answered: Answered<Tuning>,
+    values: &Json,
+    turn: &mut Turn<'_, TuningTool<L>>,
+) -> Result<(), Fault> {
+    let Answered::Yes(tuning) = answered else {
+        return refuse(held, text!("the actor did not answer: {answered:?}"), turn);
+    };
+    let listed = L::listed();
+    let Some(listed) = listed.get(at as usize) else {
+        return Ok(());
+    };
+    let (bytes, names) = match laid(&listed.schema, turn.read(&tuning.bytes), values) {
+        Ok(laid) => laid,
+        Err(why) => return refuse(held, why, turn),
+    };
+    let Some(tuned) = L::found(turn, at as usize) else {
+        return refuse(held, text!("`{}` is not live", listed.actor), turn);
+    };
+    let Ok(bytes) = turn.put(bytes) else {
+        return refuse(held, text!("the engine had no room to hold the tuning"), turn);
+    };
+    turn.to(tuned).ask(&Tune { bytes }, &Setting { held, at, names })?;
 
-        Ok(())
-    }
+    Ok(())
+}
 
-    /// Answers the call `call` with `why`, when it is held.
-    fn refused(&mut self, call: u64, why: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(pending) = self.calls.pending.remove(&call) else {
-            return Ok(());
-        };
-        turn.answer(pending.into_held(), &Called::Refused(why))?;
+/// Answers the `tune` `held` with `why`.
+fn refuse<L: TunableList>(held: Held<Called>, why: Str, turn: &mut Turn<'_, TuningTool<L>>) -> Result<(), Fault> {
+    turn.answer(held, &Called::Refused(why))?;
 
-        Ok(())
-    }
+    Ok(())
 }
 
 /// The bytes of the tuning of `schema` whose bytes are `bytes`, with each field `values` names set to the value

@@ -2,9 +2,9 @@
 
 use super::refused;
 use crate::{Files, ListMounts, MountCapabilities, MountInfo, MountsListed};
-use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, Later, ProtocolRef, Turn, actor, path};
+use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Budget, Json, JsonError, KindName, Plain, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolInput, ToolOutput, ToolSheet, Tooling};
+use aethereal_tools::{Called, ToolInput, ToolSpec, tools};
 
 /// The most bytes writing one mount's JSON Schema may take.
 const SCHEMA_BYTES: usize = 256 * 1024;
@@ -38,6 +38,15 @@ impl MountListing {
     }
 }
 
+/// Written here, as `ListMounts` is a kind of a build without tools too.
+impl ToolSpec for ListMounts {
+    const NAME: &'static str = "list_mounts";
+    const DOC: &'static str = "Lists the mounts `read_file` and `write_file` take: each kind's name, what it allows, \
+        and the JSON Schema of its `params`.";
+    type Input = Self;
+    type Output = MountListOutput;
+}
+
 /// What the tool is made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
 #[kind(name = "aether.files.list_mounts_tool_config")]
@@ -56,18 +65,19 @@ pub struct Listing {
     held: Held<Called>,
 }
 
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Files))]
 impl ListMountsTool {
     fn begin(_: ListMountsToolConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, _: Call, turn: &mut Turn<'_, Self>) -> Result<Later<Called>, Fault> {
+    #[tool(spec)]
+    fn list_mounts(list: ListMounts, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let (held, later) = turn.hold();
-        turn.to(path::<Files>(())).ask(&ListMounts, &Listing { held })?;
+        turn.to(path::<Files>(())).ask(&list, &Listing { held })?;
 
-        Ok(later)
+        Ok(Reply::Later(later))
     }
 
     #[answer]
@@ -83,23 +93,6 @@ impl ListMountsTool {
         turn.answer(held, &called)?;
 
         Ok(())
-    }
-}
-
-impl Tool for ListMountsTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::json::<ListMounts>(
-            text!("list_mounts"),
-            text!(
-                "Lists the mounts `read_file` and `write_file` take: each kind's name, what it allows, and the JSON \
-                 Schema of its `params`."
-            ),
-            MountListOutput::output(),
-        )]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
     }
 }
 

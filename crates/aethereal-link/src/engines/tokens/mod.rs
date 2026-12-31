@@ -9,14 +9,19 @@ use aethereal_actor::{ActorRef, Held, Time};
 use aethereal_data::Digest;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_store::Binary;
-use aethereal_tools::Caller;
+use aethereal_tools::{Caller, ToolSpec};
 use core::time::Duration;
 use std::collections::BTreeMap;
 
 /// What the agent asks of the hub's `mint_token`: a token for an engine it starts itself. It names no one, as who
 /// asked is the tool's caller, which [`MintFor`] carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.link.mint_token")]
+#[tool(
+    output = Minted,
+    doc = "Mints a token for an engine started outside the hub. It answers the arguments to start it with. \
+           The token links one engine once, and expires if it goes unused.",
+)]
 pub struct MintToken;
 
 /// Asks `Engines`, at `path::<Engines>(())`, for a token for an engine started outside the hub, for `by`: answered

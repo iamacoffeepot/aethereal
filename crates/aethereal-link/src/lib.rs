@@ -104,7 +104,7 @@ pub use tickets::{
 pub use token::Token;
 #[cfg(feature = "tools")]
 pub use tools::{
-    Asking, DescribeTools, DescribedTools, EngineAnswer, EngineCall, EngineDescription, EngineTools, EngineToolsConfig,
-    JsonSheet, PlacedModules, SpawnedEngine, ToolSummary, ToolsShown,
+    DescribeTools, DescribedTools, EngineAnswer, EngineAnswered, EngineCall, EngineDescription, EngineTools,
+    EngineToolsConfig, JsonSheet, PlacedModules, SpawnedEngine, ToolSummary, ToolsShown,
 };
 pub use trust::Trust;

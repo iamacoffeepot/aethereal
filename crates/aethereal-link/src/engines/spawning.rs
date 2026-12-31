@@ -10,7 +10,7 @@ use aethereal_data::{ActorId, Bound, Plain, Str};
 use aethereal_process::{ExitStatus, Exited, Stop};
 use aethereal_store::Binary;
 use aethereal_tcp::Shut;
-use aethereal_tools::Caller;
+use aethereal_tools::{Caller, Done, ToolSpec};
 use core::mem;
 
 /// What the agent asks of the hub's `spawn_engine`: an engine from the store, `binary`, started with `args`, then the
@@ -54,8 +54,14 @@ pub enum Spawn {
 
 /// Asks `Engines`, at `path::<Engines>(())`, to terminate the engine linked as `engine`, answered [`Terminated`] at
 /// once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.link.terminate_engine")]
+#[tool(
+    output = Done,
+    doc = "Terminates an engine. A spawned engine's process is stopped, and an engine started by hand has \
+           its link shut, so it ends. Refused if no engine of that id is linked, or when a session did not start \
+           it.",
+)]
 pub struct TerminateEngine {
     /// The engine to terminate, by its id.
     #[flag(position)]
