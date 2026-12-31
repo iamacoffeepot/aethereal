@@ -65,8 +65,6 @@ impl Desk {
             self.enter_direct_mode(turn)?;
         }
         self.set_active_lens(StageLens::Empty, turn)?;
-        let _ = self.open_review.close();
-        self.refresh_review_view_cache();
         let min_project = self.next_fresh_project_id();
         self.drawer_cache.colony.pending_new_project_rename = Some(min_project);
         self.send_stage_command(&StageBusCommand::CreateBlankStageAt { title: Str::empty(), min_project }, turn)?;

@@ -22,8 +22,8 @@ use aethereal_bloomery_desk::styles::STAGE_LENS_STRIP_HEIGHT_PIXELS;
 use aethereal_bloomery_desk::{
     ActiveAgent, AgentColonyMeta, AgentLifecycleState, AgentPersistence, AgentToolSpec, AttentionLevel, ChatPaneNode,
     ChatPatchRef, CodeSourceState, CodeStageNode, ColonyCommand, ColonyNodeId, CompactionThreshold, ComposerNode,
-    DeskNode, DrawerTab, EphemeralAutoArchive, IdleCacheTtl, InboxStageNode, LensStripNode, MoveOutcome,
-    ProjectsSidebarNode, QueuePaneNode, RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
+    DeskNode, DrawerTab, EphemeralAutoArchive, IdleCacheTtl, InboxPaneNode, InboxStageNode, LensStripNode, MoveOutcome,
+    ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens, TitlebarNode,
 };
 use aethereal_bloomery_stage::{
     AgentId, CostSummary, HeadRef, MergeStatus, ProjectId, QueuedPatch, StageAgentPhase, StageAgentRole,
@@ -516,9 +516,9 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
         let state = harness.state(desk)?;
         assert_eq!(state.drawer_tab, DrawerTab::Queue);
         assert_eq!(state.inbox_unread_count(), 2);
-        assert!(state.ui.laid(&DeskNode::queue(QueuePaneNode::InboxOpenStageBtn).path()).is_some());
+        assert!(state.ui.laid(&DeskNode::inbox(InboxPaneNode::InboxOpenStageBtn).path()).is_some());
     }
-    click_desk_node(&mut harness, desk, DeskNode::queue(QueuePaneNode::InboxOpenStageBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::inbox(InboxPaneNode::InboxOpenStageBtn))?;
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Inbox);
     assert!(harness.state(desk)?.ui.laid(&DeskNode::InboxStage(InboxStageNode::InboxStageSurface).path()).is_some());
 
@@ -531,7 +531,7 @@ fn right_panel_inbox_back_bar_hierarchy_trail_code_source_slash_tools_and_four_t
     assert_ne!(harness.state(desk)?.active_lens(), StageLens::Inbox);
 
     // 2. Click Inbox alert -> jumps to ShaderLeaf's Chat with single quiet `<- Back to Inbox` return bar.
-    let alert_row_btn = DeskNode::queue(QueuePaneNode::InboxAlertsList)
+    let alert_row_btn = DeskNode::inbox(InboxPaneNode::InboxAlertsList)
         .path()
         .child(Segment::Item(ItemKey::new(alert_id)))
         .child(Segment::Place(0))

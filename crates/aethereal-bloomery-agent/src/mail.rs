@@ -105,6 +105,12 @@ impl DataLink {
         Self { kind_key: K::KEY, blob, label, patch: None }
     }
 
+    /// Whether this link targets an ADR-0063 artifact of kind `K`.
+    #[must_use]
+    pub fn is_kind<K: Kind>(&self) -> bool {
+        self.kind_key == K::KEY
+    }
+
     /// Constructs a typed data link from an explicit [`KindKey`] and `blob`.
     #[must_use]
     pub const fn from_key(kind_key: KindKey, blob: Ref<Blob>, label: Str) -> Self {

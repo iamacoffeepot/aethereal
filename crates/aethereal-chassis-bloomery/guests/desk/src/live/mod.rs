@@ -19,7 +19,9 @@ use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
 use aethereal_bloomery_journal::{Journal, Listen, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
-use aethereal_bloomery_stage::{AgentId, StageBus, StageBusCommand, StageRect, SubscribeObserver};
+use aethereal_bloomery_stage::{
+    AgentId, StageBus, StageBusCommand, StageRect, SubscribeColonyDirectives, SubscribeObserver,
+};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
 use aethereal_data::{Plain, Str, to_bytes};
@@ -109,8 +111,6 @@ pub enum DeskArtifactRead {
     File { path: Str, branch: Str, target_line: Option<u32> },
     /// Walking a Merkle [`Tree`] path segment-by-segment to open a project search match before indexing finishes.
     ResolveFilePath { full_path: Str, remaining: Str, branch: Str, target_line: Option<u32> },
-    /// Reading a selected patch's Domain Review Card PNG/JPEG [`Blob`](aethereal_bloomery_journal::Blob) artifact.
-    ReviewImage { digest: aethereal_data::Digest },
 }
 
 /// Where [`DeskLink`]'s sequential journal-append lane stands.
@@ -226,6 +226,7 @@ impl Desk {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Tools>(())).send(&SubscribeTools)?;
         turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeColonyDirectives)?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetStageRect(initial_stage_rect))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetPaused(false))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetThemeDark(theme_dark))?;

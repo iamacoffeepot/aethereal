@@ -2,6 +2,7 @@
 
 use super::super::queue::resolve_stage_pin_layer;
 use super::super::release::{ACTIVE_REACTORS, DEPLOYED_SOURCE, RELEASE_HEAD, Release};
+use aethereal_bloomery_agent::ACTIVE_AGENTS;
 use aethereal_bloomery_build::{BuildCompleted, BuildGraph, BuildRequested};
 use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, HeadRef, ProjectId, Ref, Seq};
 use aethereal_bloomery_llm::{ToolCallInput, ToolCallSettled};
@@ -49,6 +50,24 @@ pub enum ActiveStagesHead {
 }
 
 impl ActiveStagesHead {
+    pub const fn digest(self) -> Option<Digest> {
+        match self {
+            Self::Unset => None,
+            Self::At(digest) => Some(digest),
+        }
+    }
+}
+
+/// Latest [`ACTIVE_AGENTS`] target digest observed while scanning the journal (Bloomery ADR-0005).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.active_agents_head")]
+pub enum ActiveAgentsHead {
+    #[default]
+    Unset,
+    At(Digest),
+}
+
+impl ActiveAgentsHead {
     pub const fn digest(self) -> Option<Digest> {
         match self {
             Self::Unset => None,
@@ -152,6 +171,7 @@ pub struct JournalScanState {
     pub release_head: ReleaseHead,
     pub active_reactors: ActiveReactorsHead,
     pub active_stages: ActiveStagesHead,
+    pub active_agents: ActiveAgentsHead,
     pub deployed_head: DeployedHead,
     pub deploys_by_commit: BTreeMap<Ref<Commit>, BuildDeployed>,
     pub stage_pins: BTreeMap<ProjectId, StagePinned>,
@@ -335,6 +355,8 @@ impl JournalScanState {
             self.active_reactors = ActiveReactorsHead::At(moved.to.digest());
         } else if moved.symbol == ACTIVE_STAGES.symbol() {
             self.active_stages = ActiveStagesHead::At(moved.to.digest());
+        } else if moved.symbol == ACTIVE_AGENTS.symbol() {
+            self.active_agents = ActiveAgentsHead::At(moved.to.digest());
         } else if moved.symbol == DEPLOYED_SOURCE.symbol() {
             if let Some(commit) = moved.to.typed::<Commit>() {
                 self.deployed_head = DeployedHead::At(commit);

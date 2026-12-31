@@ -4,7 +4,7 @@
 //! `AcpSessions`, or `CorkBoard`, and expands X-ray `/optimize` commands into structured offscreen UX optimization
 //! briefs.
 
-use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
+use crate::{Desk, DeskWindow, DrawerTab, QueuedMessage, StageLens};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, BuiltinViewer,
@@ -63,7 +63,6 @@ impl Desk {
     pub fn on_sandbox_stage_snapshot(&mut self, answered: Answered<StageHubSnapshot>) {
         if let Answered::Yes(snapshot) = answered {
             self.stage_hub = snapshot;
-            self.refresh_review_view_cache();
         }
     }
 
@@ -179,14 +178,6 @@ impl Desk {
                 for patch in &mut self.stage_hub.patches {
                     patch.previewing = patch.id == *id && !patch.previewing;
                 }
-                if let Some(review_id) = self.open_review.patch_id() {
-                    if let Some(patch) = self.stage_hub.patches.iter().find(|patch| patch.id == review_id) {
-                        if matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id) {
-                            self.active_lens =
-                                StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
-                        }
-                    }
-                }
             }
             StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
                 self.stage_hub.patches.retain(|patch| patch.id != *id);
@@ -202,6 +193,7 @@ impl Desk {
                 }
             }
             StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
+            StageBusCommand::Colony(_) | StageBusCommand::ColonyDirective(_) => {}
             StageBusCommand::Git(git_action) => {
                 let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
             }
@@ -335,6 +327,7 @@ impl Desk {
                 self.stage_hub.viewer.open_stages.push(OpenStageTab {
                     tab_id: next_id,
                     pane: *pane,
+                    tab_kind: aethereal_bloomery_stage::StageTabKind::Standalone,
                     actor_kind: actor_kind.clone(),
                     pin_name: next_id.pin_name(),
                     title: manifest.label,
@@ -387,6 +380,7 @@ impl Desk {
                     }
                 }
             }
+            StageViewerAction::OpenPatchStage { .. } | StageViewerAction::OpenInboxStage { .. } => {}
             StageViewerAction::RegisterSpecs { specs } => {
                 for spec in specs {
                     self.stage_hub.viewer.registered.retain(|existing| existing.actor_kind != spec.actor_kind);
@@ -512,9 +506,7 @@ impl Desk {
         self.stage_hub = stress_stage_hub_snapshot();
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
-        self.active_lens = StageLens::Review { patch_id: 101, live_preview: false };
-        self.open_review = OpenReview::Patch(101);
-        self.refresh_review_view_cache();
+        self.queue_filter = crate::items::QueueFilter::All;
         self.seed_sample_thread(now_seconds);
     }
 
@@ -523,6 +515,7 @@ impl Desk {
         self.stage_hub = stress_stage_hub_snapshot();
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
+        self.queue_filter = crate::items::QueueFilter::All;
         self.seed_sample_thread(now_seconds);
     }
 

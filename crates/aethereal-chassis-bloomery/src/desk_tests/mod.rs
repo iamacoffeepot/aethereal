@@ -22,8 +22,8 @@ use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::styles::{FILE_STAGE_HEADER_HEIGHT_PIXELS, HERO_STAMP};
 use aethereal_bloomery_desk::tool_group::ToolCall;
 use aethereal_bloomery_desk::{
-    Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FilesPaneNode, LensStripNode,
-    Placement, ProjectsSidebarNode, QueuePaneNode, ReviewStageNode, RightPanelNode, SettingsModalNode, StageLens,
+    Activity, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FilesPaneNode, InboxPaneNode,
+    InboxStageNode, LensStripNode, Placement, ProjectsSidebarNode, RightPanelNode, SettingsModalNode, StageLens,
     TitlebarNode, Visibility,
 };
 use aethereal_bloomery_llm::SessionId;
@@ -1185,75 +1185,41 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
 
     let first_patch_id = populated.stage_hub().patches[0].id;
 
-    // Click patch row -> opens Full-Stage Review Tab (`StageLens::Review { live_preview: false }`) while Queue stays calm.
+    // Click patch row -> dispatches deployed PatchStage open while Inbox drawer stays calm.
     let patch_card =
-        DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(first_patch_id)));
+        DeskNode::inbox(InboxPaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(first_patch_id)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
-    let reviewing = harness.state(desk)?;
-    assert!(reviewing.show_stage_lens_strip());
-    assert_eq!(reviewing.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
-    assert_eq!(reviewing.drawer_tab, aethereal_bloomery_desk::DrawerTab::Queue);
-    assert!(
-        reviewing.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSurface).path()).is_some(),
-        "full-stage Review surface laid out"
-    );
-    assert!(
-        reviewing.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSabiBar).path()).is_some(),
-        "disabled Cost · Attention strip laid out"
-    );
-    let strip = reviewing
+    let after_open = harness.state(desk)?;
+    assert!(after_open.show_stage_lens_strip());
+    assert_eq!(after_open.drawer_tab, aethereal_bloomery_desk::DrawerTab::Queue);
+    let strip = after_open
         .ui
         .laid(&DeskNode::LensStrip(LensStripNode::StageLensStrip).path())
         .expect("32px contextual Lens Strip laid out");
     assert_eq!((strip.rect.min.y, strip.rect.height()), (36.0, STAGE_LENS_STRIP_HEIGHT_PIXELS));
 
-    // Trigger `Preview Changes` from the Review header -> enters Live Preview mode (hiding diff overlay so live stage shows)!
-    click(&mut harness, &DeskNode::ReviewStage(ReviewStageNode::ReviewPreviewBtn).path())?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSurface).path()).is_none());
-
-    // Flip back to `Diff` via `Back to Diff` in the preview banner on Chat tab, then return to Queue!
-    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::chat(ChatPaneNode::StopPreviewBtn).path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
-
-    // Toggle project filter in Queue drawer (`Pong only` vs `All Projects`) and anchored section fold.
-    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueueFilterCurrentBtn).path())?;
+    // Toggle project filter in Inbox drawer (`Pong only` vs `All`) and anchored section fold.
+    click(&mut harness, &DeskNode::inbox(InboxPaneNode::QueueFilterCurrentBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_queue_filter_current());
-    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueueFilterAllBtn).path())?;
+    click(&mut harness, &DeskNode::inbox(InboxPaneNode::QueueFilterAllBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_queue_filter_all());
-    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueuePatchesToggle).path())?;
+    click(&mut harness, &DeskNode::inbox(InboxPaneNode::QueuePatchesToggle).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.patches_section_expanded());
-    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueuePatchesToggle).path())?;
+    click(&mut harness, &DeskNode::inbox(InboxPaneNode::QueuePatchesToggle).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.patches_section_expanded());
 
-    // Explicit Review tab close returns to the open App tab cleanly while keeping the patch in Queue.
-    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensReviewCloseBtn).path())?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::App);
-
-    // Re-open the patch and run direct `Merge` on a Clean patch: removes it from Queue and returns to the open App tab.
-    click(&mut harness, &patch_trigger)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
-    click(&mut harness, &DeskNode::ReviewStage(ReviewStageNode::ReviewMergeBtn).path())?;
-    run(&mut harness, 2);
+    // Completing the patch through StageBus removes it from Inbox cleanly without modifying composer draft.
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::CompletePatch(first_patch_id))?;
+    run(&mut harness, 3);
     let after_merge = harness.state(desk)?;
-    assert!(after_merge.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
-    assert_eq!(after_merge.active_lens(), StageLens::App);
-    assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Queue");
-    assert!(after_merge.state().draft().is_empty(), "direct clean Merge must not prefill composer");
+    assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Inbox");
+    assert!(after_merge.state().draft().is_empty(), "direct clean apply must not prefill composer");
     assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 248.0, y: 113.0, width: 664.0, height: 607.0 }));
 
     Ok(())
@@ -2073,50 +2039,22 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 1);
 
-    // 2. Switch unified Right Panel to Queue, inject a 2-file patch snapshot, open Review tab, check collapsible diff
+    // 2. Switch unified Right Panel to Inbox, inject a 2-file patch snapshot, and verify Inbox card & Open Stage.
     click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     let snapshot = sample_review_snapshot(harness.state(desk)?.stage_hub());
     harness.tell(desk, &snapshot)?;
     run(&mut harness, 2);
     let first_patch_id = harness.state(desk)?.stage_hub().patches[0].id;
-    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList)
+    let patch_card = DeskNode::inbox(InboxPaneNode::PatchesList)
         .path()
         .child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
-    let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
-    click(&mut harness, &patch_trigger)?;
+    assert!(harness.state(desk)?.ui.laid(&patch_card).is_some(), "patch card laid out in Inbox");
+    click(&mut harness, &DeskNode::inbox(InboxPaneNode::InboxOpenStageBtn).path())?;
     run(&mut harness, 2);
-
-    let reviewing = harness.state(desk)?;
-    let rows_before = reviewing.review_collapsible_rows();
-    assert!(rows_before.iter().filter(|r| r.is_file_header).count() >= 2, "patch spans multiple files");
-    let first_code_row =
-        rows_before.iter().find(|r| !r.is_file_header && r.line_number.is_some()).expect("numbered diff line").clone();
-
-    // Pin a diff line via its `+` button -> inserts `:review/<file>:L<num>:` into the composer!
-    let pin_btn = DeskNode::ReviewStage(ReviewStageNode::ReviewDiffList)
-        .path()
-        .child(Segment::Item(aethereal_ui::ItemKey::new(first_code_row.id)))
-        .child(Segment::Place(1))
-        .child(Segment::Place(0));
-    click(&mut harness, &pin_btn)?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Inbox);
+    click(&mut harness, &DeskNode::InboxStage(InboxStageNode::InboxStageCloseBtn).path())?;
     run(&mut harness, 2);
-    assert!(
-        harness.state(desk)?.state().draft().contains(":review/"),
-        "clicking + on a diff line pins :review/<file>:L<num>: into composer: {}",
-        harness.state(desk)?.state().draft(),
-    );
-
-    // Collapse first file section by clicking its header row
-    let first_header_id = rows_before.iter().find(|r| r.is_file_header).expect("file header").id;
-    let header_btn = DeskNode::ReviewStage(ReviewStageNode::ReviewDiffList)
-        .path()
-        .child(Segment::Item(aethereal_ui::ItemKey::new(first_header_id)))
-        .child(Segment::Place(0));
-    click(&mut harness, &header_btn)?;
-    run(&mut harness, 2);
-    let rows_after = harness.state(desk)?.review_collapsible_rows();
-    assert!(rows_after.len() < rows_before.len(), "collapsing file hides its diff lines");
 
     // Resize to 1280x1100 and verify Stage Well & Drawer geometry stay consistent
     harness.tell(desk, &aethereal_ui::Resize { viewport: aethereal_ui::Viewport::window(1280, 1100, 1.0) })?;
@@ -2144,9 +2082,9 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
         harness.state(desk)?.computed_stage_rect(),
         Some(StageRect {
             x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            y: 70.0,
+            y: 113.0,
             width: 1280.0 - SIDEBAR_WIDTH_PIXELS - PROJECTS_SIDEBAR_WIDTH_PIXELS,
-            height: 1100.0 - 70.0,
+            height: 1100.0 - 113.0,
         })
     );
     assert!(harness.state(desk)?.queue_pane_width_pixels() >= QUEUE_PANE_WIDTH_PIXELS);
@@ -2275,7 +2213,7 @@ fn lens_strip_renders_only_primary_stage_tab_until_instanced_tabs_open() -> Resu
     Ok(())
 }
 
-fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
+pub(super) fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
     use aethereal_bloomery_stage::{
         AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
         CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, SteeringCadence, TrajectoryPhase,
@@ -2397,43 +2335,40 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     assert_eq!(patch_items[0].override_label.as_str(), "1 override");
     assert_eq!(patch_items[0].sabi_meta.as_str(), "Cost · 1 proved");
 
-    // 2. Opening Review auto-opens the Attention audit panel because the patch contains an agent override.
-    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(77)));
+    // 2. StageBus hydrates deployed PatchStage with full Sabi Cost, Sabi Attention, and override provenance.
+    let load_patch =
+        harness.state(bus)?.build_load_patch(77).expect("StageBus builds typed LoadPatch payload for queued patch 77");
+    assert_eq!(load_patch.cost.as_ref().expect("cost summary").proved_closed_count, 1);
+    let loaded_attention = load_patch.attention.as_ref().expect("attention summary");
+    assert_eq!(loaded_attention.items.len(), 2);
+    assert!(matches!(
+        &loaded_attention.items[0].resolution,
+        aethereal_bloomery_stage::AttentionResolution::Discharged { reason }
+            if reason.as_str().contains("Capacity pre-warmed at init")
+    ));
+
+    // 3. Clicking the Inbox patch card dispatches deployed PatchStage open without bespoke Review lens.
+    let patch_card = DeskNode::inbox(InboxPaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(77)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
 
-    assert!(harness.state(desk)?.is_review_attention_open(), "overrides must auto-open Attention audit panel");
-    assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSabiOverrideBtn).path()).is_some()
-    );
-    assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewAttentionPanel).path()).is_some()
-    );
-
-    let attention_rows = harness.state(desk)?.review_attention_rows();
-    assert_eq!(attention_rows.len(), 2);
-    assert!(attention_rows[0].override_reason.as_str().contains("Capacity pre-warmed at init"));
-
-    // 3. Clicking Helpful on row 0 records RealCatch through StageBus and updates the authoritative snapshot.
-    let row0 = DeskNode::ReviewStage(ReviewStageNode::ReviewAttentionList).path().child(Segment::Item(ItemKey::new(0)));
-    let helpful_btn = row0.child(Segment::Place(4)).child(Segment::Place(0));
-    click(&mut harness, &helpful_btn)?;
+    // 4. Recording an Attention verdict (Helpful -> RealCatch) through StageBus updates the authoritative snapshot.
+    harness.tell(
+        bus,
+        &aethereal_bloomery_stage::StageBusCommand::RecordAttentionVerdict {
+            patch_id: 77,
+            frame_id: aethereal_bloomery_stage::AttentionFrameId::from_external("alloc:pong::trail::step_trail"),
+            fingerprint: Str::from_static("fp-override-1"),
+            verdict: AttentionVerdict::RealCatch,
+        },
+    )?;
     run(&mut harness, 3);
     assert_eq!(
         harness.state(desk)?.stage_hub().patches[0].attention.items[0].verdict,
         AttentionVerdict::RealCatch,
         "Helpful verdict must round-trip through StageBus",
     );
-
-    // 4. Clicking Cost toggles to the Cost Ledger panel with verified MIR proof rows.
-    click(&mut harness, &DeskNode::ReviewStage(ReviewStageNode::ReviewSabiCostBtn).path())?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.is_review_cost_open());
-    assert!(!harness.state(desk)?.is_review_attention_open());
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewCostPanel).path()).is_some());
-    assert_eq!(harness.state(desk)?.review_cost_rows().len(), 1);
-    assert_eq!(harness.state(desk)?.review_cost_rows()[0].tier_label.as_str(), "MIR Proof");
 
     // 5. Settings -> Agents Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
     click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
@@ -2455,7 +2390,7 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     Ok(())
 }
 
-fn sample_stage_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
+pub(super) fn sample_stage_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
     use aethereal_bloomery_stage::{
         AgentId, HeadRef, ProjectId, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope,
         StageAgentSummary, StageThoughtLevel,

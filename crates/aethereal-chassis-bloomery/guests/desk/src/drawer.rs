@@ -2,17 +2,15 @@
 
 use crate::Desk;
 use crate::desk_state::{FilesPanelMode, OpenFile, OpenFileTab, OpenFileTabId};
+use crate::inbox::{patch_diff_totals, queue_patch_domain_badge};
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntry, FileLineItem, FileLinkRow, FileSearchMatchItem, FileTreeRow, OpenFileTabItem,
     PatchItem, ProjectSearchResultRow, QueueFilter, StageLens, format_search_file_path, stage_display_name,
 };
-use crate::review::queue_patch_domain_badge;
-use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
+use crate::sabi_view::{override_count_label, queue_patch_sabi_meta};
 use crate::{DeskNode, FileStageNode, FilesPaneNode};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
-use aethereal_bloomery_desk_ui::review;
-use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerPhase};
@@ -22,6 +20,7 @@ use aethereal_bloomery_views::LinkStatus;
 use aethereal_data::{Str, text};
 use aethereal_lattice::controls::{SegmentItem, SegmentItems};
 use aethereal_render::text::Colour;
+
 use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 use std::collections::BTreeMap;
@@ -484,26 +483,6 @@ impl Desk {
             line.active_match = true;
         }
         self.drawer_cache.file_search_matches = found;
-    }
-
-    /// Recomputes cached Review-tab summary Markdown blocks, Sabi Attention Markdown rows, and collapsible diff rows
-    /// whenever the active patch, collapsed file set, or stage hub snapshot changes.
-    pub fn refresh_review_view_cache(&mut self) {
-        let md = self.open_review_patch().map_or_else(Str::empty, build_review_summary_markdown);
-        self.drawer_cache.review_markdown_blocks = if md.is_empty() {
-            Blocks::default()
-        } else {
-            Document::new(md.as_str()).blocks()
-        };
-        self.drawer_cache.review_attention_rows = self.open_review_patch().map_or_else(Vec::new, build_attention_rows);
-        self.drawer_cache.review_collapsible_rows = self.open_review_patch().map_or_else(Vec::new, |patch| {
-            review::build_collapsible_diff_rows_with_loaded(
-                patch,
-                &self.collapsed_review_files,
-                &self.drawer_cache.review_file_diffs.files,
-            )
-        });
-        self.refresh_review_domain_cache();
     }
 
     #[must_use]
@@ -1315,116 +1294,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn open_review_patch(&self) -> Option<&QueuedPatch> {
-        let patch_id = self.open_review.patch_id()?;
-        self.stage_hub.patches.iter().find(|patch| patch.id == patch_id)
-    }
-
-    #[must_use]
-    pub fn is_patch_review_active(&self) -> bool {
-        self.open_review_patch().is_some()
-    }
-
-    #[must_use]
-    pub fn has_open_review_tab(&self) -> bool {
-        self.open_review_patch().is_some()
-    }
-
-    #[must_use]
-    pub fn is_review_lens_active(&self) -> bool {
-        matches!(self.active_lens, StageLens::Review { patch_id, .. } if self.open_review.is_patch(patch_id))
-    }
-
-    #[must_use]
-    pub fn is_review_diff_mode(&self) -> bool {
-        matches!(self.active_lens, StageLens::Review { patch_id, live_preview: false } if self.open_review.is_patch(patch_id))
-    }
-
-    #[must_use]
-    pub fn is_review_live_mode(&self) -> bool {
-        matches!(self.active_lens, StageLens::Review { patch_id, live_preview: true } if self.open_review.is_patch(patch_id))
-    }
-
-    #[must_use]
-    pub fn show_review_diff_surface(&self) -> bool {
-        self.is_review_diff_mode()
-    }
-
-    #[must_use]
-    pub fn review_tab_label(&self) -> Str {
-        let Some(patch) = self.open_review_patch() else {
-            return Str::empty();
-        };
-        text!("Review: {}", patch.title)
-    }
-
-    #[must_use]
-    pub fn is_review_patch_merging(&self) -> bool {
-        self.open_review.patch_id().is_some_and(|id| self.merging_patch.is_patch(id))
-    }
-
-    #[must_use]
-    pub fn review_merge_action_label(&self) -> &'static str {
-        if self.is_review_patch_merging() {
-            return "Merging…";
-        }
-        if self.open_review_patch().is_some_and(|p| !p.merge_error.is_empty()) && self.review_patch_clean() {
-            return "Retry Merge";
-        }
-        if self.review_patch_clean() {
-            "Merge"
-        } else {
-            "Resolve Overlaps"
-        }
-    }
-
-    #[must_use]
-    pub fn is_review_patch_previewing(&self) -> bool {
-        self.open_review_patch().is_some_and(|patch| patch.previewing)
-    }
-
-    #[must_use]
-    pub fn review_preview_action_label(&self) -> &'static str {
-        if self.is_review_patch_previewing() {
-            "Resume Preview"
-        } else {
-            "Preview Changes"
-        }
-    }
-
-    #[must_use]
-    pub fn review_branch_and_files(&self) -> Str {
-        let Some(patch) = self.open_review_patch() else {
-            return Str::empty();
-        };
-        if patch.files_touched.is_empty() {
-            patch.branch.to_ref_name()
-        } else {
-            text!("{} · {}", patch.branch, patch.files_touched.as_str())
-        }
-    }
-
-    #[must_use]
-    pub fn review_patch_title(&self) -> Str {
-        self.open_review_patch().map_or_else(Str::empty, |patch| patch.title.clone())
-    }
-
-    #[must_use]
-    pub fn review_patch_clean(&self) -> bool {
-        self.open_review_patch().is_some_and(|patch| patch.merge_status == MergeStatus::Clean)
-    }
-
-    #[must_use]
-    pub fn review_patch_files(&self) -> Str {
-        self.open_review_patch().map_or_else(Str::empty, |patch| patch.files_touched.clone())
-    }
-
-    #[must_use]
-    pub fn show_preview_banner(&self) -> bool {
-        self.has_previewing_patch()
-    }
-
-    #[must_use]
     pub fn show_queue_dot(&self) -> bool {
         self.inbox_unread_count() > 0
     }
@@ -1466,50 +1335,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn review_markdown_blocks(&self) -> Blocks {
-        self.drawer_cache.review_markdown_blocks.clone()
-    }
-
-    #[must_use]
-    pub fn review_collapsible_rows(&self) -> Vec<review::ReviewDiffRow> {
-        self.drawer_cache.review_collapsible_rows.clone()
-    }
-
-    #[must_use]
-    pub fn review_merge_badge_colour(&self) -> Colour {
-        let p = styles::chrome(self.theme);
-        if self.review_patch_clean() {
-            p.dot_ready
-        } else {
-            p.dot_working
-        }
-    }
-
-    #[must_use]
-    pub fn review_merge_badge_label(&self) -> Str {
-        if self.review_patch_clean() {
-            Str::from_static("Clean")
-        } else {
-            Str::from_static("Overlaps")
-        }
-    }
-
-    #[must_use]
-    pub fn previewing_patch(&self) -> Option<&QueuedPatch> {
-        self.stage_hub.patches.iter().find(|patch| patch.previewing)
-    }
-
-    #[must_use]
-    pub fn has_previewing_patch(&self) -> bool {
-        self.previewing_patch().is_some()
-    }
-
-    #[must_use]
-    pub fn preview_banner_text(&self) -> Str {
-        self.previewing_patch().map_or_else(Str::empty, |patch| text!("PREVIEWING · {}", patch.title.as_str()))
-    }
-
-    #[must_use]
     pub fn patch_section_title(&self) -> Str {
         text!("Ready to Review ({})", self.filtered_patches().len())
     }
@@ -1520,8 +1345,13 @@ impl Desk {
             .into_iter()
             .map(|patch: &QueuedPatch| {
                 let clean = patch.merge_status == MergeStatus::Clean && patch.merge_error.is_empty();
-                let reviewing = self.open_review.is_patch(patch.id);
-                let (_, added, removed) = review::patch_diff_totals(patch);
+                let reviewing = self
+                    .stage_hub
+                    .viewer
+                    .open_stages
+                    .iter()
+                    .any(|tab| tab.tab_kind == aethereal_bloomery_stage::StageTabKind::Patch(patch.id));
+                let (_, added, removed) = patch_diff_totals(patch);
                 let has_override_alert = patch.attention.has_overrides();
                 let override_label = if has_override_alert {
                     override_count_label(patch.attention.discharged_count)
@@ -1563,42 +1393,6 @@ impl Desk {
                 }
             })
             .collect()
-    }
-}
-
-fn build_review_summary_markdown(patch: &QueuedPatch) -> Str {
-    let files = review::parse_patch_files(patch);
-    let total_add: u32 = files.iter().map(|file| file.added).sum();
-    let total_del: u32 = files.iter().map(|file| file.removed).sum();
-    let merge_note = match patch.merge_status {
-        MergeStatus::Clean => "Clean merge against active branch",
-        MergeStatus::Overlaps => "**Overlaps** with `engine/main` — reconcile before merging",
-    };
-    let error_line = if patch.merge_error.is_empty() {
-        Str::empty()
-    } else {
-        text!("\n- **Merge error:** {}", patch.merge_error.as_str())
-    };
-    let body = patch.summary.as_str().trim();
-    if body.is_empty() {
-        text!(
-            "- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}{}",
-            files.len(),
-            total_add,
-            total_del,
-            merge_note,
-            error_line.as_str()
-        )
-    } else {
-        text!(
-            "{}\n\n---\n\n- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}{}",
-            body,
-            files.len(),
-            total_add,
-            total_del,
-            merge_note,
-            error_line.as_str()
-        )
     }
 }
 

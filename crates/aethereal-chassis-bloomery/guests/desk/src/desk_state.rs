@@ -70,61 +70,7 @@ impl OpenFile {
     }
 }
 
-/// In-flight patch merge state preventing duplicate Merge clicks while `QueueBridge` merges and deploys.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.merging_patch")]
-pub enum MergingPatch {
-    #[default]
-    Idle,
-    Merging(u64),
-}
-
-impl MergingPatch {
-    pub const fn is_patch(self, id: u64) -> bool {
-        matches!(self, Self::Merging(active) if active == id)
-    }
-
-    pub const fn patch_id(self) -> Option<u64> {
-        match self {
-            Self::Idle => None,
-            Self::Merging(id) => Some(id),
-        }
-    }
-
-    pub fn clear(&mut self) {
-        *self = Self::Idle;
-    }
-}
-
-/// Patch currently opened in the Full-Stage Review tab.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.open_review")]
-pub enum OpenReview {
-    #[default]
-    None,
-    Patch(u64),
-}
-
-impl OpenReview {
-    pub const fn patch_id(self) -> Option<u64> {
-        match self {
-            Self::None => None,
-            Self::Patch(id) => Some(id),
-        }
-    }
-
-    pub const fn is_patch(self, id: u64) -> bool {
-        matches!(self, Self::Patch(open) if open == id)
-    }
-
-    pub fn close(&mut self) -> Option<u64> {
-        let prev = self.patch_id();
-        *self = Self::None;
-        prev
-    }
-}
-
-/// Worker row currently expanded inside the Queue drawer.
+/// Worker row currently expanded inside the Inbox drawer.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.expanded_worker")]
 pub enum ExpandedWorker {
@@ -269,49 +215,6 @@ impl DeskWindow {
 }
 
 /// Expandable Sabi verification card currently open inside the Full-Stage Review canvas.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.review_sabi_panel")]
-pub enum ReviewSabiPanel {
-    #[default]
-    Closed,
-    Cost,
-    Attention,
-}
-
-impl ReviewSabiPanel {
-    pub const fn is_cost(self) -> bool {
-        matches!(self, Self::Cost)
-    }
-
-    pub const fn is_attention(self) -> bool {
-        matches!(self, Self::Attention)
-    }
-
-    pub fn toggle_cost(&mut self) {
-        *self = if self.is_cost() {
-            Self::Closed
-        } else {
-            Self::Cost
-        };
-    }
-
-    pub fn toggle_attention(&mut self) {
-        *self = if self.is_attention() {
-            Self::Closed
-        } else {
-            Self::Attention
-        };
-    }
-
-    pub fn open_attention(&mut self) {
-        *self = Self::Attention;
-    }
-
-    pub fn close(&mut self) {
-        *self = Self::Closed;
-    }
-}
-
 /// Which agent conversation is currently loaded in [`crate::Desk`]'s right chat dock.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.active_agent")]

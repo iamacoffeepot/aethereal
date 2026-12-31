@@ -23,7 +23,7 @@ use aethereal_bloomery_desk::{
 };
 use aethereal_bloomery_stage::{
     AssetBundleKind, BuiltinViewer, FileExtension, HeadRef, PaneId, PinContext, ProbePinReply, ProjectId,
-    ResolvedFileViewer, StageBus, StageId, StageViewerAction, StageViewerEvent, StageViewerProbeResult,
+    ResolvedFileViewer, StageBus, StageId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult,
     StageViewerSnapshot, StageViewerSync, SubscribeViewerBridge, ViewerCandidate, ViewerDefaultEntry,
     ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
 };
@@ -752,6 +752,7 @@ fn stages_launcher_opens_multiple_disambiguated_stage_tabs_and_passes_four_theme
         }
         viewer_snap.open_stages.push(OpenStageTab {
             tab_id,
+            tab_kind: StageTabKind::Standalone,
             pane: PaneId::PRIMARY,
             actor_kind: kind,
             pin_name: tab_id.pin_name(),
@@ -878,6 +879,7 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
         open_stages: vec![
             OpenStageTab {
                 tab_id: StageTabId(1),
+                tab_kind: StageTabKind::Standalone,
                 pane: PaneId::PRIMARY,
                 actor_kind: pong_kind,
                 pin_name: StageTabId(1).pin_name(),
@@ -892,6 +894,7 @@ fn static_stage_tab_omits_playback_controls_while_playback_stage_renders_them() 
             },
             OpenStageTab {
                 tab_id: StageTabId(2),
+                tab_kind: StageTabKind::Standalone,
                 pane: PaneId::PRIMARY,
                 actor_kind: notes_kind,
                 pin_name: StageTabId(2).pin_name(),

@@ -15,8 +15,9 @@ pub mod patch;
 mod styles;
 
 pub use action::{
-    ApplyPatch, DismissPatch, InboxAction, InboxActionHearing, LoadInbox, LoadPatch, OpenAgentChat, OpenHumanCode,
-    OpenInboxEntry, PatchAction, PatchActionHearing, ResolveInboxEntry, SubscribeInboxActions, SubscribePatchActions,
+    ApplyPatch, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox, LoadPatch, OpenAgentChat,
+    OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor, RecordPatchAttentionVerdict,
+    ResolveInboxEntry, SubscribeInboxActions, SubscribePatchActions,
 };
 pub use diff::{DiffChunk, DiffSection, DiffStats, ParsedDiff, parse_unified_diff};
 pub use inbox::{InboxFilter, InboxStage};

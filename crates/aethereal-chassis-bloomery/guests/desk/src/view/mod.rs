@@ -15,13 +15,13 @@ pub use right_panel::RightPanelNode;
 pub use right_panel::chat::{ChatPaneNode, ChatThreadNode};
 pub use right_panel::composer::ComposerNode;
 pub use right_panel::files::FilesPaneNode;
-pub use right_panel::queue::QueuePaneNode;
+pub use right_panel::inbox::InboxPaneNode;
 pub use settings_modal::SettingsModalNode;
 pub use settings_storage::SettingsStoragePaneNode;
 pub use settings_viewers::SettingsViewersPaneNode;
 pub use stage::{
     AgentStageNode, AppStageNode, CodeStageNode, EmptyWorkspaceCardNode, FileStageNode, HistoryStageNode,
-    InboxStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
+    InboxStageNode,
 };
 pub use titlebar::TitlebarNode;
 
@@ -36,7 +36,7 @@ use crate::styles::{
     workspace_body, workspace_frame,
 };
 use aethereal_bloomery_desk_ui::canvas::INKS;
-use aethereal_lattice::controls::{Lightbox, Modal};
+use aethereal_lattice::controls::Modal;
 use aethereal_render::text::Font;
 use aethereal_ui::prelude::*;
 use aethereal_window::ResizeDirection;
@@ -127,8 +127,6 @@ aethereal_ui::view! { Desk, ui,
             subview stage::CodeStage { show: self.show_code_stage_surface() }
             subview stage::InboxStage { show: self.show_inbox_stage_surface() }
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
-            subview stage::ReviewPreviewBar { show: self.is_review_live_mode() }
-            subview stage::ReviewStage { show: self.show_review_diff_surface() }
             subview right_panel::RightPanel { show: self.right_panel_open() }
             subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_open() }
                 }
@@ -182,11 +180,6 @@ aethereal_ui::view! { Desk, ui,
             open: self.settings_modal_open(),
             dismiss => self.close_settings_modal(),
             subview settings_modal::SettingsModal { show: self.settings_modal_open() }
-        }
-        Lightbox {
-            palette: self.lattice_palette(),
-            state: self.review_lightbox_state(),
-            action => self.on_review_lightbox(),
         }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {
@@ -254,10 +247,10 @@ impl DeskNode {
         Self::AppStage(node)
     }
 
-    /// Constructs a [`DeskNode`] inside the Right Panel's Queue pane.
+    /// Constructs a [`DeskNode`] inside the Right Panel's Inbox pane.
     #[must_use]
-    pub const fn queue(node: QueuePaneNode) -> Self {
-        Self::RightPanel(RightPanelNode::QueuePane(node))
+    pub const fn inbox(node: InboxPaneNode) -> Self {
+        Self::RightPanel(RightPanelNode::InboxPane(node))
     }
 
     /// Constructs a [`DeskNode`] inside the Right Panel's Files pane.

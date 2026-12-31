@@ -2,7 +2,6 @@
 
 use crate::pins::HeldPin;
 use aethereal_bloomery_desk_ui::code::CodeLineItem;
-use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
@@ -81,8 +80,6 @@ pub enum StageLens {
     App,
     /// Closable standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) backed by its own per-tab actor (ADR-0009).
     StageTab(StageTabId),
-    /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
-    Review { patch_id: u64, live_preview: bool },
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
     Agent { agent_id: AgentId },
     /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.
@@ -329,42 +326,6 @@ pub struct PatchItem {
     pub sabi_meta: Str,
     pub reviewing: bool,
     pub previewing: bool,
-}
-
-/// View projection for one `sabi-cost` function bound row inside the Review Cost Ledger card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewCostRow {
-    pub id: u64,
-    pub fn_id: Str,
-    pub bounds: Str,
-    pub tier_label: Str,
-    pub cert_prefix: Str,
-    pub has_cert: bool,
-    pub tone: SabiTone,
-}
-
-/// View projection for one `sabi-attention` audit item inside the Review Attention card.
-#[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReviewAttentionRow {
-    pub id: u64,
-    pub role_label: Str,
-    pub role_tone: SabiTone,
-    pub resolution_label: Str,
-    pub resolution_tone: SabiTone,
-    pub location: Str,
-    pub has_location: bool,
-    pub score_label: Str,
-    pub summary: Str,
-    pub summary_blocks: Blocks,
-    pub override_reason: Str,
-    pub override_blocks: Blocks,
-    pub has_override_reason: bool,
-    pub detail_blocks: Blocks,
-    pub has_detail_trail: bool,
-    pub verdict_helpful: bool,
-    pub verdict_noise: bool,
-    pub verdict_taste: bool,
 }
 
 /// One captured frame entry inside an interactive step-recording session.

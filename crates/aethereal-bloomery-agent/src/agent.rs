@@ -960,6 +960,23 @@ fn validate_agent_tools(tools: &[ToolSheet], worker: ProtocolRef<Tooling>) -> Re
     }
 }
 
+#[cfg(feature = "host")]
+impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for AgentBus {
+    const SECTION: &'static str = "agent_bus";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (): (),
+        cx: &mut aethereal_substrate::Bootstrapping<'_, H, Self>,
+    ) -> Result<(), aethereal_substrate::Unbuilt> {
+        cx.begin(&(), AgentBusConfig)?;
+        Ok(())
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;

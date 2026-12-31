@@ -1171,6 +1171,7 @@ pub mod booting {
             &stale_programs,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
             super::super::release::bundled_views_wasm(),
             super::super::release::bundled_reactors_wasm(),
             1_000,

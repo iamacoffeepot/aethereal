@@ -18,11 +18,10 @@ use crate::styles::{
     empty_state_title, empty_state_wrap, file_search_box, file_search_field_wrap, file_search_input,
     file_search_placeholder, hairline_text_btn, hairline_text_btn_label, hierarchy_crumb_btn, hierarchy_crumb_text,
     hierarchy_sep_btn, hierarchy_sep_text, hierarchy_trail_bar, horizontal_rim, md_bubble_body, md_bubble_segments,
-    mini_blossom, msg_bubble, msg_source_pill, msg_source_pill_text, msg_source_row, note_text, preview_banner,
-    preview_banner_text, preview_stop_btn, preview_stop_text, project_row_inner, queue_card_top_row, queue_empty_text,
-    queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body, queued_message_index,
-    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
-    remove_x_text, review_merge_btn, review_merge_text, right_panel_tab_body, spacer, stage_upgrade_action_btn,
+    mini_blossom, msg_bubble, msg_source_pill, msg_source_pill_text, msg_source_row, note_text, project_row_inner,
+    queue_card_top_row, queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body,
+    queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
+    queued_messages_thread, queued_send_btn, remove_x_text, right_panel_tab_body, spacer, stage_upgrade_action_btn,
     stage_upgrade_action_row, stage_upgrade_action_text, stage_upgrade_card, stage_upgrade_card_body,
     stage_upgrade_card_header, stage_upgrade_card_meta, stage_upgrade_card_title, stage_upgrade_card_wrap,
     stage_upgrade_diag_line, stage_upgrade_diag_scroll, stage_upgrade_diag_toggle, stage_upgrade_diag_toggle_text,
@@ -124,7 +123,7 @@ aethereal_ui::subview! { ChatThread for Desk, ui,
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
-                        click => self.open_patch_review(pchip.patch_id),
+                        click => self.open_patch_stage(pchip.patch_id),
                         Text { style: chat_patch_chip_text(self.theme), text: pchip.label }
                     }
                 }
@@ -234,24 +233,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             Svg { style: stamp_layer(VOID_HERO_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
             Svg { style: stamp_layer(VOID_HERO_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
         }
-        Column { show: self.show_preview_banner(),
-            Row { style: preview_banner(self.theme),
-                Text { style: preview_banner_text(self.theme), "{self.preview_banner_text()}" }
-                Button {
-                    name: stop_preview_btn,
-                    style: preview_stop_btn(self.theme),
-                    click => self.set_review_mode_diff(),
-                    Text { style: preview_stop_text(self.theme), "Back to Diff" }
-                }
-                Button {
-                    show: self.has_open_review_tab(),
-                    style: review_merge_btn(self.theme, self.review_patch_clean()),
-                    click => self.merge_open_review_patch(),
-                    Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
-                }
-            }
-            Column { style: horizontal_rim(self.banner_rim()) }
-        }
+
         Column {
             name: back_to_inbox_bar,
             show: self.show_back_to_inbox_bar(),

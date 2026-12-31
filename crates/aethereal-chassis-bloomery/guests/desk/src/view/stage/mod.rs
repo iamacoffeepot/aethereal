@@ -7,7 +7,6 @@ pub mod code;
 pub mod file;
 pub mod history;
 pub mod inbox;
-pub mod review;
 
 pub use agent::{AgentStage, AgentStageNode};
 pub use app::{AppStage, AppStageNode};
@@ -15,7 +14,6 @@ pub use code::{CodeStage, CodeStageNode};
 pub use file::{FileStage, FileStageNode};
 pub use history::{HistoryStage, HistoryStageNode};
 pub use inbox::{InboxStage, InboxStageNode};
-pub use review::{ReviewDomainCardsNode, ReviewPreviewBar, ReviewPreviewBarNode, ReviewStage, ReviewStageNode};
 
 use crate::Desk;
 use crate::styles::{WorkbenchTheme, chrome, outline_action_btn, outline_action_btn_text, wrap_row};

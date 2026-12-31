@@ -22,6 +22,7 @@ use super::release::{
 use super::source::made_kinds;
 use crate::splash::{self, UpdateBootSplash};
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Slept, Spawn, Turn, actor, path};
+use aethereal_bloomery_agent::AgentSet;
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::lifecycle::Booted;
@@ -117,6 +118,7 @@ pub struct Reading;
 pub enum ReadingArtifact {
     Release,
     StageSet,
+    AgentSet,
     RestoreModule { generation: u32, index: u32 },
     RebuildGraph { generation: u32 },
     RebuildModule { generation: u32, index: u32 },
@@ -187,6 +189,8 @@ pub enum Stage {
     ReadingRelease { started_millis: u64, head: Seq, release: Ref<Release> },
     /// Reading the current [`StageSet`] artifact from `Journal` ahead of bundled guest refresh.
     ReadingStageSet { started_millis: u64, head: Seq, stages_digest: aethereal_data::Digest },
+    /// Reading the current [`AgentSet`] artifact from `Journal` ahead of bundled guest refresh.
+    ReadingAgentSet { started_millis: u64, head: Seq, agents_digest: aethereal_data::Digest },
     /// Preparing the genesis source tree, commit, release, and batch on the host CPU runner.
     PreparingGenesis { started_millis: u64, head: Seq },
     /// Staging genesis file and `.wasm` blobs in the journal ahead of the atomic genesis append.
@@ -243,6 +247,7 @@ pub struct Boot<D = ()> {
     pending_blobs: Vec<Bytes>,
     genesis_batch: GenesisBatch,
     pending_refresh_release: Option<Release>,
+    pending_refresh_stages: Option<StageSet>,
     pending_restores: Vec<RestoredStageGroup>,
     /// The stages of projects put away before this launch, each restored once its project is brought back.
     shelved_restores: BTreeMap<ProjectId, RestoredStageGroup>,
@@ -278,6 +283,7 @@ impl<D> Schema for Boot<D> {
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
             Field { name: "genesis_batch", shape: GenesisBatch::SHAPE },
             Field { name: "pending_refresh_release", shape: Option::<Release>::SHAPE },
+            Field { name: "pending_refresh_stages", shape: Option::<StageSet>::SHAPE },
             Field { name: "pending_restores", shape: Vec::<RestoredStageGroup>::SHAPE },
             Field { name: "shelved_restores", shape: BTreeMap::<ProjectId, RestoredStageGroup>::SHAPE },
             Field { name: "published_kinds", shape: BTreeSet::<KindName>::SHAPE },
@@ -305,6 +311,7 @@ where
     Vec<Bytes>: Encode<B>,
     GenesisBatch: Encode<B>,
     Option<Release>: Encode<B>,
+    Option<StageSet>: Encode<B>,
     Vec<RestoredStageGroup>: Encode<B>,
     BTreeMap<ProjectId, RestoredStageGroup>: Encode<B>,
     BTreeSet<KindName>: Encode<B>,
@@ -323,6 +330,7 @@ where
         self.pending_blobs.encode(out)?;
         self.genesis_batch.encode(out)?;
         self.pending_refresh_release.encode(out)?;
+        self.pending_refresh_stages.encode(out)?;
         self.pending_restores.encode(out)?;
         self.shelved_restores.encode(out)?;
         self.published_kinds.encode(out)?;
@@ -344,6 +352,7 @@ where
     Vec<Bytes>: Decode<B>,
     GenesisBatch: Decode<B>,
     Option<Release>: Decode<B>,
+    Option<StageSet>: Decode<B>,
     Vec<RestoredStageGroup>: Decode<B>,
     BTreeMap<ProjectId, RestoredStageGroup>: Decode<B>,
     BTreeSet<KindName>: Decode<B>,
@@ -363,6 +372,7 @@ where
             pending_blobs: Vec::<Bytes>::decode(input)?,
             genesis_batch: GenesisBatch::decode(input)?,
             pending_refresh_release: Option::<Release>::decode(input)?,
+            pending_refresh_stages: Option::<StageSet>::decode(input)?,
             pending_restores: Vec::<RestoredStageGroup>::decode(input)?,
             shelved_restores: BTreeMap::<ProjectId, RestoredStageGroup>::decode(input)?,
             published_kinds: BTreeSet::<KindName>::decode(input)?,
@@ -428,6 +438,7 @@ impl<D: DefaultPins> Boot<D> {
             pending_blobs: Vec::new(),
             genesis_batch: GenesisBatch::Empty,
             pending_refresh_release: None,
+            pending_refresh_stages: None,
             pending_restores: Vec::new(),
             shelved_restores: BTreeMap::new(),
             published_kinds: BTreeSet::new(),
@@ -640,13 +651,20 @@ impl<D: DefaultPins> Boot<D> {
                     self.stage = Stage::ReadingStageSet { started_millis, head, stages_digest };
                     return Ok(());
                 }
-                self.spawn_bundled_refresh(started_millis, head, current_release, None, turn)
+                if let Some(agents_digest) = self.scan.active_agents.digest() {
+                    turn.to(path::<Journal>(()))
+                        .ask(&ReadArtifact { digest: agents_digest }, &ReadingArtifact::AgentSet)?;
+                    self.pending_refresh_release = current_release;
+                    self.pending_refresh_stages = None;
+                    self.stage = Stage::ReadingAgentSet { started_millis, head, agents_digest };
+                    return Ok(());
+                }
+                self.spawn_bundled_refresh(started_millis, head, current_release, None, None, turn)
             }
             ReadingArtifact::StageSet => {
                 let Stage::ReadingStageSet { started_millis, head, stages_digest } = self.stage else {
                     return Ok(());
                 };
-                let release = self.pending_refresh_release.take();
                 let current_stages = match turn.artifact::<StageSet>(stages_digest, answered) {
                     Ok(stages_value) => Some(stages_value),
                     Err(why) => {
@@ -657,7 +675,33 @@ impl<D: DefaultPins> Boot<D> {
                         None
                     }
                 };
-                self.spawn_bundled_refresh(started_millis, head, release, current_stages, turn)
+                if let Some(agents_digest) = self.scan.active_agents.digest() {
+                    turn.to(path::<Journal>(()))
+                        .ask(&ReadArtifact { digest: agents_digest }, &ReadingArtifact::AgentSet)?;
+                    self.pending_refresh_stages = current_stages;
+                    self.stage = Stage::ReadingAgentSet { started_millis, head, agents_digest };
+                    return Ok(());
+                }
+                let release = self.pending_refresh_release.take();
+                self.spawn_bundled_refresh(started_millis, head, release, current_stages, None, turn)
+            }
+            ReadingArtifact::AgentSet => {
+                let Stage::ReadingAgentSet { started_millis, head, agents_digest } = self.stage else {
+                    return Ok(());
+                };
+                let release = self.pending_refresh_release.take();
+                let current_stages = self.pending_refresh_stages.take();
+                let current_agents = match turn.artifact::<AgentSet>(agents_digest, answered) {
+                    Ok(agents_value) => Some(agents_value),
+                    Err(why) => {
+                        turn.log(
+                            Level::Warn,
+                            format_args!("could not read active AgentSet artifact for refresh check: {why}"),
+                        );
+                        None
+                    }
+                };
+                self.spawn_bundled_refresh(started_millis, head, release, current_stages, current_agents, turn)
             }
             ReadingArtifact::RestoreModule { generation, index } => {
                 self.handle_restore_module_read(generation, index, answered, turn)
@@ -707,12 +751,13 @@ impl<D: DefaultPins> Boot<D> {
                 refreshed_release,
                 refreshed_reactors,
                 refreshed_stages,
+                refreshed_agents,
                 upgraded_programs,
             }) => {
                 turn.log(
                     Level::Info,
                     format_args!(
-                        "refreshing stale bundled guests (release={refreshed_release}, reactors={refreshed_reactors}, stages={refreshed_stages}, upgraded_programs={upgraded_programs}) with {} wasm blob(s)",
+                        "refreshing stale bundled guests (release={refreshed_release}, reactors={refreshed_reactors}, stages={refreshed_stages}, agents={refreshed_agents}, upgraded_programs={upgraded_programs}) with {} wasm blob(s)",
                         blobs.len()
                     ),
                 );
@@ -1051,6 +1096,7 @@ impl<D: DefaultPins> Boot<D> {
         head: Seq,
         current_release: Option<Release>,
         current_stages: Option<StageSet>,
+        current_agents: Option<AgentSet>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Ok(preparer) = turn.spawn::<GenesisPreparer>(&(), GenesisPreparerConfig) else {
@@ -1062,6 +1108,8 @@ impl<D: DefaultPins> Boot<D> {
                 current_active: self.scan.active_reactors.digest(),
                 current_stages,
                 current_active_stages: self.scan.active_stages.digest(),
+                current_agents,
+                current_active_agents: self.scan.active_agents.digest(),
                 version: ReleaseVersion::current(),
                 started_millis,
             },

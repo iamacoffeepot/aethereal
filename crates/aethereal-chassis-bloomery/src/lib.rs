@@ -28,6 +28,8 @@ pub mod splash;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use aethereal_bloomery_agent::AgentBus;
 pub use aethereal_bloomery_backdrop::{BackdropFocus, BackdropStyle, MapperStyle, SetBackdropStyle, VoidBackdrop};
 pub use aethereal_bloomery_desk::{
     Activity, Desk, DeskRequested, DeskState, PickPin, Placement, RailSide, Stroke, Submission, Visibility,

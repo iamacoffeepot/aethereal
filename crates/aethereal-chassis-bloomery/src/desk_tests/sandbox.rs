@@ -266,7 +266,7 @@ fn sandboxed_desk_fixture_review_renders_sabi_cost_and_attention_on_gpu() -> Res
     };
     assert!(has_text(&snap, "Polish Review drawer header spacing"), "fixture-review shows queued patch");
     assert!(has_text(&snap, "Cost"), "fixture-review shows Sabi Cost pill");
-    assert!(has_text(&snap, "Attention"), "fixture-review shows Sabi Attention pill");
+    assert!(has_text(&snap, "1 override"), "fixture-review shows Sabi Attention override badge on Inbox patch card");
 
     // Capture offscreen PNG when a real GPU adapter is available.
     if has_real_gpu {

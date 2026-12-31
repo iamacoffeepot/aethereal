@@ -277,6 +277,7 @@ fn build_colony_harness(label: &str, settings: AgentBridgeSettings) -> Result<(H
             .root_by::<NativeAcpSessions>(acp_sessions)
             .root_with::<AcpStack>(acp_stack_defaults()),
     )?;
+    harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
     harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
     harness.add_root::<AgentBridge>(&(), AgentBridgeConfig { settings })?;
     harness.settle();
@@ -1100,6 +1101,143 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
     for tool_name in FIXED_COLONY_TOOL_NAMES {
         wait_until_mcp_has_tool(&mut harness, &session_id, tool_name, false);
     }
+
+    Ok(())
+}
+
+#[test]
+fn stage_bus_colony_actions_drive_agent_bridge_and_direct_zero_token_tools() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{
+        ColonyDeskDirective, ReadStageSnapshot, StageBus, StageBusCommand, StageColonyAction, SubscribeColonyDirectives,
+    };
+
+    #[derive(Debug, Default, Plain)]
+    #[kind(name = "bloomery.agent_bridge.test.directive_sink_cfg")]
+    struct DirectiveSinkCfg;
+
+    #[derive(Debug, Default, Plain)]
+    #[kind(name = "bloomery.agent_bridge.test.directive_sink")]
+    struct DirectiveSink {
+        directives: Vec<ColonyDeskDirective>,
+    }
+
+    #[actor(parent = Anywhere, depends(StageBus))]
+    impl DirectiveSink {
+        fn begin(_: DirectiveSinkCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(aethereal_actor::path::<StageBus>(())).send(&SubscribeColonyDirectives)?;
+            Ok(Self::default())
+        }
+
+        #[tell]
+        fn on_directive(&mut self, directive: ColonyDeskDirective, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.directives.push(directive);
+            Ok(())
+        }
+    }
+
+    let (mut harness, _dir) = build_colony_harness("stage_bus_colony_actions", AgentBridgeSettings::default())?;
+    let bus = harness.root::<StageBus>();
+    let bridge = harness.root::<AgentBridge>();
+    harness.add_root::<DirectiveSink>(&(), DirectiveSinkCfg)?;
+    let sink = harness.root::<DirectiveSink>();
+    harness.settle();
+
+    // Create a root agent via AgentBridge and bind our live ProbeAgent actor so `/` direct 0-token tool calls work.
+    let created = harness.ask(
+        bridge,
+        &CreateRootAgent {
+            spec: RootAgentSpec {
+                archetype: ProbeAgent::NAME,
+                label: Str::from_static("Probe"),
+                lifetime: AgentLifetime::Ephemeral,
+                provider: profile("claude"),
+                model: Some(model("claude-sonnet")),
+                effort: None,
+                code_branch: None,
+            },
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id }) = harness.answer(created)? else {
+        panic!("root agent must be created");
+    };
+
+    let raw_id = u64::from(agent_id.raw());
+    harness
+        .add_root::<ProbeAgent>(&raw_id, ProbeAgentCfg { budget: 3, self_id: agent_id, relay: ProbeRelay::Inactive })?;
+    let probe_path = ActorPath::from_root(&PathSegment::new(ProbeAgent::NAME, &raw_id));
+    harness.tell(bridge, &BindAgentActorPath { agent_id, actor: probe_path })?;
+    harness.settle();
+
+    // 1. KeepAgent, OpenCodeBranch, ResetCodeBranch, UpdateSettings via StageBus.
+    harness.tell(bus, &StageBusCommand::Colony(StageColonyAction::KeepAgent { agent_id }))?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Colony(StageColonyAction::OpenCodeBranch {
+            agent_id,
+            branch: HeadRef::Project(aethereal_bloomery_journal::ProjectId::new(1)),
+        }),
+    )?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Colony(StageColonyAction::UpdateSettings {
+            max_spawn_depth: 6,
+            max_autonomous_hops: 14,
+            ephemeral_auto_archive_seconds: Some(900),
+            compact_after_tokens: Some(40_000),
+            idle_hibernate_seconds: Some(600),
+        }),
+    )?;
+    harness.settle();
+
+    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    harness.settle();
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot after StageColonyAction");
+    };
+    assert_eq!(snap.colony.max_spawn_depth, 6);
+    assert_eq!(snap.colony.max_autonomous_hops, 14);
+    assert_eq!(snap.colony.ephemeral_auto_archive_seconds, Some(900));
+    let row = snap.colony.agents.iter().find(|a| a.agent_id == agent_id).expect("agent synced to StageBus");
+    assert_eq!(row.lifetime, AgentLifetime::Persistent, "KeepAgent promoted Ephemeral -> Persistent");
+    assert!(row.code_branch.is_some(), "OpenCodeBranch assigned own code branch");
+
+    harness.tell(bus, &StageBusCommand::Colony(StageColonyAction::ResetCodeBranch { agent_id }))?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Colony(StageColonyAction::ControlAgent {
+            agent_id,
+            control: AgentControl::Archive,
+            reason: None,
+        }),
+    )?;
+    harness.settle();
+    harness
+        .tell(bus, &StageBusCommand::Colony(StageColonyAction::RestoreAgent { agent_id, restore_subtree: false }))?;
+    harness.settle();
+
+    // 2. Direct `/` 0-token tool invocation through StageBus -> AgentBridge -> ProbeAgent -> ColonyDeskDirective::ToolResult.
+    harness.tell(
+        bus,
+        &StageBusCommand::Colony(StageColonyAction::InvokeAgentTool {
+            agent_id,
+            tool_name: Str::from_static("reset_budget"),
+            arguments_json: Str::from_static(r#"{"budget":9}"#),
+        }),
+    )?;
+    harness.settle();
+
+    let directives = &harness.state(sink)?.directives;
+    let tool_result = directives
+        .iter()
+        .find_map(|d| match d {
+            ColonyDeskDirective::ToolResult(res) => Some(res),
+            _ => None,
+        })
+        .expect("direct 0-token tool invocation must emit ColonyDeskDirective::ToolResult");
+    assert!(tool_result.succeeded, "tool call succeeded: {:?}", tool_result.output);
+    assert_eq!(tool_result.tool_name.as_str(), "reset_budget");
+    assert!(tool_result.output.as_str().contains(r#""current":9"#));
 
     Ok(())
 }

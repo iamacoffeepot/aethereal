@@ -22,7 +22,7 @@ pub use bus::{
 pub use code::{
     CodeError, CodeSource, CompileFailureReport, PromotionPlan, PromotionTarget, complete_code_promotion,
     effective_code_source, nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure,
-    record_good_wasm,
+    record_good_wasm, reset_code_branch,
 };
 pub use loader::{AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, DeployedAgent};
 pub use policy::{

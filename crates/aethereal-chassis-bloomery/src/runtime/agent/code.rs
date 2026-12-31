@@ -251,6 +251,16 @@ pub fn complete_code_promotion(roster: &mut AgentRoster, agent_id: AgentId) -> R
     Ok(cleared)
 }
 
+/// Clears `agent_id`'s local `codeBranch` override so it inherits its nearest code-owning ancestor or `engine/main`
+/// (Bloomery ADR-0005 §2.6).
+pub fn reset_code_branch(roster: &mut AgentRoster, agent_id: AgentId) -> Result<(), CodeError> {
+    let Some(record) = roster.get_mut(agent_id) else {
+        return Err(CodeError::UnknownAgent(agent_id));
+    };
+    record.code_branch = None;
+    Ok(())
+}
+
 /// Records a newly compiled valid `.wasm` blob as `agent_id`'s last-known-good binary.
 pub fn record_good_wasm(roster: &mut AgentRoster, agent_id: AgentId, wasm: Ref<Blob>) -> Result<(), CodeError> {
     let Some(record) = roster.get_mut(agent_id) else {

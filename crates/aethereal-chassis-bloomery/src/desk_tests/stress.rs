@@ -5,7 +5,7 @@ use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
 use aethereal_bloomery_desk::{
-    ChatMessage, ChatPaneNode, ChatRole, ComposerNode, DeskNode, ProjectsSidebarNode, QueuePaneNode, RightPanelNode,
+    ChatMessage, ChatPaneNode, ChatRole, ComposerNode, DeskNode, InboxPaneNode, ProjectsSidebarNode, RightPanelNode,
     TitlebarNode,
 };
 use aethereal_bloomery_views::{DeskId, DeskSession};
@@ -1057,7 +1057,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
 fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Unheard> {
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_bloomery_acp::StreamEvent;
-    use aethereal_bloomery_desk::{ActiveAgent, DrawerTab, StageLens};
+    use aethereal_bloomery_desk::{ActiveAgent, DrawerTab};
     use aethereal_bloomery_stage::{
         AttentionSummary, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, StageAgentPhase, StageAgentRole,
         StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus, StageQueueSync, StageThoughtLevel,
@@ -1213,20 +1213,18 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     run(&mut harness, 2);
     click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 2);
-    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(42)));
+    let patch_card = DeskNode::inbox(InboxPaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(42)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     super::click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: 42, live_preview: false });
     assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Queue);
 
-    // Inject a merge failure on patch 42 -> Review summary surfaces the exact error and flips label to Retry Merge.
+    // Inject a merge failure on patch 42 -> Inbox patch card surfaces the failed merge state cleanly.
     let mut failed_sync = sync;
     failed_sync.patches[0].merge_error = Str::from_static("publish refused: stale crate hash");
     harness.tell(bus, &failed_sync)?;
     run(&mut harness, 2);
     let failed = harness.state(desk)?;
-    assert_eq!(failed.review_merge_action_label(), "Retry Merge");
     assert_eq!(failed.patch_items()[0].merge_label.as_str(), "Merge failed");
     Ok(())
 }

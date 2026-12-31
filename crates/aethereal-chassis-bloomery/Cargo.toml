@@ -13,7 +13,9 @@ default = ["bundled"]
 bundled = [
     "aethereal-bloomery-backdrop/bundled",
     "aethereal-bloomery-desk/bundled",
+    "aethereal-bloomery-agents/bundled",
     "aethereal-bloomery-ichor/bundled",
+    "aethereal-bloomery-patch/bundled",
     "aethereal-bloomery-pong/bundled",
     "aethereal-bloomery-sandbox/bundled",
 ]
@@ -37,13 +39,15 @@ aethereal-acp = { path = "../aethereal-acp" }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 aethereal-audio = { path = "../aethereal-audio", features = ["engine"] }
 aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
-aethereal-bloomery-agent = { path = "../aethereal-bloomery-agent" }
+aethereal-bloomery-agent = { path = "../aethereal-bloomery-agent", features = ["host"] }
+aethereal-bloomery-agents = { path = "../aethereal-bloomery-agents" }
 # The Sabi build's driver, which follows the journal and runs each step through the WASI root (ADR-0071).
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
 aethereal-bloomery-ichor = { path = "guests/ichor" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
+aethereal-bloomery-patch = { path = "../aethereal-bloomery-patch" }
 aethereal-bloomery-pong = { path = "guests/pong" }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program" }
 aethereal-bloomery-programs = { path = "guests/programs", default-features = false }

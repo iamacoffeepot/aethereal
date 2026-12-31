@@ -5,7 +5,7 @@
 use super::code::{
     CodeError, CodeSource, CompileFailureReport, PromotionPlan, PromotionTarget, complete_code_promotion,
     effective_code_source, nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure,
-    record_good_wasm,
+    record_good_wasm, reset_code_branch,
 };
 use super::loader::{
     AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, DeployedAgent, UnpublishedAgentModule,
@@ -26,14 +26,21 @@ use aethereal_bloomery_agent::{
     InboxEntryId, InboxEntryKind, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PromptRequest, Recipient, SpawnAgentSpec,
     SubscribeColonyBridge, TimerToken, TurnDone,
 };
+use aethereal_bloomery_journal::StageId;
 use aethereal_bloomery_journal::{
     Advanced, AgentId, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, Listen, ReadArtifact,
     ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId};
-use aethereal_data::{ActorPath, Bound, Budget, FixedStr, Plain, Str, from_bytes, text};
+use aethereal_bloomery_stage::{
+    ColonyDeskDirective, LoadPatch, StageBus, StageBusCommand, StageColonyAction, StageColonyAgent,
+    StageColonySnapshot, StageColonySync, StageColonyTool, StageColonyToolResult, StageDeployedAgent,
+    SubscribeAgentBridge,
+};
+use aethereal_data::{ActorPath, Bound, Budget, FixedStr, Plain, Str, from_bytes, text, to_json};
 use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishBytes};
-use aethereal_tools::{Offered, Table, ToolSheet, Tooling};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use aethereal_tools::{Call, Called, Caller, Offered, Output, Table, ToolSheet, Tooling};
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,6 +106,15 @@ pub struct OpeningAgentLibrary;
 pub struct PublishingAgentModule {
     pub key: FixedStr<64>,
     pub module: Ref<Blob>,
+}
+
+/// Ask context for a direct `0`-token `/` tool invocation dispatched from Desk through `StageBus`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.direct_tool_call")]
+pub struct DirectToolCallContext {
+    agent_id: AgentId,
+    tool_name: Str,
+    output: Output,
 }
 
 /// Continuation for non-blocking [`Sleep`] timers managed by [`AgentBridge`].
@@ -400,6 +416,8 @@ pub struct AgentBridge {
     offered_by_path: BTreeMap<ActorPath, OfferedToolsEntry>,
     colony_revision: u64,
     cortex_requests: Vec<CortexRequest>,
+    project_by_agent: BTreeMap<AgentId, StageId>,
+    patches: Vec<LoadPatch>,
 }
 
 impl AgentBridge {
@@ -445,9 +463,99 @@ impl AgentBridge {
         ColonySnapshot { revision: self.colony_revision, agents, dispatcher }
     }
 
+    fn build_stage_colony_snapshot(&self) -> StageColonySnapshot {
+        let mut agents = Vec::new();
+        for record in self.roster.iter() {
+            let effective = effective_code_source(&self.roster, record.agent_id).ok();
+            let inherited_from = match effective {
+                Some(CodeSource::Branch { owner, .. }) if owner != record.agent_id => Some(owner),
+                _ => None,
+            };
+            let tools = self
+                .offered_by_agent
+                .get(&record.agent_id)
+                .map(|entry| {
+                    entry
+                        .tools
+                        .iter()
+                        .map(|sheet| StageColonyTool {
+                            name: sheet.name.clone(),
+                            description: sheet.description.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let done_deadline_millis = match record.ephemeral_timer {
+                super::roster::EphemeralTimerState::Counting { deadline_millis } => Some(deadline_millis),
+                super::roster::EphemeralTimerState::Inactive | super::roster::EphemeralTimerState::HeldBySelection => {
+                    None
+                }
+            };
+            let project = self.project_by_agent.get(&record.agent_id).copied().unwrap_or(StageId::Void);
+            let source_file = if record.code_branch.is_some() {
+                text!("agents/{}.rs", record.label.as_str().to_ascii_lowercase().replace(' ', "_"))
+            } else {
+                Str::from_static("default_agent.rs")
+            };
+            agents.push(StageColonyAgent {
+                agent_id: record.agent_id,
+                label: record.label.clone(),
+                parent: record.parent,
+                project,
+                depth: u8::try_from(record.depth).unwrap_or(u8::MAX),
+                lifetime: record.lifetime,
+                status: record.status,
+                status_detail: record.status_detail.clone(),
+                archived: record.archived,
+                provider: Str::copy_str(record.provider.as_str()),
+                model: record.model.as_ref().map_or_else(Str::empty, |m| Str::copy_str(m.as_str())),
+                code_branch: record.code_branch.clone(),
+                inherited_from,
+                source_file,
+                tools,
+                done_deadline_millis,
+                last_known_good_wasm: record.last_known_good_wasm,
+            });
+        }
+
+        let deployed_agents = self
+            .loader
+            .deployed_agents
+            .iter()
+            .map(|item| StageDeployedAgent {
+                actor_kind: item.manifest.actor_kind.clone(),
+                label: item.manifest.label.clone(),
+                default_prompt: item.manifest.default_prompt.clone(),
+                offers_tooling: item.offers_tooling,
+            })
+            .collect();
+
+        let ephemeral_auto_archive_seconds = match self.roster.ephemeral_policy() {
+            EphemeralArchivePolicy::AfterSeconds(secs) => Some(secs),
+            EphemeralArchivePolicy::Manual => None,
+        };
+
+        StageColonySnapshot {
+            revision: self.colony_revision,
+            agents,
+            selected: self.roster.selected_agent(),
+            inbox: self.inbox.clone(),
+            patches: self.patches.clone(),
+            deployed_agents,
+            circuit_breaker_hops: self.circuit_breaker.consecutive_hops(),
+            circuit_breaker_tripped: self.circuit_breaker.is_tripped(),
+            max_spawn_depth: u8::try_from(self.roster.max_depth()).unwrap_or(u8::MAX),
+            max_autonomous_hops: self.circuit_breaker.max_autonomous_hops(),
+            ephemeral_auto_archive_seconds,
+            human_source_path: Str::from_static(aethereal_bloomery_agents::HUMAN_ACTOR_SOURCE_PATH),
+        }
+    }
+
     fn publish_colony_snapshot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let snapshot = self.build_colony_snapshot(turn);
         turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot })?;
+        let stage_snapshot = self.build_stage_colony_snapshot();
+        turn.to(path::<StageBus>(())).send(&StageColonySync { snapshot: stage_snapshot })?;
         Ok(())
     }
 
@@ -628,14 +736,79 @@ impl AgentBridge {
             Err(error) => Ok(ColonyAgentSpawned::Refused { reason: text!("{error}") }),
         }
     }
+    fn invoke_agent_tool_direct(
+        &self,
+        agent_id: AgentId,
+        tool_name: Str,
+        arguments_json: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(offered) = self.offered_by_agent.get(&agent_id) else {
+            let result = StageColonyToolResult {
+                agent_id,
+                tool_name,
+                succeeded: false,
+                output: Str::from_static("Agent has no live offered tools."),
+            };
+            turn.to(path::<StageBus>(()))
+                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            return Ok(());
+        };
+        let Some(sheet) = offered.tools.iter().find(|item| item.name == tool_name).cloned() else {
+            let result = StageColonyToolResult {
+                agent_id,
+                tool_name: tool_name.clone(),
+                succeeded: false,
+                output: text!("Agent offers no tool `{tool_name}`."),
+            };
+            turn.to(path::<StageBus>(()))
+                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            return Ok(());
+        };
+        let json_str = if arguments_json.as_str().trim().is_empty() {
+            "{}"
+        } else {
+            arguments_json.as_str()
+        };
+        let encoded = match sheet.input.bytes_of(json_str, &mut Budget::new(1 << 20)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let result = StageColonyToolResult {
+                    agent_id,
+                    tool_name,
+                    succeeded: false,
+                    output: text!("Invalid tool arguments: {error}"),
+                };
+                turn.to(path::<StageBus>(()))
+                    .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+                return Ok(());
+            }
+        };
+        let Ok(input_blob) = turn.put(encoded) else {
+            let result = StageColonyToolResult {
+                agent_id,
+                tool_name,
+                succeeded: false,
+                output: Str::from_static("Engine blob budget refused tool arguments."),
+            };
+            turn.to(path::<StageBus>(()))
+                .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+            return Ok(());
+        };
+        let call = Call { tool: sheet.name.clone(), input: input_blob, caller: Caller::Owner };
+        let ctx = DirectToolCallContext { agent_id, tool_name: sheet.name, output: sheet.output };
+        turn.to(offered.worker).ask(&call, &ctx)?;
+        Ok(())
+    }
 }
 
-#[actor(parent = Anywhere, depends(AgentBus, Journal, Library, AcpSessions))]
+#[actor(parent = Anywhere, depends(AgentBus, Journal, Library, AcpSessions, StageBus))]
 impl AgentBridge {
     fn begin(config: AgentBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let settings = config.settings;
         turn.to(path::<AgentBus>(())).send(&SubscribeColonyBridge)?;
         turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeAgentBridge)?;
 
         let mut bridge = Self {
             roster: AgentRoster::new(settings.max_depth, settings.ephemeral_archive),
@@ -649,6 +822,8 @@ impl AgentBridge {
             offered_by_path: BTreeMap::new(),
             colony_revision: 0,
             cortex_requests: Vec::new(),
+            project_by_agent: BTreeMap::new(),
+            patches: Vec::new(),
         };
 
         bridge.loader.scanning_heads = true;
@@ -662,6 +837,8 @@ impl AgentBridge {
             dispatcher: ColonyWorker::Active(turn.me().protocol::<ColonyDispatcher>()),
         };
         turn.to(path::<AcpSessions>(())).send(&UpdateColonySnapshot { snapshot: initial_snapshot })?;
+        let stage_snapshot = bridge.build_stage_colony_snapshot();
+        turn.to(path::<StageBus>(())).send(&StageColonySync { snapshot: stage_snapshot })?;
 
         Ok(bridge)
     }
@@ -975,15 +1152,214 @@ impl AgentBridge {
 
     /// Marks one `HumanInbox` entry as read.
     #[tell]
-    fn mark_inbox_read(&mut self, cmd: MarkInboxEntryRead) -> Result<(), Fault> {
-        let _ = self.inbox.mark_read(cmd.entry_id);
+    fn mark_inbox_read(&mut self, cmd: MarkInboxEntryRead, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.inbox.mark_read(cmd.entry_id) {
+            self.publish_colony_snapshot(turn)?;
+        }
         Ok(())
     }
 
     /// Marks one `HumanInbox` entry as resolved.
     #[tell]
-    fn resolve_inbox_entry(&mut self, cmd: ResolveInboxEntry) -> Result<(), Fault> {
-        let _ = self.inbox.resolve(cmd.entry_id);
+    fn resolve_inbox_entry(&mut self, cmd: ResolveInboxEntry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.inbox.resolve(cmd.entry_id) {
+            self.publish_colony_snapshot(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Handles typed colony actions forwarded from Desk and `ViewerBridge` through `StageBus` (Bloomery ADR-0005,
+    /// ADR-0006, ADR-0007).
+    #[tell]
+    #[allow(clippy::too_many_lines, reason = "dispatches all typed StageColonyAction variants in one match")]
+    fn on_stage_colony_action(&mut self, action: StageColonyAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            StageColonyAction::CreateAgent { project, label, archetype, provider, model, lifetime } => {
+                let profile = AgentProfileName::parse(provider.as_str())
+                    .or_else(|_| AgentProfileName::parse("agy"))
+                    .expect("fallback ACP profile name is valid");
+                let mut spec = RootAgentSpec::persistent_default(label, profile);
+                spec.lifetime = lifetime;
+                if let Some(kind) = archetype {
+                    spec.archetype = kind;
+                }
+                if !model.is_empty() {
+                    spec.model = ModelId::parse(model.as_str()).ok();
+                }
+                if let Ok(agent_id) = self.roster.spawn_root(spec) {
+                    self.project_by_agent.insert(agent_id, project);
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::KeepAgent { agent_id } => {
+                if self.roster.keep_agent(agent_id).is_ok() {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::RestoreAgent { agent_id, restore_subtree } => {
+                if self.roster.restore_agent(agent_id, restore_subtree).is_ok() {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::ControlAgent { agent_id, control, reason } => {
+                let reason = reason.unwrap_or_else(Str::empty);
+                let affected = match control {
+                    AgentControl::Pause => self.roster.pause_subtree(agent_id, reason),
+                    AgentControl::Resume => self.roster.resume_subtree(agent_id),
+                    AgentControl::StopTurn => self.roster.stop_turn_subtree(agent_id),
+                    AgentControl::Archive => self.roster.archive_subtree(agent_id),
+                    AgentControl::Wake => {
+                        if self.roster.get(agent_id).is_some() {
+                            Ok(vec![agent_id])
+                        } else {
+                            Err(RosterError::UnknownAgent(agent_id))
+                        }
+                    }
+                };
+                if let Ok(ids) = affected {
+                    for &target in &ids {
+                        turn.to(path::<AgentBus>(())).send(&DeliverControl { target, control })?;
+                    }
+                    if control == AgentControl::Resume {
+                        self.circuit_breaker.record_human_input();
+                    }
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::SelectAgent { agent_id } => {
+                let now_millis = Self::now_millis(turn);
+                if let Ok(Some((released, deadline_millis))) = self.roster.select_agent(agent_id, now_millis) {
+                    self.schedule_ephemeral_sweep(released, deadline_millis, turn)?;
+                }
+                self.publish_colony_snapshot(turn)?;
+            }
+            StageColonyAction::OpenCodeBranch { agent_id, branch } => {
+                if open_code_branch(&mut self.roster, agent_id, branch).is_ok() {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::ResetCodeBranch { agent_id } => {
+                if reset_code_branch(&mut self.roster, agent_id).is_ok() {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::PromoteCodeBranch { agent_id, summary, diff_text, diff_blob, build_ids } => {
+                if let Ok(plan) = plan_code_promotion(&self.roster, agent_id, None) {
+                    let target = plan.target.clone();
+                    let source_branch = plan.source_branch.clone();
+                    if complete_code_promotion(&mut self.roster, agent_id).is_ok() {
+                        if matches!(target, PromotionTarget::HumanInboxEngineMain) {
+                            let patch_id = self.alloc_patch_id();
+                            let entry_id = self.alloc_inbox_entry_id();
+                            let patch = Patch {
+                                patch_id,
+                                author: agent_id,
+                                source_branch,
+                                target_branch: HeadRef::EngineMain,
+                                summary: summary.clone(),
+                                diff_blob,
+                                build_ids,
+                                review_card: None,
+                                sabi_evidence: Vec::new(),
+                                preview_wasm: None,
+                            };
+                            let label = text!("Patch #{}", patch_id.raw());
+                            let link = DataLink::for_kind::<Patch>(diff_blob, label);
+                            self.inbox.push(InboxEntry {
+                                id: entry_id,
+                                kind: InboxEntryKind::Patch,
+                                sender: Recipient::Agent(agent_id),
+                                title: summary,
+                                body: Str::from_static("Local codeBranch promotion ready for review."),
+                                attachments: vec![link],
+                                created_at_millis: Self::now_millis(turn),
+                                read: false,
+                                resolved: false,
+                            });
+                            self.patches.retain(|existing| existing.patch.patch_id != patch_id);
+                            self.patches.push(LoadPatch {
+                                patch,
+                                diff_text,
+                                cost: None,
+                                attention: None,
+                                review_cards: Vec::new(),
+                            });
+                        }
+                        self.publish_colony_snapshot(turn)?;
+                    }
+                }
+            }
+            StageColonyAction::HotSwapCodeBranch { agent_id } => {
+                if let Some(record) = self.roster.get_mut(agent_id) {
+                    record.status = AgentStatus::Reflex;
+                    record.status_detail = Str::from_static("hot-swapped codeBranch");
+                }
+                self.publish_colony_snapshot(turn)?;
+            }
+            StageColonyAction::SendHumanMail { target, body } => {
+                self.circuit_breaker.record_human_input();
+                let mut mail = AgentMail::new(Recipient::Human, body);
+                mail.sender = Recipient::Human;
+                turn.to(path::<AgentBus>(())).send(&DeliverMail { target, mail })?;
+                self.publish_colony_snapshot(turn)?;
+            }
+            StageColonyAction::InvokeAgentTool { agent_id, tool_name, arguments_json } => {
+                self.invoke_agent_tool_direct(agent_id, tool_name, arguments_json, turn)?;
+            }
+            StageColonyAction::MarkInboxRead { entry_id } => {
+                if self.inbox.mark_read(entry_id) {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::ResolveInboxEntry { entry_id } => {
+                if self.inbox.resolve(entry_id) {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::ResolvePatch { patch_id } => {
+                let matching_diff_blob =
+                    self.patches.iter().find(|p| p.patch.patch_id == patch_id).map(|p| p.patch.diff_blob);
+                let mut changed = false;
+                if let Some(diff_blob) = matching_diff_blob {
+                    for entry in &mut self.inbox.entries {
+                        let matches_patch = entry.kind == InboxEntryKind::Patch
+                            && entry.attachments.iter().any(|link| link.is_kind::<Patch>() && link.blob == diff_blob);
+                        if matches_patch && !entry.resolved {
+                            entry.read = true;
+                            entry.resolved = true;
+                            changed = true;
+                        }
+                    }
+                }
+                let prev_len = self.patches.len();
+                self.patches.retain(|p| p.patch.patch_id != patch_id);
+                if changed || self.patches.len() != prev_len {
+                    self.publish_colony_snapshot(turn)?;
+                }
+            }
+            StageColonyAction::UpdateSettings {
+                max_spawn_depth,
+                max_autonomous_hops,
+                ephemeral_auto_archive_seconds,
+                compact_after_tokens,
+                idle_hibernate_seconds,
+            } => {
+                self.roster.set_max_depth(u16::from(max_spawn_depth));
+                self.circuit_breaker.set_max_autonomous_hops(max_autonomous_hops);
+                let policy = match ephemeral_auto_archive_seconds {
+                    Some(seconds) => EphemeralArchivePolicy::AfterSeconds(seconds),
+                    None => EphemeralArchivePolicy::Manual,
+                };
+                self.roster.set_ephemeral_policy(policy);
+                if let Some(tokens) = compact_after_tokens {
+                    self.compaction.default_policy.compact_after_tokens = u64::from(tokens);
+                }
+                if let Some(seconds) = idle_hibernate_seconds {
+                    self.compaction.default_policy.idle_hibernate_seconds = seconds;
+                }
+                self.publish_colony_snapshot(turn)?;
+            }
+        }
         Ok(())
     }
 
@@ -1282,6 +1658,7 @@ impl AgentBridge {
     ) -> Result<(), Fault> {
         if matches!(answered, Answered::Yes(BytesPublished::Published { .. })) {
             self.loader.mark_published(key, module);
+            self.publish_colony_snapshot(turn)?;
         } else {
             turn.log(Level::Warn, format_args!("agent bundle `{key}` was not published: {answered:?}"));
         }
@@ -1336,6 +1713,51 @@ impl AgentBridge {
         if changed {
             self.publish_colony_snapshot(turn)?;
         }
+        Ok(())
+    }
+
+    /// Delivers the answer of a direct `0`-token `/` tool call back to `Desk` through `StageBus`.
+    #[answer]
+    #[allow(clippy::unused_self, reason = "actor answer handler takes &mut self")]
+    fn on_direct_tool_called(
+        &mut self,
+        (answered, ctx): (Answered<Called>, DirectToolCallContext),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (succeeded, output) = match answered {
+            Answered::Yes(Called::Output(bytes)) => match &ctx.output {
+                Output::Value(schema) | Output::ValueOrImage(schema) => {
+                    let raw = turn.read(&bytes);
+                    match to_json(schema, raw, &mut Budget::new(1 << 20)) {
+                        Ok(json) => (true, Str::from_owned(json)),
+                        Err(error) => (false, text!("Output decode failed: {error}")),
+                    }
+                }
+                Output::Json | Output::JsonOrImage => {
+                    let raw = turn.read(&bytes);
+                    (true, Str::copy_str(&String::from_utf8_lossy(raw)))
+                }
+                Output::Image => (true, Str::from_static("<image output>")),
+            },
+            Answered::Yes(Called::Image { text, .. }) => (true, text),
+            Answered::Yes(Called::Refused(reason)) => (false, reason),
+            Answered::No(why) => (false, text!("Tool call did not answer: {why:?}")),
+        };
+        let result = StageColonyToolResult { agent_id: ctx.agent_id, tool_name: ctx.tool_name, succeeded, output };
+        turn.to(path::<StageBus>(()))
+            .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::ToolResult(result)))?;
+        Ok(())
+    }
+}
+
+impl<H: Host> Bootstrap<H> for AgentBridge {
+    const SECTION: &'static str = "agent_bridge";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), AgentBridgeConfig::default())?;
         Ok(())
     }
 }

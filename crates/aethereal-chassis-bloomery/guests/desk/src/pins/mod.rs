@@ -143,34 +143,6 @@ impl Desk {
         self.hold(held);
     }
 
-    /// Pins one diff line from the open Full-Stage Review (`:review/<file>:L<num>:`) directly into the composer.
-    pub fn pin_review_diff_row(&mut self, row_id: u64) {
-        let row = self
-            .drawer_cache
-            .review_collapsible_rows
-            .iter()
-            .find(|item| item.id == row_id && !item.is_file_header && item.load_row.is_none())
-            .cloned();
-        let Some(row) = row else {
-            return;
-        };
-        let Some(line_number) = row.line_number else {
-            return;
-        };
-        let short_path = short_review_path(row.file_path.as_str());
-        let id = self.take_pin_id();
-        let label = text!(":review/{short_path}:L{line_number}:");
-        let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
-        let snippet = (!row.text.as_str().trim().is_empty()).then(|| clamp_chip_label(row.text.as_str().trim(), 120));
-        self.hold(HeldPin {
-            pin,
-            anchor: Anchor::Loose,
-            source: Some(ElementSource { file: row.file_path, line: line_number, style: None }),
-            snippet,
-            viewer: None,
-        });
-    }
-
     /// Pins one code line from the currently open file tab (`:file/<path>:L<num>:`) plus its snippet into the composer.
     pub fn pin_open_file_line(&mut self, line_number: u64) -> bool {
         let Some(open_path) = self.file_open.as_deref().map(Str::copy_str) else {

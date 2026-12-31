@@ -10,8 +10,9 @@ use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
 use aethereal_bloomery_desk_ui::thread::ChatPatchRef;
 use aethereal_bloomery_stage::{
-    AgentId, HeadRef, ProjectId, ProjectRosterState, StageAgentAction, StageAgentPhase, StageAgentRoster,
-    StageAgentScope, StageAgentSummary, StageBusCommand, StageId, StageTabId, StageThoughtLevel,
+    AgentControl, AgentId, AgentLifetime, AgentStatus, ColonyDeskDirective, HeadRef, ProjectId, ProjectRosterState,
+    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageAgentSummary, StageBusCommand,
+    StageColonyAction, StageId, StageTabId, StageThoughtLevel, blob_ref_from_digest,
 };
 use aethereal_data::{Plain, Str, text};
 use aethereal_render::text::Colour;
@@ -646,6 +647,153 @@ impl Desk {
             }
         }
         Ok(())
+    }
+
+    /// Projects live [`StageColonySnapshot`](aethereal_bloomery_stage::StageColonySnapshot) from host `AgentBridge`
+    /// into Desk's colony tree metadata, offered `/` tools, settings, and `HumanInbox`.
+    pub fn sync_colony_snapshot(&mut self) {
+        let colony = self.stage_hub.colony.clone();
+        if colony.revision == 0 {
+            return;
+        }
+        if colony.max_spawn_depth > 0 {
+            self.drawer_cache.colony.settings.max_depth = colony.max_spawn_depth;
+        }
+        if colony.max_autonomous_hops > 0 {
+            self.drawer_cache.colony.settings.autonomous_turn_cap = colony.max_autonomous_hops;
+        }
+        self.drawer_cache.colony.settings.ephemeral_auto_archive = match colony.ephemeral_auto_archive_seconds {
+            None => EphemeralAutoArchive::Manual,
+            Some(secs) if secs <= 300 => EphemeralAutoArchive::Minutes5,
+            Some(secs) if secs <= 900 => EphemeralAutoArchive::Minutes15,
+            Some(_) => EphemeralAutoArchive::Hour1,
+        };
+
+        for agent in &colony.agents {
+            let meta = self.drawer_cache.colony.meta_for_mut(agent.agent_id);
+            meta.parent_id = agent.parent;
+            meta.persistence = match agent.lifetime {
+                AgentLifetime::Persistent => AgentPersistence::Persistent,
+                AgentLifetime::Ephemeral => AgentPersistence::Ephemeral,
+            };
+            meta.lifecycle_override = Some(match agent.status {
+                AgentStatus::Resting => AgentLifecycleState::Resting,
+                AgentStatus::Reflex => AgentLifecycleState::Reflex,
+                AgentStatus::Thinking => AgentLifecycleState::Thinking,
+                AgentStatus::NeedsYou => AgentLifecycleState::NeedsYou,
+                AgentStatus::Done => {
+                    let remaining_seconds = agent.done_deadline_millis.map_or(300, |deadline| {
+                        let now_millis = self.wall_now_secs.saturating_mul(1000);
+                        u32::try_from(deadline.saturating_sub(now_millis) / 1000).unwrap_or(u32::MAX)
+                    });
+                    AgentLifecycleState::Done { remaining_seconds }
+                }
+                AgentStatus::Paused => AgentLifecycleState::Paused,
+                AgentStatus::Error => AgentLifecycleState::Error,
+            });
+            if let Some(branch) = &agent.code_branch {
+                let target_label = agent
+                    .inherited_from
+                    .and_then(|aid| colony.agents.iter().find(|a| a.agent_id == aid).map(|a| a.label.clone()))
+                    .unwrap_or_else(|| Str::from_static("main"));
+                meta.code_source = CodeSourceState::LocalOverride { target_label, branch: branch.clone() };
+                meta.source_file = agent.source_file.clone();
+            } else if let Some(ancestor_id) = agent.inherited_from {
+                let ancestor_title = colony
+                    .agents
+                    .iter()
+                    .find(|a| a.agent_id == ancestor_id)
+                    .map_or_else(|| text!("{ancestor_id}"), |a| a.label.clone());
+                meta.code_source = CodeSourceState::FollowingAncestor { ancestor_id, ancestor_title };
+            } else {
+                meta.code_source = CodeSourceState::FollowingMain;
+            }
+            if !agent.tools.is_empty() {
+                meta.offered_tools = agent
+                    .tools
+                    .iter()
+                    .map(|tool| AgentToolSpec {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                        args_hint: Str::empty(),
+                    })
+                    .collect();
+            }
+        }
+        self.sync_colony_inbox_entries();
+    }
+
+    /// Applies one typed [`ColonyDeskDirective`] sent from `ViewerBridge` (`PatchStage` / `InboxStage`) or
+    /// `AgentBridge` (direct `0`-token `/` tool invocation).
+    pub fn apply_colony_directive(
+        &mut self,
+        directive: ColonyDeskDirective,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match directive {
+            ColonyDeskDirective::FocusAgentChat { agent_id, from_label } => {
+                self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
+                self.drawer_tab = DrawerTab::Chat;
+                self.queue_open = false;
+                if !self.right_panel_open() {
+                    self.enter_direct_mode(turn)?;
+                }
+                if !from_label.is_empty() {
+                    self.drawer_cache.inbox.return_bar = crate::inbox::InboxReturnBar::Active { from_label };
+                }
+            }
+            ColonyDeskDirective::FocusAgentCode { agent_id } => {
+                self.open_agent_code_stage(turn, u64::from(agent_id.raw()))?;
+            }
+            ColonyDeskDirective::OpenHumanCode => {
+                self.open_human_code(turn)?;
+            }
+            ColonyDeskDirective::ToolResult(result) => {
+                let now_secs = turn.wall_time().secs();
+                self.wall_now_secs = now_secs;
+                let status = if result.succeeded {
+                    "ok"
+                } else {
+                    "error"
+                };
+                self.thread.notice(
+                    text!("`/{}` ({status}, 0 tokens): {}", result.tool_name.as_str(), result.output.as_str()),
+                    now_secs,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn send_colony_settings_update(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let settings = &self.drawer_cache.colony.settings;
+        let ephemeral_auto_archive_seconds = match settings.ephemeral_auto_archive {
+            EphemeralAutoArchive::Minutes5 => Some(300),
+            EphemeralAutoArchive::Minutes15 => Some(900),
+            EphemeralAutoArchive::Hour1 => Some(3600),
+            EphemeralAutoArchive::Manual => None,
+        };
+        let compact_after_tokens = settings.model_ttl_rules.first().map(|r| match r.compaction {
+            CompactionThreshold::Percent60 => 60_000,
+            CompactionThreshold::Percent75 => 75_000,
+            CompactionThreshold::Percent85 => 85_000,
+            CompactionThreshold::Off => 0,
+        });
+        let idle_hibernate_seconds = settings.model_ttl_rules.first().map(|r| match r.idle_cache_ttl {
+            IdleCacheTtl::Minutes5 => 300,
+            IdleCacheTtl::Minutes15 => 900,
+            IdleCacheTtl::Hour1 => 3600,
+        });
+        self.send_stage_command(
+            &StageBusCommand::Colony(StageColonyAction::UpdateSettings {
+                max_spawn_depth: settings.max_depth,
+                max_autonomous_hops: settings.autonomous_turn_cap,
+                ephemeral_auto_archive_seconds,
+                compact_after_tokens,
+                idle_hibernate_seconds,
+            }),
+            turn,
+        )
     }
 
     /// Registers or updates colony metadata for `agent_id` (used by live sync and tests).
@@ -1607,6 +1755,16 @@ impl Desk {
         } else {
             text!(" `{}`", raw_args.as_str())
         };
+        if let Some(agent_id) = self.active_agent.agent_id() {
+            self.send_stage_command(
+                &StageBusCommand::Colony(StageColonyAction::InvokeAgentTool {
+                    agent_id,
+                    tool_name: spec.name.clone(),
+                    arguments_json: raw_args,
+                }),
+                turn,
+            )?;
+        }
         self.thread.notice(
             text!("Ran `/{}`{args_suffix} directly (0 tokens) — {}.", spec.name.as_str(), spec.description.as_str()),
             now_secs,
@@ -1922,24 +2080,30 @@ impl Desk {
         self.launch_standalone_stage(turn, stage_opt_id)
     }
 
-    pub fn keep_agent_persistent(&mut self, raw_agent_id: u64) {
+    pub fn keep_agent_persistent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
         let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
         let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
         meta.persistence = AgentPersistence::Persistent;
         if matches!(meta.lifecycle_override, Some(AgentLifecycleState::Done { .. })) {
             meta.lifecycle_override = Some(AgentLifecycleState::Resting);
         }
+        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::KeepAgent { agent_id }), turn)
     }
 
-    pub fn keep_active_agent_clicked(&mut self) {
+    pub fn keep_active_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(agent_id) = self.active_agent.agent_id() {
-            self.keep_agent_persistent(u64::from(agent_id.raw()));
+            self.keep_agent_persistent(turn, u64::from(agent_id.raw()))?;
         }
+        Ok(())
     }
 
     pub fn restore_active_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(agent_id) = self.active_agent.agent_id() {
-            self.keep_agent_persistent(u64::from(agent_id.raw()));
+            self.keep_agent_persistent(turn, u64::from(agent_id.raw()))?;
+            self.send_stage_command(
+                &StageBusCommand::Colony(StageColonyAction::RestoreAgent { agent_id, restore_subtree: true }),
+                turn,
+            )?;
             self.restore_agent_clicked(turn, u64::from(agent_id.raw()))?;
         }
         Ok(())
@@ -1956,14 +2120,39 @@ impl Desk {
         let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
         if is_paused {
             meta.lifecycle_override = Some(AgentLifecycleState::Resting);
+            self.send_stage_command(
+                &StageBusCommand::Colony(StageColonyAction::ControlAgent {
+                    agent_id,
+                    control: AgentControl::Resume,
+                    reason: None,
+                }),
+                turn,
+            )?;
         } else {
             meta.lifecycle_override = Some(AgentLifecycleState::Paused);
+            self.send_stage_command(
+                &StageBusCommand::Colony(StageColonyAction::ControlAgent {
+                    agent_id,
+                    control: AgentControl::Pause,
+                    reason: None,
+                }),
+                turn,
+            )?;
             self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::Stop { agent_id }), turn)?;
         }
         Ok(())
     }
 
     pub fn archive_colony_agent(&mut self, turn: &mut Turn<'_, Self>, raw_agent_id: u64) -> Result<(), Fault> {
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
+        self.send_stage_command(
+            &StageBusCommand::Colony(StageColonyAction::ControlAgent {
+                agent_id,
+                control: AgentControl::Archive,
+                reason: None,
+            }),
+            turn,
+        )?;
         self.archive_agent_by_id(raw_agent_id, turn)
     }
 
@@ -1974,6 +2163,14 @@ impl Desk {
                 meta.lifecycle_override = Some(AgentLifecycleState::Resting);
             }
         }
+        self.send_stage_command(
+            &StageBusCommand::Colony(StageColonyAction::ControlAgent {
+                agent_id,
+                control: AgentControl::StopTurn,
+                reason: None,
+            }),
+            turn,
+        )?;
         self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::Stop { agent_id }), turn)
     }
 
@@ -2016,7 +2213,12 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
         raw_agent_id: u64,
     ) -> Result<(), Fault> {
-        self.keep_agent_persistent(raw_agent_id);
+        let agent_id = AgentId::new(u32::try_from(raw_agent_id).unwrap_or(0));
+        self.keep_agent_persistent(turn, raw_agent_id)?;
+        self.send_stage_command(
+            &StageBusCommand::Colony(StageColonyAction::RestoreAgent { agent_id, restore_subtree: true }),
+            turn,
+        )?;
         self.restore_agent_clicked(turn, raw_agent_id)
     }
 
@@ -2089,25 +2291,27 @@ impl Desk {
     }
 
     /// Lazily opens a local `codeBranch` override on the active Code Stage agent (scaffolding custom `#[agent]` stub).
-    pub fn customize_code_stage_agent(&mut self) {
+    pub fn customize_code_stage_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return;
+            return Ok(());
         };
         let parent_title = self.agent_parent_id(agent_id).map(|pid| self.agent_title_by_id(pid));
         let target_label = parent_title.unwrap_or_else(|| Str::from_static("main"));
         let agent_title = self.agent_title_by_id(agent_id);
         let slug = sanitize_slug(agent_title.as_str());
+        let branch = HeadRef::DeskAgent(agent_id);
         let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
         meta.persistence = AgentPersistence::Persistent;
         meta.source_file = text!("guests/agents/src/{slug}.rs");
         meta.source_body = default_agent_source_stub(agent_title.as_str());
-        meta.code_source = CodeSourceState::LocalOverride { target_label, branch: HeadRef::DeskAgent(agent_id) };
+        meta.code_source = CodeSourceState::LocalOverride { target_label, branch: branch.clone() };
+        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::OpenCodeBranch { agent_id, branch }), turn)
     }
 
     /// Resets a local `codeBranch` override back to inheriting `main` or its parent ancestor.
-    pub fn reset_code_stage_override(&mut self) {
+    pub fn reset_code_stage_override(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(agent_id) = self.drawer_cache.colony.open_code_agent else {
-            return;
+            return Ok(());
         };
         let parent = self.agent_parent_id(agent_id).map(|pid| (pid, self.agent_title_by_id(pid)));
         let meta = self.drawer_cache.colony.meta_for_mut(agent_id);
@@ -2115,6 +2319,7 @@ impl Desk {
             Some((ancestor_id, ancestor_title)) => CodeSourceState::FollowingAncestor { ancestor_id, ancestor_title },
             None => CodeSourceState::FollowingMain,
         };
+        self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::ResetCodeBranch { agent_id }), turn)
     }
 
     /// Promotes the active agent's local `codeBranch` override into `Human`'s `Inbox` as a typed reviewable `Patch`.
@@ -2149,6 +2354,19 @@ impl Desk {
             ),
             now_secs,
         );
+        let diff_text = text!("--- a/{}\n+++ b/{}\n@@ -1 +1 @@\n+// Promoted override", file.as_str(), file.as_str());
+        let diff_blob = blob_ref_from_digest(aethereal_data::Digest::of(diff_text.as_str().as_bytes()))
+            .unwrap_or_else(|| unreachable!("Blob Ref from digest is always valid"));
+        self.send_stage_command(
+            &StageBusCommand::Colony(StageColonyAction::PromoteCodeBranch {
+                agent_id,
+                summary: text!("Promote {} → {}", file.as_str(), target.as_str()),
+                diff_text,
+                diff_blob,
+                build_ids: Vec::new(),
+            }),
+            turn,
+        )?;
         self.push_inbox_message(
             Some(agent_id),
             title,
@@ -2163,6 +2381,9 @@ impl Desk {
         let now_secs = turn.wall_time().secs();
         self.wall_now_secs = now_secs;
         let file = self.code_stage_header_title();
+        if let Some(agent_id) = self.drawer_cache.colony.open_code_agent {
+            self.send_stage_command(&StageBusCommand::Colony(StageColonyAction::HotSwapCodeBranch { agent_id }), turn)?;
+        }
         self.thread.notice(text!("Hot-swapped `{}` cleanly on local codeBranch.", file.as_str()), now_secs);
         Ok(())
     }
@@ -2176,64 +2397,78 @@ impl Desk {
         }
     }
 
-    pub fn set_ephemeral_archive_5m(&mut self) {
+    pub fn set_ephemeral_archive_5m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.ephemeral_auto_archive = EphemeralAutoArchive::Minutes5;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_ephemeral_archive_15m(&mut self) {
+    pub fn set_ephemeral_archive_15m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.ephemeral_auto_archive = EphemeralAutoArchive::Minutes15;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_ephemeral_archive_1h(&mut self) {
+    pub fn set_ephemeral_archive_1h(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.ephemeral_auto_archive = EphemeralAutoArchive::Hour1;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_ephemeral_archive_manual(&mut self) {
+    pub fn set_ephemeral_archive_manual(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.ephemeral_auto_archive = EphemeralAutoArchive::Manual;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn cycle_model_ttl_compaction(&mut self, rule_id: u64) {
+    pub fn cycle_model_ttl_compaction(&mut self, turn: &mut Turn<'_, Self>, rule_id: u64) -> Result<(), Fault> {
         if let Some(rule) = self.drawer_cache.colony.settings.model_ttl_rules.iter_mut().find(|r| r.id == rule_id) {
             rule.compaction = rule.compaction.next();
         }
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn cycle_model_ttl_idle(&mut self, rule_id: u64) {
+    pub fn cycle_model_ttl_idle(&mut self, turn: &mut Turn<'_, Self>, rule_id: u64) -> Result<(), Fault> {
         if let Some(rule) = self.drawer_cache.colony.settings.model_ttl_rules.iter_mut().find(|r| r.id == rule_id) {
             rule.idle_cache_ttl = rule.idle_cache_ttl.next();
         }
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_max_depth_2(&mut self) {
+    pub fn set_colony_max_depth_2(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.max_depth = 2;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_max_depth_4(&mut self) {
+    pub fn set_colony_max_depth_4(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.max_depth = 4;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_max_depth_6(&mut self) {
+    pub fn set_colony_max_depth_6(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.max_depth = 6;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_max_depth_8(&mut self) {
+    pub fn set_colony_max_depth_8(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.max_depth = 8;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_turn_cap_8(&mut self) {
+    pub fn set_colony_turn_cap_8(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.autonomous_turn_cap = 8;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_turn_cap_16(&mut self) {
+    pub fn set_colony_turn_cap_16(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.autonomous_turn_cap = 16;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_turn_cap_32(&mut self) {
+    pub fn set_colony_turn_cap_32(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.autonomous_turn_cap = 32;
+        self.send_colony_settings_update(turn)
     }
 
-    pub fn set_colony_turn_cap_64(&mut self) {
+    pub fn set_colony_turn_cap_64(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.colony.settings.autonomous_turn_cap = 64;
+        self.send_colony_settings_update(turn)
     }
 }
 
