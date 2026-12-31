@@ -1,10 +1,11 @@
 //! Native `Vault`-backed Merkle tree search and batched tree-edit jobs for [`SourceTools`](super::SourceTools).
 
-use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_actor::{Fault, Held, Job, Runner, Running};
 use aethereal_bloomery_journal::{KindSchema, Vault};
 use aethereal_bloomery_programs::{ApplyTreeEdits, TreeEditsApplied};
 use aethereal_bloomery_tree::programs::{SearchTreeInput, SearchTreeOutput, edit_files_in_vault, search_tree_in_vault};
-use aethereal_data::{KindId, Plain, Str, text};
+use aethereal_data::{Bound, KindId, Plain, Str, text};
+use aethereal_tools::Called;
 use std::collections::BTreeMap;
 
 /// I/O job running [`search_tree_in_vault`] directly against the host [`Vault`] without WASM round-trips.
@@ -14,11 +15,11 @@ pub struct SearchTreeJob {
     pub input: SearchTreeInput,
 }
 
-/// What [`SourceTools`](super::SourceTools) keeps for an in-flight [`SearchTreeJob`]: which call it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// What [`SourceTools`](super::SourceTools) keeps for an in-flight [`SearchTreeJob`]: the call it answers.
+#[derive(Bound)]
 #[kind(name = "bloomery.source_tools.searching")]
 pub struct Searching {
-    pub call: u64,
+    pub held: Held<Called>,
 }
 
 /// Outcome of [`SearchTreeJob`].
@@ -59,11 +60,11 @@ pub struct ApplyTreeEditsJob {
     pub recorded_at_millis: u64,
 }
 
-/// Context kept by [`SourceTools`](super::SourceTools) for an in-flight [`ApplyTreeEditsJob`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// What [`SourceTools`](super::SourceTools) keeps for an in-flight [`ApplyTreeEditsJob`]: the call it answers.
+#[derive(Bound)]
 #[kind(name = "bloomery.source_tools.applying_edits")]
 pub struct ApplyingEdits {
-    pub call: u64,
+    pub held: Held<Called>,
 }
 
 /// Outcome of [`ApplyTreeEditsJob`].
