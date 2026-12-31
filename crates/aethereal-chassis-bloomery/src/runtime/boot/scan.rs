@@ -39,7 +39,7 @@ impl ActiveReactorsHead {
     }
 }
 
-/// Latest [`ACTIVE_STAGES`] target digest observed while scanning the journal (Bloomery ADR-0009).
+/// Latest [`ACTIVE_STAGES`] target digest observed while scanning the journal (Bloomery ADR-0003).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.active_stages_head")]
 pub enum ActiveStagesHead {
@@ -187,7 +187,7 @@ impl JournalScanState {
     }
 
     /// Marks viewer screen and helper actor kinds so legacy cold-boot recovery never turns them into phantom project
-    /// stages in the sidebar (Bloomery ADR-0007).
+    /// stages in the sidebar (Bloomery ADR-0004).
     pub fn exclude_non_stage_kinds<I: IntoIterator<Item = KindName>>(&mut self, kinds: I) {
         self.non_stage_kinds.extend(kinds);
     }
@@ -200,7 +200,7 @@ impl JournalScanState {
     }
 
     /// Same as [`Self::build_restore_plan`], additionally excluding `extra_non_stage_kinds` (viewer screens and their
-    /// helper actors exported in `guest!(...)`, Bloomery ADR-0007).
+    /// helper actors exported in `guest!(...)`, Bloomery ADR-0004).
     #[must_use]
     pub fn build_restore_plan_excluding(
         &self,

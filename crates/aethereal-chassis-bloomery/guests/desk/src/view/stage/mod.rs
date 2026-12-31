@@ -19,7 +19,7 @@ use aethereal_render::text::Font;
 use aethereal_ui::prelude::*;
 
 aethereal_ui::style! {
-    /// Calm centered Empty Workspace card rendered when a user project has 0 open center tabs (Bloomery ADR-0008).
+    /// Calm centered Empty Workspace card rendered when a user project has 0 open center tabs (Bloomery ADR-0007).
     empty_workspace_card(theme: WorkbenchTheme) {
         width: Length::Pixels(440.0),
         max_width: Length::Share(0.88),

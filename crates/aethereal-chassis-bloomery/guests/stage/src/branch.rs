@@ -1,4 +1,4 @@
-//! Read-only branch diff tool protocol shared between `SourceTools` and `Desk`'s `Files` tab (Bloomery ADR-0006).
+//! Read-only branch diff tool protocol shared between `SourceTools` and `Desk`'s `Files` tab (Bloomery ADR-0001).
 
 use aethereal_data::{Plain, Str};
 use aethereal_tools::ToolSpec;

@@ -112,7 +112,7 @@ impl BranchView {
 /// Hidden session slot name holding the immutable [`OwnedBranch`] capability for an agent or Swarm session (ADR-0008).
 pub const OWNED_BRANCH_SLOT: &str = "owned_branch";
 
-/// Unforgeable actor-style branch ownership capability bound into an agent session (Bloomery ADR-0008).
+/// Unforgeable actor-style branch ownership capability bound into an agent session (Bloomery ADR-0001).
 ///
 /// Mirrors `ADR-0001`: every agent owns exactly one branch (`branch`) and never mutates any other branch
 /// (`engine/main`, `project/*`, another agent's branch, or arbitrary static branch names). Changes to human-owned or
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn owned_branch_allows_only_its_own_branch_and_refuses_every_other_head() {
         // Catches any mutation escaping an agent's single owned branch onto main, project heads, other agents'
-        // branches, or arbitrary static branch names (Bloomery ADR-0008).
+        // branches, or arbitrary static branch names (Bloomery ADR-0001).
         let owned = OwnedBranch::new(sym("branch/desk-agent-7"), sym("project/2"));
 
         assert_eq!(owned.branch, sym("branch/desk-agent-7"));

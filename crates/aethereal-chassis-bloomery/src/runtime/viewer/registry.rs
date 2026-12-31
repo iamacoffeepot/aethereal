@@ -1,4 +1,4 @@
-//! Pure, deterministic viewer registry and 4-tier OS-style default resolution cascade (Bloomery ADR-0007 / ADR-0009).
+//! Pure, deterministic viewer registry and 4-tier OS-style default resolution cascade (Bloomery ADR-0003 / ADR-0004).
 //!
 //! No numeric priority heuristics:
 //! 1. Per-file choice (`(stage, path)`)
@@ -42,7 +42,7 @@ impl ViewerRegistry {
     }
 
     /// Replaces the viewer specs sourced from `ACTIVE_STAGES` (`StageSet`) without disturbing explicitly registered
-    /// specs (Bloomery ADR-0009).
+    /// specs (Bloomery ADR-0003).
     pub fn replace_stage_set_specs(&mut self, specs: Vec<ViewerSpec>) {
         self.stage_set_specs = specs;
     }

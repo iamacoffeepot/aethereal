@@ -1,5 +1,5 @@
 //! Verifies bounded LRU eviction and transparent `wgpu::ShaderModule` + draw/effect/compute pipeline caching inside
-//! [`Renderer`](crate::rendering::Renderer) (Bloomery ADR-0009).
+//! [`Renderer`](crate::rendering::Renderer) (Bloomery ADR-0003).
 
 use super::super::cache::{BoundedLru, ComputePipelineKey, DrawPipelineKey, EffectPipelineKey};
 use super::super::pipelines::{

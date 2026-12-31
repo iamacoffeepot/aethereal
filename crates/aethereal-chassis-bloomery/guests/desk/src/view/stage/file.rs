@@ -1,6 +1,6 @@
 //! Full-stage file viewer subview: viewer picker hairline dropdown, transparent cutout over live `CorkBoard`
 //! `Board`-layer viewer actors, instant built-in `Hex`, and `Rendered | Plain` Markdown / code lines with `+`
-//! line-to-chat pinning (Bloomery ADR-0007).
+//! line-to-chat pinning (Bloomery ADR-0004).
 
 use crate::Desk;
 use crate::styles::{

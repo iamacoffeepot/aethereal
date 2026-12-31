@@ -3429,7 +3429,7 @@ fn unified_closable_app_tab_empty_workspace_contextual_header_and_four_theme_aud
 
     // Catches permanent Stage/Canvas tabs lingering in LensStrip, runtime controls leaking outside runnable App
     // headers, closing an App tab failing to land on calm Empty Workspace or pause the hidden stage, or any UI
-    // overflow/clipping across all 4 workbench themes (Bloomery ADR-0008 Phase B).
+    // overflow/clipping across all 4 workbench themes (Bloomery ADR-0007).
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();

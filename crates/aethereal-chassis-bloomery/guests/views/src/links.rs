@@ -85,7 +85,7 @@ pub struct LinkBranch {
     pub source_path: Option<TreePath>,
     /// `true` = auto-advance on `sync_link` with `follow_only: true`; `false` = stay pinned until explicit update.
     pub follow: bool,
-    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0008).
+    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0001).
     pub owned_branch: Option<OwnedBranch>,
 }
 
@@ -125,7 +125,7 @@ pub struct SyncLink {
     pub local_path: Option<TreePath>,
     /// When `local_path` is `None` and `follow_only` is `true`, only advance links with `follow: true`.
     pub follow_only: bool,
-    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0008).
+    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0001).
     pub owned_branch: Option<OwnedBranch>,
 }
 
@@ -177,7 +177,7 @@ pub struct UnlinkBranch {
     pub branch: Str,
     /// Local mount path of the [`BranchLink`] to remove.
     pub local_path: TreePath,
-    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0008).
+    /// Optional actor branch ownership enforced by host `SourceTools` (Bloomery ADR-0001).
     pub owned_branch: Option<OwnedBranch>,
 }
 

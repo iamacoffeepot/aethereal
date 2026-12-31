@@ -274,7 +274,7 @@ fn build_bundled_reactors(
 }
 
 /// Builds the bundled [`StageSet`] and staged `.wasm` blobs from `stages_wasm`, validating every module's
-/// `bloomery.stages` and `aethereal.declared` custom sections (Bloomery ADR-0009) while preserving any non-bundled
+/// `bloomery.stages` and `aethereal.declared` custom sections (Bloomery ADR-0003) while preserving any non-bundled
 /// entries already present in `existing`.
 fn build_bundled_stages(
     store: &mut MemoryStore,
@@ -926,7 +926,7 @@ mod tests {
     #[test]
     fn prepare_genesis_and_refresh_seed_active_stages_and_preserve_user_deployed_bundles() {
         // Catches genesis omitting `ACTIVE_STAGES` or a host upgrade clobbering user-deployed stage bundles in
-        // `StageSet` when refreshing bundled Pong/Sandbox stages (Bloomery ADR-0009 Phase 2).
+        // `StageSet` when refreshing bundled Pong/Sandbox stages (Bloomery ADR-0003).
         use super::{PONG_STAGE_KEY, SANDBOX_STAGE_KEY, bundled_pong_wasm, bundled_sandbox_wasm};
         use aethereal_bloomery_journal::Blob;
         use aethereal_bloomery_stage::StageSet;

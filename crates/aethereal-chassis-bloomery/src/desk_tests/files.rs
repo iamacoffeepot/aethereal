@@ -666,7 +666,7 @@ fn resolved_character(path: &str) -> StageViewerSnapshot {
 #[test]
 fn files_tree_opens_a_bundle_by_its_descriptor_and_treats_bloom_toml_as_plain_text() -> Result<(), Unheard> {
     // Catches regressions reintroducing `bloom.toml` runnable app detection, a bundle's folder that no longer toggles, or
-    // a descriptor whose tab does not take up the character viewer the host resolves for it (Bloomery ADR-0007, ADR-0009).
+    // a descriptor whose tab does not take up the character viewer the host resolves for it (Bloomery ADR-0003, ADR-0004).
     let mut harness = program_with_source_tools(true)?;
     mount_branch_view(&mut harness)?;
     report_demo_stages(&mut harness)?;

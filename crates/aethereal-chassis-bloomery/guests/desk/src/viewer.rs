@@ -1,5 +1,5 @@
 //! Desk-side file viewer view-models, viewer picker actions, built-in `Hex` formatting, and
-//! `Settings -> File Viewers` projection (Bloomery ADR-0007 Phase 1b).
+//! `Settings -> File Viewers` projection (Bloomery ADR-0004).
 
 use crate::Desk;
 use crate::desk_state::SettingsTab;
@@ -613,7 +613,7 @@ impl Desk {
         self.stage_hub.viewer.standalone_stages().next().is_some()
     }
 
-    /// Deployed standalone Stages projected into the `Stages` launcher dropdown menu (Bloomery ADR-0009).
+    /// Deployed standalone Stages projected into the `Stages` launcher dropdown menu (Bloomery ADR-0003).
     #[must_use]
     pub fn deployed_standalone_stage_items(&self) -> Vec<DeployedStageMenuItem> {
         self.stage_hub

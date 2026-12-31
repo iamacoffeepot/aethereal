@@ -70,7 +70,7 @@ impl EffortLevel {
 }
 
 /// Active Center Well lens: Empty Workspace (0 tabs open) or a closable instanced App, Review, Agent,
-/// History, or File tab (Bloomery ADR-0008).
+/// History, or File tab (Bloomery ADR-0007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.stage_lens")]
 pub enum StageLens {
@@ -100,7 +100,7 @@ pub struct AppActionItem {
     pub label: Str,
 }
 
-/// View projection for one deployed standalone Stage entry in the `Stages` launcher menu (Bloomery ADR-0009).
+/// View projection for one deployed standalone Stage entry in the `Stages` launcher menu (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployedStageMenuItem {
     /// Zero-based index into `StageViewerSnapshot::standalone_stages()`.
@@ -109,7 +109,7 @@ pub struct DeployedStageMenuItem {
     pub label: Str,
 }
 
-/// View projection for one open closable standalone Stage tab inside the center tab strip (Bloomery ADR-0009).
+/// View projection for one open closable standalone Stage tab inside the center tab strip (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenStageTabItem {
     /// Monotonic `StageTabId.0` identifying this independent stage actor instance.

@@ -1,4 +1,4 @@
-//! Read-only `diff_branch` state machine for [`SourceTools`] (Bloomery ADR-0006 Phase 2B).
+//! Read-only `diff_branch` state machine for [`SourceTools`] (Bloomery ADR-0001).
 //!
 //! Walks two Merkle trees (`base`, defaulting to `engine/main`, and `branch`) through `Journal::ReadArtifact`,
 //! skipping equal subtrees without reading them, then computes unified diffs for changed UTF-8 files without ever

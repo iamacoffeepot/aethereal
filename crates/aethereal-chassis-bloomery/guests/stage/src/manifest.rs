@@ -1,5 +1,5 @@
 //! Typed stage inputs, the `bloomery.stages` WebAssembly custom section, manifest inspection, and deployed [`StageSet`]
-//! (Bloomery ADR-0009).
+//! (Bloomery ADR-0003).
 //!
 //! Mirroring `bloomery.programs`, `bloomery.views`, and `bloomery.reactors`, every stage crate compiles its exported
 //! [`Stage`] declarations into the `bloomery.stages` custom section via [`crate::stages!`] without any external TOML
@@ -16,7 +16,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The WebAssembly custom section holding a stage bundle's [`StageBundleManifest`] (Bloomery ADR-0009).
+/// The WebAssembly custom section holding a stage bundle's [`StageBundleManifest`] (Bloomery ADR-0003).
 pub const STAGE_SECTION_NAME: &str = "bloomery.stages";
 
 /// Maximum UTF-8 byte length of a [`Stage::LABEL`].
@@ -25,7 +25,7 @@ pub const MAX_STAGE_LABEL_BYTES: usize = 128;
 /// Journal head pointing to the deployed [`StageSet`] (mirroring `reactors/active` for `ReactorSet`).
 pub const ACTIVE_STAGES: Head<StageSet> = Head::new(Symbol::new("stages/active"));
 
-/// Deployed stage `.wasm` bundles at [`ACTIVE_STAGES`] (Bloomery ADR-0009).
+/// Deployed stage `.wasm` bundles at [`ACTIVE_STAGES`] (Bloomery ADR-0003).
 ///
 /// Stores only content-addressed `.wasm` [`Ref<Blob>`] entries; stage metadata is parsed directly from each module's
 /// `bloomery.stages` and `aethereal.declared` custom sections so the set can never drift from its binaries.
@@ -36,7 +36,7 @@ pub struct StageSet {
     pub bundles: BTreeMap<FixedStr<64>, Ref<Blob>>,
 }
 
-/// Compile-time description of the typed input that launches a [`Stage`] (Bloomery ADR-0009).
+/// Compile-time description of the typed input that launches a [`Stage`] (Bloomery ADR-0003).
 ///
 /// Written into the `bloomery.stages` custom section by [`crate::stages!`] and decoded back as [`StageInputKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +127,7 @@ impl<T: ExtensionInput> StageInputForm for Extension<T> {
     const SPEC: StageInputSpec = StageInputSpec::Extension(T::EXTENSION);
 }
 
-/// Decoded input trigger declared by one stage in `bloomery.stages` (Bloomery ADR-0009).
+/// Decoded input trigger declared by one stage in `bloomery.stages` (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "bloomery.stage.input_kind")]
 pub enum StageInputKind {
@@ -161,7 +161,7 @@ impl StageInputKind {
     }
 }
 
-/// Metadata for one exported [`Stage`] actor decoded from `bloomery.stages` (Bloomery ADR-0009).
+/// Metadata for one exported [`Stage`] actor decoded from `bloomery.stages` (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.manifest")]
 pub struct StageManifest {
@@ -197,7 +197,7 @@ impl StageManifest {
     }
 }
 
-/// All stages declared by one compiled `.wasm` module's `bloomery.stages` section (Bloomery ADR-0009).
+/// All stages declared by one compiled `.wasm` module's `bloomery.stages` section (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.bundle_manifest")]
 pub struct StageBundleManifest {
@@ -270,7 +270,7 @@ impl fmt::Display for StageManifestError {
 impl Error for StageManifestError {}
 
 /// Reads and validates a `.wasm` module's `bloomery.stages` custom section without compiling or instantiating the
-/// module, cross-checking every declared stage against `aethereal.declared` (Bloomery ADR-0009).
+/// module, cross-checking every declared stage against `aethereal.declared` (Bloomery ADR-0003).
 ///
 /// # Errors
 ///
@@ -669,7 +669,7 @@ mod tests {
     #[test]
     fn const_stage_section_round_trips_all_four_input_variants_and_validates_against_declared() {
         // Catches wire-layout drift between `section::bytes` and `Plain` `StageBundleManifest`, missing
-        // `aethereal.declared` cross-checks, or broken `to_viewer_spec` conversion (Bloomery ADR-0009).
+        // `aethereal.declared` cross-checks, or broken `to_viewer_spec` conversion (Bloomery ADR-0003).
         const STAGES: &[&section::DeclaredStage] = &[
             &section::DeclaredStage::of::<StandaloneStage>(),
             &section::DeclaredStage::of::<SculptStage>(),
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn read_stage_manifest_rejects_undeclared_actor_duplicates_and_missing_sections() {
         // Catches a `.wasm` claiming a stage not exported in `aethereal.declared`, duplicate stage entries,
-        // or missing custom sections passing silently (Bloomery ADR-0009).
+        // or missing custom sections passing silently (Bloomery ADR-0003).
         const STAGES: &[&section::DeclaredStage] =
             &[&section::DeclaredStage::of::<StandaloneStage>(), &section::DeclaredStage::of::<SculptStage>()];
         const STAGE_LEN: usize = section::len(STAGES);
@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn stacked_stage_attribute_unifies_actor_stage_trait_and_section_declaration() {
         // Catches broken `#[stage(...)]` stacking over `#[actor]`, missing `with(stage)` injection,
-        // or dropped `input` / `probe_pin` / `label` propagation (Bloomery ADR-0009).
+        // or dropped `input` / `probe_pin` / `label` propagation (Bloomery ADR-0003).
         use crate::StageActor;
         use aethereal_actor::Conforms;
 

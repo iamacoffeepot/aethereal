@@ -315,7 +315,7 @@ pub struct ApplyStageTools {
     pub snapshot: StageToolSnapshot,
 }
 
-/// Remote Streamable HTTP/WebSocket ACP endpoint bound to a session (Bloomery ADR-0006 Phase 4).
+/// Remote Streamable HTTP/WebSocket ACP endpoint bound to a session (ADR-0070).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.remote_endpoint_target")]
 pub struct RemoteEndpointTarget {

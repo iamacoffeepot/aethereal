@@ -1,5 +1,5 @@
 //! Studio-local mutable viewer preferences persisted outside both Git trees and the append-only `Journal`
-//! (Bloomery ADR-0007 §4.5).
+//! (Bloomery ADR-0004 §2.3).
 //!
 //! Stores:
 //! - per-file explicit viewer choices,

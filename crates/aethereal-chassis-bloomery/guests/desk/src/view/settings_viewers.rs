@@ -1,5 +1,5 @@
 //! `Settings -> File Viewers` right-pane subview listing configured Studio/project defaults and registered actor
-//! file viewers (Bloomery ADR-0007 Phase 1b).
+//! file viewers (Bloomery ADR-0004).
 
 use crate::Desk;
 use crate::styles::{

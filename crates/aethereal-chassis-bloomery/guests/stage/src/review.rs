@@ -1,4 +1,4 @@
-//! Typed Domain Review Card vocabulary for Bloomery's Patch Queue (Bloomery ADR-0003).
+//! Typed Domain Review Card vocabulary for Bloomery's Patch Queue (Bloomery ADR-0006).
 //!
 //! Domain Review Cards let visual, audio, performance, and adversarial critique evidence travel alongside queued
 //! patches while keeping [`crate::StageHubSnapshot`] lean: heavy PNG contact sheets and audio clips are stored
