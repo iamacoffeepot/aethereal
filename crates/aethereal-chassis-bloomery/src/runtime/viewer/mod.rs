@@ -34,15 +34,18 @@ pub use registry::{ViewerRegistry, ViewerResolution};
 
 use super::vfs::BranchMount;
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, ProtocolRef, Turn, actor, path};
+use aethereal_bloomery_agent::{HumanInbox, InboxEntryKind, Patch, Recipient};
 use aethereal_bloomery_journal::{
     Advanced, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, JournalSettings, Listen,
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
 };
 use aethereal_bloomery_stage::{
-    ACTIVE_STAGES, BuiltinViewer, MAX_VIEWER_STATE_BYTES, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId,
+    ACTIVE_STAGES, BuiltinViewer, ColonyDeskDirective, InboxAction, InboxStageActor, LoadInbox, LoadPatch,
+    MAX_VIEWER_STATE_BYTES, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PatchAction, PatchStageActor,
     PlaybackStage, ProbePin, ProbePinReply, PublishStageState, ResolvedFileViewer, SaveViewerState, SetViewerActive,
-    SetViewerRect, StageAction, StageActor, StageBus, StageControl, StageManifest, StagePlayback, StageRect, StageSet,
-    StageTabId, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
+    SetViewerRect, StageAction, StageActor, StageBus, StageBusCommand, StageColonyAction, StageControl, StageInputKind,
+    StageManifest, StagePlayback, StageRect, StageSet, StageTabId, StageTabKind, StageViewerAction, StageViewerEvent,
+    StageViewerProbeResult, StageViewerSnapshot, StageViewerSync, SubscribeInboxActions, SubscribePatchActions,
     SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerKind, ViewerMatcher, ViewerOrigin,
     ViewerSlotKey, ViewerSpec, ViewerTargetKind, read_stage_manifest,
 };
@@ -335,16 +338,25 @@ struct WarmSlot {
 #[kind(name = "bloomery.viewer_bridge.standalone_stage_phase")]
 enum StandaloneStagePhase {
     Pinning,
-    WaitingAttach { actor_path: ActorPath },
-    Ready { actor: ProtocolRef<StageActor>, playback: Option<ProtocolRef<PlaybackStage>>, actor_path: ActorPath },
+    WaitingAttach {
+        actor_path: ActorPath,
+    },
+    Ready {
+        actor: ProtocolRef<StageActor>,
+        playback: Option<ProtocolRef<PlaybackStage>>,
+        patch_stage: Option<ProtocolRef<PatchStageActor>>,
+        inbox_stage: Option<ProtocolRef<InboxStageActor>>,
+        actor_path: ActorPath,
+    },
 }
 
-/// One open standalone Stage tab (`Pong`, `Particle Sandbox`, etc.) owning its own `CorkBoard` actor instance.
+/// One open deployed Stage tab (`Pong`, `Particle Sandbox`, `Patch`, `Inbox`, etc.) owning its own `CorkBoard` actor instance.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.standalone_stage_record")]
 struct StandaloneStageRecord {
     tab_id: StageTabId,
     pane: PaneId,
+    tab_kind: StageTabKind,
     actor_kind: KindName,
     pin_name: PinName,
     phase: StandaloneStagePhase,
@@ -373,6 +385,8 @@ struct PendingAttach {
 struct PendingStageAttach {
     actor: ProtocolRef<StageActor>,
     playback: Option<ProtocolRef<PlaybackStage>>,
+    patch_stage: Option<ProtocolRef<PatchStageActor>>,
+    inbox_stage: Option<ProtocolRef<InboxStageActor>>,
     path: ActorPath,
 }
 
@@ -446,6 +460,9 @@ struct ViewerBridgeState {
     pending_attaches: Vec<PendingAttach>,
     pending_stage_attaches: Vec<PendingStageAttach>,
     pending_stage_reports: Vec<PendingStageReport>,
+    cached_patches: BTreeMap<u64, LoadPatch>,
+    cached_inbox: Option<LoadInbox>,
+    theme_dark: bool,
 }
 
 impl ViewerBridgeState {
@@ -898,6 +915,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.stage_tabs.push(StandaloneStageRecord {
             tab_id,
             pane,
+            tab_kind: StageTabKind::Standalone,
             actor_kind: actor_kind.clone(),
             pin_name: pin_name.clone(),
             phase: StandaloneStagePhase::Pinning,
@@ -915,6 +933,103 @@ impl<D: DefaultPins> ViewerBridge<D> {
         let request = PinScreen { name: pin_name, kind: actor_kind, layer: Some(PinLayer::Board), at: None };
         turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
         self.publish_snapshot(turn)
+    }
+
+    fn open_typed_stage_tab(
+        &mut self,
+        pane: PaneId,
+        tab_kind: StageTabKind,
+        input_key: aethereal_data::KindKey,
+        title_override: Option<Str>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(existing_id) =
+            self.state.stage_tabs.iter().find(|tab| tab.pane == pane && tab.tab_kind == tab_kind).map(|tab| tab.tab_id)
+        {
+            self.select_standalone_stage_tab(pane, existing_id, turn)?;
+            self.hydrate_stage_tab(existing_id, turn)?;
+            return Ok(());
+        }
+
+        let Some(manifest) =
+            self.state.deployed_stages.iter().find(|stage| stage.input == StageInputKind::BlobKind(input_key)).cloned()
+        else {
+            return Ok(());
+        };
+
+        self.suspend_active_slot(pane, turn)?;
+        self.suspend_active_stage_tab(pane, turn)?;
+
+        let tab_id = self.state.alloc_tab_id();
+        let pin_name = tab_id.pin_name();
+        let title = title_override.unwrap_or(manifest.label);
+        self.state.stage_tabs.push(StandaloneStageRecord {
+            tab_id,
+            pane,
+            tab_kind,
+            actor_kind: manifest.actor_kind.clone(),
+            pin_name: pin_name.clone(),
+            phase: StandaloneStagePhase::Pinning,
+            title,
+            summary: Str::empty(),
+            actions: Vec::new(),
+            paused: false,
+            tick: 0,
+            active: true,
+            supports_playback: manifest.supports_playback,
+            fault_notice: None,
+        });
+        self.state.set_active_stage_tab(pane, tab_id);
+
+        let request = PinScreen { name: pin_name, kind: manifest.actor_kind, layer: Some(PinLayer::Board), at: None };
+        turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
+        self.publish_snapshot(turn)
+    }
+
+    fn open_patch_stage(&mut self, pane: PaneId, patch_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let title = self
+            .state
+            .cached_patches
+            .get(&patch_id)
+            .map(|payload| payload.patch.summary.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(aethereal_data::text!("Patch #{patch_id}")));
+        self.open_typed_stage_tab(pane, StageTabKind::Patch(patch_id), <Patch as Kind>::KEY, title, turn)
+    }
+
+    fn open_inbox_stage(&mut self, pane: PaneId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_typed_stage_tab(
+            pane,
+            StageTabKind::Inbox,
+            <HumanInbox as Kind>::KEY,
+            Some(Str::from_static("Inbox")),
+            turn,
+        )
+    }
+
+    fn hydrate_stage_tab(&self, tab_id: StageTabId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(record) = self.state.get_stage_tab(tab_id) else {
+            return Ok(());
+        };
+        let StandaloneStagePhase::Ready { patch_stage, inbox_stage, .. } = &record.phase else {
+            return Ok(());
+        };
+        match record.tab_kind {
+            StageTabKind::Patch(patch_id) => {
+                if let (Some(actor), Some(payload)) = (patch_stage, self.state.cached_patches.get(&patch_id)) {
+                    turn.to(*actor).send(&SubscribePatchActions)?;
+                    turn.to(*actor).send(payload)?;
+                }
+            }
+            StageTabKind::Inbox => {
+                if let (Some(actor), Some(payload)) = (inbox_stage, self.state.cached_inbox.as_ref()) {
+                    turn.to(*actor).send(&SubscribeInboxActions)?;
+                    turn.to(*actor).send(payload)?;
+                }
+            }
+            StageTabKind::Standalone => {}
+        }
+        Ok(())
     }
 
     fn select_standalone_stage_tab(
@@ -1004,6 +1119,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
         &mut self,
         actor: ProtocolRef<StageActor>,
         playback: Option<ProtocolRef<PlaybackStage>>,
+        patch_stage: Option<ProtocolRef<PatchStageActor>>,
+        inbox_stage: Option<ProtocolRef<InboxStageActor>>,
         actor_path: ActorPath,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
@@ -1027,7 +1144,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 .position(|item| item.path == actor_path)
                 .map(|idx| self.state.pending_stage_reports.swap_remove(idx).report);
             if let Some(record) = self.state.get_stage_tab_mut(tab_id) {
-                record.phase = StandaloneStagePhase::Ready { actor, playback, actor_path };
+                record.phase = StandaloneStagePhase::Ready { actor, playback, patch_stage, inbox_stage, actor_path };
                 record.supports_playback = playback.is_some();
                 active_now = record.active;
                 paused_now = record.paused;
@@ -1035,16 +1152,24 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     Self::apply_stage_report_to_record(record, &report);
                 }
             }
+            turn.to(actor).send(&StageControl::SetThemeDark(self.state.theme_dark))?;
             turn.to(actor).send(&StageControl::SetActive(active_now))?;
             if paused_now {
                 if let Some(target) = playback {
                     turn.to(target).send(&StagePlayback::SetPaused(true))?;
                 }
             }
+            self.hydrate_stage_tab(tab_id, turn)?;
             self.publish_snapshot(turn)?;
         } else {
             self.state.pending_stage_attaches.retain(|item| item.path != actor_path);
-            self.state.pending_stage_attaches.push(PendingStageAttach { actor, playback, path: actor_path });
+            self.state.pending_stage_attaches.push(PendingStageAttach {
+                actor,
+                playback,
+                patch_stage,
+                inbox_stage,
+                path: actor_path,
+            });
         }
         Ok(())
     }
@@ -1145,6 +1270,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             StageViewerAction::OpenStage { pane, actor_kind } => {
                 self.open_standalone_stage(pane, actor_kind, turn)?;
+            }
+            StageViewerAction::OpenPatchStage { pane, patch_id } => {
+                self.open_patch_stage(pane, patch_id, turn)?;
+            }
+            StageViewerAction::OpenInboxStage { pane } => {
+                self.open_inbox_stage(pane, turn)?;
             }
             StageViewerAction::SelectStageTab { pane, tab_id } => {
                 self.select_standalone_stage_tab(pane, tab_id, turn)?;
@@ -1281,6 +1412,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
             .map(|rec| OpenStageTab {
                 tab_id: rec.tab_id,
                 pane: rec.pane,
+                tab_kind: rec.tab_kind,
                 actor_kind: rec.actor_kind.clone(),
                 pin_name: rec.pin_name.clone(),
                 title: rec.title.clone(),
@@ -1518,6 +1650,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 pending_attaches: Vec::new(),
                 pending_stage_attaches: Vec::new(),
                 pending_stage_reports: Vec::new(),
+                cached_patches: BTreeMap::new(),
+                cached_inbox: None,
+                theme_dark: true,
             },
             board: PhantomData,
         };
@@ -1537,8 +1672,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
                 self.state.pending_attaches.retain(|item| item.path != path);
                 Ok(())
             }
-            StageViewerEvent::StageAttached { actor, playback, path } => {
-                self.handle_standalone_stage_attached(actor, playback, path, turn)
+            StageViewerEvent::StageAttached { actor, playback, patch_stage, inbox_stage, path } => {
+                self.handle_standalone_stage_attached(actor, playback, patch_stage, inbox_stage, path, turn)
             }
             StageViewerEvent::StageStateReported { path, report } => {
                 self.handle_standalone_stage_reported(path, report, turn)
@@ -1572,7 +1707,119 @@ impl<D: DefaultPins> ViewerBridge<D> {
             StageViewerEvent::ProbePin { request_id, pane, point } => {
                 self.handle_probe_pin(request_id, pane, point, turn)
             }
+            StageViewerEvent::HydratePatch { patch_id, payload } => {
+                self.state.cached_patches.insert(patch_id, *payload);
+                let matching: Vec<StageTabId> = self
+                    .state
+                    .stage_tabs
+                    .iter()
+                    .filter(|tab| tab.tab_kind == StageTabKind::Patch(patch_id))
+                    .map(|tab| tab.tab_id)
+                    .collect();
+                for tab_id in matching {
+                    self.hydrate_stage_tab(tab_id, turn)?;
+                }
+                Ok(())
+            }
+            StageViewerEvent::HydrateInbox { payload } => {
+                self.state.cached_inbox = Some(payload);
+                let matching: Vec<StageTabId> = self
+                    .state
+                    .stage_tabs
+                    .iter()
+                    .filter(|tab| tab.tab_kind == StageTabKind::Inbox)
+                    .map(|tab| tab.tab_id)
+                    .collect();
+                for tab_id in matching {
+                    self.hydrate_stage_tab(tab_id, turn)?;
+                }
+                Ok(())
+            }
+            StageViewerEvent::ThemeChanged(dark) => {
+                self.state.theme_dark = dark;
+                Ok(())
+            }
         }
+    }
+
+    /// Routes typed [`PatchAction`] emissions from a live deployed `PatchStage` to host merge/dismiss/chat/Sabi handlers.
+    #[tell]
+    #[allow(clippy::unused_self, reason = "actor tell handler takes &mut self")]
+    fn on_patch_action(&mut self, action: PatchAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            PatchAction::Apply(apply) => {
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::CompletePatch(apply.patch_id.raw()))?;
+                turn.to(path::<StageBus>(()))
+                    .send(&StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: apply.patch_id }))?;
+            }
+            PatchAction::Dismiss(dismiss) => {
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::DiscardPatch(dismiss.patch_id.raw()))?;
+                turn.to(path::<StageBus>(()))
+                    .send(&StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: dismiss.patch_id }))?;
+            }
+            PatchAction::OpenChat(open_chat) => {
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::ColonyDirective(
+                    ColonyDeskDirective::FocusAgentChat {
+                        agent_id: open_chat.agent,
+                        from_label: Str::from_static("Patch"),
+                    },
+                ))?;
+            }
+            PatchAction::RecordAttentionVerdict(verdict) => {
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::RecordAttentionVerdict {
+                    patch_id: verdict.patch_id.raw(),
+                    frame_id: verdict.frame_id,
+                    fingerprint: verdict.fingerprint,
+                    verdict: verdict.verdict,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Routes typed [`InboxAction`] emissions from a live deployed `InboxStage` to `PatchStage`, `Desk`, or `AgentBridge`.
+    #[tell]
+    fn on_inbox_action(&mut self, action: InboxAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match action {
+            InboxAction::OpenEntry(open) => {
+                if open.kind == InboxEntryKind::Patch {
+                    let matched_patch_id = open
+                        .primary_link
+                        .as_ref()
+                        .and_then(|link| {
+                            self.state
+                                .cached_patches
+                                .iter()
+                                .find(|(_, payload)| payload.patch.diff_blob == link.blob)
+                                .map(|(id, _)| *id)
+                        })
+                        .or_else(|| self.state.cached_patches.keys().next().copied());
+                    if let Some(patch_id) = matched_patch_id {
+                        self.open_patch_stage(PaneId::PRIMARY, patch_id, turn)?;
+                    }
+                } else if open.kind == InboxEntryKind::CompileError {
+                    if let Recipient::Agent(agent_id) = open.sender {
+                        turn.to(path::<StageBus>(())).send(&StageBusCommand::ColonyDirective(
+                            ColonyDeskDirective::FocusAgentCode { agent_id },
+                        ))?;
+                    }
+                } else if let Recipient::Agent(agent_id) = open.sender {
+                    turn.to(path::<StageBus>(())).send(&StageBusCommand::ColonyDirective(
+                        ColonyDeskDirective::FocusAgentChat { agent_id, from_label: Str::from_static("Inbox") },
+                    ))?;
+                }
+            }
+            InboxAction::ResolveEntry(resolve) => {
+                turn.to(path::<StageBus>(())).send(&StageBusCommand::Colony(StageColonyAction::ResolveInboxEntry {
+                    entry_id: resolve.entry_id,
+                }))?;
+            }
+            InboxAction::OpenHumanCode(_) => {
+                turn.to(path::<StageBus>(()))
+                    .send(&StageBusCommand::ColonyDirective(ColonyDeskDirective::OpenHumanCode))?;
+            }
+        }
+        Ok(())
     }
 
     #[answer]
@@ -1902,6 +2149,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
                             record.phase = StandaloneStagePhase::Ready {
                                 actor: attached.actor,
                                 playback: attached.playback,
+                                patch_stage: attached.patch_stage,
+                                inbox_stage: attached.inbox_stage,
                                 actor_path,
                             };
                             notify_ready = Some((attached.actor, attached.playback, record.active, record.paused));
@@ -1910,12 +2159,14 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         }
                     }
                     if let Some((actor, playback, active, paused)) = notify_ready {
+                        turn.to(actor).send(&StageControl::SetThemeDark(self.state.theme_dark))?;
                         turn.to(actor).send(&StageControl::SetActive(active))?;
                         if paused {
                             if let Some(target) = playback {
                                 turn.to(target).send(&StagePlayback::SetPaused(true))?;
                             }
                         }
+                        self.hydrate_stage_tab(tab_id, turn)?;
                     }
                     self.publish_snapshot(turn)
                 }

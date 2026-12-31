@@ -21,7 +21,6 @@ mod items;
 mod layout;
 mod live;
 pub mod pins;
-mod review;
 mod sabi_view;
 mod sandbox;
 mod stage;
@@ -32,7 +31,6 @@ pub use items::pin_chip_preview;
 pub mod viewer;
 mod xray;
 
-use aethereal_bloomery_desk_ui::review::ReviewDiffRow;
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
@@ -50,9 +48,8 @@ pub use desk_state::{
     SessionModelChoice, SettingsTab, StorageRefreshState,
 };
 use desk_state::{
-    DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
-    OpenFile, OpenReview, PenPreview, PendingDraftBind, ProjectClickTracker, ReviewSabiPanel, StageRectSync,
-    StepPending, VoidDrawerDrag, VoidDrawerPos,
+    DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, PenPreview,
+    PendingDraftBind, ProjectClickTracker, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 pub use git::{GitEditorMode, GitHeadOptionItem, GitRemoteCardItem, GitTargetSelection};
 pub use inbox::{InboxAlertItem, InboxEntry, InboxEntryKind, InboxReturnBar};
@@ -64,8 +61,7 @@ pub use items::{
     ThinkingDot, ToolCallItem,
 };
 pub use live::{
-    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskPatchFileDiff, DeskQuery, DeskStageMedia,
-    DeskToolCall,
+    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskQuery, DeskStageMedia, DeskToolCall,
 };
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
@@ -79,9 +75,8 @@ pub use upgrade::{
 };
 pub use view::{
     AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode,
-    FileStageNode, FilesPaneNode, HistoryStageNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode,
-    ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode,
-    SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    FileStageNode, FilesPaneNode, HistoryStageNode, InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode,
+    RightPanelNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -91,12 +86,11 @@ use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
-    PatchFileDiffLoaded, ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId,
-    StageRuntimeFault, StageUpgradeNotice,
+    ProbePinReply, ProjectId, StageBus, StageBusCommand, StageHubSnapshot, StageId, StageRuntimeFault,
+    StageUpgradeNotice,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
-use aethereal_lattice::controls::LightboxState;
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
 use aethereal_render::inspect::{EntryDescribed, Inspected};
@@ -135,11 +129,6 @@ struct DrawerViewCache {
     file_tree: drawer::FileTreeCache,
     project_search: drawer::ProjectSearchCache,
     file_branch_links: Vec<ListedLink>,
-    review_markdown_blocks: Blocks,
-    review_attention_rows: Vec<items::ReviewAttentionRow>,
-    review_collapsible_rows: Vec<ReviewDiffRow>,
-    review_file_diffs: review::ReviewFileDiffCache,
-    domain_review: review::DomainReviewState,
     chat_threads: Vec<(ActiveAgent, Thread)>,
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
@@ -219,7 +208,6 @@ pub struct Desk {
     sidebar_width: f32,
     #[upgrade(default = 100)]
     pub ui_scale_percent: u16,
-    collapsed_review_files: Vec<Str>,
     #[upgrade(reset = StepPending::Idle)]
     step_pending: StepPending,
     #[upgrade(default = Str::from_static("engine/deployed"))]
@@ -247,10 +235,6 @@ pub struct Desk {
     file_status: Str,
     pub effort: EffortLevel,
     pub anchor: DockAnchor,
-    open_review: OpenReview,
-    #[upgrade(reset = MergingPatch::Idle)]
-    merging_patch: MergingPatch,
-    pub review_sabi_panel: ReviewSabiPanel,
     #[upgrade(reset = StageLens::Empty)]
     pub active_lens: StageLens,
     expanded_worker: ExpandedWorker,
@@ -334,8 +318,6 @@ pub struct Desk {
     next_draft_agent_id: u64,
     pub last_used_agent_config: LastUsedAgentConfig,
     pending_draft_bind: PendingDraftBind,
-    #[upgrade(reset)]
-    pub review_lightbox: LightboxState,
     #[upgrade(reset = false)]
     pub settings_open: bool,
     #[upgrade(reset = SettingsTab::Appearance)]
@@ -662,10 +644,7 @@ impl Controls for Desk {
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
         match key.key_code() {
             Some(KeyCode::Escape) => {
-                if self.review_lightbox.is_open() {
-                    self.review_lightbox.close();
-                    self.settle_focus();
-                } else if self.settings_open {
+                if self.settings_open {
                     self.close_settings_modal();
                     self.settle_focus();
                 } else if self.tool.captures() {
@@ -700,7 +679,6 @@ impl Desk {
     /// Rebuilds ephemeral file and review view caches after live-upgrade state takeover.
     fn after_upgrade(&mut self) {
         self.refresh_file_view_cache();
-        self.refresh_review_view_cache();
     }
 
     /// Toggles true full-bleed `F1` Play Mode (collapsing and restoring both sidebars) or dismisses popovers/tools.
@@ -761,7 +739,6 @@ impl Desk {
             drawer_width: styles::QUEUE_PANE_WIDTH_PIXELS,
             sidebar_width: styles::SIDEBAR_WIDTH_PIXELS,
             ui_scale_percent: 100,
-            collapsed_review_files: Vec::new(),
             step_pending: StepPending::Idle,
             file_branch: Str::from_static("engine/deployed"),
             file_branches: Vec::new(),
@@ -781,9 +758,6 @@ impl Desk {
             file_status: Str::from_static("Ready"),
             effort: EffortLevel::default(),
             anchor: DockAnchor::default(),
-            open_review: OpenReview::None,
-            merging_patch: MergingPatch::Idle,
-            review_sabi_panel: ReviewSabiPanel::Closed,
             active_lens: StageLens::Empty,
             expanded_worker: ExpandedWorker::None,
             stage_rect_sync: StageRectSync::Unsynced,
@@ -841,7 +815,6 @@ impl Desk {
             next_draft_agent_id: 1,
             last_used_agent_config: LastUsedAgentConfig::default(),
             pending_draft_bind: PendingDraftBind::None,
-            review_lightbox: LightboxState::default(),
             settings_open: false,
             settings_tab: SettingsTab::Appearance,
             storage_refresh: StorageRefreshState::Idle,
@@ -913,15 +886,6 @@ impl Desk {
         self.on_viewer_pin_probed(answered, ctx);
     }
 
-    #[answer]
-    fn patch_file_diff_loaded(
-        &mut self,
-        (answered, ctx): (Answered<PatchFileDiffLoaded>, DeskPatchFileDiff),
-        turn: &mut Turn<'_, Self>,
-    ) {
-        self.on_patch_file_diff_loaded(answered, ctx, turn);
-    }
-
     #[tell]
     fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) {
         let now_seconds = turn.wall_time().millis() / 1000;
@@ -946,32 +910,6 @@ impl Desk {
             }
         }
 
-        if let Some(review_id) = self.open_review.patch_id() {
-            if let Some(patch) = snapshot.patches.iter().find(|patch| patch.id == review_id) {
-                if matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id) {
-                    self.active_lens = StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
-                }
-            } else {
-                let _ = self.open_review.close();
-                self.review_lightbox.close();
-                self.drawer_cache.review_file_diffs.clear();
-                self.drawer_cache.domain_review.reset_for_patch();
-                self.review_sabi_panel.close();
-                if matches!(self.active_lens, StageLens::Review { .. }) {
-                    self.active_lens = self.fallback_lens_after_close();
-                }
-            }
-        }
-        if let Some(merging_id) = self.merging_patch.patch_id() {
-            let still_clean = snapshot.patches.iter().any(|patch| {
-                patch.id == merging_id
-                    && patch.merge_status == aethereal_bloomery_stage::MergeStatus::Clean
-                    && patch.merge_error.is_empty()
-            });
-            if !still_clean {
-                self.merging_patch.clear();
-            }
-        }
         let prev_storage_loaded = self.stage_hub.storage.loaded;
         let prev_stage = self.stage_hub.active_stage;
         let next_stage = snapshot.active_stage;
@@ -1011,11 +949,7 @@ impl Desk {
         }
         let _ = self.maybe_focus_pending_new_project_rename();
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
-        self.refresh_review_view_cache();
-        if self.open_review.patch_id().is_some() {
-            self.request_open_review_images(turn);
-            self.auto_load_open_review_diffs(turn)?;
-        }
+        self.sync_colony_snapshot();
         self.reconcile_storage_refresh(prev_storage_loaded);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
@@ -1027,6 +961,15 @@ impl Desk {
     #[tell]
     fn on_colony_command(&mut self, command: ColonyCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_colony_command(command, turn)
+    }
+
+    #[tell]
+    fn on_colony_directive(
+        &mut self,
+        directive: aethereal_bloomery_stage::ColonyDeskDirective,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.apply_colony_directive(directive, turn)
     }
 
     #[tell]

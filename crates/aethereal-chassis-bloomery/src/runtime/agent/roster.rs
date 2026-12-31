@@ -210,6 +210,11 @@ impl AgentRoster {
     }
 
     /// Updates the maximum supervision depth for future child spawns.
+    #[must_use]
+    pub const fn selected_agent(&self) -> Option<AgentId> {
+        self.selected
+    }
+
     pub fn set_max_depth(&mut self, max_depth: u16) {
         self.max_depth = max_depth;
     }

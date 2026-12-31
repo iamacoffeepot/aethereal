@@ -85,15 +85,15 @@ impl Desk {
 
     /// Opens a queued patch directly into Live Preview from an inline Chat card CTA.
     pub fn preview_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.open_patch_review(turn, id)?;
-        self.set_review_mode_live(turn)
+        self.open_patch_stage(turn, id)?;
+        Ok(())
     }
 
     /// Opens a queued patch in full-stage Review and highlights the Queue drawer from an inline Chat card CTA.
     pub fn review_chat_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Queue;
         self.queue_open = true;
-        self.open_patch_review(turn, id)
+        self.open_patch_stage(turn, id)
     }
 
     pub fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

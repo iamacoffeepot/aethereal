@@ -6,7 +6,11 @@ use crate::desk_state::ActiveAgent;
 use crate::items::{DrawerTab, StageLens};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::styles;
-use aethereal_bloomery_stage::{AgentId, StageId};
+use aethereal_bloomery_stage::{
+    AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch, Recipient,
+    StageBusCommand, StageColonyAction, StageId, StageInputKind, StageViewerAction,
+};
+use aethereal_data::Kind;
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 
@@ -242,6 +246,54 @@ impl Desk {
     }
 }
 
+impl Desk {
+    /// Synchronizes live `HumanInbox` entries pushed from host `AgentBridge` into Desk's inbox projection.
+    pub fn sync_colony_inbox_entries(&mut self) {
+        const COLONY_ENTRY_OFFSET: u64 = 1_000_000;
+        let colony_entries = self.stage_hub.colony.inbox.entries.clone();
+        self.drawer_cache.inbox.entries.retain(|entry| entry.id < COLONY_ENTRY_OFFSET);
+        for entry in colony_entries {
+            if entry.kind == ColonyInboxEntryKind::Patch {
+                continue;
+            }
+            let (sender_id, sender_name) = match entry.sender {
+                Recipient::Human => (None, Str::from_static("Human")),
+                Recipient::Agent(id) => (Some(id), self.agent_title_by_id(id)),
+            };
+            let project = sender_id
+                .and_then(|id| self.stage_hub.colony.agents.iter().find(|a| a.agent_id == id).map(|a| a.project))
+                .unwrap_or_else(|| self.active_stage_id());
+            let kind = match entry.kind {
+                ColonyInboxEntryKind::CompileError => InboxEntryKind::CompileError {
+                    file_path: entry
+                        .attachments
+                        .first()
+                        .map_or_else(|| Str::from_static("agent.rs"), |l| l.label.clone()),
+                    diagnostic: entry.body.clone(),
+                },
+                ColonyInboxEntryKind::CircuitBreaker => InboxEntryKind::CircuitBreaker {
+                    turns_used: self.stage_hub.colony.circuit_breaker_hops,
+                    turn_cap: self.stage_hub.colony.max_autonomous_hops,
+                },
+                ColonyInboxEntryKind::Message | ColonyInboxEntryKind::Patch | ColonyInboxEntryKind::Artifact(_) => {
+                    InboxEntryKind::Message
+                }
+            };
+            self.drawer_cache.inbox.entries.push(InboxEntry {
+                id: COLONY_ENTRY_OFFSET.saturating_add(entry.id.raw()),
+                sender_id,
+                sender_name,
+                project,
+                title: entry.title,
+                summary: entry.body,
+                kind,
+                unread: !entry.read,
+                resolved: entry.resolved,
+            });
+        }
+    }
+}
+
 #[aethereal_ui::events]
 impl Desk {
     /// Opens an `Inbox` alert: jumps into the sender agent's `Chat` (and Code Stage for compile errors) and surfaces
@@ -255,6 +307,13 @@ impl Desk {
         let project = entry.project;
         let title = entry.title.clone();
         let is_compile_error = matches!(entry.kind, InboxEntryKind::CompileError { .. });
+        if entry_id >= 1_000_000 {
+            let live_id = InboxEntryId::new(entry_id - 1_000_000);
+            self.send_stage_command(
+                &StageBusCommand::Colony(StageColonyAction::MarkInboxRead { entry_id: live_id }),
+                turn,
+            )?;
+        }
 
         if self.active_stage_id() != project {
             self.select_stage(project, turn)?;
@@ -274,12 +333,67 @@ impl Desk {
         Ok(())
     }
 
-    /// Dismisses a non-patch alert from `Inbox`.
-    pub fn dismiss_inbox_alert(&mut self, entry_id: u64) {
+    /// Dismisses a non-patch alert from `Inbox` and notifies `AgentBridge` when backed by `HumanInbox`.
+    pub fn dismiss_inbox_alert(&mut self, turn: &mut Turn<'_, Self>, entry_id: u64) -> Result<(), Fault> {
         if let Some(entry) = self.drawer_cache.inbox.entries.iter_mut().find(|e| e.id == entry_id) {
             entry.resolved = true;
             entry.unread = false;
         }
+        if entry_id >= 1_000_000 {
+            let live_id = InboxEntryId::new(entry_id - 1_000_000);
+            self.send_stage_command(
+                &StageBusCommand::Colony(StageColonyAction::ResolveInboxEntry { entry_id: live_id }),
+                turn,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Opens a typed `Patch` in the deployed `PatchStage` (`Input = Patch`, Bloomery ADR-0006 §2.3).
+    pub fn open_patch_stage(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.close_popovers();
+        self.send_stage_command(
+            &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage { pane: PaneId::PRIMARY, patch_id: id }),
+            turn,
+        )?;
+        self.sync_stage_rect(turn)
+    }
+
+    /// Dismisses a patch from the queue and resolves any matching `HumanInbox` entry.
+    pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.send_stage_command(&StageBusCommand::DiscardPatch(id), turn)?;
+        self.send_stage_command(
+            &StageBusCommand::Colony(StageColonyAction::ResolvePatch { patch_id: PatchId::new(id) }),
+            turn,
+        )?;
+        self.sync_stage_rect(turn)
+    }
+
+    /// Opens `Human`'s programmable mailbox actor source (`human.rs`) (Bloomery ADR-0006 §2.1).
+    pub fn open_human_code(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let path = if self.stage_hub.colony.human_source_path.is_empty() {
+            Str::from_static("human.rs")
+        } else {
+            self.stage_hub.colony.human_source_path.clone()
+        };
+        if self.active_file_branch_root().is_some() {
+            self.open_file_path_at_line(path, None, turn)?;
+        } else {
+            let branch = self.file_branch.clone();
+            self.open_file_tab_with_lines(
+                branch,
+                path,
+                vec![
+                    Str::from_static("//! Built-in programmable `Human` actor (`Recipient::Human`)."),
+                    Str::from_static(r#"#[aethereal_bloomery_agent::agent(label = "Human", bundle = false)]"#),
+                    Str::from_static("impl HumanActor {}"),
+                ],
+                None,
+                crate::OpenFileDiffMode::default(),
+                turn,
+            )?;
+        }
+        self.sync_stage_rect(turn)
     }
 
     /// Returns from an agent's `Chat` back to the Right Panel `Inbox` tab (single quiet return bar action).
@@ -289,8 +403,23 @@ impl Desk {
         self.queue_open = true;
     }
 
-    /// Opens `HumanInbox` as a full Center Stage tab (`Input = HumanInbox`, Bloomery ADR-0006 §2.4).
+    /// Opens `HumanInbox` in the deployed `InboxStage` (`Input = HumanInbox`, Bloomery ADR-0006 §2.4), falling back
+    /// to Desk's lightweight overlay when `ViewerBridge` has not deployed `InboxStage` (such as isolated Desk tests).
     pub fn open_inbox_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let has_deployed_inbox = self
+            .stage_hub
+            .viewer
+            .stages
+            .iter()
+            .any(|stage| stage.input == StageInputKind::BlobKind(<HumanInbox as Kind>::KEY));
+        if has_deployed_inbox {
+            self.close_popovers();
+            self.send_stage_command(
+                &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY }),
+                turn,
+            )?;
+            return self.sync_stage_rect(turn);
+        }
         self.drawer_cache.inbox.stage_tab_open = true;
         self.set_active_lens(StageLens::Inbox, turn)?;
         self.sync_stage_rect(turn)
@@ -311,5 +440,45 @@ impl Desk {
             self.set_active_lens(next, turn)?;
         }
         self.sync_stage_rect(turn)
+    }
+}
+
+/// Computes `(files, added, removed)` totals for one [`QueuedPatch`], preferring exact pre-truncation `diff_stats`.
+#[must_use]
+pub fn patch_diff_totals(patch: &QueuedPatch) -> (usize, usize, usize) {
+    if patch.diff_stats.is_populated() {
+        return (
+            usize::try_from(patch.diff_stats.files).unwrap_or(usize::MAX),
+            usize::try_from(patch.diff_stats.added).unwrap_or(usize::MAX),
+            usize::try_from(patch.diff_stats.removed).unwrap_or(usize::MAX),
+        );
+    }
+    let mut files = 0usize;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in &patch.diff_lines {
+        let text = line.as_str();
+        if text.starts_with("+++ ") {
+            files = files.saturating_add(1);
+        } else if text.starts_with('+') && !text.starts_with("+++") {
+            added = added.saturating_add(1);
+        } else if text.starts_with('-') && !text.starts_with("---") {
+            removed = removed.saturating_add(1);
+        }
+    }
+    (files, added, removed)
+}
+
+/// Compact inline Domain Review Card badge rendered on Inbox patch cards when attached.
+#[must_use]
+pub fn queue_patch_domain_badge(patch: &QueuedPatch) -> Str {
+    let Some(first) = patch.review_cards.first() else {
+        return Str::empty();
+    };
+    let badge = first.badge_text();
+    if patch.review_cards.len() > 1 {
+        text!("{} +{}", badge.as_str(), patch.review_cards.len() - 1)
+    } else {
+        badge
     }
 }

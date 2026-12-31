@@ -3,18 +3,17 @@
 mod canvas;
 mod composer;
 mod projects;
-mod review;
 
 use crate::CopiedCodeBlock;
+use crate::Desk;
 use crate::code::unpack_code_block_key;
 use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage, PlayModeSavedRails, SettingsTab};
 use crate::items::{DrawerTab, QueueFilter, RailSide, StageLens};
-use crate::{Desk, DeskNode, ReviewStageNode};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::canvas::{DragAction, InspectAction, ResizeAction, ToolMode, WindowChromeAction};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{AgentId, AttentionVerdict, StageHibernationPolicy, StageId, SteeringCadence};
+use aethereal_bloomery_stage::{AgentId, StageHibernationPolicy, StageId, SteeringCadence};
 use aethereal_data::Str;
 use aethereal_ui::Copying;
 use aethereal_ui::EventData;
@@ -238,23 +237,39 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn toggle_review_cost_panel(&mut self) {
-        self.review_sabi_panel.toggle_cost();
-        if self.review_sabi_panel.is_cost() {
-            self.ui.jump(&DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path(), aethereal_ui::Jump::Item(0));
+    pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let items = self.file_branch_items();
+        let Some(selected) = items.get(idx) else {
+            return Ok(());
+        };
+        let name = selected.name.clone();
+        self.file_branch = name.clone();
+        self.file_dir_stack.clear();
+        self.file_search_query = Str::empty();
+        self.drawer_cache.file_tree.clear();
+        self.drawer_cache.project_search.clear_results();
+        self.refresh_file_search_cache();
+        self.drawer_cache.file_branch_links.clear();
+        self.drawer_cache.file_diff.file_branch_diff = None;
+        if !self.file_can_diff_vs_main() {
+            self.drawer_cache.file_diff.file_diff_vs_main = false;
+            self.drawer_cache.file_diff.file_diff_status = Str::empty();
+        } else if self.files_panel_mode == crate::FilesPanelMode::Changed {
+            self.drawer_cache.file_diff.file_diff_vs_main = true;
+            self.request_branch_diff(turn)?;
         }
-    }
-
-    pub fn toggle_review_attention_panel(&mut self) {
-        self.review_sabi_panel.toggle_attention();
-        if self.review_sabi_panel.is_attention() {
-            self.ui.jump(&DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path(), aethereal_ui::Jump::Item(0));
+        if let Some((_, tree)) = self.file_branches.iter().find(|(b, _)| b == &name).cloned() {
+            self.request_branch_index(tree, turn)?;
+            self.request_branch_links(turn)?;
+            return self.request_tree_artifact(Str::from_static("root"), tree, true, turn);
         }
-    }
-
-    pub fn open_review_attention_panel(&mut self) {
-        self.review_sabi_panel.open_attention();
-        self.ui.jump(&DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path(), aethereal_ui::Jump::Item(0));
+        if !self.is_sandbox() {
+            return self.request_file_browser_root(turn);
+        }
+        Ok(())
     }
 
     pub fn set_cadence_per_edit(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -267,18 +282,6 @@ impl Desk {
 
     pub fn set_cadence_pre_pr(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_steering_cadence(SteeringCadence::PrePr, turn)
-    }
-
-    pub fn mark_attention_helpful(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.record_review_verdict(index, AttentionVerdict::RealCatch, turn)
-    }
-
-    pub fn mark_attention_noise(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.record_review_verdict(index, AttentionVerdict::Noise, turn)
-    }
-
-    pub fn mark_attention_taste(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.record_review_verdict(index, AttentionVerdict::TasteOnly, turn)
     }
 
     pub fn select_profile_option(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
@@ -390,14 +393,6 @@ impl Desk {
         self.toggle_true_play_mode(turn)
     }
 
-    pub fn toggle_review_preview(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_review_live_mode() {
-            self.set_review_mode_diff(turn)
-        } else {
-            self.set_review_mode_live(turn)
-        }
-    }
-
     pub fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_cache.inbox.return_bar.clear();
         self.drawer_tab = DrawerTab::Queue;
@@ -417,10 +412,6 @@ impl Desk {
         if self.has_filtered_patches() {
             self.patches_section_open = !self.patches_section_open;
         }
-    }
-
-    pub fn pin_review_line(&mut self, row_id: u64) {
-        self.pin_review_diff_row(row_id);
     }
 
     pub fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -461,13 +452,6 @@ impl Desk {
 
     pub fn toggle_file_link_follow(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         self.request_toggle_branch_link_follow(index, turn)
-    }
-
-    pub fn discard_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review.patch_id() else {
-            return Ok(());
-        };
-        self.discard_patch(turn, patch_id)
     }
 
     pub fn remove_queued_message(&mut self, id: u64) {

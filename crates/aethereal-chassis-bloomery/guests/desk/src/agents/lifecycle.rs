@@ -13,7 +13,8 @@ use aethereal_bloomery_desk_ui::thread::Thread;
 use aethereal_bloomery_llm::{SessionId, SessionQuery, SessionView};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
 use aethereal_bloomery_stage::{
-    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, StageId, StageThoughtLevel,
+    StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBus, StageBusCommand, StageColonyAction,
+    StageId, StageThoughtLevel,
 };
 use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentTimelineItem, AgentView, agent_wire_session_id};
 use aethereal_data::{Str, to_bytes};
@@ -71,6 +72,14 @@ impl Desk {
                 }
                 self.focus_line();
             }
+        }
+        let selected = match target {
+            ActiveAgent::Agent(agent_id) => Some(agent_id),
+            ActiveAgent::Main | ActiveAgent::Draft(_) => None,
+        };
+        if !self.is_sandbox() {
+            turn.to(path::<StageBus>(()))
+                .send(&StageBusCommand::Colony(StageColonyAction::SelectAgent { agent_id: selected }))?;
         }
         self.settle_focus();
         Ok(())

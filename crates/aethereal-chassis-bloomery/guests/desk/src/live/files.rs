@@ -296,11 +296,7 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) {
         let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-            if let DeskArtifactRead::ReviewImage { digest } = reading {
-                self.on_review_image_blob_failed(digest);
-            } else {
-                self.file_status = Str::from_static("Artifact unavailable");
-            }
+            self.file_status = Str::from_static("Artifact unavailable");
             return;
         };
         let bytes = turn.read(&payload);
@@ -363,9 +359,6 @@ impl Desk {
                 self.file_status = status;
                 let _ =
                     self.open_file_tab_with_lines(branch, file_path, lines, target_line, OpenFileDiffMode::File, turn);
-            }
-            DeskArtifactRead::ReviewImage { digest } => {
-                self.on_review_image_blob_loaded(digest, bytes);
             }
         }
     }

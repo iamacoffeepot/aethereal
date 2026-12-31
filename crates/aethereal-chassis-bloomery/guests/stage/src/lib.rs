@@ -6,6 +6,7 @@
 
 mod agent;
 mod branch;
+pub mod colony;
 mod diff;
 mod git;
 pub mod manifest;
@@ -18,6 +19,10 @@ mod tools;
 mod upgrade;
 mod viewer;
 
+pub use aethereal_bloomery_agent::{
+    AgentControl, AgentLifetime, AgentStatus, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch,
+    PatchId, Recipient,
+};
 pub use aethereal_bloomery_derive::stage;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
 pub use agent::{
@@ -26,6 +31,13 @@ pub use agent::{
     apply_stage_agent_action,
 };
 pub use branch::{BranchDiff, BranchDiffFile, BranchDiffStatus, DiffBranch};
+pub use colony::{
+    ApplyPatch, ColonyDeskDirective, DismissPatch, InboxAction, InboxActionHearing, InboxStageActor, LoadInbox,
+    LoadPatch, OpenAgentChat, OpenHumanCode, OpenInboxEntry, PatchAction, PatchActionHearing, PatchStageActor,
+    RecordPatchAttentionVerdict, ResolveInboxEntry, StageColonyAction, StageColonyAgent, StageColonySnapshot,
+    StageColonySync, StageColonyTool, StageColonyToolResult, StageDeployedAgent, SubscribeAgentBridge,
+    SubscribeColonyDirectives, SubscribeInboxActions, SubscribePatchActions,
+};
 pub use diff::{LoadPatchFileDiff, PatchFileDiffLoaded, StagePatchFileDiffResult};
 pub use git::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
@@ -66,17 +78,17 @@ pub use viewer::{
     MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES,
     MAX_VIEWER_STATE_BYTES, OfferViewers, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
     ProbeActiveViewerPin, ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
-    StageTabId, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
-    SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry,
-    ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
-    ViewerTargetKind, ViewersOffered,
+    StageTabId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
+    StageViewerSync, SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate,
+    ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey,
+    ViewerSpec, ViewerTargetKind, ViewersOffered,
 };
 
 use aethereal_actor::{
     Beginning, Checks, Conforms, Ended, Fault, Guard, Held, Kinds, Listed, ProtocolRef, Reply, Sender, SenderTypes,
     Sent, SentBy, Speaks, Subscribers, Turn, actor, protocol,
 };
-use aethereal_data::{ActorId, ActorPath, Bound, Plain, Str, text};
+use aethereal_data::{ActorId, ActorPath, Bound, Digest, Kind, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 use aethereal_ui::PinName;
 use core::mem;
@@ -454,6 +466,7 @@ pub struct StageHubSnapshot {
     /// Each project moved between active, archived, and deleted, as it stands now.
     pub project_roster: Vec<ProjectRosterChanged>,
     pub viewer: StageViewerSnapshot,
+    pub colony: StageColonySnapshot,
 }
 
 impl Default for StageHubSnapshot {
@@ -471,6 +484,7 @@ impl Default for StageHubSnapshot {
             storage: StageStorageSnapshot::default(),
             project_roster: Vec::new(),
             viewer: StageViewerSnapshot::default(),
+            colony: StageColonySnapshot::default(),
         }
     }
 }
@@ -597,6 +611,10 @@ pub enum StageBusCommand {
     DismissStageUpgrade(ProjectId),
     /// Moves a project between active, archived, and deleted, journaled so it stays there across launches.
     SetProjectRoster(ProjectRosterChanged),
+    /// Typed colony runtime command forwarded to host `AgentBridge`.
+    Colony(StageColonyAction),
+    /// Typed navigation or direct tool feedback directive forwarded to `Desk` observers.
+    ColonyDirective(ColonyDeskDirective),
     /// Host/test-only state upsert for synthetic stage snapshots (not part of [`StageGuest`]).
     UpsertStageState(StageState),
 }
@@ -721,6 +739,8 @@ type BackdropHearing = (BackdropControl,);
 pub struct StageGuest;
 
 type ObserverHearing = (StageHubSnapshot, StageRuntimeFault, StageUpgradeNotice);
+type AgentBridgeHearing = (StageColonyAction,);
+type ColonyDirectiveHearing = (ColonyDeskDirective,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 type GitBridgeHearing = (StageGitAction,);
@@ -770,6 +790,8 @@ struct PendingViewerProbe {
 pub struct StageSubscriber {
     pub actor: ProtocolRef<StageActor>,
     pub playback: Option<ProtocolRef<PlaybackStage>>,
+    pub patch_stage: Option<ProtocolRef<PatchStageActor>>,
+    pub inbox_stage: Option<ProtocolRef<InboxStageActor>>,
 }
 
 /// Guard for [`SubscribeStage`]: admits any actor speaking [`StageActor`] and probes whether it also speaks
@@ -792,7 +814,9 @@ impl Sent for StageSubscriber {
     fn from_sender(sender: &Sender<'_>) -> Option<Self> {
         let actor = sender.speaking::<StageActor>()?;
         let playback = sender.speaking::<PlaybackStage>();
-        Some(Self { actor, playback })
+        let patch_stage = sender.speaking::<PatchStageActor>();
+        let inbox_stage = sender.speaking::<InboxStageActor>();
+        Some(Self { actor, playback, patch_stage, inbox_stage })
     }
 }
 
@@ -816,6 +840,8 @@ struct UnboundStageActor {
     path: ActorPath,
     actor: ProtocolRef<StageActor>,
     playback: Option<ProtocolRef<PlaybackStage>>,
+    patch_stage: Option<ProtocolRef<PatchStageActor>>,
+    inbox_stage: Option<ProtocolRef<InboxStageActor>>,
 }
 
 /// Held [`OfferStageTools`] request buffered until [`BindStageActor`] assigns the caller's [`ProjectId`].
@@ -856,6 +882,8 @@ pub struct StageBus {
     storage_bridges: Subscribers<StorageBridgeHearing>,
     roster_listeners: Subscribers<RosterHearing>,
     viewer_bridges: Subscribers<ViewerBridgeHearing>,
+    agent_bridges: Subscribers<AgentBridgeHearing>,
+    colony_directive_listeners: Subscribers<ColonyDirectiveHearing>,
     attached_viewers: Vec<AttachedViewer>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: StageId,
@@ -870,6 +898,7 @@ pub struct StageBus {
     git_remotes: Vec<StageGitRemoteStatus>,
     storage: StageStorageSnapshot,
     viewer: StageViewerSnapshot,
+    colony: StageColonySnapshot,
     title_overrides: Vec<(ProjectId, Str)>,
     next_blank_stage: ProjectId,
     theme_dark: bool,
@@ -920,6 +949,7 @@ impl StageBus {
                 .map(|(&project, &state)| ProjectRosterChanged { project, state })
                 .collect(),
             viewer: self.viewer.clone(),
+            colony: self.colony.clone(),
         }
     }
 
@@ -1268,6 +1298,119 @@ impl StageBus {
         self.broadcast_snapshot(turn)
     }
 
+    pub fn queued_patch_diff_blob(
+        queued: &QueuedPatch,
+    ) -> aethereal_bloomery_journal::Ref<aethereal_bloomery_journal::Blob> {
+        blob_ref_from_digest(Digest::of(&queued.id.to_le_bytes()))
+            .unwrap_or_else(|| unreachable!("Blob Ref from digest is always valid"))
+    }
+
+    pub fn build_load_patch(&self, patch_id: u64) -> Option<LoadPatch> {
+        if let Some(queued) = self.patches.iter().find(|item| item.id == patch_id) {
+            let author = match &queued.branch {
+                HeadRef::DeskAgent(agent) => *agent,
+                _ => AgentId::new(1),
+            };
+            let diff_text = if queued.diff_lines.is_empty() {
+                Str::empty()
+            } else {
+                let mut buf = String::new();
+                for (index, line) in queued.diff_lines.iter().enumerate() {
+                    if index > 0 {
+                        buf.push('\n');
+                    }
+                    buf.push_str(line.as_str());
+                }
+                Str::from_owned(buf)
+            };
+            let summary = if queued.summary.is_empty() {
+                queued.title.clone()
+            } else {
+                queued.summary.clone()
+            };
+            let patch = Patch {
+                patch_id: PatchId::new(queued.id),
+                author,
+                source_branch: queued.branch.clone(),
+                target_branch: HeadRef::EngineMain,
+                summary,
+                diff_blob: Self::queued_patch_diff_blob(queued),
+                build_ids: Vec::new(),
+                review_card: None,
+                sabi_evidence: Vec::new(),
+                preview_wasm: None,
+            };
+            let cost = queued.cost.is_present().then(|| queued.cost.clone());
+            let attention =
+                (queued.attention.has_findings() || queued.attention.has_overrides()).then(|| queued.attention.clone());
+            return Some(LoadPatch { patch, diff_text, cost, attention, review_cards: queued.review_cards.clone() });
+        }
+        self.colony.patches.iter().find(|item| item.patch.patch_id.raw() == patch_id).cloned()
+    }
+
+    pub fn build_load_inbox(&self) -> LoadInbox {
+        let mut inbox = self.colony.inbox.clone();
+        let mut next_entry_id = inbox.entries.iter().map(|entry| entry.id.raw()).max().unwrap_or(0);
+        for queued in &self.patches {
+            let already_present = inbox.entries.iter().any(|entry| {
+                entry.kind == InboxEntryKind::Patch
+                    && entry.attachments.iter().any(|link| {
+                        link.kind_key == <Patch as Kind>::KEY && link.blob == Self::queued_patch_diff_blob(queued)
+                    })
+            });
+            if already_present {
+                continue;
+            }
+            next_entry_id = next_entry_id.saturating_add(1);
+            let sender = match &queued.branch {
+                HeadRef::DeskAgent(agent) => Recipient::Agent(*agent),
+                _ => Recipient::Agent(AgentId::new(1)),
+            };
+            let body = if queued.summary.is_empty() {
+                queued.files_touched.clone()
+            } else {
+                queued.summary.clone()
+            };
+            inbox.push(InboxEntry {
+                id: InboxEntryId::new(next_entry_id),
+                kind: InboxEntryKind::Patch,
+                sender,
+                title: queued.title.clone(),
+                body,
+                attachments: vec![DataLink {
+                    kind_key: <Patch as Kind>::KEY,
+                    blob: Self::queued_patch_diff_blob(queued),
+                    label: text!("Patch #{}", queued.id),
+                    patch: None,
+                }],
+                created_at_millis: 0,
+                read: false,
+                resolved: false,
+            });
+        }
+        LoadInbox { inbox }
+    }
+
+    fn push_hydration_updates(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.viewer_bridges.references().is_empty() {
+            return Ok(());
+        }
+        let inbox_payload = self.build_load_inbox();
+        turn.to(&self.viewer_bridges).send(&StageViewerEvent::HydrateInbox { payload: inbox_payload })?;
+        for queued in &self.patches {
+            if let Some(payload) = self.build_load_patch(queued.id) {
+                turn.to(&self.viewer_bridges)
+                    .send(&StageViewerEvent::HydratePatch { patch_id: queued.id, payload: Box::new(payload) })?;
+            }
+        }
+        for payload in &self.colony.patches {
+            let patch_id = payload.patch.patch_id.raw();
+            turn.to(&self.viewer_bridges)
+                .send(&StageViewerEvent::HydratePatch { patch_id, payload: Box::new(payload.clone()) })?;
+        }
+        Ok(())
+    }
+
     fn rename_stage(&mut self, project: ProjectId, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let trimmed = title.as_str().trim();
         if trimmed.is_empty() {
@@ -1306,6 +1449,8 @@ impl StageBus {
             storage_bridges: Subscribers::new(),
             roster_listeners: Subscribers::new(),
             viewer_bridges: Subscribers::new(),
+            agent_bridges: Subscribers::new(),
+            colony_directive_listeners: Subscribers::new(),
             attached_viewers: Vec::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: StageId::Void,
@@ -1320,6 +1465,7 @@ impl StageBus {
             git_remotes: Vec::new(),
             storage: StageStorageSnapshot::default(),
             viewer: StageViewerSnapshot::default(),
+            colony: StageColonySnapshot::default(),
             title_overrides: Vec::new(),
             next_blank_stage: ProjectId::new(1),
             theme_dark: true,
@@ -1335,7 +1481,7 @@ impl StageBus {
 
     #[tell]
     fn subscribe_stage(&mut self, _: SubscribeStage, turn: &mut Turn<'_, Self, SubscribesStage>) -> Result<(), Fault> {
-        let StageSubscriber { actor: who, playback } = *turn.from();
+        let StageSubscriber { actor: who, playback, patch_stage, inbox_stage } = *turn.from();
         if !self.stages.subscribe(turn, who) {
             return Ok(());
         }
@@ -1365,11 +1511,19 @@ impl StageBus {
                 return Ok(());
             }
             self.unbound_stages.retain(|item| item.actor.id() != who.id() && item.path != actor_path);
-            self.unbound_stages.push(UnboundStageActor { path: actor_path.clone(), actor: who, playback });
+            self.unbound_stages.push(UnboundStageActor {
+                path: actor_path.clone(),
+                actor: who,
+                playback,
+                patch_stage,
+                inbox_stage,
+            });
             if !self.viewer_bridges.references().is_empty() {
                 turn.to(&self.viewer_bridges).send(&StageViewerEvent::StageAttached {
                     actor: who,
                     playback,
+                    patch_stage,
+                    inbox_stage,
                     path: actor_path,
                 })?;
             }
@@ -1594,6 +1748,35 @@ impl StageBus {
     }
 
     #[tell]
+    fn subscribe_agent_bridge(
+        &mut self,
+        _: SubscribeAgentBridge,
+        turn: &mut Turn<'_, Self, Speaks<AgentBridgeHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.agent_bridges.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn subscribe_colony_directives(
+        &mut self,
+        _: SubscribeColonyDirectives,
+        turn: &mut Turn<'_, Self, Speaks<ColonyDirectiveHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.colony_directive_listeners.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_colony(&mut self, sync: StageColonySync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.colony = sync.snapshot;
+        self.push_hydration_updates(turn)?;
+        self.broadcast_snapshot(turn)
+    }
+
+    #[tell]
     fn subscribe_storage_bridge(
         &mut self,
         _: SubscribeStorageBridge,
@@ -1631,6 +1814,8 @@ impl StageBus {
                 turn.to(who).send(&StageViewerEvent::StageAttached {
                     actor: unbound.actor,
                     playback: unbound.playback,
+                    patch_stage: unbound.patch_stage,
+                    inbox_stage: unbound.inbox_stage,
                     path: unbound.path.clone(),
                 })?;
             }
@@ -1638,6 +1823,9 @@ impl StageBus {
                 turn.to(who)
                     .send(&StageViewerEvent::StageStateReported { path: path.clone(), report: report.clone() })?;
             }
+            turn.to(who).send(&StageViewerEvent::ThemeChanged(self.theme_dark))?;
+            let inbox_payload = self.build_load_inbox();
+            turn.to(who).send(&StageViewerEvent::HydrateInbox { payload: inbox_payload })?;
         }
         Ok(())
     }
@@ -1797,6 +1985,7 @@ impl StageBus {
         self.steering_cadence = sync.steering_cadence;
         self.available_profiles = sync.available_profiles;
         self.runtime_settings = sync.runtime_settings;
+        self.push_hydration_updates(turn)?;
         self.broadcast_snapshot(turn)
     }
 
@@ -1877,6 +2066,9 @@ impl StageBus {
                 self.theme_dark = dark;
                 turn.to(&self.stages).send(&StageControl::SetThemeDark(dark))?;
                 turn.to(&self.backdrops).send(&BackdropControl::SetThemeDark(dark))?;
+                if !self.viewer_bridges.references().is_empty() {
+                    turn.to(&self.viewer_bridges).send(&StageViewerEvent::ThemeChanged(dark))?;
+                }
             }
             StageBusCommand::SetBackdropVisible(visible) => {
                 if self.backdrop_visible != visible {
@@ -1892,7 +2084,32 @@ impl StageBus {
             }
             StageBusCommand::Viewer(action) => {
                 if !self.viewer_bridges.references().is_empty() {
+                    match &action {
+                        StageViewerAction::OpenPatchStage { patch_id, .. } => {
+                            if let Some(payload) = self.build_load_patch(*patch_id) {
+                                turn.to(&self.viewer_bridges).send(&StageViewerEvent::HydratePatch {
+                                    patch_id: *patch_id,
+                                    payload: Box::new(payload),
+                                })?;
+                            }
+                        }
+                        StageViewerAction::OpenInboxStage { .. } => {
+                            let payload = self.build_load_inbox();
+                            turn.to(&self.viewer_bridges).send(&StageViewerEvent::HydrateInbox { payload })?;
+                        }
+                        _ => {}
+                    }
                     turn.to(&self.viewer_bridges).send(&StageViewerEvent::Action(action))?;
+                }
+            }
+            StageBusCommand::Colony(action) => {
+                if !self.agent_bridges.references().is_empty() {
+                    turn.to(&self.agent_bridges).send(&action)?;
+                }
+            }
+            StageBusCommand::ColonyDirective(directive) => {
+                if !self.colony_directive_listeners.references().is_empty() {
+                    turn.to(&self.colony_directive_listeners).send(&directive)?;
                 }
             }
             StageBusCommand::RefreshStorageStats => {
@@ -2056,6 +2273,8 @@ impl StageBus {
         self.git_bridges.ended(&ended);
         self.storage_bridges.ended(&ended);
         self.roster_listeners.ended(&ended);
+        self.agent_bridges.ended(&ended);
+        self.colony_directive_listeners.ended(&ended);
         self.viewer_bridges.ended(&ended);
         if self.viewer_bridges.references().is_empty() && !self.pending_viewer_probes.is_empty() {
             let pending = mem::take(&mut self.pending_viewer_probes);

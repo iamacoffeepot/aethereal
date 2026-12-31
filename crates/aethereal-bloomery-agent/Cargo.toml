@@ -11,6 +11,7 @@ default = []
 # Compiles the sample `#[agent]` guest crate at `guests/sample` to `wasm32-unknown-unknown` with `--cfg aethereal_guest`
 # on native targets so tests verify real compiled `.wasm` custom sections.
 bundled = []
+host = ["dep:aethereal-substrate"]
 
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
@@ -21,6 +22,7 @@ aethereal-bloomery-derive = { path = "../aethereal-bloomery-derive" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

@@ -5,7 +5,8 @@
 //! [`DomainReviewCard`] metrics and critiques.
 
 use crate::action::{
-    ApplyPatch, DismissPatch, LoadPatch, OpenAgentChat, PatchAction, PatchActionHearing, SubscribePatchActions,
+    ApplyPatch, DismissPatch, LoadPatch, OpenAgentChat, PatchAction, PatchActionHearing, RecordPatchAttentionVerdict,
+    SubscribePatchActions,
 };
 use crate::diff::{DiffSection, DiffStats, ParsedDiff, parse_unified_diff};
 use crate::styles::{
@@ -23,8 +24,8 @@ use aethereal_bloomery_agent::{HeadRef, Patch};
 use aethereal_bloomery_desk_ui::DiffLineKind;
 use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme};
 use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, CritiqueVerdict, DomainReviewCard, MetricStatus, OpenTarget, StageRect,
-    TrajectoryPhase, ViewerTargetKind, stage,
+    AttentionSummary, AttentionVerdict, CostSummary, CritiqueVerdict, DomainReviewCard, MetricStatus, OpenTarget,
+    StageRect, TrajectoryPhase, ViewerTargetKind, stage,
 };
 use aethereal_data::{Bound, Budget, Plain, Rope, Str, from_bytes, text, unframe_kind};
 use aethereal_files::{FileRead, Files, ReadFile};
@@ -141,10 +142,15 @@ struct CostEntryView {
 #[derive(Debug, Clone)]
 struct AttentionItemView {
     id: u64,
+    item_index: u64,
     role_label: Str,
     role_tone: SabiTone,
     location: Str,
     summary: Str,
+    verdict_label: Str,
+    has_verdict: bool,
+    helpful_active: bool,
+    false_positive_active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +315,28 @@ aethereal_ui::view! { PatchStage, ui,
                                 Text { style: tone_pill_text(self.theme, item.role_tone), text: item.role_label }
                             }
                             Text { style: meta_mono(self.theme), text: item.location }
+                            Column { show: item.has_verdict, style: neutral_badge(self.theme),
+                                Text { style: neutral_badge_text(self.theme), text: item.verdict_label }
+                            }
+                            Column { style: flex_spacer }
+                            Row { style: action_cluster,
+                                Button {
+                                    style: hairline_btn(self.theme, item.helpful_active) {
+                                        hover_background: button_hover_bg(self.theme, item.helpful_active),
+                                        press_background: button_press_bg(self.theme, item.helpful_active),
+                                    },
+                                    click => self.mark_attention_helpful(item.item_index),
+                                    Text { style: hairline_btn_text(self.theme, item.helpful_active), "Helpful" }
+                                }
+                                Button {
+                                    style: hairline_btn(self.theme, item.false_positive_active) {
+                                        hover_background: button_hover_bg(self.theme, item.false_positive_active),
+                                        press_background: button_press_bg(self.theme, item.false_positive_active),
+                                    },
+                                    click => self.mark_attention_false_positive(item.item_index),
+                                    Text { style: hairline_btn_text(self.theme, item.false_positive_active), "False +" }
+                                }
+                            }
                         }
                         Text { style: body_text(self.theme), text: item.summary }
                     }
@@ -418,6 +446,14 @@ impl PatchStage {
         let action = PatchAction::OpenChat(OpenAgentChat { agent: loaded.patch.author });
         self.emit_action(&action, turn)
     }
+
+    fn mark_attention_helpful(&mut self, turn: &mut Turn<'_, Self>, item_index: u64) -> Result<(), Fault> {
+        self.record_attention_verdict(item_index, AttentionVerdict::RealCatch, turn)
+    }
+
+    fn mark_attention_false_positive(&mut self, turn: &mut Turn<'_, Self>, item_index: u64) -> Result<(), Fault> {
+        self.record_attention_verdict(item_index, AttentionVerdict::Noise, turn)
+    }
 }
 
 impl PatchStage {
@@ -444,6 +480,35 @@ impl PatchStage {
             turn.to(&self.action_listeners).send(action)?;
         }
         Ok(())
+    }
+
+    fn record_attention_verdict(
+        &mut self,
+        item_index: u64,
+        verdict: AttentionVerdict,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let PatchContent::Loaded(loaded) = &self.content else {
+            return Ok(());
+        };
+        let patch_id = loaded.patch.patch_id;
+        let Ok(idx) = usize::try_from(item_index) else {
+            return Ok(());
+        };
+        let AttentionSlot::Present(summary) = &mut self.attention else {
+            return Ok(());
+        };
+        let Some(item) = summary.items.get_mut(idx) else {
+            return Ok(());
+        };
+        item.verdict = verdict;
+        let action = PatchAction::RecordAttentionVerdict(RecordPatchAttentionVerdict {
+            patch_id,
+            frame_id: item.frame_id.clone(),
+            fingerprint: item.fingerprint.clone(),
+            verdict,
+        });
+        self.emit_action(&action, turn)
     }
 
     const fn has_patch(&self) -> bool {
@@ -657,16 +722,31 @@ impl PatchStage {
             .items
             .iter()
             .enumerate()
-            .map(|(index, item)| AttentionItemView {
-                id: u64::try_from(index).unwrap_or(0).saturating_add(1),
-                role_label: Str::from_static(item.role.label()),
-                role_tone: if item.objective_score >= 70 {
-                    SabiTone::Danger
-                } else {
-                    SabiTone::Warn
-                },
-                location: item.location.clone(),
-                summary: item.summary.clone(),
+            .map(|(index, item)| {
+                let item_index = u64::try_from(index).unwrap_or(0);
+                let verdict_label = match item.verdict {
+                    AttentionVerdict::Unrated => Str::empty(),
+                    AttentionVerdict::RealCatch => Str::from_static("Helpful"),
+                    AttentionVerdict::Noise => Str::from_static("Noise"),
+                    AttentionVerdict::TasteOnly => Str::from_static("Taste"),
+                    AttentionVerdict::Defer => Str::from_static("Deferred"),
+                };
+                AttentionItemView {
+                    id: item_index.saturating_add(1),
+                    item_index,
+                    role_label: Str::from_static(item.role.label()),
+                    role_tone: if item.objective_score >= 70 {
+                        SabiTone::Danger
+                    } else {
+                        SabiTone::Warn
+                    },
+                    location: item.location.clone(),
+                    summary: item.summary.clone(),
+                    has_verdict: !verdict_label.is_empty(),
+                    verdict_label,
+                    helpful_active: item.verdict == AttentionVerdict::RealCatch,
+                    false_positive_active: item.verdict == AttentionVerdict::Noise,
+                }
             })
             .collect()
     }

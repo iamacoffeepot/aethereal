@@ -14,6 +14,9 @@
 pub mod human;
 pub mod medic;
 
+/// Workspace-relative source path for [`HumanActor`]'s programmable mailbox.
+pub const HUMAN_ACTOR_SOURCE_PATH: &str = "crates/aethereal-bloomery-agents/src/human.rs";
+
 pub use human::{
     AutoTriagePolicy, HumanActor, HumanActorConfig, ListInboxIn, ListInboxOut, MarkResolvedIn, MarkResolvedOut,
     ReadHumanActorInbox, RecordCircuitBreaker, RecordCompileError, RecordPatchEntry, SetAutoTriageIn, SetAutoTriageOut,

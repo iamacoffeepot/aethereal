@@ -92,7 +92,7 @@ aethereal_ui::subview! { InboxStage for Desk, ui,
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
-                            click => self.open_patch_review(patch.id),
+                            click => self.open_patch_stage(patch.id),
                             Column { style: queue_row_stack,
                                 Row { style: queue_card_top_row,
                                     Column { style: merge_status_dot(patch.clean, self.theme) }

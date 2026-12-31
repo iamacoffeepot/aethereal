@@ -6,6 +6,7 @@
 //! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
 //! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
 
+use crate::colony::{InboxStageActor, LoadInbox, LoadPatch, PatchStageActor};
 use crate::{
     PlaybackStage, PublishStageState, StageAction, StageActor, StageControl, StageManifest, StagePlayback, StageRect,
 };
@@ -544,13 +545,27 @@ pub struct ViewerActiveSlot {
     pub supports_probe_pin: bool,
 }
 
-/// One open standalone Stage tab (`type Input = ()`, e.g. `Pong`, `Particle Sandbox`) backed by its own `CorkBoard`
-/// actor instance (Bloomery ADR-0003).
+/// Classification of an open deployed Stage tab on `CorkBoard` (Bloomery ADR-0003, ADR-0006).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.viewer.stage_tab_kind")]
+pub enum StageTabKind {
+    /// Standalone stage (`type Input = ()`, e.g. `Pong`, `Particle Sandbox`).
+    #[default]
+    Standalone,
+    /// Deployed typed `PatchStage` (`type Input = Patch`) reviewing `patch_id`.
+    Patch(u64),
+    /// Deployed typed `InboxStage` (`type Input = HumanInbox`) displaying `Human`'s mailbox.
+    Inbox,
+}
+
+/// One open deployed Stage tab (`Pong`, `Particle Sandbox`, `Patch`, `Inbox`, etc.) backed by its own `CorkBoard`
+/// actor instance (Bloomery ADR-0003, ADR-0006).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.open_stage_tab")]
 pub struct OpenStageTab {
     pub tab_id: StageTabId,
     pub pane: PaneId,
+    pub tab_kind: StageTabKind,
     pub actor_kind: KindName,
     pub pin_name: PinName,
     /// Static manifest label or live title reported by the running stage via [`PublishStageState`].
@@ -630,6 +645,10 @@ pub enum StageViewerAction {
     DeactivatePane { pane: PaneId },
     /// Launches a fresh independent instance of deployed standalone stage `actor_kind` in its own closable tab.
     OpenStage { pane: PaneId, actor_kind: KindName },
+    /// Opens or focuses the deployed typed `PatchStage` (`Input = Patch`) for `patch_id` in `pane`.
+    OpenPatchStage { pane: PaneId, patch_id: u64 },
+    /// Opens or focuses the deployed typed `InboxStage` (`Input = HumanInbox`) in `pane`.
+    OpenInboxStage { pane: PaneId },
     /// Focuses an open standalone stage tab in `pane`, suspending any previously active tab with `SetActive(false)`.
     SelectStageTab { pane: PaneId, tab_id: StageTabId },
     /// Closes an open standalone stage tab in `pane`, unpinning its actor instance immediately.
@@ -658,7 +677,13 @@ pub enum StageViewerEvent {
     /// A previously attached viewer actor ended.
     Detached { path: ActorPath },
     /// An unbound standalone [`StageActor`] subscribed to [`StageBus`](crate::StageBus) via `SubscribeStage`.
-    StageAttached { actor: ProtocolRef<StageActor>, playback: Option<ProtocolRef<PlaybackStage>>, path: ActorPath },
+    StageAttached {
+        actor: ProtocolRef<StageActor>,
+        playback: Option<ProtocolRef<PlaybackStage>>,
+        patch_stage: Option<ProtocolRef<PatchStageActor>>,
+        inbox_stage: Option<ProtocolRef<InboxStageActor>>,
+        path: ActorPath,
+    },
     /// An unbound standalone [`StageActor`] reported updated live state via [`PublishStageState`].
     StageStateReported { path: ActorPath, report: PublishStageState },
     /// A previously attached standalone [`StageActor`] ended.
@@ -673,6 +698,12 @@ pub enum StageViewerEvent {
     ActiveStageChanged(StageId),
     /// Desk requested semantic pin inspection over the active viewer viewport in `pane`.
     ProbePin { request_id: u64, pane: PaneId, point: Vec2 },
+    /// Authoritative [`LoadPatch`] hydration payload for `patch_id` pushed from [`StageBus`](crate::StageBus).
+    HydratePatch { patch_id: u64, payload: Box<LoadPatch> },
+    /// Authoritative [`LoadInbox`] hydration payload pushed from [`StageBus`](crate::StageBus).
+    HydrateInbox { payload: LoadInbox },
+    /// Desk toggled Sumi Dark (`true`) vs Washi Light (`false`).
+    ThemeChanged(bool),
 }
 
 /// Request sent by `Desk` to [`StageBus`](crate::StageBus) when `:pin_N:` is dropped over an active viewer viewport.

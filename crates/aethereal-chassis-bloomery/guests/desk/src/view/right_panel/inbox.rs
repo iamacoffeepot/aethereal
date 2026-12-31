@@ -1,5 +1,6 @@
-//! Right panel `Inbox` tab subview: scope filter, `Open Stage` button, unified typed inbox alerts (`Needs You`,
-//! `Compile Error`, `Guardrail`), and bridged reviewable `Patch` cards (Bloomery ADR-0006 §2.4).
+//! Right panel `Inbox` tab subview: scope filter, `Code` button (opening `human.rs`), `Open Stage` button (launching
+//! deployed `InboxStage`), unified typed `HumanInbox` alerts (`Needs You`, `Compile Error`, `Guardrail`), and bridged
+//! reviewable `Patch` cards opening deployed `PatchStage` (Bloomery ADR-0006 §2.4).
 
 use crate::Desk;
 use crate::styles::{
@@ -13,7 +14,7 @@ use crate::styles::{
 };
 use aethereal_ui::prelude::*;
 
-aethereal_ui::subview! { QueuePane for Desk, ui,
+aethereal_ui::subview! { InboxPane for Desk, ui,
     Column {
         style: files_drawer_pane(self.queue_pane_width_pixels()),
         Row { style: queue_filter_bar(self.theme),
@@ -30,6 +31,15 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
                 Text { style: queue_filter_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }
             }
             Column { style: spacer }
+            Button {
+                name: inbox_code_btn,
+                style: hairline_text_btn(self.theme, false) {
+                    hover_background: self.sidebar_hover_bg(),
+                    press_background: self.sidebar_press_bg(),
+                },
+                click => self.open_human_code(),
+                Text { style: hairline_text_btn_label(self.theme, false), "Code" }
+            }
             Button {
                 name: inbox_open_stage_btn,
                 style: hairline_text_btn(self.theme, false) {
@@ -113,7 +123,7 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
                     Row { style: queue_card_top_row,
                         Button {
                             style: queue_row_trigger { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.open_patch_review(patch.id),
+                            click => self.open_patch_stage(patch.id),
                             Column { style: queue_row_stack,
                                 Row { style: queue_card_top_row,
                                     Column { style: merge_status_dot(patch.clean, self.theme) }

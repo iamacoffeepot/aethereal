@@ -24,16 +24,12 @@ impl Desk {
     /// full-bleed Play Mode so the tab strip never occludes the unobstructed stage canvas.
     #[must_use]
     pub fn show_stage_lens_strip(&self) -> bool {
-        self.right_panel_open()
-            || self.projects_sidebar_open()
-            || self.has_open_overlay_tab()
-            || self.is_review_live_mode()
+        self.right_panel_open() || self.projects_sidebar_open() || self.has_open_overlay_tab()
     }
 
     #[must_use]
     pub fn has_open_overlay_tab(&self) -> bool {
-        self.show_review_diff_surface()
-            || self.show_agent_stage_surface()
+        self.show_agent_stage_surface()
             || self.show_history_stage_surface()
             || self.show_code_stage_surface()
             || self.show_inbox_stage_surface()
@@ -382,7 +378,6 @@ impl Desk {
                     .map_or("Stage", |tab| tab.title.as_str());
                 text!("{} / {}", project_label.as_str(), stage_label)
             }
-            StageLens::Review { .. } => text!("{} / Review", project_label.as_str()),
             StageLens::Agent { .. } => text!("{} / Agent", project_label.as_str()),
             StageLens::History => text!("{} / History", project_label.as_str()),
             StageLens::Code { .. } => text!("{} / Code", project_label.as_str()),
@@ -414,7 +409,6 @@ impl Desk {
     pub fn has_any_instanced_lens_tab(&self) -> bool {
         self.has_open_app_tab()
             || self.has_open_stage_tabs()
-            || self.has_open_review_tab()
             || self.has_open_code_stage()
             || self.has_open_inbox_stage()
             || self.has_open_agent_stage_tab()
@@ -442,9 +436,6 @@ impl Desk {
             StageLens::App
         } else if self.has_open_file_tab() {
             StageLens::File
-        } else if let Some(patch_id) = self.open_review.patch_id() {
-            let live_preview = self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.previewing);
-            StageLens::Review { patch_id, live_preview }
         } else if let Some(agent_id) = self.drawer_cache.colony.open_code_agent {
             StageLens::Code { agent_id }
         } else if self.has_open_inbox_stage() {
@@ -728,7 +719,6 @@ impl Desk {
     #[must_use]
     pub fn active_project_items(&self) -> Vec<ProjectSidebarItem> {
         let active_id = self.active_stage_id();
-        let review_patch = self.open_review_patch();
         self.all_project_entries()
             .into_iter()
             .enumerate()
@@ -739,7 +729,6 @@ impl Desk {
                 let is_upgrade_failed = id.project().is_some_and(|p| self.is_stage_upgrade_failed(p));
                 let is_porting = id.project().is_some_and(|p| self.is_stage_porting(p));
                 let active = !is_rebuilding && active_id == id;
-                let _ = review_patch;
                 let badge = self.stage_activity_badge(id);
                 let has_activity = !badge.is_empty();
                 let meta = if is_rebuilding {
@@ -932,14 +921,6 @@ impl Desk {
             self.sync_files_for_stage_switch(prev_stage, target, turn)?;
             let next_lens = self.default_lens_for_active_stage();
             self.set_active_lens(next_lens, turn)?;
-            if let Some(patch_id) = self.open_review.patch_id() {
-                let patch_matches =
-                    self.stage_hub.patches.iter().any(|patch| patch.id == patch_id && patch.stage == target);
-                if !patch_matches {
-                    let _ = self.open_review.close();
-                }
-            }
-            self.refresh_review_view_cache();
             self.sync_active_agent_for_stage(prev_stage, target, turn)?;
         }
         self.send_stage_command(&StageBusCommand::SelectStage(target), turn)?;

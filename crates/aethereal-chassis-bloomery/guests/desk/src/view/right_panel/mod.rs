@@ -1,4 +1,4 @@
-//! Right Project Panel subview: tab bar, resize handles, and Chat/Queue/Files subview mounts.
+//! Right Project Panel subview: tab bar, resize handles, and Chat/Inbox/Files subview mounts.
 
 use crate::Desk;
 use crate::canvas::ResizeHandle;
@@ -10,7 +10,7 @@ use aethereal_ui::prelude::*;
 pub mod chat;
 pub mod composer;
 pub mod files;
-pub mod queue;
+pub mod inbox;
 
 aethereal_ui::subview! { RightPanel for Desk, ui,
     Row {
@@ -64,7 +64,7 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
             Column { style: horizontal_rim(self.header_rim()) }
             subview chat::ChatPane { show: self.is_drawer_chat() }
 
-            subview queue::QueuePane { show: self.is_drawer_queue() }
+            subview inbox::InboxPane { show: self.is_drawer_queue() }
             subview files::FilesPane { show: self.is_drawer_files() }
 
         }

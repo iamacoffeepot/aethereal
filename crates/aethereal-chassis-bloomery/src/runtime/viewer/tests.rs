@@ -1657,3 +1657,201 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
 
     Ok(())
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end bundled wasm PatchStage and InboxStage deployment, hydration, and playback opt-out"
+)]
+fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> Result<(), Unheard> {
+    use crate::runtime::release::{PATCH_STAGE_KEY, bundled_patch_wasm};
+    use aethereal_bloomery_agent::{
+        AgentId, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, Recipient,
+    };
+    use aethereal_bloomery_patch::{InboxStage, PatchStage};
+    use aethereal_bloomery_stage::{
+        ACTIVE_STAGES, AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary,
+        AttentionVerdict, CostEntrySummary, CostProofTier, CostSummary, DomainReviewCard, MergeStatus, PatchDiffStats,
+        QueuedPatch, ReviewDomain, StageColonySnapshot, StageColonySync, StageInputKind, StageQueueSync, StageSet,
+        StageTabKind, SteeringCadence, TrajectoryPhase,
+    };
+    use aethereal_data::FixedStr;
+
+    let mut harness = bridged()?;
+    let bus = harness.root::<StageBus>();
+    let board = harness.root::<CorkBoard>();
+
+    let patch_wasm = bundled_patch_wasm().expect("aethereal-bloomery-patch bundled wasm").to_vec();
+    let mut batch = Batch::new();
+    let patch_wasm_ref = batch.stage(&Blob(patch_wasm))?;
+    let mut stage_set = StageSet::default();
+    stage_set.bundles.insert(FixedStr::<64>::try_from(PATCH_STAGE_KEY).expect("patch key"), patch_wasm_ref);
+    let stage_set_ref = batch.stage(&stage_set)?;
+    batch.event(&ACTIVE_STAGES.move_to(stage_set_ref).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch)?;
+    run(&mut harness, 48);
+
+    // 1. Both PatchStage (Input = Patch) and InboxStage (Input = HumanInbox) are discovered with playback disabled.
+    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot after deploying aethereal-bloomery-patch");
+    };
+    let patch_manifest = snap
+        .viewer
+        .stages
+        .iter()
+        .find(|s| s.actor_kind == PatchStage::NAME)
+        .expect("PatchStage discovered in ACTIVE_STAGES");
+    assert!(!patch_manifest.supports_playback, "PatchStage must opt out of playback bar (ADR-0006)");
+    assert!(matches!(patch_manifest.input, StageInputKind::BlobKind(_)));
+
+    let inbox_manifest = snap
+        .viewer
+        .stages
+        .iter()
+        .find(|s| s.actor_kind == InboxStage::NAME)
+        .expect("InboxStage discovered in ACTIVE_STAGES");
+    assert!(!inbox_manifest.supports_playback, "InboxStage must opt out of playback bar (ADR-0006)");
+    assert!(matches!(inbox_manifest.input, StageInputKind::BlobKind(_)));
+
+    // 2. Sync a patch with Sabi Cost, Sabi Attention, and DomainReviewCard, plus a HumanInbox entry.
+    let project = StageId::Project(ProjectId::new(1));
+    let queued = QueuedPatch {
+        id: 77,
+        stage: project,
+        title: Str::from_static("Optimize trail loop"),
+        summary: Str::from_static("Avoid per-tick clone"),
+        branch: HeadRef::Project(ProjectId::new(1)),
+        files_touched: Str::from_static("src/trail.rs"),
+        merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
+        previewing: false,
+        diff_stats: PatchDiffStats { files: 1, added: 2, removed: 1 },
+        diff_lines: vec![
+            Str::from_static("--- a/src/trail.rs"),
+            Str::from_static("+++ b/src/trail.rs"),
+            Str::from_static("@@ -1,1 +1,2 @@"),
+            Str::from_static("-let v = x.clone();"),
+            Str::from_static("+let v = &x;"),
+        ],
+        cost: CostSummary {
+            entries: vec![CostEntrySummary {
+                fn_id: Str::from_static("trail::step"),
+                time_bound: Str::from_static("O(n)"),
+                space_bound: Str::from_static("O(1)"),
+                allocs_bound: Str::from_static("0"),
+                proof_tier: CostProofTier::StaticMir,
+                certificate_prefix: Str::from_static("8f3c2a1b9e40"),
+                assumes_open: false,
+                super_linear: false,
+            }],
+            proved_closed_count: 1,
+            super_linear_count: 0,
+            unproved_count: 0,
+            budget_breaches: 0,
+        },
+        attention: AttentionSummary {
+            cadence: SteeringCadence::PerCompile,
+            phase: TrajectoryPhase::Converging,
+            items: vec![AttentionItem {
+                frame_id: AttentionFrameId::from_external("alloc:trail::step"),
+                fingerprint: Str::from_static("fp-1"),
+                axis: Str::from_static("allocation"),
+                role: AttentionFrameRole::Defect,
+                objective_score: 75,
+                taste_score: 60,
+                summary: Str::from_static("Buffer pre-sized"),
+                location: Str::from_static("src/trail.rs:1"),
+                why_trail: Str::from_static("bounded by capacity"),
+                budget_note: Str::empty(),
+                resolution: AttentionResolution::Discharged { reason: Str::from_static("Capacity pre-warmed at init") },
+                verdict: AttentionVerdict::Unrated,
+            }],
+            open_defects: 0,
+            open_hotspots: 0,
+            addressed_count: 0,
+            discharged_count: 1,
+            balloon_squeeze: false,
+            taste_calibrated: false,
+        },
+        review_cards: vec![DomainReviewCard {
+            title: Str::from_static("Trail Ribbon"),
+            domain: ReviewDomain::default(),
+            summary: Str::from_static("Zero-copy borrow preserves ribbon geometry"),
+            comparisons: Vec::new(),
+            metrics: Vec::new(),
+            critiques: Vec::new(),
+            audio_ab: None,
+        }],
+    };
+    let diff_blob = StageBus::queued_patch_diff_blob(&queued);
+    harness.tell(bus, &StageQueueSync { patches: vec![queued], ..Default::default() })?;
+    harness.tell(
+        bus,
+        &StageColonySync {
+            snapshot: StageColonySnapshot {
+                inbox: HumanInbox {
+                    entries: vec![InboxEntry {
+                        id: InboxEntryId::new(1),
+                        sender: Recipient::Agent(AgentId::new(1)),
+                        kind: InboxEntryKind::Patch,
+                        title: Str::from_static("Optimize trail loop"),
+                        body: Str::from_static("Avoid per-tick clone"),
+                        attachments: vec![DataLink::for_kind::<Patch>(diff_blob, Str::from_static("Patch #77"))],
+                        created_at_millis: 1000,
+                        read: false,
+                        resolved: false,
+                    }],
+                },
+                ..Default::default()
+            },
+        },
+    )?;
+    run(&mut harness, 8);
+
+    // 3. Open PatchStage and InboxStage via StageBus -> CorkBoard pins both live wasm stages!
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenPatchStage { pane: PaneId::PRIMARY, patch_id: 77 }),
+    )?;
+    run(&mut harness, 48);
+    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::OpenInboxStage { pane: PaneId::PRIMARY }))?;
+    run(&mut harness, 48);
+
+    let after_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(after_snap) = harness.answer(after_ask)? else {
+        panic!("ReadStageSnapshot after opening PatchStage + InboxStage");
+    };
+    let patch_tab = after_snap
+        .viewer
+        .open_stages
+        .iter()
+        .find(|t| t.tab_kind == StageTabKind::Patch(77))
+        .expect("PatchStage tab open");
+    assert!(!patch_tab.supports_playback);
+    assert_eq!(patch_tab.actor_kind, PatchStage::NAME);
+
+    let inbox_tab =
+        after_snap.viewer.open_stages.iter().find(|t| t.tab_kind == StageTabKind::Inbox).expect("InboxStage tab open");
+    assert!(!inbox_tab.supports_playback);
+    assert_eq!(inbox_tab.actor_kind, InboxStage::NAME);
+
+    let listed_ask = harness.ask(board, &aethereal_ui::ListScreens)?;
+    run(&mut harness, 4);
+    let Answered::Yes(listed) = harness.answer(listed_ask)? else {
+        panic!("ListScreens reply");
+    };
+    assert_eq!(listed.screens.len(), 2, "both PatchStage and InboxStage pinned as live wasm screens");
+
+    let load_patch = harness.state(bus)?.build_load_patch(77).expect("LoadPatch built");
+    assert_eq!(load_patch.patch.diff_blob, diff_blob);
+    assert_eq!(load_patch.review_cards.len(), 1);
+    assert_eq!(load_patch.cost.as_ref().expect("cost").proved_closed_count, 1);
+    assert_eq!(load_patch.attention.as_ref().expect("attention").items.len(), 1);
+    let load_inbox = harness.state(bus)?.build_load_inbox();
+    assert_eq!(load_inbox.inbox.entries.len(), 1);
+
+    Ok(())
+}

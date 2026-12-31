@@ -382,9 +382,7 @@ impl Desk {
             return None;
         }
         let pad = styles::STAGE_WELL_PADDING;
-        let preview_bar_h = if self.is_review_live_mode() {
-            38.0
-        } else if self.is_actor_file_viewer_active() || self.show_app_stage_header() {
+        let preview_bar_h = if self.is_actor_file_viewer_active() || self.show_app_stage_header() {
             styles::FILE_STAGE_HEADER_HEIGHT_PIXELS + 1.0
         } else {
             0.0
@@ -1120,6 +1118,14 @@ fn file_entry_category(name: &str) -> FileEntryCategory {
         | "html" | "css" => FileEntryCategory::Code,
         "md" | "markdown" | "txt" => FileEntryCategory::Document,
         _ => FileEntryCategory::Other,
+    }
+}
+
+impl Desk {
+    /// Returns the Lattice control palette for the active workbench theme.
+    #[must_use]
+    pub fn lattice_palette(&self) -> aethereal_lattice::palette::Palette {
+        self.theme.lattice_palette()
     }
 }
 
