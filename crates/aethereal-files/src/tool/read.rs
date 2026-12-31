@@ -5,11 +5,9 @@ use super::{INPUT_BYTES, MOST_BYTES, refused};
 use crate::{
     ByteRange, FileRead, Files, MOUNT_PARAMS_BYTES, MountResolved, RangeRead, ReadFile, ReadRange, ResolveMount,
 };
-use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_data::{
-    Bare, Bound, Budget, Encode, EncodeError, FilePath, Plain, Str, Writer, base64, from_bytes, text,
-};
-use aethereal_tools::{Call, Called, Tool, ToolOutput, ToolSheet, Tooling};
+use aethereal_actor::{Answered, Anywhere, Bytes, Fault, Held, Reply, Turn, actor, path};
+use aethereal_data::{Bare, Bound, Encode, EncodeError, FilePath, Plain, Str, Writer, base64};
+use aethereal_tools::{Called, ToolSpec, tools};
 use std::str;
 
 /// The bytes of [`FileContents`] beside its content: the content's count, three figures, and a flag (ADR-0002).
@@ -24,9 +22,21 @@ pub enum FileEncoding {
     Base64,
 }
 
+// What `read_file` says of itself names the most as a number.
+const _: () = assert!(MOST_BYTES == 262_144);
+
 /// The file at `path` in `mount`, as an agent asks to read it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.files.read_file_input")]
+#[tool(
+    name = "read_file",
+    output = FileContents,
+    doc = "Reads a file of a mount `list_mounts` lists. `mount.params` is `{}` (or `null`) for a mount with no \
+           fields, and a JSON object such as `{\"bucket\":\"a\"}` otherwise. With no `offset_bytes` or `max_bytes` the \
+           whole file is read, up to 262144 bytes; a larger one is read in ranges, each up to 262144 bytes, the next \
+           beginning at `offset_bytes` + `bytes_read` while `has_more`. `encoding` is `Text` unless it is `Base64`, \
+           for a file that is not text.",
+)]
 pub struct ReadFileInput {
     /// The mount the file is in.
     pub mount: MountInput,
@@ -111,20 +121,15 @@ pub struct ReadToolConfig;
 #[kind(name = "aether.files.read_tool")]
 pub struct ReadTool;
 
+#[tools(host, async)]
 #[actor(parent = Anywhere, depends(Files))]
 impl ReadTool {
     fn begin(_: ReadToolConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let mut budget = Budget::new(INPUT_BYTES + MOUNT_PARAMS_BYTES);
-        let input = match from_bytes::<ReadFileInput>(turn.read(&call.input), &mut budget) {
-            Ok(input) => input,
-            // The schema says a string of any spelling, and a path is narrower: the fault says which rule it broke.
-            Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `read_file`: {fault}")))),
-        };
+    #[tool(spec, input_bytes = INPUT_BYTES + MOUNT_PARAMS_BYTES)]
+    fn read_file(input: ReadFileInput, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let ReadFileInput { mount, path: file, offset_bytes, max_bytes, encoding } = input;
         let extent = Extent::of(offset_bytes, max_bytes);
         let encoding = encoding.unwrap_or(FileEncoding::Text);
@@ -209,26 +214,6 @@ const MISSING: &str = "no file is at that path";
 const UNAVAILABLE: &str = "nothing serves that mount's files";
 const FAILED: &str = "the file could not be read";
 const UNANSWERED: &str = "`Files` did not answer";
-
-impl Tool for ReadTool {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::json::<ReadFileInput>(
-            text!("read_file"),
-            text!(
-                "Reads a file of a mount `list_mounts` lists. `mount.params` is `{{}}` (or `null`) for a mount with no \
-                 fields, and a JSON object such as `{{\"bucket\":\"a\"}}` otherwise. With no `offset_bytes` or \
-                 `max_bytes` the whole file is read, up to {MOST_BYTES} bytes; a larger one is read in ranges, each up \
-                 to {MOST_BYTES} bytes, the next beginning at `offset_bytes` + `bytes_read` while `has_more`. \
-                 `encoding` is `Text` unless it is `Base64`, for a file that is not text."
-            ),
-            FileContents::output(),
-        )]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
-    }
-}
 
 /// How many bytes `bytes` are, as a file's length is counted.
 fn count(bytes: &[u8]) -> u64 {

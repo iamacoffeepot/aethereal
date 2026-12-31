@@ -29,12 +29,13 @@ use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tcp::Tcp;
-use aethereal_tools::{Call, Called, Caller, ToolError, ToolRouter, Toolbox, Tools};
+use aethereal_tools::{Call, Called, Caller, ToolError, ToolSheet, ToolSpec, Toolbox, Tools, tools};
 use core::mem;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.stage_tools_test.insert_note")]
+#[tool(name = "piano_insert_note", output = NoteInserted, doc = "Insert a MIDI note into the live piano score.")]
 struct InsertNote {
     pitch: u8,
     beat: u32,
@@ -48,8 +49,9 @@ struct NoteInserted {
     beat: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "bloomery.stage_tools_test.transpose_input")]
+#[tool(name = "piano_transpose", output = TransposeOutput, doc = "Transpose the live piano score by semitones.")]
 struct TransposeInput {
     semitones: i32,
 }
@@ -96,38 +98,17 @@ struct LivePianoStage {
 }
 
 impl LivePianoStage {
-    fn router_for_version(version: u32) -> ToolRouter<Self> {
+    /// What the stage's build `version` offers: each build has a tool of its own.
+    fn sheets(version: u32) -> Vec<ToolSheet> {
         if version == 1 {
-            ToolRouter::<Self>::new().tool::<InsertNote, NoteInserted>(
-                Str::from_static("piano_insert_note"),
-                Str::from_static("Insert a MIDI note into the live piano score."),
-                |stage, input, _| {
-                    if input.pitch > 127 {
-                        return Err(ToolError::refused(Str::from_static("MIDI pitch must be <= 127")));
-                    }
-                    stage.notes.push((input.pitch, input.beat));
-
-                    Ok(NoteInserted {
-                        count: u32::try_from(stage.notes.len()).unwrap_or(u32::MAX),
-                        pitch: input.pitch,
-                        beat: input.beat,
-                    })
-                },
-            )
+            vec![ToolSheet::json_spec::<InsertNote>()]
         } else {
-            ToolRouter::<Self>::new().tool::<TransposeInput, TransposeOutput>(
-                Str::from_static("piano_transpose"),
-                Str::from_static("Transpose the live piano score by semitones."),
-                |stage, input, _| {
-                    stage.total_transpose = stage.total_transpose.saturating_add(input.semitones);
-
-                    Ok(TransposeOutput { version: stage.version, shifted_by: stage.total_transpose })
-                },
-            )
+            vec![ToolSheet::json_spec::<TransposeInput>()]
         }
     }
 }
 
+#[tools]
 #[actor(key = u64, depends(StageBus: StageGuest))]
 impl LivePianoStage {
     #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
@@ -135,9 +116,22 @@ impl LivePianoStage {
         Ok(Self { version: config.version, notes: Vec::new(), total_transpose: 0, pending_offer: PendingOffer::Idle })
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        Self::router_for_version(self.version).dispatch(self, &call, turn)
+    #[tool(spec)]
+    fn insert_note(&mut self, input: InsertNote) -> Result<NoteInserted, ToolError> {
+        let InsertNote { pitch, beat } = input;
+        if pitch > 127 {
+            return Err(ToolError::refused(text!("MIDI pitch must be <= 127")));
+        }
+        self.notes.push((pitch, beat));
+
+        Ok(NoteInserted { count: u32::try_from(self.notes.len()).unwrap_or(u32::MAX), pitch, beat })
+    }
+
+    #[tool(spec)]
+    fn transpose(&mut self, input: TransposeInput) -> TransposeOutput {
+        self.total_transpose = self.total_transpose.saturating_add(input.semitones);
+
+        TransposeOutput { version: self.version, shifted_by: self.total_transpose }
     }
 
     #[request]
@@ -148,8 +142,7 @@ impl LivePianoStage {
     ) -> Result<Reply<StageToolsOffered>, Fault> {
         let (held, later) = turn.hold();
         self.pending_offer = PendingOffer::Waiting(held);
-        let offer =
-            OfferStageTools { tools: Self::router_for_version(self.version).sheets(), worker: turn.me().protocol() };
+        let offer = OfferStageTools { tools: Self::sheets(self.version), worker: turn.me().protocol() };
         turn.to(path::<StageBus>(()).protocol::<StageGuest>()).ask(&offer, &OfferingTools)?;
         Ok(Reply::Later(later))
     }
@@ -437,7 +430,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     assert_eq!(JsonView::root(&bridge_tree).field("pitch").and_then(|v| v.i64()), Some(64));
     assert_eq!(harness.state(stage1_actor)?.notes, vec![(60, 1), (64, 2)]);
 
-    // ToolRouter domain refusal propagates through call_stage_tool as Called::Refused without faulting the stage.
+    // A tool's own refusal propagates through call_stage_tool as Called::Refused without faulting the stage.
     let invalid_pitch = call_session_tool(
         &mut harness,
         &stage1_session,

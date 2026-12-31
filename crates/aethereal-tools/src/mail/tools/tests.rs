@@ -3,16 +3,17 @@
 //! changed since is refused.
 
 use super::*;
-use crate::{Caller, Output, Tool, ToolFlag, ToolInput, ToolSheet, Toolbox, ToolboxConfig, Tooling, Typed};
-use aethereal_actor::{ActorRef, Anywhere, ProtocolRef};
+use crate::{Caller, Output, ToolFlag, ToolInput, ToolSheet, ToolSpec, Toolbox, ToolboxConfig, Tooling, Typed, tools};
+use aethereal_actor::Anywhere;
 use aethereal_data::{Budget, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use std::num::NonZeroUsize;
 
 /// What the test's tool reads.
-#[derive(Debug, Plain)]
+#[derive(Debug, Plain, ToolSpec)]
 #[kind(name = "aether.test.say")]
+#[tool(name = "length", output = Said, doc = "Says how long a text is")]
 struct Say {
     text: String,
 }
@@ -34,31 +35,16 @@ struct LengthConfig;
 #[kind(name = "aether.test.length")]
 struct Length;
 
+#[tools(host)]
 #[actor(parent = Anywhere)]
 impl Length {
     fn begin(_: LengthConfig) -> Result<Self, Fault> {
         Ok(Self)
     }
 
-    #[request]
-    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        let said = from_bytes::<Say>(turn.read(&call.input), &mut Budget::new(1 << 16))
-            .map(|say| Said { length: u32::try_from(say.text.len()).unwrap_or(u32::MAX) });
-        let called = match said {
-            Ok(said) => Called::output(turn, to_bytes(&said)?),
-            Err(why) => Called::Refused(text!("the input did not read: {why:?}")),
-        };
-        Ok(called)
-    }
-}
-
-impl Tool for Length {
-    fn sheets() -> Vec<ToolSheet> {
-        vec![sheet("length")]
-    }
-
-    fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
-        me.protocol()
+    #[tool(spec)]
+    fn length(say: Say) -> Said {
+        Said { length: u32::try_from(say.text.len()).unwrap_or(u32::MAX) }
     }
 }
 
