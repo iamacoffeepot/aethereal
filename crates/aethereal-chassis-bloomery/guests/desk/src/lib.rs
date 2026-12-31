@@ -11,6 +11,7 @@ mod agent_config;
 mod agents;
 mod composer;
 mod desk_state;
+mod diff;
 mod drawer;
 mod events;
 mod git;
@@ -23,7 +24,6 @@ mod sabi_view;
 mod sandbox;
 mod stage;
 mod storage;
-mod swarm;
 mod upgrade;
 mod view;
 pub use items::pin_chip_preview;
@@ -39,8 +39,8 @@ pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
     FilesPanelMode, HistoryFilter, LastUsedAgentConfig, OpenAgentStage, OpenAgentTab, OpenFileDiffMode, OpenFileTab,
-    OpenFileTabId, OpenSwarmTarget, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState,
-    ProjectSwarmTabs, SessionCapabilities, SessionModelChoice, SettingsTab, StorageRefreshState,
+    OpenFileTabId, PendingAgentConfig, PlayModeSavedRails, ProjectOpenFiles, ProjectRenameState, SessionCapabilities,
+    SessionModelChoice, SettingsTab, StorageRefreshState,
 };
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
@@ -73,7 +73,7 @@ pub use view::{
     AgentStageNode, AppStageNode, ChatPaneNode, ComposerNode, DeskNode, EmptyWorkspaceCardNode, FileStageNode,
     FilesPaneNode, HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode,
     ReviewPreviewBarNode, ReviewStageNode, RightPanelNode, SettingsModalNode, SettingsStoragePaneNode,
-    SettingsViewersPaneNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
+    SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
@@ -144,7 +144,7 @@ struct DrawerViewCache {
     git_editor: git::GitRemoteEditor,
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
-    swarm: swarm::SwarmWorkbenchState,
+    file_diff: diff::FileDiffState,
     stage_upgrades: upgrade::StageUpgradeWorkbench,
     boot_stage_synced: bool,
     open_app_tabs: Vec<ProjectId>,
@@ -1003,7 +1003,6 @@ impl Desk {
             self.auto_load_open_review_diffs(turn)?;
         }
         self.reconcile_storage_refresh(prev_storage_loaded);
-        self.on_swarm_stage_synced(turn);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;

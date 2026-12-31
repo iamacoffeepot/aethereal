@@ -2147,43 +2147,6 @@ fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
 }
 
 #[test]
-fn queue_bridge_ignores_swarm_slot_user_prompted_sessions() -> Result<(), Unheard> {
-    // Catches SwarmDirector slot prompts (`swarm-*`) creating phantom `workspace` WorkerJobs in QueueBridge that
-    // survive HibernateSession and keep Desk's `Projects` activity dot lit amber after Swarm completion.
-    use crate::runtime::swarm::swarm_slot_session_id;
-    use aethereal_bloomery_journal::{StageId as WorkspaceStageId, SwarmRunId};
-    use aethereal_bloomery_llm::UserPrompted;
-    use aethereal_bloomery_swarm::{NodeId, SwarmRunStarted, SwarmSlotKey, council};
-
-    let (mut harness, _dir) = harness_with_queue("swarm_slot_ignore")?;
-    let observer = harness.root::<Observer>();
-
-    let run_id = SwarmRunId::new(2);
-    let graph = council(Vec::new());
-    let started =
-        SwarmRunStarted { run_id, stage: WorkspaceStageId::Void, goal: Str::from_static("Synthesize findings"), graph };
-    let swarm_session = swarm_slot_session_id(&SwarmSlotKey::new(run_id, NodeId::from_static("synthesizer")))
-        .expect("swarm session id");
-    let prompted = UserPrompted {
-        session: swarm_session,
-        content: Str::from_static("Synthesize Stage 1 findings"),
-        attachments: Vec::new(),
-    };
-    let mut batch = Batch::new();
-    batch.event(&started, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
-    batch.event(&prompted, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let _ = append_batch(&mut harness, Seq::ZERO, &batch)?;
-    harness.settle();
-
-    let workers = &harness.state(observer)?.latest.workers;
-    assert!(
-        workers.is_empty(),
-        "swarm-* ACP slot prompts must not create standalone workspace QueueBridge workers: {workers:?}"
-    );
-    Ok(())
-}
-
-#[test]
 fn merge_pin_screen_refusal_emits_runtime_fault_and_keeps_patch_in_queue() -> Result<(), Unheard> {
     // Catches `after_pin_for_merge` ignoring a refused `PinScreen` call, falsely persisting `StagePinned`, and
     // clearing the Review Queue even though the merged stage trapped on startup.

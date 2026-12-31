@@ -77,7 +77,6 @@ mod sabi_base;
 pub mod sandbox;
 pub mod source;
 pub mod storage;
-pub mod swarm;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -99,11 +98,6 @@ pub use release::{
 pub use sandbox::{BuildSandboxTool, BuildSandboxToolConfig, OpenBuildUiSandbox};
 pub use source::{SourceTools, SourceToolsConfig};
 pub use storage::{StorageBridge, StorageBridgeSettings};
-pub use swarm::{
-    AnswerSwarmTasteFork, MutateSwarmGraph, PauseSwarmRun, QuerySwarmDirector, ResolveSwarmSuggestion, ResumeSwarmRun,
-    StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorConfig, SwarmDirectorSnapshot,
-    SwarmNotification, SwarmOutboundArtifactRequest, SwarmQueuedPatch, SwarmRunViewState, SwarmSlotBinding,
-};
 pub use vfs::{
     BranchMount, HostWriteTool, HostWriteToolConfig, JournalMount, JournalMountConfig, JournalMountSettings,
 };

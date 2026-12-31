@@ -1,4 +1,4 @@
-//! Right Project Panel subview: tab bar, resize handles, and Chat/Swarm/Queue/Files subview mounts.
+//! Right Project Panel subview: tab bar, resize handles, and Chat/Queue/Files subview mounts.
 
 use crate::Desk;
 use crate::canvas::ResizeHandle;
@@ -11,7 +11,6 @@ pub mod chat;
 pub mod composer;
 pub mod files;
 pub mod queue;
-pub mod swarm;
 
 aethereal_ui::subview! { RightPanel for Desk, ui,
     Row {
@@ -43,17 +42,6 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                         Text { style: drawer_tab_text(self.theme, self.is_drawer_chat()), "Chat" }
                     }
                     Button {
-                        name: panel_tab_swarm,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_swarm()),
-                        click => self.select_drawer_swarm(),
-                        Row { style: queue_card_top_row,
-                            Text { style: drawer_tab_text(self.theme, self.is_drawer_swarm()), "Swarm" }
-                            Column { show: self.show_swarm_count_badge(), style: queue_drawer_tab_badge(self.theme),
-                                Text { style: queue_drawer_tab_badge_text(self.theme), "{self.swarm_count_badge_text()}" }
-                            }
-                        }
-                    }
-                    Button {
                         name: panel_tab_queue,
                         style: drawer_tab_btn(self.theme, self.is_drawer_queue()),
                         click => self.select_drawer_queue(),
@@ -75,7 +63,6 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
             }
             Column { style: horizontal_rim(self.header_rim()) }
             subview chat::ChatPane { show: self.is_drawer_chat() }
-            subview swarm::SwarmPane { show: self.is_drawer_swarm() }
 
             subview queue::QueuePane { show: self.is_drawer_queue() }
             subview files::FilesPane { show: self.is_drawer_files() }

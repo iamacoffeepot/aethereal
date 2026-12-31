@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn washi_placeholders_badges_archived_footer_and_disabled_buttons_meet_contrast_rules() {
         use crate::styles::{
-            SabiTone, projects_archived_label, swarm_action_btn, swarm_action_btn_text, swarm_pill, swarm_pill_text,
+            SabiTone, outline_action_btn, outline_action_btn_text, projects_archived_label, tone_pill, tone_pill_text,
         };
         use aethereal_ui::composite_over;
 
@@ -877,10 +877,10 @@ mod tests {
         for theme in ALL_THEMES {
             let base = chrome(theme).sidebar_bg;
             for tone in [SabiTone::Muted, SabiTone::Clean, SabiTone::Warn, SabiTone::Danger] {
-                let surface = composite_over(swarm_pill(theme, tone).background, base);
-                let ink = swarm_pill_text(theme, tone).colour;
+                let surface = composite_over(tone_pill(theme, tone).background, base);
+                let ink = tone_pill_text(theme, tone).colour;
                 let ratio = contrast_ratio(ink, surface);
-                assert!(ratio >= 4.5, "{theme:?} swarm_pill({tone:?}) contrast {ratio:.2} < 4.5");
+                assert!(ratio >= 4.5, "{theme:?} tone_pill({tone:?}) contrast {ratio:.2} < 4.5");
             }
         }
 
@@ -893,8 +893,8 @@ mod tests {
         assert!(disabled_ratio < enabled_ratio, "Washi disabled Archived label must be quieter than enabled");
 
         // Disabled Washi action buttons must be clearly quieter than enabled buttons in both border and ink.
-        let en_text = swarm_action_btn_text(WorkbenchTheme::Washi, true).colour;
-        let dis_text = swarm_action_btn_text(WorkbenchTheme::Washi, false).colour;
+        let en_text = outline_action_btn_text(WorkbenchTheme::Washi, true).colour;
+        let dis_text = outline_action_btn_text(WorkbenchTheme::Washi, false).colour;
         assert!(
             contrast_ratio(dis_text, washi.header_bg) >= 3.0,
             "Washi disabled button ink on header_bg contrast {:.2} < 3.0 UI floor",
@@ -904,8 +904,8 @@ mod tests {
             contrast_ratio(dis_text, washi.drawer_card_bg) < contrast_ratio(en_text, washi.drawer_card_bg) * 0.5,
             "Washi disabled button ink should be markedly quieter than enabled ink",
         );
-        let en_border = swarm_action_btn(WorkbenchTheme::Washi, true).border.colour;
-        let dis_border = swarm_action_btn(WorkbenchTheme::Washi, false).border.colour;
+        let en_border = outline_action_btn(WorkbenchTheme::Washi, true).border.colour;
+        let dis_border = outline_action_btn(WorkbenchTheme::Washi, false).border.colour;
         assert!(
             perceptual_distance(dis_border, washi.drawer_card_bg)
                 < perceptual_distance(en_border, washi.drawer_card_bg),
