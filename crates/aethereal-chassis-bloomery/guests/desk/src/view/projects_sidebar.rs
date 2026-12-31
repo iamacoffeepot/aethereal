@@ -8,10 +8,9 @@ use crate::styles::{
     archived_restore_text, full_width_popup, horizontal_rim, project_action_btn, project_group, project_meta_text,
     project_row_content, project_row_inner, project_row_shell, project_select_btn, project_swarm_badge,
     project_swarm_badge_text, project_title_text, projects_archived_footer, projects_archived_label,
-    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_menu_caption, projects_new_text,
-    projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
-    projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot,
-    tip_box, tip_text,
+    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text, projects_sidebar_body,
+    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
+    queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot, tip_box, tip_text,
 };
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
@@ -22,29 +21,15 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
         style: projects_sidebar_shell(self.theme, self.projects_sidebar_width_pixels()),
         Column { style: projects_sidebar_body,
             Row { style: projects_sidebar_header,
-                Popup { ..,
+                Button {
                     name: projects_new_btn,
-                    side: Side::Below,
-                    inside: Inside::Closes,
-                    style: projects_new_btn(self.theme, self.projects_sidebar_width_pixels()),
+                    style: projects_new_btn(self.theme, self.projects_sidebar_width_pixels()) {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.create_blank_stage(),
                     Row { style: project_row_inner,
                         Text { style: projects_new_text(self.theme), "+ New Project" }
-                    }
-                    Column {
-                        style: agent_dropdown_panel(self.theme),
-                        Button {
-                            name: projects_new_blank_btn,
-                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.create_blank_stage(),
-                            Text { style: agent_dropdown_label(self.theme, false), "New blank project" }
-                        }
-                        Button {
-                            name: projects_import_bloom_btn,
-                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.open_import_bloom_modal(),
-                            Text { style: agent_dropdown_label(self.theme, false), "Import .bloom..." }
-                        }
-                        Text { style: projects_new_menu_caption(self.theme), "or drop a .bloom file onto window" }
                     }
                 }
             }
@@ -121,11 +106,6 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                     style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.project_ctx_open_queue(project.index),
                                     Text { style: agent_dropdown_label(self.theme, false), "Open Queue" }
-                                }
-                                Button {
-                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                    click => self.project_ctx_open_export(project.index),
-                                    Text { style: agent_dropdown_label(self.theme, false), "Export..." }
                                 }
                                 Button {
                                     show: project.can_archive,

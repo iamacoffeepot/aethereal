@@ -21,7 +21,7 @@ mod tests;
 
 pub use inspect::{
     InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES, inspect_asset_json, inspect_blob_bytes,
-    inspect_tree_bundle, specs_from_manifest,
+    inspect_tree_bundle,
 };
 pub use prefs::{
     FileViewerChoice, MAX_SAVED_STATE_ENTRIES, SavedViewerStateEntry, VIEWER_PREFS_FORMAT_VERSION, ViewerPrefsDocument,

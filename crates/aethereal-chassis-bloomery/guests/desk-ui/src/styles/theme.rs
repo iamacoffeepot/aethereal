@@ -859,8 +859,7 @@ mod tests {
     #[test]
     fn washi_placeholders_badges_archived_footer_and_disabled_buttons_meet_contrast_rules() {
         use crate::styles::{
-            SabiTone, export_live_badge, export_live_badge_text, projects_archived_label, swarm_action_btn,
-            swarm_action_btn_text, swarm_pill, swarm_pill_text,
+            SabiTone, projects_archived_label, swarm_action_btn, swarm_action_btn_text, swarm_pill, swarm_pill_text,
         };
         use aethereal_ui::composite_over;
 
@@ -884,15 +883,6 @@ mod tests {
                 assert!(ratio >= 4.5, "{theme:?} swarm_pill({tone:?}) contrast {ratio:.2} < 4.5");
             }
         }
-
-        // Export `Live` badge on Washi Light must meet WCAG AA.
-        let live_surface = export_live_badge(WorkbenchTheme::Washi).background;
-        let live_ink = export_live_badge_text(WorkbenchTheme::Washi).colour;
-        assert!(
-            contrast_ratio(live_ink, live_surface) >= 4.5,
-            "Washi export Live badge contrast {:.2} < 4.5",
-            contrast_ratio(live_ink, live_surface),
-        );
 
         // Muted `+ Archived (0)` footer label on Washi Light stays legible (>= 4.5:1) while quieter than enabled.
         let archived_disabled = projects_archived_label(WorkbenchTheme::Washi, false).colour;
@@ -927,8 +917,8 @@ mod tests {
     fn all_desk_popovers_and_modals_share_lattice_radii_and_popup_shadow() {
         use crate::styles::{
             SETTINGS_MODAL_HEIGHT_PIXELS, SETTINGS_MODAL_WIDTH_PIXELS, agent_dropdown_panel,
-            agent_history_popover_panel, bloom_modal_card, effort_popover_panel, effort_submenu_panel,
-            file_branch_panel, prefs_popover_panel, settings_modal_card,
+            agent_history_popover_panel, effort_popover_panel, effort_submenu_panel, file_branch_panel,
+            prefs_popover_panel, settings_modal_card,
         };
         use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS};
         use aethereal_ui::Shadow;
@@ -947,17 +937,13 @@ mod tests {
                 assert_eq!(style.radius, RADIUS_POPOVER_PIXELS, "{theme:?} {name}: must use RADIUS_POPOVER_PIXELS");
                 assert_eq!(style.shadow, Some(Shadow::POPUP), "{theme:?} {name}: must carry Shadow::POPUP");
             }
-            for (name, modal) in [
-                ("bloom_modal_card", bloom_modal_card(theme)),
-                (
-                    "settings_modal_card",
-                    settings_modal_card(theme, SETTINGS_MODAL_WIDTH_PIXELS, SETTINGS_MODAL_HEIGHT_PIXELS),
-                ),
-            ] {
-                assert_eq!(modal.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
-                assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} {name}: must use RADIUS_MODAL_PIXELS");
-                assert_eq!(modal.shadow, Some(Shadow::POPUP), "{theme:?} {name}: must carry Shadow::POPUP");
-            }
+            let modal = settings_modal_card(theme, SETTINGS_MODAL_WIDTH_PIXELS, SETTINGS_MODAL_HEIGHT_PIXELS);
+            assert_eq!(modal.background, p.popup_bg, "{theme:?} settings_modal_card: must use popup_bg");
+            assert_eq!(
+                modal.radius, RADIUS_MODAL_PIXELS,
+                "{theme:?} settings_modal_card: must use RADIUS_MODAL_PIXELS"
+            );
+            assert_eq!(modal.shadow, Some(Shadow::POPUP), "{theme:?} settings_modal_card: must carry Shadow::POPUP");
         }
     }
 }

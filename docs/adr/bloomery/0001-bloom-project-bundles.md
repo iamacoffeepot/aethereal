@@ -1,7 +1,7 @@
 # Bloomery ADR-0001: `.bloom` Single-Project Bundles
 
-- **Status:** Accepted
-- **Scope:** Bloomery (`aethereal-bloomery-bundle`, `aethereal-chassis-bloomery`, `aethereal-bloomery-desk`)
+- **Status:** Partially Superseded (`.bloom` archive bundles, `aethereal-bloomery-bundle`, `bloom.toml` packaging, Desk's `Export` tab, and the `Import .bloom` modal are retired in favor of monorepo Git remotes and [Bloomery ADR-0009](0009-typed-stages-wasm-section-and-stage-set.md) `bloomery.stages`; section 4 `GitBridge` Smart HTTP remote sync remains active)
+- **Scope:** Bloomery (`aethereal-chassis-bloomery`, `aethereal-bloomery-desk`)
 
 ## Context
 

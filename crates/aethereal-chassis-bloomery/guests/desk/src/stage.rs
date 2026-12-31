@@ -455,7 +455,7 @@ impl Desk {
     }
 
     /// Reconciles closable runnable App tabs whenever `StageHubSnapshot` reports newly playable stages (for example
-    /// on boot, `.bloom` import, or completing a build), auto-opening their App tab without reopening tabs the user
+    /// on boot or completing a build), auto-opening their App tab without reopening tabs the user
     /// explicitly closed.
     pub fn reconcile_playable_app_tabs(&mut self, prev_stage: StageId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let active_stage = self.active_stage_id();

@@ -5,8 +5,7 @@
 //! - a bounded `asset.json` `"kind"` / `"asset_kind"` field for bundle directories, and
 //! - the normalized file extension from `TreePath`.
 
-use aethereal_bloomery_bundle::{BloomManifest, BloomViewerMatcher};
-use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher, ViewerOrigin, ViewerSpec};
+use aethereal_bloomery_stage::{AssetBundleKind, FileExtension, ViewerMatcher};
 use aethereal_bloomery_tree::TreePath;
 use aethereal_data::{Budget, JsonView, KIND_PREFIX_BYTES, KindKey, Plain, peek_kind, read_json};
 use core::str;
@@ -76,42 +75,6 @@ pub fn inspect_tree_bundle(asset_json_bytes: Option<&[u8]>) -> InspectedTarget {
         }
     }
     InspectedTarget { matchers, is_utf8_text: true }
-}
-
-/// Converts a `.bloom` manifest's `[[viewers]]` entries into typed [`ViewerSpec`] registrations for `origin`.
-#[must_use]
-pub fn specs_from_manifest(manifest: &BloomManifest, origin: ViewerOrigin) -> Vec<ViewerSpec> {
-    let mut specs = Vec::with_capacity(manifest.viewers.len());
-    for entry in &manifest.viewers {
-        let mut matchers = Vec::with_capacity(entry.matchers.len());
-        for raw in &entry.matchers {
-            match raw {
-                BloomViewerMatcher::Kind(kind_name) => {
-                    matchers.push(ViewerMatcher::Kind(KindKey::name(kind_name)));
-                }
-                BloomViewerMatcher::AssetBundle(bundle) => {
-                    if let Some(parsed) = AssetBundleKind::parse(bundle.as_str()) {
-                        matchers.push(ViewerMatcher::AssetBundle(parsed));
-                    }
-                }
-                BloomViewerMatcher::Extension(ext) => {
-                    if let Some(parsed) = FileExtension::parse(ext.as_str()) {
-                        matchers.push(ViewerMatcher::Extension(parsed));
-                    }
-                }
-            }
-        }
-        if !matchers.is_empty() {
-            specs.push(ViewerSpec {
-                actor_kind: entry.actor_kind.clone(),
-                label: entry.label.clone(),
-                matchers,
-                supports_probe_pin: entry.supports_probe_pin,
-                origin,
-            });
-        }
-    }
-    specs
 }
 
 /// Sniffs whether `bytes` looks like UTF-8 text within the first [`UTF8_SNIFF_BYTES`] bytes (rejecting NUL bytes while

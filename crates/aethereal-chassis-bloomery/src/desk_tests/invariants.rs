@@ -8,10 +8,7 @@ use super::{key, program, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of, program_with_controls};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::{
-    BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ProjectsSidebarNode, RightPanelNode, SettingsModalNode,
-    TitlebarNode,
-};
+use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, RightPanelNode, SettingsModalNode, TitlebarNode};
 use aethereal_bloomery_stage::{ProjectId, StageHubSnapshot, StageId, StageState, void_stage_state};
 use aethereal_data::Str;
 use aethereal_math::Vec2;
@@ -102,27 +99,10 @@ fn verify_popovers_and_tabs_for_theme(
     run(harness, 2);
     assert!(!harness.state(desk)?.settings_modal_open(), "{theme_label}: Escape must dismiss Settings modal");
 
-    // 3. `+ New Project` popover inside Projects Sidebar opens cleanly and dismisses on Escape.
-    click_desk_node(harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
-    assert!(
-        harness.state(desk)?.ui.popup_open(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path()),
-        "{theme_label}: new project popover must open",
-    );
-    assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} new project popover open"));
-    key(
-        harness,
-        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
-    )?;
-    run(harness, 2);
-    assert!(
-        !harness.state(desk)?.ui.popup_open(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())
-    );
-
-    // 4. Queue, Files, and Export tabs in right panel all audit cleanly.
+    // 3. Queue, Files, and Chat tabs in right panel all audit cleanly.
     for (tab_label, tab_node) in [
         ("queue", DeskNode::RightPanel(RightPanelNode::PanelTabQueue)),
         ("files", DeskNode::RightPanel(RightPanelNode::PanelTabFiles)),
-        ("export", DeskNode::RightPanel(RightPanelNode::PanelTabExport)),
         ("chat", DeskNode::RightPanel(RightPanelNode::PanelTabChat)),
     ] {
         click_desk_node(harness, desk, tab_node)?;
@@ -187,67 +167,6 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
         assert!(!harness.state(desk)?.ui.popup_open(&node.path()), "Escape must close {label}");
     }
 
-    // Open `+ New Project` -> `Import .bloom` modal, verify clean audit, then cancel cleanly.
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsImportBloomBtn))?;
-    let modal_report = inspect(&mut harness, desk)?;
-    assert!(
-        modal_report
-            .nodes
-            .iter()
-            .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
-        "Import .bloom modal card must be visible",
-    );
-    assert_clean_audit(&modal_report, "Import .bloom modal");
-    let modal_scope = DeskNode::BloomModal(BloomModalNode::BloomModalOverlay).path();
-    assert!(
-        harness.state(desk)?.ui.has_modal_scrim(&DeskNode::BloomModalLayer.path()),
-        "Import .bloom modal must render via native Modal scrim",
-    );
-    assert!(
-        harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::BloomModalLayer.path()),
-        "Import .bloom modal must expose native Modal backdrop",
-    );
-    for _ in 0..6 {
-        send_sandbox(
-            &mut harness,
-            desk,
-            SandboxAction::Key { code: Str::from_static("Tab"), key: Str::from_static("Tab") },
-        )?;
-        let focus = harness.state(desk)?.ui.table().focus().clone();
-        assert!(
-            matches!(focus, aethereal_ui::Focus::On(ref path) if modal_scope.holds(path)),
-            "Tab inside Import .bloom modal must stay trapped within BloomModalOverlay, got {focus:?}"
-        );
-    }
-    send_sandbox(
-        &mut harness,
-        desk,
-        SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
-    )?;
-    assert!(
-        !inspect(&mut harness, desk)?
-            .nodes
-            .iter()
-            .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
-        "Escape must close Import .bloom modal",
-    );
-    assert!(
-        !harness.state(desk)?.ui.has_modal_backdrop(&DeskNode::BloomModalLayer.path()),
-        "closing Import .bloom modal must immediately drop native Modal backdrop",
-    );
-
-    // Re-open and verify Cancel button also closes it cleanly.
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsImportBloomBtn))?;
-    click_desk_node(&mut harness, desk, DeskNode::BloomModal(BloomModalNode::BloomImportCancelBtn))?;
-    assert!(
-        !inspect(&mut harness, desk)?
-            .nodes
-            .iter()
-            .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
-        "Cancel must close Import .bloom modal",
-    );
     Ok(())
 }
 

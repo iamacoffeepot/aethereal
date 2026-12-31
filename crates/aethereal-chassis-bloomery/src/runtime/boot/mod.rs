@@ -15,7 +15,6 @@ use self::restore::ActiveRestore;
 use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
 use super::asked::Asked as _;
 use super::build::{CheckBaseFreshness, FreshnessSource, SabiSeed, SabiSeedReady};
-use super::bundle::ImportBloom;
 use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
     PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
@@ -45,10 +44,9 @@ use aethereal_data::{
 };
 use aethereal_library::{BytesPublished, Library};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
+use aethereal_tools::{Called, ListTools, Sheets, Tools};
 use aethereal_ui::{BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinnedScreen};
 use core::marker::PhantomData;
-use core::mem;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many entries each `ReadEntries` page checks while scanning the journal at boot.
@@ -73,9 +71,6 @@ pub struct BootSettings {
     pub seed_empty_genesis: bool,
     /// When true, emits [`DeskPrewarm`] after boot so the default desk ACP session initializes in the background.
     pub prewarm_desk: bool,
-    /// Optional path to a `.bloom` project bundle to import and activate once Bloomery finishes booting.
-    #[flag]
-    pub open_bloom: String,
 }
 
 impl BootSettings {
@@ -104,8 +99,6 @@ pub struct BootConfig {
     /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`](super::RELEASE_HEAD) yet.
     pub genesis: Option<GenesisSource>,
     pub prewarm_desk: bool,
-    /// Optional `.bloom` bundle file path to import and activate immediately after boot.
-    pub open_bloom: Option<Str>,
 }
 
 /// Context kept for [`Boot`]'s ask of the engine's tools.
@@ -152,11 +145,10 @@ pub enum Appending {
     StagePin { generation: u32 },
 }
 
-/// Context kept for [`Boot`]'s `Tools::CallTool` asks (startup `.bloom` import or background stage rebuilds).
+/// Context kept for [`Boot`]'s `Tools::CallTool` asks (background stage rebuilds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.calling_tool")]
 pub enum CallingTool {
-    OpeningBloom,
     Rebuilding { generation: u32, step: RebuildToolStep },
 }
 
@@ -213,23 +205,11 @@ pub enum Stage {
     Prewarming,
     /// Re-publishing and re-pinning deployed user stages onto `Library` and `CorkBoard`.
     RestoringStages,
-    /// Listing `Tools` revision before importing a startup `.bloom` bundle.
-    ListingToolsForBloom,
-    /// Importing a startup `.bloom` project bundle (`--boot.open-bloom` / `bloomery open`).
-    OpeningBloom,
     /// Rebuilding incompatible restored user stages in the background against the current `BASE_LAYER`.
     RebuildingStages,
     /// Boot finished (or gave up, logging why): nothing more is done this launch unless a project put away before it is
     /// brought back.
     Done,
-}
-
-/// Whether a startup `.bloom` bundle was configured to open after boot.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.open_bloom_plan")]
-enum OpenBloomPlan {
-    None,
-    Configured(Str),
 }
 
 /// Configured genesis seed state held by [`Boot`].
@@ -257,7 +237,6 @@ pub struct Boot<D = ()> {
     stage: Stage,
     genesis: GenesisPlan,
     prewarm_desk: bool,
-    open_bloom: OpenBloomPlan,
     sabi_tools_available: bool,
     default_screens: Vec<PinnedScreen>,
     scan: JournalScanState,
@@ -293,7 +272,6 @@ impl<D> Schema for Boot<D> {
             Field { name: "stage", shape: Stage::SHAPE },
             Field { name: "genesis", shape: GenesisPlan::SHAPE },
             Field { name: "prewarm_desk", shape: bool::SHAPE },
-            Field { name: "open_bloom", shape: OpenBloomPlan::SHAPE },
             Field { name: "sabi_tools_available", shape: bool::SHAPE },
             Field { name: "default_screens", shape: Vec::<PinnedScreen>::SHAPE },
             Field { name: "scan", shape: JournalScanState::SHAPE },
@@ -322,7 +300,6 @@ impl<D, B: Boundary> Encode<B> for Boot<D>
 where
     Stage: Encode<B>,
     GenesisPlan: Encode<B>,
-    OpenBloomPlan: Encode<B>,
     Vec<PinnedScreen>: Encode<B>,
     JournalScanState: Encode<B>,
     Vec<Bytes>: Encode<B>,
@@ -340,7 +317,6 @@ where
         self.stage.encode(out)?;
         self.genesis.encode(out)?;
         self.prewarm_desk.encode(out)?;
-        self.open_bloom.encode(out)?;
         self.sabi_tools_available.encode(out)?;
         self.default_screens.encode(out)?;
         self.scan.encode(out)?;
@@ -363,7 +339,6 @@ impl<D, B: Boundary> Decode<B> for Boot<D>
 where
     Stage: Decode<B>,
     GenesisPlan: Decode<B>,
-    OpenBloomPlan: Decode<B>,
     Vec<PinnedScreen>: Decode<B>,
     JournalScanState: Decode<B>,
     Vec<Bytes>: Decode<B>,
@@ -382,7 +357,6 @@ where
             stage: Stage::decode(input)?,
             genesis: GenesisPlan::decode(input)?,
             prewarm_desk: bool::decode(input)?,
-            open_bloom: OpenBloomPlan::decode(input)?,
             sabi_tools_available: bool::decode(input)?,
             default_screens: Vec::<PinnedScreen>::decode(input)?,
             scan: JournalScanState::decode(input)?,
@@ -411,11 +385,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     type Provides = ();
 
     async fn bootstrap(settings: BootSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        let open_bloom = (!settings.open_bloom.is_empty()).then(|| Str::copy_str(&settings.open_bloom));
-        cx.begin(
-            &(),
-            BootConfig { genesis: settings.genesis_source(), prewarm_desk: settings.prewarm_desk, open_bloom },
-        )?;
+        cx.begin(&(), BootConfig { genesis: settings.genesis_source(), prewarm_desk: settings.prewarm_desk })?;
 
         Ok(())
     }
@@ -452,7 +422,6 @@ impl<D: DefaultPins> Boot<D> {
             stage: Stage::WaitingBoard,
             genesis: config.genesis.map_or(GenesisPlan::Disabled, GenesisPlan::Configured),
             prewarm_desk: config.prewarm_desk,
-            open_bloom: config.open_bloom.map_or(OpenBloomPlan::None, OpenBloomPlan::Configured),
             sabi_tools_available: false,
             default_screens: Vec::new(),
             scan: JournalScanState::default(),
@@ -552,7 +521,6 @@ impl<D: DefaultPins> Boot<D> {
                 self.scan = JournalScanState::default();
                 self.start_journal_scan(started_millis, Seq::ZERO, turn)
             }
-            Stage::ListingToolsForBloom => self.dispatch_open_bloom(answered, turn),
             Stage::RebuildingStages => self.handle_rebuild_tools_listed(answered, turn),
             _ => Ok(()),
         }
@@ -923,17 +891,6 @@ impl<D: DefaultPins> Boot<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match which {
-            CallingTool::OpeningBloom => {
-                match answered {
-                    Answered::Yes(Called::Output(_) | Called::Image { .. }) => {
-                        turn.log(Level::Info, format_args!("startup .bloom bundle imported and pinned"));
-                    }
-                    other => {
-                        turn.log(Level::Error, format_args!("startup .bloom bundle failed to import: {other:?}"));
-                    }
-                }
-                self.finish_foreground_boot(turn)
-            }
             CallingTool::Rebuilding { generation, step } => {
                 self.handle_rebuild_tool_answered(generation, step, answered, turn)
             }
@@ -1016,47 +973,6 @@ impl<D: DefaultPins> Boot<D> {
         }
 
         self.start_restore_or_finish(turn)
-    }
-
-    /// Imports any startup `.bloom` bundle via `import_bloom`, or marks boot complete when none was requested.
-    pub fn finish_or_open_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if matches!(self.open_bloom, OpenBloomPlan::None) {
-            return self.finish_foreground_boot(turn);
-        }
-        splash::notify(
-            turn,
-            &UpdateBootSplash::opening_workspace(Str::from_static("Opening startup .bloom project"), 0.95),
-        )?;
-        turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
-        self.stage = Stage::ListingToolsForBloom;
-
-        Ok(())
-    }
-
-    /// Calls `import_bloom` once `Tools` reports its current revision.
-    fn dispatch_open_bloom(&mut self, answered: Answered<Sheets>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let bundle_path = match mem::replace(&mut self.open_bloom, OpenBloomPlan::None) {
-            OpenBloomPlan::Configured(path_str) => path_str,
-            OpenBloomPlan::None => {
-                return self.finish_foreground_boot(turn);
-            }
-        };
-        let Answered::Yes(sheets) = answered else {
-            turn.log(Level::Error, format_args!("startup .bloom import skipped: Tools did not list sheets"));
-            return self.finish_foreground_boot(turn);
-        };
-        let encoded = to_bytes(&ImportBloom { path: bundle_path, activate: true })?;
-        let Ok(input) = turn.put(encoded) else {
-            turn.log(Level::Error, format_args!("startup .bloom import skipped: engine blob store full"));
-            return self.finish_foreground_boot(turn);
-        };
-        turn.to(path::<Tools>(())).ask(
-            &CallTool { tool: text!("import_bloom"), revision: sheets.revision, input, caller: Caller::Owner },
-            &CallingTool::OpeningBloom,
-        )?;
-        self.stage = Stage::OpeningBloom;
-
-        Ok(())
     }
 
     /// Requests the next page of entries from `Journal` during boot scan.
