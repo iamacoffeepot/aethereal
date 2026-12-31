@@ -75,7 +75,6 @@ mod engines;
 mod frames;
 mod limits;
 mod link;
-mod tickets;
 mod token;
 #[cfg(feature = "tools")]
 mod tools;
@@ -96,10 +95,6 @@ pub use limits::{BlobBytesTooLow, ReadLimitTooLow};
 pub use link::{
     Calling, Connecting, Link, LinkConfig, LinkSettings, LinkStart, Listen, Listening, NoToken, Sending, SessionGrant,
     Unlinkable,
-};
-pub use tickets::{
-    ListenTickets, TicketAction, TicketActionWire, TicketComment, TicketContext, TicketEvent, TicketEventWire,
-    TicketJoined, TicketMarkup, TicketRow, TicketStatus, TicketTo, Ticketed, Ticketing, TicketsListening,
 };
 pub use token::Token;
 #[cfg(feature = "tools")]

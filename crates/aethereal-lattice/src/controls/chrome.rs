@@ -115,22 +115,6 @@ aethereal_ui::widget! {
 }
 
 aethereal_ui::widget! {
-    /// A body-sized (13px) themed tab or header button with an unbroken monospace label.
-    pub struct ChromeTab {
-        palette: Palette,
-        tone: Tone,
-        text: Str,
-    }
-    raises click;
-
-    Row { style: wrapped,
-        Button { style: button(&palette, tone), disabled: tone.is_disabled(), click => click,
-            Text { style: mono(&palette, tone.label()), text: text }
-        }
-    }
-}
-
-aethereal_ui::widget! {
     /// A prominent primary call-to-action button with wider horizontal padding.
     pub struct PrimaryButton {
         palette: Palette,

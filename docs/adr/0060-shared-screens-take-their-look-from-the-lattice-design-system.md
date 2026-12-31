@@ -32,11 +32,11 @@ Within the overlay the look was also repeated: every text and panel extended a s
 
 - **`aethereal-ui`, the mechanism:** markup, layout, input, focus, drawing, and the stock widgets every interface needs whatever it looks like. It names no colour of its own and no role.
 - **`aethereal-lattice`, the look:** the palette, the styles that colour by its roles, and the controls drawn in it. Anything whose reason is "so these screens look alike" belongs here.
-- **An app crate, its domain:** a screen's own widgets and parts that know its domain (the overlay's console hint and session tabs, its charts, its ticket editor), its layouts, and its own styles started from the lattice's. A domain-agnostic piece an app crate grew moves down into the lattice when a second screen needs it.
+- **An app crate, its domain:** a screen's own widgets and parts that know its domain (the overlay's console hint and session tabs, its charts), its layouts, and its own styles started from the lattice's. A domain-agnostic piece an app crate grew moves down into the lattice when a second screen needs it.
 
 ## Consequences
 
-- `aethereal-overlay` depends on `aethereal-lattice` and keeps only what knows its domain. Its ticket bar's texts and panels name roles through the lattice's styles, and its colour helpers that only restated the palette are gone.
+- `aethereal-overlay` depends on `aethereal-lattice` and keeps only what knows its domain. Its colour helpers that only restated the palette are gone.
 - The overlay's parts that know nothing of its domain, `ConfirmButton`, `TagEditor`, and `TabButton`, its markdown style set, and the unified modal `Lightbox` composite over `aethereal-ui`'s lightbox primitives, are the design system's, with the retained parts' saved kinds' names kept so saved state still reads.
 - A new screen in any crate draws in the engine's look by depending on one crate, and a change of the palette or a control reaches every screen at once, and shows first in the `sampler` example.
 - Composites place caller-supplied children at a designated `children` slot (including behind `show: open` or `show: !children.is_empty()`), declare default prop values (`open: bool = false`), and emit typed event payloads (`raises choose(Chosen);`, `raises choose(MenuChosen);`, `raises action(ModalAction);`), so `Disclosure`, `HoverCard`, `HeaderBar`, `ListRow`, `Dropdown`, `ActionMenu`, `ContextMenu`, and `ModalDialog` are pure `widget!` composites with no zero-sized `part!` state fields.

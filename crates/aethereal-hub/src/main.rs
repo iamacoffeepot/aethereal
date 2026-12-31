@@ -15,9 +15,9 @@
 //! `--most-unsent-bytes` for TCP's. Any field is also set by its section and name, `--set engines.most_engines=8`, and
 //! by the environment, `AETHEREAL_HUB_LINK_PORT=8892` or `AETHEREAL_HUB_DOCKER_WINDOW=…`. The sessions are set in the
 //! section `sessions`, such as `--set sessions.credential=/srv/claude.env`, and Docker's socket in `docker`. The
-//! sessions keep their records and transcripts, and `Tickets` its tickets, through `Files`, in the directory `--save`
-//! names, and each session's home is a volume Docker keeps. The shared build cache `BuildCache` serves to `sccache`
-//! is kept through `Files` too, in the directory `--cache` names, its limits set in the section `sccache`.
+//! sessions keep their records and transcripts through `Files`, in the directory `--save` names, and each session's
+//! home is a volume Docker keeps. The shared build cache `BuildCache` serves to `sccache` is kept through `Files` too,
+//! in the directory `--cache` names, its limits set in the section `sccache`.
 //!
 //! MCP is served by two stacks of the hub's own (ADR-0035), each its own section, which suggests no flags. The owner's,
 //! `LocalStack`, is on the loopback, `local_stack.port`, 8890 unless set otherwise, and every request on it is the
@@ -48,7 +48,6 @@ mod git_to_sessions;
 mod stacks;
 #[cfg(test)]
 mod tests;
-mod tickets;
 
 use aethereal_chassis_headless::native::{Launched, NativeLayers};
 use aethereal_chassis_headless::{FileRoots, Headless};
@@ -68,13 +67,12 @@ use describe::DescribeHubTool;
 use git_to_sessions::GitToSessions;
 use stacks::{ContainerStack, LocalStack};
 use std::process::ExitCode;
-use tickets::{Tickets, TicketsToHub, TicketsTools};
 
 /// The program's name, which prefixes its environment's variables.
 const NAME: &str = "aethereal_hub";
 
 /// The hub's tools, offered through `Mcp`.
-type HubTools = Toolbox<(EngineTools, StoreTools, LogsTool, SessionsTools, TicketsTools, DescribeHubTool), Mcp>;
+type HubTools = Toolbox<(EngineTools, StoreTools, LogsTool, SessionsTools, DescribeHubTool), Mcp>;
 
 /// The hub's roots, the last listed first.
 type Roots = (
@@ -84,23 +82,14 @@ type Roots = (
         (
             HubTools,
             (
-                TicketsToHub,
+                GitToSessions,
                 (
-                    GitToSessions,
+                    ChatToSessions,
                     (
-                        ChatToSessions,
+                        Sessions,
                         (
-                            Sessions,
-                            (
-                                Docker,
-                                (
-                                    Tickets,
-                                    (
-                                        BuildCache,
-                                        (Files, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ())))))))),
-                                    ),
-                                ),
-                            ),
+                            Docker,
+                            (BuildCache, (Files, (Git, (Processes, (Store, (Engines, (Mcp, (Http, (Tcp, ()))))))))),
                         ),
                     ),
                 ),
@@ -129,12 +118,10 @@ fn hub() -> Program<Headless, Roots> {
         .root::<Git>()
         .root::<Files>()
         .root::<BuildCache>()
-        .root::<Tickets>()
         .root::<Docker>()
         .root::<Sessions>()
         .root::<ChatToSessions>()
         .root::<GitToSessions>()
-        .root::<TicketsToHub>()
         .root::<HubTools>()
         .root_with::<LocalStack>(local)
         .root_with::<ContainerStack>(container)

@@ -1,6 +1,6 @@
 //! What crosses the link: each frame one plain kind's bytes, in a `LengthPrefixed` frame (ADR-0038).
 
-use crate::{TicketActionWire, TicketEventWire, Token};
+use crate::Token;
 use aethereal_actor::{Due, Time, Turn};
 use aethereal_data::{Budget, DecodeError, EncodeError, Plain, Str, from_bytes, to_bytes};
 use aethereal_sessions::{Chat, Numbered, SessionRow};
@@ -18,8 +18,9 @@ use core::time::Duration;
 /// container that did not exit 0, and a transcript's note of a run's bootstrap container starting (ADR-0057), which a
 /// side of `6` misreads. `8` brought [`Down::Call`]'s `caller`, and [`Up::Grant`] and [`Up::Revoke`] (ADR-0057), which
 /// a side of `7` misreads. `9` brought [`Up::Hello`]'s optional `build`, which a side of `8` misreads. `10` brought
-/// [`Up::Ticket`] and [`Down::Ticket`] for visual tickets, which a side of `9` misreads.
-pub const REVISION: u32 = 10;
+/// a frame each way for visual tickets, which a side of `9` misreads. `11` took it out, and misreads one a side of `10`
+/// writes.
+pub const REVISION: u32 = 11;
 
 /// The port a hub listens for engines on, and an engine dials, unless set otherwise.
 pub const PORT: u16 = 8892;
@@ -62,8 +63,6 @@ pub enum Up {
     Grant { session: u32 },
     /// Revokes `session`'s grant to this trusted engine (ADR-0057).
     Revoke { session: u32 },
-    /// Visual note action from a trusted engine's Paint & Tickets screen.
-    Ticket(Box<TicketActionWire>),
 }
 
 impl Up {
@@ -88,8 +87,7 @@ impl Up {
             | Self::Sheets { .. }
             | Self::Called { .. }
             | Self::Grant { .. }
-            | Self::Revoke { .. }
-            | Self::Ticket(_)) => Err(other),
+            | Self::Revoke { .. }) => Err(other),
         }
     }
 }
@@ -165,8 +163,6 @@ pub enum Down {
     Ask { ask: u64, session: u32, what: Str },
     /// A chat frame of this engine's that the hub could not do, and why: the refusal its tools would answer.
     Declined { chat: Chat, why: aethereal_sessions::Refusal },
-    /// Visual note update from the hub to a trusted engine.
-    Ticket(Box<TicketEventWire>),
 }
 
 /// The time a call has left when the hub writes it (ADR-0041). Two engines' clocks are their own, so a deadline
