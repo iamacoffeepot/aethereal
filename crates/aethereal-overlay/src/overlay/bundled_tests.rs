@@ -18,7 +18,7 @@ use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
-use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools};
 use aethereal_ui::{CorkBoard, DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList};
@@ -141,22 +141,38 @@ fn guest_corkboard() -> Result<Harness<Desk>, Unheard> {
     Ok(harness)
 }
 
+/// The revision of the set `Tools` holds.
+fn tools_revision(harness: &mut Harness<Desk>) -> Result<u64, Unheard> {
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("`Tools` answers `ListTools`");
+    };
+
+    Ok(sheets.revision)
+}
+
+/// Asks a named tool, of the set of `revision`, through `Tools`.
+fn ask_tool<I: Plain>(
+    harness: &mut Harness<Desk>,
+    revision: u64,
+    tool: &str,
+    input: &I,
+) -> Result<Asked<Called>, Unheard> {
+    let tools = harness.root::<Tools>();
+    let input = harness.put(to_bytes(input)?)?;
+
+    harness.ask(tools, &CallTool { tool: Str::copy_str(tool), revision, input, caller: Caller::Owner })
+}
+
 /// Calls a named tool through `Tools` and decodes its typed answer.
 fn call_tool<I: Plain, O: Plain>(
     harness: &mut Harness<Desk>,
     tool: &str,
     input: &I,
 ) -> Result<Result<O, Str>, Unheard> {
-    let tools = harness.root::<Tools>();
-    let listed = harness.ask(tools, &ListTools)?;
-    let Answered::Yes(sheets) = harness.answer(listed)? else {
-        panic!("`Tools` answers `ListTools`");
-    };
-    let blob = harness.put(to_bytes(input)?)?;
-    let asked = harness.ask(
-        tools,
-        &CallTool { tool: Str::copy_str(tool), revision: sheets.revision, input: blob, caller: Caller::Owner },
-    )?;
+    let revision = tools_revision(harness)?;
+    let asked = ask_tool(harness, revision, tool, input)?;
     let outcome = match harness.answer(asked)? {
         Answered::Yes(Called::Output(bytes)) => {
             let data = harness.read(&bytes).map(<[u8]>::to_vec).unwrap_or_default();
@@ -184,6 +200,18 @@ fn patched_overlay_wasm() -> Vec<u8> {
     // Custom section (id = 0x00), payload len = 5: name len = 3 ("rev"), payload = "2".
     bytes.extend_from_slice(&[0x00, 0x05, 0x03, b'r', b'e', b'v', b'2']);
     bytes
+}
+
+/// Places a patched overlay module in `Code`, and answers where.
+fn placed_patch(harness: &mut Harness<Desk>) -> Result<FilePath, Unheard> {
+    let path = FilePath::parse("overlay-v2.wasm").expect("valid path");
+    let bytes = harness.put(patched_overlay_wasm())?;
+    let mount = harness.root::<MemoryMount>();
+    let write = WriteFile { mount: Mount::code(), path: path.clone(), bytes, how: Writes::Whole };
+    let written = harness.ask(mount, &write)?;
+    assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
+
+    Ok(path)
 }
 
 /// The overlay as the board reports it: pinned in `Top`, its actor in the board's first slot, never respawned.
@@ -254,13 +282,8 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
         call_tool(&mut harness, "set_opacity", &ChooseOpacity::naming(Opacity::Solid))?.expect("set_opacity succeeds");
     assert_eq!(opacitied.current, Opacity::Solid.name());
 
-    // Place a patched overlay module in `Code` and publish it through `LibraryTool`.
-    let path = FilePath::parse("overlay-v2.wasm").expect("valid path");
-    let bytes = harness.put(patched_overlay_wasm())?;
-    let mount = harness.root::<MemoryMount>();
-    let write = WriteFile { mount: Mount::code(), path: path.clone(), bytes, how: Writes::Whole };
-    let written = harness.ask(mount, &write)?;
-    assert_eq!(harness.answer(written)?, Answered::Yes(FileWritten::Written));
+    // Publish a patched overlay module through `LibraryTool`.
+    let path = placed_patch(&mut harness)?;
     let published: PublishRecord =
         call_tool(&mut harness, "publish", &Publish { paths: vec![path] })?.expect("publish succeeds");
     let PublishRecord::Published { modules, .. } = published else {
@@ -295,6 +318,32 @@ fn bundled_overlay_hot_reloads_in_place_via_library_publish() -> Result<(), Unhe
     // Still pinned once in Top.
     let listed: ScreenList = call_tool(&mut harness, "list_screens", &ListScreens)?.expect("list_screens");
     assert_eq!(listed.screens, vec![overlay_pinned()]);
+
+    Ok(())
+}
+
+#[test]
+fn a_call_the_overlay_has_yet_to_answer_is_answered_by_the_worker_s_new_code() -> Result<(), Unheard> {
+    // Catches a call held in the context of its ask lost as `OverlayTools` moves onto new code, or the move held back
+    // for as long as calls keep coming. A call is asked in every step until the move, so one is at each stage of its way
+    // to the overlay and back as the worker moves.
+    let mut harness = guest_corkboard()?;
+    let path = placed_patch(&mut harness)?;
+    let revision = tools_revision(&mut harness)?;
+    let publishing = ask_tool(&mut harness, revision, "publish", &Publish { paths: vec![path] })?;
+
+    let mut calls = Vec::new();
+    harness.wait_until(|harness| {
+        calls.push(ask_tool(harness, revision, "set_theme", &ChooseTheme::listing())?);
+        let moves = harness.host().engine().moves();
+
+        Ok(moves.head(&OverlayTools::NAME).is_some_and(|head| head.moved == 1).then_some(()))
+    })?;
+
+    assert!(matches!(harness.answer(publishing)?, Answered::Yes(Called::Output(_))));
+    for call in calls {
+        assert!(matches!(harness.answer(call)?, Answered::Yes(Called::Output(_))), "every call is answered");
+    }
 
     Ok(())
 }

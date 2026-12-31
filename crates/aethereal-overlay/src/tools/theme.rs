@@ -4,16 +4,22 @@
 //! is offered in every engine, trusted or not, and called by anyone: it changes nothing but how this engine's overlay
 //! looks. The choice is the engine's own, as the console's height is, and is not kept past the engine's end.
 
-use aethereal_data::{Plain, Schema, SchemaNodes, Str};
+use aethereal_data::{Plain, Str};
 use aethereal_lattice::palette::{Palette, Theme};
-use aethereal_tools::{Output, ToolSheet};
-
-/// The tool that names the overlay's theme.
-pub const SET_THEME: &str = "set_theme";
+use aethereal_tools::ToolSpec;
 
 /// Tints the overlay's greys by `theme`, or with none named lists the themes.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, ToolSpec)]
 #[kind(name = "aether.overlay.choose_theme")]
+#[tool(
+    name = "set_theme",
+    output = ThemesShown,
+    doc = "Tints the dev overlay's greys by the theme named, `lichen` (lichen grey, the first), `slate`, `stone` \
+           (warm stone), or `bloom` (luminous white, on a light ground), and the overlay's next frame is drawn in \
+           it; the accents, healthy lichen and the warm colours of trouble, keep their hues in every theme, deepened \
+           on a light ground. Named nothing, it changes nothing. Either way it answers the themes and the one in \
+           use. The choice is this engine's alone and lasts until it ends.",
+)]
 pub struct ChooseTheme {
     /// The theme: `lichen`, lichen grey, the first; `slate`, blue-grey; `stone`, warm stone; or `bloom`, a luminous
     /// white on a light ground. Left out, the themes
@@ -68,21 +74,6 @@ impl ThemesShown {
             themes: Theme::ALL.map(|theme| Str::from_static(theme.name())).into(),
         }
     }
-}
-
-/// The sheet of `set_theme`.
-pub fn theme_sheet() -> ToolSheet {
-    let theme = "Tints the dev overlay's greys by the theme named, `lichen` (lichen grey, the first), `slate`, \
-                 `stone` (warm stone), or `bloom` (luminous white, on a light ground), and the overlay's next frame is \
-                 drawn in it; the accents, healthy lichen and the warm colours of trouble, keep their hues in every \
-                 theme, deepened on a light ground. Named nothing, it changes nothing. Either way it answers the \
-                 themes and the one in use. The choice is this engine's alone and lasts until it ends.";
-
-    ToolSheet::of::<ChooseTheme>(
-        Str::from_static(SET_THEME),
-        Str::from_static(theme),
-        Output::Value(SchemaNodes::of(&ThemesShown::SHAPE)),
-    )
 }
 
 /// `palette` after `choice`: a new one of the theme it switches to, or the same when it lists them; and what the tool
