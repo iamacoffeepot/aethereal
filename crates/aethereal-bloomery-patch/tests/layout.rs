@@ -16,9 +16,11 @@ use aethereal_bloomery_patch::{
 use aethereal_bloomery_stage::{
     AttentionFrameId, AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict,
     CostEntrySummary, CostProofTier, CostSummary, CritiqueVerdict, DomainReviewCard, ReviewCritique, ReviewDomain,
-    ReviewMetric, StageBus, StageBusConfig, StageControl, SteeringCadence, TrajectoryPhase,
+    ReviewMetric, StageBus, StageControl, SteeringCadence, TrajectoryPhase,
 };
-use aethereal_data::{Bound, Kind, Plain, Str, text};
+#[cfg(feature = "bundled")]
+use aethereal_data::Kind;
+use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
@@ -116,18 +118,6 @@ impl Bootstrap<StageDesk> for Files {
 
     async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, StageDesk, Self>) -> Result<(), Unbuilt> {
         cx.begin(&(), FilesConfig::default())?;
-        Ok(())
-    }
-}
-
-impl Bootstrap<StageDesk> for StageBus {
-    const SECTION: &'static str = "stage_bus";
-    type Settings = ();
-    type Needs = ();
-    type Provides = ();
-
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, StageDesk, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), StageBusConfig)?;
         Ok(())
     }
 }

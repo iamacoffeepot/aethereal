@@ -29,6 +29,7 @@ aethereal-render = { path = "../aethereal-render", default-features = false }
 aethereal-ui = { path = "../aethereal-ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-bloomery-stage = { path = "../aethereal-chassis-bloomery/guests/stage", features = ["host"] }
 aethereal-math = { path = "../aethereal-math" }
 aethereal-render = { path = "../aethereal-render", features = ["tools"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
