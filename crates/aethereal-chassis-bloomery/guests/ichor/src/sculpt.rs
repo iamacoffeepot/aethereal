@@ -126,7 +126,7 @@ impl SculptViewer {
 }
 
 #[aethereal_bloomery_stage::stage(
-    label = "Ichor Sculpt Viewer",
+    label = "Sculpt",
     input = SculptContents,
     probe_pin,
     bundle = false

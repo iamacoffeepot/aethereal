@@ -39,13 +39,54 @@ impl AssetBundleInput for CharacterBundle {
     const BUNDLE_KIND: &'static str = "character";
 }
 
-/// Ask context for the listing of the opened bundle directory.
+/// Where an opened bundle's files are in its mount.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.ichor.bundle_place")]
+enum BundlePlace {
+    /// The mount's root, as of a descriptor opened there.
+    Root,
+    Beneath(FilePath),
+}
+
+impl BundlePlace {
+    /// Where the bundle `path` opens is: the directory itself, or the one its descriptor is in.
+    fn of(path: &FilePath, kind: ViewerTargetKind) -> Self {
+        match kind {
+            ViewerTargetKind::Directory => Self::Beneath(path.clone()),
+            ViewerTargetKind::File => {
+                let parent = path.as_str().rsplit_once('/').and_then(|(parent, _)| FilePath::parse(parent).ok());
+                parent.map_or(Self::Root, Self::Beneath)
+            }
+        }
+    }
+
+    /// The prefix its entries are listed by.
+    fn prefix(&self) -> Option<FilePath> {
+        match self {
+            Self::Root => None,
+            Self::Beneath(directory) => Some(directory.clone()),
+        }
+    }
+
+    /// The path of `entry` within the bundle, or none when it is not in it.
+    fn name_of(&self, entry: &FilePath) -> Option<Str> {
+        match self {
+            Self::Root => Some(Str::copy_str(entry.as_str())),
+            Self::Beneath(directory) => {
+                let beneath = entry.as_str().strip_prefix(directory.as_str())?.strip_prefix('/')?;
+                Some(Str::copy_str(beneath))
+            }
+        }
+    }
+}
+
+/// Ask context for the listing of the opened bundle's directory.
 #[derive(Debug, Clone, Plain)]
 #[kind(name = "bloomery.ichor.listing_bundle")]
 pub struct ListingBundle {
     generation: u64,
     mount: Mount,
-    directory: FilePath,
+    place: BundlePlace,
 }
 
 /// Ask context for the read of one file of the opened bundle.
@@ -141,7 +182,7 @@ impl CharacterViewer {
 }
 
 #[aethereal_bloomery_stage::stage(
-    label = "Ichor Character Viewer",
+    label = "Character",
     input = AssetBundle<CharacterBundle>,
     probe_pin,
     bundle = false
@@ -244,14 +285,9 @@ impl CharacterViewer {
             }
         }
 
-        if open.kind != ViewerTargetKind::Directory {
-            self.viewport.state_mut().set_asset(AssetStatus::Error {
-                detail: Str::from_static("Character viewer expects a bundle directory"),
-            });
-            return Ok(());
-        }
-        let list = ListEntries { mount: open.mount.clone(), prefix: Some(open.path.clone()) };
-        let listing = ListingBundle { generation: self.generation, mount: open.mount, directory: open.path };
+        let place = BundlePlace::of(&open.path, open.kind);
+        let list = ListEntries { mount: open.mount.clone(), prefix: place.prefix() };
+        let listing = ListingBundle { generation: self.generation, mount: open.mount, place };
         turn.to(path::<Files>(())).ask(&list, &listing)?;
         Ok(())
     }
@@ -307,7 +343,7 @@ impl CharacterViewer {
         (answered, ctx): (Answered<EntriesListed>, ListingBundle),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let ListingBundle { generation, mount, directory } = ctx;
+        let ListingBundle { generation, mount, place } = ctx;
         if generation != self.generation {
             return Ok(());
         }
@@ -318,9 +354,8 @@ impl CharacterViewer {
             return Ok(());
         };
 
-        let beneath = text!("{directory}/");
         for entry in entries {
-            let Some(name) = entry.path.as_str().strip_prefix(beneath.as_str()).map(Str::copy_str) else {
+            let Some(name) = place.name_of(&entry.path) else {
                 continue;
             };
             let read = ReadFile { mount: mount.clone(), path: entry.path };

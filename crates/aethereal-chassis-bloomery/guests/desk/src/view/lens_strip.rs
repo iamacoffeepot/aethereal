@@ -4,10 +4,11 @@
 use crate::Desk;
 use crate::styles::{
     STAGE_LENS_STRIP_HEIGHT_PIXELS, agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel,
-    agent_dropdown_row, file_stage_view_as_btn, file_stage_view_as_text, horizontal_rim, lens_tab_body, lens_tab_btn,
-    lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar, remove_x_text, spacer,
-    stage_lens_strip, stage_lens_strip_row, tiny_glyph_slot,
+    agent_dropdown_row, file_stage_view_as_btn, file_stage_view_as_row, file_stage_view_as_text, horizontal_rim,
+    lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar,
+    remove_x_text, spacer, stage_lens_strip, stage_lens_strip_row, tiny_glyph_slot, tool_chevron,
 };
+use aethereal_lattice::icons::Icon;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::Colour;
 use aethereal_ui::Axis;
@@ -49,7 +50,7 @@ aethereal_ui::style! {
         gap: gap(5.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Trailing container anchoring the quiet 1px neutral hairline `Stages ▾` launcher at the right edge of `LensStrip`.
+    /// Trailing container anchoring the quiet 1px neutral hairline `Stages` launcher at the right edge of `LensStrip`.
     lens_stages_launcher_wrap {
         grow: 0.0,
         shrink: 0.0,
@@ -57,7 +58,7 @@ aethereal_ui::style! {
         padding: pad(6.0, 8.0, 0.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Quiet muted empty-state padding inside the `Stages ▾` dropdown when no standalone stages are deployed.
+    /// Quiet muted empty-state padding inside the `Stages` dropdown when no standalone stages are deployed.
     lens_stages_empty_row {
         padding: pad(10.0, 10.0, 6.0, 6.0),
     }
@@ -334,10 +335,17 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                     side: Side::Below,
                     inside: Inside::Closes,
                     style: file_stage_view_as_btn(self.theme),
-                    Text {
-                        name: stages_launcher_label,
-                        style: file_stage_view_as_text(self.theme),
-                        "Stages ▾"
+                    Row { style: file_stage_view_as_row,
+                        Text {
+                            name: stages_launcher_label,
+                            style: file_stage_view_as_text(self.theme),
+                            "Stages"
+                        }
+                        Svg { ..,
+                            style: tool_chevron(self.chevron_colour()),
+                            source: self.icon(Icon::ChevronDown),
+                            fit: PictureFit::Contain,
+                        }
                     }
                     Column {
                         name: stages_launcher_menu,

@@ -252,12 +252,12 @@ pub enum BuiltinViewer {
 }
 
 impl BuiltinViewer {
-    /// Human-readable label shown in the `"View as: …"` dropdown and Settings table.
+    /// Human-readable label shown in the viewer picker and Settings table.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Text => "Text / Code",
-            Self::Hex => "Binary / Hex",
+            Self::Text => "Text",
+            Self::Hex => "Hex",
         }
     }
 }
@@ -293,7 +293,8 @@ impl ViewerKind {
 pub enum ViewerMatcher {
     /// Any 16-byte framed typed blob whose header [`KindKey`] matches (ADR-0063).
     Kind(KindKey),
-    /// Any directory containing `asset.json` whose [`AssetBundleKind`] matches.
+    /// A bundle whose `ichor.asset.json` or `asset.json` names this [`AssetBundleKind`], opened by that file or by its
+    /// directory.
     AssetBundle(AssetBundleKind),
     /// Fallback match on normalized lowercase file extension without leading dot.
     Extension(FileExtension),
@@ -505,7 +506,7 @@ pub struct ViewerDefaultEntry {
     pub viewer: ViewerKind,
 }
 
-/// One candidate viewer available in the `"View as: …"` menu for a given open file.
+/// One candidate viewer available in the viewer picker for a given open file.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.candidate")]
 pub struct ViewerCandidate {

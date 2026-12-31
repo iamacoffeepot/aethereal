@@ -72,7 +72,7 @@ pub trait Stage: Actor<Mode = SyncTurn> {
     /// for unframed bundles and files; ADR-0009).
     type Input: IntoKinds<Kinds: StageInputForm>;
 
-    /// Static display label embedded into `bloomery.stages` and shown in launchers and `"View as: …"` menus.
+    /// Static display label embedded into `bloomery.stages` and shown in launchers and viewer pickers.
     const LABEL: &'static str;
 
     /// Whether this stage answers semantic [`ProbePin`] requests on `:pin_N:` drops (defaults to `false`).

@@ -1,4 +1,4 @@
-//! Desk-side file viewer view-models, `"View as: … ▾"` dropdown actions, built-in `Binary / Hex` formatting, and
+//! Desk-side file viewer view-models, viewer picker actions, built-in `Hex` formatting, and
 //! `Settings -> File Viewers` projection (Bloomery ADR-0007 Phase 1b).
 
 use crate::Desk;
@@ -16,7 +16,7 @@ use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_math::Vec2;
 use core::time::Duration;
 
-/// Maximum bytes rendered in the built-in `Binary / Hex` fallback view (64 KiB = 4,096 rows of 16 bytes) so huge
+/// Maximum bytes rendered in the built-in `Hex` fallback view (64 KiB = 4,096 rows of 16 bytes) so huge
 /// files remain smooth inside Desk's virtualized scroll list.
 const MAX_HEX_PREVIEW_BYTES: usize = 64 * 1024;
 
@@ -29,7 +29,7 @@ pub struct DeskViewerPinProbe {
     pub path: Str,
 }
 
-/// One row inside the `"View as: … ▾"` dropdown in `file_stage_header`.
+/// One row inside the viewer picker in `file_stage_header`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewerMenuCandidateItem {
     pub id: u64,
@@ -57,7 +57,7 @@ pub struct RegisteredViewerRowItem {
     pub probe_pin_label: Str,
 }
 
-/// One 16-byte line rendered by the instant built-in `Binary / Hex` viewer.
+/// One 16-byte line rendered by the instant built-in `Hex` viewer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HexDumpLineItem {
     pub number: u64,
@@ -110,7 +110,7 @@ pub fn format_viewer_scope(scope: ViewerDefaultScope) -> Str {
     }
 }
 
-/// Builds 16-byte hex + ASCII rows from loaded file lines for the instant built-in `Binary / Hex` view.
+/// Builds 16-byte hex + ASCII rows from loaded file lines for the instant built-in `Hex` view.
 #[must_use]
 pub fn format_hex_dump_lines(lines: &[Str]) -> Vec<HexDumpLineItem> {
     let mut raw = Vec::new();
@@ -255,33 +255,32 @@ impl Desk {
         self.is_file_lens_active() && !self.active_file_viewer_kind().is_builtin()
     }
 
-    /// Whether the active center file tab is currently rendered in Desk's built-in `Binary / Hex` view.
+    /// Whether the active center file tab is currently rendered in Desk's built-in `Hex` view.
     #[must_use]
     pub fn is_hex_file_viewer_active(&self) -> bool {
         self.is_file_lens_active() && self.active_file_viewer_kind() == ViewerKind::Builtin(BuiltinViewer::Hex)
     }
 
-    /// Whether `FileStage` should render its built-in `Binary / Hex` scroll view.
+    /// Whether `FileStage` should render its built-in `Hex` scroll view.
     #[must_use]
     pub fn show_file_hex_view(&self) -> bool {
         self.file_has_open_file() && self.is_hex_file_viewer_active()
     }
 
-    /// Label shown on the quiet hairline `"View as: … ▾"` dropdown trigger in `file_stage_header`.
+    /// Name of the active viewer, shown beside a chevron on the quiet hairline viewer picker in `file_stage_header`.
     #[must_use]
-    pub fn file_view_as_button_label(&self) -> Str {
+    pub fn file_viewer_button_label(&self) -> Str {
         let selected = self.active_file_viewer_kind();
         let candidate = self
             .active_resolved_file_viewer()
             .and_then(|resolved| resolved.candidates.iter().find(|candidate| candidate.kind == selected));
-        let name = candidate.map_or_else(
+        candidate.map_or_else(
             || format_viewer_kind(&selected, &self.stage_hub.viewer.registered),
             |candidate| candidate.label.clone(),
-        );
-        text!("View as: {} ▾", name.as_str())
+        )
     }
 
-    /// Ordered candidate list for the `"View as: … ▾"` dropdown menu.
+    /// Ordered candidate list for the viewer picker menu.
     #[must_use]
     pub fn file_view_as_candidates(&self) -> Vec<ViewerMenuCandidateItem> {
         let selected = self.active_file_viewer_kind();
@@ -294,29 +293,25 @@ impl Desk {
             .enumerate()
             .map(|(index, candidate)| {
                 let active = candidate.kind == selected;
-                let label = if active {
-                    text!("✓ {}", candidate.label.as_str())
-                } else {
-                    candidate.label
-                };
-                ViewerMenuCandidateItem { id: u64::try_from(index).unwrap_or(u64::MAX), label, active }
+                let id = u64::try_from(index).unwrap_or(u64::MAX);
+                ViewerMenuCandidateItem { id, label: candidate.label, active }
             })
             .collect()
     }
 
-    /// Most specific detected [`ViewerMatcher`] for the active file (used by the `"Set as default"` dropdown actions).
+    /// Most specific detected [`ViewerMatcher`] for the active file (used by the `"Default for …"` actions).
     #[must_use]
     fn primary_active_file_matcher(&self) -> Option<ViewerMatcher> {
         self.active_resolved_file_viewer().and_then(|resolved| resolved.detected_matchers.first().cloned())
     }
 
-    /// Whether `"Set as default for this project"` should be shown in the `"View as: … ▾"` dropdown footer.
+    /// Whether `"Default for project"` should be shown in the viewer picker footer.
     #[must_use]
     pub fn can_set_project_viewer_default(&self) -> bool {
         self.active_stage_id().project().is_some() && self.primary_active_file_matcher().is_some()
     }
 
-    /// Whether `"Set as Studio default"` should be shown in the `"View as: … ▾"` dropdown footer.
+    /// Whether `"Default for Studio"` should be shown in the viewer picker footer.
     #[must_use]
     pub fn can_set_studio_viewer_default(&self) -> bool {
         self.primary_active_file_matcher().is_some()
@@ -335,7 +330,7 @@ impl Desk {
         self.active_resolved_file_viewer().and_then(|resolved| resolved.fault_notice.clone()).unwrap_or_default()
     }
 
-    /// Projected 16-byte rows for the built-in `Binary / Hex` file viewer.
+    /// Projected 16-byte rows for the built-in `Hex` file viewer.
     #[must_use]
     pub fn file_hex_line_items(&self) -> Vec<HexDumpLineItem> {
         if !self.show_file_hex_view() {
@@ -521,7 +516,7 @@ impl Desk {
 
 #[aethereal_ui::events]
 impl Desk {
-    /// Handles choosing one candidate row from the `"View as: … ▾"` dropdown.
+    /// Handles choosing one candidate row from the viewer picker.
     pub fn select_file_viewer_candidate(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
@@ -618,7 +613,7 @@ impl Desk {
         self.stage_hub.viewer.standalone_stages().next().is_some()
     }
 
-    /// Deployed standalone Stages projected into the `Stages ▾` launcher dropdown menu (Bloomery ADR-0009).
+    /// Deployed standalone Stages projected into the `Stages` launcher dropdown menu (Bloomery ADR-0009).
     #[must_use]
     pub fn deployed_standalone_stage_items(&self) -> Vec<DeployedStageMenuItem> {
         self.stage_hub
@@ -667,7 +662,7 @@ impl Desk {
         self.stage_hub.viewer.open_stages.iter().find(|tab| tab.tab_id == tab_id)
     }
 
-    /// Launches a new independent instance of the standalone Stage at `index` in `Stages ▾`.
+    /// Launches a new independent instance of the standalone Stage at `index` in `Stages`.
     pub fn launch_standalone_stage(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
