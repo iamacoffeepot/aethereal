@@ -117,14 +117,7 @@ impl ToolSheet {
     /// fields.
     #[must_use]
     pub fn json_spec<T: ToolSpec>() -> Self {
-        Self::json_spec_with_doc::<T>(Str::from_static(T::DOC))
-    }
-
-    /// As [`ToolSheet::json_spec`], doing what `description` says: for a tool whose description names what is known
-    /// only as the program runs, its [`ToolSpec::DOC`] then the rest.
-    #[must_use]
-    pub fn json_spec_with_doc<T: ToolSpec>(description: Str) -> Self {
-        Self::json::<T::Input>(Str::from_static(T::NAME), description, T::Output::output())
+        Self::json::<T::Input>(Str::from_static(T::NAME), Str::from_static(T::DOC), T::Output::output())
     }
 }
 
