@@ -1,13 +1,18 @@
 //! A stage's own time: slowed, paused, and moved on by a step.
 
+use super::closing::counted;
 use super::figure;
+use super::suspended::draws_beside;
 use crate::desk::{Studio, draws};
 use crate::performer::Footprint;
-use crate::{Entered, EntityId, Look, SetMood, Stage, StorybookMood};
+use crate::{Entered, EntityId, Left, Look, Output, Resize, SetMood, Stage, StorybookMood};
 use aethereal_actor::Answered;
 use aethereal_ichor_rig::{Intent, Wind};
 use aethereal_ichor_sdf::RigidPose;
 use aethereal_math::Vec3;
+use aethereal_render::frame::Size;
+use aethereal_render::stats::FrameDrawing;
+use aethereal_render::texture::TextureFormat;
 use aethereal_substrate::harness::Unheard;
 use core::time::Duration;
 
@@ -219,6 +224,88 @@ fn one_stage_is_paused_and_another_goes_on() -> Result<(), Unheard> {
     }
     assert_eq!(stood(&mut paused)?, before);
     assert_ne!(stood(&mut running)?, before);
+
+    Ok(())
+}
+
+#[test]
+fn a_paused_offscreen_stage_rests_at_zero_draws_and_wakes_for_each_change() -> Result<(), Unheard> {
+    // Catches a paused offscreen stage that still uploads uniforms or runs GPU passes every cycle, one that pauses
+    // before an undrawn cycle has rendered its dirty frame, and one that misses a camera, mood, step, leave, resize,
+    // or resume wake-up.
+    let small = Size { width: 160, height: 120 };
+    let wide = Size { width: 240, height: 160 };
+    let mut studio = Studio::offscreen(small, TextureFormat::Rgba8Srgb)?;
+    let woman = studio.character(&figure::woman(), &figure::walker(), &figure::materials())?;
+    assert_eq!(studio.enter(1, Vec3::ZERO, woman)?, Answered::Yes(Entered::Entered(EntityId(1))));
+    studio.direct(1, walk())?;
+    assert!(draws_beside(&mut studio)? > 10, "a running stage draws its passes");
+
+    studio.pace(0.0)?;
+    assert!(draws_beside(&mut studio)? > 10, "the final paused frame is drawn once");
+    assert_eq!(counted(&mut studio)?.drawn, FrameDrawing::Undrawn, "a still paused stage gives no cause to draw");
+    assert_eq!(draws_beside(&mut studio)?, 0, "the window redraws without running paused stage passes");
+
+    // Camera move across undrawn cycles must still draw once on the next actual render, then rest again.
+    let eye = RigidPose { translation: Vec3::new(0.5, 1.0, 4.5), ..RigidPose::IDENTITY };
+    studio.see_from(Look { eye, ..Look::default() })?;
+    pass(&mut studio, 4);
+    assert!(draws_beside(&mut studio)? > 10, "camera change survives undrawn cycles and draws once");
+    assert_eq!(draws_beside(&mut studio)?, 0, "returns to zero draws after drawing camera change");
+
+    // Instant mood change draws once and rests.
+    studio.light(StorybookMood::MoonlitDream)?;
+    pass(&mut studio, 3);
+    assert!(draws_beside(&mut studio)? > 10, "instant mood change draws once");
+    assert_eq!(draws_beside(&mut studio)?, 0, "returns to zero draws after instant mood change");
+
+    // Timed mood transition stays active while turning, then draws its final settled frame and rests.
+    let stage = studio.harness.root::<Stage>();
+    studio.harness.tell(stage, &SetMood { mood: StorybookMood::GoldenRembrandt, over_nanos: 2 * FRAME_NANOS })?;
+    assert!(draws_beside(&mut studio)? > 10, "mood turning tick 1 draws");
+    assert!(draws_beside(&mut studio)? > 10, "mood turning tick 2 draws final settled palette");
+    assert_eq!(draws_beside(&mut studio)?, 0, "mood transition settles back to zero draws");
+
+    // StepStage draws once across undrawn cycles and rests.
+    studio.step(FRAME_NANOS)?;
+    pass(&mut studio, 3);
+    assert!(draws_beside(&mut studio)? > 10, "stepped frame draws once");
+    assert_eq!(draws_beside(&mut studio)?, 0, "returns to zero draws after step");
+
+    // Resize while paused swaps in and draws once at the new size, then rests.
+    let asked = studio.harness.ask(stage, &Resize { size: wide })?;
+    let Answered::Yes(Output::Texture(_)) = studio.hear(asked)? else {
+        panic!("paused offscreen resize succeeds");
+    };
+    assert!(draws_beside(&mut studio)? > 10, "resized paused frame draws once");
+    assert_eq!(draws_beside(&mut studio)?, 0, "returns to zero draws after resize");
+
+    // Leaving draws once and rests; unpausing resumes continuous drawing.
+    assert_eq!(studio.leave(1)?, Answered::Yes(Left::Left(EntityId(1))));
+    assert!(draws_beside(&mut studio)? > 0, "leave draws once to clear removed entity");
+    assert_eq!(draws_beside(&mut studio)?, 0, "returns to zero draws after leave");
+
+    studio.pace(1.0)?;
+    assert!(draws_beside(&mut studio)? > 0, "unpaused stage draws again");
+    assert!(draws_beside(&mut studio)? > 0, "unpaused stage keeps drawing");
+
+    Ok(())
+}
+
+#[test]
+fn a_paused_window_stage_skips_uniform_writes_when_still_and_wakes_on_change() -> Result<(), Unheard> {
+    // Catches a window-targeted stage that keeps writing uniforms or performer storage while paused and still,
+    // preventing the renderer from idling.
+    let mut studio = peopled()?;
+    studio.pace(0.0)?;
+    studio.cycle(FRAME);
+    assert_eq!(counted(&mut studio)?.drawn, FrameDrawing::Undrawn, "nothing dirties the window when still");
+
+    let eye = RigidPose { translation: Vec3::new(0.3, 1.0, 4.8), ..RigidPose::IDENTITY };
+    studio.see_from(Look { eye, ..Look::default() })?;
+    let drawn = counted(&mut studio)?.drawn;
+    assert!(matches!(drawn, FrameDrawing::Drawn(_)), "camera move wakes the window stage: {drawn:?}");
+    assert_eq!(counted(&mut studio)?.drawn, FrameDrawing::Undrawn, "idles again once the change is drawn");
 
     Ok(())
 }

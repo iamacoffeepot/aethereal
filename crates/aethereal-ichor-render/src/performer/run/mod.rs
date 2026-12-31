@@ -125,13 +125,15 @@ impl Performer {
         self.intent = intent;
     }
 
-    pub const fn handle_vantage(&mut self, vantage: Vantage) {
+    pub fn handle_vantage(&mut self, vantage: Vantage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.vantage = vantage;
+        self.refine(turn)
     }
 
     /// Swaps in what is ready, steps the rig, and writes the pose, all in one turn, so that nothing is drawn half
-    /// changed (ICDR-0001). None of it waits for time to pass, so who enters a paused stage is seen at once. What is
-    /// ready in the stage's next frame waits for that one.
+    /// changed (ICDR-0001). None of it waits for time to pass, so who enters a paused stage is seen at once. When no
+    /// time passes and nothing is ready to swap, nothing is written so a paused stage stays idle. What is ready in the
+    /// stage's next frame waits for that one.
     pub fn handle_advance(&mut self, advance: Advance, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let is_settled = matches!(self.hanging, Hanging::Settled);
         match mem::replace(&mut self.next, Next::Nothing) {
@@ -140,6 +142,9 @@ impl Performer {
             }
             next => {
                 self.next = next;
+                if advance.delta_nanos == 0 {
+                    return Ok(());
+                }
                 self.step(advance);
                 self.show(turn)
             }
@@ -184,6 +189,16 @@ impl Performer {
             let nanos = self.spare_nanos.saturating_add(advance.delta_nanos);
             self.spare_nanos = part.step(nanos, &self.intent, &self.underfoot);
         }
+    }
+
+    /// Updates each part's level of detail for the current vantage without re-writing an unchanged pose.
+    fn refine(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Act::On { part, wardrobe } = &mut self.act else {
+            return Ok(());
+        };
+        let posed = part.pose(self.spare_nanos);
+
+        wardrobe.refine(&posed, &self.vantage, turn)
     }
 
     /// Writes the pose, and tells the stage what of it lights and shades others.

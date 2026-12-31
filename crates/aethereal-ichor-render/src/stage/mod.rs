@@ -30,7 +30,7 @@ use aethereal_render::storage::Stored;
 use aethereal_render::texture::TextureFormat;
 use aethereal_render::uniforms::Uniformed;
 use aethereal_window::{Event, Window};
-use state::{Act, Clock, Scene, Showing};
+use state::{Act, Clock, Gating, Scene, Showing};
 
 /// What [`Stage`] begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Bound)]
@@ -97,6 +97,8 @@ pub struct Stage {
     pub clock: Clock,
     #[upgrade(required)]
     showing: Showing,
+    #[upgrade(required)]
+    gating: Gating,
     #[upgrade(required)]
     act: Act,
 }

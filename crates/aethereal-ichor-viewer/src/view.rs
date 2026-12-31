@@ -4,14 +4,14 @@ use crate::camera::CameraPreset;
 use crate::canvas::{CanvasEvent, StageCanvas};
 use crate::driver::StageCommand;
 use crate::playback::{LocomotionMode, MOST_LOCOMOTION_METERS_PER_SECOND, SpeedPreset};
-use crate::state::{MOST_WIND_METERS_PER_SECOND, StagePicture, ViewerState};
+use crate::state::{AssetStatus, MOST_WIND_METERS_PER_SECOND, StagePicture, ViewerState};
 use aethereal_data::Plain;
 use aethereal_ichor_render::StorybookMood;
 use aethereal_lattice::controls::{
     Chosen, ChromeButton, Dropdown, NumberField, Options, RuleV, SegmentItem, SegmentItems, SegmentedControl, Tone,
 };
 use aethereal_lattice::palette::{Ink, Palette, Surface};
-use aethereal_lattice::styles::{Spacing, mono_small, row_wrap, surfaced};
+use aethereal_lattice::styles::{RADIUS_CONTROL_PIXELS, Spacing, body_small, mono_small, row_wrap, surfaced};
 use aethereal_ui::prelude::*;
 
 /// The moods offered, in their order, each with its name.
@@ -24,6 +24,48 @@ const MOODS: [(StorybookMood, &str); 4] = [
 
 /// No segment's number, for a control of which none is chosen.
 const NO_SEGMENT: u32 = u32::MAX;
+
+/// Widest a status notice over the canvas grows before wrapping, in logical pixels.
+const MOST_NOTICE_WIDTH_PIXELS: f32 = 360.0;
+
+/// Severity of a viewport status notice, which picks its quiet hairline outline and title ink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticeTone {
+    Muted,
+    Warn,
+    Error,
+}
+
+impl NoticeTone {
+    const fn border(self) -> Ink {
+        match self {
+            Self::Muted => Ink::Divider,
+            Self::Warn => Ink::Warn,
+            Self::Error => Ink::Error,
+        }
+    }
+
+    const fn title_ink(self) -> Ink {
+        match self {
+            Self::Muted => Ink::Dim,
+            Self::Warn | Self::Error => Ink::Text,
+        }
+    }
+}
+
+/// A status notice shown centered over the canvas while the stage or asset is not ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Notice {
+    tone: NoticeTone,
+    title: Str,
+    detail: Str,
+}
+
+impl Notice {
+    const fn muted(title: &'static str) -> Self {
+        Self { tone: NoticeTone::Muted, title: Str::from_static(title), detail: Str::empty() }
+    }
+}
 
 /// A stage's picture and the controls of it. It hands up each [`StageCommand`] for its holder to send.
 #[derive(Debug, Clone, PartialEq, Plain)]
@@ -57,10 +99,16 @@ aethereal_ui::style! {
         height: fill,
         colour: p.ink(Ink::Divider),
     }
-    notice(p: &Palette): mono_small(p, Ink::Dim) {
+    notice_card(p: &Palette, tone: NoticeTone): surfaced(p, Surface::Raised, tone.border()) {
         align_self: SelfAlign::Own(Alignment::Center),
         justify_self: SelfAlign::Own(Alignment::Center),
+        align_items: Alignment::Center,
+        padding: Spacing::pad_xy(Spacing::Md, Spacing::Sm),
+        gap: Spacing::Xs.gap_rows(),
+        radius: RADIUS_CONTROL_PIXELS,
+        max_width: px(MOST_NOTICE_WIDTH_PIXELS),
     }
+    notice_title(p: &Palette, tone: NoticeTone): mono_small(p, tone.title_ink()) {}
     play_slot { width: px(56.0), shrink: 0.0 }
     number_slot { width: px(130.0), shrink: 0.0 }
 }
@@ -77,7 +125,10 @@ aethereal_ui::part! { Viewport, (palette: Palette) -> StageCommand,
         }
         Stack { style: picture,
             StageCanvas { style: canvas(&palette), texture: self.state.texture(), steer => self.steer() }
-            Text { style: notice(&palette), text: self.notice() }
+            Column { show: self.has_notice(), style: notice_card(&palette, self.notice_tone()),
+                Text { style: notice_title(&palette, self.notice_tone()), text: self.notice_title() }
+                Text { show: self.has_notice_detail(), style: body_small(&palette, Ink::Dim), text: self.notice_detail() }
+            }
         }
         Row { style: bar(&palette),
             Row { style: play_slot,
@@ -241,13 +292,52 @@ impl Viewport {
         Tone::when(self.state.is_paused(), Tone::Neutral, Tone::Disabled)
     }
 
-    /// What is written where the picture is to be, and nothing over one.
-    const fn notice(&self) -> Str {
+    /// What is written over the canvas while the stage or asset is not ready, and none once live and loaded.
+    fn notice(&self) -> Option<Notice> {
+        let asset = self.asset_notice();
         match self.state.picture() {
-            StagePicture::Waiting => Str::from_static("Waiting for the stage"),
-            StagePicture::Live { .. } => Str::empty(),
-            StagePicture::Refused => Str::from_static("The stage draws no picture here"),
+            StagePicture::Refused => Some(Notice::muted("The stage draws no picture here")),
+            StagePicture::Waiting => Some(asset.unwrap_or_else(|| Notice::muted("Waiting for the stage"))),
+            StagePicture::Live { .. } => asset,
         }
+    }
+
+    fn asset_notice(&self) -> Option<Notice> {
+        let status = self.state.asset();
+        match status {
+            AssetStatus::Empty | AssetStatus::Loaded => None,
+            AssetStatus::Loading => Some(Notice::muted("Baking…")),
+            AssetStatus::OutdatedLayout { detail } => {
+                Some(Notice { tone: NoticeTone::Warn, title: Str::from_static(status.title()), detail: detail.clone() })
+            }
+            AssetStatus::WrongKind { detail } | AssetStatus::MissingFile { detail } | AssetStatus::Error { detail } => {
+                Some(Notice {
+                    tone: NoticeTone::Error,
+                    title: Str::from_static(status.title()),
+                    detail: detail.clone(),
+                })
+            }
+        }
+    }
+
+    fn has_notice(&self) -> bool {
+        self.notice().is_some()
+    }
+
+    fn notice_tone(&self) -> NoticeTone {
+        self.notice().map_or(NoticeTone::Muted, |notice| notice.tone)
+    }
+
+    fn notice_title(&self) -> Str {
+        self.notice().map_or_else(Str::empty, |notice| notice.title)
+    }
+
+    fn has_notice_detail(&self) -> bool {
+        self.notice().is_some_and(|notice| !notice.detail.is_empty())
+    }
+
+    fn notice_detail(&self) -> Str {
+        self.notice().map_or_else(Str::empty, |notice| notice.detail)
     }
 }
 
@@ -268,4 +358,79 @@ fn nth<T: Copy>(all: &[T], place: u32) -> Option<T> {
 /// Where `one` is in `all`.
 fn place<T: Copy + PartialEq>(all: &[T], one: T) -> u32 {
     (0..).zip(all).find(|(_, other)| **other == one).map_or(NO_SEGMENT, |(place, _)| place)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Notice, NoticeTone, Viewport};
+    use crate::driver::Fitting;
+    use crate::state::{AssetStatus, ViewerState};
+    use aethereal_actor::Answered;
+    use aethereal_data::text;
+    use aethereal_ichor_render::{EntityId, Output};
+    use aethereal_render::frame::Size;
+    use aethereal_render::texture::TextureId;
+    use aethereal_ui::Str;
+
+    const SIZE: Size = Size { width: 640, height: 360 };
+
+    fn live_viewport() -> Viewport {
+        let mut state = ViewerState::new(EntityId(1));
+        let texture = TextureId::for_test(7);
+        state.fitted(&Answered::Yes(Output::Texture(texture)), Fitting { size: SIZE });
+
+        Viewport::new(state)
+    }
+
+    #[test]
+    fn notice_surfaces_stage_and_asset_status_and_hides_when_live_and_loaded() {
+        // Catches a viewport that hides baking or load errors behind an empty live canvas, leaves a notice over a
+        // loaded character, or reports OutdatedLayout with the same error tone as an unrecoverable load failure.
+        let mut waiting = Viewport::new(ViewerState::new(EntityId(1)));
+        assert_eq!(waiting.notice(), Some(Notice::muted("Waiting for the stage")));
+        waiting.state_mut().set_asset(AssetStatus::Loading);
+        assert_eq!(waiting.notice(), Some(Notice::muted("Baking…")));
+
+        let mut refused = Viewport::new(ViewerState::new(EntityId(1)));
+        refused.state_mut().fitted(&Answered::Yes(Output::Renderer), Fitting { size: SIZE });
+        refused.state_mut().set_asset(AssetStatus::Loading);
+        assert_eq!(refused.notice(), Some(Notice::muted("The stage draws no picture here")));
+
+        let mut live = live_viewport();
+        assert_eq!(live.notice(), None, "live with empty asset status stays clear");
+
+        live.state_mut().set_asset(AssetStatus::Loading);
+        assert_eq!(live.notice(), Some(Notice::muted("Baking…")));
+
+        live.state_mut().set_asset(AssetStatus::Loaded);
+        assert_eq!(live.notice(), None, "live and loaded hides notice completely");
+
+        let detail = text!("form.bin: rebuild the file");
+        live.state_mut().set_asset(AssetStatus::OutdatedLayout { detail: detail.clone() });
+        assert_eq!(
+            live.notice(),
+            Some(Notice {
+                tone: NoticeTone::Warn,
+                title: Str::from_static("Rebuild from source"),
+                detail: detail.clone(),
+            })
+        );
+
+        let errors = [
+            (AssetStatus::WrongKind { detail: detail.clone() }, "Wrong kind"),
+            (AssetStatus::MissingFile { detail: detail.clone() }, "Missing file"),
+            (AssetStatus::Error { detail: detail.clone() }, "Not loaded"),
+        ];
+        for (status, expected_title) in errors {
+            live.state_mut().set_asset(status);
+            assert_eq!(
+                live.notice(),
+                Some(Notice {
+                    tone: NoticeTone::Error,
+                    title: Str::from_static(expected_title),
+                    detail: detail.clone(),
+                })
+            );
+        }
+    }
 }

@@ -128,9 +128,11 @@ enum Read { Float, Uint, Depth }   // texture_2d<f32>, texture_2d<u32>, texture_
 
 ```rust
 SetFramePaused { frame: FrameId, is_paused: bool }   // no answer
+RunFrameOnce { frame: FrameId }                      // no answer
 ```
 
 - A paused frame runs no pass, draw or compute, and whoever reads its texture reads what the last run left there. Without it, a frame with a draw pass is run in every cycle that draws, whether anyone looks at its texture or not, since the render root cannot tell what its draws would change.
+- `RunFrameOnce` arms an offscreen frame to run on the next `Render` that actually executes, and pauses it automatically once that run is submitted. Undrawn cycles leave it armed until a `Render` draws, so a maker that updates a still picture (such as a paused stage whose camera or mood moved) never pauses a frame before its change has reached the GPU.
 - Its targets, its placements, and what is written to them are kept as ever, so a frame that goes on is run in the next cycle with whatever changed meanwhile. A dispatch that waits in a paused frame waits on (ADR-0026).
 - Only its maker pauses it. A window's own frame is not paused, as a window that nothing changed is already not drawn (ADR-0045). One told of either is logged and dropped.
 
