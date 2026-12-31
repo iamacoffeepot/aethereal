@@ -87,12 +87,21 @@ impl<V> BySeat<V> {
     }
 
     /// Drops what is kept for `actor`, when it is the actor kept in its seat.
-    pub fn remove(&mut self, actor: Seated) {
+    /// Takes the value kept for `actor` out of its slot, leaving the slot empty.
+    pub fn take(&mut self, actor: Seated) -> Option<V> {
         let place = self.place(actor);
         let is_kept = matches!(self.seats.get(place), Some(Slot::Taken { id, .. }) if *id == actor.id);
-        if is_kept {
-            self.seats[place] = Slot::Empty;
+        if !is_kept {
+            return None;
         }
+        match std::mem::replace(&mut self.seats[place], Slot::Empty) {
+            Slot::Taken { value, .. } => Some(value),
+            Slot::Empty => None,
+        }
+    }
+
+    pub fn remove(&mut self, actor: Seated) {
+        let _ = self.take(actor);
     }
 
     /// Each actor kept in this part, the part numbered `part`, with what is kept for it, front to back.

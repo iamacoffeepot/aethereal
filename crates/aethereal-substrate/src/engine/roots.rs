@@ -290,11 +290,20 @@ impl Engine {
             }
         };
         self.take_back_lent(home, seats);
+        let root_declared = from.declared_ref();
         let made = match segment.key() {
             None => What::Root { from },
             Some(key) => What::RootInstanced { from, key: key.clone() },
         };
         buffers.effects.insert(0, Effect::new(me, made));
+        let ended = |actor: ActorId| !self.table.is_live(actor);
+        let resolve = |target_path: &ActorPath, key| {
+            let seated = Table::found(&self.table, target_path, key)?;
+            let target_declared = Table::declared(&self.table, seated.id)?;
+
+            Some((seated.id, target_declared))
+        };
+        keeping.held_mut().rely_depends(me, &root_declared, resolve, &ended, &mut buffers.effects);
 
         self.table.made_root(id);
         self.seat(me, path, Above::Chassis, root, keeping, waiting);

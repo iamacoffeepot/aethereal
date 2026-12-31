@@ -1,5 +1,7 @@
 //! What an actor asks of the engine in its `begin` turn (ADR-0009, ADR-0013).
 
+#[cfg(feature = "std")]
+use super::PublishedHead;
 use super::asked::{Above, Asked};
 use super::refused::Refused;
 use super::seat::{Owing, Seat, delegate_seat_common, delegate_seat_lookup};
@@ -11,9 +13,13 @@ use crate::{
     JobId, Keeps, Level, Listed, On, ParentOf, Parented, ProtocolRef, Reachable, Receives, Resource, Seated, Stage,
     Table, Time, Unrun, Watchable, What, Within,
 };
+#[cfg(feature = "std")]
+use crate::{BlobId, LiveGuest, Relying};
 use crate::{Buffer, Bytes, Pool, Publisher};
 #[cfg(feature = "std")]
 use aethereal_data::Digest;
+#[cfg(feature = "std")]
+use aethereal_data::{ActorId, KindName};
 use aethereal_data::{ActorPath, Decode, Encode, Kind, KindId, PathSegment};
 use alloc::vec::Vec;
 use core::fmt;
@@ -320,6 +326,42 @@ impl<Me> Beginning<'_, Me> {
         Me: Receives<On<K>>,
     {
         self.seat.ask(What::Unsubscribe(KindId::of::<K>()));
+    }
+
+    /// Every live actor currently relying on `target`, paired with its path when known, sorted deterministically by path
+    /// then id (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn holders_of(&self, target: ActorId) -> Vec<(ActorId, Option<ActorPath>)> {
+        self.seat.holders_of(target)
+    }
+
+    /// Visits every live actor that relies on any guest, with what it relies on each guest for, as the table stood when
+    /// the step began (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub fn holders(&self, each: impl FnMut(ActorId, &[(ActorId, Relying)])) {
+        self.seat.holders(each);
+    }
+
+    /// Visits every live guest of `kind` as the table stood when the step began (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub fn guests_of(&self, kind: &KindName, each: impl FnMut(LiveGuest<'_>)) {
+        self.seat.guests_of(kind, each);
+    }
+
+    /// The published head of `kind` as the step began, including its pinned blob, BLAKE3 hash, and declaration
+    /// (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn head(&self, kind: &KindName) -> Option<PublishedHead> {
+        self.seat.head(self.instances, kind)
+    }
+
+    /// The content hash of the blob `id` names when the store held it as the step began (ADR-0014, ADR-0075).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn blob_hash(&self, id: BlobId) -> Option<Digest> {
+        self.seat.blob_hash(id)
     }
 
     delegate_seat_common!();

@@ -16,7 +16,7 @@
 
 use crate::effect::{Effect, What};
 use crate::{BlobId, Declared, DeclaredRef, SeatNumber, Seated};
-use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
+use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, KindKey, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -690,6 +690,63 @@ impl HolderSet {
         self.kept = self.held.len();
     }
 
+    /// Relies, as `by`, on every live singleton guest that `declared` depends on by typed path, asking into `effects`
+    /// for each reliance not yet held (ADR-0022, ADR-0054, ADR-0075). Native targets and keyed paths are skipped.
+    pub fn rely_depends(
+        &mut self,
+        by: Seated,
+        declared: &Declared,
+        mut resolve: impl FnMut(&ActorPath, KindKey) -> Option<(ActorId, DeclaredRef)>,
+        has_ended: &dyn Fn(ActorId) -> bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        for segment in declared.depends() {
+            let relying = segment.relying();
+            if relying.is_empty() {
+                continue;
+            }
+            let Some(path) = segment.singletons() else {
+                continue;
+            };
+            let Some((on, target)) = resolve(&path, segment.key) else {
+                continue;
+            };
+            if !target.moves() {
+                continue;
+            }
+            let protocol = ProtocolId::of(relying);
+            if !self.holds_proof(on, protocol, &target) {
+                self.rely((by, on), (protocol, target), relying.iter().copied(), (has_ended, effects));
+            }
+        }
+    }
+
+    /// Holds what [`Self::rely_depends`] relies on, asking for nothing: for a guest staging a move onto `declared`,
+    /// whose seat diffs its holder set once the move commits (ADR-0054, ADR-0075).
+    pub fn hold_depends(
+        &mut self,
+        declared: &Declared,
+        mut resolve: impl FnMut(&ActorPath, KindKey) -> Option<(ActorId, DeclaredRef)>,
+    ) {
+        for segment in declared.depends() {
+            let relying = segment.relying();
+            if relying.is_empty() {
+                continue;
+            }
+            let Some(path) = segment.singletons() else {
+                continue;
+            };
+            let Some((on, target)) = resolve(&path, segment.key) else {
+                continue;
+            };
+            if !target.moves() {
+                continue;
+            }
+            let protocol = ProtocolId::of(relying);
+            self.hold(on, (protocol, target), relying.iter().copied());
+        }
+    }
+
     /// Lets go of everything it holds as its actor, `by`, ends: asks into `effects`, for each reliance it holds, that
     /// its guest be relied on for it by one fewer holder (ADR-0054).
     pub fn release(&mut self, by: Seated, effects: &mut Vec<Effect>) {
@@ -726,6 +783,7 @@ mod tests {
             Tick::KEY,
             StateSchema::of::<Tick>(),
             id,
+            StateSchema::of::<Tick>(),
             Keyed::Singleton,
             Spawner::Anyone,
             &[],

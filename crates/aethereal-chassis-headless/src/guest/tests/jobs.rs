@@ -19,11 +19,11 @@ fn a_child_of_a_guest_s_blob_that_subscribes_to_a_stage_its_engine_does_not_run_
 
         [lines(&engine, metronome), lines(&engine, breeder)]
     };
-    let ticking = Engine::new(parts, 1024, 0, 1 << 20, 0).with_cycle::<(Tick,)>();
+    let ticking = Engine::new(parts, 1024, 0, 1 << 21, 0).with_cycle::<(Tick,)>();
 
     assert_eq!(said(ticking), [["ticker made"], ["ticker made"]]);
     let refused = [["ticker refused for tick"], ["ticker refused for tick"]];
-    assert_eq!(said(Engine::new(parts, 1024, 0, 1 << 20, 0)), refused);
+    assert_eq!(said(Engine::new(parts, 1024, 0, 1 << 21, 0)), refused);
 }
 
 /// What a boss tells the foreman guest, as it begins.
@@ -149,7 +149,7 @@ fn foreman_letting(
     let Some(parts) = NonZeroUsize::new(parts) else {
         panic!("no engine has no parts");
     };
-    let setup = Engine::new(parts, 1024, 0, 1 << 20, hops).with_jobs(jobs).with_guest_jobs(types);
+    let setup = Engine::new(parts, 1024, 0, 1 << 21, hops).with_jobs(jobs).with_guest_jobs(types);
     let (mut engine, code) = with_echo(setup);
     engine.record_jobs();
     let Ok(foreman) = engine.add_root_from::<echo::Foreman>(&code, &(), &echo::EchoConfig) else {
@@ -257,7 +257,7 @@ fn a_job_a_native_child_of_a_guest_runs_as_its_host_begins_it_is_answered() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let setup = Engine::new(parts, 1024, 0, 1 << 20, 0).with_links(Links::default().with::<echo::Apprentice>());
+    let setup = Engine::new(parts, 1024, 0, 1 << 21, 0).with_links(Links::default().with::<echo::Apprentice>());
     let (mut engine, code) = with_echo(setup.with_jobs(Holding::new(false)));
     let Ok(_) = engine.add_root_from::<echo::Overseer>(&code, &(), &echo::EchoConfig) else {
         panic!("the overseer begins");
@@ -284,7 +284,7 @@ fn a_guest_answers_from_its_instance_after_another_in_it_has_ended() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -342,7 +342,7 @@ fn a_trap_ends_every_actor_in_its_instance() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -389,7 +389,7 @@ fn a_trap_in_a_begin_ends_every_actor_in_its_instance() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -422,7 +422,7 @@ fn a_child_its_guest_cannot_take_out_to_its_part_traps_its_instance() {
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     // A root sits in the part with fewest actors, so the echo and the mirror are each in an instance of their own,
     // and the litter in one of theirs.
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {

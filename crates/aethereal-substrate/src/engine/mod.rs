@@ -27,6 +27,7 @@ mod run;
 mod setup;
 mod since;
 mod step;
+mod terminate;
 #[cfg(test)]
 mod tests;
 mod upgrade;
@@ -222,6 +223,8 @@ pub struct Engine {
     /// What every feed and every job handed out rings once what it brings is waiting, to wake the host (ADR-0010,
     /// ADR-0018).
     bell: wake::Bell,
+    /// Parent-requested forced child terminations gathered from the step's turns, applied after views fold (ADR-0075).
+    terminations: Vec<terminate::Termination>,
     /// The requests filed with a deadline, by when each is due (ADR-0041).
     deadlines: Deadlines,
     /// The wake the engine has asked of its host for the earliest of them (ADR-0041).
@@ -509,6 +512,7 @@ impl Engine {
                 blocking::Carried { guests: Arc::new(NoGuests), links: Arc::default(), read_limit },
             ),
             bell,
+            terminations: Vec::new(),
             deadlines: Deadlines::default(),
             alarm: Alarm::Unset,
             number,

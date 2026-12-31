@@ -31,6 +31,8 @@ pub use read::StoodUp;
 pub use refused::{Dependent, Refused};
 #[cfg(feature = "std")]
 pub use relay::{Apart, Landed, Landing, Relayed, Relaying, TurnPanicked};
+#[cfg(feature = "std")]
+pub use seat::PublishedHead;
 pub use spawn::Spawn;
 pub use to::{Leaves, Lives, Toward, Vantage};
 
@@ -43,7 +45,7 @@ use crate::{
 };
 use crate::{Answer, Cancels, Job, JobId, Uncancellable, Unrun};
 #[cfg(feature = "std")]
-use crate::{Buffer, Pool, Stored};
+use crate::{BlobId, Buffer, LiveGuest, Pool, Relying, Stored};
 use crate::{Bytes, CompiledCode, Publisher, Unfit};
 #[cfg(feature = "std")]
 use aethereal_data::Digest;
@@ -799,6 +801,18 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
 impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     delegate_seat_lookup!();
 
+    /// Forcibly ends `child`, a direct live child of this actor, and its live subtree, without running their closing
+    /// turns (ADR-0075).
+    ///
+    /// Answers `true` when `child` is a direct live child of this actor and its termination was asked, or `false`
+    /// (asking nothing) in a guest or when `child` is not a direct live child (for example a root, another actor's
+    /// child, or already ended). Between steps, pending asks owed by each terminated actor are answered
+    /// [`Unanswered::Ended`](crate::Unanswered::Ended), its blobs, resources, jobs, and reliances are released, and its
+    /// watchers receive [`Ended`](crate::Ended) with [`Terminated`](crate::Terminated).
+    pub fn terminate_child(&mut self, child: impl Into<ErasedActorRef>) -> bool {
+        self.seat.terminate_child(child.into())
+    }
+
     /// Asks `child`, a blocking actor this one spawned, to stop the turn it has in flight: its next look at
     /// [`is_cancelled`](Turn::is_cancelled) answers `true`, and a host that can stop its code apart from it does
     /// (ADR-0072). The ask goes as mail, after what this turn sent it before, and only the child's parent is heeded: the
@@ -1091,6 +1105,42 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     #[must_use]
     pub fn moves(&self) -> Moves {
         self.seat.moves()
+    }
+
+    /// Every live actor currently relying on `target`, paired with its path when known, sorted deterministically by path
+    /// then id (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn holders_of(&self, target: ActorId) -> Vec<(ActorId, Option<ActorPath>)> {
+        self.seat.holders_of(target)
+    }
+
+    /// Visits every live actor that relies on any guest, with what it relies on each guest for, as the table stood when
+    /// the step began (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub fn holders(&self, each: impl FnMut(ActorId, &[(ActorId, Relying)])) {
+        self.seat.holders(each);
+    }
+
+    /// Visits every live guest of `kind` as the table stood when the step began (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    pub fn guests_of(&self, kind: &KindName, each: impl FnMut(LiveGuest<'_>)) {
+        self.seat.guests_of(kind, each);
+    }
+
+    /// The published head of `kind` as the step began, including its pinned blob, BLAKE3 hash, and declaration
+    /// (ADR-0054, ADR-0075).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn head(&self, kind: &KindName) -> Option<PublishedHead> {
+        self.seat.head(self.instances, kind)
+    }
+
+    /// The content hash of the blob `id` names when the store held it as the step began (ADR-0014, ADR-0075).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn blob_hash(&self, id: BlobId) -> Option<Digest> {
+        self.seat.blob_hash(id)
     }
 }
 

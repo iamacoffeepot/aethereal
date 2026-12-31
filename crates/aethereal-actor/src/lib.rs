@@ -99,7 +99,7 @@ pub use declared::{
     Whole,
 };
 pub use due::Due;
-pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
+pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Terminated, Tie, Tied, What};
 pub use ended::{Ended, How};
 pub use fault::{Fault, Unreadable, Unwritable};
 pub use forwarded::Forwarded;
@@ -167,8 +167,6 @@ pub use subscribers::Subscribers;
 pub use time::{Time, WallTime};
 #[cfg(feature = "std")]
 pub use tuning::{ReadTuning, Tunable, Tune, Tuned, Tunes, Tuning};
-#[cfg(feature = "std")]
-pub use turn::Origin;
 pub use turn::{
     Above, Asked, Beginning, Blocking, BlockingTurn, Broke, Buffers, Cancelled, Chain, Closing, Dependent, Doing,
     Ending, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Interrupt, Leaves, Lives, Logger,
@@ -177,6 +175,8 @@ pub use turn::{
 };
 #[cfg(feature = "std")]
 pub use turn::{Apart, Landed, Landing, Relayed, Relaying, TurnPanicked};
+#[cfg(feature = "std")]
+pub use turn::{Origin, PublishedHead};
 
 #[cfg(feature = "std")]
 pub use upgrade::{Broken, Check, Moving, Staged, Unstaged};

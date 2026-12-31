@@ -75,7 +75,7 @@ fn a_guest_holds_the_blobs_it_refers_to_and_no_other() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(ledger) = engine.add_root::<Ledger>(&(), Volley { pings: 0 }) else {
         panic!("the ledger begins");
     };
@@ -163,7 +163,7 @@ fn a_guests_put_is_copied_into_a_buffer_its_actor_kept() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(book) = engine.put_blob(b"hello world".to_vec()) else {
         panic!("the book is put");
     };
@@ -198,7 +198,7 @@ fn a_guest_that_forges_a_reference_ends_its_instance_for_forging_it() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(echo) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("an echo begins");
     };
@@ -254,7 +254,7 @@ fn a_child_of_a_guests_turn_its_host_fails_is_ended_in_the_guest() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     // An echo keeps the blob's instance after the spendthrift fails.
     let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("an echo begins");
@@ -303,7 +303,7 @@ fn a_guest_reads_within_the_engines_limit() {
     }
     let mut began = Vec::new();
     for read_limit in [256, 1 << 20] {
-        let (mut engine, code) = with_echo(Engine::new(parts, read_limit, 0, 1 << 20, 0));
+        let (mut engine, code) = with_echo(Engine::new(parts, read_limit, 0, 1 << 21, 0));
         let Ok(book) = engine.put_blob(b"hello world".to_vec()) else {
             panic!("the book is put");
         };
@@ -369,7 +369,7 @@ fn a_guests_closing_turn_runs_on_its_state_and_sends() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     let Ok(mourner) = engine.add_root::<Mourner>(&(), Volley { pings: 0 }) else {
         panic!("the mourner begins");
     };
@@ -396,7 +396,7 @@ fn a_guest_state_taken_into_another_parts_instance_keeps_the_blobs_it_refers_to(
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 0));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
     // An echo and the archive are seated in the two parts, each keeping its part's instance for as long as it
     // lives, so a reference left counted in either keeps the book.
     let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
@@ -451,7 +451,7 @@ fn compiled_code_is_let_go_of_with_the_last_blob_of_its_bytes() {
     };
     let runtime = Arc::new(Runtime::default());
     let mut engine =
-        Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
+        Engine::new(parts, 1024, 0, 1 << 22, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
     let (Ok(first), Ok(second)) = (engine.put_code(ECHO.to_vec()), engine.put_code(ECHO.to_vec())) else {
         panic!("the echo guest is fit to run");
     };
@@ -476,7 +476,7 @@ fn code_whose_blob_is_freed_makes_nothing() {
     };
     let runtime = Arc::new(Runtime::default());
     let mut engine =
-        Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
+        Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
     let Ok(code) = engine.put_code(ECHO.to_vec()) else {
         panic!("the echo guest is fit to run");
     };
@@ -497,7 +497,7 @@ fn unloading_a_guest_blob_frees_its_declared_and_blob_type_metadata() {
     };
     let runtime = Arc::new(Runtime::default());
     let mut engine =
-        Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
+        Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
     let Ok(code) = engine.put_code(ECHO.to_vec()) else {
         panic!("the echo guest is fit to run");
     };
@@ -534,7 +534,7 @@ fn a_guest_types_config_kind_and_handlers_read_back_as_its_native_build_declares
     };
     let runtime = Arc::new(Runtime::default());
     let mut engine =
-        Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
+        Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
     let Ok(code) = engine.put_code(ECHO.to_vec()) else {
         panic!("the echo guest is fit to run");
     };
@@ -566,7 +566,7 @@ fn code_whose_section_misstates_a_state_is_refused_where_it_is_put() {
     let Some(parts) = NonZeroUsize::new(1) else {
         panic!("one is not zero");
     };
-    let mut engine = Engine::new(parts, 1024, 0, 1 << 21, 0).with_guests(Arc::new(Runtime::default())).ready();
+    let mut engine = Engine::new(parts, 1024, 0, 1 << 22, 0).with_guests(Arc::new(Runtime::default())).ready();
     let Some(declared) = custom_section(ECHO, section::NAME) else {
         panic!("the echo guest declares what it makes");
     };
@@ -760,7 +760,7 @@ fn a_guests_ask_for_a_request_it_holds_inherits_the_requests_deadline() {
     let Some(parts) = NonZeroUsize::new(4) else {
         panic!("four is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 20, 64));
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 64));
     let Ok(prober) = engine.add_root::<Prober>(&(), ProberConfig { code }) else {
         panic!("the prober begins");
     };
@@ -796,7 +796,7 @@ fn a_guest_asked_what_it_cannot_read_lives_on_and_its_asker_hears_unreadable() -
         let Some(parts) = NonZeroUsize::new(parts) else {
             panic!("an engine has parts");
         };
-        let (mut engine, code) = with_echo(Engine::new(parts, 256, 1 << 20, 1 << 20, hops));
+        let (mut engine, code) = with_echo(Engine::new(parts, 256, 1 << 20, 1 << 21, hops));
         let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
             panic!("the echo begins");
         };
@@ -822,7 +822,7 @@ fn a_guest_reads_recent_logs_and_engine_stats_through_the_host() -> Result<(), U
     let Some(parts) = NonZeroUsize::new(2) else {
         panic!("two is not zero");
     };
-    let (mut engine, code) = with_echo(Engine::new(parts, 256, 1 << 20, 1 << 20, 64));
+    let (mut engine, code) = with_echo(Engine::new(parts, 256, 1 << 20, 1 << 21, 64));
     let Ok(_) = engine.add_root_from::<echo::Echo>(&code, &(), &echo::EchoConfig) else {
         panic!("the echo begins");
     };
@@ -839,7 +839,7 @@ fn a_guest_reads_recent_logs_and_engine_stats_through_the_host() -> Result<(), U
     assert!(first.recent_next > 0, "expected advanced step cursor: {first:?}");
     assert!(first.stats_read, "expected `EngineStats::Read` inside guest: {first:?}");
     assert!(first.guest_bytes > 0, "expected live guest memory > 0: {first:?}");
-    assert_eq!(first.blobs_most, 1 << 20, "expected blob store limit: {first:?}");
+    assert_eq!(first.blobs_most, 1 << 21, "expected blob store limit: {first:?}");
     assert!(first.largest_guests >= 1, "expected at least one guest instance: {first:?}");
 
     // Reading again from `first.recent_next` sees no duplicate entries.

@@ -262,6 +262,9 @@ pub struct Declared {
     /// The kind an actor of it is configured by: what a spawn by name checks the config it is handed against
     /// (ADR-0059).
     config: KindId,
+    /// The schema of the kind an actor of it is configured by, its names included: what a dynamic raw-bytes spawn
+    /// validates config bytes against or decodes JSON config by (ADR-0059, ADR-0075).
+    config_schema: StateSchema,
     /// Whether it has one actor or many, each under its own key.
     keyed: Keyed,
     /// Who may spawn an actor of it, as its parent says (ADR-0022).
@@ -325,6 +328,7 @@ impl Declared {
         key: KindKey,
         state: StateSchema,
         config: KindId,
+        config_schema: StateSchema,
         keyed: Keyed,
         spawner: Spawner,
         depends: &'static [&'static TypeSegment],
@@ -339,6 +343,7 @@ impl Declared {
             key,
             state,
             config,
+            config_schema,
             keyed,
             spawner,
             depends: DependsStorage::Static(depends),
@@ -358,6 +363,7 @@ impl Declared {
         key: KindKey,
         state: StateSchema,
         config: KindId,
+        config_schema: StateSchema,
         keyed: Keyed,
         spawner: Spawner,
         depends: Box<[TypeSegment]>,
@@ -370,6 +376,7 @@ impl Declared {
             key,
             state,
             config,
+            config_schema,
             keyed,
             spawner,
             depends: DependsStorage::Owned(depends),
@@ -437,6 +444,7 @@ impl Declared {
             key,
             state,
             config,
+            config_schema: StateSchema::Built(&<() as aethereal_data::Schema>::SHAPE),
             keyed,
             spawner,
             depends: DependsStorage::Static(&[]),
@@ -489,6 +497,13 @@ impl Declared {
     #[must_use]
     pub const fn config(&self) -> KindId {
         self.config
+    }
+
+    /// The schema of the kind an actor of it is configured by, its names included: what a dynamic raw-bytes spawn
+    /// validates config bytes against or decodes JSON config by (ADR-0059, ADR-0075).
+    #[must_use]
+    pub const fn config_schema(&self) -> &StateSchema {
+        &self.config_schema
     }
 
     /// Whether it has one actor or many, each under its own key.
@@ -760,7 +775,21 @@ impl PartialEq for Declared {
     /// each id holds its state's layout (ADR-0006), and whether a guest's section or the program declared it, which is
     /// where it was read, not what it declares.
     fn eq(&self, other: &Self) -> bool {
-        let Self { name, id, key, state: _, config, keyed, spawner, depends, spawns, handlers, takes, running } = self;
+        let Self {
+            name,
+            id,
+            key,
+            state: _,
+            config,
+            config_schema: _,
+            keyed,
+            spawner,
+            depends,
+            spawns,
+            handlers,
+            takes,
+            running,
+        } = self;
         let takes_every = *takes == Casts::Every;
         let other_takes_every = other.takes == Casts::Every;
 
@@ -790,6 +819,7 @@ impl<A: Actor> Of<A> {
         A::KEY,
         StateSchema::of::<A>(),
         KindId::of::<A::Config>(),
+        StateSchema::of::<A::Config>(),
         <A::Key as ActorKey>::KEYED,
         <A::Parent as Placement>::SPAWNER,
         <A::Depends as Depends>::CHAINS,

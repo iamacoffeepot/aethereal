@@ -282,7 +282,7 @@ impl Keeping {
 
     /// What it holds of the proofs its actor made, to add to: what a guest's host holds a proof a child of its guest's
     /// made in its `begin` in (ADR-0054).
-    pub(crate) const fn held_mut(&mut self) -> &mut HolderSet {
+    pub const fn held_mut(&mut self) -> &mut HolderSet {
         &mut self.held
     }
 
