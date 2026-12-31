@@ -10,8 +10,8 @@ use aethereal_data::{
     Budget, JsonValue, Plain, Schema, SchemaNodes, Str, from_bytes, from_json, read_json, text, to_bytes, to_json,
 };
 use aethereal_store::{
-    CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreName, StoreSettings, StoreTools,
-    StoreToolsConfig, Stored, StoredBinary, StoredShown, Unpin,
+    Binary, CheckIn, DEFAULT_LIST_LIMIT, Entry, Held, Hold, ListStored, Pin, Store, StoreName, StoreSettings,
+    StoreTools, StoreToolsConfig, Stored, StoredBinary, StoredShown, Unpin,
 };
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
@@ -209,7 +209,7 @@ fn list_stored_shows_each_entrys_hash_names_size_pin_and_hold() -> Result<(), Un
     let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
     let older = checked_in(&mut harness, worker, dir.file("a", b"pinned build"), "tool")?;
     let newer = checked_in(&mut harness, worker, dir.file("b", b"held"), "game")?;
-    let pinning = called(&mut harness, worker, "pin", &Pin { hash: older.hash })?;
+    let pinning = called(&mut harness, worker, "pin", &Pin { binary: Binary::Hash(older.hash) })?;
     let pinned: Done = output(&mut harness, pinning);
     assert_eq!(pinned, Done {});
     let store = harness.root::<Store>();
@@ -236,7 +236,7 @@ fn pin_written_as_the_hex_the_agent_read_pins_and_unpin_clears_it() -> Result<()
     let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
     let stored = checked_in(&mut harness, worker, dir.file("keep", bytes), "keep")?;
     let hex = blake3::hash(bytes).to_hex();
-    let written = format!("{{\"hash\":\"{hex}\"}}");
+    let written = format!("{{\"binary\":\"{hex}\"}}");
     let pin = from_json(&SchemaNodes::of(&Pin::SHAPE), &written, &mut Budget::new(WALK_BYTES));
     let unpin = from_json(&SchemaNodes::of(&Unpin::SHAPE), &written, &mut Budget::new(WALK_BYTES));
     let (Ok(pin), Ok(unpin)) = (pin, unpin) else {
@@ -279,8 +279,8 @@ fn each_case_short_of_done_is_refused_with_its_own_reason() -> Result<(), Unhear
     let not_a_file = called(&mut harness, worker, "check_in", &check_in_input(directory, "tool"))?;
     let too_large = called(&mut harness, worker, "check_in", &check_in_input(dir.file("large", b"9 bytes!!"), "tool"))?;
     let bad_name = called_with(&mut harness, worker, "check_in", bad_input)?;
-    let pin_unknown = called(&mut harness, worker, "pin", &Pin { hash: unknown })?;
-    let unpin_unknown = called(&mut harness, worker, "unpin", &Unpin { hash: unknown })?;
+    let pin_unknown = called(&mut harness, worker, "pin", &Pin { binary: Binary::Hash(unknown) })?;
+    let unpin_unknown = called(&mut harness, worker, "unpin", &Unpin { binary: Binary::Named(name("absent")) })?;
 
     assert_eq!(refusal(missing), "nothing is at that path");
     assert_eq!(refusal(not_a_file), "that is not a regular file");
@@ -288,8 +288,8 @@ fn each_case_short_of_done_is_refused_with_its_own_reason() -> Result<(), Unhear
     let expected = "the input of `check_in`: plain data: not a StoreName: a name is 1 to 128 of ASCII letters, digits, \
                     `_`, `-`, and `.`, and not the 64 lowercase hexadecimal digits that spell a hash";
     assert_eq!(refusal(bad_name), expected);
-    assert_eq!(refusal(pin_unknown), "no binary of that hash is stored");
-    assert_eq!(refusal(unpin_unknown), "no binary of that hash is stored");
+    assert_eq!(refusal(pin_unknown), "no binary of that name or hash is stored");
+    assert_eq!(refusal(unpin_unknown), "no binary of that name or hash is stored");
     assert_eq!(listed(&mut harness, worker)?, Vec::new(), "nothing was checked in");
 
     Ok(())
@@ -351,7 +351,8 @@ fn a_session_checks_in_only_a_regular_file_of_its_own_drop_box_and_follows_no_li
 #[test]
 fn list_stored_hides_unkept_entries_by_default_and_shows_them_with_all() -> Result<(), Unheard> {
     // Catches `list_stored` flooding answers with superseded unnamed, unpinned, unheld entries by default, or hiding
-    // them when `show: All` is asked (ADR-0037).
+    // them when `show: All` is asked (ADR-0037); and a pin by a name that pins nothing, or goes with the name to newer
+    // bytes.
     let dir = Dir::new("show");
     let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
     let superseded = checked_in(&mut harness, worker, dir.file("v1", b"old build"), "app")?;
@@ -360,7 +361,7 @@ fn list_stored_hides_unkept_entries_by_default_and_shows_them_with_all() -> Resu
     let holding = harness.ask(store, &Hold { hash: held_only.hash })?;
     assert_eq!(harness.answer(holding)?, Answered::Yes(Held::Done));
     let pinned_only = checked_in(&mut harness, worker, dir.file("v3", b"pinned build"), "app")?;
-    let pinning = called(&mut harness, worker, "pin", &Pin { hash: pinned_only.hash })?;
+    let pinning = called(&mut harness, worker, "pin", &Pin { binary: Binary::Named(name("app")) })?;
     let _: Done = output(&mut harness, pinning);
     let named = checked_in(&mut harness, worker, dir.file("v4", b"latest build"), "app")?;
 
@@ -383,8 +384,8 @@ fn list_stored_hides_unkept_entries_by_default_and_shows_them_with_all() -> Resu
 
 #[test]
 fn list_stored_caps_newest_first_and_reports_omitted_count() -> Result<(), Unheard> {
-    // Catches `list_stored` ignoring `limit` or its default cap, returning oldest first, or miscounting `omitted`
-    // (ADR-0037).
+    // Catches `list_stored` ignoring `limit` or its default cap, returning oldest first, repeating or passing over
+    // entries from one page to the next, or miscounting `omitted` (ADR-0037).
     let dir = Dir::new("limit");
     let (mut harness, worker) = store_tools(dir.settings(1 << 20))?;
     let total = usize::try_from(DEFAULT_LIST_LIMIT).unwrap_or(20) + 3;
@@ -402,8 +403,12 @@ fn list_stored_caps_newest_first_and_reports_omitted_count() -> Result<(), Unhea
     assert_eq!(default_list.omitted, 3);
     assert_eq!(default_list.entries[0].hash, hashes[total - 1], "newest checked-in entry comes first");
 
-    let small_call =
-        called(&mut harness, worker, "list_stored", &ListStored { limit: Some(2), show: Some(StoredShown::Kept) })?;
+    let small_call = called(
+        &mut harness,
+        worker,
+        "list_stored",
+        &ListStored { limit: Some(2), show: Some(StoredShown::Kept), skip: None },
+    )?;
     let small: Stored = output(&mut harness, small_call);
     assert_eq!(
         small.entries.iter().map(|entry| entry.hash).collect::<Vec<_>>(),
@@ -411,7 +416,21 @@ fn list_stored_caps_newest_first_and_reports_omitted_count() -> Result<(), Unhea
     );
     assert_eq!(small.omitted, u32::try_from(total - 2).unwrap_or(u32::MAX));
 
-    let zero_call = called(&mut harness, worker, "list_stored", &ListStored { limit: Some(0), show: None })?;
+    let skipping = ListStored { limit: Some(2), skip: Some(2), ..ListStored::default() };
+    let next_call = called(&mut harness, worker, "list_stored", &skipping)?;
+    let next: Stored = output(&mut harness, next_call);
+    assert_eq!(
+        next.entries.iter().map(|entry| entry.hash).collect::<Vec<_>>(),
+        vec![hashes[total - 3], hashes[total - 4]],
+        "the next page goes on where the one before ended",
+    );
+    assert_eq!(next.omitted, u32::try_from(total - 4).unwrap_or(u32::MAX));
+    let past = ListStored { skip: Some(u32::MAX), ..ListStored::default() };
+    let past_call = called(&mut harness, worker, "list_stored", &past)?;
+    assert_eq!(output::<Stored>(&mut harness, past_call), Stored { entries: Vec::new(), omitted: 0 });
+
+    let zero_call =
+        called(&mut harness, worker, "list_stored", &ListStored { limit: Some(0), ..ListStored::default() })?;
     let zero: Stored = output(&mut harness, zero_call);
     assert!(zero.entries.is_empty());
     assert_eq!(zero.omitted, u32::try_from(total).unwrap_or(u32::MAX));

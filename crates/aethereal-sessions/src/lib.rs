@@ -35,13 +35,13 @@ pub use docker::{
 pub use names::{engine_name, engine_words};
 pub use sessions::{
     Act, Acting, Archive, Archived, Asking, AwakeSession, BOOTSTRAP_FAILED, BOOTSTRAP_LABEL, BOOTSTRAP_OVERDUE, Bearer,
-    CARGO, CLAUDE, Chat, Chatted, Compaction, Connection, Conversation, Counted, Credential, Crediting, Effort, Ended,
-    Entry, Feed, Grew, HOME, HUB_LABEL, Heard, Hibernate, Hibernated, Homing, Index, Interrupt, Interrupted, Joined,
-    Keeping, ListSessions, Loading, NewSession, NoCredential, Note, Numbered, Opened, Provision, Provisioned,
-    ReadTranscript, Reconciling, Record, Refusal, Repository, Resting, SESSION_LABEL, START, Said, Say, SessionRow,
-    Sessions, SessionsListed, SessionsSettings, ShowAsk, ShowDeclined, ShowEvents, ShowSessions, Showing, Since,
-    Speaker, Standing, State, TARGET, Transcribed, Transcript, Turning, Typing, Unbootstrapped, Uneffortful, Unfound,
-    Unlabelled, Wake, WindDown,
+    CARGO, CLAUDE, Chat, Chatted, Compaction, Connection, Conversation, Counted, Credential, Crediting, DEFAULT_LISTED,
+    DEFAULT_READ, Effort, Ended, Entry, Feed, Grew, HOME, HUB_LABEL, Heard, Hibernate, Hibernated, Homing, Index,
+    Interrupt, Interrupted, Joined, Keeping, ListSessions, Loading, MOST_READ, NewSession, NoCredential, Note,
+    Numbered, Opened, Provision, Provisioned, READ_BYTES, ReadTranscript, Reconciling, Record, Refusal, Repository,
+    Resting, SESSION_LABEL, START, Said, Say, SessionRow, Sessions, SessionsListed, SessionsSettings, SessionsShown,
+    ShowAsk, ShowDeclined, ShowEvents, ShowSessions, Showing, Since, Speaker, Standing, State, TARGET, Transcribed,
+    Transcript, Turning, Typing, Unbootstrapped, Uneffortful, Unfound, Unlabelled, Wake, WindDown,
 };
 #[cfg(feature = "tools")]
 pub use tools::{Entered, Hibernation, Read, SessionsTools, SessionsToolsConfig};

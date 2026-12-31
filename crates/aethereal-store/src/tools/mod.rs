@@ -81,7 +81,7 @@ impl StoreTools {
         call.answer(turn, output)
     }
 
-    /// That the pin was set or cleared, or the refusal of a hash the store does not hold.
+    /// That the pin was set or cleared, or the refusal of a name or hash the store does not hold.
     #[answer]
     fn pinned(
         &mut self,
@@ -90,7 +90,7 @@ impl StoreTools {
     ) -> Result<(), Fault> {
         let output = match answered {
             Answered::Yes(Pinned::Done) => Ok(Done {}),
-            Answered::Yes(Pinned::NotStored) => Err(text!("no binary of that hash is stored")),
+            Answered::Yes(Pinned::NotStored) => Err(text!("no binary of that name or hash is stored")),
             Answered::No(_) => Err(UNANSWERED),
         };
 

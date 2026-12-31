@@ -10,6 +10,16 @@ use aethereal_actor::Time;
 use aethereal_data::{Plain, Str};
 use core::fmt;
 
+/// The most entries [`ReadTranscript`] answers when it states no most of its own.
+pub const DEFAULT_READ: u32 = 50;
+/// The most entries [`ReadTranscript`] may ask for.
+pub const MOST_READ: u32 = 200;
+/// The most bytes of entries [`ReadTranscript`] is answered with, unless its one entry is larger: an entry is whatever
+/// Claude Code wrote, a file's whole text among it, and what reads a transcript is most often an agent.
+pub const READ_BYTES: usize = 64 * 1024;
+/// The most sessions [`ListSessions`] answers when it states no limit.
+pub const DEFAULT_LISTED: u32 = 20;
+
 /// Asked: open a new session, named `name`, its Claude Code spending `effort` on each turn. Answered once its container
 /// runs, or why it does not.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -36,25 +46,64 @@ pub struct Say {
     pub text: Str,
 }
 
-/// Asked: the session's transcript after the entry numbered `after`, at most `most` entries; 0 reads from the start.
+/// Asked: a page of the session's transcript, its entries in order. With `after` it is the first entries after that
+/// one, and otherwise the last there are, or the last before `before`. It holds at most `most` entries and
+/// [`READ_BYTES`], or one entry alone that is larger.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.sessions.read_transcript")]
 pub struct ReadTranscript {
     /// The session's number.
     #[flag(position)]
     pub session: u32,
-    /// The number of the last entry already read: 0 for none.
+    /// Read on from the entry of this number, 0 for the start: none for the latest entries.
     #[flag]
-    pub after: u64,
-    /// The most entries answered; 0 for the capability's own most.
+    pub after: Option<u64>,
+    /// Read only entries before the one of this number: none for up to the last.
     #[flag]
-    pub most: u32,
+    pub before: Option<u64>,
+    /// The most entries answered, up to [`MOST_READ`]: none for [`DEFAULT_READ`].
+    #[flag]
+    pub most: Option<u32>,
 }
 
-/// Asked: every session, and the containers found carrying the hub's label that it has no record of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// Which sessions [`ListSessions`] lists.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.sessions.sessions_shown")]
+pub enum SessionsShown {
+    /// Every session that is not archived (the default).
+    #[default]
+    Current,
+    /// Those with a container, or one starting.
+    Awake,
+    /// Those archived.
+    Archived,
+    /// Every session.
+    All,
+}
+
+/// Asked: the sessions `show` says, the newest first, and the containers found carrying the hub's label that it has no
+/// record of.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.sessions.list_sessions")]
-pub struct ListSessions;
+pub struct ListSessions {
+    /// `current` for those not archived, `awake`, `archived`, or `all`: none for `current`.
+    #[flag(short = 's')]
+    pub show: Option<SessionsShown>,
+    /// The most sessions answered: none for [`DEFAULT_LISTED`].
+    #[flag(short = 'n')]
+    pub limit: Option<u32>,
+    /// How many of the newest to pass over, to go on from an earlier answer: none for 0.
+    #[flag]
+    pub skip: Option<u32>,
+}
+
+impl ListSessions {
+    /// Lists every session, archived ones among them, with no cap.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self { show: Some(SessionsShown::All), limit: Some(u32::MAX), skip: None }
+    }
+}
 
 /// Asked: wind the session down to hibernate now, as an idle one is: told it is about to be compacted and hibernated,
 /// compacted, and its container stopped and removed. Answered as it stands once its wind-down has begun, not once it
@@ -120,7 +169,7 @@ pub enum Said {
 #[kind(name = "aether.sessions.transcript")]
 pub enum Transcribed {
     /// The entries asked for, in order, and the number of the transcript's last entry: the next read is after the
-    /// last entry answered.
+    /// last entry answered, or before the first.
     Entries {
         entries: Vec<Numbered>,
         last: u64,
@@ -128,11 +177,14 @@ pub enum Transcribed {
     Refused(Refusal),
 }
 
-/// Every session, and what else carries the hub's label.
+/// The sessions asked for, and what else carries the hub's label.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.sessions.sessions_listed")]
 pub struct Listed {
+    /// The sessions, the newest first.
     pub sessions: Vec<SessionRow>,
+    /// How many more there are after them.
+    pub omitted: u32,
     /// The hub's time as it listed them, the clock each row's time is on.
     pub now: Time,
     /// How many may run at once.

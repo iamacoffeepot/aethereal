@@ -3,8 +3,9 @@
 //! transcript it holds, with no container, whether it is awake, hibernating, or archived.
 
 use super::asks::{
-    Archive, Archived, AwakeSession, Hibernate, Hibernated, Interrupt, Interrupted, ListSessions, Listed, NewSession,
-    Opened, ReadTranscript, Refusal, Refuses, Said, Say, Transcribed, Wake,
+    Archive, Archived, AwakeSession, DEFAULT_LISTED, DEFAULT_READ, Hibernate, Hibernated, Interrupt, Interrupted,
+    ListSessions, Listed, MOST_READ, NewSession, Opened, READ_BYTES, ReadTranscript, Refusal, Refuses, Said, Say,
+    SessionsShown, Transcribed, Wake,
 };
 use super::chat::Chat;
 use super::effort::Effort;
@@ -16,9 +17,6 @@ use super::{Phase, Sessions};
 use aethereal_actor::{Actors, Fault, Held, Later, Turn};
 use aethereal_data::{Bound, Encode, Kind, Str};
 use core::fmt::Write as _;
-
-/// The most entries a read answers when it states no most of its own, and the most it may state.
-const MOST_ENTRIES: u32 = 200;
 
 /// An ask the capability holds until it has found its sessions' containers, and answers once it has.
 #[derive(Bound)]
@@ -102,15 +100,28 @@ impl Sessions {
     }
 
     #[allow(clippy::unnecessary_wraps, reason = "a handler's body, it takes and answers what its handler does")]
-    pub(super) fn handle_list_sessions(
-        &mut self,
-        ListSessions: ListSessions,
-        turn: &Turn<'_, Self>,
-    ) -> Result<Listed, Fault> {
-        let sessions = self.rows();
+    pub(super) fn handle_list_sessions(&mut self, list: ListSessions, turn: &Turn<'_, Self>) -> Result<Listed, Fault> {
+        let show = list.show.unwrap_or_default();
+        let limit = usize::try_from(list.limit.unwrap_or(DEFAULT_LISTED)).unwrap_or(usize::MAX);
+        let skip = usize::try_from(list.skip.unwrap_or(0)).unwrap_or(usize::MAX);
+        let shown: Vec<u32> = self
+            .held
+            .iter()
+            .rev()
+            .filter(|(_, held)| match show {
+                SessionsShown::Current => !held.is_archived(),
+                SessionsShown::Awake => held.counts(),
+                SessionsShown::Archived => held.is_archived(),
+                SessionsShown::All => true,
+            })
+            .map(|(&session, _)| session)
+            .skip(skip)
+            .collect();
+        let sessions = shown.iter().take(limit).filter_map(|&session| self.row(session)).collect();
+        let omitted = u32::try_from(shown.len().saturating_sub(limit)).unwrap_or(u32::MAX);
         let most_running = self.settings.most_running;
 
-        Ok(Listed { sessions, now: turn.now(), most_running, strays: self.strays.clone() })
+        Ok(Listed { sessions, omitted, now: turn.now(), most_running, strays: self.strays.clone() })
     }
 
     /// The session's running turn interrupted, through the control request Claude Code reads on its stdin.
@@ -221,18 +232,14 @@ impl Sessions {
 
     /// The entries `read` asks for, from the transcript held, whatever the session stands as.
     fn read(&self, read: &ReadTranscript) -> Transcribed {
-        let ReadTranscript { session, after, most } = *read;
+        let ReadTranscript { session, after, before, most } = *read;
         let Some(held) = self.held.get(&session) else {
             return Transcribed::Refused(Refusal::NoSuchSession);
         };
-        let most = if most == 0 {
-            MOST_ENTRIES
-        } else {
-            most.min(MOST_ENTRIES)
-        };
-        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        let most = usize::try_from(most.unwrap_or(DEFAULT_READ).min(MOST_READ)).unwrap_or(usize::MAX);
+        let entries = held.transcript.page(after, before, most, READ_BYTES);
 
-        Transcribed::Entries { entries: held.transcript.after(after, most), last: held.transcript.last() }
+        Transcribed::Entries { entries, last: held.transcript.last() }
     }
 
     /// Interrupts `session`'s running turn, as `by` asked.

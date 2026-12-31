@@ -57,8 +57,8 @@ enum Stage {
 enum Ask {
     CheckIn { debt: Debt<CheckedIn>, from: Source, name: StoreName },
     List { debt: Debt<Stored>, list: ListStored },
-    Pin { debt: Debt<Pinned>, hash: Digest },
-    Unpin { debt: Debt<Pinned>, hash: Digest },
+    Pin { debt: Debt<Pinned>, binary: Binary },
+    Unpin { debt: Debt<Pinned>, binary: Binary },
     Hold { debt: Debt<Held>, hash: Digest, holder: ErasedActorRef },
     Launch { debt: Debt<Launched>, binary: Binary, asker: ErasedActorRef },
     Place { debt: Debt<Placed>, launch: u64, modules: Vec<Binary>, asker: ErasedActorRef },
@@ -144,8 +144,8 @@ impl Open {
         match ask {
             Ask::CheckIn { debt, from, name } => self.queue.push_back(Waiting::CheckIn { debt, from, name }),
             Ask::List { debt, list } => turn.answer(debt, &self.shelves.stored(list))?,
-            Ask::Pin { debt, hash } => self.pin(debt, hash, true, turn)?,
-            Ask::Unpin { debt, hash } => self.pin(debt, hash, false, turn)?,
+            Ask::Pin { debt, binary } => self.pin(debt, &binary, true, turn)?,
+            Ask::Unpin { debt, binary } => self.pin(debt, &binary, false, turn)?,
             Ask::Hold { debt, hash, holder } => {
                 let held = self.shelves.hold(hash, holder);
                 if held == Held::Done {
@@ -227,13 +227,19 @@ impl Open {
         }
     }
 
-    /// Pins `hash`, or clears its pin, and answers `debt`.
-    fn pin(&mut self, debt: Debt<Pinned>, hash: Digest, pinned: bool, turn: &mut Turn<'_, Store>) -> Result<(), Fault> {
-        let answer = self.shelves.set_pin(hash, pinned);
-        if answer == Pinned::Done {
-            self.unwritten.record(hash);
-        }
-        turn.answer(debt, &answer)?;
+    /// Pins the entry `binary` names, or clears its pin, and answers `debt`.
+    fn pin(
+        &mut self,
+        debt: Debt<Pinned>,
+        binary: &Binary,
+        pinned: bool,
+        turn: &mut Turn<'_, Store>,
+    ) -> Result<(), Fault> {
+        let Some(hash) = self.shelves.set_pin(binary, pinned) else {
+            return Ok(turn.answer(debt, &Pinned::NotStored)?);
+        };
+        self.unwritten.record(hash);
+        turn.answer(debt, &Pinned::Done)?;
 
         Ok(())
     }
@@ -445,17 +451,17 @@ impl Store {
     }
 
     #[request]
-    fn pin(&mut self, Pin { hash }: Pin, turn: &mut Turn<'_, Self>) -> Result<Later<Pinned>, Fault> {
+    fn pin(&mut self, Pin { binary }: Pin, turn: &mut Turn<'_, Self>) -> Result<Later<Pinned>, Fault> {
         let (debt, later) = turn.hold();
-        self.take(Ask::Pin { debt, hash }, turn)?;
+        self.take(Ask::Pin { debt, binary }, turn)?;
 
         Ok(later)
     }
 
     #[request]
-    fn unpin(&mut self, Unpin { hash }: Unpin, turn: &mut Turn<'_, Self>) -> Result<Later<Pinned>, Fault> {
+    fn unpin(&mut self, Unpin { binary }: Unpin, turn: &mut Turn<'_, Self>) -> Result<Later<Pinned>, Fault> {
         let (debt, later) = turn.hold();
-        self.take(Ask::Unpin { debt, hash }, turn)?;
+        self.take(Ask::Unpin { debt, binary }, turn)?;
 
         Ok(later)
     }

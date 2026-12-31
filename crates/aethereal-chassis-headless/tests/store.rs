@@ -273,7 +273,7 @@ fn pruning_drops_the_least_recently_used_entry_nothing_keeps() -> Result<(), Unh
     let (oldest, _) = stored(&mut harness, &dir.file("u1", b"old1"), "scratch")?;
     let (older, _) = stored(&mut harness, &dir.file("u2", b"old2"), "scratch")?;
     let (last, _) = stored(&mut harness, &dir.file("s", b"last"), "scratch")?;
-    let pinning = harness.ask(store_ref, &Pin { hash: pinned })?;
+    let pinning = harness.ask(store_ref, &Pin { binary: Binary::Hash(pinned) })?;
     let holding = harness.ask(store_ref, &Hold { hash: held })?;
     assert_eq!(harness.answers((pinning, holding))?, (Answered::Yes(Pinned::Done), Answered::Yes(Held::Done)));
 
@@ -443,7 +443,7 @@ fn names_and_pins_are_back_after_a_restart() -> Result<(), Unheard> {
         let store_ref = harness.root::<Store>();
         let (older, _) = stored(&mut harness, &dir.file("old", b"release one"), "release")?;
         let (newer, _) = stored(&mut harness, &dir.file("new", b"release two"), "release")?;
-        let pinning = harness.ask(store_ref, &Pin { hash: older })?;
+        let pinning = harness.ask(store_ref, &Pin { binary: Binary::Hash(older) })?;
         let holding = harness.ask(store_ref, &Hold { hash: newer })?;
         assert_eq!(harness.answers((pinning, holding))?, (Answered::Yes(Pinned::Done), Answered::Yes(Held::Done)));
         written(&mut harness, &dir)?;

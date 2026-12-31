@@ -26,8 +26,7 @@ fn asked(json: &str) -> Result<NewSession, Box<dyn Error>> {
 #[test]
 fn every_sheet_is_fit_to_offer() {
     // Catches a flag that fits no field of its input, and a list no limit bounds (ADR-0037).
-    // `list_sessions` is bounded by the hub's `most_sessions` setting (`read_session` is checked directly).
-    assert_eq!(unfit_sheets(&SessionsTools::sheets(), &["list_sessions"]), []);
+    assert_eq!(unfit_sheets(&SessionsTools::sheets(), &[]), []);
 }
 
 #[test]

@@ -29,13 +29,16 @@ pub struct ListStored {
     /// `kept` for entries that are named, pinned, or held; `all` for every entry in the store: none for `kept`.
     #[flag(short = 's')]
     pub show: Option<StoredShown>,
+    /// How many of the newest to pass over, to go on from an earlier answer: none for 0.
+    #[flag]
+    pub skip: Option<u32>,
 }
 
 impl ListStored {
     /// Lists every entry in the store, including unnamed, unpinned, unheld ones, with no cap.
     #[must_use]
     pub const fn all() -> Self {
-        Self { limit: Some(u32::MAX), show: Some(StoredShown::All) }
+        Self { limit: Some(u32::MAX), show: Some(StoredShown::All), skip: None }
     }
 }
 
@@ -45,7 +48,7 @@ impl ListStored {
 pub struct Stored {
     /// The entries, newest first.
     pub entries: Vec<Entry>,
-    /// How many matching entries were left out past `limit`.
+    /// How many more matching entries there are after them.
     pub omitted: u32,
 }
 

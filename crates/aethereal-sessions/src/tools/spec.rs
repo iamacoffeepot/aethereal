@@ -30,20 +30,24 @@ impl ToolSpec for Say {
 
 impl ToolSpec for ReadTranscript {
     const NAME: &'static str = "read_session";
-    const DOC: &'static str = "Reads a session's transcript after the entry numbered `after`, 0 for the start: every \
-        event Claude wrote, every line said to it and who said it, and what the hub did with its container. Any \
-        session reads, hibernating and archived ones too. Answers the entries and the number of the last; read on \
-        after the last entry answered.";
+    const DOC: &'static str = "Reads a session's transcript: every event Claude wrote, every line said to it and who \
+        said it, and what the hub did with its container. Any session reads, hibernating and archived ones too. \
+        Answers the latest entries, in order, and `last`, the number of the transcript's last. Go back with `before` \
+        at the number of the first entry answered; read on from an entry with `after` at its number, 0 for the start. \
+        Answers at most `most` entries (50 when left out, 200 at most) and at most 65536 bytes of them, or one entry \
+        alone that is larger.";
     type Input = Self;
     type Output = Read;
 }
 
 impl ToolSpec for ListSessions {
     const NAME: &'static str = "list_sessions";
-    const DOC: &'static str = "Lists every session: its number, name, its conversation's state, its container's \
-        state, when its transcript last grew on the hub's clock, and how many of its asks wait; the hub's time as it \
-        listed them; how many may be awake at once; and any container carrying the hub's label that the hub has no \
-        record of.";
+    const DOC: &'static str = "Lists sessions, the newest first, up to `limit` (20 when left out), after passing over \
+        `skip` of them, and says how many more there are after those as `omitted`. `show` is `Current` for those not \
+        archived (when left out), `Awake`, `Archived`, or `All`. Each is its number, name, its conversation's state, \
+        its container's state, when its transcript last grew on the hub's clock, and how many of its asks wait. Also \
+        answers the hub's time as it listed them, how many may be awake at once, and any container carrying the hub's \
+        label that the hub has no record of.";
     type Input = Self;
     type Output = SessionsListed;
 }
