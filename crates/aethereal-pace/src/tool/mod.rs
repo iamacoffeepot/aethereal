@@ -6,4 +6,4 @@ mod spec;
 mod worker;
 
 #[cfg(feature = "tools")]
-pub use worker::{Calling, PaceTool, PaceToolConfig};
+pub use worker::{PaceTool, PaceToolConfig};

@@ -20,7 +20,7 @@ use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path}
 use aethereal_data::{Bound, Budget, Json, JsonError, Plain, SchemaNodes, Str, json_schema, text, to_bytes, to_json};
 use aethereal_process::ExitStatus;
 use aethereal_store::{Binary, Placed};
-use aethereal_tools::{Call, Called, Caller, Done, Output, ToolSheet, first_sentence, tools};
+use aethereal_tools::{Call, Called, Caller, Done, ForwardedCall, Output, ToolSheet, first_sentence, tools};
 use std::collections::BTreeMap;
 
 /// The most bytes one decode of an input, or one walk between JSON and bytes or a schema and JSON Schema, may take.
@@ -37,13 +37,6 @@ pub struct EngineToolsConfig;
 pub struct Listing {
     held: Held<Called>,
     caller: Caller,
-}
-
-/// What the tools keep while `Engines` mints or spawns: the call.
-#[derive(Bound)]
-#[kind(name = "aether.link.tools_starting")]
-pub struct Starting {
-    held: Held<Called>,
 }
 
 /// What the tools keep while `Engines` does something to one engine: the call, and the engine.
@@ -260,25 +253,25 @@ impl EngineTools {
     #[answer]
     fn minted(
         &mut self,
-        (answered, Starting { held }): (Answered<Minted>, Starting),
+        (answered, call): (Answered<Minted>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let called = match answered {
-            Answered::Yes(minted) => Outcome::Output(to_bytes(&minted)?),
-            Answered::No(_) => refused(text!("`Engines` minted no token")),
+        let output = match answered {
+            Answered::Yes(minted) => Ok(minted),
+            Answered::No(_) => Err(text!("`Engines` minted no token")),
         };
 
-        answer(held, called, turn)
+        call.answer(turn, output)
     }
 
     /// The spawned engine's id once it has linked, or the refusal saying how the spawn failed.
     #[answer]
     fn spawn(
         &mut self,
-        (answered, Starting { held }): (Answered<Spawn>, Starting),
+        (answered, call): (Answered<Spawn>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        answer(held, spawned(answered)?, turn)
+        call.answer(turn, spawned(answered))
     }
 
     /// That the engine is being stopped, or the refusal of an id no engine is linked under.
@@ -367,18 +360,12 @@ impl EngineTools {
 
     #[tool(spec, json, input_bytes = WALK_BYTES)]
     fn mint_token(_: MintToken, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let (held, later) = turn.hold();
-        turn.to(path::<Engines>(())).ask(&MintFor { by: caller }, &Starting { held })?;
-
-        Ok(Reply::Later(later))
+        ForwardedCall::ask(turn, path::<Engines>(()), &MintFor { by: caller })
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
     fn spawn_engine(spawn: SpawnEngine, caller: Caller, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let (held, later) = turn.hold();
-        turn.to(path::<Engines>(())).ask(&SpawnFor { spawn, by: caller }, &Starting { held })?;
-
-        Ok(Reply::Later(later))
+        ForwardedCall::ask(turn, path::<Engines>(()), &SpawnFor { spawn, by: caller })
     }
 
     #[tool(spec, input_bytes = WALK_BYTES)]
@@ -509,19 +496,17 @@ fn refused(why: Str) -> Outcome {
 
 /// What `spawn_engine` answers of what the spawn came to: the engine's id once it has linked, and otherwise a refusal
 /// saying how it failed.
-fn spawned(answered: Answered<Spawn>) -> Result<Outcome, Fault> {
-    let called = match answered {
-        Answered::Yes(Spawn::Linked { engine }) => Outcome::Output(to_bytes(&SpawnedEngine { engine })?),
-        Answered::Yes(Spawn::NotStored) => refused(text!("no binary of that name or hash is stored")),
-        Answered::Yes(Spawn::Refused) => refused(text!("the hub would not start the binary")),
+fn spawned(answered: Answered<Spawn>) -> Result<SpawnedEngine, Str> {
+    match answered {
+        Answered::Yes(Spawn::Linked { engine }) => Ok(SpawnedEngine { engine }),
+        Answered::Yes(Spawn::NotStored) => Err(text!("no binary of that name or hash is stored")),
+        Answered::Yes(Spawn::Refused) => Err(text!("the hub would not start the binary")),
         Answered::Yes(Spawn::Exited { status, stderr }) => {
-            refused(text!("the engine exited before it linked, {}; its stderr ended: {stderr}", ended(status)))
+            Err(text!("the engine exited before it linked, {}; its stderr ended: {stderr}", ended(status)))
         }
-        Answered::Yes(Spawn::Unlinked) => refused(text!("the engine did not link in time, and was stopped")),
-        Answered::No(_) => refused(text!("`Engines` did not answer")),
-    };
-
-    Ok(called)
+        Answered::Yes(Spawn::Unlinked) => Err(text!("the engine did not link in time, and was stopped")),
+        Answered::No(_) => Err(text!("`Engines` did not answer")),
+    }
 }
 
 /// What `place_modules` answers of what placing in engine `engine`'s `Code` came to: each path placed there, and

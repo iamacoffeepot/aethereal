@@ -6,7 +6,7 @@ use crate::event::{Mode, Surface};
 use crate::host::Opening;
 use crate::window::WindowId;
 use crate::windows::{Heard, Listed, Logical, Place, Unplaced, Windowing};
-use aethereal_data::{Str, text};
+use aethereal_data::{Str, text, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_tools::{Call, Caller, Tool, unfit_sheets};

@@ -4,7 +4,7 @@
 use super::*;
 use crate::pacer::{Pace, PacerConfig, Pacing, Unadvanced};
 use aethereal_actor::Tick;
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Plain, Str, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_tools::{Call, Caller, Tool, unfit_sheets};

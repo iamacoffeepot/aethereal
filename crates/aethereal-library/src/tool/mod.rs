@@ -11,4 +11,4 @@ pub use spec::{
     ReadUpgrades, Upgrading,
 };
 #[cfg(feature = "tools")]
-pub use worker::{Calling, LibraryTool, LibraryToolConfig};
+pub use worker::{LibraryTool, LibraryToolConfig};

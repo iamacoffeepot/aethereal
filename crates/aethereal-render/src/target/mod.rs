@@ -8,23 +8,15 @@ use crate::Renderer;
 use crate::frame::{Frame, TargetKind};
 use crate::readback::{ReadFrameTarget, ReadRefused, Region, TargetPixels};
 use crate::spec::{Pixel, ReadTarget, TargetRead, Values};
-use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Plain, Str, text, to_bytes};
-use aethereal_tools::{Called, tools};
-use std::collections::BTreeMap;
+use aethereal_actor::{Answered, Anywhere, Fault, Reply, Turn, actor, path};
+use aethereal_data::{Plain, Str, text};
+use aethereal_tools::{Called, ForwardedCall, tools};
 
 /// The most bytes reading an input may take: a window, a target, a pixel, and a radius.
 const INPUT_BYTES: usize = 64;
 
 /// The most pixels `around` reaches from the one asked.
 pub const MOST_AROUND: u32 = 16;
-
-/// What the tool keeps for its ask of the renderer: which call it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.render.target_reading")]
-pub struct Targeting {
-    call: u64,
-}
 
 /// What the tool is made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
@@ -33,60 +25,46 @@ pub struct TargetToolConfig;
 
 /// The tool `read_target`: asks the [`Renderer`] for the region of the window's main frame's target around the pixel,
 /// as the last `Render` left it, and answers its values as numbers.
-#[derive(Bound)]
+#[derive(Debug, Plain)]
 #[kind(name = "aether.render.target_tool")]
-pub struct TargetTool {
-    /// The calls asked of the renderer and not yet answered, by number.
-    calls: BTreeMap<u64, Held<Called>>,
-    /// The number of the next call.
-    next: u64,
-}
+pub struct TargetTool;
 
 #[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Renderer))]
 impl TargetTool {
     fn begin(_: TargetToolConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+        Ok(Self)
     }
 
     /// The renderer read the region, or would not: the call is answered with its values, or why.
     #[answer]
     fn target_pixels(
         &mut self,
-        (answered, Targeting { call }): (Answered<TargetPixels>, Targeting),
+        (answered, call): (Answered<TargetPixels>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&call) else {
-            return Ok(());
-        };
-        let called = match answered {
+        let output = match answered {
             Answered::Yes(TargetPixels::Read { region, kind, pixels }) => {
                 let values = values(kind, turn.read(&pixels));
-                Called::output(turn, to_bytes(&TargetRead { region, values })?)
+                Ok(TargetRead { region, values })
             }
-            Answered::Yes(TargetPixels::Refused(why)) => Called::Refused(Str::from_static(unread(why))),
-            Answered::No(why) => Called::Refused(text!("the renderer did not answer: {why:?}")),
+            Answered::Yes(TargetPixels::Refused(why)) => Err(Str::from_static(unread(why))),
+            Answered::No(why) => Err(text!("the renderer did not answer: {why:?}")),
         };
-        turn.answer(held, &called)?;
 
-        Ok(())
+        call.answer(turn, output)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn read_target(&mut self, asked: ReadTarget, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+    fn read_target(asked: ReadTarget, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
         let reach = asked.around.unwrap_or(0);
         if reach > MOST_AROUND {
             return Ok(Reply::Now(Called::Refused(text!("`around` is at most {MOST_AROUND}"))));
         }
-        let targeting = Targeting { call: self.next };
         let read =
             ReadFrameTarget { frame: Frame::Main(asked.window), target: asked.target, region: around(asked.at, reach) };
-        turn.to(path::<Renderer>(())).ask(&read, &targeting)?;
-        self.next += 1;
-        let (held, later) = turn.hold();
-        self.calls.insert(targeting.call, held);
 
-        Ok(Reply::Later(later))
+        ForwardedCall::ask(turn, path::<Renderer>(()), &read)
     }
 }
 

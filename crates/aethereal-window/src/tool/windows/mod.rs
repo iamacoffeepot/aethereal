@@ -6,20 +6,12 @@
 mod tests;
 
 use crate::windows::{ListWindows, ModeSet, MoveWindow, Moved, ResizeWindow, Resized, SetMode, WindowList, Windows};
-use aethereal_actor::{Answered, Anywhere, Fault, Held, Reply, Turn, actor, path};
-use aethereal_data::{Bound, Plain, text, to_bytes};
-use aethereal_tools::{Called, tools};
-use std::collections::BTreeMap;
+use aethereal_actor::{Answered, Anywhere, Fault, Reply, Turn, actor, path};
+use aethereal_data::{Plain, text};
+use aethereal_tools::{Called, ForwardedCall, tools};
 
 /// The most bytes reading an input may take: a window, and a size, a place, or a mode.
 const INPUT_BYTES: usize = 64;
-
-/// What the tool keeps for its ask of the window root: which call it answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.window.placing")]
-pub struct Placing {
-    call: u64,
-}
 
 /// What the tool is made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
@@ -28,112 +20,84 @@ pub struct WindowToolConfig;
 
 /// The tools `list_windows`, `resize_window`, `move_window`, and `set_window_mode`: each asks the [`Windows`] root
 /// what it was called with, and answers what the root answered.
-#[derive(Bound)]
+#[derive(Debug, Plain)]
 #[kind(name = "aether.window.window_tool")]
-pub struct WindowTool {
-    /// The calls asked of the root and not yet answered, by number.
-    calls: BTreeMap<u64, Held<Called>>,
-    /// The number of the next call.
-    next: u64,
-}
+pub struct WindowTool;
 
 #[tools(host, flagged, async)]
 #[actor(parent = Anywhere, depends(Windows))]
 impl WindowTool {
     fn begin(_: WindowToolConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0 })
+        Ok(Self)
     }
 
     #[answer]
     fn window_list(
         &mut self,
-        (answered, placing): (Answered<WindowList>, Placing),
+        (answered, call): (Answered<WindowList>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.answer(placing, answered, turn)
+        answer(call, answered, turn)
     }
 
     #[answer]
     fn resized(
         &mut self,
-        (answered, placing): (Answered<Resized>, Placing),
+        (answered, call): (Answered<Resized>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.answer(placing, answered, turn)
+        answer(call, answered, turn)
     }
 
     #[answer]
     fn moved(
         &mut self,
-        (answered, placing): (Answered<Moved>, Placing),
+        (answered, call): (Answered<Moved>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.answer(placing, answered, turn)
+        answer(call, answered, turn)
     }
 
     #[answer]
     fn mode_set(
         &mut self,
-        (answered, placing): (Answered<ModeSet>, Placing),
+        (answered, call): (Answered<ModeSet>, ForwardedCall),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.answer(placing, answered, turn)
+        answer(call, answered, turn)
     }
 
     #[tool(spec, json, input_bytes = INPUT_BYTES)]
-    fn list_windows(&mut self, list: ListWindows, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let placing = Placing { call: self.next };
-        turn.to(path::<Windows>(())).ask(&list, &placing)?;
-        Ok(self.hold_call(placing, turn))
+    fn list_windows(list: ListWindows, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Windows>(()), &list)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn resize_window(&mut self, resize: ResizeWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let placing = Placing { call: self.next };
-        turn.to(path::<Windows>(())).ask(&resize, &placing)?;
-        Ok(self.hold_call(placing, turn))
+    fn resize_window(resize: ResizeWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Windows>(()), &resize)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn move_window(&mut self, moving: MoveWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let placing = Placing { call: self.next };
-        turn.to(path::<Windows>(())).ask(&moving, &placing)?;
-        Ok(self.hold_call(placing, turn))
+    fn move_window(moving: MoveWindow, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Windows>(()), &moving)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
-    fn set_mode(&mut self, set: SetMode, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let placing = Placing { call: self.next };
-        turn.to(path::<Windows>(())).ask(&set, &placing)?;
-        Ok(self.hold_call(placing, turn))
-    }
-
-    fn hold_call(&mut self, placing: Placing, turn: &mut Turn<'_, Self>) -> Reply<Called> {
-        self.next += 1;
-        let (held, later) = turn.hold();
-        self.calls.insert(placing.call, held);
-
-        Reply::Later(later)
+    fn set_mode(set: SetMode, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        ForwardedCall::ask(turn, path::<Windows>(()), &set)
     }
 }
 
-impl WindowTool {
-    /// Answers the call `placing` with what the window root answered, or that it did not.
-    fn answer<A: Plain>(
-        &mut self,
-        Placing { call }: Placing,
-        answered: Answered<A>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(held) = self.calls.remove(&call) else {
-            return Ok(());
-        };
-        let called = match answered {
-            Answered::Yes(answer) => Called::output(turn, to_bytes(&answer)?),
-            Answered::No(why) => Called::Refused(text!("the window root did not answer: {why:?}")),
-        };
-        turn.answer(held, &called)?;
+/// Answers `call` with what the window root answered, or that it did not.
+fn answer<A: Plain + 'static>(
+    call: ForwardedCall,
+    answered: Answered<A>,
+    turn: &mut Turn<'_, WindowTool>,
+) -> Result<(), Fault> {
+    let output = match answered {
+        Answered::Yes(answer) => Ok(answer),
+        Answered::No(why) => Err(text!("the window root did not answer: {why:?}")),
+    };
 
-        Ok(())
-    }
+    call.answer(turn, output)
 }
