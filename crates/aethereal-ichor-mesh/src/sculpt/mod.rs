@@ -14,6 +14,7 @@ mod sculpt_read;
 #[cfg(test)]
 mod tests;
 
+pub use contents::Contents as SculptContents;
 pub use sculpt_bake::{SculptBake, SculptPart};
 pub use sculpt_read::SculptRead;
 

@@ -59,7 +59,10 @@ fn detect_tree_row_action(
 ) -> (FileTreeRowAction, Str, Option<Ref<Blob>>) {
     if is_dir {
         if let Some(children) = dirs.get(full_path) {
-            if let Some(asset) = children.iter().find(|item| !item.is_dir && item.name.as_str() == "asset.json") {
+            if let Some(asset) = children
+                .iter()
+                .find(|item| !item.is_dir && matches!(item.name.as_str(), "ichor.asset.json" | "asset.json"))
+            {
                 return (FileTreeRowAction::OpenBundle, Str::copy_str(full_path), asset.blob);
             }
         }

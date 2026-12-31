@@ -39,7 +39,8 @@ pub use ground::GroundBake;
 pub use pack::{pack_direction, unpack_direction};
 pub use part::MeshPart;
 pub use sculpt::{
-    Fitted, Level, Moved, NO_FLOW, Piece, Run, Sculpt, SculptBake, SculptPart, SculptRead, SculptRefused, SculptVertex,
+    Fitted, Level, Moved, NO_FLOW, Piece, Run, Sculpt, SculptBake, SculptContents, SculptPart, SculptRead,
+    SculptRefused, SculptVertex,
 };
 pub use solid::{Extraction, SolidMesh};
 pub use work::Progress;

@@ -1378,7 +1378,9 @@ impl<D: DefaultPins> ViewerBridge<D> {
                     let inspected = inspect_tree_bundle(None);
                     return self.finish_inspect(job, inspected, Some(ViewerTargetRef::Tree(tree_ref)), turn);
                 };
-                if let Some(asset_blob) = tree.get("asset.json").and_then(Node::blob) {
+                if let Some(asset_blob) =
+                    tree.get("ichor.asset.json").or_else(|| tree.get("asset.json")).and_then(Node::blob)
+                {
                     turn.to(path::<Journal>(())).ask(
                         &ReadArtifact { digest: asset_blob.digest() },
                         &ReadingTarget::AssetJson { job_id, tree_ref },

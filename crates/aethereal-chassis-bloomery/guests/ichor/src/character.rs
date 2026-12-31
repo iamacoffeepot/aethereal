@@ -1,0 +1,476 @@
+//! Interactive 3D Ichor Character bundle viewer stage (`AssetBundle("character")`, ADR-0009).
+
+use crate::state::{
+    DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, MemAssetSource, PREVIEW_DETAIL, PREVIEW_ENTITY, RenderStage, SavedViewState,
+    format_pin_uv, mood_label, stage_fault, studio_palette, viewport_key_path,
+};
+use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path};
+use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, Blob, Journal, ReadArtifact, ReadArtifacts};
+use aethereal_bloomery_stage::{
+    AssetBundle, AssetBundleInput, OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetRef, stage,
+};
+use aethereal_bloomery_tree::{Tree, TreePath};
+use aethereal_data::{Bound, Budget, Digest, Plain, Str, from_bytes, text};
+use aethereal_ichor_asset::{AssetManifest, MANIFEST_FILE, decode_manifest_json, load_character};
+use aethereal_ichor_mesh::BakerConfig;
+use aethereal_ichor_render::{
+    BakerSource, Enter, Entered, Grounded, Look, Output, Replace, Replaced, Stage as IchorStage, StageConfig,
+    StageTarget, StorybookMood,
+};
+use aethereal_ichor_sdf::RigidPose;
+use aethereal_ichor_viewer::driver::send as send_stage_command;
+use aethereal_ichor_viewer::{
+    AssetStatus, Fitting, Laying, StageCommand, ViewerState, Viewport as IchorViewport,
+    ViewportProps as IchorViewportProps,
+};
+use aethereal_lattice::palette::Palette;
+use aethereal_render::Renderer;
+use aethereal_render::pass::Interface;
+use aethereal_render::texture::TextureFormat;
+use aethereal_ui::prelude::*;
+use std::collections::BTreeMap;
+
+/// Typed bundle tag declaring `AssetBundle("character")` in `bloomery.stages`.
+pub struct CharacterBundle;
+
+impl AssetBundleInput for CharacterBundle {
+    const BUNDLE_KIND: &'static str = "character";
+}
+
+/// Ask context tracking in-flight `Journal` artifact reads for [`CharacterViewer`].
+#[derive(Debug, Clone, Plain)]
+#[kind(name = "bloomery.ichor.character_read")]
+pub enum CharacterRead {
+    /// Reading the directory `Tree` of the opened character bundle.
+    Tree { generation: u64, path: TreePath },
+    /// Batch-reading every file in the directory `Tree`.
+    Files { generation: u64, path: TreePath, names: Vec<Str> },
+}
+
+/// Ask context for `Enter` and `Replace` requests sent to the child [`IchorStage`].
+#[derive(Debug, Clone, Copy, Plain)]
+#[kind(name = "bloomery.ichor.character_enter")]
+pub struct CharacterEnter {
+    generation: u64,
+}
+
+/// Interactive 3D viewer for Ichor character bundles (`asset.json` with `"kind": "character"`).
+#[derive(Bound, Portability, Upgrades)]
+#[kind(name = "bloomery.ichor.character_viewer")]
+pub struct CharacterViewer {
+    #[upgrade(required)]
+    ui: Screen,
+    #[upgrade(required)]
+    viewport: IchorViewport,
+    #[upgrade(required)]
+    stage: RenderStage,
+    #[upgrade(required)]
+    palette: Palette,
+    active: bool,
+    dark: bool,
+    entity_entered: bool,
+    generation: u64,
+    current_path: Option<TreePath>,
+    asset_name: Str,
+    rig_family: Str,
+    rect: Option<StageRect>,
+}
+
+aethereal_ui::style! {
+    character_root { width: fill, height: fill }
+}
+
+aethereal_ui::view! { CharacterViewer, ui,
+    Column { style: character_root,
+        self.viewport: IchorViewport { palette: self.palette, out => self.on_viewport_command() }
+    }
+}
+
+impl Controls for CharacterViewer {}
+
+#[aethereal_ui::events]
+impl CharacterViewer {
+    fn on_viewport_command(&mut self, turn: &mut Turn<'_, Self>, command: StageCommand) -> Result<(), Fault> {
+        self.dispatch_stage_command(&command, turn)?;
+        self.persist_view_state(turn)
+    }
+}
+
+impl CharacterViewer {
+    fn dispatch_stage_command(&self, command: &StageCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let RenderStage::Live(stage_ref) = self.stage {
+            send_stage_command(stage_ref, command, turn)?;
+        }
+        Ok(())
+    }
+
+    fn persist_view_state(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(ref path_entry) = self.current_path else {
+            return Ok(());
+        };
+        let saved = SavedViewState::capture(self.viewport.state());
+        let Some(raw) = saved.encode() else {
+            return Ok(());
+        };
+        if let Ok(bytes) = turn.put(raw) {
+            stage::save_viewer_state(path_entry.clone(), bytes, turn)?;
+        }
+        Ok(())
+    }
+}
+
+#[aethereal_bloomery_stage::stage(
+    label = "Ichor Character Viewer",
+    input = AssetBundle<CharacterBundle>,
+    probe_pin,
+    bundle = false
+)]
+#[actor(
+    parent = Anywhere,
+    key = u64,
+    with(aethereal_ui::screen),
+    depends(Journal),
+    spawns(IchorStage)
+)]
+impl CharacterViewer {
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.subscribe::<Tick>();
+        let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
+        let render_stage = if turn.found(&path::<Renderer>(())).is_some() {
+            let spawned = turn
+                .spawn::<IchorStage>(
+                    &(),
+                    StageConfig {
+                        target: StageTarget::Texture { size: INITIAL_STAGE_SIZE, format: TextureFormat::Rgba8Srgb },
+                        mood: StorybookMood::MorningAtelierPaper,
+                        look: Look::default(),
+                        baker: BakerSource::Owned(BakerConfig::default()),
+                    },
+                )
+                .map_err(|refused| stage_fault(text!("{refused}")))?;
+            RenderStage::Live(spawned)
+        } else {
+            RenderStage::Unbound
+        };
+
+        let mut state = ViewerState::new(PREVIEW_ENTITY);
+        state.set_detail(PREVIEW_DETAIL);
+        let viewer = Self {
+            ui,
+            viewport: IchorViewport::new(state),
+            stage: render_stage,
+            palette: studio_palette(true),
+            active: true,
+            dark: true,
+            entity_entered: false,
+            generation: 0,
+            current_path: None,
+            asset_name: Str::empty(),
+            rig_family: Str::empty(),
+            rect: None,
+        };
+        stage::begin_viewer(config.name, turn)?;
+        Ok(viewer)
+    }
+
+    #[stage]
+    fn summary(&self) -> Str {
+        if self.asset_name.is_empty() {
+            Str::from_static("Character bundle")
+        } else {
+            self.asset_name.clone()
+        }
+    }
+
+    #[stage]
+    fn active(&self) -> bool {
+        self.active
+    }
+
+    #[stage]
+    fn on_theme(&mut self, dark: bool) {
+        self.dark = dark;
+        self.palette = studio_palette(dark);
+    }
+
+    #[stage]
+    fn on_rect(&mut self, rect: Option<StageRect>) {
+        self.rect = rect;
+    }
+
+    #[stage]
+    fn on_viewer_active(&mut self, active: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.active = active;
+        let command = self.viewport.state_mut().set_suspended(!active);
+        self.dispatch_stage_command(&command, turn)
+    }
+
+    #[stage]
+    fn on_open(&mut self, open: OpenTarget, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.generation = self.generation.saturating_add(1);
+        self.current_path = Some(open.path.clone());
+        self.viewport.state_mut().set_asset(AssetStatus::Loading);
+
+        if let Some(saved_bytes) = open.saved_state {
+            let raw = turn.read(&saved_bytes).to_vec();
+            if let Some(saved) = SavedViewState::decode(&raw) {
+                let commands = saved.apply(self.viewport.state_mut());
+                for command in &commands {
+                    self.dispatch_stage_command(command, turn)?;
+                }
+            }
+        }
+
+        let ViewerTargetRef::Tree(tree_ref) = open.target else {
+            self.viewport.state_mut().set_asset(AssetStatus::Error {
+                detail: Str::from_static("Character viewer expects a bundle directory tree"),
+            });
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(
+            &ReadArtifact { digest: tree_ref.digest() },
+            &CharacterRead::Tree { generation: self.generation, path: open.path },
+        )?;
+        Ok(())
+    }
+
+    #[stage]
+    fn on_probe_pin(&mut self, probe: ProbePin, _turn: &mut Turn<'_, Self>) -> Result<Reply<ProbePinReply>, Fault> {
+        let name = if self.asset_name.is_empty() {
+            self.current_path.as_ref().map_or_else(|| Str::from_static("character"), |p| Str::copy_str(p.as_str()))
+        } else {
+            self.asset_name.clone()
+        };
+        let mood = mood_label(self.viewport.state().mood_preset());
+        let uv = format_pin_uv(probe.point, self.viewport.state().canvas_size());
+        let summary = if self.rig_family.is_empty() {
+            text!("{name} · {mood}")
+        } else {
+            text!("{name} · {} · {mood}", self.rig_family)
+        };
+        let mut fields = vec![
+            (Str::from_static("asset"), name),
+            (Str::from_static("mood"), Str::from_static(mood)),
+            (Str::from_static("viewport_uv"), uv),
+        ];
+        if !self.rig_family.is_empty() {
+            fields.push((Str::from_static("rig_family"), self.rig_family.clone()));
+        }
+        if let Some(ref path_entry) = self.current_path {
+            fields.push((Str::from_static("bundle_path"), Str::copy_str(path_entry.as_str())));
+        }
+        let status_detail = self.viewport.state().asset().detail();
+        if !status_detail.is_empty() {
+            fields.push((Str::from_static("status"), status_detail));
+        }
+        Ok(Reply::Now(ProbePinReply { context: Some(PinContext { summary, fields }) }))
+    }
+
+    #[on]
+    fn tick(&mut self, tick: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.active {
+            return Ok(());
+        }
+        let laid = self.viewport.laid_out(&self.ui, &viewport_key_path());
+        let advanced = self.viewport.advance(tick.delta_nanos);
+        for command in [laid, advanced].into_iter().flatten() {
+            self.dispatch_stage_command(&command, turn)?;
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_artifact_read(
+        &mut self,
+        (answered, ctx): (Answered<ArtifactRead>, CharacterRead),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let CharacterRead::Tree { generation, path: bundle_path } = ctx else {
+            return Ok(());
+        };
+        if generation != self.generation {
+            return Ok(());
+        }
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+            self.viewport
+                .state_mut()
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Character bundle tree missing") });
+            return Ok(());
+        };
+        let raw = turn.read(&payload).to_vec();
+        let mut budget = Budget::new(4 * 1024 * 1024);
+        let Ok(tree) = from_bytes::<Tree>(&raw, &mut budget) else {
+            self.viewport
+                .state_mut()
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Unreadable character bundle tree") });
+            return Ok(());
+        };
+
+        let mut names = Vec::new();
+        let mut digests: Vec<Digest> = Vec::new();
+        for (name, node) in &tree.entries {
+            if let Some(blob_ref) = node.readable_blob() {
+                names.push(Str::copy_str(name.as_str()));
+                digests.push(blob_ref.digest());
+            }
+        }
+        if digests.is_empty() {
+            self.viewport
+                .state_mut()
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Empty character bundle directory") });
+            return Ok(());
+        }
+
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifacts { digests }, &CharacterRead::Files { generation, path: bundle_path, names })?;
+        Ok(())
+    }
+
+    #[answer]
+    fn on_artifacts_read(
+        &mut self,
+        (answered, ctx): (Answered<ArtifactsRead>, CharacterRead),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let CharacterRead::Files { generation, names, .. } = ctx else {
+            return Ok(());
+        };
+        if generation != self.generation {
+            return Ok(());
+        }
+        let Answered::Yes(ArtifactsRead::Read { items }) = answered else {
+            self.viewport
+                .state_mut()
+                .set_asset(AssetStatus::Error { detail: Str::from_static("Failed to read character bundle files") });
+            return Ok(());
+        };
+
+        let mut files = BTreeMap::new();
+        for (name, item) in names.into_iter().zip(items) {
+            if let ArtifactRead::Found { payload, .. } = item {
+                let raw = turn.read(&payload).to_vec();
+                let mut budget = Budget::new(32 * 1024 * 1024);
+                if let Ok(Blob(bytes)) = from_bytes::<Blob>(&raw, &mut budget) {
+                    files.insert(name, bytes);
+                }
+            }
+        }
+
+        if let Some(manifest_bytes) = files.get(MANIFEST_FILE).or_else(|| files.get("asset.json")) {
+            if let Ok(manifest_str) = core::str::from_utf8(manifest_bytes) {
+                if let Ok(AssetManifest { name, rig_family, .. }) = decode_manifest_json(manifest_str) {
+                    self.asset_name = name;
+                    self.rig_family = rig_family.map_or_else(Str::empty, |family| text!("{family:?}"));
+                }
+            }
+        }
+
+        let source = MemAssetSource::new(files);
+        let character = match load_character(&source, PREVIEW_DETAIL, |bytes| turn.put(bytes)) {
+            Ok(character) => character,
+            Err(err) => {
+                self.viewport.state_mut().set_asset(AssetStatus::Error { detail: text!("{err}") });
+                return Ok(());
+            }
+        };
+
+        match self.stage {
+            RenderStage::Live(stage_ref) => {
+                if self.entity_entered {
+                    turn.to(stage_ref)
+                        .ask(&Replace { entity: PREVIEW_ENTITY, character }, &CharacterEnter { generation })?;
+                } else {
+                    turn.to(stage_ref).ask(
+                        &Enter { entity: PREVIEW_ENTITY, at: RigidPose::IDENTITY, character },
+                        &CharacterEnter { generation },
+                    )?;
+                }
+            }
+            RenderStage::Unbound => {
+                self.viewport.state_mut().set_asset(AssetStatus::Loaded);
+            }
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_entered(
+        &mut self,
+        (answered, ctx): (Answered<Entered>, CharacterEnter),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx.generation != self.generation {
+            return Ok(());
+        }
+        match answered {
+            Answered::Yes(Entered::Entered(_)) => {
+                self.entity_entered = true;
+                self.finish_character_load(turn)?;
+            }
+            Answered::Yes(Entered::Taken(_)) => {
+                self.entity_entered = true;
+                self.viewport.state_mut().set_asset(AssetStatus::Loaded);
+            }
+            Answered::Yes(Entered::Refused(why)) => {
+                self.viewport.state_mut().set_asset(AssetStatus::Error { detail: text!("{why:?}") });
+            }
+            Answered::No(_) => {
+                self.viewport.state_mut().set_asset(AssetStatus::Error {
+                    detail: Str::from_static("Stage stopped while entering character"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_replaced(
+        &mut self,
+        (answered, ctx): (Answered<Replaced>, CharacterEnter),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if ctx.generation != self.generation {
+            return Ok(());
+        }
+        match answered {
+            Answered::Yes(Replaced::Replaced(_)) => {
+                self.finish_character_load(turn)?;
+            }
+            Answered::Yes(Replaced::Refused(why)) => {
+                self.viewport.state_mut().set_asset(AssetStatus::Error { detail: text!("{why:?}") });
+            }
+            Answered::Yes(Replaced::Absent(_)) | Answered::No(_) => {
+                self.entity_entered = false;
+                self.viewport
+                    .state_mut()
+                    .set_asset(AssetStatus::Error { detail: Str::from_static("Character entity no longer present") });
+            }
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn on_fitted(&mut self, (answered, fitting): (Answered<Output>, Fitting)) -> Result<(), Fault> {
+        self.viewport.state_mut().fitted(&answered, fitting);
+        Ok(())
+    }
+
+    #[answer]
+    fn on_grounded(&mut self, (answered, laying): (Answered<Grounded>, Laying)) -> Result<(), Fault> {
+        self.viewport.state_mut().grounded(&answered, laying);
+        Ok(())
+    }
+}
+
+impl CharacterViewer {
+    fn finish_character_load(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let state = self.viewport.state_mut();
+        state.set_asset(AssetStatus::Loaded);
+        let _: StageCommand = state.frame(DEFAULT_BOUNDS);
+        let opening = state.opening();
+        for command in &opening {
+            self.dispatch_stage_command(command, turn)?;
+        }
+        Ok(())
+    }
+}

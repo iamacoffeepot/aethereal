@@ -1,0 +1,36 @@
+[package]
+name = "aethereal-bloomery-ichor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bundled Bloomery multi-stage guest declaring Ichor Character and Sculpt file viewers via bloomery.stages (ADR-0009)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }
+aethereal-bloomery-stage = { path = "../stage" }
+aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-ichor-asset = { path = "../../../aethereal-ichor-asset", default-features = false }
+aethereal-ichor-mesh = { path = "../../../aethereal-ichor-mesh", default-features = false }
+aethereal-ichor-render = { path = "../../../aethereal-ichor-render", default-features = false }
+aethereal-ichor-rig = { path = "../../../aethereal-ichor-rig" }
+aethereal-ichor-sdf = { path = "../../../aethereal-ichor-sdf" }
+aethereal-ichor-viewer = { path = "../../../aethereal-ichor-viewer", default-features = false }
+aethereal-lattice = { path = "../../../aethereal-lattice" }
+aethereal-math = { path = "../../../aethereal-math" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+
+[lints]
+workspace = true
