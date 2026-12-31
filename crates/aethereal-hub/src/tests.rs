@@ -1,6 +1,15 @@
-use super::{DescribeHubTool, NAME, hub};
+use super::{
+    DescribeHubTool, Docker, EngineSettings, FileRoots, Files, Headless, Host, Http, HttpSettings, NAME, Sessions,
+    SessionsTools, Store, StoreSettings, StoreTools, Tcp, Tickets, TicketsTools, hub,
+};
+use aethereal_actor::{Actor, Answered, Beginning, Fault, Root, actor};
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
-use aethereal_tools::{Tool, unfit_sheets};
+use aethereal_chassis_headless::scratch::Scratch;
+use aethereal_data::{Plain, Str, fixed};
+use aethereal_sessions::{DockerSettings, SessionsToolsConfig};
+use aethereal_store::StoreToolsConfig;
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_tools::{Call, Called, Caller, Tool, ToolScope, unfit_sheets};
 
 #[test]
 fn the_hub_reads_its_sections_and_flags_with_no_two_of_one_name() {
@@ -64,4 +73,90 @@ fn the_deployed_command_line_is_one_the_hub_reads() {
     };
     let configured = program.configuration();
     assert!(configured.is_ok(), "the hub configures the deployed command line: {:?}", configured.err());
+}
+
+/// What [`Scoper`] is made from: nothing.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.hub.test.scoper_config")]
+struct ScoperConfig;
+
+/// Mints a scope, as only an actor may.
+#[derive(Debug, Plain)]
+#[kind(name = "aether.hub.test.scoper")]
+struct Scoper {
+    scope: ToolScope,
+}
+
+#[actor]
+impl Scoper {
+    fn begin(_: ScoperConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { scope: ToolScope::beginning(turn, fixed!("run")) })
+    }
+}
+
+/// The hub's store, tickets, and sessions with the tools of each, kept beneath `dir`, where no Docker listens.
+fn tools_of_the_hub(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
+    let files = FileRoots {
+        assets: dir.named("assets"),
+        save: dir.named("save"),
+        code: dir.named("code"),
+        cache: dir.named("cache"),
+        readers: 1,
+    };
+    let http = HttpSettings::default();
+    let read_limit = u32::try_from(http.most_read_bytes()).unwrap_or(u32::MAX);
+    let program = Headless::program()
+        .with_engine(EngineSettings { read_limit, ..EngineSettings::default() })
+        .root::<Tcp>()
+        .root_with::<Http>(http)
+        .root_with::<Store>(StoreSettings { root: dir.named("store"), ..StoreSettings::default() })
+        .root_with::<Files>(files)
+        .root::<Tickets>()
+        .root_with::<Docker>(DockerSettings { socket: dir.named("docker.sock"), ..DockerSettings::default() })
+        .root::<Sessions>();
+    let mut harness = Harness::of(program)?;
+    harness.add_root::<StoreTools>(&(), StoreToolsConfig)?;
+    harness.add_root::<TicketsTools>(&(), <TicketsTools as Actor>::Config::default())?;
+    harness.add_root::<SessionsTools>(&(), SessionsToolsConfig)?;
+
+    Ok(harness)
+}
+
+/// Asserts that every tool `T` offers refuses `caller`, saying `why`. The call's input is empty, so a tool that read
+/// its input before it looked at its caller says something else.
+fn assert_refuses_every_tool<T: Tool + Root>(
+    harness: &mut Harness<Headless>,
+    caller: Caller,
+    why: &'static str,
+) -> Result<(), Unheard> {
+    let worker = T::worker(harness.root::<T>());
+    for sheet in T::sheets() {
+        let input = harness.put(Vec::new())?;
+        let asked = harness.ask(worker, &Call { tool: sheet.name.clone(), input, caller })?;
+        let refusal = Answered::Yes(Called::Refused(Str::from_static(why)));
+        assert_eq!(harness.answer(asked)?, refusal, "`{}` called by {caller:?}", sheet.name);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_tool_that_is_not_its_caller_s_to_call_refuses_it_before_it_reads_its_input() -> Result<(), Unheard> {
+    // Catches one tool of a worker served without the check of who calls that the rest have: a scoped caller, an
+    // agent's own client, reading the store or the tickets, or a session opening, speaking to, or ending another.
+    let dir = Scratch::new("hub-callers");
+    let mut harness = tools_of_the_hub(&dir)?;
+    harness.add_root::<Scoper>(&(), ScoperConfig)?;
+    let minter = harness.root::<Scoper>();
+    let scoped = Caller::Scoped { scope: harness.state(minter)?.scope };
+    let session = Caller::Session { session: 1 };
+
+    let not_the_stores = "the store is reached only by the owner and its sessions";
+    assert_refuses_every_tool::<StoreTools>(&mut harness, scoped, not_the_stores)?;
+    let not_the_tickets = "the hub's tickets are reached only by the owner and its sessions";
+    assert_refuses_every_tool::<TicketsTools>(&mut harness, scoped, not_the_tickets)?;
+    let not_a_session_s = "the session tools are the owner's, not a session's";
+    assert_refuses_every_tool::<SessionsTools>(&mut harness, session, not_a_session_s)?;
+    let not_a_scoped_caller_s = "the session tools are the owner's, not a scoped caller's";
+    assert_refuses_every_tool::<SessionsTools>(&mut harness, scoped, not_a_scoped_caller_s)
 }
