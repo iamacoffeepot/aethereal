@@ -42,6 +42,7 @@ impl Daemons {
             controller,
             subscribers: Subscribers::new(),
             daemons: BTreeMap::new(),
+            generations: BTreeMap::new(),
             administratively_stopped: BTreeSet::new(),
             ops: BTreeMap::new(),
             pending_syncs: Vec::new(),
@@ -956,6 +957,12 @@ impl Daemons {
             .map_err(|refused| map_refused(&spec.kind, &refused))?;
         turn.watch(actor);
 
+        let generation = {
+            let counter = self.generations.entry(path.clone()).or_insert(0);
+            let current = *counter;
+            *counter = counter.saturating_add(1);
+            current
+        };
         let id = prepared.id;
         let entry = TrackedDaemon {
             id: id.clone(),
@@ -964,6 +971,7 @@ impl Daemons {
             singleton_deps: prepared.singleton_deps,
             actor: Some(actor),
             state: DaemonState::Running,
+            generation,
             crashes,
             recent_crashes_nanos,
             timer: ScheduledTimer::default(),
@@ -1033,7 +1041,11 @@ impl Daemons {
                 key: entry.id.key.clone(),
                 path: entry.path.clone(),
                 state: entry.state.clone(),
+                generation: entry.generation,
                 crashes: entry.crashes,
+                restart: entry.spec.restart,
+                on_dependency_restart: entry.spec.on_dependency_restart,
+                dependencies: entry.singleton_deps.clone(),
                 code_status,
                 holders,
             });

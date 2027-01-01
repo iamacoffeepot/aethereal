@@ -11,6 +11,7 @@ mod agent_config;
 mod agents;
 mod colony;
 mod composer;
+mod daemons;
 mod desk_state;
 mod diff;
 mod drawer;
@@ -41,6 +42,7 @@ pub use colony::{
     ColonyCommand, ColonyMoveTargetItem, ColonyNodeId, ColonySettings, ColonyTreeChildItem, CompactionThreshold,
     EphemeralAutoArchive, IdleCacheTtl, MoveOutcome,
 };
+pub use daemons::DaemonRowItem;
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, ArchiveUndoToast, ComposerDraft, ComposerDraftKey, DraftAgentTab,
     FilesPanelMode, HistoryFilter, LastUsedAgentConfig, MarkupBufferKey, MarkupHistoryEntry, MarkupSurfaceKey,
@@ -77,7 +79,7 @@ pub use upgrade::{
 pub use view::{
     AgentStageNode, AppStageNode, ChatPaneNode, CodeStageNode, ComposerNode, DeskNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, InboxPaneNode, InboxStageNode, LensStripNode, ProjectsSidebarNode, RightPanelNode,
-    SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
+    SettingsDaemonsPaneNode, SettingsModalNode, SettingsStoragePaneNode, SettingsViewersPaneNode, TitlebarNode,
 };
 pub use viewer::{HexDumpLineItem, RegisteredViewerRowItem, ViewerDefaultRowItem, ViewerMenuCandidateItem};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};

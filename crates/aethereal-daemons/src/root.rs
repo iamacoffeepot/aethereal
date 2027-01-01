@@ -93,6 +93,7 @@ pub struct Daemons {
     pub(crate) controller: ActorRef<Controller>,
     pub(crate) subscribers: Subscribers<(DaemonEvent,)>,
     pub(crate) daemons: BTreeMap<ActorPath, TrackedDaemon>,
+    pub(crate) generations: BTreeMap<ActorPath, u64>,
     pub(crate) administratively_stopped: BTreeSet<KindName>,
     pub(crate) ops: BTreeMap<u64, ActiveOp>,
     pub(crate) pending_syncs: Vec<PendingSyncPublish>,

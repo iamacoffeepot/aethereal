@@ -136,9 +136,21 @@ pub struct DaemonEntry {
     pub key: Option<KeyName>,
     pub path: ActorPath,
     pub state: DaemonState,
+    pub generation: u64,
     pub crashes: u32,
+    pub restart: RestartPolicy,
+    pub on_dependency_restart: DependencyRestart,
+    pub dependencies: Vec<KindName>,
     pub code_status: CodeStatus,
     pub holders: Vec<HolderSummary>,
+}
+
+impl DaemonEntry {
+    /// Typed [`DaemonId`] of this entry.
+    #[must_use]
+    pub fn id(&self) -> DaemonId {
+        DaemonId { kind: self.kind.clone(), key: self.key.clone() }
+    }
 }
 
 /// Launch specification for starting a dynamic daemon beneath [`Daemons`](crate::Daemons).

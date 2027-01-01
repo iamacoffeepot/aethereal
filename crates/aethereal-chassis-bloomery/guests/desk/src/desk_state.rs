@@ -1041,6 +1041,7 @@ pub enum SettingsTab {
     Agents,
     GitRemotes,
     FileViewers,
+    Daemons,
     Storage,
 }
 

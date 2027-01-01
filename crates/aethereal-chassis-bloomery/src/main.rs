@@ -45,9 +45,9 @@ mod native {
     use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
     use aethereal_chassis_bloomery::runtime::{
-        AgentBridge, Boot, BuildSandboxTool, BuildTools, GitBridge, HostWriteTool, JournalMount, JournalMountSettings,
-        MOST_BLOB_BYTES, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings, SourceTools,
-        StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
+        AgentBridge, Boot, BuildSandboxTool, BuildTools, DaemonsBridge, GitBridge, HostWriteTool, JournalMount,
+        JournalMountSettings, MOST_BLOB_BYTES, QueueBridge, ReactorTools, RuntimeSettings, SabiSeed, SabiSeedSettings,
+        SourceTools, StorageBridge, StorageBridgeSettings, ViewerBridge, ViewerBridgeSettings,
     };
     use aethereal_chassis_bloomery::{AgentBus, BootSplash, Desk, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -235,6 +235,7 @@ mod native {
             .root_with::<Link>(link)
             .root::<AgentBus>()
             .root::<StageBus>()
+            .root::<DaemonsBridge>()
             .root::<AgentBridge>()
             .root::<StudioBoard>()
             .root::<UiSandbox>()

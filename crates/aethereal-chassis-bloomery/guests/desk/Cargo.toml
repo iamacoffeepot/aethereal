@@ -34,6 +34,7 @@ aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", def
 aethereal-bloomery-stage = { path = "../stage" }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["git", "programs"] }
 aethereal-bloomery-views = { path = "../views", default-features = false }
+aethereal-daemons = { path = "../../../aethereal-daemons", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-lattice = { path = "../../../aethereal-lattice" }
 aethereal-math = { path = "../../../aethereal-math" }
