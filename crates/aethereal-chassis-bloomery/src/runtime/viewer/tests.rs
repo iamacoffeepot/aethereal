@@ -132,6 +132,7 @@ fn inspect_blob_extracts_inner_kind_from_envelopes_and_truncated_prefixes() {
         inspected_small.matchers,
         vec![
             ViewerMatcher::Kind(SampleSculptBlob::KEY),
+            ViewerMatcher::AnyEnvelope,
             ViewerMatcher::Extension(FileExtension::parse("bin").expect("bin")),
         ]
     );
@@ -145,8 +146,18 @@ fn inspect_blob_extracts_inner_kind_from_envelopes_and_truncated_prefixes() {
         inspected_large.matchers,
         vec![
             ViewerMatcher::Kind(LargeEnvelopeBlob::KEY),
+            ViewerMatcher::AnyEnvelope,
             ViewerMatcher::Extension(FileExtension::parse("bin").expect("bin")),
         ]
+    );
+
+    // An Envelope whose inner KindKey is not registered by any specialized viewer still emits `AnyEnvelope`.
+    let empty_known = BTreeSet::new();
+    let inspected_generic =
+        inspect_blob_bytes(&TreePath::parse("assets/materials.bin").expect("path"), &small, &empty_known);
+    assert_eq!(
+        inspected_generic.matchers,
+        vec![ViewerMatcher::AnyEnvelope, ViewerMatcher::Extension(FileExtension::parse("bin").expect("bin"))]
     );
 }
 
@@ -170,7 +181,7 @@ fn inspect_blob_and_directory_match_binary_ichor_manifest_by_kind_key() {
     for path in ["wren/ichor.asset.bin", "ichor.asset.bin"] {
         let inspected = inspect_blob_bytes(&TreePath::parse(path).expect("path"), &bytes, &known_keys);
         assert!(!inspected.is_utf8_text);
-        assert_eq!(inspected.matchers, vec![character.clone(), bin.clone()], "{path}");
+        assert_eq!(inspected.matchers, vec![character.clone(), ViewerMatcher::AnyEnvelope, bin.clone()], "{path}");
     }
 
     let dir_inspected = inspect_directory_manifest(Some(&bytes), &known_keys);
@@ -883,6 +894,7 @@ fn viewer_bridge_opens_asset_bundle_unpins_on_last_close_and_falls_back_on_pin_r
         target.detected_matchers,
         vec![
             ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY),
+            ViewerMatcher::AnyEnvelope,
             ViewerMatcher::Extension(FileExtension::parse("bin").expect("ext")),
         ]
     );
@@ -3336,6 +3348,152 @@ fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Res
     assert!(
         !ctx.fields.iter().any(|(k, _)| k.as_str() == "status"),
         "wasm CharacterViewer must finish reload without error: {:?}",
+        ctx.fields
+    );
+
+    Ok(())
+}
+
+#[test]
+fn registry_ranks_sculpt_viewer_above_kind_viewer_and_uses_kind_viewer_as_envelope_default() {
+    // Catches `KindViewer` (`AnyEnvelope`) overriding a specialized `Kind` viewer like `SculptViewer`, failing to
+    // appear as an alternate viewer for `.sculpt` envelopes, or failing to win as default for generic `Envelope`s like
+    // `materials.bin` / `likeness.bin`.
+    use aethereal_bloomery_ichor::SculptViewer;
+    use aethereal_bloomery_kind::KindViewer;
+    use aethereal_data::to_envelope_bytes;
+    use aethereal_ichor_asset::Materials;
+    use aethereal_ichor_mesh::SculptContents;
+
+    let stage = StageId::Project(ProjectId::new(1));
+    let prefs = ViewerPrefsStore::new();
+    let mut registry = ViewerRegistry::new();
+    // Register `KindViewer` BEFORE `SculptViewer` to prove specificity rank (not registration order) decides default!
+    registry.register(ViewerSpec {
+        actor_kind: KindViewer::NAME,
+        label: Str::from_static("Kind"),
+        matchers: vec![ViewerMatcher::AnyEnvelope],
+        supports_probe_pin: true,
+        supports_playback: false,
+        origin: ViewerOrigin::Studio,
+    });
+    registry.register(ViewerSpec {
+        actor_kind: SculptViewer::NAME,
+        label: Str::from_static("Sculpt"),
+        matchers: vec![ViewerMatcher::Kind(SculptContents::KEY)],
+        supports_probe_pin: true,
+        supports_playback: false,
+        origin: ViewerOrigin::Studio,
+    });
+
+    let known_keys = registry.registered_kind_keys();
+
+    // 1. `.sculpt` Envelope: `SculptViewer` wins default; `KindViewer` is listed as an alternate viewer!
+    let sculpt_env = to_envelope_bytes(&SculptContents {
+        bones: Vec::new(),
+        expressions: Vec::new(),
+        pieces: Vec::new(),
+        blocks: Vec::new(),
+    })
+    .expect("encode SculptContents envelope");
+    let sculpt_path = TreePath::parse("assets/wren/head.sculpt").expect("sculpt path");
+    let sculpt_inspected = inspect_blob_bytes(&sculpt_path, &sculpt_env, &known_keys);
+    let sculpt_res = registry.resolve(&prefs, stage, &sculpt_path, &sculpt_inspected);
+    assert_eq!(sculpt_res.selected, ViewerKind::Actor(SculptViewer::NAME));
+    assert_eq!(sculpt_res.candidates[0].kind, ViewerKind::Actor(SculptViewer::NAME));
+    assert_eq!(sculpt_res.candidates[1].kind, ViewerKind::Actor(KindViewer::NAME));
+    assert_eq!(sculpt_res.candidates[2].kind, ViewerKind::Builtin(BuiltinViewer::Text));
+    assert_eq!(sculpt_res.candidates[3].kind, ViewerKind::Builtin(BuiltinViewer::Hex));
+
+    // 2. `materials.bin` (`Envelope<Materials>`): `KindViewer` wins as default!
+    let materials_env = to_envelope_bytes(&Materials(Vec::new())).expect("encode Materials envelope");
+    let materials_path = TreePath::parse("assets/wren/materials.bin").expect("materials path");
+    let materials_inspected = inspect_blob_bytes(&materials_path, &materials_env, &known_keys);
+    let materials_res = registry.resolve(&prefs, stage, &materials_path, &materials_inspected);
+    assert_eq!(materials_res.selected, ViewerKind::Actor(KindViewer::NAME));
+    assert_eq!(materials_res.candidates[0].kind, ViewerKind::Actor(KindViewer::NAME));
+
+    // 3. Plain raw binary (not an Envelope) still falls back to `Hex`, never `KindViewer`.
+    let raw_path = TreePath::parse("assets/wren/raw.bin").expect("raw path");
+    let raw_inspected = inspect_blob_bytes(&raw_path, &[0x00, 0x01, 0x02, 0x03], &known_keys);
+    let raw_res = registry.resolve(&prefs, stage, &raw_path, &raw_inspected);
+    assert_eq!(raw_res.selected, ViewerKind::Builtin(BuiltinViewer::Hex));
+    assert!(!raw_res.candidates.iter().any(|c| c.kind == ViewerKind::Actor(KindViewer::NAME)));
+}
+
+#[test]
+fn viewer_bridge_discovers_and_pins_bundled_kind_viewer_on_materials_envelope() -> Result<(), Unheard> {
+    // Catches `KIND_STAGE_KEY` bundled `.wasm` failing `bloomery.stages` discovery in `ACTIVE_STAGES`, failing to
+    // resolve as default for `materials.bin`, or failing to pin and answer `ProbePin` with decoded schema metadata.
+    use aethereal_bloomery_kind::KindViewer;
+    use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+    use aethereal_data::{FixedStr, to_envelope_bytes};
+    use aethereal_ichor_asset::Materials;
+
+    let mut harness = bridged()?;
+    let bus = harness.root::<StageBus>();
+    harness.tell(
+        bus,
+        &StageBusCommand::SetStageRect(Some(StageRect { x: 240.0, y: 40.0, width: 760.0, height: 640.0 })),
+    )?;
+
+    let kind_wasm = crate::runtime::release::bundled_kind_wasm().expect("bundled kind wasm").to_vec();
+    let mut batch = Batch::new();
+    let kind_ref = batch.stage(&Blob(kind_wasm))?;
+    let mut stage_set = StageSet::default();
+    stage_set
+        .bundles
+        .insert(FixedStr::<64>::try_from(crate::runtime::release::KIND_STAGE_KEY).expect("kind key"), kind_ref);
+    let set_ref = batch.stage(&stage_set)?;
+    batch.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
+
+    let materials_bytes = to_envelope_bytes(&Materials(Vec::new())).expect("encode Materials envelope");
+    let materials_ref = batch.stage(&Blob(materials_bytes))?;
+    let root_entries = BTreeMap::from([(Name::parse("materials.bin").expect("file name"), Node::File(materials_ref))]);
+    let root_tree_ref = batch.stage(&Tree::new(root_entries))?;
+    let commit_ref = batch.stage(&Commit {
+        parents: Vec::new(),
+        tree: root_tree_ref,
+        author: Some(Str::from_static("test")),
+        message: Str::from_static("seed materials envelope"),
+    })?;
+    let branch_head = HeadRef::Branch(Str::from_static("main"));
+    let journal_head = Head::<Commit>::new(branch_head.to_symbol().expect("valid head"));
+    batch.event(&journal_head.move_to(commit_ref).into_event(), Cause::Seed)?;
+
+    append(&mut harness, &batch)?;
+    run(&mut harness, 32);
+
+    let project = StageId::Project(ProjectId::new(1));
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: branch_head,
+            path: TreePath::parse("materials.bin").expect("materials path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    let active = snap.viewer.active_target.as_ref().expect("materials.bin resolved");
+    assert_eq!(active.selected, ViewerKind::Actor(KindViewer::NAME));
+
+    let probe_ask = harness
+        .ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: aethereal_math::Vec2::new(32.0, 32.0) })?;
+    run(&mut harness, 12);
+    let Answered::Yes(probe_reply) = harness.answer(probe_ask)? else {
+        panic!("KindViewer ProbePin must answer");
+    };
+    let ctx = probe_reply.context.expect("KindViewer returned semantic PinContext");
+    assert!(
+        ctx.fields.iter().any(|(k, v)| k.as_str() == "kind" && v.as_str() == "Materials"),
+        "KindViewer PinContext must report decoded schema root kind `Materials`: {:?}",
         ctx.fields
     );
 

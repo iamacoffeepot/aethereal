@@ -356,15 +356,18 @@ pub enum ViewerMatcher {
     Kind(KindKey),
     /// Fallback match on normalized lowercase file extension without leading dot.
     Extension(FileExtension),
+    /// Universal fallback match for any self-describing ADR-0063 [`Envelope`](aethereal_data::Envelope) file.
+    AnyEnvelope,
 }
 
 impl ViewerMatcher {
-    /// Specificity tier used when multiple matchers describe one target (`Kind` < `Extension`).
+    /// Specificity tier used when multiple matchers describe one target (`Kind` < `AnyEnvelope` < `Extension`).
     #[must_use]
     pub const fn specificity_rank(&self) -> u8 {
         match self {
             Self::Kind(_) => 0,
-            Self::Extension(_) => 1,
+            Self::AnyEnvelope => 1,
+            Self::Extension(_) => 2,
         }
     }
 }

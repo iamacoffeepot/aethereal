@@ -123,6 +123,31 @@ pub(super) fn from_name(kind: Float, name: &str, out: &mut Vec<u8>) -> Result<()
     Err(JsonFault::Expected(JsonForm::Float))
 }
 
+/// Validates float `text` for `kind` as either a finite float or `"NaN"` / `"Infinity"` / `"-Infinity"` (ADR-0007).
+pub fn validate_text(kind: Float, text: &str) -> Result<(), JsonFault> {
+    let mut bytes = Vec::with_capacity(8);
+    let trimmed = text.trim();
+    if from_name(kind, trimmed, &mut bytes).is_ok() {
+        return Ok(());
+    }
+
+    from_number(kind, trimmed, &mut bytes)
+}
+
+/// Validates float `text` for `kind` and appends its canonical ADR-0007 JSON form.
+pub fn write_text(kind: Float, text: &str, out: &mut String) -> Result<(), JsonFault> {
+    let mut bytes = Vec::with_capacity(8);
+    let trimmed = text.trim();
+    if from_name(kind, trimmed, &mut bytes).is_err() {
+        from_number(kind, trimmed, &mut bytes)?;
+    }
+
+    let mut slice = bytes.as_slice();
+    let _ = write(kind, &mut slice, out);
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

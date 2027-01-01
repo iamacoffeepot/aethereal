@@ -254,6 +254,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-kind"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-stage",
+ "aethereal-data",
+ "aethereal-files",
+ "aethereal-guest-build",
+ "aethereal-ichor-asset",
+ "aethereal-ichor-render",
+ "aethereal-ichor-sdf",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-substrate",
+ "aethereal-ui",
+ "aethereal-window",
+ "wgpu",
+]
+
+[[package]]
 name = "aethereal-bloomery-llm"
 version = "0.1.0"
 dependencies = [
@@ -494,6 +515,7 @@ dependencies = [
  "aethereal-bloomery-effects",
  "aethereal-bloomery-ichor",
  "aethereal-bloomery-journal",
+ "aethereal-bloomery-kind",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-patch",
  "aethereal-bloomery-pong",

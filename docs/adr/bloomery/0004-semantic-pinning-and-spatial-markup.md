@@ -22,9 +22,9 @@ To make spatial feedback precise across both runnable apps and file-backed stage
 - `BuiltinViewer::Text` and `BuiltinViewer::Hex` render directly inside `Desk` as always-available fallbacks for any file tab.
 
 ### 2.2 Validated Matchers & OS-Style 4-Tier Default Resolution Cascade (`aethereal_bloomery_stage::viewer`)
-File and typed-data targets match stages via validated `Plain` matchers (`ViewerMatcher::Kind(KindKey)`, `ViewerMatcher::Extension(FileExtension)`). No numeric priority scores exist. When opening `(project_id, path, detected_matchers)`, `ViewerRegistry` picks the initial `ViewerKind` in strict order:
+File and typed-data targets match stages via validated `Plain` matchers (`ViewerMatcher::Kind(KindKey)`, `ViewerMatcher::AnyEnvelope`, `ViewerMatcher::Extension(FileExtension)`). No numeric priority scores exist. When opening `(project_id, path, detected_matchers)`, `ViewerRegistry` picks the initial `ViewerKind` in strict order:
 1. **Per-file choice:** Most recent explicit selection stored for `(project_id, path)` (if still available).
-2. **Per-project default:** Association configured for `(project_id, matcher)` (specificity order: `Kind` -> `Extension`).
+2. **Per-project default:** Association configured for `(project_id, matcher)` (specificity order: `Kind` -> `AnyEnvelope` -> `Extension`).
 3. **Studio global default:** Association configured for `matcher` in **Settings -> File Viewers** (`SettingsTab::FileViewers`).
 4. **Registered match / Built-in fallback:** Most specific matching deployed `Stage` from `StageSet` (deterministic tie-break by registration order), otherwise `BuiltinViewer::Text` (valid UTF-8) or `BuiltinViewer::Hex` (binary).
 
