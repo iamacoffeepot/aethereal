@@ -851,3 +851,246 @@ fn a_guest_reads_recent_logs_and_engine_stats_through_the_host() -> Result<(), U
 
     Ok(())
 }
+
+/// What a native driver tells the handover guest as it begins.
+#[derive(aethereal_data::Bound)]
+#[kind(name = "aether.test.handover_step")]
+enum HandoverStep {
+    Store(Bytes),
+    Release,
+    ReplayReleased,
+    MeasureHeld,
+}
+
+/// A native actor that receives books and records their exact bytes.
+#[derive(aethereal_data::Bound)]
+#[kind(name = "aether.test.book_catcher")]
+struct BookCatcher {
+    received: Vec<Vec<u8>>,
+}
+
+#[actor]
+impl BookCatcher {
+    fn begin(_: Volley) -> Result<Self, Fault> {
+        Ok(Self { received: Vec::new() })
+    }
+
+    #[tell]
+    fn book(&mut self, book: echo::Book, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.received.push(turn.read(&book.blob).to_vec());
+
+        Ok(())
+    }
+
+    #[tell]
+    fn step(&mut self, step: HandoverStep, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let path = ActorPath::from_root(&PathSegment::new(echo::Handover::NAME, &()));
+        let Some(found) = turn.resolve(&path) else {
+            return Err(Fault::new(&Doom)?);
+        };
+        match step {
+            HandoverStep::Store(blob) => {
+                if let Some(handover) = turn.cast::<(echo::Book,)>(found) {
+                    turn.to(handover).send(&echo::Book { blob })?;
+                }
+            }
+            HandoverStep::Release => {
+                if let Some(handover) = turn.cast::<(echo::ReleaseHeld,)>(found) {
+                    turn.to(handover).send(&echo::ReleaseHeld)?;
+                }
+            }
+            HandoverStep::ReplayReleased => {
+                if let Some(handover) = turn.cast::<(echo::ReplayReleased,)>(found) {
+                    turn.to(handover).send(&echo::ReplayReleased)?;
+                }
+            }
+            HandoverStep::MeasureHeld => {
+                if let Some(handover) = turn.cast::<(echo::MeasureHeld,)>(found) {
+                    turn.to(handover).send(&echo::MeasureHeld)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// A one-shot native driver that forwards one `HandoverStep` to `BookCatcher` as it begins.
+#[derive(aethereal_data::Bound)]
+#[kind(name = "aether.test.handover_driver")]
+struct HandoverDriver;
+
+#[actor(key = u64)]
+impl HandoverDriver {
+    fn begin(step: HandoverStep, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let catcher = ActorPath::from_root(&PathSegment::new(BookCatcher::NAME, &()));
+        if let Some(catcher) = turn.resolve(&catcher).and_then(|found| turn.cast::<(HandoverStep,)>(found)) {
+            turn.to(catcher).send(&step)?;
+        }
+
+        Ok(Self)
+    }
+}
+
+#[test]
+fn a_guest_moving_its_last_held_blob_into_a_send_delivers_it_and_still_rejects_resending_it_later() {
+    // Catches `take_pins` evicting a blob whose refcount dropped from 1 to 0 in the same turn before `replay`
+    // pins outbound sends, while ensuring a subsequent turn still rejects attempts to resend that released id.
+    let Some(parts) = NonZeroUsize::new(1) else {
+        panic!("one is not zero");
+    };
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
+    let Ok(catcher) = engine.add_root::<BookCatcher>(&(), Volley { pings: 0 }) else {
+        panic!("the book catcher begins");
+    };
+    let Ok(handover) = engine.add_root_from::<echo::Handover>(&code, &(), &echo::EchoConfig) else {
+        panic!("the handover begins");
+    };
+    let Some(handover_seat) = engine.table().seat(handover) else {
+        panic!("the handover is seated");
+    };
+    let handover_seated = Seated { id: handover, seat: handover_seat };
+    let before_blob = engine.blobs_held().0;
+    let payload = b"terrain-heightfield-payload".to_vec();
+    let Ok(blob) = engine.put_blob(payload.clone()) else {
+        panic!("the blob is put");
+    };
+    // Keep one pin alive in the engine store across Turn 3 so rejection proves instance ownership was revoked, not GC.
+    let held_outside = blob.clone();
+
+    // Turn 1: Handover receives `blob` and stores it in actor state; the incoming mail is then dropped.
+    let Ok(_) = engine.add_root::<HandoverDriver>(&1, HandoverStep::Store(blob)) else {
+        panic!("the store driver begins");
+    };
+    settle(&mut engine);
+
+    // Turn 2: Handover moves `blob` out of state, sends `Book` to `BookCatcher`, and drops its own last local copy.
+    let Ok(_) = engine.add_root::<HandoverDriver>(&2, HandoverStep::Release) else {
+        panic!("the release driver begins");
+    };
+    settle(&mut engine);
+    assert_eq!(state::<BookCatcher>(&engine, catcher).received, vec![payload]);
+
+    // Turn 3: Handover no longer holds the released blob (even though it is still live in the store); attempting to
+    // send its raw `BlobId` must still fail with `false_send`.
+    let Ok(_) = engine.add_root::<HandoverDriver>(&3, HandoverStep::ReplayReleased) else {
+        panic!("the replay driver begins");
+    };
+    settle(&mut engine);
+    let logged: Vec<String> = engine
+        .log(handover_seated)
+        .filter_map(|entry| match entry {
+            aethereal_actor::Entry::Line { text, .. } => Some(text.clone()),
+            aethereal_actor::Entry::Failed(fault) => Some(fault.to_string()),
+            _ => None,
+        })
+        .collect();
+    let refused = "refused its send of aether.guest.book to aether.test.book_catcher: it refers to a blob its sender does not hold";
+    assert_eq!(logged, [refused, "aether.actor.false_send (0 bytes)"]);
+
+    // Dropping the outside pin and rotating mail arenas frees the blob with zero leaked guest pins.
+    drop(held_outside);
+    let clock = Monotonic::new();
+    for _ in 0..3 {
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
+    }
+    assert_eq!(engine.blobs_held().0, before_blob);
+}
+
+#[test]
+fn a_guest_moving_its_last_held_blob_into_a_reply_delivers_it() -> Result<(), Unheard> {
+    // Catches `take_pins` evicting a blob moved out of guest actor state into a `#[request]` reply in the same turn.
+    let Some(parts) = NonZeroUsize::new(1) else {
+        panic!("one is not zero");
+    };
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
+    let Ok(_) = engine.add_root_from::<echo::Handover>(&code, &(), &echo::EchoConfig) else {
+        panic!("the handover begins");
+    };
+    let mut harness = Harness::bare(engine)?;
+    let handover_ref = harness.root::<echo::Handover>();
+    let payload = b"reply-moved-blob".to_vec();
+    let blob = harness.put(payload.clone())?;
+
+    // Turn 1: Handover stores `blob` in actor state.
+    harness.tell(handover_ref, &echo::Book { blob })?;
+    harness.settle();
+
+    // Turn 2: Handover moves `blob` out of state into the reply and drops its last local copy.
+    let asked = harness.ask(handover_ref, &echo::TakeBook)?;
+    let Answered::Yes(reply_book) = harness.answer(asked)? else {
+        panic!("handover replies with its moved blob");
+    };
+    assert_eq!(harness.read(&reply_book.blob), Some(payload.as_slice()));
+
+    Ok(())
+}
+
+#[test]
+fn a_guest_moving_its_last_held_blob_into_a_job_delivers_the_pin() {
+    // Catches `take_pins` evicting a blob dropped from actor state in the same turn before `Unfiled::run_due`
+    // pins the job's carried blobs during replay.
+    let Some(parts) = NonZeroUsize::new(1) else {
+        panic!("one is not zero");
+    };
+    let jobs = Arc::new(Inline::new(Arc::new(Services::none())));
+    let setup =
+        Engine::new(parts, 1024, 0, 1 << 21, 0).with_jobs(jobs).with_guest_jobs(vec![JobType::of::<echo::Measure>()]);
+    let (mut engine, code) = with_echo(setup);
+    let Ok(_) = engine.add_root::<BookCatcher>(&(), Volley { pings: 0 }) else {
+        panic!("the book catcher begins");
+    };
+    let Ok(handover) = engine.add_root_from::<echo::Handover>(&code, &(), &echo::EchoConfig) else {
+        panic!("the handover begins");
+    };
+    let Ok(blob) = engine.put_blob(vec![9_u8; 17]) else {
+        panic!("the blob is put");
+    };
+
+    // Turn 1: store the blob in actor state.
+    let Ok(_) = engine.add_root::<HandoverDriver>(&1, HandoverStep::Store(blob)) else {
+        panic!("the store driver begins");
+    };
+    settle(&mut engine);
+
+    // Turn 2: move the blob out into a `Measure` job and drop the actor's last local copy in the same turn.
+    let Ok(_) = engine.add_root::<HandoverDriver>(&2, HandoverStep::MeasureHeld) else {
+        panic!("the measure driver begins");
+    };
+    settle(&mut engine);
+    engine.bring();
+    settle(&mut engine);
+
+    assert_eq!(lines(&engine, handover), ["1 measured 17"]);
+}
+
+#[test]
+fn a_guest_closing_turn_sending_its_last_held_blob_delivers_it() -> Result<(), Unheard> {
+    // Catches `Guest::end` calling `take_pins` and evicting blobs dropped with `self` before replaying sends made
+    // during `end(self, turn)`.
+    let Some(parts) = NonZeroUsize::new(1) else {
+        panic!("one is not zero");
+    };
+    let (mut engine, code) = with_echo(Engine::new(parts, 1024, 0, 1 << 21, 0));
+    let Ok(_) = engine.add_root::<BookCatcher>(&(), Volley { pings: 0 }) else {
+        panic!("the book catcher begins");
+    };
+    let payload = b"closing-turn-blob".to_vec();
+    let Ok(book) = engine.put_blob(payload.clone()) else {
+        panic!("the book is put");
+    };
+    let tell = ActorPath::from_root(&PathSegment::new(BookCatcher::NAME, &()));
+    let Ok(_) = engine.add_root_from::<echo::Bequeather>(&code, &(), &echo::Shelf { book, tell }) else {
+        panic!("the bequeather begins");
+    };
+    let mut harness = Harness::bare(engine)?;
+    let bequeather_ref = harness.root::<echo::Bequeather>();
+    let catcher_ref = harness.root::<BookCatcher>();
+    harness.settle();
+
+    harness.tell(bequeather_ref, &echo::Shut)?;
+    harness.settle();
+    assert_eq!(harness.state(catcher_ref)?.received, vec![payload]);
+
+    Ok(())
+}

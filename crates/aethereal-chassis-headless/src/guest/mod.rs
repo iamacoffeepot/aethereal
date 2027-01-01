@@ -412,7 +412,7 @@ impl Guests for Runtime {
         let lent = (&holdings, &[][..], stood);
         let mut answering = Answering::of(reads, instances, &running, &mut given, lent, defers, me);
         let began = held.begin(of, me, &handed, &mut answering);
-        let began = began.and_then(|began| held.take_pins(&began.1, &mut holdings, &given).map(|()| began));
+        let began = began.and_then(|began| held.take_pins(&began.1, &mut holdings, &mut given).map(|()| began));
         let began = began.and_then(|began| held.take_holders(&began.1, &[me]).map(|()| began));
         held.holdings = holdings;
         // A child seated in another part than the one it began in is taken out, to be taken into its own part's

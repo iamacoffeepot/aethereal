@@ -211,10 +211,7 @@ impl Runs for Guest {
             lending((store, *memory), &mut answering, |store| turns.call(store, (handle, items, len, sent)))
         });
         let wrote = called.and_then(|out| held.out_head(out));
-        // The references a child taken out of the instance in the call holds go with it, so their pins are offered
-        // to its turn before the call's own changes, which drop the instance's references to them, are taken in.
         let given = &mut self.given;
-        let wrote = wrote.and_then(|wrote| held.offer_taken_out(&wrote, &holdings, given).map(|()| wrote));
         let wrote = wrote.and_then(|wrote| held.take_pins(&wrote, &mut holdings, given).map(|()| wrote));
         let wrote = wrote.and_then(|wrote| held.take_holders(&wrote, &[]).map(|()| wrote));
         held.holdings = holdings;
@@ -324,7 +321,7 @@ impl Runs for Guest {
         let (lent, spawner) = ((&holdings, &[][..], StoodUp::NONE), &mut NoDefers);
         let mut answering = Answering::of(reads, instances, &self.running, &mut given, lent, spawner, self.me);
         let wrote = held.end(handle, why, &mut answering);
-        let wrote = wrote.and_then(|wrote| held.take_pins(&wrote, &mut holdings, &given).map(|()| wrote));
+        let wrote = wrote.and_then(|wrote| held.take_pins(&wrote, &mut holdings, &mut given).map(|()| wrote));
         let wrote = wrote.and_then(|wrote| held.take_holders(&wrote, &[]).map(|()| wrote));
         held.holdings = holdings;
         held.actors.retain(|actor| *actor != self.me);

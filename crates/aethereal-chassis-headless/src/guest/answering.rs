@@ -67,7 +67,8 @@ pub(super) struct Given {
     pub(super) seats: Vec<SeatNumber>,
     pub(super) births: VecDeque<(u32, Foreign)>,
     /// The pins on the blobs offered to the call's instance, which it may take references to though it holds none:
-    /// what the items handed in, a config, a state taken in, or a put refer to (ADR-0014).
+    /// what the items handed in, a config, a state taken in, or a put refer to, plus pins the call released from the
+    /// instance's holdings that stay alive until the call's turns finish replaying (ADR-0014).
     pub(super) offered: Vec<Bytes>,
     /// The tickets of the resources the host handed to children of other code in their configs as it began them,
     /// before the call's claims of them are held to: what the guest claims of them is already done (ADR-0010).
