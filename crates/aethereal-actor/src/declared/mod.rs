@@ -280,6 +280,8 @@ pub struct Declared {
     /// Where an actor of it runs its turns: inside the steps, or apart from them, with the most each may take
     /// (ADR-0072).
     running: Running,
+    /// Whether this actor type opts into replaceable mode (`#[actor(parent = P, replaceable)]`) (ADR-0076).
+    replaceable: bool,
 }
 
 /// Where a type's actors run their turns (ADR-0072).
@@ -351,6 +353,7 @@ impl Declared {
             handlers: Slice::Static(handlers),
             takes,
             running,
+            replaceable: false,
         }
     }
 
@@ -384,7 +387,22 @@ impl Declared {
             handlers: Slice::Owned(handlers),
             takes: Casts::ListedByGuest,
             running: Running::InSteps,
+            replaceable: false,
         }
+    }
+
+    /// The same declaration, with whether it opts into replaceable mode (ADR-0076).
+    #[must_use]
+    pub const fn replaceable(mut self, replaceable: bool) -> Self {
+        self.replaceable = replaceable;
+
+        self
+    }
+
+    /// Whether this actor type opts into replaceable mode (`#[actor(parent = P, replaceable)]`) (ADR-0076).
+    #[must_use]
+    pub const fn is_replaceable(&self) -> bool {
+        self.replaceable
     }
 
     /// The same declaration, run as `blocking` says: apart from the steps, each turn ended past `deadline_nanos` when
@@ -452,6 +470,7 @@ impl Declared {
             handlers: Slice::Static(&[]),
             takes,
             running,
+            replaceable: false,
         }
     }
 
@@ -755,12 +774,12 @@ impl Declared {
     /// (ADR-0022, ADR-0059). A path with a key is a place actors fill and empty as the program runs, and is not checked.
     pub fn missing(
         &self,
-        check: impl Fn(&ActorPath, KindKey, &[Relying]) -> Result<(), Unreached>,
+        check: impl Fn(&ActorPath, KindKey, &[Relying], bool) -> Result<(), Unreached>,
     ) -> Option<(&TypeSegment, Unreached)> {
         self.depends.iter().find_map(|segment| {
             let path = segment.singletons()?;
 
-            check(&path, segment.key, segment.relying()).err().map(|why| (segment, why))
+            check(&path, segment.key, segment.relying(), segment.replaceable).err().map(|why| (segment, why))
         })
     }
 
@@ -789,6 +808,7 @@ impl PartialEq for Declared {
             handlers,
             takes,
             running,
+            replaceable,
         } = self;
         let takes_every = *takes == Casts::Every;
         let other_takes_every = other.takes == Casts::Every;
@@ -804,6 +824,7 @@ impl PartialEq for Declared {
             && *handlers == other.handlers
             && takes_every == other_takes_every
             && *running == other.running
+            && *replaceable == other.replaceable
     }
 }
 
@@ -827,6 +848,7 @@ impl<A: Actor> Of<A> {
         <A::Handles as HandledList<A>>::HANDLERS,
     )
     .running(<A::Mode as TurnMode>::BLOCKING, A::DEADLINE_NANOS)
+    .replaceable(A::REPLACEABLE)
     .checked();
 
     const REF: &'static DeclaredRef = &DeclaredRef::from_static(Self::DECLARED);

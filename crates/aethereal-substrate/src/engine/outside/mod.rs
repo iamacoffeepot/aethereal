@@ -370,7 +370,8 @@ impl Engine {
         let declared = &DECLARED;
         self.recording = true;
         self.add_root_made(&segment, Code::Linked(declared), Vec::new(), |_, _, _, _, _, _| Ok(Box::new(taking)))?;
-        let seated = table::reach(&self.table, &ActorPath::from_root(&segment), declared.key());
+        let root_path = ActorPath::from_root(&segment);
+        let seated = table::reach(&self.table, self.table.resolve_concrete(&root_path), &root_path, declared.key());
 
         Ok((seated, arrivals))
     }

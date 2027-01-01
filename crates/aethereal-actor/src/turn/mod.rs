@@ -867,7 +867,7 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     #[must_use]
     pub fn child<C: ChildOf>(&self, parent: impl ParentOf<C>, key: &C::Key) -> Option<ActorRef<C>> {
         let segment = PathSegment::new(C::NAME, key);
-        let found = self.seat.found_child(parent.seated().id, &segment, C::KEY)?;
+        let found = self.seat.found_child(parent.seated().id, &segment, C::KEY, C::REPLACEABLE)?;
 
         Some(ActorRef::new(found))
     }

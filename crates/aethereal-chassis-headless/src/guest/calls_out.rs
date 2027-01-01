@@ -142,6 +142,68 @@ pub(super) fn reads_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
             Ok(1)
         },
     )?;
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_resolve_binding",
+        |mut caller: Caller<'_, Lending>, at: u32, len: u32, seated: u32| {
+            let path = guest_bytes(&mut caller, Span { at, len });
+            let path = path.and_then(|path| from_bytes::<ActorPath>(&path, &mut Budget::new(1 << 16)).ok());
+            let resolved =
+                answer(&mut caller, |answering| path.and_then(|path| answering.table.resolve_binding(&path)))?;
+            let Some(resolved) = resolved else {
+                return Ok(0);
+            };
+            write_seated(&mut caller, resolved, seated)?;
+
+            Ok(1)
+        },
+    )?;
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_reach_binding",
+        |mut caller: Caller<'_, Lending>, at: u32, len: u32, key: u64, seated: u32| {
+            let path = guest_bytes(&mut caller, Span { at, len });
+            let path = path.and_then(|path| from_bytes::<ActorPath>(&path, &mut Budget::new(1 << 16)).ok());
+            let key = from_bytes::<KindKey>(&key.to_le_bytes(), &mut Budget::new(8)).ok();
+            let reached = answer(&mut caller, |answering| {
+                let (Some(path), Some(key)) = (path, key) else {
+                    return Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE };
+                };
+
+                answering.table.reach_binding(&path, key)
+            })?;
+            write_seated(&mut caller, reached, seated)
+        },
+    )?;
+    linker.func_wrap(
+        "aethereal",
+        "aethereal_reach_child_binding",
+        |mut caller: Caller<'_, Lending>, parent: u64, at: u32, len: u32, key: u64, seated: u32| {
+            let naming = guest_bytes(&mut caller, Span { at, len });
+            let naming = naming.and_then(|naming| from_bytes::<Naming>(&naming, &mut Budget::new(1 << 10)).ok());
+            let key = from_bytes::<KindKey>(&key.to_le_bytes(), &mut Budget::new(8)).ok();
+            let found = answer(&mut caller, |answering| {
+                let (Some(naming), Some(key)) = (naming, key) else {
+                    return None;
+                };
+                answering.table.reach_child_binding(ActorId::new(parent), &naming.segment(), key)
+            })?;
+            let Some(found) = found else {
+                return Ok(0);
+            };
+            write_seated(&mut caller, found, seated)?;
+
+            Ok(1)
+        },
+    )?;
+    linker.func_wrap("aethereal", "aethereal_child_binding", |mut caller: Caller<'_, Lending>, slot: u64| {
+        answer(&mut caller, |answering| {
+            answering.table.child_binding(ActorId::new(slot)).map_or(u64::MAX, ActorId::bits)
+        })
+    })?;
+    linker.func_wrap("aethereal", "aethereal_next_generation", |mut caller: Caller<'_, Lending>, slot: u64| {
+        answer(&mut caller, |answering| answering.table.next_generation(ActorId::new(slot)))
+    })?;
     linker.func_wrap("aethereal", "aethereal_is_live", |mut caller: Caller<'_, Lending>, id: u64| {
         answer(&mut caller, |answering| u32::from(answering.table.is_live(ActorId::new(id))))
     })?;

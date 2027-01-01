@@ -9,6 +9,41 @@ use std::collections::VecDeque;
 /// done, the children stood up, and its runs (ADR-0013).
 ///
 /// A worker keeps one for every part it runs, emptied as each part begins, so nothing in it is allocated again.
+/// A logical slot binding overlay recorded within a step or fused run (ADR-0076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingChange {
+    /// The logical slot was bound to this concrete target actor.
+    Bound(ActorId),
+    /// The logical slot was explicitly unbound.
+    Unbound,
+}
+
+/// Rare in-step logical slot binding and generation overlays for a part (ADR-0076).
+#[derive(Default)]
+pub(crate) struct FusedBindings {
+    /// Logical slot bindings created or cleared in earlier turns of this step in this part.
+    pub(crate) bound: ByActor<BindingChange>,
+    /// Monotonic generation counters advanced in earlier turns of this step in this part.
+    pub(crate) generations: ByActor<u64>,
+    /// Per-run `(run_index, slot_id, change)` overlays recorded during fused runs in this part.
+    run_bound: Vec<(usize, ActorId, BindingChange)>,
+}
+
+impl FusedBindings {
+    /// Empties all overlays, keeping their storage for reuse across steps.
+    fn clear(&mut self) {
+        if !self.bound.is_empty() {
+            self.bound.clear();
+        }
+        if !self.generations.is_empty() {
+            self.generations.clear();
+        }
+        if !self.run_bound.is_empty() {
+            self.run_bound.clear();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Fusing {
     /// The hops the part may still run in this step.
@@ -23,6 +58,9 @@ pub(super) struct Fusing {
     /// The paths and seats of the children stood up in the part in the step, and what their types declare, under
     /// their ids.
     pub(crate) stood: ByActor<(ActorPath, SeatNumber, DeclaredRef)>,
+    /// Rare in-step logical slot binding and generation overlays, boxed out of line so non-replaceable parts pay
+    /// only a null-pointer check (ADR-0076).
+    pub(crate) bindings: Option<Box<FusedBindings>>,
     /// The spawns and endings of each run the part has begun in the step, by the order it began them. Only the first
     /// `began` are this step's: the rest are kept for their room.
     runs: Vec<Run>,
@@ -159,6 +197,9 @@ impl Fusing {
         self.bytes.clear();
         self.actors.clear();
         self.stood.clear();
+        if let Some(bindings) = &mut self.bindings {
+            bindings.clear();
+        }
         for run in &mut self.runs[..self.began] {
             run.stood.clear();
             run.ended.clear();
@@ -252,6 +293,66 @@ impl Fusing {
     /// Each actor that ran in the part in the step, and what it did.
     pub(super) fn kept(&self) -> impl Iterator<Item = (Seated, Stepped)> + '_ {
         self.actors.iter().map(|(bits, (seat, stepped))| (Seated { id: ActorId::new(*bits), seat: *seat }, *stepped))
+    }
+}
+
+impl Fusing {
+    /// Whether any logical slot binding overlays are recorded in this step.
+    pub(crate) fn has_bindings(&self) -> bool {
+        self.bindings.as_ref().is_some_and(|bindings| !bindings.bound.is_empty())
+    }
+
+    /// Records a logical slot bind or unbind made in this step, and in `run` when inside a fused run (ADR-0076).
+    pub(super) fn record_bind(&mut self, slot: ActorId, change: BindingChange, run: Option<usize>) {
+        let bindings = self.bindings.get_or_insert_with(|| Box::new(FusedBindings::default()));
+        bindings.bound.insert(slot.bits(), change);
+        if let Some(run_index) = run {
+            bindings.run_bound.push((run_index, slot, change));
+        }
+    }
+
+    /// Records an advanced generation counter for `slot` in this step (ADR-0076).
+    pub(super) fn record_generation(&mut self, slot: ActorId, next_gen: u64) {
+        let bindings = self.bindings.get_or_insert_with(|| Box::new(FusedBindings::default()));
+        let entry = bindings.generations.entry(slot.bits()).or_insert(0);
+        if next_gen > *entry {
+            *entry = next_gen;
+        }
+    }
+
+    /// The step-level logical slot binding overlay for `slot`, when present.
+    pub(crate) fn bound(&self, slot: ActorId) -> Option<BindingChange> {
+        let bindings = self.bindings.as_deref()?;
+        if bindings.bound.is_empty() {
+            return None;
+        }
+
+        bindings.bound.get(&slot.bits()).copied()
+    }
+
+    /// The latest binding overlay recorded for `slot` in fused run `run`, or `None` when untouched.
+    pub(crate) fn run_binding(&self, run: usize, slot: ActorId) -> Option<BindingChange> {
+        let bindings = self.bindings.as_deref()?;
+        if bindings.run_bound.is_empty() {
+            return None;
+        }
+
+        bindings
+            .run_bound
+            .iter()
+            .rev()
+            .find(|(idx, bound_slot, _)| *idx == run && *bound_slot == slot)
+            .map(|(_, _, change)| *change)
+    }
+
+    /// The highest generation counter recorded for `slot` in earlier turns of this step, when present.
+    pub(crate) fn generation(&self, slot: ActorId) -> Option<u64> {
+        let bindings = self.bindings.as_deref()?;
+        if bindings.generations.is_empty() {
+            return None;
+        }
+
+        bindings.generations.get(&slot.bits()).copied()
     }
 }
 

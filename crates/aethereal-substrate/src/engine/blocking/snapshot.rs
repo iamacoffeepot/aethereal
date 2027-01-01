@@ -16,6 +16,7 @@ pub struct Snapshot {
     now: Time,
     wall_time: WallTime,
     known: Vec<Known>,
+    bindings: Vec<(ActorId, ActorId)>,
     blobs: Vec<Shared>,
 }
 
@@ -42,13 +43,22 @@ impl Snapshot {
         source: Seated,
         pins: impl FnOnce(&mut dyn FnMut(&Bytes)),
     ) -> Self {
-        let mut snapshot =
-            Self { now: table.now(), wall_time: table.wall_time(), known: Vec::new(), blobs: Vec::new() };
+        let mut snapshot = Self {
+            now: table.now(),
+            wall_time: table.wall_time(),
+            known: Vec::new(),
+            bindings: Vec::new(),
+            blobs: Vec::new(),
+        };
         for chain in declared.depends() {
             let mut segment = Some(chain);
             while let Some(on) = segment {
                 if let Some(path) = on.singletons() {
-                    snapshot.know_path(table, path);
+                    if on.replaceable {
+                        snapshot.know_binding(table, path);
+                    } else {
+                        snapshot.know_path(table, path);
+                    }
                 }
                 segment = on.beneath.as_segment();
             }
@@ -85,6 +95,23 @@ impl Snapshot {
         if let Some((seated, declared)) = found {
             self.know(Known { path, seated, declared });
         }
+    }
+
+    /// Knows the concrete live actor bound to logical slot `path`, as `table` finds it (ADR-0076).
+    fn know_binding(&mut self, table: &dyn Table, path: ActorPath) {
+        let Some(seated) = table.resolve_binding(&path) else {
+            return;
+        };
+        let slot_id = path_id(&path);
+        if !self.bindings.iter().any(|(slot, _)| *slot == slot_id) {
+            self.bindings.push((slot_id, seated.id));
+        }
+        self.know_seated(table, seated);
+    }
+
+    /// The concrete target id bound to `slot_id`, when snapshotted.
+    fn bound_target(&self, slot_id: ActorId) -> Option<ActorId> {
+        self.bindings.iter().find(|(slot, _)| *slot == slot_id).map(|(_, target)| *target)
     }
 
     /// Knows `known`, once.
@@ -127,7 +154,9 @@ impl Snapshot {
 
 impl Table for Snapshot {
     fn resolve(&self, path: &ActorPath) -> Option<Seated> {
-        self.known.iter().find(|known| known.path == *path).map(|known| known.seated)
+        let concrete = self.known.iter().find(|known| known.path == *path).map(|known| known.seated);
+
+        concrete.or_else(|| self.resolve_binding(path))
     }
 
     fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
@@ -141,6 +170,30 @@ impl Table for Snapshot {
         let id = child_id(parent, segment);
 
         self.by_id(id).filter(|known| known.declared.key() == key).map(|known| known.seated)
+    }
+
+    fn resolve_binding(&self, path: &ActorPath) -> Option<Seated> {
+        let target = self.bound_target(path_id(path))?;
+
+        self.by_id(target).map(|known| known.seated)
+    }
+
+    fn reach_binding(&self, path: &ActorPath, key: KindKey) -> Seated {
+        let slot_id = path_id(path);
+        let found =
+            self.bound_target(slot_id).and_then(|target| self.by_id(target)).filter(|k| k.declared.key() == key);
+
+        found.map_or(Seated { id: slot_id, seat: SeatNumber::NOWHERE }, |known| known.seated)
+    }
+
+    fn reach_child_binding(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
+        let target = self.bound_target(child_id(parent, segment))?;
+
+        self.by_id(target).filter(|known| known.declared.key() == key).map(|known| known.seated)
+    }
+
+    fn child_binding(&self, slot: ActorId) -> Option<ActorId> {
+        self.bound_target(slot)
     }
 
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId {

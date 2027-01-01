@@ -102,7 +102,7 @@ impl Reading<'_> {
                             carried,
                             pins: &pins,
                         };
-                        let table = self.since(&lists.fusing.stood, Sees::Step);
+                        let table = self.since(&lists.fusing, Sees::Step);
                         let (seats, puts, _, gifts) = asked.lent_gifts();
                         let holds = Holds { keeping: &mut *keeping, gifts };
                         let reads = Reads {
@@ -120,7 +120,7 @@ impl Reading<'_> {
                     let sent_at_turn_start = stepped.sent;
                     let (recorded, duration_nanos) =
                         tally.measure(CostKey { actor: kind, item: item_kind(handed) }, clock, || {
-                            let table = self.since(&lists.fusing.stood, Sees::Step);
+                            let table = self.since(&lists.fusing, Sees::Step);
                             asked.next_turn();
                             let source = handed.source();
                             let tie = handed.tie();

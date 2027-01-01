@@ -582,6 +582,7 @@ pub fn refusal(refused: &Refused) -> u64 {
     match refused {
         Refused::KeyTaken => 1,
         Refused::TooDeep => 2,
+        Refused::KeyTooLong => 16,
         Refused::Began(fault) => 3 | u64::try_from(fault_len(fault)).unwrap_or(0) << 32,
         Refused::NoRoom => 4,
         Refused::NotMade => 5,
@@ -618,6 +619,7 @@ pub fn refused(answer: u64, fault: impl FnOnce(usize) -> Option<Fault>) -> Resul
         0 => return Ok(()),
         1 => Refused::KeyTaken,
         2 => Refused::TooDeep,
+        16 => Refused::KeyTooLong,
         3 => {
             let len = usize::try_from(answer >> 32).unwrap_or(0);
             fault(len).map_or(Refused::NotMade, Refused::Began)
@@ -1344,7 +1346,7 @@ pub fn guest_abi_hash(section: Option<&[u8]>) -> Option<u64> {
 /// The FNV-1a hash of the bytes each record, and each code that crosses as a number, is written in, for the samples the
 /// tests below hold: what no list of names says, where each field lies and which number each case takes. A test holds
 /// it to what is written, so a field that moves within a record changes [`GUEST_ABI_HASH`] too.
-const ENCODED: u64 = 0x21c2_e688_80c2_2d8a;
+const ENCODED: u64 = 0x45bd_9ab6_7a59_959a;
 
 /// All that [`GUEST_ABI_HASH`] is made from.
 #[derive(Clone, Copy)]
@@ -1511,6 +1513,7 @@ const ABI: Abi<'static> = Abi {
         cases!(Refused {
             KeyTaken,
             TooDeep,
+            KeyTooLong,
             Began,
             NoRoom,
             NotMade,
@@ -1710,6 +1713,7 @@ mod tests {
         let refusals = [
             Refused::KeyTaken,
             Refused::TooDeep,
+            Refused::KeyTooLong,
             Refused::Began(fault),
             Refused::NoRoom,
             Refused::NotMade,

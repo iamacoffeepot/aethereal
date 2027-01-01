@@ -40,7 +40,7 @@ impl Reading<'_> {
                 let why = why(how);
                 let (path, above, keeps) = (&sitting.path, &sitting.above, keeping.keeps());
                 // A closing turn reads the step as any turn of it does: its blobs and its time.
-                let table = self.since(&lists.fusing.stood, Sees::Step);
+                let table = self.since(&lists.fusing, Sees::Step);
                 let closing = Closing::new(me, path, above, &table, asked, instances, keeps, sent, why);
                 let mut ended = actor.end(closing);
                 // Most closing turns answer nothing they held.

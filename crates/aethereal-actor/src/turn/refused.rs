@@ -14,6 +14,8 @@ pub enum Refused {
     KeyTaken,
     /// The child would stand deeper than [`ActorPath::MAX_DEPTH`] segments.
     TooDeep,
+    /// A replaceable child's concrete generation key (`<key>.<generation>`) exceeds `KeyName`'s 64-byte limit (ADR-0076).
+    KeyTooLong,
     /// The child's `begin` returned this fault. The child was never live, and its key is still free.
     Began(Fault),
     /// The blob's bytes would take the turn's worker past its share of the budget for blobs in this step.
@@ -70,6 +72,7 @@ impl fmt::Display for Refused {
         match self {
             Self::KeyTaken => write!(f, "spawn: the kind and key have been used beneath this actor"),
             Self::TooDeep => write!(f, "spawn: a child would stand deeper than {} segments", ActorPath::MAX_DEPTH),
+            Self::KeyTooLong => write!(f, "spawn: a replaceable child's generation key exceeds 64 bytes"),
             Self::Began(_) => write!(f, "spawn: the child's begin returned a fault"),
             Self::NoRoom => write!(f, "put: the blob would take its worker past its share of the budget for blobs"),
             Self::NotMade => write!(f, "spawn or publish: the blob makes no actor of that type"),

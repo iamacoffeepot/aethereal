@@ -3,6 +3,7 @@
 mod blocking;
 mod moving;
 mod peer;
+mod replaceable;
 mod scribe;
 
 pub use blocking::{
@@ -15,6 +16,10 @@ pub use moving::{
     Reframer, Report, Score, Scores, Scout, Scouting, Stubborn, Tallier, Tallies, Tally, Tocker, Unasker,
 };
 pub use peer::{Inquire, Inquiring, Peer, Rely};
+pub use replaceable::{
+    CapturePhoenix, Phoenix, PhoenixClient, PhoenixEmpty, PhoenixHost, PhoenixReply, PhoenixSpawned, PhoenixStatus,
+    ProbeCaptured, ProbePhoenix, SpawnPhoenix, SpawnPhoenixFrom,
+};
 pub use scribe::{Recite, Scribble, Scribbled, Scribe, ScribeConfig};
 
 use aethereal_actor::{
@@ -729,6 +734,7 @@ const fn refused(refused: &Refused) -> u64 {
     match refused {
         Refused::KeyTaken => 1,
         Refused::TooDeep => 2,
+        Refused::KeyTooLong => 16,
         Refused::Began(_) => 3,
         Refused::NoRoom => 4,
         Refused::NotMade => 5,
@@ -2445,6 +2451,9 @@ moves_when_asked!(
     Dispatcher,
     Messenger,
     Scribe,
+    Phoenix,
+    PhoenixHost,
+    PhoenixClient,
 );
 
 // Every build but the peer's makes the echo's guests; the peer's makes the peer alone.
@@ -2522,7 +2531,10 @@ aethereal_actor::guest!(
     Hasty,
     Turncoat,
     Vault,
-    Warden
+    Warden,
+    Phoenix,
+    PhoenixHost,
+    PhoenixClient
 );
 
 #[cfg(echo_peer)]

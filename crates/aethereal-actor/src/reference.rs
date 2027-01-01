@@ -560,7 +560,11 @@ impl<Me, L: ChildOf + PathTo> Reachable<Me> for Path<L> {
     type At = Seated;
 
     fn at(self, from: &Vantage<'_, '_>) -> Seated {
-        from.table().reach(self.names(), L::KEY)
+        if L::REPLACEABLE {
+            from.table().reach_binding(self.names(), L::KEY)
+        } else {
+            from.table().reach(self.names(), L::KEY)
+        }
     }
 }
 
@@ -570,7 +574,11 @@ impl<Me, L: ChildOf + PathTo, P: Listed> Reachable<Me> for ProtocolPath<L, P> {
     type At = Seated;
 
     fn at(self, from: &Vantage<'_, '_>) -> Seated {
-        from.table().reach(self.names(), L::KEY)
+        if L::REPLACEABLE {
+            from.table().reach_binding(self.names(), L::KEY)
+        } else {
+            from.table().reach(self.names(), L::KEY)
+        }
     }
 }
 
@@ -591,7 +599,7 @@ where
     type Found = ActorRef<L>;
 
     fn find(&self, from: &Vantage<'_, '_>) -> Option<ActorRef<L>> {
-        from.found(self.names(), L::KEY, L::RELYING).map(ActorRef::new)
+        from.found(self.names(), L::KEY, L::RELYING, L::REPLACEABLE).map(ActorRef::new)
     }
 }
 
@@ -602,7 +610,7 @@ where
     type Found = ProtocolRef<P>;
 
     fn find(&self, from: &Vantage<'_, '_>) -> Option<ProtocolRef<P>> {
-        from.found(self.names(), L::KEY, P::RELYING).map(ProtocolRef::new)
+        from.found(self.names(), L::KEY, P::RELYING, L::REPLACEABLE).map(ProtocolRef::new)
     }
 }
 
@@ -661,13 +669,25 @@ impl<P> Watchable for ProtocolRef<P> {
 
 impl<L: ChildOf + PathTo> Watchable for Path<L> {
     fn watched(self, table: &dyn Table) -> ErasedActorRef {
-        ErasedActorRef::new(table.reach(self.names(), L::KEY))
+        let reached = if L::REPLACEABLE {
+            table.reach_binding(self.names(), L::KEY)
+        } else {
+            table.reach(self.names(), L::KEY)
+        };
+
+        ErasedActorRef::new(reached)
     }
 }
 
 impl<L: ChildOf + PathTo, P: Listed> Watchable for ProtocolPath<L, P> {
     fn watched(self, table: &dyn Table) -> ErasedActorRef {
-        ErasedActorRef::new(table.reach(self.names(), L::KEY))
+        let reached = if L::REPLACEABLE {
+            table.reach_binding(self.names(), L::KEY)
+        } else {
+            table.reach(self.names(), L::KEY)
+        };
+
+        ErasedActorRef::new(reached)
     }
 }
 

@@ -94,6 +94,11 @@ pub trait ActorKey: sealed::Sealed {
 
     /// The key's name, or none for a singleton, which has no key.
     fn name(&self) -> Option<KeyName>;
+
+    /// Reads back the key from an optional name: `None` for a singleton, `Some(name)` for a typed key (ADR-0076).
+    fn from_optional_name(name: Option<&KeyName>) -> Option<Self>
+    where
+        Self: Sized;
 }
 
 /// Whether an actor type has one actor, at its name alone, or many, each at its name and a key (ADR-0008).
@@ -116,6 +121,10 @@ impl ActorKey for () {
     fn name(&self) -> Option<KeyName> {
         None
     }
+
+    fn from_optional_name(name: Option<&KeyName>) -> Option<Self> {
+        name.is_none().then_some(())
+    }
 }
 
 impl<K: TypedKey> ActorKey for K {
@@ -124,6 +133,10 @@ impl<K: TypedKey> ActorKey for K {
 
     fn name(&self) -> Option<KeyName> {
         Some(self.to_name())
+    }
+
+    fn from_optional_name(name: Option<&KeyName>) -> Option<Self> {
+        name.and_then(Self::from_name)
     }
 }
 

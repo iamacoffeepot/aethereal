@@ -57,6 +57,7 @@ use core::marker::PhantomData;
 /// # impl aethereal_actor::ChildOf for Pointer {
 /// #     type Key = ();
 /// #     type Parent = aethereal_actor::Top;
+/// #     type Life = aethereal_actor::Permanent;
 /// # }
 /// #
 /// impl Actor for Pointer {

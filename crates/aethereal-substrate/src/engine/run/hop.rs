@@ -3,13 +3,15 @@
 use super::super::ask::{self, Answering};
 use super::super::batch;
 use super::super::costs::{CostKey, ItemKind, Tally};
-use super::super::fuse::{Hand, Hop, Stepped};
+use super::super::fuse::Fusing;
+use super::super::fuse::{BindingChange, Hand, Hop, Stepped};
 #[cfg(any(test, feature = "harness"))]
 use super::super::outside;
 use super::super::route::{Lists, Ran, Seen, senders};
 use super::super::since::Sees;
 use super::super::{Holding, Reading, Room, Seating};
 use super::{Origin, hand, is_send_by, send_into, tied};
+use crate::child_id;
 use crate::flight::{TurnItem, TurnRecord};
 use crate::{Clock, Context, lives};
 use aethereal_actor::{Asked, Chain, Holds, Mail, Mailed, PinSource, Preparing, Reads, Seated, SenderType, Turning};
@@ -50,7 +52,7 @@ impl Reading<'_> {
             return;
         };
         let (keeping, waiting, debts) = (&mut held.keeping, &mut held.waiting, &mut held.debts);
-        let table = self.since(&lists.fusing.stood, Sees::Run(lists.fusing.run(hop.run)));
+        let table = self.since(&lists.fusing, Sees::Run(hop.run));
         if seat.prepares {
             let (seats, puts, arena, gifts) = asked.lent_gifts();
             let holds = Holds { keeping: &mut *keeping, gifts };
@@ -65,7 +67,7 @@ impl Reading<'_> {
         let (ran_hop, duration_nanos) = tally.measure(key, clock, || {
             asked.next_turn();
             let handled = {
-                let table = self.since(&lists.fusing.stood, Sees::Run(lists.fusing.run(hop.run)));
+                let table = self.since(&lists.fusing, Sees::Run(hop.run));
                 let bytes = lists.fusing.bytes(hop);
                 let answering = waiting.answering(hop.tie);
                 // An answer to nothing it waits on runs no turn.
@@ -244,6 +246,9 @@ impl Reading<'_> {
             }
         }
 
+        if asked.has_binding_changes() {
+            record_binding_changes(asked, run, &mut lists.fusing);
+        }
         if let Some(run) = run
             && !ran.stood.is_empty()
         {
@@ -267,6 +272,29 @@ impl Reading<'_> {
             if let Some(run) = run {
                 lists.fusing.run_mut(run).end(me.id);
             }
+        }
+    }
+}
+
+/// Records rare in-step logical slot bindings and generation counters into `fusing` out of line from `Self::finish`
+/// (ADR-0076).
+#[cold]
+#[inline(never)]
+fn record_binding_changes(asked: &Asked, run: Option<usize>, fusing: &mut Fusing) {
+    for (slot_id, next_gen) in asked.advanced_generations() {
+        fusing.record_generation(slot_id, next_gen);
+    }
+    for effect in asked.effects() {
+        match effect.what() {
+            aethereal_actor::What::Bind { slot, target } => {
+                let slot_id = child_id(effect.by(), slot);
+                fusing.record_bind(slot_id, BindingChange::Bound(*target), run);
+            }
+            aethereal_actor::What::Unbind { slot } => {
+                let slot_id = child_id(effect.by(), slot);
+                fusing.record_bind(slot_id, BindingChange::Unbound, run);
+            }
+            _ => {}
         }
     }
 }

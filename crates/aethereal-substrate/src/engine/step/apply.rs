@@ -63,6 +63,7 @@ impl Engine {
         }
         touched.clear();
         self.spare.touched = touched;
+        self.table.apply_bindings(&mut self.bindings);
         self.hand_on(forward);
         self.apply_terminations();
         self.flight.finish_step(self.step, self.now, &self.table);
@@ -165,6 +166,7 @@ impl Engine {
             self.spare.folds.push(piles);
         }
 
+        self.table.apply_bindings(&mut self.bindings);
         self.hand_on(forward);
         self.apply_terminations();
         self.flight.finish_step(self.step, self.now, &self.table);

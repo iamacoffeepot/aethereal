@@ -356,7 +356,7 @@ fn a_child_this_turn_stood_up_is_found_beneath_its_actor_and_no_other() {
     assert_eq!(turn.child::<Leaf>(me, &0), Some(leaf));
     assert_eq!(turn.child::<Leaf>(me, &1), None, "no leaf stands at that key");
     assert_eq!(turn.child::<Leaf>(other, &0), None, "the leaf stands beneath this actor");
-    assert_eq!(turn.seat.found_child(ME.id, &PathSegment::new(Leaf::NAME, &0u64), Poke::KEY), None);
+    assert_eq!(turn.seat.found_child(ME.id, &PathSegment::new(Leaf::NAME, &0u64), Poke::KEY, false), None);
 }
 
 #[test]

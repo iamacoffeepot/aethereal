@@ -4,6 +4,38 @@ use crate::declared::{At, ByName, Each, Many, One, Pick, Through, TypeList};
 use crate::{ActorRef, ErasedActorRef, Follow, Here, Relying, Seated, Skip};
 use aethereal_data::{ActorKey, Kind, KindId};
 
+/// Marker for an actor type whose instances live permanently at their one-shot concrete path (ADR-0008, ADR-0076).
+pub struct Permanent;
+
+/// Marker for an opt-in replaceable actor type whose concrete lives sit at monotonic
+/// [`Generation`](aethereal_data::Generation) paths behind a parent-owned logical binding (ADR-0076).
+pub struct Replaceable;
+
+/// A place that may hold a replaceable child: any [`Placement`] except [`Top`] (ADR-0076).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be the parent of a `replaceable` actor",
+    label = "a replaceable actor needs a parent actor to own its binding",
+    note = "use a non-`Top` parent such as `#[actor(parent = P, replaceable)]` (ADR-0076)"
+)]
+pub trait ReplaceableParent: Placement {}
+
+impl ReplaceableParent for Anywhere {}
+
+impl ReplaceableParent for Recursive {}
+
+impl<T: ChildOf> ReplaceableParent for T {}
+
+/// Admits a child's lifetime mode (`Permanent` or `Replaceable`) beneath `Parent` (ADR-0076).
+#[diagnostic::on_unimplemented(
+    message = "a `replaceable` actor cannot stand beneath `{Parent}`",
+    note = "use a non-`Top` parent such as `#[actor(parent = P, replaceable)]` (ADR-0076)"
+)]
+pub trait ActorLife<Parent> {}
+
+impl<Parent> ActorLife<Parent> for Permanent {}
+
+impl<Parent: ReplaceableParent> ActorLife<Parent> for Replaceable {}
+
 /// Where an actor of this type may stand: beneath an actor of its [`Parent`](Self::Parent) type, or at the top of
 /// the tree as a root when its parent is [`Top`].
 ///
@@ -53,6 +85,11 @@ pub trait ChildOf: Kind + Sized + 'static {
     /// What the type stands beneath: [`Top`], one actor type, [`Recursive`] for the top or its own type, or
     /// [`Anywhere`].
     type Parent: Placement;
+    /// Whether an actor of this type lives once at its concrete path ([`Permanent`]) or may be replaced across
+    /// generations behind a parent-owned logical binding ([`Replaceable`]) (ADR-0076).
+    type Life: ActorLife<Self::Parent>;
+    /// Whether this actor type opts into replaceable mode (`#[actor(parent = P, replaceable)]`) (ADR-0076).
+    const REPLACEABLE: bool = false;
     /// The public message reliances (each `#[tell]` and `#[request]` kind and its answer) that a caller depending on
     /// this concrete actor type freezes into its typed-path dependency (ADR-0022).
     const RELYING: &'static [Relying] = &[];
@@ -486,4 +523,4 @@ impl AtTop for Anywhere {}
 /// ```
 pub trait Root: ChildOf {}
 
-impl<T: ChildOf> Root for T where T::Parent: AtTop {}
+impl<T: ChildOf<Life = Permanent>> Root for T where T::Parent: AtTop {}

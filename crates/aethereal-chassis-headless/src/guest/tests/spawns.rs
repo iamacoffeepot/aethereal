@@ -1178,3 +1178,149 @@ fn parent_terminates_wasm_guest_child_reclaiming_its_blobs_and_notifying_watcher
     assert!(state::<WasmParent>(engine_ref, parent_id).terminated_seen, "parent received Terminated ending");
     assert!(harness.put(vec![0x00; 8192]).is_ok(), "blob pinned by terminated WASM guest is reclaimed");
 }
+
+#[test]
+fn wasm_replaceable_guest_survives_trap_and_close_with_path_routing() -> Result<(), Unheard> {
+    // Catches ABI drift or host replay bugs when a native supervisor spawns a real WASM replaceable guest,
+    // traps its WASM instance, auto-unbinds, respawns at gen 1, closes cleanly, and respawns at gen 2.
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 24, 0));
+    let _ = engine.add_root::<echo::PhoenixHost>(&(), echo::PhoenixEmpty)?;
+    let _ = engine.add_root::<echo::PhoenixClient>(&(), echo::PhoenixEmpty)?;
+    let mut harness = Harness::bare(engine)?;
+    let host = harness.root::<echo::PhoenixHost>();
+    let client = harness.root::<echo::PhoenixClient>();
+
+    // Spawn WASM gen 0 from native supervisor, verify KeyTaken while live, capture ref, and probe via path.
+    let ask0 = harness.ask(host, &echo::SpawnPhoenixFrom { blob: code.clone(), tag: 11 })?;
+    harness.settle();
+    let Answered::Yes(echo::PhoenixSpawned::Spawned { id_bits: gen0_id }) = harness.answer(ask0)? else {
+        panic!("WASM replaceable gen 0 spawns");
+    };
+    let dup = harness.ask(host, &echo::SpawnPhoenixFrom { blob: code.clone(), tag: 12 })?;
+    harness.settle();
+    assert_eq!(harness.answer(dup)?, Answered::Yes(echo::PhoenixSpawned::KeyTaken));
+
+    let cap = harness.ask(client, &echo::CapturePhoenix)?;
+    harness.settle();
+    assert!(matches!(harness.answer(cap)?, Answered::Yes(echo::Pong { n }) if n == gen0_id));
+
+    let probe0 = harness.ask(client, &echo::ProbePhoenix)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe0)?, Answered::Yes(echo::PhoenixStatus::Live { generation: 0, tag: 11 }));
+
+    // Trap WASM gen 0 (panic inside WASM) -> auto-unbind -> child() and path() see None/Ended.
+    let gen0_ref = aethereal_actor::Table::found_binding(
+        aethereal_substrate::harness::Steps::engine(harness.host()).table(),
+        aethereal_actor::path::<echo::Phoenix>(()).names(),
+        echo::Phoenix::KEY,
+    )
+    .expect("gen 0 bound");
+    harness.tell(ActorRef::<echo::Phoenix>::found(gen0_ref), &echo::Crash)?;
+    harness.settle();
+
+    let present_after_trap = harness.ask(host, &echo::Ping { n: 0 })?;
+    harness.settle();
+    assert!(matches!(harness.answer(present_after_trap)?, Answered::Yes(echo::Pong { n: 0 })));
+
+    let probe_dead = harness.ask(client, &echo::ProbePhoenix)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe_dead)?, Answered::Yes(echo::PhoenixStatus::Ended));
+
+    // Respawn WASM gen 1 after trap -> distinct ActorId, path routes to gen 1, stale gen 0 ref stays dead.
+    let ask1 = harness.ask(host, &echo::SpawnPhoenixFrom { blob: code.clone(), tag: 22 })?;
+    harness.settle();
+    let Answered::Yes(echo::PhoenixSpawned::Spawned { id_bits: gen1_id }) = harness.answer(ask1)? else {
+        panic!("WASM replaceable gen 1 spawns after trap");
+    };
+    assert_ne!(gen0_id, gen1_id);
+
+    let probe1 = harness.ask(client, &echo::ProbePhoenix)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe1)?, Answered::Yes(echo::PhoenixStatus::Live { generation: 1, tag: 22 }));
+
+    let probe_stale = harness.ask(client, &echo::ProbeCaptured)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe_stale)?, Answered::Yes(echo::PhoenixStatus::Ended));
+
+    // Clean close of WASM gen 1 -> respawn WASM gen 2.
+    let gen1_ref = aethereal_actor::Table::found_binding(
+        aethereal_substrate::harness::Steps::engine(harness.host()).table(),
+        aethereal_actor::path::<echo::Phoenix>(()).names(),
+        echo::Phoenix::KEY,
+    )
+    .expect("gen 1 bound");
+    harness.tell(ActorRef::<echo::Phoenix>::found(gen1_ref), &echo::Shut)?;
+    harness.settle();
+
+    let ask2 = harness.ask(host, &echo::SpawnPhoenixFrom { blob: code, tag: 33 })?;
+    harness.settle();
+    let Answered::Yes(echo::PhoenixSpawned::Spawned { id_bits: gen2_id }) = harness.answer(ask2)? else {
+        panic!("WASM replaceable gen 2 spawns after clean close");
+    };
+    assert_ne!(gen1_id, gen2_id);
+
+    let probe2 = harness.ask(client, &echo::ProbePhoenix)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe2)?, Answered::Yes(echo::PhoenixStatus::Live { generation: 2, tag: 33 }));
+
+    Ok(())
+}
+
+#[test]
+fn wasm_supervisor_spawns_and_respawns_replaceable_wasm_child_with_wasm_path_client() -> Result<(), Unheard> {
+    // Catches host callout or Hosted::spawn replay bugs when a WASM guest supervisor spawns a replaceable WASM child,
+    // closes it, respawns at gen 1, and a WASM client resolves `path::<Phoenix>(())` across generations.
+    let (mut engine, code) = with_echo(Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 24, 0));
+    let _ = engine.add_root_from::<echo::PhoenixHost>(&code, &(), &echo::PhoenixEmpty)?;
+    let _ = engine.add_root_from::<echo::PhoenixClient>(&code, &(), &echo::PhoenixEmpty)?;
+    let mut harness = Harness::bare(engine)?;
+    let host = harness.root::<echo::PhoenixHost>();
+    let client = harness.root::<echo::PhoenixClient>();
+
+    let ask0 = harness.ask(host, &echo::SpawnPhoenix { tag: 101 })?;
+    harness.settle();
+    let Answered::Yes(echo::PhoenixSpawned::Spawned { id_bits: gen0_id }) = harness.answer(ask0)? else {
+        panic!("WASM parent spawns WASM replaceable gen 0");
+    };
+    let dup = harness.ask(host, &echo::SpawnPhoenix { tag: 102 })?;
+    harness.settle();
+    assert_eq!(harness.answer(dup)?, Answered::Yes(echo::PhoenixSpawned::KeyTaken));
+
+    let cap = harness.ask(client, &echo::CapturePhoenix)?;
+    harness.settle();
+    assert!(matches!(harness.answer(cap)?, Answered::Yes(echo::Pong { n }) if n == gen0_id));
+
+    let probe0 = harness.ask(client, &echo::ProbePhoenix)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe0)?, Answered::Yes(echo::PhoenixStatus::Live { generation: 0, tag: 101 }));
+
+    let gen0_ref = aethereal_actor::Table::found_binding(
+        aethereal_substrate::harness::Steps::engine(harness.host()).table(),
+        aethereal_actor::path::<echo::Phoenix>(()).names(),
+        echo::Phoenix::KEY,
+    )
+    .expect("gen 0 bound");
+    harness.tell(ActorRef::<echo::Phoenix>::found(gen0_ref), &echo::Shut)?;
+    harness.settle();
+
+    let present_after_close = harness.ask(host, &echo::Ping { n: 0 })?;
+    harness.settle();
+    assert!(matches!(harness.answer(present_after_close)?, Answered::Yes(echo::Pong { n: 0 })));
+
+    let ask1 = harness.ask(host, &echo::SpawnPhoenix { tag: 202 })?;
+    harness.settle();
+    let Answered::Yes(echo::PhoenixSpawned::Spawned { id_bits: gen1_id }) = harness.answer(ask1)? else {
+        panic!("WASM parent respawns WASM replaceable gen 1");
+    };
+    assert_ne!(gen0_id, gen1_id);
+
+    let probe1 = harness.ask(client, &echo::ProbePhoenix)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe1)?, Answered::Yes(echo::PhoenixStatus::Live { generation: 1, tag: 202 }));
+
+    let probe_stale = harness.ask(client, &echo::ProbeCaptured)?;
+    harness.settle();
+    assert_eq!(harness.answer(probe_stale)?, Answered::Yes(echo::PhoenixStatus::Ended));
+
+    Ok(())
+}

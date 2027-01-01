@@ -8,6 +8,7 @@ use crate::{
     Unreadable,
 };
 use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment, Plain};
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
@@ -80,6 +81,11 @@ pub enum What {
     /// The asking actor forcibly terminates `child`, a direct live child of it, and its live subtree, without running
     /// their closing turns (ADR-0075). Ignored by the engine unless `child` is a direct live child of the asking actor.
     Terminate { child: ActorId },
+    /// The asking actor binds the logical child `slot` beneath itself to the live concrete actor `target` (1-hop,
+    /// ADR-0076). Auto-cleared when either the asking owner or `target` ends.
+    Bind { slot: Box<PathSegment>, target: ActorId },
+    /// The asking actor clears the logical child `slot` beneath itself (ADR-0076).
+    Unbind { slot: Box<PathSegment> },
     /// The asking actor is sent the stage of the program's lifecycle of this kind, each time it runs (ADR-0020).
     Subscribe(KindId),
     /// The asking actor is no longer sent the stage of this kind.
@@ -340,5 +346,17 @@ impl Code {
     #[must_use]
     pub fn instanced(&self, key: &KeyName) -> PathSegment {
         PathSegment::instanced(self.kind().clone(), key.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::What;
+    use core::mem::size_of;
+
+    #[test]
+    fn what_bind_does_not_grow_enum_size() {
+        // `What::Bind` and `What::Unbind` box `PathSegment` so they stay well below `SpawnInstanced` (ADR-0076).
+        assert!(size_of::<What>() <= 112, "What grew to {} bytes", size_of::<What>());
     }
 }

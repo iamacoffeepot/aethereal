@@ -267,6 +267,21 @@ pub struct Calls {
     /// id is live and of the key: one when it is, and then its id and seat are written at the fifth
     /// address, as 16 bytes.
     pub reach_child: extern "C" fn(u64, u32, u32, u64, u32) -> u32,
+    /// Whether the logical slot path written at the address, of the length, is bound to a live concrete actor: one
+    /// when it is, and then its id and seat are written at the third address, as 16 bytes (ADR-0076).
+    pub resolve_binding: extern "C" fn(u32, u32, u32) -> u32,
+    /// The concrete live actor bound to the logical slot path written at the address, of the length, when one of the
+    /// key is bound there, or the logical slot's id in no seat: its id and seat written at the fourth address, as 16
+    /// bytes (ADR-0076).
+    pub reach_binding: extern "C" fn(u32, u32, u64, u32),
+    /// Whether the logical child [`Naming`] written at the second address, of the length, beneath `parent` is bound
+    /// to a live concrete actor of the key: one when it is, and then its id and seat are written at the fifth address,
+    /// as 16 bytes (ADR-0076).
+    pub reach_child_binding: extern "C" fn(u64, u32, u32, u64, u32) -> u32,
+    /// The concrete target id bound to logical slot `slot`, or `u64::MAX` when unbound (ADR-0076).
+    pub child_binding: extern "C" fn(u64) -> u64,
+    /// The next monotonic generation number for a replaceable child at logical slot `slot` (ADR-0076).
+    pub next_generation: extern "C" fn(u64) -> u64,
     /// Whether the actor of the id is live: one when it is.
     pub is_live: extern "C" fn(u64) -> u32,
     /// Whether the type of the actor of the id lists every kind of the ids written at the address, of the length:
@@ -1823,6 +1838,70 @@ impl Table for Host {
         Some(Seated { id: ActorId::new(u64_of(id)?), seat: SeatNumber::new(u64_of(seat)?) })
     }
 
+    /// The concrete actor bound to logical slot `path`, asked of the host (ADR-0076).
+    fn resolve_binding(&self, path: &ActorPath) -> Option<Seated> {
+        let path = to_bytes(path).ok()?;
+        let mut seated = [0u8; 16];
+        let at = address(seated.as_mut_ptr());
+        let is_live = (self.calls.resolve_binding)(address(path.as_ptr()), count(path.len()), at) == 1;
+        if !is_live {
+            return None;
+        }
+        let (id, seat) = seated.split_at(8);
+
+        Some(Seated { id: ActorId::new(u64_of(id)?), seat: SeatNumber::new(u64_of(seat)?) })
+    }
+
+    /// The concrete actor bound to logical slot `path` of key `key`, asked of the host (ADR-0076).
+    fn reach_binding(&self, path: &ActorPath, key: KindKey) -> Seated {
+        let nowhere = Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE };
+        let Ok(path) = to_bytes(path) else {
+            return nowhere;
+        };
+        let mut seated = [0u8; 16];
+        (self.calls.reach_binding)(
+            address(path.as_ptr()),
+            count(path.len()),
+            u64::from_le_bytes(key.plain_bytes()),
+            address(seated.as_mut_ptr()),
+        );
+        let (id, seat) = seated.split_at(8);
+        let (Some(id), Some(seat)) = (u64_of(id), u64_of(seat)) else {
+            return nowhere;
+        };
+
+        Seated { id: ActorId::new(id), seat: SeatNumber::new(seat) }
+    }
+
+    /// The concrete actor bound to logical child `segment` beneath `parent` of key `key`, asked of the host (ADR-0076).
+    fn reach_child_binding(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
+        let naming = to_bytes(&Naming::of(segment)).ok()?;
+        let mut seated = [0u8; 16];
+        let at = address(seated.as_mut_ptr());
+        let key = u64::from_le_bytes(key.plain_bytes());
+        let is_live =
+            (self.calls.reach_child_binding)(parent.bits(), address(naming.as_ptr()), count(naming.len()), key, at)
+                == 1;
+        if !is_live {
+            return None;
+        }
+        let (id, seat) = seated.split_at(8);
+
+        Some(Seated { id: ActorId::new(u64_of(id)?), seat: SeatNumber::new(u64_of(seat)?) })
+    }
+
+    /// The concrete target id bound to logical slot `slot`, asked of the host (ADR-0076).
+    fn child_binding(&self, slot: ActorId) -> Option<ActorId> {
+        let target = (self.calls.child_binding)(slot.bits());
+
+        (target != u64::MAX).then_some(ActorId::new(target))
+    }
+
+    /// The next monotonic generation number for a replaceable child at logical slot `slot`, asked of the host (ADR-0076).
+    fn next_generation(&self, slot: ActorId) -> u64 {
+        (self.calls.next_generation)(slot.bits())
+    }
+
     /// The child's id, asked of the host, which alone computes one.
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId {
         let naming = to_bytes(&Naming::of(segment)).unwrap_or_default();
@@ -2058,6 +2137,11 @@ macro_rules! guest {
                 safe fn aethereal_resolve(path: u32, len: u32, seated: u32) -> u32;
                 safe fn aethereal_reach(path: u32, len: u32, key: u64, seated: u32);
                 safe fn aethereal_reach_child(parent: u64, naming: u32, len: u32, key: u64, seated: u32) -> u32;
+                safe fn aethereal_resolve_binding(path: u32, len: u32, seated: u32) -> u32;
+                safe fn aethereal_reach_binding(path: u32, len: u32, key: u64, seated: u32);
+                safe fn aethereal_reach_child_binding(parent: u64, naming: u32, len: u32, key: u64, seated: u32) -> u32;
+                safe fn aethereal_child_binding(slot: u64) -> u64;
+                safe fn aethereal_next_generation(slot: u64) -> u64;
                 safe fn aethereal_is_live(id: u64) -> u32;
                 safe fn aethereal_lists(id: u64, kinds: u32, len: u32) -> u32;
                 safe fn aethereal_keeps(id: u64, relying: u32, len: u32) -> u32;
@@ -2109,6 +2193,11 @@ macro_rules! guest {
                 resolve: aethereal_resolve,
                 reach: aethereal_reach,
                 reach_child: aethereal_reach_child,
+                resolve_binding: aethereal_resolve_binding,
+                reach_binding: aethereal_reach_binding,
+                reach_child_binding: aethereal_reach_child_binding,
+                child_binding: aethereal_child_binding,
+                next_generation: aethereal_next_generation,
                 is_live: aethereal_is_live,
                 lists: aethereal_lists,
                 keeps: aethereal_keeps,

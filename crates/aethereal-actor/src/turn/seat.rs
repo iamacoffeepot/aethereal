@@ -1,7 +1,7 @@
 //! The shared seat backing `Turn`, `Beginning`, and `Ending` (ADR-0009, ADR-0010, ADR-0017).
 
 use super::Logger;
-use super::asked::{Above, Asked, Marks, Stood, has_ended};
+use super::asked::{Above, Asked, Marks, SlotBinding, SlotState, Stood, has_ended};
 use super::beginning::Beginning;
 #[cfg(feature = "std")]
 use super::origin::Origin;
@@ -28,6 +28,7 @@ use crate::{
 };
 use aethereal_data::{
     ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindKey, KindName, PathSegment, PathTooDeep, Writer,
+    generation_key_name,
 };
 #[cfg(feature = "std")]
 use aethereal_data::{ActorKey, Budget, Digest, KeyName, Keyed};
@@ -258,13 +259,29 @@ impl Seat<'_> {
     }
 
     /// The live actor `path` names, when its type has key `key` and keeps every reliance in `relying`: none when
-    /// nothing live stands there, an actor of another key does, or it does not keep the protocol (ADR-0006, ADR-0022).
-    pub(super) fn found(&self, path: &ActorPath, key: KindKey, relying: &[crate::Relying]) -> Option<Seated> {
-        if path == self.path {
-            let matches = self.declared.key() == key && self.declared.keeps_all(relying);
-            return matches.then_some(self.me);
-        }
-        let seated = self.table.found(path, key)?;
+    /// nothing live stands there, an actor of another key does, or it does not keep the protocol (ADR-0006, ADR-0022,
+    /// ADR-0076).
+    pub(super) fn found(
+        &self,
+        path: &ActorPath,
+        key: KindKey,
+        relying: &[crate::Relying],
+        replaceable: bool,
+    ) -> Option<Seated> {
+        let seated = if replaceable {
+            let is_own_child = path.parent().as_ref() == Some(self.path);
+            if is_own_child {
+                self.found_child(self.me.id, &path.last(), key, true)?
+            } else {
+                self.table.found_binding(path, key)?
+            }
+        } else {
+            if path == self.path {
+                let matches = self.declared.key() == key && self.declared.keeps_all(relying);
+                return matches.then_some(self.me);
+            }
+            self.table.found(path, key)?
+        };
         if relying.is_empty() {
             return Some(seated);
         }
@@ -966,7 +983,30 @@ impl Seat<'_> {
     /// The child `segment` names beneath the actor `parent`, and its seat, when one of key `key` is live there, or
     /// this actor stood it up in this turn (ADR-0006, ADR-0022). A guest asks its host once, and once more for a child
     /// of its own that its host does not hold, to look among those this turn stood up.
-    pub(super) fn found_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
+    pub(super) fn found_child(
+        &self,
+        parent: ActorId,
+        segment: &PathSegment,
+        key: KindKey,
+        replaceable: bool,
+    ) -> Option<Seated> {
+        if replaceable {
+            let is_mine = parent == self.me.id;
+            if is_mine {
+                let slot_id = self.table.child(parent, segment);
+                match self.asked.bound_slot(slot_id) {
+                    SlotState::Bound(target) => {
+                        let seat = self.asked.stood_seat(target).or_else(|| self.table.child_seat(target))?;
+                        let is_key = self.declared_at(target).is_some_and(|declared| declared.key() == key);
+                        return is_key.then_some(Seated { id: target, seat });
+                    }
+                    SlotState::Unbound => return None,
+                    SlotState::Unchanged => {}
+                }
+            }
+
+            return self.table.reach_child_binding(parent, segment, key);
+        }
         let found = self.table.reach_child(parent, segment, key);
         let is_mine = parent == self.me.id;
         if found.is_some() || !is_mine {
@@ -987,8 +1027,8 @@ impl Seat<'_> {
         key: &C::Key,
         config: C::Config,
     ) -> Result<ActorRef<C>, Refused> {
-        let segment = PathSegment::new(C::NAME, key);
-        let (path, id) = self.free_child(&segment)?;
+        let logical = PathSegment::new(C::NAME, key);
+        let (segment, path, id, replacing) = self.prepare_spawn(&logical, C::REPLACEABLE)?;
         let declared = Declared::of::<C>();
         self.staged(declared)?;
         self.reaching(declared)?;
@@ -998,13 +1038,15 @@ impl Seat<'_> {
             let config = config_bytes(&config).map_err(|_| Refused::NotMade)?;
             let from = Code::Linked(declared);
 
-            let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
-                guests.begin_linked(declared, config, birth)
-            })?;
+            let child =
+                self.spawn_other(instances, id, &segment, path, from, &config, replacing, |config, birth| {
+                    guests.begin_linked(declared, config, birth)
+                })?;
 
             return Ok(ActorRef::new(child));
         }
         let (me, before) = self.ask_spawn(id, &segment, Code::Linked(declared));
+        self.record_replacing(&replacing, id);
 
         let stood_before = self.asked.stood.len();
         let above = Above::Actor(self.me, self.declared.clone());
@@ -1044,6 +1086,7 @@ impl Seat<'_> {
             }
             Err(fault) => {
                 self.take_back(before, stood_before, me.seat);
+                self.rollback_replacing(replacing);
 
                 Err(Refused::Began(fault))
             }
@@ -1062,8 +1105,8 @@ impl Seat<'_> {
         key: &C::Key,
         config: &C::Config,
     ) -> Result<ActorRef<C>, Refused> {
-        let segment = PathSegment::new(C::NAME, key);
-        let (path, id) = self.free_child(&segment)?;
+        let logical = PathSegment::new(C::NAME, key);
+        let (segment, path, id, replacing) = self.prepare_spawn(&logical, C::REPLACEABLE)?;
         let declared = Declared::of::<C>();
         self.staged(declared)?;
         self.reaching(declared)?;
@@ -1085,7 +1128,7 @@ impl Seat<'_> {
             Code::Blob(made.clone())
         };
 
-        let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
+        let child = self.spawn_other(instances, id, &segment, path, from, &config, replacing, |config, birth| {
             guests.begin(code, &made, config, birth)
         })?;
 
@@ -1192,12 +1235,11 @@ impl Seat<'_> {
         instances: &mut Instances,
         origin: Origin<'_>,
         kind: &KindName,
-        segment: PathSegment,
+        logical: PathSegment,
         keyed: Keyed,
         check_config: impl FnOnce(&Declared, usize) -> Result<(), Refused>,
         build_config: impl FnOnce() -> Result<Config, Refused>,
     ) -> Result<ProtocolRef<P>, Refused> {
-        let (path, id) = self.free_child(&segment)?;
         let head;
         let (code, is_locked) = match origin {
             Origin::Head => {
@@ -1219,6 +1261,7 @@ impl Seat<'_> {
         if !is_placed {
             return Err(Refused::Unplaced);
         }
+        let (segment, path, id, replacing) = self.prepare_spawn(&logical, declared.is_replaceable())?;
 
         // What the reference is proven for is what the child is relied on for, which its own code must keep too.
         if !P::PROVING.kept_by(&declared) {
@@ -1234,7 +1277,7 @@ impl Seat<'_> {
             Code::Blob(made.clone())
         };
 
-        let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
+        let child = self.spawn_other(instances, id, &segment, path, from, &config, replacing, |config, birth| {
             guests.begin(code, &made, config, birth)
         })?;
         if !is_locked {
@@ -1274,7 +1317,7 @@ impl Seat<'_> {
     /// config's bytes, lent `instances`, and answers with it. The child is taken back when its `begin` was refused.
     #[cfg(feature = "std")]
     #[allow(clippy::too_many_arguments, reason = "the child, what it is made from, and what begins it, each its own")]
-    pub(super) fn spawn_other(
+    fn spawn_other(
         &mut self,
         instances: &mut Instances,
         id: ActorId,
@@ -1282,12 +1325,14 @@ impl Seat<'_> {
         path: ActorPath,
         from: Code,
         config: &Config,
+        replacing: Option<Replacing>,
         begin: impl FnOnce(&[u8], Birth<'_>) -> Result<Box<dyn Runs>, Refused>,
     ) -> Result<Seated, Refused> {
         let declared = from.declared_ref();
         let claims_before = self.asked.claims.len();
         self.hand_config(&config.carried).map_err(|_| Refused::NotMade)?;
         let (me, before) = self.ask_spawn(id, segment, from);
+        self.record_replacing(&replacing, id);
 
         let stood_before = self.asked.stood.len();
         let above = Above::Actor(self.me, self.declared.clone());
@@ -1313,12 +1358,64 @@ impl Seat<'_> {
             }
             Err(refused) => {
                 self.take_back(before, stood_before, me.seat);
+                self.rollback_replacing(replacing);
                 // A child refused took nothing, so what a guest claimed went in its config is its own to give again.
                 self.asked.claims.truncate(claims_before);
 
                 Err(refused)
             }
         }
+    }
+
+    /// Resolves the concrete segment, path, id, and optional binding plan for spawning a child under `logical`
+    /// (ADR-0008, ADR-0076).
+    fn prepare_spawn(
+        &self,
+        logical: &PathSegment,
+        is_replaceable: bool,
+    ) -> Result<(PathSegment, ActorPath, ActorId, Option<Replacing>), Refused> {
+        if !is_replaceable {
+            let (path, id) = self.free_child(logical)?;
+
+            return Ok((logical.clone(), path, id, None));
+        }
+        let slot_id = self.table.child(self.me.id, logical);
+        let is_bound = match self.asked.bound_slot(slot_id) {
+            SlotState::Bound(_) => true,
+            SlotState::Unbound => false,
+            SlotState::Unchanged => self.table.child_binding(slot_id).is_some(),
+        };
+        if is_bound {
+            return Err(Refused::KeyTaken);
+        }
+        let generation = self.asked.next_generation(slot_id).unwrap_or_else(|| self.table.next_generation(slot_id));
+        let Some(concrete_key) = generation_key_name(logical.key(), generation) else {
+            return Err(Refused::KeyTooLong);
+        };
+        let concrete = PathSegment::instanced(logical.kind().clone(), concrete_key);
+        let (path, id) = self.free_child(&concrete)?;
+        let prev_bound = self.asked.bound_slot(slot_id);
+        let prev_gen = self.asked.next_generation(slot_id);
+        let plan = Replacing { slot: logical.clone(), slot_id, generation, prev_bound, prev_gen };
+
+        Ok((concrete, path, id, Some(plan)))
+    }
+
+    /// Emits `What::Bind` and records the same-turn binding override for a replaceable spawn (ADR-0076).
+    fn record_replacing(&mut self, replacing: &Option<Replacing>, target: ActorId) {
+        let Some(plan) = replacing else {
+            return;
+        };
+        self.ask(What::Bind { slot: Box::new(plan.slot.clone()), target });
+        self.asked.record_bind(plan.slot_id, target, plan.generation + 1);
+    }
+
+    /// Restores same-turn binding state after a replaceable child's `begin` fails (ADR-0076).
+    fn rollback_replacing(&mut self, replacing: Option<Replacing>) {
+        let Some(plan) = replacing else {
+            return;
+        };
+        self.asked.restore_slot(plan.slot_id, plan.prev_bound, plan.prev_gen);
     }
 
     /// Refuses a child of the type `declared` when it subscribes to a stage the engine's lifecycle does not run, before
@@ -1333,7 +1430,32 @@ impl Seat<'_> {
     /// the segment's key and frozen protocol reliances, before any of its code runs (ADR-0022, ADR-0054). This actor
     /// counts as live to it, though the `begin` that spawns it may still be running.
     pub(super) fn reaching(&self, declared: &Declared) -> Result<(), Refused> {
-        let check = |path: &ActorPath, key: KindKey, relying: &[crate::Relying]| {
+        let check = |path: &ActorPath, key: KindKey, relying: &[crate::Relying], replaceable: bool| {
+            if replaceable {
+                let is_own_child = path.parent().as_ref() == Some(self.path);
+                if is_own_child {
+                    let slot_id = self.table.child(self.me.id, &path.last());
+                    match self.asked.bound_slot(slot_id) {
+                        SlotState::Bound(target) => {
+                            let Some(target_decl) = self.declared_at(target) else {
+                                return Err(crate::Unreached::Missing);
+                            };
+                            if target_decl.key() != key {
+                                return Err(crate::Unreached::Missing);
+                            }
+                            return if target_decl.keeps_all(relying) {
+                                Ok(())
+                            } else {
+                                Err(crate::Unreached::Incompatible)
+                            };
+                        }
+                        SlotState::Unbound => return Err(crate::Unreached::Missing),
+                        SlotState::Unchanged => {}
+                    }
+                }
+
+                return self.table.holds_protocol_binding(path, key, relying);
+            }
             if path == self.path {
                 if self.declared.key() != key {
                     return Err(crate::Unreached::Missing);
@@ -1395,7 +1517,25 @@ impl Seat<'_> {
         let (me, my_path, my_declared) = (self.me, self.path, self.declared);
         let (table, stood) = (self.table, &self.asked.stood_seats);
         let ended = |id: ActorId| has_ended(table, stood, id);
-        let resolve = |path: &ActorPath, key: KindKey| {
+        let slots = self.asked.slots.as_deref();
+        let resolve = |path: &ActorPath, key: KindKey, replaceable: bool| {
+            if replaceable {
+                let is_own_child = path.parent().as_ref() == Some(my_path);
+                let target_id = if is_own_child {
+                    let slot_id = table.child(me.id, &path.last());
+                    let override_binding = slots.and_then(|s| s.bound_slots.get(&slot_id.bits()).copied());
+                    match override_binding {
+                        Some(SlotBinding::Bound(target)) => target,
+                        Some(SlotBinding::Unbound) => return None,
+                        None => table.found_binding(path, key)?.id,
+                    }
+                } else {
+                    table.found_binding(path, key)?.id
+                };
+                let target = StoodUp::of(stood).declared(target_id).or_else(|| table.declared(target_id))?;
+
+                return (target.key() == key).then_some((target_id, target));
+            }
             if path == my_path {
                 return (my_declared.key() == key).then(|| (me.id, my_declared.clone()));
             }
@@ -1409,6 +1549,10 @@ impl Seat<'_> {
 
     /// Stands up the child `me`, at `path`, beneath `above`, of the type `declared`, run by `actor` and keeping
     /// `keeping`, once its `begin` succeeded.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the child, its path, parent, declaration, actor, keeping, and replacement slot"
+    )]
     pub(crate) fn stand(
         &mut self,
         me: Seated,
@@ -1444,6 +1588,15 @@ impl Seat<'_> {
         self.asked.asks.retain(|(by, _)| !gone.contains(&by.seat));
         self.asked.seats.give_back(seat);
     }
+}
+
+/// Pending binding and rollback state for a replaceable child spawn (ADR-0076).
+struct Replacing {
+    slot: PathSegment,
+    slot_id: ActorId,
+    generation: u64,
+    prev_bound: SlotState,
+    prev_gen: Option<u64>,
 }
 
 /// Delegates the shared read, log, blob, time, identity, resolve, and cast methods of `Doing`, `Beginning`, and
@@ -1542,15 +1695,40 @@ macro_rules! delegate_seat_common {
             self.seat.path
         }
 
-        /// This instanced actor's typed key, parsed from the last segment of its own path: `None` when the segment's
-        /// key does not read back as `Me::Key` (ADR-0008, ADR-0075).
+        /// This instanced actor's typed key, parsed from the last segment of its own path: strips the monotonic
+        /// generation suffix automatically for `replaceable` actors, returning `None` when the key does not read back
+        /// as `Me::Key` (ADR-0008, ADR-0075, ADR-0076).
         #[must_use]
         pub fn key(&self) -> Option<Me::Key>
         where
             Me: $crate::ChildOf,
             Me::Key: aethereal_data::TypedKey,
         {
-            self.seat.path.last().key().and_then(<Me::Key as aethereal_data::TypedKey>::from_name)
+            let last = self.seat.path.last();
+            let raw = last.key()?;
+            if Me::REPLACEABLE {
+                aethereal_data::Generation::<Me::Key>::from_key_name(raw).map(aethereal_data::Generation::into_key)
+            } else {
+                <Me::Key as aethereal_data::TypedKey>::from_name(raw)
+            }
+        }
+
+        /// This actor's monotonic generation number (`Some(0)`, `Some(1)`, …) when its type opts into `replaceable`
+        /// mode, or `None` for permanent actors (ADR-0076).
+        #[must_use]
+        pub fn generation(&self) -> Option<u64>
+        where
+            Me: $crate::ChildOf,
+        {
+            if !Me::REPLACEABLE {
+                return None;
+            }
+            let last = self.seat.path.last();
+            let raw = last.key()?;
+            let is_singleton = matches!(<Me::Key as aethereal_data::ActorKey>::KEYED, aethereal_data::Keyed::Singleton);
+            let (_, generation) = aethereal_data::split_generation_key_name(raw, is_singleton)?;
+
+            Some(generation)
         }
     };
 }
