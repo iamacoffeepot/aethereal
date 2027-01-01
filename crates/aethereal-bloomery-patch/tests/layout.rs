@@ -24,21 +24,22 @@ use aethereal_bloomery_stage::{
 };
 #[cfg(feature = "bundled")]
 use aethereal_data::Kind;
-use aethereal_data::{ActorPath, Bound, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, Bound, KindName, Plain, Str};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_math::Vec2;
+use aethereal_render::Renderer;
 use aethereal_render::frame::Frame;
+use aethereal_render::harness::{begin_on, gpu};
 use aethereal_render::shape::ColourFormat;
-use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
-use aethereal_render::{Gpu, Renderer, RendererConfig};
+use aethereal_render::surface::WindowFormat;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_ui::{
     PinConfig, PinName, SandboxAction, SandboxInput, SandboxInputApplied, ScreenInspected, Viewport,
     assert_no_layout_shift, assert_screen_clean,
 };
-use aethereal_window::{InitialWindows, Mode, Opening, Surface as WinSurface, WindowFeed, WindowId, Windows};
+use aethereal_window::harness::open_one;
+use aethereal_window::{InitialWindows, Surface as WinSurface, WindowFeed, WindowId, Windows};
 use core::any::Any;
 use core::time::Duration;
 use std::sync::Arc;
@@ -67,14 +68,10 @@ impl Bootstrap<StageDesk> for Windows {
         (): (),
         cx: &mut Bootstrapping<'_, StageDesk, Self>,
     ) -> Result<(InitialWindows,), Unbuilt> {
-        let mut opening = Opening::new(cx.source(), cx.controller());
-        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
-        let window = opening.open(text!("patch-stage-test"), surface, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
-        cx.begin(&(), config)?;
-        let windows = InitialWindows::found(cx, window.window(), &[])?;
+        let (windows, window, hosting) = open_one(cx, WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 })?;
         cx.host().windows.push(window);
         cx.host().ends.push(Box::new(hosting));
+
         Ok((windows,))
     }
 }
@@ -90,26 +87,10 @@ impl Bootstrap<StageDesk> for Renderer {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, StageDesk, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
-        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
-        let front = cx.hand(front);
-        let (presenting, presents) = cx.controller();
-        let (mapping, mapping_requests) = cx.controller();
-        let (mapped, mapped_feed) = cx.source();
-        let (surfaced, surfaced_feed) = cx.source();
         let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
-        cx.begin(&(), renderer)?;
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
+        let ends = begin_on(cx, gpu::noop(), drawn)?;
+        cx.host().ends.push(Box::new(ends));
+
         Ok(())
     }
 }
