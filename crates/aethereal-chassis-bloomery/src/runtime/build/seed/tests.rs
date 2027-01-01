@@ -412,3 +412,66 @@ fn sabi_seed_logs_another_abi_as_an_error_and_an_unrecorded_or_stale_base_as_a_w
 
     Ok(())
 }
+
+/// Runs [`SabiSeed`] to completion against `base` and returns its settled outcome and logged lines.
+fn seed_with(base: &PackedBase) -> Result<(SeedOutcome, Vec<(Level, String)>), Unheard> {
+    let journal = JournalSettings { root: base.0.named("journal"), ..JournalSettings::default() };
+    let program = Headless::program().root_by::<NativeJournal>(journal).root_with::<SabiSeed>(base.settings());
+    let mut harness = Harness::of(program)?;
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    let seed = harness.root::<SabiSeed>();
+    let outcome = harness.wait_until(|harness| {
+        let _ = harness.pump_one_blocking();
+        match harness.state(seed)?.stage() {
+            SeedStage::Done(outcome) => Ok(Some(outcome.clone())),
+            _ => Ok(None),
+        }
+    })?;
+    let asked = harness.ask(seed, &WaitSabiSeed)?;
+    let Answered::Yes(ready) = harness.answer(asked)? else {
+        panic!("SabiSeed must answer WaitSabiSeed once settled");
+    };
+    assert_eq!(ready.outcome, outcome);
+
+    Ok((outcome, lines(&mut harness, seed.seated())))
+}
+
+#[test]
+fn sabi_seed_refuses_libraries_bundle_with_mismatched_guest_abi_and_accepts_unrecorded_or_stale() -> Result<(), Unheard>
+{
+    // Catches `SabiSeed` silently seeding a libraries bundle whose `.sources.toml` records another guest ABI (which
+    // would produce `.wasm` modules guaranteed to be rejected by `Library`), or accidentally rejecting older unrecorded
+    // or stale-but-ABI-compatible bundles.
+    let [other, _] = other_abis();
+    let mismatched = PackedBase::new("seed-abi-mismatch").with_sidecar(&abi_table(other));
+    let (outcome, logged) = seed_with(&mismatched)?;
+    let SeedOutcome::Failed { detail } = outcome else {
+        panic!("mismatched guest ABI must fail seeding, got {outcome:?}");
+    };
+    let difference = AbiDifference { bundle: &other, host: &AbiStamp::HOST }.to_string();
+    let bundle_path = mismatched.bundle().display().to_string();
+    for part in [bundle_path.as_str(), difference.as_str(), "cargo xtask pack-sabi-base"] {
+        assert!(detail.as_str().contains(part), "expected `{part}` in `{detail}`");
+    }
+    assert!(
+        logged.iter().any(|(level, line)| *level == Level::Error && line.contains("guest_abi_hash")),
+        "expected Level::Error log naming guest_abi_hash, got {logged:?}"
+    );
+
+    let unrecorded = PackedBase::new("seed-abi-unrecorded");
+    let (unrecorded_outcome, _) = seed_with(&unrecorded)?;
+    assert!(
+        matches!(unrecorded_outcome, SeedOutcome::Seeded { .. }),
+        "bundle without ABI sidecar must remain non-fatal, got {unrecorded_outcome:?}"
+    );
+
+    let stale_sidecar = abi_table(AbiStamp::HOST) + "\n[crates]\n\"crates/sample\" = \"00\"\n";
+    let stale = PackedBase::new("seed-abi-stale").with_sidecar(&stale_sidecar);
+    let (stale_outcome, _) = seed_with(&stale)?;
+    assert!(
+        matches!(stale_outcome, SeedOutcome::Seeded { .. }),
+        "stale workspace crates with matching ABI must remain non-fatal, got {stale_outcome:?}"
+    );
+
+    Ok(())
+}

@@ -125,6 +125,17 @@ impl BootError {
         }
     }
 
+    /// Fatal error shown when Sabi base bundle seeding fails at startup (for example, a guest ABI mismatch).
+    #[must_use]
+    pub fn sabi_seed_failed(detail: Str) -> Self {
+        Self::startup_failed(
+            detail,
+            Str::from_static(
+                "Rebuild the Sabi base bundle with `cargo xtask pack-sabi-base` from this commit, then relaunch.",
+            ),
+        )
+    }
+
     /// Fatal error shown when another required startup step cannot complete.
     #[must_use]
     pub fn startup_failed(detail: Str, recovery: Str) -> Self {

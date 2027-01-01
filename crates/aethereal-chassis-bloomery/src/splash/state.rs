@@ -255,9 +255,11 @@ impl SplashState {
         true
     }
 
-    /// Marks the splash dismissed, returning `true` on the first transition.
+    /// Marks an active splash dismissed, returning `true` on the first transition.
+    ///
+    /// Ignored once the splash has halted on a fatal [`BootError`] or has already been dismissed.
     pub fn dismiss(&mut self) -> bool {
-        if !self.is_mounted() {
+        if !self.is_active() {
             return false;
         }
         self.lifecycle = SplashLifecycle::Dismissed;

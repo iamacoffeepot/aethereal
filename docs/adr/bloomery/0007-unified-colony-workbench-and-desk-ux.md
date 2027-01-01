@@ -15,7 +15,7 @@ With programmable `#[agent]` colonies (Bloomery ADR-0005), typed `Stage`s (Bloom
 
 ### 2.1 Three-Pane Workbench & Aligned `34px` Horizon
 `Desk` renders a symmetric three-pane shell over `StageBus` with a continuous `34px` top horizon across all three panes:
-- **Top Titlebar (`36px`):** Icon-only **`◧`** Projects sidebar toggle (with tooltip and collapsed attention dot) on the left; centered breadcrumb/activity pill (`Project · Stage`); **`⚙`** Settings + icon-only **`◨`** Right Panel toggle (with tooltip and queue dot/count badge) on the right—no top-bar brand stamp.
+- **Top Titlebar (`36px`):** Icon-only **`◧`** Projects sidebar toggle (with tooltip and collapsed attention dot) on the left; host-owned centered **`Production ▾`** Environment Switcher (Section 2.6) alongside the breadcrumb/activity pill (`Project · Stage`); **`⚙`** Settings + icon-only **`◨`** Right Panel toggle (with tooltip and queue dot/count badge) on the right—no top-bar brand stamp.
 - **Left Sidebar (Unified Tree):** `34px` **`Projects`** header with a borderless icon-only **`+`** button on the right (immediately creates a new project with its default generated name without auto-entering inline rename; renaming stays available via context menu or double-click), scrollable unified tree, and quiet searchable **`Archive`** footer.
 - **Center Stage Area:** `34px` **`LensStrip`** stage tab bar + active `Stage` viewport (rendering the live transparent `bloomery.void_backdrop` directly whenever 0 stage tabs are open).
 - **Right Panel:** `34px` **`Chat | Inbox | Files`** tab bar + active pane.
@@ -61,6 +61,13 @@ Selection and runtime status never share a visual channel:
 - **Transcript & direct `/` tool invocation:** Messages distinguish `You`, peer agents (`from Overseer`), and subscribed triggers (`on BuildFailed`), and render clickable typed data links (`skin_falloff.patch`). In the composer, typing **`/`** invokes any `#[tool]` exported by the selected agent directly at `0` tokens.
 - **Bloomery Composer (preserved):** Markup attachment chips, `Paint` drawer (`Pen`, `Arrow`, `Box` + 4 ink swatches), `Pin`, live `UI X-Ray` inspector (`Exit X-Ray (Esc)`), `Undo`, `Clear`, `MD` preview, fixed-provider **`Model · Effort`** popover (`High | Med | Low`), `Stop`, and `Send`—strictly backed by per-chat buffers (Bloomery ADR-0004).
 - **Settings modal:** Houses Ephemeral auto-archive timer, per-`(provider, model)` compaction & idle-cache TTL, colony guardrails (`max_depth`, autonomous turn cap), File Viewer defaults, Storage stats, and Git remotes.
+
+### 2.6 Host-Owned Environment Switcher (`Production ▾`)
+Rendered directly by the native host `ViewportShell` (Bloomery ADR-0002) above replaceable guest WASM so broken candidate `Desk` edits can never trap or obscure navigation:
+- **Top titlebar center:** Displays a quiet `1px` neutral hairline **`Production ▾`** pill listing `Production` and every live Branch Environment (`EnvId::Branch`), plus a subtle active-Environment indicator when viewing a Branch Environment (paired with a direct **`← Back to Production`** button).
+- **`Observe` vs `Interact` mode with ghost agent cursor:** While viewing a Branch Environment full-window, a compact **`Observe | Interact`** toggle switches between read-only observation (showing a live ghost agent-cursor ring as the agent drives synthetic pointer/key input) and direct human pointer/keyboard interaction.
+- **Unconditional `Cmd+0` escape hatch:** Pressing **`Cmd+0`** always snaps the viewport immediately back to `Production` (`Cmd+Shift+[` / `]` cycles Environments), handled in native host code regardless of guest responsiveness.
+- **Side-by-side `"Open as Stage"`:** Any Branch Environment entry in the switcher offers **`Open as Stage`**, mounting its exact same offscreen `TextureId` in a closable `EnvPreview` Stage tab inside `Production` so users can inspect Stage or Backdrop changes beside Production `Chat` and `Files`.
 
 ## 3. Consequences
 

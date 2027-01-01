@@ -237,6 +237,8 @@ fn fatal_boot_error_reveals_immediately_stops_animation_and_ignores_subsequent_p
         "background phase updates must not overwrite a fatal boot error",
     );
     assert!(!state.advance_tick(REVEAL_DELAY_MILLIS * MILLIS_TO_NANOS), "failed splash must not animate ticks");
+    assert!(!state.dismiss(), "failed splash must not be dismissed");
+    assert_eq!(state.lifecycle(), SplashLifecycle::Failed);
     assert_eq!(state.error(), Some(&error));
 }
 
