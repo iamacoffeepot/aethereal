@@ -75,7 +75,7 @@ mod turn;
 mod upgrade;
 mod written;
 
-pub use actor::{Actor, Batch, Peeked, Preparing, Reads, Runs};
+pub use actor::{Actor, Batch, NoConfig, Peeked, Preparing, Reads, Runs};
 pub use answering::{Answering, Answers, Later, Refusal, Reply};
 pub use arena::{ARENA_BYTES, Arena, CARRIED, Payload};
 #[cfg(feature = "std")]

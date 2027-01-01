@@ -14,8 +14,9 @@ mod refusals;
 ///     with    one or more libraries whose handlers and dependencies it takes in via `library::handles!(…)` and `library::depends!(…)`
 /// ```
 ///
-/// - **`begin`** makes the actor, and the type of its first parameter is the actor's `Config`. **`end`** is its closing
-///   turn, and may be left out, ending with `Ok(())`. Either may leave out its `Beginning` or `Ending`.
+/// - **`begin`** makes the actor, and the type of its first parameter is the actor's `Config`; one that takes no config
+///   is made from [`NoConfig`](crate::NoConfig). **`end`** is its closing turn, and may be left out, ending with
+///   `Ok(())`. Either may leave out its `Beginning` or `Ending`.
 /// - **Each handler carries one role word**, and its second parameter is what it is handed:
 ///
 ///   | Word | Writes | Handed | Returns |
@@ -38,6 +39,40 @@ mod refusals;
 /// - **Every method of the block has `Spawn` in scope**, so `turn.spawn::<C>(…)` builds with no import of its own.
 /// - **A method without a role word**, but `begin` and `end`, stays a method of `impl Name`, as written. The block's
 ///   generics and where-clause are carried onto every impl it writes.
+///
+/// An actor made from nothing, whose `begin` takes no config, with its turn or without:
+///
+/// ```
+/// use aethereal_actor::{Actor, Beginning, Fault, NoConfig, actor};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.example.tally")]
+/// struct Tally(u64);
+///
+/// #[actor]
+/// impl Tally {
+///     fn begin() -> Self {
+///         Self(0)
+///     }
+/// }
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.example.herald")]
+/// struct Herald;
+///
+/// #[actor]
+/// impl Herald {
+///     fn begin(turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+///         turn.log(aethereal_actor::Level::Info, "begun");
+///         Ok(Self)
+///     }
+/// }
+///
+/// fn made_from_nothing<A: Actor<Config = NoConfig>>() {}
+/// made_from_nothing::<Tally>();
+/// made_from_nothing::<Herald>();
+/// ```
 ///
 /// One block, with its options and a guarded handler. The pong side stands beneath the ping side, takes a keyed
 /// place, and takes `Ping` from a `Pinger` alone; neither writes an `end`, nor the pong side a `Beginning`:

@@ -5,7 +5,9 @@ use super::each::Each;
 use super::handler::{Handed, Handler, is_unit_type, only_argument};
 use super::role::{self, Marked, Role};
 use quote::ToTokens;
-use syn::{Attribute, FnArg, Generics, ImplItem, ImplItemFn, ItemImpl, ReturnType, Type, parse_quote};
+use syn::{
+    Attribute, FnArg, Generics, ImplItem, ImplItemFn, ItemImpl, ReturnType, Type, TypePath, TypeReference, parse_quote,
+};
 
 /// An actor block, read and checked.
 pub struct Block {
@@ -23,10 +25,10 @@ pub struct Block {
     pub ordinary: Vec<ImplItem>,
 }
 
-/// The actor's `begin`, with a `Beginning` it takes when it was written with none.
+/// The actor's `begin`, with a `NoConfig` and a `Beginning` it takes where it was written without one.
 pub struct Begin {
     pub method: ImplItemFn,
-    /// The actor's config: the type of `begin`'s first parameter.
+    /// The actor's config: the type of `begin`'s first parameter, or `NoConfig` when it was written with none.
     pub config: Type,
     /// The written return type when `begin` returns `Self` directly instead of `Result<Self, Fault>`.
     pub infallible: Option<Type>,
@@ -94,21 +96,22 @@ impl Begin {
     fn read(self_ty: &Type, written: Vec<ImplItemFn>) -> syn::Result<Self> {
         let mut written = written.into_iter();
         let Some(mut method) = written.next() else {
-            let message = "an actor block has a `begin`, which makes the actor from its config";
+            let message = "an actor block has a `begin`, which makes the actor";
             return Err(syn::Error::new_spanned(self_ty, message));
         };
         if let Some(second) = written.next() {
             return Err(syn::Error::new_spanned(&second.sig.ident, "an actor block has one `begin`"));
         }
         let config = match method.sig.inputs.first() {
-            Some(FnArg::Typed(config)) => (*config.ty).clone(),
+            Some(FnArg::Typed(first)) if !is_beginning(&first.ty) => (*first.ty).clone(),
             Some(FnArg::Receiver(receiver)) => {
                 let message = "`begin` makes the actor, so it takes no `self`";
                 return Err(syn::Error::new_spanned(receiver, message));
             }
-            None => {
-                let message = "`begin` takes the actor's config first, whose type is its `Config`";
-                return Err(syn::Error::new_spanned(&method.sig.ident, message));
+            Some(FnArg::Typed(_)) | None => {
+                let config: Type = parse_quote!(::aethereal_actor::NoConfig);
+                method.sig.inputs.insert(0, parse_quote!(_: #config));
+                config
             }
         };
         if method.sig.inputs.len() == 1 {
@@ -125,6 +128,18 @@ impl Begin {
 
         Ok(Self { method, config, infallible })
     }
+}
+
+/// Whether `ty` is `&mut Beginning<…>`, the turn of a `begin`, which is no config.
+fn is_beginning(ty: &Type) -> bool {
+    let Type::Reference(TypeReference { mutability: Some(_), elem, .. }) = ty else {
+        return false;
+    };
+    let Type::Path(TypePath { path, .. }) = &**elem else {
+        return false;
+    };
+
+    path.segments.last().is_some_and(|last| last.ident == "Beginning")
 }
 
 impl End {
