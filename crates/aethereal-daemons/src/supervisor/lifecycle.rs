@@ -4,9 +4,10 @@
 use super::controller::{Controller, ControllerConfig};
 use super::encode::{PreparedLaunch, prepare_launch};
 use super::graph::{plan_startup_waves, reverse_cascade_levels};
-use crate::root::{
-    ActiveOp, AfterCascadeStop, BatchOp, CascadeStopOp, Daemons, RespawnWaveOp, RestartTargetState, ScheduledTimer,
-    StopTracking, TimerContext, TimerPurpose, TrackedDaemon, WaveTick,
+use crate::root::{Daemons, TimerContext, TimerPurpose, WaveTick};
+use crate::state::{
+    ActiveOp, AfterCascadeStop, BatchOp, CascadeStopOp, RespawnWaveOp, RestartTargetState, ScheduledTimer,
+    StopTracking, TrackedDaemon,
 };
 use crate::{
     BatchRefused, BatchResult, CodeStatus, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonSpec, DaemonState,
@@ -15,9 +16,10 @@ use crate::{
 };
 use aethereal_actor::{
     Answered, Beginning, Ended, Fault, Guard, How, Level, Refused, Reply, Sleep, Slept, Spawn, Speaks, Subscribers,
-    Time, Turn,
+    Time, Turn, path,
 };
 use aethereal_data::{ActorId, ActorPath, Kind, KindName, PathSegment, Str, text};
+use aethereal_library::{Library, PublishHook, PublishSynced, RegisterPublishHook};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -33,13 +35,17 @@ impl Daemons {
                 )))?);
             }
         };
+        turn.to(path::<Library>(())).send(&RegisterPublishHook { hook: controller.protocol::<PublishHook>() })?;
 
         Ok(Self {
             settings,
             controller,
             subscribers: Subscribers::new(),
             daemons: BTreeMap::new(),
+            administratively_stopped: BTreeSet::new(),
             ops: BTreeMap::new(),
+            pending_syncs: Vec::new(),
+            sync_in_flight: false,
             waiting_cascade_respawns: BTreeMap::new(),
             next_op: 0,
         })
@@ -71,7 +77,8 @@ impl Daemons {
         Ok(())
     }
 
-    /// Starts a single daemon strictly: refuses if any declared singleton `parent = Daemons` dependency is not running.
+    /// Starts a single daemon, automatically bringing up any missing transitive singleton `parent = Daemons`
+    /// dependencies in earlier topological waves using their configured presets.
     pub(crate) fn handle_start<G: Guard<Self>>(
         &mut self,
         spec: DaemonSpec,
@@ -86,8 +93,8 @@ impl Daemons {
                 return Ok(Reply::Now(StartResult::Refused(StartRefused::AlreadyRunning(prepared.id))));
             }
         }
-        if let Some(missing) = self.first_missing_singleton_dep(&prepared.singleton_deps) {
-            return Ok(Reply::Now(StartResult::Refused(StartRefused::MissingDependency(missing))));
+        if self.first_missing_singleton_dep(&prepared.singleton_deps).is_some() {
+            return self.start_with_missing_deps(spec, prepared, turn);
         }
 
         match self.spawn_prepared(spec, prepared, turn) {
@@ -228,6 +235,9 @@ impl Daemons {
         let Some(actor) = entry.actor else {
             if let Some(removed) = self.daemons.remove(&daemon_path(&id)) {
                 cancel_timer(removed.timer, turn);
+            }
+            if id.key.is_none() {
+                self.administratively_stopped.insert(id.kind.clone());
             }
             self.emit_event(&DaemonEvent::Stopped { id, clean: true }, turn)?;
             return Ok(Reply::Now(StopResult::Stopped));
@@ -415,6 +425,12 @@ impl Daemons {
                     self.ops.insert(op_id, ActiveOp::RespawnWave(respawn));
                     turn.to(turn.me()).send(&WaveTick { op_id })?;
                 }
+            }
+            ActiveOp::StartWithDeps(start_op) => {
+                self.advance_start_with_deps(op_id, start_op, turn)?;
+            }
+            ActiveOp::SyncPublish(sync_op) => {
+                self.advance_sync_publish(op_id, sync_op, turn)?;
             }
             ActiveOp::CascadeStop(stop_op) => {
                 self.ops.insert(op_id, ActiveOp::CascadeStop(stop_op));
@@ -690,6 +706,11 @@ impl Daemons {
                         turn.answer(state.held, &RestartResult::Refused(RestartRefused::Unresponsive(id)))?;
                     }
                     AfterCascadeStop::WaitForDependency { .. } => {}
+                    AfterCascadeStop::RollbackSyncPublish { held, kind, why } => {
+                        self.sync_in_flight = false;
+                        turn.answer(held, &PublishSynced::Failed { kind, why })?;
+                        self.drain_pending_syncs(turn)?;
+                    }
                 }
             }
         }
@@ -698,7 +719,7 @@ impl Daemons {
     }
 
     /// Starts a single-level or multi-level reverse-topological stop sequence.
-    fn begin_cascade_stop<G: Guard<Self>>(
+    pub(super) fn begin_cascade_stop<G: Guard<Self>>(
         &mut self,
         levels: Vec<Vec<DaemonId>>,
         mode: StopMode,
@@ -801,8 +822,14 @@ impl Daemons {
         finished: CascadeStopOp,
         turn: &mut Turn<'_, Self, G>,
     ) -> Result<(), Fault> {
+        let stopped_levels = finished.levels;
         match finished.after_stop {
             AfterCascadeStop::FinishStop { held } => {
+                for id in stopped_levels.iter().flatten() {
+                    if id.key.is_none() {
+                        self.administratively_stopped.insert(id.kind.clone());
+                    }
+                }
                 turn.answer(held, &StopResult::Stopped)?;
             }
             AfterCascadeStop::RestartTarget(state) => {
@@ -842,6 +869,11 @@ impl Daemons {
                 } else {
                     self.waiting_cascade_respawns.entry(dependency).or_default().extend(respawn_dependents);
                 }
+            }
+            AfterCascadeStop::RollbackSyncPublish { held, kind, why } => {
+                self.sync_in_flight = false;
+                turn.answer(held, &PublishSynced::Failed { kind, why })?;
+                self.drain_pending_syncs(turn)?;
             }
         }
 
@@ -891,7 +923,7 @@ impl Daemons {
     }
 
     /// Spawns a freshly prepared daemon with zero prior crash history.
-    fn spawn_prepared<G: Guard<Self>>(
+    pub(super) fn spawn_prepared<G: Guard<Self>>(
         &mut self,
         spec: DaemonSpec,
         prepared: PreparedLaunch,
@@ -938,7 +970,12 @@ impl Daemons {
             last_blob_hash: Some(prepared.blob_hash),
             stop: StopTracking::Idle,
         };
-        self.daemons.insert(path.clone(), entry);
+        if id.key.is_none() {
+            self.administratively_stopped.remove(&id.kind);
+        }
+        if let Some(previous) = self.daemons.insert(path.clone(), entry) {
+            cancel_timer(previous.timer, turn);
+        }
 
         if let Err(error) = self.emit_event(&DaemonEvent::Started { id, path: path.clone() }, turn) {
             turn.log(Level::Warn, text!("failed to emit DaemonEvent::Started: {error:?}"));
@@ -1038,18 +1075,22 @@ impl Daemons {
     }
 
     /// Whether `id` is currently tracked and in `DaemonState::Running`.
-    fn is_running(&self, id: &DaemonId) -> bool {
+    pub(super) fn is_running(&self, id: &DaemonId) -> bool {
         self.daemons.get(&daemon_path(id)).is_some_and(|entry| matches!(entry.state, DaemonState::Running))
     }
 
     /// Broadcasts `event` to all live [`SubscribeDaemons`] listeners.
-    fn emit_event<G: Guard<Self>>(&self, event: &DaemonEvent, turn: &mut Turn<'_, Self, G>) -> Result<(), Fault> {
+    pub(super) fn emit_event<G: Guard<Self>>(
+        &self,
+        event: &DaemonEvent,
+        turn: &mut Turn<'_, Self, G>,
+    ) -> Result<(), Fault> {
         turn.to(&self.subscribers).send(event)?;
 
         Ok(())
     }
 
-    const fn take_op_id(&mut self) -> u64 {
+    pub(super) const fn take_op_id(&mut self) -> u64 {
         let id = self.next_op;
         self.next_op += 1;
         id
@@ -1097,7 +1138,7 @@ fn map_refused(kind: &KindName, refused: &Refused) -> StartRefused {
 }
 
 /// Computes the canonical logical [`ActorPath`] beneath [`Daemons`] for `id`.
-fn daemon_path(id: &DaemonId) -> ActorPath {
+pub(super) fn daemon_path(id: &DaemonId) -> ActorPath {
     let root = ActorPath::from_root(&PathSegment::new(Daemons::NAME, &()));
     let segment = match &id.key {
         None => PathSegment::new(id.kind.clone(), &()),

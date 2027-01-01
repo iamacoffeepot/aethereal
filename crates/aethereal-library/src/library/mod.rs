@@ -3,6 +3,7 @@
 
 mod compiler;
 mod defaults;
+mod hook;
 mod publish;
 mod stage;
 mod start;
@@ -12,11 +13,12 @@ mod tests;
 pub use compiler::{CodeCompiled, CodeCompiler, CompileCode};
 
 use crate::{
-    BytesPublished, BytesStaged, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishModules, StageBytes,
+    BytesPublished, BytesStaged, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishHook, PublishModules,
+    PublishSynced, RegisterPublishHook, StageBytes,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, CompiledCode, Fault, Given, Handle, Held, Publisher, Refused, Reply, Spawn,
-    Turn, actor, path,
+    ActorRef, Answered, Beginning, Bytes, CompiledCode, Ended, Fault, Given, Handle, Held, ProtocolRef, Publisher,
+    Refused, Reply, Spawn, Turn, actor, path,
 };
 use aethereal_data::{Bound, FilePath, KindName, Plain};
 use aethereal_files::{FileRead, Files, FilesListed, ListFiles, Mount};
@@ -48,14 +50,20 @@ pub struct Library {
     publisher: Handle<Publisher>,
     /// Each kind it has published code for: every kind with a head, as it holds the engine's one publisher.
     heads: BTreeSet<KindName>,
+    /// Latest engine publish number issued by [`Self::publish`], or `0` before any group has been published.
+    last_publish: u64,
+    /// Registered publish-barrier hook, watched so its ending clears it automatically.
+    hook: Option<ProtocolRef<PublishHook>>,
+    /// In-flight publish replies held until the registered [`PublishHook`] answers [`PublishSynced`].
+    syncing: BTreeMap<u64, PendingSync>,
     stage: Stage,
-    /// Defaults currently compiling, and those queued behind them in arrival order, once `Code` is published.
+    /// Defaults currently compiling or syncing, and those queued behind them in arrival order, once `Code` is published.
     defaulting: Defaulting,
     /// The publishes asked of it while it is open, each by the number it gave it.
     publishing: BTreeMap<u64, Publishing>,
     /// Unpromoted module compiles asked via [`StageBytes`], each by the number it gave it.
     staging: BTreeMap<u64, Staging>,
-    /// The number of the next read or compile batch it asks for, or of the next compiler it stands up.
+    /// The number of the next read, compile, or hook-sync batch it asks for, or of the next compiler it stands up.
     next: u64,
 }
 
@@ -68,6 +76,8 @@ enum Stage {
     Reading(Reading),
     /// Compiling the modules read from `Code` off the step thread before committing and publishing them.
     Compiling(CompilingStart),
+    /// Waiting on the registered [`PublishHook`] to confirm the initial `Code` publish.
+    Syncing { deferred: Vec<Deferred> },
     /// `Code` is published: defaults are taken, and modules published, as they are asked.
     Open,
     /// `Code` could not be published, and the program stops.
@@ -108,10 +118,34 @@ struct Module {
 /// Where the library stands on [`Defaults`] once `Code` is published.
 #[derive(Bound)]
 enum Defaulting {
-    /// No defaults are currently compiling.
+    /// No defaults are currently compiling or syncing.
     Idle,
     /// One defaults request is compiling, with any asked meanwhile queued behind it in arrival order.
     Compiling { active: CompilingDefaults, queued: Vec<Deferred> },
+    /// One defaults request published and is waiting on [`PublishHook`], with later defaults queued behind it.
+    Syncing { queued: Vec<Deferred> },
+}
+
+/// Caller or startup phase waiting on the registered [`PublishHook`] to answer [`PublishSynced`].
+#[derive(Bound)]
+enum PendingSync {
+    /// Initial `Code` mount publish during startup (`Stage::Syncing`).
+    Start,
+    /// A [`Defaults`] request holding its reply until daemons confirm ready.
+    Defaults { held: Held<Defaulted>, published: u32, kept: u32 },
+    /// A [`PublishModules`] request holding its success reply until daemons confirm ready.
+    Modules { held: Held<ModulesPublished>, publish: u64, modules: Vec<Bytes>, made: Bytes },
+    /// A [`PublishBytes`] request holding its success reply until daemons confirm ready.
+    Bytes { held: Held<BytesPublished>, publish: u64, made: Bytes },
+    /// Catch-up sync sent when a [`PublishHook`] registered after code had already been published.
+    CatchUp,
+}
+
+/// Correlation context for an in-flight [`SyncPublish`](crate::SyncPublish) ask to the registered [`PublishHook`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.sync_context")]
+pub struct SyncContext {
+    serial: u64,
 }
 
 /// A defaults request whose modules are compiling off the step thread.
@@ -205,6 +239,9 @@ impl Library {
         Ok(Self {
             publisher,
             heads: BTreeSet::new(),
+            last_publish: 0,
+            hook: None,
+            syncing: BTreeMap::new(),
             stage: Stage::Listing(Vec::new()),
             defaulting: Defaulting::Idle,
             publishing: BTreeMap::new(),
@@ -285,6 +322,30 @@ impl Library {
     fn stage_bytes(&mut self, stage_bytes: StageBytes, turn: &mut Turn<'_, Self>) -> Result<Reply<BytesStaged>, Fault> {
         self.handle_stage_bytes(stage_bytes, turn)
     }
+
+    /// Registers a [`PublishHook`] barrier that confirms each publish group before callers receive `Published`/`Taken`.
+    #[tell]
+    fn register_publish_hook(&mut self, request: RegisterPublishHook, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_register_publish_hook(request, turn)
+    }
+
+    /// Resolves a publish waiting on the registered [`PublishHook`].
+    #[answer]
+    fn publish_synced(
+        &mut self,
+        (answered, context): (Answered<PublishSynced>, SyncContext),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_publish_synced(context.serial, answered, turn)
+    }
+
+    /// Clears the registered [`PublishHook`] when that actor ends.
+    #[ended]
+    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
+        self.handle_ended(&ended);
+
+        Ok(())
+    }
 }
 
 impl Library {
@@ -307,11 +368,15 @@ impl Library {
         group: &[Bytes],
         kinds: impl IntoIterator<Item = KindName>,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<u64, Refused> {
+    ) -> Result<(u64, Vec<KindName>), Refused> {
         let publish = turn.publish(&self.publisher, group)?;
-        self.heads.extend(kinds);
+        let mut published: Vec<KindName> = kinds.into_iter().collect();
+        published.sort();
+        published.dedup();
+        self.heads.extend(published.iter().cloned());
+        self.last_publish = publish;
 
-        Ok(publish)
+        Ok((publish, published))
     }
 
     /// Whether code has been published for `kind`.

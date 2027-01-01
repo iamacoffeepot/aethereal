@@ -2,7 +2,7 @@
 //! 1. Singleton & instanced (`turn.key()`) spawning with `None` default config and `Some(json)` custom config, plus
 //!    refusal checks (`NotPublished`, `WrongParent`, `NotSupervised`, `AlreadyRunning`, `InvalidKey`, `InvalidConfig`,
 //!    `BeginFailed`).
-//! 2. Strict `StartDaemon` `MissingDependency` vs `StartBatch` multi-wave startup (`A -> B -> C`) and cycle rejection.
+//! 2. Recursive `StartDaemon` transitive dependency startup, `StartBatch` multi-wave startup (`A -> B -> C`), and cycle rejection.
 //! 3. `RestartPolicy::Permanent` backoff + crash-loop circuit breaker -> `Faulted`, `Transient` (trap restarts, clean
 //!    close stays stopped), and `Temporary`.
 //! 4. `DependencyRestart::OneForOne` vs `Cascade`.
@@ -13,6 +13,9 @@
 //!    `CodeStatus::OutOfDate` visibility with `pinned_by`.
 //! 7. Ambient `DaemonsQuery` from WASM guests, ambient `path::<Daemons>(())` rejecting control messages, and
 //!    `DaemonsTools` round-trip (`list_daemons`, `start_daemon`, `stop_daemon`, `restart_daemon`).
+//! 8. Tight `Library` <-> `Daemons` publish barrier: automatic wave startup before `PublishBytes` returns,
+//!    fail-closed rollback on `begin()` trap, engine presets (`DaemonsSettings` / `ConfigureDaemon`), and
+//!    administrative stop persistence across publishes.
 
 #![cfg(all(not(target_arch = "wasm32"), feature = "test-guest"))]
 
@@ -20,10 +23,10 @@ mod common;
 
 use aethereal_actor::{Answered, Declared, Listed};
 use aethereal_daemons::{
-    BatchRefused, BatchResult, CodeStatus, DaemonEvent, DaemonId, DaemonList, DaemonRestarted, DaemonSpec,
-    DaemonStarted, DaemonState, DaemonStopped, Daemons, DaemonsControl, DaemonsQuery, DaemonsTools, DependencyRestart,
-    ListDaemons, RestartDaemonInput, RestartPolicy, RestartResult, StartDaemonInput, StartRefused, StartResult,
-    StopDaemonInput, StopMode, StopRefused, StopResult,
+    BatchRefused, BatchResult, CodeStatus, DaemonConfigured, DaemonEvent, DaemonId, DaemonList, DaemonPreset,
+    DaemonRestarted, DaemonSpec, DaemonStarted, DaemonState, DaemonStopped, Daemons, DaemonsControl, DaemonsQuery,
+    DaemonsSettings, DaemonsTools, DependencyRestart, ListDaemons, RestartDaemonInput, RestartPolicy, RestartResult,
+    StartDaemonInput, StartRefused, StartResult, StopDaemonInput, StopMode, StopRefused, StopResult,
 };
 use aethereal_data::{ActorPath, KeyName, Kind, KindName, Str};
 use aethereal_guest_daemons_sample::{
@@ -32,9 +35,10 @@ use aethereal_guest_daemons_sample::{
     SamplePingTool, SamplePingV2Tool, SetDeferUpgrade, SingletonDaemon, ToolsRefreshed, TriggerCleanClose,
     TriggerFault, TriggerTrap, UnsupervisedActor, WedgedDaemon, WrongParentActor,
 };
+use aethereal_library::BytesPublished;
 use aethereal_substrate::harness::Unheard;
 use aethereal_tools::{Offered, unfit_sheets};
-use common::{Env, SAMPLE_WASM_V2, json};
+use common::{Env, SAMPLE_WASM, SAMPLE_WASM_V2, json};
 
 #[test]
 fn singleton_and_instanced_spawning_with_default_and_custom_json_config_and_validation() -> Result<(), Unheard> {
@@ -186,16 +190,10 @@ fn singleton_and_instanced_spawning_with_default_and_custom_json_config_and_vali
 }
 
 #[test]
-fn strict_start_missing_dependency_and_multi_wave_start_batch_and_cycle_rejection() -> Result<(), Unheard> {
-    // Catches hidden auto-spawning on `StartDaemon`, cycle acceptance in `StartBatch`, or spawning dependent waves
-    // before `Table` folds in wave 0.
+fn start_daemon_auto_starts_transitive_deps_and_start_batch_rejects_cycles() -> Result<(), Unheard> {
+    // Catches broken transitive dependency resolution in `StartDaemon`, cycle acceptance in `StartBatch`, or spawning
+    // dependent waves before `Table` folds in wave 0.
     let mut env = Env::new("daemons_batch_and_deps")?;
-
-    // Strict `StartDaemon` refuses when declared singleton dependency is not running.
-    assert_eq!(
-        env.start_daemon(DaemonSpec::singleton(DependentDaemon::NAME))?,
-        StartResult::Refused(StartRefused::MissingDependency(SingletonDaemon::NAME))
-    );
 
     // Cycle detection rejects upfront before spawning anything.
     let id_1 = DaemonId::typed(InstancedDaemon::NAME, &1u64);
@@ -207,7 +205,38 @@ fn strict_start_missing_dependency_and_multi_wave_start_batch_and_cycle_rejectio
     assert!(matches!(env.start_batch(cyclic)?, BatchResult::Refused(BatchRefused::Cycle(_))));
     assert!(env.list_daemons()?.daemons.is_empty(), "rejected cyclic batch must spawn nothing");
 
-    // Multi-wave `StartBatch` given in reverse order (`Leaf`, `Dependent`, `Singleton`) spawns in 3 topological waves.
+    // Configure a preset for SingletonDaemon, then call StartDaemon(LeafDaemon) directly with nothing running:
+    // Daemons must bring up SingletonDaemon (wave 0) -> DependentDaemon (wave 1) -> LeafDaemon (wave 2) automatically.
+    assert_eq!(
+        env.configure_daemon(
+            SingletonDaemon::NAME,
+            DaemonPreset::new().with_config(json(r#"{"label":"auto-dep","budget":99}"#)),
+        )?,
+        DaemonConfigured
+    );
+    let StartResult::Started { path: auto_leaf_path } = env.start_daemon(DaemonSpec::singleton(LeafDaemon::NAME))?
+    else {
+        panic!("StartDaemon(LeafDaemon) should auto-start missing transitive dependencies");
+    };
+    assert_eq!(auto_leaf_path, ActorPath::new("aether.daemons/aether.daemons.sample.leaf"));
+    env.harness.step();
+
+    let leaf = env.resolve::<LeafDaemon>(&auto_leaf_path).expect("LeafDaemon live after transitive start");
+    let asked = env.harness.ask(leaf, &DepCheck)?;
+    let Answered::Yes(status) = env.harness.answer(asked)? else {
+        panic!("LeafDaemon should answer DepCheck");
+    };
+    assert_eq!(
+        status,
+        DepStatus {
+            self_hits: 1,
+            upstream: Pong { label: Str::from_static("auto-dep"), budget: 99, version: 1, hits: 1 },
+        }
+    );
+
+    // Stop the whole chain, then verify StartBatch in reverse order (`Leaf`, `Dependent`, `Singleton`) spawns in 3
+    // topological waves with explicit batch config.
+    assert_eq!(env.stop_daemon(SingletonDaemon::NAME, None, StopMode::Cascade)?, StopResult::Stopped);
     let batch = vec![
         DaemonSpec::singleton(LeafDaemon::NAME),
         DaemonSpec::singleton(DependentDaemon::NAME),
@@ -689,6 +718,154 @@ fn ambient_query_capability_gated_control_and_daemons_tools_roundtrip() -> Resul
 
     let listed_after: DaemonList = env.call_tool("list_daemons", &ListDaemons)?.expect("list_daemons after stop");
     assert!(!listed_after.daemons.iter().any(|entry| entry.kind == SingletonDaemon::NAME));
+
+    Ok(())
+}
+
+#[test]
+fn publish_barrier_auto_starts_singleton_daemons_in_waves_before_publish_returns() -> Result<(), Unheard> {
+    // Catches races where `Library::PublishBytes` answers `Published` before singleton daemons finish multi-wave
+    // startup and fold into `Table`, or auto-starting ineligible actor kinds (instanced, permanent, unsupervised,
+    // wrong parent), or ignoring `DaemonsSettings` / `ConfigureDaemon` presets.
+    let settings = DaemonsSettings::default().with_preset(
+        SingletonDaemon::NAME,
+        DaemonPreset::new()
+            .with_config(json(r#"{"label":"from-settings","budget":77}"#))
+            .with_restart(RestartPolicy::Transient),
+    );
+    let mut env = Env::boot("daemons_publish_barrier", settings)?;
+
+    // Override preset dynamically via `ConfigureDaemon` before publishing.
+    assert_eq!(
+        env.configure_daemon(
+            SingletonDaemon::NAME,
+            DaemonPreset::new()
+                .with_config(json(r#"{"label":"from-preset","budget":321}"#))
+                .with_restart(RestartPolicy::Transient),
+        )?,
+        DaemonConfigured
+    );
+
+    // Publish `SAMPLE_WASM` with zero manual `StartDaemon` calls and zero extra `step()` calls after PublishBytes.
+    let published = env.publish_bytes_raw(SAMPLE_WASM)?;
+    assert!(matches!(published, BytesPublished::Published { publish: 1, .. }), "{published:?}");
+
+    // Immediately (ZERO extra `step()` calls!) every eligible singleton daemon across all 3 waves must already be
+    // live and folded in `Table`, so resolving and calling `LeafDaemon -> DependentDaemon -> SingletonDaemon` works
+    // on the very next turn with zero race.
+    let leaf_path = ActorPath::new("aether.daemons/aether.daemons.sample.leaf");
+    let leaf =
+        env.resolve::<LeafDaemon>(&leaf_path).expect("LeafDaemon must already be live when PublishBytes returns");
+    let asked = env.harness.ask(leaf, &DepCheck)?;
+    let Answered::Yes(status) = env.harness.answer(asked)? else {
+        panic!("LeafDaemon should answer DepCheck immediately after PublishBytes");
+    };
+    assert_eq!(
+        status,
+        DepStatus {
+            self_hits: 1,
+            upstream: Pong { label: Str::from_static("from-preset"), budget: 321, version: 1, hits: 1 },
+        }
+    );
+
+    // Verify ineligible kinds were NOT auto-started.
+    let listed = env.list_daemons()?;
+    let running_kinds: Vec<KindName> = listed.daemons.iter().map(|entry| entry.kind.clone()).collect();
+    for expected in [
+        SingletonDaemon::NAME,
+        DependentDaemon::NAME,
+        LeafDaemon::NAME,
+        CrashyDaemon::NAME,
+        PinnedDaemon::NAME,
+        QueryGuest::NAME,
+        WedgedDaemon::NAME,
+    ] {
+        assert!(running_kinds.contains(&expected), "expected `{expected}` to auto-start");
+    }
+    for ineligible in [InstancedDaemon::NAME, PermanentDaemon::NAME, UnsupervisedActor::NAME, WrongParentActor::NAME] {
+        assert!(!running_kinds.contains(&ineligible), "ineligible kind `{ineligible}` must not auto-start");
+    }
+
+    // Verify the `PublishSynced { number: 1 }` event was pushed to subscribers.
+    let events = env.drain_events()?;
+    assert!(events.contains(&DaemonEvent::PublishSynced { number: 1 }), "expected PublishSynced event: {events:?}");
+
+    Ok(())
+}
+
+#[test]
+fn publish_barrier_fails_publish_and_rolls_back_partial_daemons_on_begin_trap() -> Result<(), Unheard> {
+    // Catches `PublishBytes` returning `Published` when a singleton daemon traps in `begin()`, or leaking earlier-wave
+    // daemons started before a later wave failed.
+    let settings = DaemonsSettings::default()
+        .with_preset(LeafDaemon::NAME, DaemonPreset::new().with_config(json(r#"{"fail_in_begin":true}"#)))
+        .with_preset(WedgedDaemon::NAME, DaemonPreset::new().with_stop_grace_nanos(25_000_000));
+    let mut env = Env::boot("daemons_publish_rollback", settings)?;
+
+    // Wave 0 (5 daemons) and Wave 1 (`DependentDaemon`) start cleanly, then Wave 2 (`LeafDaemon`) traps in `begin()`.
+    // The barrier must roll back all 6 partial daemons and refuse `PublishBytes` (never `Published`).
+    let refused = env.publish_bytes_raw(SAMPLE_WASM)?;
+    assert!(matches!(refused, BytesPublished::Refused), "expected BytesPublished::Refused, got {refused:?}");
+
+    let remaining = env.list_daemons()?;
+    assert!(
+        remaining.daemons.is_empty(),
+        "failed publish must roll back every partial daemon started in earlier waves: {:?}",
+        remaining.daemons
+    );
+
+    // Fix the preset via `ConfigureDaemon` and publish `SAMPLE_WASM_V2` -> succeeds cleanly!
+    assert_eq!(
+        env.configure_daemon(LeafDaemon::NAME, DaemonPreset::new().with_config(json(r#"{"fail_in_begin":false}"#)))?,
+        DaemonConfigured
+    );
+    let published = env.publish_bytes_raw(SAMPLE_WASM_V2)?;
+    assert!(matches!(published, BytesPublished::Published { .. }), "fixed publish should succeed: {published:?}");
+    let leaf = env
+        .resolve::<LeafDaemon>(&ActorPath::new("aether.daemons/aether.daemons.sample.leaf"))
+        .expect("LeafDaemon live after fixing preset");
+    let asked = env.harness.ask(leaf, &DepCheck)?;
+    assert!(matches!(env.harness.answer(asked)?, Answered::Yes(_)));
+
+    Ok(())
+}
+
+#[test]
+fn administratively_stopped_daemon_stays_stopped_across_publishes_until_explicit_start() -> Result<(), Unheard> {
+    // Catches auto-start resurrecting a daemon an administrator explicitly stopped when a later publish arrives, or
+    // failing to clear the administrative stop flag on explicit `StartDaemon`.
+    let mut env = Env::boot("daemons_admin_stop", DaemonsSettings::default())?;
+    let published = env.publish_bytes_raw(SAMPLE_WASM)?;
+    assert!(matches!(published, BytesPublished::Published { publish: 1, .. }), "{published:?}");
+
+    // Explicitly stop `LeafDaemon`; a subsequent publish must NOT restart it.
+    assert_eq!(env.stop_daemon(LeafDaemon::NAME, None, StopMode::Unused)?, StopResult::Stopped);
+    assert!(env.find_daemon(&DaemonId::singleton(LeafDaemon::NAME))?.is_none());
+
+    let second = env.publish_bytes_raw(SAMPLE_WASM_V2)?;
+    assert!(matches!(second, BytesPublished::Published { publish: 2, .. }), "{second:?}");
+    assert!(
+        env.find_daemon(&DaemonId::singleton(LeafDaemon::NAME))?.is_none(),
+        "administratively stopped daemon must remain stopped across later publishes"
+    );
+
+    // Cascade-stop `SingletonDaemon` -> stops `DependentDaemon` and `SingletonDaemon`, and both stay stopped on a
+    // third publish.
+    assert_eq!(env.stop_daemon(SingletonDaemon::NAME, None, StopMode::Cascade)?, StopResult::Stopped);
+    let third = env.publish_bytes_raw(SAMPLE_WASM)?;
+    assert!(matches!(third, BytesPublished::Published { publish: 3, .. }), "{third:?}");
+    assert!(env.find_daemon(&DaemonId::singleton(SingletonDaemon::NAME))?.is_none());
+    assert!(env.find_daemon(&DaemonId::singleton(DependentDaemon::NAME))?.is_none());
+    assert!(env.find_daemon(&DaemonId::singleton(LeafDaemon::NAME))?.is_none());
+
+    // Explicit `StartDaemon(LeafDaemon)` clears the administrative stop flags and brings up all three in wave order.
+    let StartResult::Started { path } = env.start_daemon(DaemonSpec::singleton(LeafDaemon::NAME))? else {
+        panic!("explicit StartDaemon(LeafDaemon) must bring up its stopped dependencies too");
+    };
+    env.harness.step();
+    let leaf = env.resolve::<LeafDaemon>(&path).expect("LeafDaemon live after explicit StartDaemon");
+    let asked = env.harness.ask(leaf, &DepCheck)?;
+    assert!(matches!(env.harness.answer(asked)?, Answered::Yes(_)));
 
     Ok(())
 }

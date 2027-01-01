@@ -1,7 +1,7 @@
 //! What an actor asks the library to publish while the program runs, and what it is answered (ADR-0054).
 
-use aethereal_actor::Bytes;
-use aethereal_data::{ActorPath, Bound, FilePath, KindId, KindName, Plain};
+use aethereal_actor::{Bytes, ProtocolRef, protocol};
+use aethereal_data::{ActorPath, Bound, FilePath, KindId, KindName, Plain, Str};
 
 /// Publish the modules at `paths` in `Code` as one group, the head of every kind each makes, moving the heads of kinds
 /// other modules made before: asked of [`Library`](crate::Library), and answered a [`ModulesPublished`]. A module that
@@ -29,7 +29,8 @@ pub enum ModulesPublished {
     /// Live actors outside the group rely on guests it moves for kinds it drops (ADR-0054). `holders` names each, a
     /// `Vec<Holder>` written as its bytes, in a blob, as there can be more than one piece of mail holds.
     Dependents { holders: Bytes },
-    /// The engine refused the publish, or a blob of this answer, for a reason the library's log gives.
+    /// The engine or a registered [`PublishHook`] refused the publish, or a blob of this answer, for a reason the
+    /// library's log gives.
     Refused,
     /// No module was named.
     Nothing,
@@ -64,7 +65,8 @@ pub enum BytesPublished {
     /// Live actors outside the group rely on guests it moves for kinds it drops (ADR-0054): a `Vec<Holder>` written as
     /// its bytes, in a blob, as for [`ModulesPublished::Dependents`].
     Dependents { holders: Bytes },
-    /// The engine refused the publish, or a blob of this answer, for a reason the library's log gives.
+    /// The engine or a registered [`PublishHook`] refused the publish, or a blob of this answer, for a reason the
+    /// library's log gives.
     Refused,
     /// No module was sent.
     Nothing,
@@ -137,4 +139,42 @@ pub enum Unloaded {
     Unfit,
     /// It makes no actor type, so no kind's head is its.
     MakesNothing,
+}
+
+/// Barrier request sent by [`Library`](crate::Library) to its registered [`PublishHook`] after committing a publish
+/// group so a supervisor (such as `Daemons`) can start published singleton daemons and wait for them to fold into the
+/// engine table before [`Library`](crate::Library) answers the publish caller.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.sync_publish")]
+pub struct SyncPublish {
+    /// Monotonic engine publish number of this group (or the latest publish number on late-hook catch-up).
+    pub number: u64,
+    /// Sorted, deduplicated actor kinds published in this group (or every currently published kind on catch-up).
+    pub kinds: Vec<KindName>,
+}
+
+/// Answer from a [`PublishHook`] to [`SyncPublish`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.publish_synced")]
+pub enum PublishSynced {
+    /// Every singleton daemon in this publish is live and folded into the engine table.
+    Ready,
+    /// At least one daemon failed validation or startup; [`Library`](crate::Library) must refuse the publish caller.
+    Failed { kind: KindName, why: Str },
+}
+
+/// Narrow publish-barrier protocol implemented by a supervisor root and registered with [`Library`](crate::Library)
+/// via [`RegisterPublishHook`].
+#[protocol(SyncPublish(answers = PublishSynced))]
+pub struct PublishHook;
+
+/// Registers `hook` as [`Library`](crate::Library)'s publish barrier.
+///
+/// [`Library`](crate::Library) watches `hook` and clears it automatically if the hook actor ends. If code has already
+/// been published when `RegisterPublishHook` arrives, [`Library`](crate::Library) immediately sends a catch-up
+/// [`SyncPublish`] carrying the latest publish number and every currently published kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "aether.library.register_publish_hook")]
+pub struct RegisterPublishHook {
+    pub hook: ProtocolRef<PublishHook>,
 }

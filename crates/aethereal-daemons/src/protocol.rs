@@ -2,8 +2,8 @@
 //! (ADR-0075).
 
 use crate::{
-    DEFAULT_STOP_GRACE_NANOS, DaemonEntry, DaemonId, DaemonSpec, DependencyRestart, HolderSummary, RestartPolicy,
-    StopMode,
+    DEFAULT_STOP_GRACE_NANOS, DaemonEntry, DaemonId, DaemonPreset, DaemonSpec, DependencyRestart, HolderSummary,
+    RestartPolicy, StopMode,
 };
 use aethereal_actor::{Fault, Turn, protocol};
 use aethereal_data::{ActorPath, Digest, Json, KeyName, KindName, Plain, Str};
@@ -69,6 +69,8 @@ pub enum DaemonEvent {
     Unresponsive { id: DaemonId },
     /// A daemon moved onto or restarted into a newer published guest blob hash.
     Upgraded { id: DaemonId, running: Digest, head: Digest },
+    /// All auto-start waves for `Library` publish `number` settled and folded into the engine table.
+    PublishSynced { number: u64 },
 }
 
 /// Ambient read-only query protocol served at `path_as::<Daemons, DaemonsQuery>(())` for any actor declaring
@@ -112,8 +114,10 @@ pub enum StartRefused {
     InvalidKey(Str),
     /// The provided `config` JSON does not conform to the published kind's `config_schema`.
     InvalidConfig(Str),
-    /// A singleton `parent = Daemons` dependency declared by this kind is not currently running.
+    /// A singleton `parent = Daemons` dependency declared by this kind is not published, ineligible, or unavailable.
     MissingDependency(KindName),
+    /// Transitive singleton `parent = Daemons` dependencies declared by this kind form a cycle.
+    Cycle(Vec<KindName>),
     /// A dependency declared by this kind is live under an incompatible protocol.
     IncompatibleDependency(KindName),
     /// The daemon's `begin` failed or trapped.
@@ -218,6 +222,22 @@ pub enum RestartRefused {
     RespawnFailed(StartRefused),
 }
 
+/// Registers or updates the launch [`DaemonPreset`] for `kind` at runtime.
+///
+/// Subsequent auto-starts and transitive dependency launches for `kind` use `preset`. Does not stop or restart an
+/// already-running instance.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.configure_daemon")]
+pub struct ConfigureDaemon {
+    pub kind: KindName,
+    pub preset: DaemonPreset,
+}
+
+/// Answer to [`ConfigureDaemon`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.daemon_configured")]
+pub struct DaemonConfigured;
+
 /// Capability-gated control protocol served by `Daemons`'s private child controller and handed out via
 /// `Daemons::bootstrap`'s `Provides = (ProtocolRef<DaemonsControl>,)`.
 #[protocol(
@@ -225,6 +245,7 @@ pub enum RestartRefused {
     StartBatch(answers = BatchResult),
     StopDaemon(answers = StopResult),
     RestartDaemon(answers = RestartResult),
+    ConfigureDaemon(answers = DaemonConfigured),
 )]
 pub struct DaemonsControl;
 

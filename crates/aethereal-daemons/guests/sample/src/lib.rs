@@ -305,6 +305,13 @@ impl Upgrades for DependentDaemon {
     }
 }
 
+/// Optional configuration for [`LeafDaemon`] allowing tests to trigger a Wave-2 `begin` trap.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.sample.leaf_config")]
+pub struct LeafConfig {
+    pub fail_in_begin: Option<bool>,
+}
+
 /// Third-tier singleton daemon depending on [`DependentDaemon`] (forming `Singleton -> Dependent -> Leaf`).
 #[derive(Bound, Portability)]
 #[kind(name = "aether.daemons.sample.leaf")]
@@ -314,7 +321,11 @@ pub struct LeafDaemon {
 
 #[actor(parent = Daemons, replaceable, depends(DependentDaemon))]
 impl LeafDaemon {
-    fn begin(_: NoConfig) -> Result<Self, Fault> {
+    fn begin(config: LeafConfig) -> Result<Self, Fault> {
+        if config.fail_in_begin.unwrap_or(false) {
+            panic!("intentional leaf fail_in_begin trap");
+        }
+
         Ok(Self { pending: None })
     }
 

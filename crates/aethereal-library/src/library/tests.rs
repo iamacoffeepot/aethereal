@@ -5,9 +5,12 @@
 use crate::harness::{
     BARE, FIRST_LAMP, FirstLamp, Flick, NativeModules, SECOND_LAMP, SHADE, Shade, UNFIT, Watch, Watcher,
 };
-use crate::{BytesPublished, Holder, Library, LibraryConfig, MadeModule, PublishBytes};
-use aethereal_actor::{ActorRef, Answered, Bytes, Entry, Guests, Services, Table};
-use aethereal_data::{ActorPath, Budget, Kind, KindId, KindName, PathSegment, Plain, from_bytes};
+use crate::{
+    BytesPublished, Defaulted, Defaults, Holder, Library, LibraryConfig, MadeModule, PublishBytes, PublishSynced,
+    RegisterPublishHook, SyncPublish,
+};
+use aethereal_actor::{ActorRef, Answered, Bytes, Entry, Fault, Guests, Held, Later, Services, Table, Turn, actor};
+use aethereal_data::{ActorPath, Bound, Budget, Kind, KindId, KindName, PathSegment, Plain, Str, from_bytes};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_substrate::harness::{Bench, Harness, Jobbed, Steps, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
@@ -221,5 +224,169 @@ fn a_group_refused_for_one_module_stops_the_compilers_of_the_rest_so_none_hands_
     let dropped =
         Steps::engine(harness.host()).log(library.seated()).filter(|entry| matches!(entry, Entry::Dropped(_))).count();
     assert_eq!(dropped, 0, "the sibling's compiler handed nothing back for the library to drop");
+    Ok(())
+}
+
+/// Controls how [`TestHook`] answers an incoming [`SyncPublish`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.test.hook_mode")]
+enum HookMode {
+    /// Hold every [`SyncPublish`] until [`ReleaseHook`] arrives.
+    Hold,
+    /// Answer immediately with `PublishSynced::Ready`.
+    Ready,
+    /// Answer immediately with `PublishSynced::Failed`.
+    Fail { kind: KindName, why: Str },
+}
+
+/// Switches [`TestHook`]'s response mode.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.test.set_hook_mode")]
+struct SetHookMode(HookMode);
+
+/// Releases any held [`SyncPublish`] in [`TestHook`] with `answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.test.release_hook")]
+struct ReleaseHook(PublishSynced);
+
+/// Closes [`TestHook`] cleanly so [`Library`] observes its ending and clears its hook registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.test.close_hook")]
+struct CloseHook;
+
+/// Records [`SyncPublish`] requests and verifies that published heads are already visible in `turn.head()`.
+#[derive(Bound)]
+#[kind(name = "aether.library.test.hook")]
+struct TestHook {
+    mode: HookMode,
+    seen: Vec<(u64, Vec<KindName>, bool)>,
+    held: Vec<Held<PublishSynced>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.test.hook_config")]
+struct TestHookConfig {
+    mode: HookMode,
+}
+
+#[actor]
+impl TestHook {
+    fn begin(config: TestHookConfig) -> Result<Self, Fault> {
+        Ok(Self { mode: config.mode, seen: Vec::new(), held: Vec::new() })
+    }
+
+    #[request]
+    fn sync_publish(&mut self, request: SyncPublish, turn: &mut Turn<'_, Self>) -> Result<Later<PublishSynced>, Fault> {
+        let all_heads_visible = request.kinds.iter().all(|kind| turn.head(kind).is_some());
+        self.seen.push((request.number, request.kinds, all_heads_visible));
+        let (held, later) = turn.hold();
+        match &self.mode {
+            HookMode::Hold => self.held.push(held),
+            HookMode::Ready => turn.answer(held, &PublishSynced::Ready)?,
+            HookMode::Fail { kind, why } => {
+                turn.answer(held, &PublishSynced::Failed { kind: kind.clone(), why: why.clone() })?;
+            }
+        }
+
+        Ok(later)
+    }
+
+    #[tell]
+    fn set_mode(&mut self, SetHookMode(mode): SetHookMode) -> Result<(), Fault> {
+        self.mode = mode;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn release(&mut self, ReleaseHook(answer): ReleaseHook, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for held in self.held.drain(..) {
+            turn.answer(held, &answer)?;
+        }
+
+        Ok(())
+    }
+
+    #[tell]
+    fn close(&mut self, _: CloseHook, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
+
+/// Registers a [`TestHook`] root in `harness` with `mode` and sends [`RegisterPublishHook`] to [`Library`].
+fn attach_hook(harness: &mut Harness<Bench>, mode: HookMode) -> Result<ActorRef<TestHook>, Unheard> {
+    Steps::engine(harness.host()).add_root::<TestHook>(&(), TestHookConfig { mode })?;
+    let hook = harness.root::<TestHook>();
+    let library = harness.root::<Library>();
+    harness.tell(library, &RegisterPublishHook { hook: hook.protocol() })?;
+    settle(harness);
+
+    Ok(hook)
+}
+
+#[test]
+fn publish_hook_barriers_publish_until_ready_and_refuses_on_failure() -> Result<(), Unheard> {
+    // Catches `Library` answering `Published`/`Taken` before `PublishHook` replies `Ready`, running `SyncPublish`
+    // before heads fold into `Table`, or answering success when `PublishHook` reports `Failed`.
+    let mut harness = opened()?;
+    let hook = attach_hook(&mut harness, HookMode::Hold)?;
+    let library = harness.root::<Library>();
+
+    // Start PublishBytes while the hook holds SyncPublish: the ask must remain pending until released.
+    let blob = harness.put(FIRST_LAMP.to_vec())?;
+    let asked = harness.ask(library, &PublishBytes { modules: vec![blob] })?;
+    settle(&mut harness);
+    assert!(!harness.is_answered(&asked), "PublishBytes must block while PublishHook holds SyncPublish");
+
+    let seen = &harness.state::<TestHook>(hook)?.seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, 1);
+    assert_eq!(seen[0].1, vec![FirstLamp::NAME]);
+    assert!(seen[0].2, "heads must already be folded in Table when SyncPublish runs");
+
+    // Release with Ready -> PublishBytes now answers Published.
+    harness.tell(hook, &ReleaseHook(PublishSynced::Ready))?;
+    settle(&mut harness);
+    let answered = harness.answer(asked)?;
+    assert!(matches!(answered, Answered::Yes(BytesPublished::Published { publish: 1, .. })), "{answered:?}");
+
+    // Switch hook to Fail -> PublishBytes and Defaults must both answer Refused (never Published/Taken).
+    harness.tell(hook, &SetHookMode(HookMode::Fail { kind: Shade::NAME, why: Str::from_static("begin trapped") }))?;
+    settle(&mut harness);
+
+    let shade_blob = harness.put(SHADE.to_vec())?;
+    let defaulted_ask = harness.ask(library, &Defaults { modules: vec![shade_blob] })?;
+    settle(&mut harness);
+    assert_eq!(harness.answer(defaulted_ask)?, Answered::Yes(Defaulted::Refused));
+
+    let failed_publish = publish(&mut harness, &[SECOND_LAMP])?;
+    assert!(matches!(failed_publish, BytesPublished::Refused), "{failed_publish:?}");
+
+    Ok(())
+}
+
+#[test]
+fn late_publish_hook_catches_up_and_ending_hook_unregisters() -> Result<(), Unheard> {
+    // Catches missed catch-up sync when a PublishHook registers after code is already published, or stale hook state
+    // blocking publishes after the hook actor ends.
+    let mut harness = opened()?;
+    let first = publish(&mut harness, &[FIRST_LAMP, SHADE])?;
+    assert!(matches!(first, BytesPublished::Published { publish: 1, .. }), "{first:?}");
+
+    let hook = attach_hook(&mut harness, HookMode::Ready)?;
+    let seen = &harness.state::<TestHook>(hook)?.seen;
+    assert_eq!(seen.len(), 1, "late hook registration must receive catch-up SyncPublish");
+    assert_eq!(seen[0].0, 1);
+    assert_eq!(seen[0].1, vec![FirstLamp::NAME, Shade::NAME]);
+    assert!(seen[0].2);
+
+    // Ending the hook actor clears the registration so subsequent publishes complete directly.
+    harness.tell(hook, &CloseHook)?;
+    settle(&mut harness);
+    let after_close = publish(&mut harness, &[SECOND_LAMP])?;
+    assert!(matches!(after_close, BytesPublished::Published { publish: 2, .. }), "{after_close:?}");
+
     Ok(())
 }

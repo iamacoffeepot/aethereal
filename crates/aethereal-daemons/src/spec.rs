@@ -1,6 +1,7 @@
 //! Typed daemon identities, launch specifications, supervision policies, and status snapshots (ADR-0075).
 
 use aethereal_data::{ActorId, ActorPath, Budget, Digest, Json, KeyName, KindName, Plain, Str, TypedKey};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// Default graceful shutdown timeout handed to a daemon after [`Stop`](crate::Stop): five seconds in nanoseconds.
@@ -240,8 +241,89 @@ impl DaemonSpec {
     }
 }
 
+/// Default launch configuration and supervision policy for a singleton daemon kind used when auto-starting on
+/// `Library` publish or starting missing transitive dependencies during [`StartDaemon`](crate::StartDaemon).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.daemon_preset")]
+pub struct DaemonPreset {
+    /// Optional JSON configuration encoded against the published kind's `config_schema`.
+    pub config: Option<Json>,
+    /// Supervision restart policy on unexpected exit.
+    pub restart: RestartPolicy,
+    /// Behavior when a singleton dependency restarts.
+    pub on_dependency_restart: DependencyRestart,
+    /// Graceful shutdown timeout in nanoseconds after sending [`Stop`](crate::Stop).
+    pub stop_grace_nanos: u64,
+}
+
+impl Default for DaemonPreset {
+    fn default() -> Self {
+        Self {
+            config: None,
+            restart: RestartPolicy::Permanent,
+            on_dependency_restart: DependencyRestart::OneForOne,
+            stop_grace_nanos: DEFAULT_STOP_GRACE_NANOS,
+        }
+    }
+}
+
+impl DaemonPreset {
+    /// Default launch preset (`config: None`, `Permanent`, `OneForOne`, 5-second stop grace).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            config: None,
+            restart: RestartPolicy::Permanent,
+            on_dependency_restart: DependencyRestart::OneForOne,
+            stop_grace_nanos: DEFAULT_STOP_GRACE_NANOS,
+        }
+    }
+
+    /// Sets the JSON configuration payload on this preset.
+    #[must_use]
+    pub fn with_config(mut self, config: Json) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// Sets the [`RestartPolicy`] on this preset.
+    #[must_use]
+    pub const fn with_restart(mut self, restart: RestartPolicy) -> Self {
+        self.restart = restart;
+        self
+    }
+
+    /// Sets the [`DependencyRestart`] policy on this preset.
+    #[must_use]
+    pub const fn with_dependency_restart(mut self, policy: DependencyRestart) -> Self {
+        self.on_dependency_restart = policy;
+        self
+    }
+
+    /// Sets the graceful shutdown timeout in nanoseconds on this preset.
+    #[must_use]
+    pub const fn with_stop_grace_nanos(mut self, stop_grace_nanos: u64) -> Self {
+        self.stop_grace_nanos = stop_grace_nanos;
+        self
+    }
+
+    /// Builds a singleton [`DaemonSpec`] for `kind` using this preset's configuration and policies.
+    #[must_use]
+    pub fn into_singleton_spec(self, kind: KindName) -> DaemonSpec {
+        DaemonSpec {
+            kind,
+            key: None,
+            config: self.config,
+            restart: self.restart,
+            on_dependency_restart: self.on_dependency_restart,
+            stop_grace_nanos: self.stop_grace_nanos,
+            after: Vec::new(),
+        }
+    }
+}
+
 /// Configuration settings for the [`Daemons`](crate::Daemons) supervisor root (`daemons` section, ADR-0028).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.daemons.settings")]
 #[settings]
 pub struct DaemonsSettings {
@@ -253,6 +335,12 @@ pub struct DaemonsSettings {
     pub crash_window_nanos: u64,
     /// Number of crashes within `crash_window_nanos` that trips a daemon into [`DaemonState::Faulted`].
     pub most_crashes_in_window: u32,
+    /// Whether published replaceable [`Supervised`](crate::Supervised) singleton daemons automatically start during
+    /// `Library`'s publish barrier. Defaults to `true`.
+    pub autostart: bool,
+    /// Per-kind launch presets applied when auto-starting published singleton daemons or missing transitive
+    /// dependencies.
+    pub presets: BTreeMap<KindName, DaemonPreset>,
 }
 
 impl Default for DaemonsSettings {
@@ -262,6 +350,24 @@ impl Default for DaemonsSettings {
             max_backoff_nanos: DEFAULT_MAX_BACKOFF_NANOS,
             crash_window_nanos: DEFAULT_CRASH_WINDOW_NANOS,
             most_crashes_in_window: DEFAULT_MOST_CRASHES_IN_WINDOW,
+            autostart: true,
+            presets: BTreeMap::new(),
         }
+    }
+}
+
+impl DaemonsSettings {
+    /// Sets whether published singleton daemons auto-start during `Library` publishes.
+    #[must_use]
+    pub const fn with_autostart(mut self, autostart: bool) -> Self {
+        self.autostart = autostart;
+        self
+    }
+
+    /// Registers a [`DaemonPreset`] for `kind` in these settings.
+    #[must_use]
+    pub fn with_preset(mut self, kind: KindName, preset: DaemonPreset) -> Self {
+        self.presets.insert(kind, preset);
+        self
     }
 }

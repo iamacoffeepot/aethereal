@@ -1,7 +1,7 @@
 //! Dynamic validation and JSON-to-Plain encoding of daemon keys and configs against `PublishedHead` (ADR-0075).
 
 use crate::{DaemonId, DaemonSpec, Daemons, StartRefused, Supervised};
-use aethereal_actor::{Declared, Guard, Listed, Spawner, Turn};
+use aethereal_actor::{Declared, Guard, Listed, PublishedHead, Spawner, Turn};
 use aethereal_data::{
     Budget, Digest, Json, JsonView, KeyName, Keyed, Kind, KindId, KindName, SchemaNode, TypedKey, from_json, read_json,
     text,
@@ -21,6 +21,16 @@ pub(crate) struct PreparedLaunch {
     pub config_bytes: Vec<u8>,
     pub singleton_deps: Vec<KindName>,
     pub blob_hash: Digest,
+}
+
+/// Whether `head`'s published declaration is an eligible replaceable [`Supervised`] singleton daemon beneath
+/// [`Daemons`].
+pub(crate) fn is_eligible_singleton_daemon(head: &PublishedHead) -> bool {
+    let declared = head.declared();
+    declared.spawner() == Spawner::Type(KindId::of::<Daemons>())
+        && declared.is_replaceable()
+        && declared.keyed() == Keyed::Singleton
+        && Supervised::PROVING.kept_by(declared)
 }
 
 /// Validates `spec` against `Library`'s current published head and encodes its dynamic key and config bytes.
