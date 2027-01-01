@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 /// WebAssembly binary magic header (`\0asm`) plus version 1 (`0x01 0x00 0x00 0x00`).
-const WASM_HEADER: [u8; 8] = *b"\0asm\x01\0\0\0";
+pub const WASM_HEADER: [u8; 8] = *b"\0asm\x01\0\0\0";
 
 /// WebAssembly custom section identifier byte.
 const CUSTOM_SECTION_ID: u8 = 0;

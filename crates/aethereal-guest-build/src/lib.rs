@@ -3,8 +3,11 @@
 //! (ADR-0015, ADR-0054, ADR-0064, ADR-0065).
 //!
 //! Automatically walks each guest crate's `Cargo.toml` (and enclosing `[workspace]` manifest when `workspace = true`
-//! is used) to emit `cargo::rerun-if-changed` directives for every transitive local path dependency's `Cargo.toml` and
-//! `src/` directory without invoking `cargo metadata` recursively.
+//! is used) to emit `cargo::rerun-if-changed` directives for every transitive local path dependency's `Cargo.toml`,
+//! `build.rs`, and `src/` directory without invoking `cargo metadata` recursively.
+//!
+//! When `AETHEREAL_GUEST_WASM_CACHE` is set to a directory path, compiled `.wasm` modules are cached and reused across
+//! target directories and worktrees keyed by BLAKE3 over all build inputs and watched sources.
 //!
 //! **A native-only build helper**: compiles empty on `wasm32`.
 
@@ -12,6 +15,7 @@
 #![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
 
 mod abi;
+mod cache;
 mod deps;
 
 pub use abi::{
@@ -20,6 +24,7 @@ pub use abi::{
 };
 pub use deps::{collect_transitive_watch_paths, watch_transitive_path_deps};
 
+use cache::{GuestBuildKind, GuestBuildProfile, GuestCacheKeyInput, GuestWasmCache};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,7 +32,7 @@ use std::process::Command;
 
 /// Minimal valid empty WebAssembly module header, written when `AETHEREAL_STUB_BUNDLED_WASM=1` skips compiling bundled
 /// `cdylib`s during lint-only passes (`clippy`, `rustdoc`) that never execute the embedded bytes.
-const STUB_WASM: &[u8] = b"\0asm\x01\0\0\0";
+const STUB_WASM: &[u8] = &abi::WASM_HEADER;
 
 /// Compiles the calling crate itself as a `wasm32-unknown-unknown` `cdylib` with `--cfg aethereal_guest` when the
 /// `bundled` Cargo feature is enabled and the current target is not `wasm32`, returning the built `.wasm` path so the
@@ -37,7 +42,7 @@ const STUB_WASM: &[u8] = b"\0asm\x01\0\0\0";
 /// `unexpected_cfgs` warnings.
 ///
 /// Automatically emits `cargo::rerun-if-changed` directives for this crate and all of its transitive local path
-/// dependencies (`Cargo.toml` and `src/`). `extra_watch_dirs` lists any additional paths (relative to
+/// dependencies (`Cargo.toml`, `build.rs`, and `src/`). `extra_watch_dirs` lists any additional paths (relative to
 /// `CARGO_MANIFEST_DIR`) beyond Rust crate sources, such as shader or asset directories.
 ///
 /// # Panics
@@ -60,29 +65,45 @@ pub fn build_self_if_bundled(extra_watch_dirs: &[&str]) -> Option<PathBuf> {
     }
 
     let library = package.replace('-', "_");
-    let target_dir = guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
-    let wasm = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
-    let _ = invalidate_stale_cached_wasm(&wasm, aethereal_actor::GUEST_ABI_HASH);
+    let key_input = GuestCacheKeyInput {
+        manifest_dir: &manifest_dir,
+        target_crate_dir: &manifest_dir,
+        kind: GuestBuildKind::SelfBundled,
+        profile: current_build_profile(),
+        library: &library,
+        cfgs: &["aethereal_guest"],
+        rustflags: "",
+        extra_watch_dirs,
+    };
 
-    let mut command = base_cargo_command();
-    command
-        .args([
-            "rustc",
-            "--release",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--lib",
-            "--crate-type",
-            "cdylib",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .args(["--", "--cfg", "aethereal_guest"]);
+    let wasm = build_or_reuse_cached(&key_input, &format!("cached-{package}.wasm"), || {
+        let target_dir =
+            guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
+        let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+        let _ = invalidate_stale_cached_wasm(&built, aethereal_actor::GUEST_ABI_HASH);
 
-    run_checked(&mut command, &package);
-    abi::assert_built_wasm_matches_host_abi(&wasm, &package);
+        let mut command = base_cargo_command();
+        command
+            .args([
+                "rustc",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--lib",
+                "--crate-type",
+                "cdylib",
+                "--manifest-path",
+            ])
+            .arg(&manifest)
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .args(["--", "--cfg", "aethereal_guest"]);
+
+        run_checked(&mut command, &package);
+        abi::assert_built_wasm_matches_host_abi(&built, &package);
+
+        built
+    });
 
     Some(wasm)
 }
@@ -111,19 +132,35 @@ pub fn build_crate(manifest_rel: &str, library: &str, extra_watch_dirs: &[&str])
         return Some(stub);
     }
 
-    let target_dir = guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
-    let wasm = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
-    let _ = invalidate_stale_cached_wasm(&wasm, aethereal_actor::GUEST_ABI_HASH);
+    let key_input = GuestCacheKeyInput {
+        manifest_dir: &manifest_dir,
+        target_crate_dir,
+        kind: GuestBuildKind::Crate,
+        profile: current_build_profile(),
+        library,
+        cfgs: &[],
+        rustflags: "",
+        extra_watch_dirs,
+    };
 
-    let mut command = base_cargo_command();
-    command
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target_dir);
+    let wasm = build_or_reuse_cached(&key_input, &format!("cached-{library}.wasm"), || {
+        let target_dir =
+            guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
+        let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+        let _ = invalidate_stale_cached_wasm(&built, aethereal_actor::GUEST_ABI_HASH);
 
-    run_checked(&mut command, library);
-    abi::assert_built_wasm_matches_host_abi(&wasm, library);
+        let mut command = base_cargo_command();
+        command
+            .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--target-dir")
+            .arg(&target_dir);
+
+        run_checked(&mut command, library);
+        abi::assert_built_wasm_matches_host_abi(&built, library);
+
+        built
+    });
 
     Some(wasm)
 }
@@ -178,35 +215,52 @@ pub fn build_crate_variant(
         return Some(stub);
     }
 
-    let target_dir = guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
-    let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
-    let _ = invalidate_stale_cached_wasm(&built, aethereal_actor::GUEST_ABI_HASH);
+    let key_input = GuestCacheKeyInput {
+        manifest_dir: &manifest_dir,
+        target_crate_dir,
+        kind: GuestBuildKind::Variant,
+        profile: current_build_profile(),
+        library,
+        cfgs,
+        rustflags: "",
+        extra_watch_dirs,
+    };
 
-    let mut command = base_cargo_command();
-    command
-        .args([
-            "rustc",
-            "--release",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--lib",
-            "--crate-type",
-            "cdylib",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .arg("--");
-    for cfg in cfgs {
-        command.args(["--cfg", cfg]);
-    }
+    let out_filename = format!("{variant}.wasm");
+    let copied = build_or_reuse_cached(&key_input, &out_filename, || {
+        let target_dir =
+            guest_target_dir(&manifest_dir, &abi_target_subdir("guest-wasm", aethereal_actor::GUEST_ABI_HASH));
+        let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+        let _ = invalidate_stale_cached_wasm(&built, aethereal_actor::GUEST_ABI_HASH);
 
-    run_checked(&mut command, variant);
-    abi::assert_built_wasm_matches_host_abi(&built, variant);
+        let mut command = base_cargo_command();
+        command
+            .args([
+                "rustc",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--lib",
+                "--crate-type",
+                "cdylib",
+                "--manifest-path",
+            ])
+            .arg(&manifest)
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .arg("--");
+        for cfg in cfgs {
+            command.args(["--cfg", cfg]);
+        }
 
-    let copied = out.join(format!("{variant}.wasm"));
-    fs::copy(&built, &copied).expect("copy the guest variant's module out of the shared target directory");
+        run_checked(&mut command, variant);
+        abi::assert_built_wasm_matches_host_abi(&built, variant);
+
+        let destination = out.join(&out_filename);
+        fs::copy(&built, &destination).expect("copy the guest variant's module out of the shared target directory");
+
+        destination
+    });
 
     Some(copied)
 }
@@ -261,25 +315,64 @@ pub fn build_crate_with_rustflags(
         return Some(stub);
     }
 
-    let subdir = abi_target_subdir(&format!("guest-wasm-{bucket}"), aethereal_actor::GUEST_ABI_HASH);
-    let target_dir = guest_target_dir(&manifest_dir, &subdir);
-    let wasm = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
-    let _ = invalidate_stale_cached_wasm(&wasm, aethereal_actor::GUEST_ABI_HASH);
+    let key_input = GuestCacheKeyInput {
+        manifest_dir: &manifest_dir,
+        target_crate_dir,
+        kind: GuestBuildKind::Rustflags,
+        profile: current_build_profile(),
+        library,
+        cfgs: &[],
+        rustflags,
+        extra_watch_dirs,
+    };
 
-    let mut command = base_cargo_command();
-    command
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target_dir);
-    if !rustflags.is_empty() {
-        command.env("RUSTFLAGS", rustflags);
-    }
+    let wasm = build_or_reuse_cached(&key_input, &format!("cached-{library}-{bucket}.wasm"), || {
+        let subdir = abi_target_subdir(&format!("guest-wasm-{bucket}"), aethereal_actor::GUEST_ABI_HASH);
+        let target_dir = guest_target_dir(&manifest_dir, &subdir);
+        let built = target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm"));
+        let _ = invalidate_stale_cached_wasm(&built, aethereal_actor::GUEST_ABI_HASH);
 
-    run_checked(&mut command, library);
-    abi::assert_built_wasm_matches_host_abi(&wasm, library);
+        let mut command = base_cargo_command();
+        command
+            .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--target-dir")
+            .arg(&target_dir);
+        if !rustflags.is_empty() {
+            command.env("RUSTFLAGS", rustflags);
+        }
+
+        run_checked(&mut command, library);
+        abi::assert_built_wasm_matches_host_abi(&built, library);
+
+        built
+    });
 
     Some(wasm)
+}
+
+/// Checks the optional content-addressed guest `.wasm` cache for `key_input`, returning the cached artifact copied into
+/// `OUT_DIR/<out_filename>` on a hit, or running `build` on a miss and populating the cache best-effort.
+fn build_or_reuse_cached<F>(key_input: &GuestCacheKeyInput<'_>, out_filename: &str, build: F) -> PathBuf
+where
+    F: FnOnce() -> PathBuf,
+{
+    let disk_cache = GuestWasmCache::from_env();
+    let cache_key = disk_cache.as_ref().and_then(|_| cache::compute_cache_key(key_input));
+    if let (Some(disk), Some(key)) = (&disk_cache, &cache_key) {
+        let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set"));
+        let out_path = out_dir.join(out_filename);
+        if let Some(hit) = disk.lookup(key, &out_path) {
+            return hit;
+        }
+    }
+
+    let artifact = build();
+    if let (Some(disk), Some(key)) = (&disk_cache, &cache_key) {
+        disk.store_from_path(key, &artifact);
+    }
+
+    artifact
 }
 
 /// Whether the outer Cargo target is native (not `wasm32`).
@@ -334,6 +427,15 @@ fn is_shipping_release_profile() -> bool {
     true
 }
 
+/// Classifies the active outer Cargo profile into [`GuestBuildProfile`].
+fn current_build_profile() -> GuestBuildProfile {
+    if is_shipping_release_profile() {
+        GuestBuildProfile::ShippingRelease
+    } else {
+        GuestBuildProfile::FastDev
+    }
+}
+
 /// Creates a clean nested Cargo invocation stripped of outer host rustflags/wrappers, with job slots of its own.
 ///
 /// A build script holds one of the outer build's job slots until it returns. Those of many packages build guests at
@@ -356,11 +458,12 @@ fn base_cargo_command() -> Command {
     if let Some(jobs) = env::var_os("NUM_JOBS") {
         command.env("CARGO_BUILD_JOBS", jobs);
     }
-    // Use parallel thin LTO + size-optimized stripped builds outside shipping releases so iteration stays fast
-    // while keeping bundled guest modules compact (under 1 MiB for test engines); keep workspace LTO for shipping.
+    // Disable LTO outside shipping releases: `lto=off` enables `-C embed-bitcode=no` and skips ThinLTO, cutting
+    // `desk` leaf rebuilds by ~26% (34.9s -> 25.8s) with only +1.7% module size (6.00 MiB -> 6.10 MiB), while
+    // shipping `release` builds retain workspace LTO.
     if !is_shipping_release_profile() {
         command
-            .env("CARGO_PROFILE_RELEASE_LTO", "thin")
+            .env("CARGO_PROFILE_RELEASE_LTO", "off")
             .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
             .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s")
             .env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
