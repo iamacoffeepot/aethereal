@@ -7,7 +7,8 @@ use aethereal_actor::{
     Serving, Speaks, Stream, StreamKey, Streams, Taken, Time, Turn, Unanswered, Unsent, WallTime, actor,
 };
 use aethereal_data::{Bound, Plain};
-use aethereal_substrate::{Clock, Engine};
+use aethereal_substrate::Engine;
+use aethereal_substrate::harness::Stopped;
 use std::num::{NonZeroU32, NonZeroUsize};
 
 /// What a file stream is opened with: how many chunks to send, and after how many sent its receiver closes.
@@ -635,15 +636,6 @@ impl Passerby {
         self.files.answered(turn, &answered, number)?;
 
         Ok(())
-    }
-}
-
-/// A clock that never moves.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

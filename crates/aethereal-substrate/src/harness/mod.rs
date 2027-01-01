@@ -55,6 +55,17 @@ pub trait Steps {
     }
 }
 
+/// A clock that never moves, so every turn is measured as taking no time: for a test that steps an engine itself, and is
+/// about what its turns leave rather than how long they take.
+#[derive(Debug, Clone, Copy)]
+pub struct Stopped;
+
+impl Clock for Stopped {
+    fn nanos(&self) -> u64 {
+        0
+    }
+}
+
 /// The clock a bench's turns are timed by, which moves `turn_nanos` each time it is read: the engine reads it once as a
 /// turn begins and once as it ends, so every turn is measured as that long.
 ///
@@ -390,9 +401,18 @@ impl<H: Steps> Harness<H> {
     ///
     /// Panics when the program has no such root: a test that names one the program it built does not hold.
     pub fn root<T: Actor<Key = ()> + Root>(&mut self) -> ActorRef<T> {
-        let path = ActorPath::from_root(&PathSegment::new(T::NAME, &()));
+        self.keyed(&())
+    }
+
+    /// The root of type `T` keyed `key`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no such root stands.
+    pub fn keyed<T: Actor + Root>(&mut self, key: &T::Key) -> ActorRef<T> {
+        let path = ActorPath::from_root(&PathSegment::new(T::NAME, key));
         let Some(seated) = self.host.engine().table().found(&path, Declared::of::<T>().key()) else {
-            panic!("the program has no root {}", T::NAME);
+            panic!("the program has no root {path}");
         };
 
         ActorRef::found(seated)

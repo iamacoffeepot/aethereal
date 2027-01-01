@@ -2496,12 +2496,12 @@ mod tests {
         SubscribeBackdrop, SubscribeObserver, SubscribeStage, WithdrawStageTools, stage,
     };
     use aethereal_actor::{
-        Actor, ActorRef, Answered, Beginning, Conforms, Declared, Ended, Fault, Listed, ProtocolRef, Root, Speaks,
-        Subscribers, Table as _, Turn, actor, path, path_as,
+        Actor, Answered, Beginning, Conforms, Ended, Fault, Listed, ProtocolRef, Root, Speaks, Subscribers, Turn,
+        actor, path, path_as,
     };
     use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, Schema, SchemaNodes, Str};
     use aethereal_substrate::Engine;
-    use aethereal_substrate::harness::{Bench, Harness, Steps, Unheard};
+    use aethereal_substrate::harness::{Bench, Harness, Unheard};
     use aethereal_tools::{Call, Called, Output, ToolSheet};
     use std::num::NonZeroUsize;
 
@@ -2608,14 +2608,6 @@ mod tests {
 
     fn keyed_root_path<T: Actor<Key = u64> + Root>(key: u64) -> ActorPath {
         ActorPath::from_root(&PathSegment::new(T::NAME, &key))
-    }
-
-    fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
-        let actor_path = keyed_root_path::<T>(key);
-        let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().key()) else {
-            panic!("missing keyed root {} ({key})", T::NAME);
-        };
-        ActorRef::found(seated)
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -3019,8 +3011,8 @@ mod tests {
         harness.settle();
 
         let bus = harness.root::<StageBus>();
-        let probe_a = keyed_root::<MultiStageProbe>(&mut harness, 1);
-        let probe_b = keyed_root::<MultiStageProbe>(&mut harness, 2);
+        let probe_a = harness.keyed::<MultiStageProbe>(&1);
+        let probe_b = harness.keyed::<MultiStageProbe>(&2);
 
         let ask_a = harness.ask(bus, &AllocateProjectId { min_project: ProjectId::new(10) })?;
         let id_a = match harness.answer(ask_a)? {

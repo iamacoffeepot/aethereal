@@ -1,7 +1,7 @@
 //! What the chassis brings in through sources, as the engine hands it to their owners (ADR-0010).
 
 use super::super::*;
-use crate::Clock;
+use crate::harness::Stopped;
 use crate::{Closed, Feed};
 use aethereal_actor::{Beginning, Given, Resource};
 use aethereal_actor::{Controller, Fault, Handle, Recursive, Source, Turn};
@@ -122,15 +122,6 @@ impl Window {
         self.heard.push(Heard::Lit { took });
 
         Ok(())
-    }
-}
-
-/// A clock that never moves.
-struct Stopped;
-
-impl Clock for Stopped {
-    fn nanos(&self) -> u64 {
-        0
     }
 }
 

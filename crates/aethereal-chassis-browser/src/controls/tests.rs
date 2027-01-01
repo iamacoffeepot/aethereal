@@ -4,10 +4,11 @@
 
 use super::read::value_of;
 use super::*;
-use crate::{Browser, Hosted, Serving, WallClock};
-use aethereal_actor::{Actors, Refused, Seated, Tie, WallTime};
+use crate::{Browser, Hosted, Serving};
+use aethereal_actor::{Actors, Refused, Seated, Tie};
 use aethereal_data::{Encode, Kind, text};
-use aethereal_substrate::{Clock, Engine, Feed};
+use aethereal_substrate::harness::Stopped;
+use aethereal_substrate::{Engine, Feed};
 use std::num::NonZeroUsize;
 
 #[test]
@@ -24,21 +25,6 @@ fn a_control_holds_a_number_a_check_or_its_text_by_its_type() {
     assert_eq!(value_of("text", String::from("12"), false), text("12"));
 }
 
-/// A clock that reads the same time always: the tests' frames take no time.
-struct Still;
-
-impl Clock for Still {
-    fn nanos(&self) -> u64 {
-        0
-    }
-}
-
-impl WallClock for Still {
-    fn wall_time(&self) -> WallTime {
-        WallTime::ZERO
-    }
-}
-
 /// The control named `name` holding the number `value`.
 fn number(name: &'static str, value: f64) -> Control {
     Control { name: Str::from_static(name), value: Value::Number(value) }
@@ -46,7 +32,7 @@ fn number(name: &'static str, value: f64) -> Control {
 
 /// A browser over a page's controls, and what a test reaches them through.
 struct Page {
-    browser: Browser<Still>,
+    browser: Browser<Stopped>,
     outside: Seated,
     controls: Seated,
     feed: Feed<Control>,
@@ -63,7 +49,7 @@ impl Page {
             panic!("the controls root is seated");
         };
         let (outside, _arrivals) = engine.seat_outside()?;
-        let browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Nothing);
+        let browser = Browser::new(engine, Stopped, Serving::Nothing, Hosted::Nothing);
 
         Ok(Self { browser, outside, controls: Seated { id, seat }, feed })
     }
