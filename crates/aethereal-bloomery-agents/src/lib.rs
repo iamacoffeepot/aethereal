@@ -2,14 +2,16 @@
 //! `bloomery.agents` (Bloomery ADR-0005, ADR-0006).
 //!
 //! All three actors compile into one WebAssembly module via [`aethereal_bloomery_agent::agents!`]:
-//! - [`HumanActor`]: the programmable first-class `Human` mailbox actor holding durable
+//! - [`HumanActor`]: the programmable replaceable singleton `Human` mailbox actor holding durable
 //!   [`HumanInbox`](aethereal_bloomery_agent::HumanInbox) state, classifying incoming mail/patches/diagnostics, and
 //!   exposing typed `#[tool]` actions (`list_inbox`, `mark_resolved`, `set_auto_triage`).
 //! - [`BuildMedic`]: a `0`-token reflex watcher tracking consecutive build failures per
-//!   [`HeadRef`](aethereal_bloomery_agent::HeadRef) in durable Rust state and waking its LLM cortex only when
+//!   [`HeadRef`](aethereal_bloomery_agent::HeadRef) in durable Rust state, handling subscribed `HeadMoved`
+//!   [`AgentEvent`](aethereal_bloomery_agent::AgentEvent) notifications, and waking its LLM cortex only when
 //!   `wake_threshold` is reached.
 //! - [`DefaultAgent`]: the real editable baseline actor for general Bloomery chat agents, forwarding mail to its LLM
-//!   session while demonstrating `0`-token reflexes, timers, build notifications, and typed `#[tool]` actions.
+//!   session while providing `0`-token reflexes, timers, build notifications, native WASM child spawning/termination
+//!   (`spawn_child`, `terminate_child`), and typed `#[tool]` actions (`send_mail`, `set_code_source`).
 
 #![forbid(unsafe_code)]
 
@@ -30,8 +32,9 @@ pub const BUILD_MEDIC_SOURCE_PATH: &str = "crates/aethereal-bloomery-agents/src/
 pub const DEFAULT_AGENT_SOURCE_PATH: &str = "crates/aethereal-bloomery-agents/src/default_agent.rs";
 
 pub use default_agent::{
-    AutoReplyUpdate, DefaultAgent, DefaultAgentConfig, DefaultBuildEvent, IdentityBinding, ReadSelfStateIn,
-    ReadSelfStateOut, SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn, SetSelfNoteOut,
+    AutoReplyUpdate, ChildSpawnConfig, DefaultAgent, DefaultAgentConfig, DefaultBuildEvent, IdentityBinding,
+    ReadSelfStateIn, ReadSelfStateOut, SendMailIn, SendMailOut, SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn,
+    SetSelfNoteOut, SpawnChildIn, SpawnChildOut, TerminateChildIn, TerminateChildOut,
 };
 pub use human::{
     AutoTriagePolicy, HumanActor, HumanActorConfig, ListInboxIn, ListInboxOut, MarkResolvedIn, MarkResolvedOut,
@@ -39,8 +42,8 @@ pub use human::{
 };
 pub use medic::{
     BranchFailureEntry, BranchFailureTracker, BuildMedic, BuildMedicConfig, DEFAULT_WAKE_THRESHOLD, ObserveBuildResult,
-    ReadBranchHealthIn, ReadBranchHealthOut, ResetBranchFailuresIn, ResetBranchFailuresOut, SetWakeThresholdIn,
-    SetWakeThresholdOut,
+    ReadBranchHealthIn, ReadBranchHealthOut, ReadEventStatsIn, ReadEventStatsOut, ResetBranchFailuresIn,
+    ResetBranchFailuresOut, SetWakeThresholdIn, SetWakeThresholdOut,
 };
 
 /// Pre-compiled `wasm32-unknown-unknown` guest module containing [`HumanActor`], [`BuildMedic`], and [`DefaultAgent`].

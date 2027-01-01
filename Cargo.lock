@@ -116,6 +116,7 @@ dependencies = [
  "aethereal-actor",
  "aethereal-bloomery-agent",
  "aethereal-bloomery-journal",
+ "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-guest-build",
  "aethereal-substrate",

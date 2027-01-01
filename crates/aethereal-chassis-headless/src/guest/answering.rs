@@ -3,7 +3,7 @@
 use super::instance::{Foreign, Holdings};
 use super::{Codes, Running};
 
-use aethereal_actor::records::{Other, Spawning, blob_at, refusal};
+use aethereal_actor::records::{BEGIN_LOCAL, Other, Spawning, blob_at, refusal};
 use aethereal_actor::section::{self};
 use aethereal_actor::{
     Above, Arena, Asked, Birth, BlobId, BlobType, Bytes, Cancels, Children, DeclaredRef, Defers, Gift, Holds,
@@ -424,11 +424,15 @@ impl<'a> Answering<'a> {
         let began = self.begin(spawning, &refers, &mut asked, &mut keeping);
         self.lend(&mut asked);
         let (birth, answer) = match began {
-            Ok((from, runs)) => {
+            BeginOutcome::Foreign { from, runs } => {
                 self.given.handed.extend(handed.iter().map(|(ticket, _)| *ticket));
                 (Foreign::Began { me, from, runs, asked, keeping }, 0)
             }
-            Err(refused) => {
+            BeginOutcome::Local => {
+                self.put_back(&mut asked, &mut keeping, handed);
+                return BEGIN_LOCAL;
+            }
+            BeginOutcome::Refused(refused) => {
                 // A child that never began took nothing, so what it was handed goes back where it was, as natively
                 // it never left its spawner's gifts.
                 self.put_back(&mut asked, &mut keeping, handed);
@@ -475,7 +479,20 @@ impl<'a> Answering<'a> {
         refers: &[Pinning],
         asked: &mut Asked,
         keeping: &mut Keeping,
-    ) -> Result<(aethereal_actor::Code, Box<dyn Runs>), Refused> {
+    ) -> BeginOutcome {
+        match self.begin_inner(spawning, refers, asked, keeping) {
+            Ok(outcome) => outcome,
+            Err(refused) => BeginOutcome::Refused(refused),
+        }
+    }
+
+    fn begin_inner(
+        &mut self,
+        spawning: &Spawning,
+        refers: &[Pinning],
+        asked: &mut Asked,
+        keeping: &mut Keeping,
+    ) -> Result<BeginOutcome, Refused> {
         let carried = &spawning.carried;
         let me = spawning.me();
         let path = &spawning.path;
@@ -500,7 +517,10 @@ impl<'a> Answering<'a> {
                 let birth =
                     Birth { me, path, above: &above, table, asked, instances, refers, keeping, carried, defers };
 
-                Ok((aethereal_actor::Code::Linked(link.declared), (link.begin)(&spawning.config, birth)?))
+                Ok(BeginOutcome::Foreign {
+                    from: aethereal_actor::Code::Linked(link.declared),
+                    runs: (link.begin)(&spawning.config, birth)?,
+                })
             }
             Other::Blob { engine, bits } | Other::Locked { engine, bits } => {
                 let is_locked = matches!(spawning.from, Other::Locked { .. });
@@ -527,6 +547,9 @@ impl<'a> Answering<'a> {
                         return Err(Refused::Unplaced);
                     }
                 }
+                if !is_locked && self.types.first().is_some_and(|own| own.blob == blob) {
+                    return Ok(BeginOutcome::Local);
+                }
                 let guests = self.instances.guests();
                 let instances = &mut *self.instances;
                 let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
@@ -540,7 +563,7 @@ impl<'a> Answering<'a> {
                     aethereal_actor::Code::Blob(made)
                 };
 
-                Ok((code, begun))
+                Ok(BeginOutcome::Foreign { from: code, runs: begun })
             }
         }
     }
@@ -638,4 +661,11 @@ impl Defers for Deferring<'_> {
     fn defer(&mut self, held: (ActorId, ActorId), written: &[u8]) {
         self.given.note(self.turn, held, Some(written), Checked::Deferred);
     }
+}
+
+/// Outcome of attempting to begin a guest's child of other code on the host.
+pub(super) enum BeginOutcome {
+    Foreign { from: aethereal_actor::Code, runs: Box<dyn Runs> },
+    Local,
+    Refused(Refused),
 }

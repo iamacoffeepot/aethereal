@@ -243,7 +243,7 @@ fn mail_title(kind: InboxEntryKind, mail: &AgentMail) -> Str {
     bundle = false
 )]
 #[tools]
-#[actor(parent = Anywhere, key = u64)]
+#[actor(parent = Anywhere)]
 impl HumanActor {
     fn begin(config: HumanActorConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         agent::begin(turn)?;

@@ -23,8 +23,7 @@ use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::section as declared;
 use aethereal_actor::{
-    Actor, ActorRef, Answered, Anywhere, Beginning, Bytes, Declared, Fault, Portability, Root, Table as _, Turn,
-    Upgrades, actor, path,
+    ActorRef, Answered, Anywhere, Beginning, Bytes, Declared, Fault, Portability, Table, Turn, Upgrades, actor, path,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, AgentDescribed, AgentList, CallAgentTool, ColonyAgentSpawned,
@@ -220,12 +219,106 @@ impl ProbeAgent {
 
 aethereal_bloomery_agent::impl_agent_handlers!(ProbeAgent);
 
-fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Headless>, key: u64) -> (ActorRef<T>, ActorPath) {
-    let actor_path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-    let Some(seated) = harness.host().engine().table().found(&actor_path, Declared::of::<T>().key()) else {
-        panic!("missing keyed root {} ({key})", T::NAME);
-    };
-    (ActorRef::found(seated), actor_path)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.spawner_cfg")]
+struct TestAgentSpawnerCfg;
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.spawn_probe")]
+struct SpawnProbe {
+    key: u64,
+    cfg: ProbeAgentCfg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.spawn_local_v1")]
+struct SpawnLocalV1 {
+    key: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.spawn_local_v2")]
+struct SpawnLocalV2 {
+    key: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.spawner")]
+struct TestAgentSpawner;
+
+#[actor(spawns(ProbeAgent, LocalV1Agent, LocalV2Agent))]
+impl TestAgentSpawner {
+    fn begin(_: TestAgentSpawnerCfg) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[tell]
+    fn spawn_probe(&mut self, msg: SpawnProbe, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let _ = turn.spawn::<ProbeAgent>(&msg.key, msg.cfg);
+        Ok(())
+    }
+
+    #[tell]
+    fn spawn_local_v1(&mut self, msg: SpawnLocalV1, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let _ = turn.spawn::<LocalV1Agent>(&msg.key, LocalV1Cfg);
+        Ok(())
+    }
+
+    #[tell]
+    fn spawn_local_v2(&mut self, msg: SpawnLocalV2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let _ = turn.spawn::<LocalV2Agent>(&msg.key, LocalV2Cfg);
+        Ok(())
+    }
+}
+
+fn ensure_spawner(harness: &mut Harness<Headless>) -> Result<ActorRef<TestAgentSpawner>, Unheard> {
+    let spawner_path = ActorPath::from_root(&PathSegment::new(TestAgentSpawner::NAME, &()));
+    if Table::resolve(harness.host().engine().table(), &spawner_path).is_none() {
+        harness.add_root::<TestAgentSpawner>(&(), TestAgentSpawnerCfg)?;
+        harness.settle();
+    }
+    Ok(harness.root::<TestAgentSpawner>())
+}
+
+fn spawn_test_probe(
+    harness: &mut Harness<Headless>,
+    key: u64,
+    cfg: ProbeAgentCfg,
+) -> Result<(ActorRef<ProbeAgent>, ActorPath), Unheard> {
+    let spawner = ensure_spawner(harness)?;
+    harness.tell(spawner, &SpawnProbe { key, cfg })?;
+    harness.settle();
+    let logical = ActorPath::from_root(&PathSegment::new(TestAgentSpawner::NAME, &()))
+        .child(&PathSegment::new(ProbeAgent::NAME, &key))
+        .expect("probe logical path");
+    let seated = Table::resolve(harness.host().engine().table(), &logical)
+        .expect("spawned ProbeAgent resolves via logical binding");
+    let concrete = Table::path_of(harness.host().engine().table(), seated.id).expect("concrete path of ProbeAgent");
+    Ok((ActorRef::found(seated), concrete))
+}
+
+fn spawn_test_local_v1(harness: &mut Harness<Headless>, key: u64) -> Result<ActorPath, Unheard> {
+    let spawner = ensure_spawner(harness)?;
+    harness.tell(spawner, &SpawnLocalV1 { key })?;
+    harness.settle();
+    let logical = ActorPath::from_root(&PathSegment::new(TestAgentSpawner::NAME, &()))
+        .child(&PathSegment::new(LocalV1Agent::NAME, &key))
+        .expect("v1 logical path");
+    let seated = Table::resolve(harness.host().engine().table(), &logical)
+        .expect("spawned LocalV1Agent resolves via logical binding");
+    Ok(Table::path_of(harness.host().engine().table(), seated.id).expect("concrete path of LocalV1Agent"))
+}
+
+fn spawn_test_local_v2(harness: &mut Harness<Headless>, key: u64) -> Result<ActorPath, Unheard> {
+    let spawner = ensure_spawner(harness)?;
+    harness.tell(spawner, &SpawnLocalV2 { key })?;
+    harness.settle();
+    let logical = ActorPath::from_root(&PathSegment::new(TestAgentSpawner::NAME, &()))
+        .child(&PathSegment::new(LocalV2Agent::NAME, &key))
+        .expect("v2 logical path");
+    let seated = Table::resolve(harness.host().engine().table(), &logical)
+        .expect("spawned LocalV2Agent resolves via logical binding");
+    Ok(Table::path_of(harness.host().engine().table(), seated.id).expect("concrete path of LocalV2Agent"))
 }
 
 fn minimal_wasm_with_sections(sections: &[(&str, &[u8])]) -> Vec<u8> {
@@ -713,18 +806,16 @@ fn bridge_enforces_subtree_cascades_circuit_breaker_self_messaging_and_rollback(
     };
 
     // Spawn real ProbeAgent actors for child and grandchild (child relays "ping" <-> grandchild to trip circuit breaker).
-    harness.add_root::<ProbeAgent>(
-        &1,
+    let (child_ref, child_path) = spawn_test_probe(
+        &mut harness,
+        1,
         ProbeAgentCfg { budget: 5, self_id: child_id, relay: ProbeRelay::ForwardTo(grandchild_id) },
     )?;
-    harness.add_root::<ProbeAgent>(
-        &2,
+    let (grandchild_ref, grandchild_path) = spawn_test_probe(
+        &mut harness,
+        2,
         ProbeAgentCfg { budget: 8, self_id: grandchild_id, relay: ProbeRelay::ForwardTo(child_id) },
     )?;
-    harness.settle();
-
-    let (child_ref, child_path) = keyed_root::<ProbeAgent>(&mut harness, 1);
-    let (grandchild_ref, grandchild_path) = keyed_root::<ProbeAgent>(&mut harness, 2);
     harness.tell(bridge, &BindAgentActorPath { agent_id: child_id, actor: child_path })?;
     harness.tell(bridge, &BindAgentActorPath { agent_id: grandchild_id, actor: grandchild_path })?;
     harness.settle();
@@ -993,9 +1084,8 @@ fn active_agents_loader_validates_manifest_and_publishes_via_library_and_mcp_col
         panic!("root agent creation failed");
     };
 
-    harness.add_root::<ProbeAgent>(&10, ProbeAgentCfg { budget: 3, self_id: root_id, relay: ProbeRelay::Inactive })?;
-    harness.settle();
-    let (probe_ref, probe_path) = keyed_root::<ProbeAgent>(&mut harness, 10);
+    let (probe_ref, probe_path) =
+        spawn_test_probe(&mut harness, 10, ProbeAgentCfg { budget: 3, self_id: root_id, relay: ProbeRelay::Inactive })?;
 
     let session_id = SessionId::parse("colony-session-1").expect("session id");
     harness.tell(bridge, &BindAgentActorPath { agent_id: root_id, actor: probe_path })?;
@@ -1206,9 +1296,11 @@ fn stage_bus_colony_actions_drive_agent_bridge_and_direct_zero_token_tools() -> 
     };
 
     let raw_id = u64::from(agent_id.raw());
-    harness
-        .add_root::<ProbeAgent>(&raw_id, ProbeAgentCfg { budget: 3, self_id: agent_id, relay: ProbeRelay::Inactive })?;
-    let probe_path = ActorPath::from_root(&PathSegment::new(ProbeAgent::NAME, &raw_id));
+    let (_, probe_path) = spawn_test_probe(
+        &mut harness,
+        raw_id,
+        ProbeAgentCfg { budget: 3, self_id: agent_id, relay: ProbeRelay::Inactive },
+    )?;
     harness.tell(bridge, &BindAgentActorPath { agent_id, actor: probe_path })?;
     harness.settle();
 
@@ -2016,9 +2108,7 @@ fn hot_reload_dynamically_replaces_session_local_offer_scoped_tools() -> Result<
     wait_until_mcp_has_tool(&mut harness, &session_b, "list_agents", true);
 
     // 1. Bind V1 offering `local_alpha` as a session-local tool -> appears in `session_a`, invisible to `session_b`!
-    harness.add_root::<LocalV1Agent>(&101, LocalV1Cfg)?;
-    harness.settle();
-    let (_, v1_path) = keyed_root::<LocalV1Agent>(&mut harness, 101);
+    let v1_path = spawn_test_local_v1(&mut harness, 101)?;
     harness.tell(bridge, &BindAgentActorPath { agent_id: agent_a, actor: v1_path })?;
 
     wait_until_mcp_has_tool(&mut harness, &session_a, "local_alpha", true);
@@ -2029,9 +2119,7 @@ fn hot_reload_dynamically_replaces_session_local_offer_scoped_tools() -> Result<
     assert!(peer_desc.tools.is_empty(), "session-local `local_alpha` must not appear in peer describe_agent");
 
     // 2. Reload onto V2 offering `local_beta` -> `local_alpha` is withdrawn and `local_beta` appears dynamically!
-    harness.add_root::<LocalV2Agent>(&102, LocalV2Cfg)?;
-    harness.settle();
-    let (_, v2_path) = keyed_root::<LocalV2Agent>(&mut harness, 102);
+    let v2_path = spawn_test_local_v2(&mut harness, 102)?;
     harness.tell(bridge, &BindAgentActorPath { agent_id: agent_a, actor: v2_path })?;
 
     wait_until_mcp_has_tool(&mut harness, &session_a, "local_beta", true);

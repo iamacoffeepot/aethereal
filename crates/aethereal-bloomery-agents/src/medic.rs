@@ -1,13 +1,14 @@
 //! Starter `0`-token reflex watcher agent (`BuildMedic`, Bloomery ADR-0005).
 //!
-//! [`BuildMedic`] tracks consecutive build failures per [`HeadRef`] in durable Rust actor state. Single transient
-//! failures stay strictly at `0` LLM tokens (`AgentStatus::Reflex`); once a branch reaches `wake_threshold`
-//! consecutive failures, [`BuildMedic`] wakes its own LLM cortex via [`agent::prompt`] and forwards completed
-//! diagnosis reports to [`Recipient::Human`].
+//! [`BuildMedic`] tracks consecutive build failures per [`HeadRef`] in durable Rust actor state and reacts to
+//! subscribed [`HeadMoved`] [`AgentEvent`] notifications at `0` LLM tokens. Single transient failures stay strictly
+//! at `0` LLM tokens (`AgentStatus::Reflex`); once a branch reaches `wake_threshold` consecutive failures,
+//! [`BuildMedic`] wakes its own LLM cortex via [`agent::prompt`] and forwards completed diagnosis reports to
+//! [`Recipient::Human`].
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
-    AgentControl, AgentMail, AgentStatus, HeadRef, PromptRequest, Recipient, TimerToken, TurnDone, agent,
+    AgentControl, AgentEvent, AgentMail, AgentStatus, HeadRef, PromptRequest, Recipient, TimerToken, TurnDone, agent,
 };
 use aethereal_bloomery_journal::{HeadMoved, Seq};
 use aethereal_data::{Plain, Str, text};
@@ -143,6 +144,24 @@ pub struct ResetBranchFailuresOut {
     pub previous_consecutive: u32,
 }
 
+/// Input payload for [`BuildMedic`]'s `read_event_stats` tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, ToolSpec)]
+#[kind(name = "bloomery.agents.read_event_stats_in")]
+#[tool(name = "read_event_stats", output = ReadEventStatsOut)]
+pub struct ReadEventStatsIn {}
+
+/// Output payload returned by [`BuildMedic`]'s `read_event_stats` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.read_event_stats_out")]
+pub struct ReadEventStatsOut {
+    /// Count of subscribed [`AgentEvent`] notifications processed at `0` LLM tokens.
+    pub events_seen: u32,
+    /// Most recent [`Seq`] delivered through [`BuildMedic::on_event`].
+    pub last_event_seq: Seq,
+    /// Count of `AgentMail` messages received by this watcher.
+    pub mail_seen: u32,
+}
+
 /// Starter `0`-token reflex watcher monitoring consecutive build failures per [`HeadRef`] (Bloomery ADR-0005).
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Portability, Upgrades)]
 #[kind(name = "bloomery.agents.build_medic")]
@@ -152,6 +171,12 @@ pub struct BuildMedic {
     branches: Vec<BranchFailureEntry>,
     paused: bool,
     woken_turns: u32,
+    #[upgrade(default = 0)]
+    events_seen: u32,
+    #[upgrade(default = Seq::ZERO)]
+    last_event_seq: Seq,
+    #[upgrade(default = 0)]
+    mail_seen: u32,
 }
 
 impl BuildMedic {
@@ -165,6 +190,18 @@ impl BuildMedic {
     #[must_use]
     pub const fn woken_turns(&self) -> u32 {
         self.woken_turns
+    }
+
+    /// Number of subscribed journal [`AgentEvent`] notifications processed at `0` LLM tokens.
+    #[must_use]
+    pub const fn events_seen(&self) -> u32 {
+        self.events_seen
+    }
+
+    /// Journal sequence number of the most recent [`AgentEvent`] observed by `on_event`.
+    #[must_use]
+    pub const fn last_event_seq(&self) -> Seq {
+        self.last_event_seq
     }
 
     /// Current durable tracker for `branch`, if any build outcomes have been observed for it.
@@ -195,7 +232,15 @@ impl BuildMedic {
     fn begin(config: BuildMedicConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         agent::begin(turn)?;
         agent::offer_tools(turn, Self::tool_sheets(), turn.me().protocol())?;
-        Ok(Self { wake_threshold: config.wake_threshold.max(1), branches: Vec::new(), paused: false, woken_turns: 0 })
+        Ok(Self {
+            wake_threshold: config.wake_threshold.max(1),
+            branches: Vec::new(),
+            paused: false,
+            woken_turns: 0,
+            events_seen: 0,
+            last_event_seq: Seq::ZERO,
+            mail_seen: 0,
+        })
     }
 
     /// Updates the consecutive build-failure count required before waking [`BuildMedic`]'s LLM cortex.
@@ -233,6 +278,17 @@ impl BuildMedic {
                 previous
             });
         ResetBranchFailuresOut { previous_consecutive }
+    }
+
+    /// Reads `0`-token event and mail counters tracked by [`BuildMedic`].
+    #[agent(shared)]
+    #[tool(spec)]
+    fn read_event_stats(&mut self, _: ReadEventStatsIn) -> ReadEventStatsOut {
+        ReadEventStatsOut {
+            events_seen: self.events_seen,
+            last_event_seq: self.last_event_seq,
+            mail_seen: self.mail_seen,
+        }
     }
 
     /// Processes a build outcome at `0` LLM tokens, waking the LLM cortex only when `wake_threshold` is reached.
@@ -289,10 +345,28 @@ impl BuildMedic {
 
     #[agent]
     fn on_mail(&mut self, mail: AgentMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.mail_seen = self.mail_seen.saturating_add(1);
         if self.paused {
             return Ok(());
         }
         agent::prompt_with(turn, PromptRequest { text: mail.body, attachments: mail.attachments })
+    }
+
+    #[agent]
+    fn on_event(&mut self, event: AgentEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.events_seen = self.events_seen.saturating_add(1);
+        self.last_event_seq = event.seq;
+        if self.paused {
+            return Ok(());
+        }
+        if event.is_kind::<HeadMoved>() {
+            return agent::report_status(
+                turn,
+                AgentStatus::Reflex,
+                text!("observed HeadMoved seq {} (#{})", event.seq.value(), self.events_seen),
+            );
+        }
+        Ok(())
     }
 
     #[agent]

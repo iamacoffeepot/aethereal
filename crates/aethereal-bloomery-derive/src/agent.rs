@@ -10,7 +10,7 @@ use syn::{
     parenthesized,
 };
 
-const VALID_AGENT_METHODS: &[&str] = &["on_mail", "on_turn_done", "on_timer", "on_control", "on_identity"];
+const VALID_AGENT_METHODS: &[&str] = &["on_mail", "on_event", "on_turn_done", "on_timer", "on_control", "on_identity"];
 
 pub struct AgentArgs {
     label: LitStr,
@@ -136,11 +136,12 @@ pub fn expand(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
 
     let agent_crate = &args.crate_path;
     let agent_module_path: Path = syn::parse_quote!(#agent_crate::agent);
+    let agent_actor_ty: Type = syn::parse_quote!(#agent_crate::AgentActor);
 
     let mut found_actor = false;
     for attr in &mut item.attrs {
         if attr.path().segments.last().is_some_and(|seg| seg.ident == "actor") {
-            inject_with_agent(attr, &agent_module_path)?;
+            inject_actor_options(attr, &agent_module_path, &agent_actor_ty)?;
             found_actor = true;
         }
     }
@@ -273,6 +274,8 @@ pub fn expand(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
             const SHARED_TOOLS: &'static [&'static str] = &[
                 #( #shared_tool_names ),*
             ];
+            const CRATE_NAME: &'static str = ::core::env!("CARGO_PKG_NAME");
+            const SOURCE_FILE: &'static str = ::core::file!();
 
             #(#agent_methods)*
         }
@@ -281,41 +284,78 @@ pub fn expand(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
     })
 }
 
-fn inject_with_agent(attr: &mut Attribute, agent_module_path: &Path) -> syn::Result<()> {
-    let target_str = normalize_path(agent_module_path);
+fn inject_actor_options(attr: &mut Attribute, agent_module_path: &Path, agent_actor_ty: &Type) -> syn::Result<()> {
+    let target_with = normalize_tokens(agent_module_path);
+    let target_spawn = normalize_tokens(agent_actor_ty);
     let attr_path = attr.path().clone();
 
     match &attr.meta {
         Meta::Path(_) => {
-            *attr = syn::parse_quote!(#[#attr_path(with(#agent_module_path))]);
+            *attr = syn::parse_quote!(
+                #[#attr_path(
+                    parent = ::aethereal_actor::Anywhere,
+                    replaceable,
+                    spawns(#agent_actor_ty),
+                    with(#agent_module_path)
+                )]
+            );
             Ok(())
         }
         Meta::List(list) => {
             let mut entries = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
             let mut found_with = false;
-            for entry in &mut entries {
-                let Meta::List(with_list) = entry else {
-                    continue;
-                };
-                if !with_list.path.is_ident("with") {
-                    continue;
-                }
+            let mut found_replaceable = false;
+            let mut found_spawns = false;
+            let mut found_parent = false;
 
-                found_with = true;
-                let mut paths = with_list.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
-                let already_present = paths.iter().any(|existing| {
-                    let norm = normalize_path(existing);
-                    norm == target_str || existing.segments.last().is_some_and(|seg| seg.ident == "agent")
-                });
-                if !already_present {
-                    paths.push(agent_module_path.clone());
-                    with_list.tokens = quote!(#paths);
+            for entry in &mut entries {
+                match entry {
+                    Meta::Path(path) if path.is_ident("replaceable") => {
+                        found_replaceable = true;
+                    }
+                    Meta::NameValue(nv) if nv.path.is_ident("parent") => {
+                        found_parent = true;
+                    }
+                    Meta::List(with_list) if with_list.path.is_ident("with") => {
+                        found_with = true;
+                        let mut paths = with_list.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
+                        let already_present = paths.iter().any(|existing| {
+                            normalize_tokens(existing) == target_with
+                                || existing.segments.last().is_some_and(|seg| seg.ident == "agent")
+                        });
+                        if !already_present {
+                            paths.push(agent_module_path.clone());
+                            with_list.tokens = quote!(#paths);
+                        }
+                    }
+                    Meta::List(spawns_list) if spawns_list.path.is_ident("spawns") => {
+                        found_spawns = true;
+                        let mut tys = spawns_list.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
+                        let already_present = tys.iter().any(|existing| {
+                            normalize_tokens(existing) == target_spawn || type_last_ident_is(existing, "AgentActor")
+                        });
+                        if !already_present {
+                            tys.push(agent_actor_ty.clone());
+                            spawns_list.tokens = quote!(#tys);
+                        }
+                    }
+                    _ => {}
                 }
-                break;
+            }
+
+            if !found_parent {
+                entries.push(syn::parse_quote!(parent = ::aethereal_actor::Anywhere));
+            }
+            if !found_replaceable {
+                entries.push(syn::parse_quote!(replaceable));
+            }
+            if !found_spawns {
+                entries.push(syn::parse_quote!(spawns(#agent_actor_ty)));
             }
             if !found_with {
                 entries.push(syn::parse_quote!(with(#agent_module_path)));
             }
+
             *attr = syn::parse_quote!(#[#attr_path(#entries)]);
             Ok(())
         }
@@ -323,8 +363,15 @@ fn inject_with_agent(attr: &mut Attribute, agent_module_path: &Path) -> syn::Res
     }
 }
 
-fn normalize_path(path: &Path) -> String {
-    path.to_token_stream().to_string().replace(' ', "")
+fn normalize_tokens(tokens: &impl ToTokens) -> String {
+    tokens.to_token_stream().to_string().replace(' ', "")
+}
+
+fn type_last_ident_is(ty: &Type, ident: &str) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    path.qself.is_none() && path.path.segments.last().is_some_and(|seg| seg.ident == ident)
 }
 
 fn extract_tools_prefix(attrs: &[Attribute]) -> syn::Result<Option<String>> {
