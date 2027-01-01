@@ -23,6 +23,9 @@ use aethereal_bloomery_llm::{
     ToolWaveDispatched, TurnCompleted, TurnStopReason, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, FaultReason, Memoized, ProgramName, ProgramRef, Requested, Transition};
+use aethereal_bloomery_proof::{
+    CrateRoot, ProofClaim, ProofEvidence, ProofKey, ProofKind, ProofRecorded, ProofScope, ProofVerdict, ProverKind,
+};
 use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryReply, ViewRun,
@@ -510,6 +513,7 @@ fn all_journal_event_kinds_match_ledger_and_migrate_from_every_historical_layout
     verify_llm_turn_kinds(&ledger, &session);
     verify_desk_and_agent_kinds(&ledger, &session, &profile);
     verify_git_and_project_roster_kinds(&ledger);
+    verify_proof_kinds(&ledger);
 }
 
 #[test]
@@ -625,4 +629,21 @@ fn verify_git_and_project_roster_kinds(ledger: &SchemaLedger) {
         },
         &[],
     );
+}
+
+fn verify_proof_kinds(ledger: &SchemaLedger) {
+    let sample = ProofRecorded {
+        tree: dummy_ref::<Tree>(),
+        claims: vec![ProofClaim {
+            key: ProofKey {
+                scope: ProofScope::Crate(CrateRoot::RepoRoot),
+                kind: ProofKind::Test,
+                prover: ProverKind::BloomeryWasm,
+            },
+            verdict: ProofVerdict::Passed,
+            duration_millis: 10,
+        }],
+        evidence: ProofEvidence::None,
+    };
+    verify_and_migrate_kind(ledger, &sample, &[]);
 }

@@ -71,6 +71,7 @@ mod data;
 #[cfg(test)]
 mod desk_reactor;
 pub mod git;
+pub mod proof;
 pub mod queue;
 pub mod reactors;
 pub mod release;
@@ -92,6 +93,10 @@ pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use daemons::{DaemonsBridge, DaemonsBridgeConfig};
 pub use data::Platform;
 pub use git::{GitBridge, GitBridgeConfig};
+pub use proof::{
+    ProofCommitted, ProofQueryOutput, ProofRequirementCheck, ProofTarget, ProofTools, ProofToolsConfig, QueryProofs,
+    RecordProof,
+};
 pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};
 pub use reactors::{DeployReactors, InspectReactorsTool, ReactorTools, ReactorToolsConfig, ReactorsDeployed};
 pub use release::{
