@@ -219,15 +219,9 @@ impl BaseFreshnessChecker {
         turn.close();
         let bundle_path = Path::new(self.bundle_path.as_str());
         match check_base_freshness(bundle_path, self.source.directory()) {
-            Some(BaseFreshness::AbiMismatch { bundle, host }) => turn.log(
-                Level::Error,
-                format_args!(
-                    "Sabi base bundle `{}` was built with another guest ABI than this bloomery binary: {}; guests built \
-                     over it will not load; run `cargo xtask pack-sabi-base` from this binary's commit to rebuild it",
-                    self.bundle_path,
-                    AbiDifference { bundle: &bundle, host: &host },
-                ),
-            ),
+            Some(BaseFreshness::AbiMismatch { bundle, host }) => {
+                turn.log(Level::Error, abi_mismatch_detail(self.bundle_path.as_str(), &bundle, &host));
+            }
             Some(BaseFreshness::MissingAbiMetadata) => turn.log(
                 Level::Warn,
                 format_args!(
@@ -287,6 +281,17 @@ impl SabiSeedPreparer {
 
     #[request]
     fn prepare(&mut self, req: PrepareSabiSeed, turn: &mut BlockingTurn<'_, Self>) -> Result<SabiSeedPrepared, Fault> {
+        if let Some(SetSource::Bundle(bundle_path)) = req.source.base.as_ref().and_then(|base| base.libraries.as_ref())
+        {
+            if let Some(BaseFreshness::AbiMismatch { bundle, host }) =
+                check_base_freshness(Path::new(bundle_path.as_str()), None)
+            {
+                turn.close();
+                return Ok(SabiSeedPrepared::Failed {
+                    detail: abi_mismatch_detail(bundle_path.as_str(), &bundle, &host),
+                });
+            }
+        }
         let Seeded { blobs, batch, toolchain, base } = match load(&req.source) {
             Ok(seeded) => seeded,
             Err(detail) => {
@@ -742,6 +747,14 @@ impl SabiSeed {
             let _ = turn.answer(held, &reply);
         }
     }
+}
+
+/// Actionable error message naming a mismatched Sabi base bundle, both guest ABI hashes, and the repack command.
+fn abi_mismatch_detail(bundle_path: &str, bundle: &AbiStamp, host: &AbiStamp) -> Str {
+    text!(
+        "Sabi base bundle `{bundle_path}` was built with another guest ABI than this bloomery binary: {}; guests built          over it will not load; run `cargo xtask pack-sabi-base` from this binary's commit to rebuild it",
+        AbiDifference { bundle, host },
+    )
 }
 
 /// The head move `entry` records, when it is one.

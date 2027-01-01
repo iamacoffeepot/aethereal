@@ -29,7 +29,7 @@ pub struct AgentSet {
     pub bundles: BTreeMap<FixedStr<64>, Ref<Blob>>,
 }
 ```
-- Prompt-only agents with no custom Rust file run the built-in `DefaultAgent` actor stub (which simply forwards `on_mail` directly to its LLM session) and can scaffold a custom `#[agent]` `.rs` file at any time.
+- General/prompt-only agents run the real compiled `DefaultAgent` `#[agent]` guest WASM actor (`crates/aethereal-bloomery-agents/src/default_agent.rs`, declared alongside `HumanActor` and `BuildMedic` in `aethereal_bloomery_agent::agents!`), which forwards `on_mail` directly to its LLM session and can be self-edited or specialized on a `codeBranch` at any time.
 
 ### 2.2 Standard `&mut Turn<'_, Self>` Session-Wrapping API (No Custom Context Wrapper)
 Following `aethereal_bloomery_stage::stage` (Bloomery ADR-0003), `#[agent]` handlers take the standard Aethereal `&mut Turn<'_, Self>` (and `&mut Beginning<'_, Self>`) rather than inventing a parallel wrapper context. `with(aethereal_bloomery_agent::agent)` wires `AgentActor` inbound dispatch and the `AgentBus: AgentGuest` dependency automatically.
@@ -88,6 +88,19 @@ Each agent has two distinct branch concepts:
 - **Subtree cascades:**
   - **Pause / Stop** on a parent cascades to all active children (emergency brake for a subtree).
   - **Archive** on a persistent parent archives its entire subtree together (restoring unarchives cleanly, or individual children can be restored as persistent agents).
+
+### 2.8 Self-Editing `#[agent]` Loop
+Every spawned chat agent executes as a real compiled `#[agent]` guest WASM actor wrapping its durable ACP session, giving agents a closed-loop path to evolve their own Rust reflexes and offered tools safely:
+- **Real compiled `DefaultAgent` baseline:** Fresh chat agents start on the editable `DefaultAgent` actor in `crates/aethereal-bloomery-agents/src/default_agent.rs`, compiled and exported alongside `HumanActor` and `BuildMedic` via `aethereal_bloomery_agent::agents!` into the bundled `aethereal-bloomery-agents` guest `.wasm` module. There is no special-case non-WASM chat wrapper path to outgrow before self-editing begins.
+- **Self-identity prompt injection:** Every ACP session receives an explicit structured context block alongside `CORE_SYSTEM_PROMPT`:
+  ```text
+  [Self: agent_id=<id>, archetype=<archetype>, crate=<crate>, file=<workspace-relative-path>, branch=<branch>]
+  ```
+  This grounds the agent in its exact Rust crate, source file, and working/`codeBranch` without guesswork or exploratory filesystem scans.
+- **Self hot-swap tool (`hot_swap_self`):** A fixed colony tool lets an agent compile its own `#[agent]` crate on its `codeBranch` via Sabi and stage/swap its live WASM actor instance via `Library::StageBytes`:
+  - Candidate actor swaps stay scoped strictly to the agent’s isolated `EnvAgentBus` / agent cluster (Bloomery ADR-0002), leaving sibling agents and `Production` untouched until reviewed.
+  - On compile failure, schema mismatch, or runtime trap, the host automatically falls back to the last-known-good `.wasm` instance and reports diagnostics back to the agent (and `Human`’s `Inbox` on fatal error).
+  - Once verified in its isolated Environment, the agent promotes its `codeBranch` to `ACTIVE_AGENTS` / `engine/main` by submitting a typed `Patch` to `Human`’s `Inbox` (Bloomery ADR-0006), preserving the monotonic promotion invariant (Section 2.6).
 
 ## 3. Consequences
 

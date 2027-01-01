@@ -40,10 +40,15 @@ const BUILD_VIEW_SETTLE_MILLIS: u64 = 50;
 /// Maximum `BuildView` settle rechecks while waiting for `SabiSeed`'s committed heads to fold (~10 seconds).
 const MAX_BUILD_VIEW_RECHECKS: u32 = 200;
 
-/// Context kept while waiting for [`SabiSeed`] to settle before auto-rebuilding stale stages.
+/// Context kept while waiting for [`SabiSeed`] to settle (at startup or before auto-rebuilding stale stages).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.waiting_sabi_seed")]
-pub struct WaitingSabiSeed;
+pub enum WaitingSabiSeed {
+    /// Initial startup gate verifying [`SabiSeed`] settled without an ABI mismatch or fatal error.
+    Startup,
+    /// Waiting before querying `BuildView` to rebuild stale restored user stages.
+    Rebuild,
+}
 
 /// Context kept while checking `BuildView` for the seeded Sabi toolchain and `BASE_LAYER`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -211,7 +216,7 @@ impl<D: DefaultPins> Boot<D> {
         }
         self.stage = Stage::RebuildingStages;
         self.active_rebuild = ActiveRebuild::WaitingSabiSeed;
-        turn.to(path::<SabiSeed>(())).ask(&WaitSabiSeed, &WaitingSabiSeed)?;
+        turn.to(path::<SabiSeed>(())).ask(&WaitSabiSeed, &WaitingSabiSeed::Rebuild)?;
 
         Ok(())
     }

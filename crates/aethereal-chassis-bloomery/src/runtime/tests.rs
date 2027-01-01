@@ -2841,6 +2841,114 @@ pub mod booting {
 
         Ok(())
     }
+
+    #[test]
+    fn boot_halts_with_fatal_splash_when_sabi_base_bundle_has_mismatched_guest_abi() -> Result<(), Unheard> {
+        // Catches `Boot` dismissing `BootSplash` and silently starting Bloomery with an ABI-mismatched Sabi libraries
+        // bundle instead of halting on a fatal diagnostic splash screen and logging `Level::Error`.
+        use super::super::build::{AbiStamp, SabiSeedSettings, seed_tests};
+        use crate::splash::{BootSplash, SplashLifecycle};
+        use aethereal_actor::{Entry as LogEntry, Level};
+        use aethereal_chassis_headless::scratch::Scratch;
+        use aethereal_ui::InspectScreen;
+        use core::time::Duration;
+        use std::fs;
+
+        let dir = Scratch::new("boot-sabi-abi-mismatch");
+        let (sysroot_set, sysroot_artifacts) = seed_tests::sysroot();
+        let (libraries_set, libraries_artifacts) = seed_tests::prebuilt();
+        let sysroot_path = dir.path("sysroot.bundle");
+        let libraries_path = dir.path("base.bundle.gz");
+        fs::write(&sysroot_path, seed_tests::bundle(sysroot_set, &sysroot_artifacts))
+            .unwrap_or_else(|error| panic!("sysroot writes: {error}"));
+        fs::write(&libraries_path, seed_tests::gzip(&seed_tests::bundle(libraries_set, &libraries_artifacts)))
+            .unwrap_or_else(|error| panic!("libraries write: {error}"));
+        let mismatched_hash = AbiStamp::HOST.guest_abi_hash ^ 1;
+        let sidecar_path = dir.path("base.bundle.gz.sources.toml");
+        fs::write(&sidecar_path, format!("[abi]\nguest_abi_hash = \"0x{mismatched_hash:016x}\"\n"))
+            .unwrap_or_else(|error| panic!("sidecar writes: {error}"));
+        let sabi_settings = SabiSeedSettings {
+            sysroot_bundle: sysroot_path.display().to_string(),
+            libraries_bundle: libraries_path.display().to_string(),
+            ..SabiSeedSettings::default()
+        };
+
+        let vault = Arc::new(Memory::default());
+        let program = Bench::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .with_guests(Arc::new(Runtime::default()))
+            .with_engine(engine())
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<BootSplash>()
+            .root::<Files>()
+            .root::<Library>()
+            .root::<Tools>()
+            .root::<Tcp>()
+            .root::<Http>()
+            .root::<Journal>()
+            .root_with::<SabiSeed>(sabi_settings)
+            .root::<Driver>()
+            .root::<Reactors>()
+            .root::<HttpsEffects>()
+            .root::<ToolsEffects>()
+            .root::<LibraryEffects>()
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root::<AcpSessions>()
+            .root::<crate::StageBus>()
+            .root::<CorkBoard<Board>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
+            .root_with::<Boot<Board>>(BootSettings::default())
+            .draws::<(CorkBoard<Board>, BootSplash)>();
+        let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+        let mut harness = Harness::over(built)?;
+        harness.set_wall_time(WallTime::from_millis(1_000));
+        let services = Services::none().with::<dyn Vault>(vault);
+        Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+        Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+
+        let boot = harness.root::<Boot<Board>>();
+        let splash = harness.root::<BootSplash>();
+        harness.wait_until(|harness| {
+            if harness.step_turns().is_empty() && !harness.pump_one_blocking() {
+                harness.advance(Duration::from_millis(16));
+            }
+            let boot_done = harness.state(boot)?.stage() == Stage::Done;
+            let splash_failed = harness.state(splash).is_ok_and(|live| live.state().is_failed());
+            Ok((boot_done && splash_failed).then_some(()))
+        })?;
+
+        // Pump extra frames so Prepare/Render lay out the fatal error card and trailing messages cannot dismiss it.
+        for _ in 0..4 {
+            let _ = harness.pump_one_blocking();
+            crate::tests::pump_step(&mut harness, Duration::from_millis(40));
+        }
+
+        let live_splash = harness.state(splash)?;
+        assert_eq!(live_splash.state().lifecycle(), SplashLifecycle::Failed);
+        let error = live_splash.state().error().expect("fatal BootSplash error recorded");
+        let bundle_text = libraries_path.display().to_string();
+        for part in [bundle_text.as_str(), "guest_abi_hash", "cargo xtask pack-sabi-base"] {
+            assert!(error.detail.as_str().contains(part), "expected `{part}` in `{}`", error.detail);
+        }
+        assert!(error.recovery.as_str().contains("cargo xtask pack-sabi-base"), "{}", error.recovery);
+
+        let asked = harness.ask(splash, &InspectScreen::default())?;
+        let Answered::Yes(report) = harness.answer(asked)? else {
+            panic!("BootSplash did not answer InspectScreen");
+        };
+        assert!(report.findings.is_empty(), "fatal error splash had layout findings: {:?}", report.findings);
+        assert!(report.nodes.iter().any(|node| node.name.as_deref() == Some("boot_splash_error_detail")));
+
+        let boot_logged_error = Steps::engine(harness.host()).log(boot.seated()).any(
+            |entry| matches!(entry, LogEntry::Line { level: Level::Error, text } if text.contains("guest_abi_hash")),
+        );
+        assert!(boot_logged_error, "Boot must log Level::Error naming guest_abi_hash");
+
+        Ok(())
+    }
 }
 
 /// The desk's request markup as the agent reads it: the prompt text [`format_desk_prompt`] makes of a [`DeskRequested`].

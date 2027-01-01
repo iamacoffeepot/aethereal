@@ -14,6 +14,8 @@
 mod plan;
 mod seed;
 #[cfg(test)]
+pub(crate) use seed::tests as seed_tests;
+#[cfg(test)]
 mod tests;
 mod tools;
 

@@ -14,7 +14,7 @@ use self::rebuild::{
 use self::restore::ActiveRestore;
 use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
 use super::asked::Asked as _;
-use super::build::{CheckBaseFreshness, FreshnessSource, SabiSeed, SabiSeedReady};
+use super::build::{CheckBaseFreshness, FreshnessSource, SabiSeed, SabiSeedReady, SeedOutcome, WaitSabiSeed};
 use super::release::{
     BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
     PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
@@ -216,6 +216,20 @@ pub enum Stage {
     Done,
 }
 
+/// Startup Sabi base-bundle gate tracked by [`Boot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.startup_sabi_gate")]
+enum StartupSabiGate {
+    /// Waiting for [`SabiSeed`] to settle before dismissing [`BootSplash`](crate::splash::BootSplash).
+    Pending,
+    /// Foreground boot finished while [`SabiSeed`] is still settling; dismiss once it passes.
+    WaitingDismiss,
+    /// [`SabiSeed`] settled without error (unconfigured, in place, or seeded).
+    Passed,
+    /// [`SabiSeed`] failed (for example, a guest ABI mismatch); boot halted on a fatal splash screen.
+    Failed,
+}
+
 /// Configured genesis seed state held by [`Boot`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.genesis_plan")]
@@ -239,6 +253,7 @@ enum GenesisBatch {
 /// A program has one, as `Boot<D>` shares one kind name whatever `D` is.
 pub struct Boot<D = ()> {
     stage: Stage,
+    sabi_gate: StartupSabiGate,
     genesis: GenesisPlan,
     prewarm_desk: bool,
     sabi_tools_available: bool,
@@ -275,6 +290,7 @@ impl<D> Schema for Boot<D> {
         name: "Boot",
         fields: &[
             Field { name: "stage", shape: Stage::SHAPE },
+            Field { name: "sabi_gate", shape: StartupSabiGate::SHAPE },
             Field { name: "genesis", shape: GenesisPlan::SHAPE },
             Field { name: "prewarm_desk", shape: bool::SHAPE },
             Field { name: "sabi_tools_available", shape: bool::SHAPE },
@@ -305,6 +321,7 @@ impl<D> Kind for Boot<D> {
 impl<D, B: Boundary> Encode<B> for Boot<D>
 where
     Stage: Encode<B>,
+    StartupSabiGate: Encode<B>,
     GenesisPlan: Encode<B>,
     Vec<PinnedScreen>: Encode<B>,
     JournalScanState: Encode<B>,
@@ -322,6 +339,7 @@ where
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
+        self.sabi_gate.encode(out)?;
         self.genesis.encode(out)?;
         self.prewarm_desk.encode(out)?;
         self.sabi_tools_available.encode(out)?;
@@ -346,6 +364,7 @@ where
 impl<D, B: Boundary> Decode<B> for Boot<D>
 where
     Stage: Decode<B>,
+    StartupSabiGate: Decode<B>,
     GenesisPlan: Decode<B>,
     Vec<PinnedScreen>: Decode<B>,
     JournalScanState: Decode<B>,
@@ -364,6 +383,7 @@ where
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
             stage: Stage::decode(input)?,
+            sabi_gate: StartupSabiGate::decode(input)?,
             genesis: GenesisPlan::decode(input)?,
             prewarm_desk: bool::decode(input)?,
             sabi_tools_available: bool::decode(input)?,
@@ -427,9 +447,11 @@ impl<D: DefaultPins> Boot<D> {
             _ => FreshnessSource::Standalone,
         };
         turn.to(path::<SabiSeed>(())).send(&CheckBaseFreshness { source })?;
+        turn.to(path::<SabiSeed>(())).ask(&WaitSabiSeed, &WaitingSabiSeed::Startup)?;
 
         Ok(Self {
             stage: Stage::WaitingBoard,
+            sabi_gate: StartupSabiGate::Pending,
             genesis: config.genesis.map_or(GenesisPlan::Disabled, GenesisPlan::Configured),
             prewarm_desk: config.prewarm_desk,
             sabi_tools_available: false,
@@ -499,7 +521,7 @@ impl<D: DefaultPins> Boot<D> {
         changed: ProjectRosterChanged,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if changed.state != ProjectRosterState::Active {
+        if self.sabi_gate == StartupSabiGate::Failed || changed.state != ProjectRosterState::Active {
             return Ok(());
         }
         let Some(group) = self.shelved_restores.remove(&changed.project) else {
@@ -948,14 +970,18 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    /// Handles [`SabiSeed`] settling before running background upgrade rebuilds.
+    /// Handles [`SabiSeed`] settling at startup (halting boot on ABI mismatch or seed failure) or before running
+    /// background upgrade rebuilds.
     #[answer]
     fn sabi_seed_ready(
         &mut self,
-        (answered, WaitingSabiSeed): (Answered<SabiSeedReady>, WaitingSabiSeed),
+        (answered, which): (Answered<SabiSeedReady>, WaitingSabiSeed),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.handle_sabi_seed_ready(answered, turn)
+        match which {
+            WaitingSabiSeed::Startup => self.handle_startup_sabi_seed_ready(answered, turn),
+            WaitingSabiSeed::Rebuild => self.handle_sabi_seed_ready(answered, turn),
+        }
     }
 
     /// Handles `BuildView` readiness checks before queuing Sabi upgrade rebuilds.
@@ -980,9 +1006,58 @@ impl<D: DefaultPins> Boot<D> {
 }
 
 impl<D: DefaultPins> Boot<D> {
-    /// Dismisses the native boot splash once Desk and foreground startup are ready, then hands off to any
-    /// background Sabi stage rebuilds.
+    /// Handles [`SabiSeed`] settling at startup so an ABI-mismatched or broken base bundle halts boot cleanly.
+    fn handle_startup_sabi_seed_ready(
+        &mut self,
+        answered: Answered<SabiSeedReady>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.stage == Stage::Done && self.sabi_gate != StartupSabiGate::WaitingDismiss {
+            return Ok(());
+        }
+        match answered {
+            Answered::Yes(SabiSeedReady { outcome: SeedOutcome::Failed { detail }, .. }) => {
+                turn.log(Level::Error, format_args!("boot stopped: Sabi base seed failed: {detail}"));
+                splash::fail(turn, &BootError::sabi_seed_failed(detail))?;
+                self.sabi_gate = StartupSabiGate::Failed;
+                self.stage = Stage::Done;
+                Ok(())
+            }
+            Answered::No(why) => {
+                let detail = text!("SabiSeed did not answer at startup ({why:?})");
+                turn.log(Level::Error, format_args!("boot stopped: {detail}"));
+                splash::fail(turn, &BootError::sabi_seed_failed(detail))?;
+
+                self.sabi_gate = StartupSabiGate::Failed;
+                self.stage = Stage::Done;
+                Ok(())
+            }
+            Answered::Yes(_) => {
+                let waiting_dismiss = self.sabi_gate == StartupSabiGate::WaitingDismiss;
+                self.sabi_gate = StartupSabiGate::Passed;
+                if waiting_dismiss {
+                    return self.finish_foreground_boot(turn);
+                }
+
+                Ok(())
+            }
+        }
+    }
+
+    /// Dismisses the native boot splash once Desk, Sabi startup checks, and foreground startup are ready, then hands
+    /// off to any background Sabi stage rebuilds.
     fn finish_foreground_boot(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match self.sabi_gate {
+            StartupSabiGate::Failed => {
+                self.stage = Stage::Done;
+                return Ok(());
+            }
+            StartupSabiGate::Pending | StartupSabiGate::WaitingDismiss => {
+                self.sabi_gate = StartupSabiGate::WaitingDismiss;
+                return Ok(());
+            }
+            StartupSabiGate::Passed => {}
+        }
         splash::dismiss(turn)?;
 
         self.start_rebuilds_or_finish(turn)
