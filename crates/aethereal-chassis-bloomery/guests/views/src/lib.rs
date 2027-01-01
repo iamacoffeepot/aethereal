@@ -43,7 +43,7 @@ pub use release::{
     PROJECT_PREFIX, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
 };
 pub use version::{ReleaseVersion, VersionError};
-pub use view::{GenesisQuery, GenesisSnapshot, GenesisView};
+pub use view::{ActiveAgentsHead, GenesisQuery, GenesisSnapshot, GenesisView};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView, GenesisView, BuildView, BranchView, AgentView);

@@ -20,6 +20,7 @@ bundle = []
 [dependencies]
 # The build's journal vocabulary and its pure progress fold, without the driver or the substrate (ADR-0071).
 aethereal-bloomery-build = { path = "../../../aethereal-bloomery-build", default-features = false }
+aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-math = { path = "../../../aethereal-math" }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", default-features = false }

@@ -7,173 +7,21 @@
 //! [`AgentBundleManifest`] directly from compiled `.wasm` bytes without instantiating the module and reject any
 //! declared agent missing from `aethereal.declared` or lacking ADR-0076 `replaceable` mode.
 
+pub use crate::vocab::{
+    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentManifest, AgentManifestError, AgentSet,
+    MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES, MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES,
+    read_agent_bundle_manifest,
+};
+
 use crate::{Agent, AgentActor};
 use aethereal_actor::Listed;
 use aethereal_actor::section::{self as declared, Answers, Handled};
-use aethereal_bloomery_journal::{BYTES_PER_WRITTEN, Blob, Head, Ref, Symbol};
-use aethereal_bloomery_program::{WasmError, read_wasm_section};
-use aethereal_data::{Budget, DecodeError, FixedStr, KindId, KindKey, KindName, Plain, Str, from_bytes};
+use aethereal_bloomery_journal::BYTES_PER_WRITTEN;
+use aethereal_bloomery_program::read_wasm_section;
+use aethereal_data::{Budget, KindId, KindName};
 use aethereal_tools::{Call, Called};
-use core::error::Error;
-use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
-
-/// The WebAssembly custom section holding an agent bundle's [`AgentBundleManifest`] (Bloomery ADR-0005 §2.1).
-pub const AGENT_SECTION_NAME: &str = "bloomery.agents";
-
-/// Maximum UTF-8 byte length of an [`Agent::LABEL`].
-pub const MAX_AGENT_LABEL_BYTES: usize = 128;
-
-/// Maximum UTF-8 byte length of an [`Agent::DEFAULT_PROMPT`] embedded in `bloomery.agents`.
-pub const MAX_AGENT_PROMPT_BYTES: usize = 16 * 1024;
-
-/// Maximum UTF-8 byte length of an [`Agent::CRATE_NAME`] embedded in `bloomery.agents`.
-pub const MAX_AGENT_CRATE_NAME_BYTES: usize = 128;
-
-/// Maximum UTF-8 byte length of an [`Agent::SOURCE_FILE`] embedded in `bloomery.agents`.
-pub const MAX_AGENT_SOURCE_FILE_BYTES: usize = 512;
-
-/// Journal head pointing to the deployed [`AgentSet`] (Bloomery ADR-0005 §2.1).
-pub const ACTIVE_AGENTS: Head<AgentSet> = Head::new(Symbol::new("agents/active"));
-
-/// Deployed agent `.wasm` bundles at [`ACTIVE_AGENTS`] (Bloomery ADR-0005 §2.1).
-///
-/// Stores only content-addressed `.wasm` [`Ref<Blob>`] entries; agent metadata is parsed directly from each module's
-/// `bloomery.agents` and `aethereal.declared` custom sections so the set can never drift from its binaries.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_set")]
-pub struct AgentSet {
-    /// Deployed agent `.wasm` bundles keyed by crate or bundle identifier.
-    pub bundles: BTreeMap<FixedStr<64>, Ref<Blob>>,
-}
-
-/// Metadata for one exported [`Agent`] actor decoded from `bloomery.agents` (Bloomery ADR-0005 §2.1).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.manifest")]
-pub struct AgentManifest {
-    /// Qualified Aethereal actor kind exported in the same module's `aethereal.declared` section.
-    pub actor_kind: KindName,
-    /// Human-readable display label shown in the Colony tree and agent pickers.
-    pub label: Str,
-    /// Default system or bootstrap prompt metadata embedded at compile time.
-    pub default_prompt: Str,
-    /// Journal or stage event [`KindKey`]s this agent subscribes to at `0` LLM tokens.
-    pub subscriptions: Vec<KindKey>,
-    /// Cargo package name defining this agent (`env!("CARGO_PKG_NAME")`).
-    pub crate_name: Str,
-    /// Rust source file defining this agent (`file!()`).
-    pub source_file: Str,
-}
-
-/// All agents declared by one compiled `.wasm` module's `bloomery.agents` section (Bloomery ADR-0005 §2.1).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.bundle_manifest")]
-pub struct AgentBundleManifest {
-    /// Exported agents in declaration order.
-    pub agents: Vec<AgentManifest>,
-}
-
-impl AgentBundleManifest {
-    /// Finds the agent manifest matching `actor_kind`, if present.
-    #[must_use]
-    pub fn agent(&self, actor_kind: &KindName) -> Option<&AgentManifest> {
-        self.agents.iter().find(|entry| &entry.actor_kind == actor_kind)
-    }
-}
-
-/// Why reading or validating a `.wasm` module's `bloomery.agents` section failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentManifestError {
-    /// The bytes are not a valid WebAssembly module or contain duplicate custom sections.
-    Wasm(WasmError),
-    /// The module has no `bloomery.agents` custom section.
-    MissingSection,
-    /// The `bloomery.agents` section bytes failed plain decoding.
-    Decode(DecodeError),
-    /// The module's `bloomery.agents` section lists zero agents.
-    EmptyBundle,
-    /// A declared agent has an empty or oversized label.
-    InvalidLabel { actor_kind: KindName },
-    /// A declared agent has an oversized default prompt.
-    InvalidPrompt { actor_kind: KindName },
-    /// A declared agent has an oversized crate name.
-    InvalidCrateName { actor_kind: KindName },
-    /// A declared agent has an oversized source file path.
-    InvalidSourceFile { actor_kind: KindName },
-    /// A declared agent subscribes to the same event [`KindKey`] more than once.
-    DuplicateSubscription { actor_kind: KindName, event: KindKey },
-    /// Two agent entries in the same module share an `actor_kind`.
-    RepeatedAgent { actor_kind: KindName },
-    /// The module has no `aethereal.declared` actor section.
-    MissingDeclaredSection,
-    /// The module's `aethereal.declared` section could not be decoded or validated.
-    InvalidDeclaredSection,
-    /// An agent listed in `bloomery.agents` is absent from `aethereal.declared`.
-    UndeclaredActor { actor_kind: KindName },
-    /// An agent listed in `bloomery.agents` did not opt into ADR-0076 `replaceable` mode in `aethereal.declared`.
-    NotReplaceable { actor_kind: KindName },
-}
-
-impl fmt::Display for AgentManifestError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Wasm(error) => write!(f, "invalid wasm module: {error}"),
-            Self::MissingSection => write!(f, "missing `{AGENT_SECTION_NAME}` custom section"),
-            Self::Decode(error) => write!(f, "invalid `{AGENT_SECTION_NAME}` section encoding: {error}"),
-            Self::EmptyBundle => write!(f, "`{AGENT_SECTION_NAME}` declares zero agents"),
-            Self::InvalidLabel { actor_kind } => {
-                write!(f, "agent `{}` declares an empty or oversized label", actor_kind.as_str())
-            }
-            Self::InvalidPrompt { actor_kind } => {
-                write!(
-                    f,
-                    "agent `{}` exceeds max default prompt size ({MAX_AGENT_PROMPT_BYTES} bytes)",
-                    actor_kind.as_str()
-                )
-            }
-            Self::InvalidCrateName { actor_kind } => {
-                write!(
-                    f,
-                    "agent `{}` exceeds max crate name size ({MAX_AGENT_CRATE_NAME_BYTES} bytes)",
-                    actor_kind.as_str()
-                )
-            }
-            Self::InvalidSourceFile { actor_kind } => {
-                write!(
-                    f,
-                    "agent `{}` exceeds max source file size ({MAX_AGENT_SOURCE_FILE_BYTES} bytes)",
-                    actor_kind.as_str()
-                )
-            }
-            Self::DuplicateSubscription { actor_kind, event } => {
-                write!(f, "agent `{}` repeats subscribed event kind `{event:?}`", actor_kind.as_str())
-            }
-            Self::RepeatedAgent { actor_kind } => {
-                write!(f, "agent `{}` is declared more than once in `{AGENT_SECTION_NAME}`", actor_kind.as_str())
-            }
-            Self::MissingDeclaredSection => write!(f, "missing `{}` custom section", declared::NAME),
-            Self::InvalidDeclaredSection => write!(f, "invalid `{}` custom section", declared::NAME),
-            Self::UndeclaredActor { actor_kind } => {
-                write!(
-                    f,
-                    "agent `{}` is listed in `{AGENT_SECTION_NAME}` but missing from `{}`",
-                    actor_kind.as_str(),
-                    declared::NAME
-                )
-            }
-            Self::NotReplaceable { actor_kind } => {
-                write!(
-                    f,
-                    "agent `{}` in `{AGENT_SECTION_NAME}` must declare `replaceable` in `{}` (ADR-0076)",
-                    actor_kind.as_str(),
-                    declared::NAME
-                )
-            }
-        }
-    }
-}
-
-impl Error for AgentManifestError {}
+use std::collections::BTreeMap;
+use std::vec::Vec;
 
 /// Parses and validates a compiled `.wasm` module's `bloomery.agents` custom section against its `aethereal.declared`
 /// actor section (Bloomery ADR-0005 §2.1).
@@ -182,43 +30,12 @@ impl Error for AgentManifestError {}
 /// an empty or oversized label/prompt/source path, declaring an agent whose actor kind is absent from
 /// `aethereal.declared`, or declaring an agent that is not `replaceable` (ADR-0076).
 pub fn read_agent_manifest(wasm: &[u8]) -> Result<AgentBundleManifest, AgentManifestError> {
-    let section_bytes = read_wasm_section(wasm, AGENT_SECTION_NAME)
-        .map_err(AgentManifestError::Wasm)?
-        .ok_or(AgentManifestError::MissingSection)?;
-    let mut budget = Budget::new(section_bytes.len().saturating_mul(BYTES_PER_WRITTEN).max(4096));
-    let manifest = from_bytes::<AgentBundleManifest>(section_bytes, &mut budget).map_err(AgentManifestError::Decode)?;
-    if manifest.agents.is_empty() {
-        return Err(AgentManifestError::EmptyBundle);
-    }
-
+    let manifest = read_agent_bundle_manifest(wasm)?;
     let declared_actors = read_declared_actors(wasm)?;
     let declared_by_name: BTreeMap<&str, &declared::Made> =
         declared_actors.iter().map(|made| (made.name.as_str(), made)).collect();
 
-    let mut seen_agents = BTreeSet::new();
     for agent in &manifest.agents {
-        if !seen_agents.insert(agent.actor_kind.clone()) {
-            return Err(AgentManifestError::RepeatedAgent { actor_kind: agent.actor_kind.clone() });
-        }
-        let label = agent.label.as_str().trim();
-        if label.is_empty() || label.len() > MAX_AGENT_LABEL_BYTES {
-            return Err(AgentManifestError::InvalidLabel { actor_kind: agent.actor_kind.clone() });
-        }
-        if agent.default_prompt.as_str().len() > MAX_AGENT_PROMPT_BYTES {
-            return Err(AgentManifestError::InvalidPrompt { actor_kind: agent.actor_kind.clone() });
-        }
-        if agent.crate_name.as_str().len() > MAX_AGENT_CRATE_NAME_BYTES {
-            return Err(AgentManifestError::InvalidCrateName { actor_kind: agent.actor_kind.clone() });
-        }
-        if agent.source_file.as_str().len() > MAX_AGENT_SOURCE_FILE_BYTES {
-            return Err(AgentManifestError::InvalidSourceFile { actor_kind: agent.actor_kind.clone() });
-        }
-        let mut seen_events = BTreeSet::new();
-        for &event in &agent.subscriptions {
-            if !seen_events.insert(event) {
-                return Err(AgentManifestError::DuplicateSubscription { actor_kind: agent.actor_kind.clone(), event });
-            }
-        }
         let Some(made) = declared_by_name.get(agent.actor_kind.as_str()) else {
             return Err(AgentManifestError::UndeclaredActor { actor_kind: agent.actor_kind.clone() });
         };
@@ -443,6 +260,7 @@ mod tests {
     use super::*;
     use aethereal_actor::{Beginning, Declared, Fault, actor};
     use aethereal_data::{Kind, Plain, Str, to_bytes};
+    use std::vec;
 
     fn minimal_wasm_with_sections(sections: &[(&str, &[u8])]) -> Vec<u8> {
         fn push_u32_leb(out: &mut Vec<u8>, mut value: usize) {
@@ -565,6 +383,7 @@ mod tests {
         let wasm = minimal_wasm_with_sections(&[(declared::NAME, &DECL_BYTES), (AGENT_SECTION_NAME, &AGENT_BYTES)]);
         let parsed = read_agent_manifest(&wasm).expect("valid bundle decodes and cross-checks");
         assert_eq!(parsed, expected);
+        assert_eq!(read_agent_bundle_manifest(&wasm).expect("no_std section reader decodes"), expected);
         assert!(declared_is_replaceable(&wasm, &AlphaAgent::NAME).expect("check replaceable"));
         assert!(declared_spawns_agent_actor(&wasm, &AlphaAgent::NAME).expect("check spawns AgentActor"));
     }
@@ -712,6 +531,7 @@ mod tests {
         );
 
         let declared_actors = read_declared_actors(wasm).expect("read aethereal.declared from compiled wasm");
+        use alloc::collections::BTreeSet;
         let declared_names: BTreeSet<&str> = declared_actors.iter().map(|made| made.name.as_str()).collect();
         assert!(declared_names.contains(SampleWatchdog::NAME.as_str()));
         assert!(

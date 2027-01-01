@@ -19,6 +19,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 aethereal-bloomery-agent = { path = "../aethereal-bloomery-agent" }
+aethereal-bloomery-build = { path = "../aethereal-bloomery-build", default-features = false }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"] }

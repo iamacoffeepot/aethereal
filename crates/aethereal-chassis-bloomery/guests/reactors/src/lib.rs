@@ -18,6 +18,9 @@ extern crate alloc;
 
 mod snippet;
 
+use aethereal_bloomery_agent::{
+    AgentManifest, DEFAULT_AGENT_KIND_NAME, HUMAN_ACTOR_KIND_NAME, read_agent_bundle_manifest,
+};
 use aethereal_bloomery_journal::{Blob, Head, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
     AcpDriver, AgentProfileName, SessionAnswer, SessionBuilder, SessionCancelled, SessionFaulted, SessionId,
@@ -36,9 +39,9 @@ use aethereal_bloomery_tree::programs::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    AgentAnswer, AgentCreated, AgentGenerationOpened, AgentId, AgentPrompted, AgentQuery, AgentRole, AgentScope,
-    AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, ElementSource,
-    GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget, ScreenOf, StageId,
+    ActiveAgentsHead, AgentAnswer, AgentCreated, AgentGenerationOpened, AgentId, AgentPrompted, AgentQuery, AgentRole,
+    AgentScope, AgentView, BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested,
+    ElementSource, GenesisQuery, GenesisView, HeadRef, OWNED_BRANCH_SLOT, OwnedBranch, PinTarget, ScreenOf, StageId,
     TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt_with_snippets,
 };
 use aethereal_data::{FixedStr, Str, text};
@@ -57,15 +60,11 @@ const CORE_SYSTEM_PROMPT: &str = concat!(
     "Core tools (12): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `submit_patch`, ",
     "`inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, `describe_sabi_base`.\n\n",
     "Self-editing & colony:\n",
-    "- You are a programmable Bloomery `#[agent]` Rust actor. Read your source file listed in `[Self: ...]` ",
-    "(`read_file`), edit it on your `code_branch` to add 0-token reflexes (`on_mail`, `on_turn_done`, `on_timer`, ",
-    "`on_build_event`), persistent state, or `#[tool]` methods, compile via `build` (pure Sabi build keyed by ",
-    "`(tree_hash, crate)` in `Journal`), then call your native session-local `set_code_source` tool ",
-    "(`{\"source\":{\"Branch\":{\"DeskAgent\":<id>}}}` to run on your branch, or `{\"source\":\"Inherit\"}` to ",
-    "revert to `ACTIVE_AGENTS`). The runtime reactively hot-swaps your live WASM ",
-    "actor without touching `engine/main`. Submit a `Patch` to `Human` via `send_mail` to promote upstream.\n",
-    "- Use the 5 fixed colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, `spawn_agent`) ",
-    "to collaborate with peers, spawn child actors, and message `Human`'s `Inbox`.\n\n",
+    "- Add 0-token reflexes (`on_mail`, `on_turn_done`, `on_timer`, `on_build_event`), state, or `#[tool]`s in ",
+    "`file` from `[Self: ...]`, compile via `build`, then switch live WASM via `set_code_source` (`Branch` or ",
+    "`Inherit`); submit a `Patch` via `send_mail` to `human` to promote upstream.\n",
+    "- Colony discovery/invocation: `list_agents`, `describe_agent`, `call_agent_tool` by logical path (`human`, ",
+    "`default_agent:1`).\n\n",
     "Fast workflow:\n",
     "- If `[Viewport markup]` or `[X-ray source context]` includes the snippet, edit on Turn 1. Guests: ",
     "`crates/aethereal-chassis-bloomery/guests/{pong,sandbox,backdrop,stage,desk,desk-ui}`.\n",
@@ -107,6 +106,21 @@ const MAIN_ORCHESTRATOR_ADDENDUM: &str = concat!(
 #[derive(Default)]
 pub struct DeskReactor;
 
+/// Optional agent card context formatted into the `[Self: ...]` Self-Card using the `GenesisView` already queried
+/// by `open_agent_session`.
+/// Optional generation handoff reason attached when opening a successor agent session.
+enum HandoffReason {
+    Initial,
+    Handoff(Str),
+}
+
+enum SessionPromptContext {
+    /// Generic desk session with no agent card prefix.
+    PlainDesk,
+    /// Colony agent session grounded in live `ACTIVE_AGENTS` `AgentManifest`.
+    Agent { agent_id: AgentId, role: AgentRole, title: Str, system_prompt: Str, reason: HandoffReason },
+}
+
 /// Parameters needed to open one ACP session on an isolated feature branch.
 struct OpenSessionSpec {
     session: SessionId,
@@ -115,7 +129,7 @@ struct OpenSessionSpec {
     base_commit: Option<Ref<Commit>>,
     profile: AgentProfileName,
     mode: SessionTools,
-    prompt_prefix: Option<Str>,
+    context: SessionPromptContext,
 }
 
 const fn scope_to_stage(scope: AgentScope) -> StageId {
@@ -217,11 +231,18 @@ async fn open_agent_session(
     };
     let owned_ref = env.stage(&owned)?;
 
+    let prompt_prefix = match spec.context {
+        SessionPromptContext::PlainDesk => None,
+        SessionPromptContext::Agent { agent_id, role, title, system_prompt, reason } => {
+            let manifest = lookup_live_agent_manifest_from_genesis(&title, genesis.active_agents, env).await;
+            agent_prompt_prefix(agent_id, role, &title, &system_prompt, &spec.branch, &reason, manifest.as_ref())
+        }
+    };
     let addendum = match spec.mode {
         SessionTools::Main => MAIN_ORCHESTRATOR_ADDENDUM,
         SessionTools::Agent => "",
     };
-    let prompt = match spec.prompt_prefix {
+    let prompt = match prompt_prefix {
         Some(prefix) => {
             text!("{prefix}\n\n{CORE_SYSTEM_PROMPT}{addendum}\n\nYour feature branch is `{}`.", spec.branch)
         }
@@ -258,63 +279,73 @@ async fn ensure_desk_session_open(
             base_commit: None,
             profile,
             mode: SessionTools::Main,
-            prompt_prefix: None,
+            context: SessionPromptContext::PlainDesk,
         },
         env,
     )
     .await
 }
 
-/// Starter `#[agent]` archetype metadata injected into `[Self: ...]` prompt context (Journal VFS paths, not host I/O).
-struct BuiltinAgentIdentity {
-    archetype: &'static str,
-    crate_name: &'static str,
-    source_file_name: &'static str,
+/// Looks up the live [`AgentManifest`] from `active_agents` (`ACTIVE_AGENTS` bundle set) for `title` (falling back
+/// to `DefaultAgent` when `title` is a custom display name), reusing the `GenesisView` already queried.
+async fn lookup_live_agent_manifest_from_genesis(
+    title: &Str,
+    active_agents: ActiveAgentsHead,
+    env: &mut ReactorEnv<Reads, Emits>,
+) -> Option<AgentManifest> {
+    let ActiveAgentsHead::At(set_ref) = active_agents else {
+        return None;
+    };
+    let agent_set = env.read(set_ref).await.ok()?;
+    let trimmed = title.as_str().trim();
+    let mut fallback: Option<AgentManifest> = None;
+    for blob_ref in agent_set.bundles.values() {
+        let Ok(blob) = env.read(*blob_ref).await else {
+            continue;
+        };
+        let Ok(manifest) = read_agent_bundle_manifest(&blob.0) else {
+            continue;
+        };
+        for entry in manifest.agents {
+            if entry.actor_kind.as_str() == trimmed
+                || entry.label.as_str().eq_ignore_ascii_case(trimmed)
+                || entry.label.as_str().replace(' ', "").eq_ignore_ascii_case(&trimmed.replace(' ', ""))
+            {
+                return Some(entry);
+            }
+            if entry.actor_kind.as_str() == DEFAULT_AGENT_KIND_NAME && fallback.is_none() {
+                fallback = Some(entry);
+            }
+        }
+    }
+    fallback
 }
 
-const STARTER_AGENTS_CRATE: &str = "aethereal-bloomery-agents";
-
-/// Resolves built-in starter-agent identity metadata for an agent title or kind.
-fn resolve_agent_self_identity(title: &Str) -> BuiltinAgentIdentity {
-    let trimmed = title.as_str().trim();
-    if trimmed.eq_ignore_ascii_case("BuildMedic")
-        || trimmed.eq_ignore_ascii_case("Build Medic")
-        || trimmed == "bloomery.agents.build_medic"
-    {
-        BuiltinAgentIdentity {
-            archetype: "bloomery.agents.build_medic",
-            crate_name: STARTER_AGENTS_CRATE,
-            source_file_name: "medic.rs",
-        }
-    } else if trimmed.eq_ignore_ascii_case("HumanActor")
-        || trimmed.eq_ignore_ascii_case("Human")
-        || trimmed == "bloomery.agents.human"
-        || trimmed == "bloomery.agents.human_actor"
-    {
-        BuiltinAgentIdentity {
-            archetype: "bloomery.agents.human",
-            crate_name: STARTER_AGENTS_CRATE,
-            source_file_name: "human.rs",
-        }
+/// Formats the colony-relative logical path of a Desk-backed agent from its manifest `actor_kind` and `agent_id`.
+fn format_self_logical_path(actor_kind: &str, agent_id: AgentId) -> Str {
+    let short = actor_kind.rsplit('.').next().unwrap_or(actor_kind);
+    if actor_kind == HUMAN_ACTOR_KIND_NAME {
+        Str::from_static("human")
     } else {
-        BuiltinAgentIdentity {
-            archetype: "bloomery.agents.default_agent",
-            crate_name: STARTER_AGENTS_CRATE,
-            source_file_name: "default_agent.rs",
-        }
+        text!("{short}:{}", agent_id.raw())
     }
 }
 
-/// Formats the structured `[Self: ...]` identity header grounding an agent in its crate, file, and branch.
-fn format_self_identity_header(agent_id: AgentId, title: &Str, branch: &HeadRef) -> Str {
-    let identity = resolve_agent_self_identity(title);
+/// Formats the compact (~120-token) `[Self: ...]` Self-Card grounded in the live `ACTIVE_AGENTS` `AgentManifest`.
+fn format_self_identity_card(agent_id: AgentId, manifest: Option<&AgentManifest>, branch: &HeadRef) -> Str {
+    let (path, crate_name, source_file) = match manifest {
+        Some(entry) => (
+            format_self_logical_path(entry.actor_kind.as_str(), agent_id),
+            entry.crate_name.as_str(),
+            entry.source_file.as_str(),
+        ),
+        None => (format_self_logical_path(DEFAULT_AGENT_KIND_NAME, agent_id), "unknown", "unknown"),
+    };
     text!(
-        "[Self: agent_id={}, archetype={}, crate=crates/{}, file=crates/{}/src/{}, code_branch={branch}]",
-        agent_id.raw(),
-        identity.archetype,
-        identity.crate_name,
-        identity.crate_name,
-        identity.source_file_name,
+        "[Self: path={path}, parent=root, crate={crate_name}, file={source_file}, code_source=Inherit, branch={branch}]\n\
+         Your live `#[agent]` Rust actor wraps this session and owns your reflexes, state, and session-local tools (`set_code_source`, `send_mail`, `spawn_child`, `terminate_child`).\n\
+         Edit `file` on your branch, compile via `build`, then call `set_code_source` to hot-swap your live WASM actor without touching `engine/main`.\n\
+         Use `describe_agent` (e.g. `path: \"human\"` or any peer path) to discover another actor's live `crate_name` and `source_file` on demand.",
     )
 }
 
@@ -324,22 +355,23 @@ fn agent_prompt_prefix(
     title: &Str,
     system_prompt: &Str,
     branch: &HeadRef,
-    reason: Option<&Str>,
+    reason: &HandoffReason,
+    manifest: Option<&AgentManifest>,
 ) -> Option<Str> {
     let card_prompt = system_prompt.as_str().trim();
     let self_header = if card_prompt.contains("[Self:") {
         Str::empty()
     } else {
-        format_self_identity_header(agent_id, title, branch)
+        format_self_identity_card(agent_id, manifest, branch)
     };
     if role == AgentRole::Main && card_prompt.is_empty() {
         return match reason {
-            Some(why) if !self_header.is_empty() => {
+            HandoffReason::Handoff(why) if !self_header.is_empty() => {
                 Some(text!("{self_header}\n\nContinuing thread `{title}` on branch `{branch}` ({why})."))
             }
-            Some(why) => Some(text!("Continuing thread `{title}` on branch `{branch}` ({why}).")),
-            None if !self_header.is_empty() => Some(self_header),
-            None => None,
+            HandoffReason::Handoff(why) => Some(text!("Continuing thread `{title}` on branch `{branch}` ({why}).")),
+            HandoffReason::Initial if !self_header.is_empty() => Some(self_header),
+            HandoffReason::Initial => None,
         };
     }
 
@@ -356,8 +388,8 @@ fn agent_prompt_prefix(
         text!("{self_header}\n\n{body}")
     };
     match reason {
-        Some(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
-        None => Some(base),
+        HandoffReason::Handoff(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
+        HandoffReason::Initial => Some(base),
     }
 }
 
@@ -573,14 +605,6 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(
-            created.agent_id,
-            created.role,
-            &created.title,
-            &created.system_prompt,
-            &created.branch,
-            None,
-        );
         let opened = open_agent_session(
             OpenSessionSpec {
                 session: created.session.clone(),
@@ -589,7 +613,13 @@ impl DeskReactor {
                 base_commit: None,
                 profile: created.config.profile,
                 mode,
-                prompt_prefix,
+                context: SessionPromptContext::Agent {
+                    agent_id: created.agent_id,
+                    role: created.role,
+                    title: created.title,
+                    system_prompt: created.system_prompt,
+                    reason: HandoffReason::Initial,
+                },
             },
             env,
         )
@@ -622,14 +652,6 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(
-            summary.agent_id,
-            summary.role,
-            &summary.title,
-            &summary.system_prompt,
-            &summary.branch,
-            None,
-        );
         let spec = OpenSessionSpec {
             session: summary.session.clone(),
             stage: scope_to_stage(summary.scope),
@@ -637,7 +659,13 @@ impl DeskReactor {
             base_commit: summary.base_commit,
             profile: summary.config.profile,
             mode,
-            prompt_prefix,
+            context: SessionPromptContext::Agent {
+                agent_id: summary.agent_id,
+                role: summary.role,
+                title: summary.title,
+                system_prompt: summary.system_prompt,
+                reason: HandoffReason::Initial,
+            },
         };
         let SessionOpenState::Open { workspace_tree } = open_agent_session(spec, env).await? else {
             return Ok(());
@@ -666,14 +694,6 @@ impl DeskReactor {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
         };
-        let prompt_prefix = agent_prompt_prefix(
-            opened.agent_id,
-            summary.role,
-            &summary.title,
-            &summary.system_prompt,
-            &opened.branch,
-            Some(&opened.reason),
-        );
         let _ = open_agent_session(
             OpenSessionSpec {
                 session: opened.session,
@@ -682,7 +702,13 @@ impl DeskReactor {
                 base_commit: summary.base_commit,
                 profile: opened.config.profile,
                 mode,
-                prompt_prefix,
+                context: SessionPromptContext::Agent {
+                    agent_id: opened.agent_id,
+                    role: summary.role,
+                    title: summary.title,
+                    system_prompt: summary.system_prompt,
+                    reason: HandoffReason::Handoff(opened.reason),
+                },
             },
             env,
         )

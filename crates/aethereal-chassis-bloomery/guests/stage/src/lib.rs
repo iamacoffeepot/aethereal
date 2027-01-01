@@ -20,8 +20,9 @@ mod upgrade;
 mod viewer;
 
 pub use aethereal_bloomery_agent::{
-    AgentControl, AgentLifetime, AgentStatus, DataLink, DataLinkPatch, HumanInbox, InboxEntry, InboxEntryId,
-    InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, Recipient,
+    AgentControl, AgentLifetime, AgentStatus, AutoTriagePolicy, DEFAULT_AGENT_KIND_NAME, DataLink, DataLinkPatch,
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
+    colony_agent_path, is_human_actor_path,
 };
 pub use aethereal_bloomery_derive::stage;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
@@ -1362,10 +1363,20 @@ impl StageBus {
                 continue;
             }
             next_entry_id = next_entry_id.saturating_add(1);
-            let sender = match &queued.branch {
-                HeadRef::DeskAgent(agent) => Recipient::Agent(*agent),
-                _ => Recipient::Agent(AgentId::new(1)),
+            let sender_agent = match &queued.branch {
+                HeadRef::DeskAgent(agent) => *agent,
+                _ => AgentId::new(1),
             };
+            let sender = self.colony.agents.iter().find(|entry| entry.agent_id == sender_agent).map_or_else(
+                || {
+                    colony_agent_path(
+                        &ActorPath::new("bloomery.agent_bridge.actor"),
+                        aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                        u64::from(sender_agent.raw()),
+                    )
+                },
+                |entry| entry.path.clone(),
+            );
             let body = if queued.summary.is_empty() {
                 queued.files_touched.clone()
             } else {

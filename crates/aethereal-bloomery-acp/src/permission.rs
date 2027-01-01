@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn fixed_colony_tools_require_server_prefix_and_offered_membership() {
         // Catches an unbound session accidentally allowing fixed colony tools, or a colony-bound session accepting
-        // unprefixed built-in tool names that collide with `spawn_agent` or `send_mail`.
+        // unprefixed built-in tool names that collide with `list_agents` or `call_agent_tool`.
         let colony_offered: Vec<ToolName> = crate::FIXED_COLONY_TOOL_NAMES
             .iter()
             .map(|name| ToolName::parse(name).expect("valid colony tool name"))

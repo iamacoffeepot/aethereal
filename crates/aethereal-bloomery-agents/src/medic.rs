@@ -1,15 +1,17 @@
 //! Starter `0`-token reflex watcher agent (`BuildMedic`, Bloomery ADR-0005).
 //!
 //! [`BuildMedic`] tracks consecutive build failures per [`HeadRef`] in durable Rust actor state and reacts to
-//! subscribed [`HeadMoved`] [`AgentEvent`] notifications at `0` LLM tokens. Single transient failures stay strictly
-//! at `0` LLM tokens (`AgentStatus::Reflex`); once a branch reaches `wake_threshold` consecutive failures,
-//! [`BuildMedic`] wakes its own LLM cortex via [`agent::prompt`] and forwards completed diagnosis reports to
-//! [`Recipient::Human`].
+//! subscribed [`HeadMoved`], [`BuildCompleted`], and [`BuildFailed`] [`AgentEvent`] notifications at `0` LLM tokens.
+//! Single transient failures stay strictly at `0` LLM tokens (`AgentStatus::Reflex`); once a branch reaches
+//! `wake_threshold` consecutive failures, [`BuildMedic`] wakes its own LLM cortex via [`agent::prompt`] and forwards
+//! completed diagnosis reports directly to live `HumanActor`'s logical `ActorPath`.
 
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
-    AgentControl, AgentEvent, AgentMail, AgentStatus, HeadRef, PromptRequest, Recipient, TimerToken, TurnDone, agent,
+    AgentControl, AgentEvent, AgentMail, AgentStatus, HeadRef, PromptRequest, TimerToken, TurnDone, agent,
+    colony_human_path,
 };
+use aethereal_bloomery_build::{BuildCompleted, BuildFailed};
 use aethereal_bloomery_journal::{HeadMoved, Seq};
 use aethereal_data::{Plain, Str, text};
 use aethereal_tools::{ToolSpec, tools};
@@ -223,7 +225,7 @@ impl BuildMedic {
 #[aethereal_bloomery_agent::agent(
     label = "Build Medic",
     prompt = "Inspect repeated build failures on a branch, diagnose root cause, and send a fix or patch to Human.",
-    on = [HeadMoved],
+    on = [HeadMoved, BuildCompleted, BuildFailed],
     bundle = false,
 )]
 #[tools]
@@ -359,14 +361,16 @@ impl BuildMedic {
         if self.paused {
             return Ok(());
         }
-        if event.is_kind::<HeadMoved>() {
-            return agent::report_status(
-                turn,
-                AgentStatus::Reflex,
-                text!("observed HeadMoved seq {} (#{})", event.seq.value(), self.events_seen),
-            );
-        }
-        Ok(())
+        let detail = if event.is_kind::<HeadMoved>() {
+            text!("observed HeadMoved seq {} (#{})", event.seq.value(), self.events_seen)
+        } else if event.is_kind::<BuildCompleted>() {
+            text!("observed BuildCompleted seq {} (#{})", event.seq.value(), self.events_seen)
+        } else if event.is_kind::<BuildFailed>() {
+            text!("observed BuildFailed seq {} (#{})", event.seq.value(), self.events_seen)
+        } else {
+            return Ok(());
+        };
+        agent::report_status(turn, AgentStatus::Reflex, detail)
     }
 
     #[agent]
@@ -378,9 +382,10 @@ impl BuildMedic {
         };
         agent::report_status(turn, status, done.summary.clone())?;
         if done.succeeded && !done.summary.is_empty() {
-            let mut mail = AgentMail::new(Recipient::Human, done.summary);
+            let human_path = colony_human_path(turn.path());
+            let mut mail = AgentMail::new(turn.path().clone(), done.summary);
             mail.attachments = done.attachments;
-            agent::send_mail(turn, Recipient::Human, mail)?;
+            agent::send_mail(turn, human_path, mail)?;
         }
         Ok(())
     }

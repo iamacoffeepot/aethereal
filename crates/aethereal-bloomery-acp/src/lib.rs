@@ -43,11 +43,11 @@ mod tracker;
 #[cfg(feature = "host")]
 pub use host::{AcpSession, AcpStack, WorkerConfig, defaults};
 pub use mail::{
-    AgentToolsWorker, BindSessionColony, BindSessionRemote, BindSessionStage, ColonyAgentEntry, ColonyAgentSpawned,
-    ColonyDispatcher, ColonyMailSent, ColonySendMail, ColonySessionScope, ColonySnapshot, ColonySpawnAgent,
-    ColonyWorker, HibernateSession, ProfileModels, QueryProfileModels, RemoteEndpointTarget, SessionColony,
-    SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker,
-    ThoughtLevel, UpdateColonySnapshot, UpdateStageTools,
+    AgentToolsWorker, BindSessionColony, BindSessionRemote, BindSessionStage, ColonyAgentEntry, ColonyAgentId,
+    ColonyDispatcher, ColonySessionScope, ColonySnapshot, ColonySupervisor, ColonyWorker, HibernateSession,
+    ParentActorPath, ProfileModels, QueryProfileModels, RemoteEndpointTarget, SessionColony, SessionConfig, SessionKey,
+    SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, ThoughtLevel,
+    UpdateColonySnapshot, UpdateStageTools,
 };
 pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;
@@ -59,6 +59,5 @@ pub use telemetry::{AcpTurnTelemetry, ConfiguredThoughtLevel, MOST_OBSERVED_TOOL
 pub use token::Token;
 pub use tools::{
     AgentDescribed, AgentList, AgentSummary, CallAgentTool, CallStageTool, DescribeAgent, FIXED_COLONY_TOOL_NAMES,
-    FIXED_STAGE_TOOL_NAMES, ListAgents, ListStageTools, OfferedTool, SendAgentMail, SpawnAgent, SpawnedAgent,
-    StageToolList,
+    FIXED_STAGE_TOOL_NAMES, ListAgents, ListStageTools, OfferedTool, StageToolList,
 };

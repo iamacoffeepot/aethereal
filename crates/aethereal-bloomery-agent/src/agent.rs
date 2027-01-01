@@ -9,36 +9,31 @@
 //!
 //! Single-agent crates stack `#[agent(label = "...", prompt = "...", on = [...])]` directly above `#[actor(...)]`
 //! (and optionally `#[tools]` from `aethereal-tools` on the same `impl` block), call [`begin`] in `fn begin`, and
-//! interact with their own LLM session and peer colony actors through the free helpers in this module.
+//! interact with their own LLM session and peer colony actors uniformly through typed [`ActorPath`] addresses.
 
 pub use crate::agent_depends as depends;
 pub use crate::agent_handles as handles;
 
 use crate::{
-    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentMail, AgentStatus, AgentTimer, CodeSource, HumanInbox,
-    InboxEntry, InboxEntryId, InboxEntryKind, PromptRequest, Recipient, SpawnAgentSpec, TimerToken, TurnDone,
-    strip_generation_segment,
+    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentMail, AgentStatus, AgentTimer, CodeSource, PromptRequest,
+    SpawnAgentSpec, TimerToken, TurnDone, strip_generation_segment,
 };
 use aethereal_actor::{
     Actor, Anywhere, Beginning, ChildOf, Conforms, DependsOnProtocol, Ended, ErasedActorRef, Fault, Guard, Mailing,
     Portability, ProtocolRef, Speaks, Subscribers, SyncTurn, Turn, Upgrades, actor, path_as, protocol,
 };
-use aethereal_bloomery_journal::AgentId;
 use aethereal_data::{ActorId, ActorKey, ActorPath, Bound, Keyed, KindKey, Plain, Str, text};
 use aethereal_tools::{Offered, Table, ToolSheet, Tooling};
 use std::collections::BTreeMap;
+use std::vec::Vec;
 
 /// Maximum number of live tools one agent may offer simultaneously through [`OfferAgentTools`].
 pub const MAX_AGENT_TOOLS_PER_AGENT: usize = 64;
 
-/// Fixed colony tool names reserved for peer-visible colony tools through ACP / MCP (Bloomery ADR-0005 §2.5).
-pub const RESERVED_AGENT_TOOL_NAMES: &[&str] =
-    &["list_agents", "describe_agent", "call_agent_tool", "send_mail", "spawn_agent"];
-
-/// Minimal fixed colony host discovery/dispatch tools that no agent may shadow even inside its own session-local
-/// `ToolScope` (Bloomery ADR-0005 §2.5). Outgoing actor capabilities (`send_mail`, `spawn_child`, `terminate_child`,
-/// `set_code_source`) are ordinary session-local `#[tool]` methods owned by each `#[agent]`.
-const RESERVED_SESSION_TOOL_NAMES: &[&str] = &["list_agents", "describe_agent", "call_agent_tool"];
+/// Fixed colony discovery/dispatch tool names reserved across ACP / MCP that no agent may shadow (Bloomery ADR-0005
+/// §2.5). Outgoing actor capabilities (`send_mail`, `spawn_child`, `terminate_child`, `set_code_source`) are ordinary
+/// session-local `#[tool]` methods owned by each `#[agent]`.
+pub const RESERVED_AGENT_TOOL_NAMES: &[&str] = &["list_agents", "describe_agent", "call_agent_tool"];
 
 /// Frozen host-to-agent inbound protocol pairing with [`AgentGuest`] (Bloomery ADR-0005).
 ///
@@ -121,7 +116,7 @@ pub trait Agent: Actor<Mode = SyncTurn> {
     /// Rust source file defining this agent (`file!()`, embedded in `bloomery.agents`).
     const SOURCE_FILE: &'static str = "";
 
-    /// Handles incoming mail from another agent or the human operator.
+    /// Handles incoming mail from another agent or `HumanActor`.
     fn on_mail(&mut self, _mail: AgentMail, _turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         Ok(())
     }
@@ -190,23 +185,13 @@ pub struct CompactSelf;
 #[kind(name = "bloomery.agent.hibernate_self")]
 pub struct HibernateSelf;
 
-/// Sends asynchronous colony mail to another agent or to [`Recipient::Human`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.send_mail")]
-pub struct SendMail {
-    /// Typed addressee (`Recipient::Agent(id)` or `Recipient::Human`).
-    pub recipient: Recipient,
-    /// Message body and optional typed ADR-0063 data links.
-    pub mail: AgentMail,
-}
-
 /// Sends asynchronous colony mail uniformly to any logical or concrete [`ActorPath`] (Bloomery ADR-0005 §2.2).
 ///
 /// [`AgentBus`] resolves `to` across any depth of ADR-0076 replaceable ancestors via [`resolve_logical_path`] and
-/// delivers `mail` directly to the live target [`AgentActor`].
+/// delivers `mail` directly to the live target [`AgentActor`] (including `HumanActor` at `.../human`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.send_path_mail")]
-pub struct SendPathMail {
+#[kind(name = "bloomery.agent.send_mail")]
+pub struct SendMail {
     /// Target logical or concrete [`ActorPath`] in the colony tree (peer, parent, child, `.../human`, or self).
     pub to: ActorPath,
     /// Message body and optional typed ADR-0063 data links.
@@ -281,7 +266,6 @@ pub struct SetCodeSource {
     CompactSelf,
     HibernateSelf,
     SendMail,
-    SendPathMail,
     OfferAgentTools,
     WithdrawAgentTools,
     SpawnChild,
@@ -364,25 +348,15 @@ where
     Ok(())
 }
 
-/// Sends asynchronous mail with optional typed ADR-0063 data links to `recipient` (`AgentId` or `Human`).
-pub fn send_mail<'a, A, M, I>(turn: &mut M, recipient: Recipient, mail: AgentMail) -> Result<(), Fault>
+/// Sends asynchronous mail uniformly to any logical or concrete [`ActorPath`] in the colony (including `.../human`)
+/// (Bloomery ADR-0005 §2.2).
+pub fn send_mail<'a, A, M, I>(turn: &mut M, to: ActorPath, mail: AgentMail) -> Result<(), Fault>
 where
     A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
     M: Mailing<'a, A>,
 {
     let bus = path_as::<AgentBus, AgentGuest>(());
-    turn.toward(bus).send(&SendMail { recipient, mail })?;
-    Ok(())
-}
-
-/// Sends asynchronous mail uniformly to any logical or concrete [`ActorPath`] in the colony (Bloomery ADR-0005 §2.2).
-pub fn send_mail_to<'a, A, M, I>(turn: &mut M, to: ActorPath, mail: AgentMail) -> Result<(), Fault>
-where
-    A: Agent + Conforms<AgentActor> + DependsOnProtocol<AgentBus, AgentGuest, I>,
-    M: Mailing<'a, A>,
-{
-    let bus = path_as::<AgentBus, AgentGuest>(());
-    turn.toward(bus).send(&SendPathMail { to, mail })?;
+    turn.toward(bus).send(&SendMail { to, mail })?;
     Ok(())
 }
 
@@ -647,30 +621,10 @@ crate::impl_agent_handlers!(DefaultAgent);
 #[kind(name = "bloomery.agent.bus_config")]
 pub struct AgentBusConfig;
 
-/// Binds a live registered actor path (concrete or logical) on [`AgentBus`] to its durable host-assigned [`AgentId`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.bind_actor")]
-pub struct BindAgentActor {
-    /// Live concrete or logical actor path of the spawned agent instance.
-    pub actor: ActorPath,
-    /// Authoritative durable [`AgentId`] assigned by the colony runtime.
-    pub agent_id: AgentId,
-}
-
-/// Host-to-bus command delivering [`AgentMail`] to a bound agent actor.
+/// Host-to-bus command delivering [`AgentMail`] to any logical or concrete [`ActorPath`] via [`resolve_logical_path`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.deliver_mail")]
 pub struct DeliverMail {
-    /// Target durable agent identifier.
-    pub target: AgentId,
-    /// Mail payload to deliver.
-    pub mail: AgentMail,
-}
-
-/// Host-to-bus command delivering [`AgentMail`] to any logical or concrete [`ActorPath`] via [`resolve_logical_path`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.deliver_path_mail")]
-pub struct DeliverPathMail {
     /// Target logical or concrete [`ActorPath`].
     pub to: ActorPath,
     /// Mail payload to deliver.
@@ -696,42 +650,43 @@ pub struct BroadcastEvent {
     pub event: AgentEvent,
 }
 
-/// Host-to-bus command delivering [`TurnDone`] to a bound agent actor.
+/// Host-to-bus command delivering [`TurnDone`] to a live agent actor at `target`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.deliver_turn_done")]
 pub struct DeliverTurnDone {
-    /// Target durable agent identifier.
-    pub target: AgentId,
+    /// Target logical or concrete [`ActorPath`].
+    pub target: ActorPath,
     /// Completed turn notification.
     pub done: TurnDone,
 }
 
-/// Host-to-bus command delivering [`AgentTimer`] to a bound agent actor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// Host-to-bus command delivering [`AgentTimer`] to a live agent actor at `target`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.deliver_timer")]
 pub struct DeliverTimer {
-    /// Target durable agent identifier.
-    pub target: AgentId,
+    /// Target logical or concrete [`ActorPath`].
+    pub target: ActorPath,
     /// Correlation token from the scheduled timer.
     pub token: TimerToken,
 }
 
-/// Host-to-bus command delivering [`AgentControl`] to a bound agent actor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// Host-to-bus command delivering [`AgentControl`] to a live agent actor at `target`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.deliver_control")]
 pub struct DeliverControl {
-    /// Target durable agent identifier.
-    pub target: AgentId,
+    /// Target logical or concrete [`ActorPath`].
+    pub target: ActorPath,
     /// Control action to execute.
     pub control: AgentControl,
 }
 
-/// Host-to-bus command delivering authoritative [`AgentIdentity`] (and unforgeable `ToolScope`s) to a bound agent actor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// Host-to-bus command delivering authoritative [`AgentIdentity`] (and unforgeable `ToolScope`s) to a live agent
+/// actor at `target`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.deliver_identity")]
 pub struct DeliverIdentity {
-    /// Target durable agent identifier.
-    pub target: AgentId,
+    /// Target logical or concrete [`ActorPath`].
+    pub target: ActorPath,
     /// Authoritative colony identity and unforgeable session scopes.
     pub identity: AgentIdentity,
 }
@@ -741,49 +696,13 @@ pub struct DeliverIdentity {
 #[kind(name = "bloomery.agent.subscribe_bridge")]
 pub struct SubscribeColonyBridge;
 
-/// Queries the live tools offered by `target` on [`AgentBus`]. Answered with [`AgentToolsSnapshot`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// Queries the live tools offered by the agent at logical or concrete [`ActorPath`] `target` on [`AgentBus`].
+/// Answered with [`AgentToolsSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.read_tools")]
 pub struct ReadAgentTools {
-    /// Target durable agent identifier.
-    pub target: AgentId,
-}
-
-/// Queries the live tools offered by the agent at logical or concrete [`ActorPath`] `target` on [`AgentBus`]. Answered
-/// with [`AgentToolsSnapshot`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.read_tools_by_path")]
-pub struct ReadAgentToolsByPath {
     /// Target logical or concrete [`ActorPath`].
     pub target: ActorPath,
-}
-
-/// Whether an actor path on [`AgentBus`] has been bound to a durable host-assigned [`AgentId`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
-#[kind(name = "bloomery.agent.binding")]
-pub enum AgentBinding {
-    /// Live actor registered on [`AgentBus`] without a durable [`AgentId`] binding yet.
-    #[default]
-    Unbound,
-    /// Live actor is bound to this durable host-assigned [`AgentId`].
-    Bound(AgentId),
-}
-
-impl AgentBinding {
-    /// Bound durable [`AgentId`] when [`Self::Bound`].
-    #[must_use]
-    pub const fn agent_id(self) -> Option<AgentId> {
-        match self {
-            Self::Unbound => None,
-            Self::Bound(id) => Some(id),
-        }
-    }
-
-    /// Returns `true` when bound to a durable [`AgentId`].
-    #[must_use]
-    pub const fn is_bound(self) -> bool {
-        matches!(self, Self::Bound(_))
-    }
 }
 
 /// Live [`Tooling`] protocol endpoint state for an agent's offered tools on [`AgentBus`].
@@ -822,56 +741,53 @@ pub struct AgentToolsSnapshot {
     pub worker: ToolsEndpoint,
 }
 
-/// Queries the current [`HumanInbox`] buffered by [`AgentBus`]. Answered with [`HumanInbox`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent.read_human_inbox")]
-pub struct ReadHumanInbox;
-
 /// Outbound colony events emitted by [`AgentBus`] to subscribed host bridges.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.agent.bus_event")]
 pub enum AgentBusEvent {
     /// An agent actor registered with [`AgentBus`].
     Registered {
+        /// Logical colony [`ActorPath`] (generation-stripped across ADR-0076 replaceable ancestors).
         actor: ActorPath,
-        agent_id: AgentBinding,
+        /// Concrete spawned [`ActorPath`] (including generation suffix).
+        concrete: ActorPath,
         label: Str,
         default_prompt: Str,
         subscriptions: Vec<KindKey>,
     },
     /// An agent requested a prompt turn on its own ACP session.
-    PromptRequested { actor: ActorPath, agent_id: AgentBinding, request: PromptRequest },
+    PromptRequested { actor: ActorPath, request: PromptRequest },
     /// An agent requested interrupting its active LLM turn.
-    InterruptRequested { actor: ActorPath, agent_id: AgentBinding },
+    InterruptRequested { actor: ActorPath },
     /// An agent requested compacting its own ACP session transcript.
-    CompactRequested { actor: ActorPath, agent_id: AgentBinding },
+    CompactRequested { actor: ActorPath },
     /// An agent requested hibernating its own ACP subprocess.
-    HibernateRequested { actor: ActorPath, agent_id: AgentBinding },
-    /// An agent sent mail to a peer agent or to [`Recipient::Human`].
-    MailSent { actor: ActorPath, sender_id: AgentBinding, recipient: Recipient, mail: AgentMail },
+    HibernateRequested { actor: ActorPath },
     /// An agent sent mail uniformly to a target logical or concrete [`ActorPath`].
-    PathMailSent { actor: ActorPath, sender_id: AgentBinding, to: ActorPath, mail: AgentMail },
+    MailSent { actor: ActorPath, to: ActorPath, mail: AgentMail },
     /// An agent's live offered tools changed (or were withdrawn).
     ToolsChanged {
+        /// Logical colony [`ActorPath`].
         actor: ActorPath,
-        agent_id: AgentBinding,
+        /// Concrete spawned [`ActorPath`] of the instance whose tools changed.
+        concrete: ActorPath,
         revision: u64,
         session_tools: Vec<ToolSheet>,
         colony_tools: Vec<ToolSheet>,
         worker: ToolsEndpoint,
     },
     /// An agent's tool offer was refused during validation.
-    ToolsRefused { actor: ActorPath, agent_id: AgentBinding, reason: Str },
+    ToolsRefused { actor: ActorPath, reason: Str },
     /// An agent requested spawning a child agent.
-    SpawnRequested { actor: ActorPath, parent_id: AgentBinding, spec: SpawnAgentSpec },
+    SpawnRequested { actor: ActorPath, spec: SpawnAgentSpec },
     /// An agent scheduled a delayed self-wakeup timer.
-    TimerScheduled { actor: ActorPath, agent_id: AgentBinding, delay_millis: u64, token: TimerToken },
+    TimerScheduled { actor: ActorPath, delay_millis: u64, token: TimerToken },
     /// An agent reported a status update.
-    StatusReported { actor: ActorPath, agent_id: AgentBinding, status: AgentStatus, detail: Str },
+    StatusReported { actor: ActorPath, status: AgentStatus, detail: Str },
     /// An agent requested changing its live code source (`Inherit` or `Branch(head)`).
-    CodeSourceChanged { actor: ActorPath, agent_id: AgentBinding, source: CodeSource },
-    /// A registered agent actor terminated and was cleaned up.
-    Unregistered { actor: ActorPath, agent_id: AgentBinding },
+    CodeSourceChanged { actor: ActorPath, source: CodeSource },
+    /// A registered concrete agent actor instance terminated and was cleaned up.
+    Unregistered { actor: ActorPath, concrete: ActorPath },
 }
 
 type ColonyBridgeHearing = (AgentBusEvent,);
@@ -880,7 +796,7 @@ type ColonyBridgeHearing = (AgentBusEvent,);
 #[kind(name = "bloomery.agent.registered_entry")]
 struct RegisteredAgent {
     actor: ProtocolRef<AgentActor>,
-    path: ActorPath,
+    concrete_path: ActorPath,
     logical_path: ActorPath,
     label: Str,
     subscriptions: Vec<KindKey>,
@@ -896,70 +812,56 @@ struct OfferedTools {
     worker: ProtocolRef<Tooling>,
 }
 
-/// Root colony bus coordinating live `#[agent]` actors, offered [`Tooling`] workers, event fanout, logical
-/// [`ActorPath`] mail routing, and host bridges (Bloomery ADR-0005).
+/// Root colony bus coordinating live `#[agent]` actors, offered [`Tooling`] workers, event fanout, uniform logical
+/// [`ActorPath`] mail routing, and host bridges (Bloomery ADR-0005, ADR-0006).
 ///
-/// Guest `#[agent]` actors depend only on the narrow [`AgentGuest`] protocol on `AgentBus`.
+/// Guest `#[agent]` actors depend only on the narrow [`AgentGuest`] protocol on `AgentBus`. `AgentBus` owns zero
+/// mailbox state — mail addressed to `HumanActor`'s logical [`ActorPath`] delivers directly to live `HumanActor`.
 #[derive(Bound)]
 #[kind(name = "bloomery.agent.bus")]
 pub struct AgentBus {
     agents: Subscribers<AgentActor>,
     bridges: Subscribers<ColonyBridgeHearing>,
     registered: Vec<RegisteredAgent>,
-    bindings: BTreeMap<ActorPath, AgentId>,
     offered_tools: BTreeMap<ActorPath, OfferedTools>,
     next_tools_revision: u64,
-    inbox: HumanInbox,
-    next_inbox_entry_id: InboxEntryId,
 }
 
 impl AgentBus {
-    fn binding_for_paths(&self, concrete: &ActorPath, logical: &ActorPath) -> AgentBinding {
-        self.bindings
-            .get(concrete)
-            .or_else(|| self.bindings.get(logical))
-            .copied()
-            .map_or(AgentBinding::Unbound, AgentBinding::Bound)
-    }
-
-    fn binding_for_path(&self, actor_path: &ActorPath) -> AgentBinding {
-        if let Some(id) = self.bindings.get(actor_path).copied() {
-            return AgentBinding::Bound(id);
-        }
-        if let Some(entry) = self.registered.iter().find(|entry| entry.path == *actor_path) {
-            return self.binding_for_paths(&entry.path, &entry.logical_path);
-        }
-        AgentBinding::Unbound
-    }
-
-    fn path_for_actor_id(&self, actor_id: ActorId) -> Option<ActorPath> {
-        self.registered.iter().find(|entry| entry.actor.id() == actor_id).map(|entry| entry.path.clone())
-    }
-
-    fn actor_for_agent_id(&self, target: AgentId) -> Option<ProtocolRef<AgentActor>> {
-        let path = self.bindings.iter().find_map(|(path, &id)| (id == target).then_some(path))?;
-        self.registered.iter().find(|entry| &entry.path == path || &entry.logical_path == path).map(|entry| entry.actor)
+    fn paths_for_actor_id(&self, actor_id: ActorId) -> Option<(ActorPath, ActorPath)> {
+        self.registered
+            .iter()
+            .find(|entry| entry.actor.id() == actor_id)
+            .map(|entry| (entry.logical_path.clone(), entry.concrete_path.clone()))
     }
 
     fn resolve_agent(&self, turn: &mut Turn<'_, Self>, target: &ActorPath) -> Option<ProtocolRef<AgentActor>> {
-        if let Some(entry) = self.registered.iter().find(|entry| entry.path == *target || entry.logical_path == *target)
-        {
-            return Some(entry.actor);
+        if let Some(erased) = resolve_logical_path(turn, target) {
+            if let Some(entry) = self.registered.iter().find(|entry| entry.actor.id() == erased.id()) {
+                return Some(entry.actor);
+            }
+            if let Some(casted) = turn.cast::<AgentActor>(erased) {
+                return Some(casted);
+            }
         }
-        let erased = resolve_logical_path(turn, target)?;
-        if let Some(entry) = self.registered.iter().find(|entry| entry.actor.id() == erased.id()) {
-            return Some(entry.actor);
-        }
-        turn.cast::<AgentActor>(erased)
+        self.registered
+            .iter()
+            .rev()
+            .find(|entry| entry.concrete_path == *target || entry.logical_path == *target)
+            .map(|entry| entry.actor)
     }
 
     fn concrete_path_for(&self, turn: &Turn<'_, Self>, target: &ActorPath) -> Option<ActorPath> {
-        if let Some(entry) = self.registered.iter().find(|entry| entry.path == *target || entry.logical_path == *target)
+        if let Some(erased) = resolve_logical_path(turn, target)
+            && let Some(path) = turn.path_of(erased)
         {
-            return Some(entry.path.clone());
+            return Some(path);
         }
-        let erased = resolve_logical_path(turn, target)?;
-        turn.path_of(erased)
+        self.registered
+            .iter()
+            .rev()
+            .find(|entry| entry.concrete_path == *target || entry.logical_path == *target)
+            .map(|entry| entry.concrete_path.clone())
     }
 
     fn emit_bridge(&self, event: &AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -969,10 +871,12 @@ impl AgentBus {
         Ok(())
     }
 
-    fn sender_identity(&self, turn: &Turn<'_, Self>) -> Option<(ActorPath, AgentBinding)> {
-        let actor_path = turn.path_of(*turn.from()).or_else(|| self.path_for_actor_id(turn.from().id()))?;
-        let agent_id = self.binding_for_path(&actor_path);
-        Some((actor_path, agent_id))
+    fn sender_paths(&self, turn: &Turn<'_, Self>) -> Option<(ActorPath, ActorPath)> {
+        if let Some(found) = self.paths_for_actor_id(turn.from().id()) {
+            return Some(found);
+        }
+        let concrete = turn.path_of(*turn.from())?;
+        Some((concrete.clone(), concrete))
     }
 
     fn logical_path_for(&self, concrete: &ActorPath, keyed: AgentKeyed) -> ActorPath {
@@ -982,7 +886,8 @@ impl AgentBus {
                 let parent_logical = self
                     .registered
                     .iter()
-                    .find(|entry| entry.path == parent_concrete)
+                    .rev()
+                    .find(|entry| entry.concrete_path == parent_concrete)
                     .map_or(parent_concrete, |entry| entry.logical_path.clone());
                 parent_logical.child(&logical_last).unwrap_or_else(|_| concrete.clone())
             }
@@ -998,11 +903,8 @@ impl AgentBus {
             agents: Subscribers::new(),
             bridges: Subscribers::new(),
             registered: Vec::new(),
-            bindings: BTreeMap::new(),
             offered_tools: BTreeMap::new(),
             next_tools_revision: 0,
-            inbox: HumanInbox::new(),
-            next_inbox_entry_id: InboxEntryId::new(1),
         })
     }
 
@@ -1014,24 +916,23 @@ impl AgentBus {
     ) -> Result<(), Fault> {
         let who = *turn.from();
         let _ = self.agents.subscribe(turn, who);
-        let Some(actor_path) = turn.path_of(who.into()) else {
+        let Some(concrete_path) = turn.path_of(who.into()) else {
             return Ok(());
         };
-        let logical_path = self.logical_path_for(&actor_path, register.keyed);
-        let agent_id = self.binding_for_paths(&actor_path, &logical_path);
-        self.registered.retain(|entry| entry.actor.id() != who.id() && entry.path != actor_path);
+        let logical_path = self.logical_path_for(&concrete_path, register.keyed);
+        self.registered.retain(|entry| entry.actor.id() != who.id() && entry.concrete_path != concrete_path);
         self.registered.push(RegisteredAgent {
             actor: who,
-            path: actor_path.clone(),
-            logical_path,
+            concrete_path: concrete_path.clone(),
+            logical_path: logical_path.clone(),
             label: register.label.clone(),
             subscriptions: register.subscriptions.clone(),
             status: AgentStatus::Resting,
         });
         if !self.bridges.references().is_empty() {
             turn.to(&self.bridges).send(&AgentBusEvent::Registered {
-                actor: actor_path,
-                agent_id,
+                actor: logical_path,
+                concrete: concrete_path,
                 label: register.label,
                 default_prompt: register.default_prompt,
                 subscriptions: register.subscriptions,
@@ -1042,113 +943,62 @@ impl AgentBus {
 
     #[tell]
     fn prompt_self(&mut self, prompt: PromptSelf, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, concrete_path)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        if let Some(entry) = self.registered.iter_mut().find(|entry| entry.path == actor_path) {
+        if let Some(entry) = self.registered.iter_mut().find(|entry| entry.concrete_path == concrete_path) {
             entry.status = AgentStatus::Thinking;
         }
-        self.emit_bridge(&AgentBusEvent::PromptRequested { actor: actor_path, agent_id, request: prompt.request }, turn)
+        self.emit_bridge(&AgentBusEvent::PromptRequested { actor: logical_path, request: prompt.request }, turn)
     }
 
     #[tell]
     fn interrupt_self(&mut self, _: InterruptSelf, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        self.emit_bridge(&AgentBusEvent::InterruptRequested { actor: actor_path, agent_id }, turn)
+        self.emit_bridge(&AgentBusEvent::InterruptRequested { actor: logical_path }, turn)
     }
 
     #[tell]
     fn compact_self(&mut self, _: CompactSelf, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        self.emit_bridge(&AgentBusEvent::CompactRequested { actor: actor_path, agent_id }, turn)
+        self.emit_bridge(&AgentBusEvent::CompactRequested { actor: logical_path }, turn)
     }
 
     #[tell]
     fn hibernate_self(&mut self, _: HibernateSelf, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, concrete_path)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        if let Some(entry) = self.registered.iter_mut().find(|entry| entry.path == actor_path) {
+        if let Some(entry) = self.registered.iter_mut().find(|entry| entry.concrete_path == concrete_path) {
             entry.status = AgentStatus::Resting;
         }
-        self.emit_bridge(&AgentBusEvent::HibernateRequested { actor: actor_path, agent_id }, turn)
+        self.emit_bridge(&AgentBusEvent::HibernateRequested { actor: logical_path }, turn)
     }
 
     #[tell]
     fn send_mail(&mut self, send: SendMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, sender_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
             return Ok(());
         };
         let mut mail = send.mail;
-        if let AgentBinding::Bound(id) = sender_id {
-            mail.sender = Recipient::Agent(id);
-        }
-
-        match send.recipient {
-            Recipient::Agent(target) => {
-                if let Some(actor) = self.actor_for_agent_id(target) {
-                    turn.to(actor).send(&mail)?;
-                }
-            }
-            Recipient::Human => {
-                let kind = if mail.attachments.iter().any(|link| link.patch.is_patch()) {
-                    InboxEntryKind::Patch
-                } else {
-                    InboxEntryKind::Message
-                };
-                let title = self
-                    .registered
-                    .iter()
-                    .find(|entry| entry.path == actor_path)
-                    .map_or_else(|| Str::from_static("Agent message"), |entry| entry.label.clone());
-                let id = self.next_inbox_entry_id;
-                self.next_inbox_entry_id = id.next();
-                self.inbox.push(InboxEntry {
-                    id,
-                    kind,
-                    sender: mail.sender,
-                    title,
-                    body: mail.body.clone(),
-                    attachments: mail.attachments.clone(),
-                    created_at_millis: mail.sent_at_millis,
-                    read: false,
-                    resolved: false,
-                });
-            }
-        }
-
-        self.emit_bridge(
-            &AgentBusEvent::MailSent { actor: actor_path, sender_id, recipient: send.recipient, mail },
-            turn,
-        )
-    }
-
-    #[tell]
-    fn send_path_mail(&mut self, send: SendPathMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, sender_id)) = self.sender_identity(turn) else {
-            return Ok(());
-        };
-        let mut mail = send.mail;
-        if let AgentBinding::Bound(id) = sender_id {
-            mail.sender = Recipient::Agent(id);
-        }
+        mail.sender = logical_path.clone();
         if let Some(actor) = self.resolve_agent(turn, &send.to) {
             turn.to(actor).send(&mail)?;
         }
-        self.emit_bridge(&AgentBusEvent::PathMailSent { actor: actor_path, sender_id, to: send.to, mail }, turn)
+        self.emit_bridge(&AgentBusEvent::MailSent { actor: logical_path, to: send.to, mail }, turn)
     }
 
     #[tell]
     fn offer_agent_tools(&mut self, offer: OfferAgentTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, concrete_path)) = self.sender_paths(turn) else {
             return Ok(());
         };
         if let Err(reason) = validate_agent_tools(&offer.session_tools, &offer.colony_tools, offer.worker) {
-            return self.emit_bridge(&AgentBusEvent::ToolsRefused { actor: actor_path, agent_id, reason }, turn);
+            return self.emit_bridge(&AgentBusEvent::ToolsRefused { actor: logical_path, reason }, turn);
         }
 
         self.next_tools_revision = self.next_tools_revision.saturating_add(1);
@@ -1157,13 +1007,13 @@ impl AgentBus {
         let colony_tools = offer.colony_tools;
         let worker = offer.worker;
         self.offered_tools.insert(
-            actor_path.clone(),
+            concrete_path.clone(),
             OfferedTools { revision, session_tools: session_tools.clone(), colony_tools: colony_tools.clone(), worker },
         );
         self.emit_bridge(
             &AgentBusEvent::ToolsChanged {
-                actor: actor_path,
-                agent_id,
+                actor: logical_path,
+                concrete: concrete_path,
                 revision,
                 session_tools,
                 colony_tools,
@@ -1175,18 +1025,18 @@ impl AgentBus {
 
     #[tell]
     fn withdraw_agent_tools(&mut self, _: WithdrawAgentTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, concrete_path)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        if self.offered_tools.remove(&actor_path).is_none() {
+        if self.offered_tools.remove(&concrete_path).is_none() {
             return Ok(());
         }
         self.next_tools_revision = self.next_tools_revision.saturating_add(1);
         let revision = self.next_tools_revision;
         self.emit_bridge(
             &AgentBusEvent::ToolsChanged {
-                actor: actor_path,
-                agent_id,
+                actor: logical_path,
+                concrete: concrete_path,
                 revision,
                 session_tools: Vec::new(),
                 colony_tools: Vec::new(),
@@ -1198,21 +1048,20 @@ impl AgentBus {
 
     #[tell]
     fn spawn_child(&mut self, spawn_req: SpawnChild, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, parent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        self.emit_bridge(&AgentBusEvent::SpawnRequested { actor: actor_path, parent_id, spec: spawn_req.spec }, turn)
+        self.emit_bridge(&AgentBusEvent::SpawnRequested { actor: logical_path, spec: spawn_req.spec }, turn)
     }
 
     #[tell]
     fn schedule_self(&mut self, sched: ScheduleSelf, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
             return Ok(());
         };
         self.emit_bridge(
             &AgentBusEvent::TimerScheduled {
-                actor: actor_path,
-                agent_id,
+                actor: logical_path,
                 delay_millis: sched.delay_millis,
                 token: sched.token,
             },
@@ -1222,48 +1071,28 @@ impl AgentBus {
 
     #[tell]
     fn report_status(&mut self, report: ReportStatus, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, concrete_path)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        if let Some(entry) = self.registered.iter_mut().find(|entry| entry.path == actor_path) {
+        if let Some(entry) = self.registered.iter_mut().find(|entry| entry.concrete_path == concrete_path) {
             entry.status = report.status;
         }
         self.emit_bridge(
-            &AgentBusEvent::StatusReported {
-                actor: actor_path,
-                agent_id,
-                status: report.status,
-                detail: report.detail,
-            },
+            &AgentBusEvent::StatusReported { actor: logical_path, status: report.status, detail: report.detail },
             turn,
         )
     }
 
     #[tell]
     fn set_code_source(&mut self, set: SetCodeSource, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((actor_path, agent_id)) = self.sender_identity(turn) else {
+        let Some((logical_path, _)) = self.sender_paths(turn) else {
             return Ok(());
         };
-        self.emit_bridge(&AgentBusEvent::CodeSourceChanged { actor: actor_path, agent_id, source: set.source }, turn)
-    }
-
-    #[tell]
-    fn bind_agent_actor(&mut self, bind: BindAgentActor) -> Result<(), Fault> {
-        self.bindings.retain(|_, id| *id != bind.agent_id);
-        self.bindings.insert(bind.actor, bind.agent_id);
-        Ok(())
+        self.emit_bridge(&AgentBusEvent::CodeSourceChanged { actor: logical_path, source: set.source }, turn)
     }
 
     #[tell]
     fn deliver_mail(&mut self, deliver: DeliverMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(actor) = self.actor_for_agent_id(deliver.target) {
-            turn.to(actor).send(&deliver.mail)?;
-        }
-        Ok(())
-    }
-
-    #[tell]
-    fn deliver_path_mail(&mut self, deliver: DeliverPathMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(actor) = self.resolve_agent(turn, &deliver.to) {
             turn.to(actor).send(&deliver.mail)?;
         }
@@ -1290,7 +1119,7 @@ impl AgentBus {
 
     #[tell]
     fn deliver_turn_done(&mut self, deliver: DeliverTurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(actor) = self.actor_for_agent_id(deliver.target) {
+        if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
             turn.to(actor).send(&deliver.done)?;
         }
         Ok(())
@@ -1298,7 +1127,7 @@ impl AgentBus {
 
     #[tell]
     fn deliver_timer(&mut self, deliver: DeliverTimer, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(actor) = self.actor_for_agent_id(deliver.target) {
+        if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
             turn.to(actor).send(&AgentTimer { token: deliver.token })?;
         }
         Ok(())
@@ -1306,7 +1135,7 @@ impl AgentBus {
 
     #[tell]
     fn deliver_control(&mut self, deliver: DeliverControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(actor) = self.actor_for_agent_id(deliver.target) {
+        if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
             turn.to(actor).send(&deliver.control)?;
         }
         Ok(())
@@ -1314,7 +1143,7 @@ impl AgentBus {
 
     #[tell]
     fn deliver_identity(&mut self, deliver: DeliverIdentity, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(actor) = self.actor_for_agent_id(deliver.target) {
+        if let Some(actor) = self.resolve_agent(turn, &deliver.target) {
             turn.to(actor).send(&deliver.identity)?;
         }
         Ok(())
@@ -1332,29 +1161,9 @@ impl AgentBus {
     }
 
     #[request]
-    fn read_agent_tools(&mut self, query: ReadAgentTools) -> Result<AgentToolsSnapshot, Fault> {
-        let Some(path) = self.bindings.iter().find_map(|(path, &id)| (id == query.target).then_some(path)) else {
-            return Ok(AgentToolsSnapshot::default());
-        };
-        let entry = self.offered_tools.get(path).or_else(|| {
-            let registered = self.registered.iter().find(|agent| &agent.path == path || &agent.logical_path == path)?;
-            self.offered_tools.get(&registered.path)
-        });
-        let Some(entry) = entry else {
-            return Ok(AgentToolsSnapshot::default());
-        };
-        Ok(AgentToolsSnapshot {
-            revision: entry.revision,
-            session_tools: entry.session_tools.clone(),
-            colony_tools: entry.colony_tools.clone(),
-            worker: ToolsEndpoint::Offered(entry.worker),
-        })
-    }
-
-    #[request]
-    fn read_agent_tools_by_path(
+    fn read_agent_tools(
         &mut self,
-        query: ReadAgentToolsByPath,
+        query: ReadAgentTools,
         turn: &mut Turn<'_, Self>,
     ) -> Result<AgentToolsSnapshot, Fault> {
         let Some(concrete_path) = self.concrete_path_for(turn, &query.target) else {
@@ -1371,11 +1180,6 @@ impl AgentBus {
         })
     }
 
-    #[request]
-    fn read_human_inbox(&mut self, _: ReadHumanInbox) -> Result<HumanInbox, Fault> {
-        Ok(self.inbox.clone())
-    }
-
     #[ended]
     fn actor_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let _ = self.agents.ended(&ended);
@@ -1384,15 +1188,17 @@ impl AgentBus {
             return Ok(());
         };
         let removed = self.registered.remove(pos);
-        let agent_id = self.binding_for_paths(&removed.path, &removed.logical_path);
-        let had_tools = self.offered_tools.remove(&removed.path).is_some();
-        if had_tools {
+        let had_tools = self.offered_tools.remove(&removed.concrete_path).is_some();
+        let newer_live_has_tools = self.registered.iter().any(|entry| {
+            entry.logical_path == removed.logical_path && self.offered_tools.contains_key(&entry.concrete_path)
+        });
+        if had_tools && !newer_live_has_tools {
             self.next_tools_revision = self.next_tools_revision.saturating_add(1);
             let revision = self.next_tools_revision;
             self.emit_bridge(
                 &AgentBusEvent::ToolsChanged {
-                    actor: removed.path.clone(),
-                    agent_id,
+                    actor: removed.logical_path.clone(),
+                    concrete: removed.concrete_path.clone(),
                     revision,
                     session_tools: Vec::new(),
                     colony_tools: Vec::new(),
@@ -1401,7 +1207,10 @@ impl AgentBus {
                 turn,
             )?;
         }
-        self.emit_bridge(&AgentBusEvent::Unregistered { actor: removed.path, agent_id }, turn)
+        self.emit_bridge(
+            &AgentBusEvent::Unregistered { actor: removed.logical_path, concrete: removed.concrete_path },
+            turn,
+        )
     }
 }
 
@@ -1416,22 +1225,15 @@ fn validate_agent_tools(
         return Err(Str::from_static("at least one tool sheet is required; use WithdrawAgentTools to clear"));
     }
     let mut combined = Vec::with_capacity(session_tools.len().saturating_add(colony_tools.len()));
-    for sheet in session_tools {
-        if RESERVED_SESSION_TOOL_NAMES.contains(&sheet.name.as_str()) {
-            return Err(text!("tool name `{}` is reserved for the fixed colony toolset", sheet.name));
-        }
-        combined.push(sheet.clone());
-    }
-    for sheet in colony_tools {
+    for sheet in session_tools.iter().chain(colony_tools.iter()) {
         if RESERVED_AGENT_TOOL_NAMES.contains(&sheet.name.as_str()) {
             return Err(text!("tool name `{}` is reserved for the fixed colony toolset", sheet.name));
         }
         combined.push(sheet.clone());
     }
-    let tools = &combined;
 
     let mut table = Table::new();
-    match table.take(tools.to_vec(), worker, MAX_AGENT_TOOLS_PER_AGENT) {
+    match table.take(combined, worker, MAX_AGENT_TOOLS_PER_AGENT) {
         Offered::Yes => Ok(()),
         Offered::Taken => Err(Str::from_static("duplicate tool name in agent tool offer")),
         Offered::BadName => Err(Str::from_static("invalid tool name in agent tool offer")),
@@ -1462,7 +1264,7 @@ impl<H: aethereal_substrate::Host> aethereal_substrate::Bootstrap<H> for AgentBu
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::{AgentLifetime, DefaultAgent, DefaultAgentConfig};
+    use crate::{AgentId, AgentLifetime, DefaultAgent, DefaultAgentConfig};
     use aethereal_actor::{ActorRef, Answered, Reply, path};
     use aethereal_bloomery_journal::{AgentSessionId, Batch, Blob, Seq};
     use aethereal_data::{Budget, Kind, PathSegment, from_bytes, to_bytes};
@@ -1470,6 +1272,7 @@ mod tests {
     use aethereal_substrate::harness::{Bench, Harness, Unheard};
     use aethereal_tools::{Call, Called, Caller, ToolSpec, tools};
     use core::num::NonZeroUsize;
+    use std::format;
 
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.agent.test.sample_event")]
@@ -1604,7 +1407,7 @@ mod tests {
 
         #[tell]
         fn send_to_path(&mut self, req: SendToPath, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            send_mail_to(turn, req.to, AgentMail::new(Recipient::Human, req.body))
+            send_mail(turn, req.to, AgentMail::new(turn.path().clone(), req.body))
         }
 
         #[agent]
@@ -1632,7 +1435,8 @@ mod tests {
         fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
             self.turns_done += 1;
             if done.succeeded {
-                send_mail(turn, Recipient::Human, AgentMail::new(Recipient::Human, done.summary))?;
+                let target = crate::colony_human_path(turn.path());
+                send_mail(turn, target, AgentMail::new(turn.path().clone(), done.summary))?;
             }
             Ok(())
         }
@@ -1662,7 +1466,6 @@ mod tests {
     #[kind(name = "bloomery.agent.test.spawn_watchdog")]
     struct SpawnWatchdog {
         key: u64,
-        agent_id: AgentId,
         budget: u32,
     }
 
@@ -1670,13 +1473,12 @@ mod tests {
     #[kind(name = "bloomery.agent.test.spawn_default")]
     struct SpawnDefault {
         key: u64,
-        agent_id: AgentId,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.agent.test.call_reset")]
     struct CallReset {
-        target: AgentId,
+        target: ActorPath,
         budget: u32,
     }
 
@@ -1706,7 +1508,6 @@ mod tests {
     struct ColonyProbe {
         events: Vec<Str>,
         pending_tool: PendingToolCall,
-        pending_binds: BTreeMap<Str, AgentId>,
         watchdogs: Vec<ActorRef<Watchdog>>,
         defaults: Vec<ActorRef<DefaultAgent>>,
     }
@@ -1718,27 +1519,20 @@ mod tests {
             Ok(Self {
                 events: Vec::new(),
                 pending_tool: PendingToolCall::Idle,
-                pending_binds: BTreeMap::new(),
                 watchdogs: Vec::new(),
                 defaults: Vec::new(),
             })
         }
 
         #[tell]
-        fn on_bus_event(&mut self, event: AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        fn on_bus_event(&mut self, event: AgentBusEvent) -> Result<(), Fault> {
             let tag = match event {
-                AgentBusEvent::Registered { actor, label, .. } => {
-                    if let Some(agent_id) = self.pending_binds.remove(&label) {
-                        turn.to(path::<AgentBus>(())).send(&BindAgentActor { actor, agent_id })?;
-                    }
-                    text!("registered:{label}")
-                }
+                AgentBusEvent::Registered { label, .. } => text!("registered:{label}"),
                 AgentBusEvent::PromptRequested { request, .. } => text!("prompt:{}", request.text),
                 AgentBusEvent::InterruptRequested { .. } => Str::from_static("interrupt"),
                 AgentBusEvent::CompactRequested { .. } => Str::from_static("compact"),
                 AgentBusEvent::HibernateRequested { .. } => Str::from_static("hibernate"),
-                AgentBusEvent::MailSent { recipient, mail, .. } => text!("mail:{recipient}:{}", mail.body),
-                AgentBusEvent::PathMailSent { to, mail, .. } => text!("path_mail:{to}:{}", mail.body),
+                AgentBusEvent::MailSent { to, mail, .. } => text!("mail:{to}:{}", mail.body),
                 AgentBusEvent::ToolsChanged { session_tools, colony_tools, .. } => {
                     text!("tools:{}:{}", session_tools.len(), colony_tools.len())
                 }
@@ -1757,7 +1551,6 @@ mod tests {
 
         #[tell]
         fn spawn_watchdog(&mut self, req: SpawnWatchdog, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            self.pending_binds.insert(Str::from_static(Watchdog::LABEL), req.agent_id);
             let Ok(actor) = turn.spawn::<Watchdog>(&req.key, WatchdogCfg { budget: req.budget }) else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("failed to spawn Watchdog")))?);
             };
@@ -1767,7 +1560,6 @@ mod tests {
 
         #[tell]
         fn spawn_default(&mut self, req: SpawnDefault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            self.pending_binds.insert(Str::from_static(DefaultAgent::LABEL), req.agent_id);
             let Ok(actor) = turn.spawn::<DefaultAgent>(&req.key, DefaultAgentConfig) else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("failed to spawn DefaultAgent")))?);
             };
@@ -1850,11 +1642,16 @@ mod tests {
         let bus = harness.root::<AgentBus>();
         let probe = harness.root::<ColonyProbe>();
 
-        let watchdog_id = AgentId::new(11);
-        harness.tell(probe, &SpawnWatchdog { key: 1, agent_id: watchdog_id, budget: 3 })?;
+        let probe_root = ActorPath::from_root(&PathSegment::new(ColonyProbe::NAME, &()));
+        let human_logical = crate::colony_human_path(&probe_root);
+        let parent_logical = probe_root.child(&PathSegment::new(Watchdog::NAME, &1_u64)).expect("parent logical");
+        let child_logical = parent_logical.child(&PathSegment::new(SubWatchdog::NAME, &2_u64)).expect("child logical");
+        let default_logical = probe_root.child(&PathSegment::new(DefaultAgent::NAME, &2_u64)).expect("default logical");
+
+        harness.tell(probe, &SpawnWatchdog { key: 1, budget: 3 })?;
         harness.settle();
 
-        let asked_reset = harness.ask(probe, &CallReset { target: watchdog_id, budget: 10 })?;
+        let asked_reset = harness.ask(probe, &CallReset { target: parent_logical.clone(), budget: 10 })?;
         let reset = match harness.answer(asked_reset)? {
             Answered::Yes(reset) => reset,
             Answered::No(reason) => panic!("CallReset did not reply: {reason:?}"),
@@ -1863,55 +1660,40 @@ mod tests {
 
         harness.tell(
             bus,
-            &DeliverMail { target: watchdog_id, mail: AgentMail::new(Recipient::Human, Str::from_static("wake")) },
+            &DeliverMail {
+                to: parent_logical.clone(),
+                mail: AgentMail::new(human_logical.clone(), Str::from_static("wake")),
+            },
         )?;
         harness.tell(
             bus,
             &DeliverTurnDone {
-                target: watchdog_id,
+                target: parent_logical.clone(),
                 done: TurnDone {
-                    session: AgentSessionId::new(watchdog_id, 1),
+                    session: AgentSessionId::new(AgentId::new(11), 1),
                     succeeded: true,
                     summary: Str::from_static("Build green after retry"),
                     attachments: Vec::new(),
                 },
             },
         )?;
-        harness.tell(bus, &DeliverTimer { target: watchdog_id, token: TimerToken::new(9) })?;
-        harness.tell(bus, &DeliverControl { target: watchdog_id, control: AgentControl::Pause })?;
+        harness.tell(bus, &DeliverTimer { target: parent_logical.clone(), token: TimerToken::new(9) })?;
+        harness.tell(bus, &DeliverControl { target: parent_logical.clone(), control: AgentControl::Pause })?;
         harness.settle();
 
-        // Spawn a replaceable child Watchdog directly beneath Watchdog:1 -> multi-hop logical path
-        // `probe/watchdog:1/watchdog:2`!
         let parent_watchdog = harness.state(probe)?.watchdogs[0];
         harness.tell(parent_watchdog, &SpawnSubWatchdog { key: 2, budget: 5 })?;
         harness.settle();
 
-        let probe_root = ActorPath::from_root(&PathSegment::new(ColonyProbe::NAME, &()));
-        let parent_logical = probe_root.child(&PathSegment::new(Watchdog::NAME, &1_u64)).expect("parent logical");
-        let child_logical = parent_logical.child(&PathSegment::new(SubWatchdog::NAME, &2_u64)).expect("child logical");
-
-        // Route mail across the multi-hop logical path via `send_mail_to` (`AgentGuest::SendPathMail`).
         harness
             .tell(parent_watchdog, &SendToPath { to: child_logical.clone(), body: Str::from_static("hop:hello") })?;
         harness.settle();
 
-        // Broadcast a subscribed `SampleBuildEvent` via `AgentBus::BroadcastEvent` -> reaches both live Watchdogs at
-        // 0 LLM tokens!
         let mut batch = Batch::new();
         let payload = batch.stage(&Blob(b"event-payload".to_vec())).expect("stage payload");
         harness
             .tell(bus, &BroadcastEvent { event: AgentEvent::for_kind::<SampleBuildEvent>(Seq::new(42), payload) })?;
         harness.settle();
-
-        let asked_inbox = harness.ask(bus, &ReadHumanInbox)?;
-        let Answered::Yes(inbox) = harness.answer(asked_inbox)? else {
-            panic!("ReadHumanInbox did not reply");
-        };
-        assert_eq!(inbox.entries.len(), 1);
-        assert_eq!(inbox.entries[0].sender, Recipient::Agent(watchdog_id));
-        assert_eq!(inbox.entries[0].body.as_str(), "Build green after retry");
-        assert_eq!(inbox.entries[0].kind, InboxEntryKind::Message);
 
         let asked_events = harness.ask(probe, &ReadEvents)?;
         let Answered::Yes(recorded) = harness.answer(asked_events)? else {
@@ -1926,16 +1708,17 @@ mod tests {
         assert!(recorded.events.iter().any(|e| e.as_str() == "status:Reflex:event:42"));
         assert!(recorded.events.iter().any(|e| e.as_str() == "status:Reflex:sub_event:42"));
         assert!(recorded.events.iter().any(|e| e.as_str() == "interrupt"));
+        assert!(
+            recorded.events.iter().any(|e| e.as_str() == format!("mail:{human_logical}:Build green after retry")),
+            "Watchdog on_turn_done must address human by logical ActorPath: {:?}",
+            recorded.events
+        );
 
-        let default_id = AgentId::new(12);
-        harness.tell(probe, &SpawnDefault { key: 2, agent_id: default_id })?;
+        harness.tell(probe, &SpawnDefault { key: 2 })?;
         harness.settle();
         harness.tell(
             bus,
-            &DeliverMail {
-                target: default_id,
-                mail: AgentMail::new(Recipient::Human, Str::from_static("hello cortex")),
-            },
+            &DeliverMail { to: default_logical, mail: AgentMail::new(human_logical, Str::from_static("hello cortex")) },
         )?;
         harness.settle();
 

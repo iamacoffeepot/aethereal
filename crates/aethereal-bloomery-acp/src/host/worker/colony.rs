@@ -1,24 +1,21 @@
 //! Fixed LLM colony tool bridge for one [`AcpSession`] worker (Bloomery ADR-0005 §2.4).
 //!
-//! Exposes the five fixed colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, and
+//! Exposes the three fixed colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, and
 //! `spawn_agent`) to colony-bound ACP sessions without bloating their `Mcp` schemas when agents spawn, update, or
 //! hot-reload. Proxies `call_agent_tool` directly to each live agent actor's `Tooling` endpoint and routes
 //! `send_mail` / `spawn_agent` through the host colony runtime's [`ColonyDispatcher`](crate::ColonyDispatcher).
 
 use super::bridge::bridged;
 use super::{AcpSession, Link, Offering, Turning};
-use crate::mail::{
-    AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot,
-};
-use crate::tools::{FIXED_COLONY_TOOL_NAMES, SpawnedAgent};
+use crate::mail::{AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ColonySnapshot};
+use crate::tools::FIXED_COLONY_TOOL_NAMES;
 use aethereal_actor::{Answered, Fault, Held, Level, Reply, Turn, path};
-use aethereal_bloomery_journal::AgentId;
-use aethereal_data::{Bound, Plain, Str, text, to_bytes};
+use aethereal_data::{ActorPath, Bound, Plain, Str, text};
 use aethereal_mcp::Mcp;
-use aethereal_tools::{Call, Called, Done, OfferScoped, Offered, Output, ToolSheet, Tooling, WithdrawScoped};
+use aethereal_tools::{Call, Called, OfferScoped, Offered, Output, ToolSheet, Tooling, WithdrawScoped};
 use core::mem;
 
-/// Whether the five fixed colony tools are currently offered in `Mcp` for this session's scope.
+/// Whether the three fixed colony tools are currently offered in `Mcp` for this session's scope.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.colony_tools_state")]
 pub enum ColonyToolsState {
@@ -56,29 +53,18 @@ pub enum LocalAgentSyncState {
     InFlightDirty,
 }
 
-/// One in-flight colony tool call proxied from `Mcp` to a live agent actor or the host [`ColonyDispatcher`](crate::ColonyDispatcher).
+/// One in-flight `call_agent_tool` proxied from `Mcp` to a live agent actor's `Tooling` worker.
 #[derive(Bound)]
 #[kind(name = "bloomery.acp.pending_colony_call")]
-pub enum PendingColonyCall {
-    /// Proxied `call_agent_tool` awaiting `Called` from the target agent's `Tooling` worker.
-    Tool { held: Held<Called>, target: AgentId, tool: Str, output: Output },
-    /// Proxied `send_mail` awaiting [`ColonyMailSent`] from [`ColonyDispatcher`](crate::ColonyDispatcher).
-    SendMail { held: Held<Called> },
-    /// Proxied `spawn_agent` awaiting [`ColonyAgentSpawned`] from [`ColonyDispatcher`](crate::ColonyDispatcher).
-    SpawnAgent { held: Held<Called> },
-}
-
-impl PendingColonyCall {
-    /// Extracts the held `Mcp` reply handle so the call can be refused cleanly on shutdown or rebind.
-    pub fn into_held(self) -> Held<Called> {
-        match self {
-            Self::Tool { held, .. } | Self::SendMail { held } | Self::SpawnAgent { held } => held,
-        }
-    }
+pub struct PendingColonyCall {
+    pub held: Held<Called>,
+    pub target: ActorPath,
+    pub tool: Str,
+    pub output: Output,
 }
 
 impl AcpSession {
-    /// Collects the five fixed colony [`ToolSheet`]s to include in the initial `Mcp` offer when colony-bound.
+    /// Collects the three fixed colony [`ToolSheet`]s to include in the initial `Mcp` offer when colony-bound.
     pub fn initial_colony_tool_sheets(&self) -> (Vec<ToolSheet>, bool) {
         if !self.colony_scope.is_bound() {
             return (Vec::new(), false);
@@ -270,7 +256,7 @@ impl AcpSession {
         Ok(())
     }
 
-    /// Synchronizes the five fixed colony tools with `Mcp` when colony binding changes mid-session.
+    /// Synchronizes the three fixed colony tools with `Mcp` when colony binding changes mid-session.
     pub fn sync_colony_tools_to_mcp(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.tools_offered {
             if matches!(self.link, Link::Offering { .. }) {
@@ -365,13 +351,13 @@ impl AcpSession {
         answered: Answered<Called>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(PendingColonyCall::Tool { held, target, tool, output }) = self.colony_calls.remove(&number) else {
+        let Some(PendingColonyCall { held, target, tool, output }) = self.colony_calls.remove(&number) else {
             return Ok(());
         };
 
         let reply = match answered {
             Answered::No(unanswered) => {
-                Called::Refused(text!("agent {target} tool `{tool}` did not answer: {unanswered:?}"))
+                Called::Refused(text!("agent `{target}` tool `{tool}` did not answer: {unanswered:?}"))
             }
             Answered::Yes(Called::Refused(reason)) => Called::Refused(reason),
             Answered::Yes(Called::Image { png, text }) => Called::Image { png, text },
@@ -382,55 +368,10 @@ impl AcpSession {
         self.finish(turn)
     }
 
-    /// Answers an in-flight `send_mail` once [`ColonyDispatcher`](crate::ColonyDispatcher) replies or times out.
-    pub fn take_colony_mail_answered(
-        &mut self,
-        number: u64,
-        answered: Answered<ColonyMailSent>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(PendingColonyCall::SendMail { held }) = self.colony_calls.remove(&number) else {
-            return Ok(());
-        };
-
-        let reply = match answered {
-            Answered::No(unanswered) => Called::Refused(text!("colony mail delivery did not answer: {unanswered:?}")),
-            Answered::Yes(ColonyMailSent::Refused { reason }) => Called::Refused(reason),
-            Answered::Yes(ColonyMailSent::Delivered) => Called::output(turn, to_bytes(&Done {})?),
-        };
-
-        turn.answer(held, &reply)?;
-        self.finish(turn)
-    }
-
-    /// Answers an in-flight `spawn_agent` once [`ColonyDispatcher`](crate::ColonyDispatcher) replies or times out.
-    pub fn take_colony_spawn_answered(
-        &mut self,
-        number: u64,
-        answered: Answered<ColonyAgentSpawned>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let Some(PendingColonyCall::SpawnAgent { held }) = self.colony_calls.remove(&number) else {
-            return Ok(());
-        };
-
-        let reply = match answered {
-            Answered::No(unanswered) => Called::Refused(text!("colony spawn did not answer: {unanswered:?}")),
-            Answered::Yes(ColonyAgentSpawned::Refused { reason }) => Called::Refused(reason),
-            Answered::Yes(ColonyAgentSpawned::Spawned { agent_id, depth, lifetime }) => {
-                let spawned = to_bytes(&SpawnedAgent { agent_id, depth, lifetime })?;
-                Called::output(turn, spawned)
-            }
-        };
-
-        turn.answer(held, &reply)?;
-        self.finish(turn)
-    }
-
     /// Refuses every in-flight colony call with `reason`.
     pub fn fail_colony_calls(&mut self, reason: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         for (_, pending) in mem::take(&mut self.colony_calls) {
-            turn.answer(pending.into_held(), &Called::Refused(reason.clone()))?;
+            turn.answer(pending.held, &Called::Refused(reason.clone()))?;
         }
 
         Ok(())

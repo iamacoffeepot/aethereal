@@ -1,14 +1,20 @@
-//! Typed `AgentId` supervision tree, lifetime and ephemeral auto-archive timers, provider locking, and subtree
-//! cascades (Bloomery ADR-0005 §2.5, §2.7).
+//! Thin durable UI/session metadata roster (`AgentId` <-> logical `ActorPath`, locked provider/model/effort,
+//! `CodeSource`, archive state, and ephemeral auto-archive timers) where Aethereal's actor tree (`ActorPath` +
+//! `turn.terminate_child`) owns hierarchy and live teardown (Bloomery ADR-0005 §2.5, §2.7).
 
 use aethereal_bloomery_acp::ThoughtLevel;
-use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, CodeSource, SpawnAgentSpec};
+use aethereal_bloomery_agent::{
+    AgentLifetime, AgentStatus, CodeSource, SpawnAgentSpec, colony_agent_path, logical_actor_path,
+};
 use aethereal_bloomery_agents::DefaultAgent;
 use aethereal_bloomery_journal::{AgentId, Blob, HeadRef, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId};
 use aethereal_data::{ActorPath, Kind, KindName, Plain, Str, text};
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+/// Default supervising bridge logical [`ActorPath`] when constructing a standalone [`AgentRoster`].
+pub const DEFAULT_SUPERVISOR_PATH: ActorPath = ActorPath::new("bloomery.agent_bridge.actor");
 
 /// Default maximum supervision tree depth allowed for spawned child agents (Bloomery ADR-0005 §2.7).
 pub const DEFAULT_MAX_SPAWN_DEPTH: u16 = 4;
@@ -43,28 +49,6 @@ pub enum EphemeralTimerState {
     Counting { deadline_millis: u64 },
     /// Agent is currently selected or viewed by the human; countdown is reset and held until released.
     HeldBySelection,
-}
-
-/// Supervision-tree lineage of one agent in [`AgentRoster`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
-#[kind(name = "bloomery.agent_bridge.agent_lineage")]
-pub enum AgentLineage {
-    /// Top-level root agent at depth `0` with no supervising parent.
-    #[default]
-    Root,
-    /// Child agent spawned directly under `parent`.
-    Child { parent: AgentId },
-}
-
-impl AgentLineage {
-    /// Direct supervising parent identifier when [`Self::Child`].
-    #[must_use]
-    pub const fn parent_id(self) -> Option<AgentId> {
-        match self {
-            Self::Root => None,
-            Self::Child { parent } => Some(parent),
-        }
-    }
 }
 
 /// Durable archival state of one agent in [`AgentRoster`].
@@ -132,7 +116,7 @@ pub enum EffortSelection {
     /// Use the locked provider's default reasoning effort.
     #[default]
     ProviderDefault,
-    /// Use a specific reasoning effort level within the locked provider.
+    /// Use an explicit reasoning effort level.
     Explicit(ThoughtLevel),
 }
 
@@ -142,24 +126,24 @@ impl EffortSelection {
     pub const fn effort(self) -> Option<ThoughtLevel> {
         match self {
             Self::ProviderDefault => None,
-            Self::Explicit(effort) => Some(effort),
+            Self::Explicit(level) => Some(level),
         }
     }
 }
 
-/// Last-known-good compiled `.wasm` blob retained for rollback across self-edit compile failures.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
+/// Last known-good compiled `.wasm` artifact recorded for an agent's `codeBranch` rollback safety.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.known_good_wasm")]
 pub enum KnownGoodWasm {
-    /// No verified `.wasm` build has been recorded yet for this agent.
+    /// No local `codeBranch` build has succeeded yet.
     #[default]
     None,
-    /// Last verified `.wasm` blob safe to retain on compile failure.
+    /// Last verified compiled `.wasm` blob retained across self-edit compile failures.
     Verified(Ref<Blob>),
 }
 
 impl KnownGoodWasm {
-    /// Verified `.wasm` blob reference when [`Self::Verified`].
+    /// Returns the verified `.wasm` blob ref when present.
     #[must_use]
     pub const fn blob(self) -> Option<Ref<Blob>> {
         match self {
@@ -169,65 +153,31 @@ impl KnownGoodWasm {
     }
 }
 
-/// Binding between an agent record and its durable ACP cortex [`SessionId`].
+/// Optional durable ACP session linked to one colony agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.cortex_session")]
 pub enum CortexSession {
-    /// No durable ACP session is attached to this agent yet.
+    /// No ACP cortex session has been bound yet.
     #[default]
-    Detached,
-    /// Attached to this durable ACP [`SessionId`].
-    Attached(SessionId),
+    Unbound,
+    /// Bound to this durable ACP [`SessionId`].
+    Bound(SessionId),
 }
 
 impl CortexSession {
-    /// Attached ACP [`SessionId`] when [`Self::Attached`].
+    /// Bound [`SessionId`] when [`Self::Bound`].
     #[must_use]
-    pub const fn session_id(&self) -> Option<&SessionId> {
-        match self {
-            Self::Detached => None,
-            Self::Attached(session) => Some(session),
-        }
-    }
-
-    /// Returns `true` when attached to `session`.
-    #[must_use]
-    pub fn matches(&self, session: &SessionId) -> bool {
-        matches!(self, Self::Attached(attached) if attached == session)
-    }
-}
-
-/// Binding between an agent record and its live registered [`ActorPath`] on `AgentBus`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.bound_actor_path")]
-pub enum BoundActorPath {
-    /// No live actor path is currently bound to this agent.
-    #[default]
-    Unbound,
-    /// Bound to this live registered [`ActorPath`].
-    Bound(ActorPath),
-}
-
-impl BoundActorPath {
-    /// Bound [`ActorPath`] when [`Self::Bound`].
-    #[must_use]
-    pub const fn actor_path(&self) -> Option<&ActorPath> {
+    pub const fn session(&self) -> Option<&SessionId> {
         match self {
             Self::Unbound => None,
-            Self::Bound(path) => Some(path),
+            Self::Bound(session) => Some(session),
         }
     }
 
-    /// Returns `true` when bound to a live actor path.
+    /// Returns `true` when bound to `session`.
     #[must_use]
-    pub const fn is_bound(&self) -> bool {
-        matches!(self, Self::Bound(_))
-    }
-
-    /// Returns `true` when bound to `path`.
-    #[must_use]
-    pub fn matches(&self, path: &ActorPath) -> bool {
-        matches!(self, Self::Bound(bound) if bound == path)
+    pub fn matches(&self, session: &SessionId) -> bool {
+        matches!(self, Self::Bound(bound) if bound == session)
     }
 }
 
@@ -331,118 +281,137 @@ impl RootAgentSpec {
     }
 }
 
-/// Durable supervision-tree record for one agent in the colony (Bloomery ADR-0005 §2.5–2.7).
+/// Thin durable UI/session metadata record for one Desk-managed colony agent.
+///
+/// Supervision hierarchy (`parent`, `depth`, `descendants`) is derived purely from [`Self::actor_path`] rather than
+/// duplicated in parallel tree pointers.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.agent_record")]
 pub struct AgentRecord {
-    /// Stable typed identifier used for all routing, tool calls, and supervision.
+    /// Secondary durable Desk identifier linking this actor to its ACP session and `HeadRef::DeskAgent`.
     pub agent_id: AgentId,
-    /// Supervision-tree lineage (`Root` or `Child { parent }`).
-    pub lineage: AgentLineage,
-    /// Direct child agents spawned under this agent in creation order.
-    pub children: Vec<AgentId>,
-    /// Supervision tree depth (`0` for root agents, `parent.depth + 1` for children).
-    pub depth: u16,
+    /// Canonical colony logical [`ActorPath`] (generation segment stripped) — single source of truth for hierarchy.
+    pub actor_path: ActorPath,
     /// Qualified Aethereal actor kind name of this agent's archetype.
     pub archetype: KindName,
-    /// Mutable human-readable display label.
+    /// Mutable human-readable display label (never used for internal routing).
     pub label: Str,
     /// Persistent or ephemeral lifetime policy.
     pub lifetime: AgentLifetime,
-    /// Live execution status.
+    /// Live lifecycle status (`Resting`, `Thinking`, `Reflex`, `NeedsYou`, `Error`, `Done`, `Paused`).
     pub status: AgentStatus,
-    /// Short optional status detail or error diagnostic.
+    /// Optional concise detail explaining the current status.
     pub status_detail: Str,
-    /// Archival state (`Active`, `ArchivedDirectly`, or `ArchivedWithParent(root)`).
+    /// Whether this agent is active, archived directly, or archived via a parent cascade.
     pub archive_state: ArchiveState,
-    /// LLM provider profile locked at creation (cannot be changed after spawn).
+    /// LLM provider profile locked at creation time (cannot change without creating a new agent).
     pub provider: AgentProfileName,
-    /// Mutable model choice within the locked `provider`.
+    /// Current model selection within [`Self::provider`].
     pub model: ModelSelection,
-    /// Mutable reasoning effort within the locked `provider`.
+    /// Current reasoning effort selection within [`Self::provider`].
     pub effort: EffortSelection,
-    /// Isolated application working branch (`OwnedBranch`, Bloomery ADR-0001).
+    /// Isolated app work branch for this agent's coding sessions (`HeadRef::DeskAgent(agent_id)`).
     pub app_branch: HeadRef,
-    /// Local `#[agent]` Rust code source (`Branch` permitted strictly on `Persistent` agents).
+    /// Explicit `#[agent]` Rust code source (`Inherit` or `Branch(head)`).
     pub code_source: CodeSource,
-    /// Last-known-good compiled `.wasm` blob retained across self-edit compile failures.
+    /// Last verified compiled `.wasm` blob for this agent's `codeBranch`.
     pub last_known_good_wasm: KnownGoodWasm,
-    /// Ephemeral auto-archive countdown state.
+    /// Ephemeral auto-archive countdown state when [`Self::lifetime`] is [`AgentLifetime::Ephemeral`].
     pub ephemeral_timer: EphemeralTimerState,
-    /// Linked durable ACP session binding.
+    /// Durable ACP session bound to this agent, once created.
     pub session: CortexSession,
-    /// Bound live actor path registered on `AgentBus`.
-    pub actor_path: BoundActorPath,
 }
 
 impl AgentRecord {
-    /// Locked LLM provider profile bound at creation.
-    #[must_use]
-    pub const fn provider(&self) -> &AgentProfileName {
-        &self.provider
-    }
-
-    /// Whether this agent is live (not archived).
+    /// Returns `true` when this agent is live (not archived).
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.archive_state.is_active()
     }
 
-    /// Whether this agent is archived (directly or as part of a parent cascade).
+    /// Returns `true` when this agent is archived.
     #[must_use]
     pub const fn is_archived(&self) -> bool {
         self.archive_state.is_archived()
     }
+
+    /// Returns `true` when this agent currently owns an explicit local `codeBranch` override.
+    #[must_use]
+    pub const fn owns_code_branch(&self) -> bool {
+        matches!(self.code_source, CodeSource::Branch(_))
+    }
 }
 
-/// Why a supervision-tree mutation on [`AgentRoster`] was refused.
+/// Typed validation and lifecycle errors returned by [`AgentRoster`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.roster_error")]
 pub enum RosterError {
     /// No agent exists with this [`AgentId`].
     UnknownAgent(AgentId),
-    /// The label supplied for creation or rename is empty.
+    /// Agent label cannot be empty or whitespace-only.
     EmptyLabel,
-    /// Spawning a child under `parent` would exceed `max_depth`.
-    MaxDepthExceeded { parent: AgentId, depth: u16, max_depth: u16 },
-    /// An archived or paused parent cannot spawn new children.
-    ParentUnavailable { parent: AgentId, reason: Str },
-    /// Ephemeral agents strictly inherit code branches and cannot own a local `codeBranch`.
-    EphemeralCodeBranchForbidden { agent: AgentId },
-    /// Attempting to change an agent's locked LLM provider after creation is forbidden.
+    /// Spawned child would exceed the configured `max_depth`.
+    MaxDepthExceeded { parent: AgentId, parent_depth: u16, max_depth: u16 },
+    /// Archived or paused parent cannot spawn new child agents.
+    ParentNotSpawnable { parent: AgentId, status: AgentStatus, archived: bool },
+    /// Ephemeral agents cannot own a local `codeBranch` override (`Branch` requires `Persistent`).
+    CodeBranchRequiresPersistent(AgentId),
+    /// Agent provider is locked for its lifetime and cannot be changed in place.
     ProviderLocked { agent: AgentId, locked: AgentProfileName, requested: AgentProfileName },
+    /// Attempted to restore an agent that is not archived.
+    NotArchived(AgentId),
+    /// Attempted to act on an archived agent where an active agent is required.
+    AgentArchived(AgentId),
 }
 
 impl fmt::Display for RosterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownAgent(id) => write!(f, "unknown agent {id}"),
+            Self::UnknownAgent(id) => write!(f, "unknown colony agent {id}"),
             Self::EmptyLabel => f.write_str("agent label must not be empty"),
-            Self::MaxDepthExceeded { parent, depth, max_depth } => {
-                write!(f, "spawning under {parent} at depth {depth} exceeds max_depth {max_depth}")
+            Self::MaxDepthExceeded { parent, parent_depth, max_depth } => write!(
+                f,
+                "cannot spawn child under {parent}: depth {} exceeds max_depth {max_depth}",
+                parent_depth.saturating_add(1)
+            ),
+            Self::ParentNotSpawnable { parent, status, archived } => {
+                if *archived {
+                    write!(f, "cannot spawn child under archived agent {parent}")
+                } else {
+                    write!(f, "cannot spawn child under agent {parent} in status {status:?}")
+                }
             }
-            Self::ParentUnavailable { parent, reason } => {
-                write!(f, "parent agent {parent} cannot spawn children: {reason}")
-            }
-            Self::EphemeralCodeBranchForbidden { agent } => {
-                write!(f, "ephemeral agent {agent} cannot own a codeBranch")
+            Self::CodeBranchRequiresPersistent(id) => {
+                write!(f, "agent {id} is ephemeral; promote via `Keep` before opening a code branch")
             }
             Self::ProviderLocked { agent, locked, requested } => {
                 write!(f, "agent {agent} provider is locked to `{locked}` and cannot switch to `{requested}`")
             }
+            Self::NotArchived(id) => write!(f, "agent {id} is not archived"),
+            Self::AgentArchived(id) => write!(f, "agent {id} is archived"),
         }
     }
 }
 
-/// Authoritative colony supervision tree managing all agents, lifetimes, timers, and subtree cascades.
+/// Normalizes the lightweight `bloomery.agent.default` stub onto `DefaultAgent::NAME`.
+fn normalize_archetype(archetype: KindName) -> KindName {
+    if archetype == aethereal_bloomery_agent::DefaultAgent::NAME {
+        DefaultAgent::NAME
+    } else {
+        archetype
+    }
+}
+
+/// Thin durable Desk/session metadata table keyed by [`AgentId`] with hierarchy derived from [`ActorPath`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.roster")]
 pub struct AgentRoster {
-    agents: BTreeMap<AgentId, AgentRecord>,
-    next_id: AgentId,
+    supervisor: ActorPath,
+    next_id: u32,
     max_depth: u16,
     ephemeral_policy: EphemeralArchivePolicy,
     selected: SelectedAgent,
+    agents: BTreeMap<AgentId, AgentRecord>,
 }
 
 impl Default for AgentRoster {
@@ -452,36 +421,48 @@ impl Default for AgentRoster {
 }
 
 impl AgentRoster {
-    /// Creates an empty supervision tree with `max_depth` and `ephemeral_policy`.
+    /// Creates an empty [`AgentRoster`] with `max_depth` and `ephemeral_policy`.
     #[must_use]
-    pub const fn new(max_depth: u16, ephemeral_policy: EphemeralArchivePolicy) -> Self {
+    pub fn new(max_depth: u16, ephemeral_policy: EphemeralArchivePolicy) -> Self {
+        Self::with_supervisor(DEFAULT_SUPERVISOR_PATH, max_depth, ephemeral_policy)
+    }
+
+    /// Creates an empty [`AgentRoster`] rooted beneath `supervisor`.
+    #[must_use]
+    pub fn with_supervisor(supervisor: ActorPath, max_depth: u16, ephemeral_policy: EphemeralArchivePolicy) -> Self {
         Self {
-            agents: BTreeMap::new(),
-            next_id: AgentId::new(1),
+            supervisor,
+            next_id: 1,
             max_depth,
             ephemeral_policy,
             selected: SelectedAgent::None,
+            agents: BTreeMap::new(),
         }
     }
 
-    /// Configured maximum supervision depth for child spawning.
+    /// Updates the supervising bridge [`ActorPath`] (typically called once in `AgentBridge::begin`).
+    pub fn set_supervisor(&mut self, supervisor: ActorPath) {
+        self.supervisor = supervisor;
+    }
+
+    /// Supervising bridge logical [`ActorPath`].
+    #[must_use]
+    pub const fn supervisor(&self) -> &ActorPath {
+        &self.supervisor
+    }
+
+    /// Maximum child depth permitted under root agents.
     #[must_use]
     pub const fn max_depth(&self) -> u16 {
         self.max_depth
     }
 
-    /// Currently selected/focused [`AgentId`], if any.
-    #[must_use]
-    pub const fn selected_agent(&self) -> Option<AgentId> {
-        self.selected.agent_id()
-    }
-
-    /// Updates the maximum supervision depth for future child spawns.
+    /// Updates the maximum child depth permitted for future spawns.
     pub fn set_max_depth(&mut self, max_depth: u16) {
         self.max_depth = max_depth;
     }
 
-    /// Configured ephemeral auto-archive policy.
+    /// Current ephemeral auto-archive policy.
     #[must_use]
     pub const fn ephemeral_policy(&self) -> EphemeralArchivePolicy {
         self.ephemeral_policy
@@ -492,58 +473,102 @@ impl AgentRoster {
         self.ephemeral_policy = policy;
     }
 
-    /// Currently selected/focused agent state.
+    /// Currently selected agent holding any `Done` ephemeral timer, if any.
     #[must_use]
-    pub const fn selected(&self) -> SelectedAgent {
-        self.selected
+    pub const fn selected(&self) -> Option<AgentId> {
+        self.selected.agent_id()
     }
 
-    /// Looks up an agent record by its typed [`AgentId`].
+    /// Looks up an agent by [`AgentId`].
     #[must_use]
     pub fn get(&self, id: AgentId) -> Option<&AgentRecord> {
         self.agents.get(&id)
     }
 
-    /// Mutable lookup for internal runtime modules.
+    /// Mutably looks up an agent by [`AgentId`].
+    #[must_use]
     pub fn get_mut(&mut self, id: AgentId) -> Option<&mut AgentRecord> {
         self.agents.get_mut(&id)
     }
 
-    /// Iterates over all agent records in deterministic [`AgentId`] order.
+    /// Iterates over all agents in deterministic [`AgentId`] order.
     pub fn iter(&self) -> impl Iterator<Item = &AgentRecord> {
         self.agents.values()
     }
 
-    /// Looks up an agent by its bound live [`ActorPath`].
+    /// Finds the [`AgentId`] whose logical [`ActorPath`] matches `actor_path` (ignoring any generation segment).
     #[must_use]
     pub fn find_by_actor_path(&self, actor_path: &ActorPath) -> Option<AgentId> {
-        self.agents.values().find(|record| record.actor_path.matches(actor_path)).map(|record| record.agent_id)
+        let logical = logical_actor_path(actor_path);
+        self.agents.values().find(|record| record.actor_path == logical).map(|record| record.agent_id)
     }
 
-    /// Looks up an agent by its bound [`SessionId`].
+    /// Finds the [`AgentId`] bound to durable ACP `session`.
     #[must_use]
     pub fn find_by_session(&self, session: &SessionId) -> Option<AgentId> {
         self.agents.values().find(|record| record.session.matches(session)).map(|record| record.agent_id)
     }
 
-    /// Registers a new top-level root agent at depth `0`.
+    /// Derives the direct supervising parent logical [`ActorPath`] from `agent_id`'s [`ActorPath`], returning `None`
+    /// for root agents directly beneath [`Self::supervisor`].
+    #[must_use]
+    pub fn parent_path_of(&self, agent_id: AgentId) -> Option<ActorPath> {
+        let record = self.agents.get(&agent_id)?;
+        let parent = record.actor_path.parent()?;
+        if parent == self.supervisor {
+            None
+        } else {
+            Some(parent)
+        }
+    }
+
+    /// Derives the direct supervising parent [`AgentId`] from `agent_id`'s [`ActorPath`].
+    #[must_use]
+    pub fn parent_id_of(&self, agent_id: AgentId) -> Option<AgentId> {
+        let parent_path = self.parent_path_of(agent_id)?;
+        self.find_by_actor_path(&parent_path)
+    }
+
+    /// Derives the supervision tree depth (`0` for root agents) directly from `agent_id`'s [`ActorPath`].
+    #[must_use]
+    pub fn depth_of(&self, agent_id: AgentId) -> u16 {
+        let Some(record) = self.agents.get(&agent_id) else {
+            return 0;
+        };
+        let root_segments = self.supervisor.segments().count().saturating_add(1);
+        let depth = record.actor_path.segments().count().saturating_sub(root_segments);
+        u16::try_from(depth).unwrap_or(u16::MAX)
+    }
+
+    /// Returns direct child [`AgentId`]s of `parent_id` derived from [`ActorPath::parent`].
+    #[must_use]
+    pub fn children_of(&self, parent_id: AgentId) -> Vec<AgentId> {
+        let Some(parent_path) = self.agents.get(&parent_id).map(|record| record.actor_path.clone()) else {
+            return Vec::new();
+        };
+        self.agents
+            .values()
+            .filter(|record| record.actor_path.parent().as_ref() == Some(&parent_path))
+            .map(|record| record.agent_id)
+            .collect()
+    }
+
+    /// Allocates and registers a top-level (depth `0`) root agent.
     pub fn spawn_root(&mut self, spec: RootAgentSpec) -> Result<AgentId, RosterError> {
         if spec.label.as_str().trim().is_empty() {
             return Err(RosterError::EmptyLabel);
         }
-
-        let agent_id = self.next_id;
+        let agent_id = self.alloc_id();
         if spec.lifetime == AgentLifetime::Ephemeral && matches!(spec.code_source, CodeSource::Branch(_)) {
-            return Err(RosterError::EphemeralCodeBranchForbidden { agent: agent_id });
+            return Err(RosterError::CodeBranchRequiresPersistent(agent_id));
         }
 
-        self.next_id = agent_id.next();
+        let archetype = normalize_archetype(spec.archetype);
+        let actor_path = colony_agent_path(&self.supervisor, archetype.clone(), u64::from(agent_id.raw()));
         let record = AgentRecord {
             agent_id,
-            lineage: AgentLineage::Root,
-            children: Vec::new(),
-            depth: 0,
-            archetype: spec.archetype,
+            actor_path,
+            archetype,
             label: spec.label,
             lifetime: spec.lifetime,
             status: AgentStatus::Resting,
@@ -556,50 +581,47 @@ impl AgentRoster {
             code_source: spec.code_source,
             last_known_good_wasm: KnownGoodWasm::None,
             ephemeral_timer: EphemeralTimerState::Inactive,
-            session: CortexSession::Detached,
-            actor_path: BoundActorPath::Unbound,
+            session: CortexSession::Unbound,
         };
         self.agents.insert(agent_id, record);
-
         Ok(agent_id)
     }
 
-    /// Spawns a child agent under `parent`, inheriting the parent's locked LLM provider and enforcing `max_depth`.
+    /// Allocates and registers a child agent under `parent`, inheriting `parent`'s locked provider, model, and effort.
     pub fn spawn_child(&mut self, parent: AgentId, spec: SpawnAgentSpec) -> Result<AgentId, RosterError> {
         if spec.label.as_str().trim().is_empty() {
             return Err(RosterError::EmptyLabel);
         }
 
-        let Some(parent_record) = self.agents.get(&parent) else {
-            return Err(RosterError::UnknownAgent(parent));
+        let (parent_path, parent_depth, parent_status, parent_archived, provider, model, effort) = {
+            let Some(record) = self.agents.get(&parent) else {
+                return Err(RosterError::UnknownAgent(parent));
+            };
+            (
+                record.actor_path.clone(),
+                self.depth_of(parent),
+                record.status,
+                record.is_archived(),
+                record.provider.clone(),
+                record.model.clone(),
+                record.effort,
+            )
         };
-        if parent_record.is_archived() {
-            return Err(RosterError::ParentUnavailable {
-                parent,
-                reason: Str::from_static("parent agent is archived"),
-            });
+
+        if parent_archived || parent_status == AgentStatus::Paused {
+            return Err(RosterError::ParentNotSpawnable { parent, status: parent_status, archived: parent_archived });
         }
-        if parent_record.status == AgentStatus::Paused {
-            return Err(RosterError::ParentUnavailable { parent, reason: Str::from_static("parent agent is paused") });
+        if parent_depth >= self.max_depth {
+            return Err(RosterError::MaxDepthExceeded { parent, parent_depth, max_depth: self.max_depth });
         }
 
-        let depth = parent_record.depth.saturating_add(1);
-        if depth > self.max_depth {
-            return Err(RosterError::MaxDepthExceeded { parent, depth, max_depth: self.max_depth });
-        }
-
-        let provider = parent_record.provider.clone();
-        let model = parent_record.model.clone();
-        let effort = parent_record.effort;
-        let agent_id = self.next_id;
-        self.next_id = agent_id.next();
-
-        let record = AgentRecord {
-            agent_id,
-            lineage: AgentLineage::Child { parent },
-            children: Vec::new(),
-            depth,
-            archetype: spec.archetype,
+        let child_id = self.alloc_id();
+        let archetype = normalize_archetype(spec.archetype);
+        let actor_path = colony_agent_path(&parent_path, archetype.clone(), u64::from(child_id.raw()));
+        let child = AgentRecord {
+            agent_id: child_id,
+            actor_path,
+            archetype,
             label: spec.label,
             lifetime: spec.lifetime,
             status: AgentStatus::Resting,
@@ -608,23 +630,18 @@ impl AgentRoster {
             provider,
             model,
             effort,
-            app_branch: HeadRef::DeskAgent(agent_id),
+            app_branch: HeadRef::DeskAgent(child_id),
             code_source: CodeSource::Inherit,
             last_known_good_wasm: KnownGoodWasm::None,
             ephemeral_timer: EphemeralTimerState::Inactive,
-            session: CortexSession::Detached,
-            actor_path: BoundActorPath::Unbound,
+            session: CortexSession::Unbound,
         };
-        self.agents.insert(agent_id, record);
 
-        if let Some(parent_mut) = self.agents.get_mut(&parent) {
-            parent_mut.children.push(agent_id);
-        }
-
-        Ok(agent_id)
+        self.agents.insert(child_id, child);
+        Ok(child_id)
     }
 
-    /// Renames `agent_id`'s display label without affecting any internal addressing or routing.
+    /// Renames an agent's human-readable label without changing its [`AgentId`] or [`ActorPath`].
     pub fn rename(&mut self, agent_id: AgentId, label: Str) -> Result<(), RosterError> {
         if label.as_str().trim().is_empty() {
             return Err(RosterError::EmptyLabel);
@@ -633,11 +650,10 @@ impl AgentRoster {
             return Err(RosterError::UnknownAgent(agent_id));
         };
         record.label = label;
-
         Ok(())
     }
 
-    /// Updates mutable `(model, effort)` within `agent_id`'s locked provider. Rejects any provider mismatch.
+    /// Updates model and/or reasoning effort within an agent's locked provider, refusing any provider change.
     pub fn update_model_and_effort(
         &mut self,
         agent_id: AgentId,
@@ -648,72 +664,50 @@ impl AgentRoster {
         let Some(record) = self.agents.get_mut(&agent_id) else {
             return Err(RosterError::UnknownAgent(agent_id));
         };
-        if let ProviderConstraint::Expect(requested) = expected_provider {
-            if requested != &record.provider {
-                return Err(RosterError::ProviderLocked {
-                    agent: agent_id,
-                    locked: record.provider.clone(),
-                    requested: requested.clone(),
-                });
-            }
+        if let ProviderConstraint::Expect(requested) = expected_provider
+            && *requested != record.provider
+        {
+            return Err(RosterError::ProviderLocked {
+                agent: agent_id,
+                locked: record.provider.clone(),
+                requested: requested.clone(),
+            });
         }
-        if let ModelUpdate::Set(model) = model {
-            record.model = ModelSelection::Explicit(model);
+        if let ModelUpdate::Set(new_model) = model {
+            record.model = ModelSelection::Explicit(new_model);
         }
-        if let EffortUpdate::Set(effort) = effort {
-            record.effort = EffortSelection::Explicit(effort);
+        if let EffortUpdate::Set(new_effort) = effort {
+            record.effort = EffortSelection::Explicit(new_effort);
         }
-
         Ok(())
     }
 
-    /// Binds `actor_path` to `agent_id`, clearing any stale binding to that path.
+    /// Records the live logical [`ActorPath`] for `agent_id` (stripping any ADR-0076 generation segment).
     pub fn bind_actor(&mut self, agent_id: AgentId, actor_path: ActorPath) -> Result<(), RosterError> {
-        if !self.agents.contains_key(&agent_id) {
+        let Some(record) = self.agents.get_mut(&agent_id) else {
             return Err(RosterError::UnknownAgent(agent_id));
-        }
-        for record in self.agents.values_mut() {
-            if record.actor_path.matches(&actor_path) {
-                record.actor_path = BoundActorPath::Unbound;
-            }
-        }
-        if let Some(record) = self.agents.get_mut(&agent_id) {
-            record.actor_path = BoundActorPath::Bound(actor_path);
-        }
-
+        };
+        record.actor_path = logical_actor_path(&actor_path);
         Ok(())
     }
 
-    /// Clears the live actor path binding when `actor_path` terminates.
-    pub fn unbind_actor_path(&mut self, actor_path: &ActorPath) -> Option<AgentId> {
-        let found = self.find_by_actor_path(actor_path)?;
-        if let Some(record) = self.agents.get_mut(&found) {
-            record.actor_path = BoundActorPath::Unbound;
-        }
-
-        Some(found)
-    }
-
-    /// Binds `session` to `agent_id`, clearing any prior agent bound to the same session.
+    /// Associates durable ACP `session` with `agent_id`.
     pub fn bind_session(&mut self, agent_id: AgentId, session: SessionId) -> Result<(), RosterError> {
-        if !self.agents.contains_key(&agent_id) {
-            return Err(RosterError::UnknownAgent(agent_id));
-        }
         for record in self.agents.values_mut() {
             if record.session.matches(&session) {
-                record.session = CortexSession::Detached;
+                record.session = CortexSession::Unbound;
             }
         }
-        if let Some(record) = self.agents.get_mut(&agent_id) {
-            record.session = CortexSession::Attached(session);
-        }
-
+        let Some(record) = self.agents.get_mut(&agent_id) else {
+            return Err(RosterError::UnknownAgent(agent_id));
+        };
+        record.session = CortexSession::Bound(session);
         Ok(())
     }
 
-    /// Updates `agent_id`'s execution status, starting or cancelling its ephemeral auto-archive timer as needed.
+    /// Records a status update for `agent_id`, starting or cancelling its ephemeral auto-archive timer as needed.
     ///
-    /// Returns the new archive deadline in milliseconds when a countdown begins.
+    /// Returns `Some(deadline_millis)` when an unselected ephemeral agent newly enters `Done` under a timed policy.
     pub fn report_status(
         &mut self,
         agent_id: AgentId,
@@ -726,301 +720,233 @@ impl AgentRoster {
         let Some(record) = self.agents.get_mut(&agent_id) else {
             return Err(RosterError::UnknownAgent(agent_id));
         };
+        if record.is_archived() {
+            return Err(RosterError::AgentArchived(agent_id));
+        }
 
         record.status = status;
         record.status_detail = detail;
-        if record.is_archived() || record.lifetime != AgentLifetime::Ephemeral {
-            record.ephemeral_timer = EphemeralTimerState::Inactive;
-            return Ok(None);
-        }
 
-        if status != AgentStatus::Done {
-            record.ephemeral_timer = EphemeralTimerState::Inactive;
-            return Ok(None);
-        }
-
-        if is_selected {
-            record.ephemeral_timer = EphemeralTimerState::HeldBySelection;
-            return Ok(None);
-        }
-
-        let deadline = start_countdown(policy, now_millis);
-        record.ephemeral_timer = match deadline {
-            Some(deadline_millis) => EphemeralTimerState::Counting { deadline_millis },
-            None => EphemeralTimerState::Inactive,
-        };
-
-        Ok(deadline)
-    }
-
-    /// Selects/focuses `next` (`SelectedAgent::Selected(id)` or `SelectedAgent::None`).
-    ///
-    /// Selecting a `Done` ephemeral agent resets and holds its auto-archive timer; releasing a previously selected
-    /// `Done` ephemeral agent restarts a fresh countdown and returns `(released_agent, deadline_millis)` when armed.
-    pub fn select_agent(
-        &mut self,
-        next: SelectedAgent,
-        now_millis: u64,
-    ) -> Result<Option<(AgentId, u64)>, RosterError> {
-        if let SelectedAgent::Selected(target) = next {
-            if !self.agents.contains_key(&target) {
-                return Err(RosterError::UnknownAgent(target));
+        if record.lifetime == AgentLifetime::Ephemeral && status == AgentStatus::Done {
+            match policy {
+                EphemeralArchivePolicy::Manual => {
+                    record.ephemeral_timer = EphemeralTimerState::Inactive;
+                    return Ok(None);
+                }
+                EphemeralArchivePolicy::AfterSeconds(seconds) => {
+                    if is_selected {
+                        record.ephemeral_timer = EphemeralTimerState::HeldBySelection;
+                        return Ok(None);
+                    }
+                    let deadline_millis = now_millis.saturating_add(seconds.saturating_mul(1_000));
+                    record.ephemeral_timer = EphemeralTimerState::Counting { deadline_millis };
+                    return Ok(Some(deadline_millis));
+                }
             }
         }
 
+        record.ephemeral_timer = EphemeralTimerState::Inactive;
+        Ok(None)
+    }
+
+    /// Updates the currently selected agent, resetting and holding any `Done` ephemeral countdown while selected and
+    /// restarting a fresh countdown when deselected.
+    ///
+    /// Returns `Some((deselected_id, deadline_millis))` if deselecting an ephemeral `Done` agent started a new timer.
+    pub fn select_agent(&mut self, next: SelectedAgent, now_millis: u64) -> Option<(AgentId, u64)> {
         let previous = self.selected;
         if previous == next {
-            return Ok(None);
+            return None;
         }
-
         self.selected = next;
-        let mut armed = None;
-        let policy = self.ephemeral_policy;
-        if let SelectedAgent::Selected(prev_id) = previous {
-            if let Some(prev) = self.agents.get_mut(&prev_id) {
-                let restart = prev.is_active()
-                    && prev.lifetime == AgentLifetime::Ephemeral
-                    && prev.status == AgentStatus::Done
-                    && prev.ephemeral_timer == EphemeralTimerState::HeldBySelection;
-                if restart {
-                    let deadline = start_countdown(policy, now_millis);
-                    prev.ephemeral_timer = match deadline {
-                        Some(deadline_millis) => {
-                            armed = Some((prev_id, deadline_millis));
-                            EphemeralTimerState::Counting { deadline_millis }
-                        }
-                        None => EphemeralTimerState::Inactive,
-                    };
-                }
-            }
+
+        if let SelectedAgent::Selected(id) = next
+            && let Some(record) = self.agents.get_mut(&id)
+            && record.is_active()
+            && record.lifetime == AgentLifetime::Ephemeral
+            && record.status == AgentStatus::Done
+        {
+            record.ephemeral_timer = EphemeralTimerState::HeldBySelection;
         }
 
-        if let SelectedAgent::Selected(next_id) = next {
-            if let Some(current) = self.agents.get_mut(&next_id) {
-                let hold = current.is_active()
-                    && current.lifetime == AgentLifetime::Ephemeral
-                    && current.status == AgentStatus::Done;
-                if hold {
-                    current.ephemeral_timer = EphemeralTimerState::HeldBySelection;
-                }
-            }
+        if let SelectedAgent::Selected(prev_id) = previous
+            && let EphemeralArchivePolicy::AfterSeconds(seconds) = self.ephemeral_policy
+            && let Some(record) = self.agents.get_mut(&prev_id)
+            && record.is_active()
+            && record.lifetime == AgentLifetime::Ephemeral
+            && record.status == AgentStatus::Done
+        {
+            let deadline_millis = now_millis.saturating_add(seconds.saturating_mul(1_000));
+            record.ephemeral_timer = EphemeralTimerState::Counting { deadline_millis };
+            return Some((prev_id, deadline_millis));
         }
 
-        Ok(armed)
+        None
     }
 
-    /// Promotes an [`AgentLifetime::Ephemeral`] agent to [`AgentLifetime::Persistent`] (`Keep`), cancelling any
-    /// auto-archive timer permanently.
+    /// Promotes an ephemeral agent to [`AgentLifetime::Persistent`] (`Keep`), cancelling its auto-archive timer.
     pub fn keep_agent(&mut self, agent_id: AgentId) -> Result<(), RosterError> {
         let Some(record) = self.agents.get_mut(&agent_id) else {
             return Err(RosterError::UnknownAgent(agent_id));
         };
         record.lifetime = AgentLifetime::Persistent;
         record.ephemeral_timer = EphemeralTimerState::Inactive;
-
         Ok(())
     }
 
-    /// Archives any unselected `Done` ephemeral agents whose countdown has elapsed by `now_millis`, returning every
-    /// newly archived [`AgentId`] (including any active descendants).
+    /// Archives any unselected `Done` ephemeral agents whose countdown expired at or before `now_millis`.
     pub fn sweep_ephemeral_archives(&mut self, now_millis: u64) -> Vec<AgentId> {
         let expired: Vec<AgentId> = self
             .agents
             .values()
-            .filter_map(|record| {
-                if record.is_archived()
-                    || record.lifetime != AgentLifetime::Ephemeral
-                    || record.status != AgentStatus::Done
-                {
-                    return None;
-                }
-                match record.ephemeral_timer {
-                    EphemeralTimerState::Counting { deadline_millis } if deadline_millis <= now_millis => {
-                        Some(record.agent_id)
-                    }
-                    EphemeralTimerState::Counting { .. }
-                    | EphemeralTimerState::Inactive
-                    | EphemeralTimerState::HeldBySelection => None,
-                }
+            .filter(|record| {
+                record.is_active()
+                    && record.lifetime == AgentLifetime::Ephemeral
+                    && record.status == AgentStatus::Done
+                    && self.selected != SelectedAgent::Selected(record.agent_id)
+                    && matches!(
+                        record.ephemeral_timer,
+                        EphemeralTimerState::Counting { deadline_millis } if deadline_millis <= now_millis
+                    )
             })
+            .map(|record| record.agent_id)
             .collect();
 
         let mut archived = Vec::new();
         for id in expired {
-            if let Ok(mut subtree) = self.archive_subtree(id) {
-                archived.append(&mut subtree);
+            if let Ok(ids) = self.archive_subtree(id) {
+                archived.extend(ids);
             }
         }
-
         archived
     }
 
-    /// Collects `root` and every active (non-archived) descendant using an explicit work stack (depth-first order).
+    /// Returns `root` and all active descendants whose [`ActorPath`] lies beneath `root`'s path.
     pub fn active_subtree(&self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {
-        if !self.agents.contains_key(&root) {
+        let Some(root_record) = self.agents.get(&root) else {
             return Err(RosterError::UnknownAgent(root));
-        }
-
-        let mut out = Vec::new();
-        let mut stack = vec![root];
-        let mut visited = BTreeSet::new();
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            let Some(record) = self.agents.get(&id) else {
-                continue;
-            };
-            if record.is_archived() {
-                continue;
-            }
-            out.push(id);
-            for child in record.children.iter().rev() {
-                stack.push(*child);
-            }
-        }
-
-        Ok(out)
+        };
+        let root_path = root_record.actor_path.clone();
+        Ok(self
+            .agents
+            .values()
+            .filter(|record| {
+                record.is_active() && (record.agent_id == root || record.actor_path.is_beneath(&root_path))
+            })
+            .map(|record| record.agent_id)
+            .collect())
     }
 
-    /// Pauses `root` and all active descendants (Bloomery ADR-0005 §2.7 emergency brake cascade).
+    /// Pauses `root` and all active descendants derived from [`ActorPath::is_beneath`].
     pub fn pause_subtree(&mut self, root: AgentId, reason: Str) -> Result<Vec<AgentId>, RosterError> {
-        let affected = self.active_subtree(root)?;
-        for id in &affected {
-            if let Some(record) = self.agents.get_mut(id) {
+        let targets = self.active_subtree(root)?;
+        for &id in &targets {
+            if let Some(record) = self.agents.get_mut(&id) {
                 record.status = AgentStatus::Paused;
                 record.status_detail = reason.clone();
                 record.ephemeral_timer = EphemeralTimerState::Inactive;
             }
         }
-
-        Ok(affected)
+        Ok(targets)
     }
 
-    /// Resumes paused agents across `root` and its active subtree back to [`AgentStatus::Resting`].
+    /// Resumes `root` and all paused descendants derived from [`ActorPath::is_beneath`].
     pub fn resume_subtree(&mut self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {
-        let candidates = self.active_subtree(root)?;
+        let targets = self.active_subtree(root)?;
         let mut resumed = Vec::new();
-        for id in candidates {
-            if let Some(record) = self.agents.get_mut(&id) {
-                if record.status == AgentStatus::Paused {
-                    record.status = AgentStatus::Resting;
-                    record.status_detail = Str::empty();
-                    resumed.push(id);
-                }
+        for id in targets {
+            if let Some(record) = self.agents.get_mut(&id)
+                && record.status == AgentStatus::Paused
+            {
+                record.status = AgentStatus::Resting;
+                record.status_detail = Str::empty();
+                resumed.push(id);
             }
         }
-
         Ok(resumed)
     }
 
-    /// Returns `root` and all active descendants targeted by a cascading [`AgentControl::StopTurn`](aethereal_bloomery_agent::AgentControl::StopTurn) (ADR-0005 §2.7).
+    /// Returns `root` and all active descendants that should receive `StopTurn`.
     pub fn stop_turn_subtree(&self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {
         self.active_subtree(root)
     }
 
-    /// Archives `root` and its entire active subtree together (Bloomery ADR-0005 §2.7).
+    /// Marks `root` and its active descendants archived in metadata (live actor teardown is owned by Aethereal's
+    /// native `turn.terminate_child` cascade).
     pub fn archive_subtree(&mut self, root: AgentId) -> Result<Vec<AgentId>, RosterError> {
-        let affected = self.active_subtree(root)?;
-        for id in &affected {
-            if self.selected == SelectedAgent::Selected(*id) {
-                self.selected = SelectedAgent::None;
-            }
-            if let Some(record) = self.agents.get_mut(id) {
-                record.archive_state = if *id == root {
+        let targets = self.active_subtree(root)?;
+        for &id in &targets {
+            if let Some(record) = self.agents.get_mut(&id) {
+                record.archive_state = if id == root {
                     ArchiveState::ArchivedDirectly
                 } else {
                     ArchiveState::ArchivedWithParent(root)
                 };
+                record.status = AgentStatus::Done;
                 record.ephemeral_timer = EphemeralTimerState::Inactive;
+            }
+            if self.selected == SelectedAgent::Selected(id) {
+                self.selected = SelectedAgent::None;
+            }
+        }
+        Ok(targets)
+    }
+
+    /// Restores an archived agent as [`AgentLifetime::Persistent`] (`Active`), optionally restoring descendants
+    /// archived in the same parent cascade.
+    pub fn restore_agent(&mut self, agent_id: AgentId, restore_subtree: bool) -> Result<Vec<AgentId>, RosterError> {
+        let Some(root_record) = self.agents.get(&agent_id) else {
+            return Err(RosterError::UnknownAgent(agent_id));
+        };
+        if root_record.is_active() {
+            return Err(RosterError::NotArchived(agent_id));
+        }
+
+        let root_path = root_record.actor_path.clone();
+        let mut restored = vec![agent_id];
+        if restore_subtree {
+            for record in self.agents.values() {
+                if record.agent_id != agent_id
+                    && record.actor_path.is_beneath(&root_path)
+                    && record.archive_state == ArchiveState::ArchivedWithParent(agent_id)
+                {
+                    restored.push(record.agent_id);
+                }
             }
         }
 
-        Ok(affected)
-    }
-
-    /// Unarchives `agent_id` as [`AgentLifetime::Persistent`].
-    ///
-    /// When `restore_subtree` is `true`, also restores descendants that were archived together with `agent_id`.
-    /// When `false` (restoring an individual child), unarchives only `agent_id` as a persistent agent.
-    pub fn restore_agent(&mut self, agent_id: AgentId, restore_subtree: bool) -> Result<Vec<AgentId>, RosterError> {
-        if !self.agents.contains_key(&agent_id) {
-            return Err(RosterError::UnknownAgent(agent_id));
-        }
-
-        let mut restored = Vec::new();
-        if let Some(record) = self.agents.get_mut(&agent_id) {
-            if record.is_archived() {
+        for &id in &restored {
+            if let Some(record) = self.agents.get_mut(&id) {
                 record.archive_state = ArchiveState::Active;
                 record.lifetime = AgentLifetime::Persistent;
                 record.status = AgentStatus::Resting;
                 record.status_detail = Str::empty();
                 record.ephemeral_timer = EphemeralTimerState::Inactive;
-                restored.push(agent_id);
             }
         }
-
-        if !restore_subtree {
-            return Ok(restored);
-        }
-
-        let mut stack = Vec::new();
-        if let Some(root_record) = self.agents.get(&agent_id) {
-            for child in root_record.children.iter().rev() {
-                stack.push(*child);
-            }
-        }
-
-        let mut visited = BTreeSet::new();
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            let Some(record) = self.agents.get_mut(&id) else {
-                continue;
-            };
-            if record.archive_state == ArchiveState::ArchivedWithParent(agent_id) {
-                record.archive_state = ArchiveState::Active;
-                record.status = AgentStatus::Resting;
-                record.status_detail = Str::empty();
-                record.ephemeral_timer = EphemeralTimerState::Inactive;
-                restored.push(id);
-            }
-            for child in record.children.iter().rev() {
-                stack.push(*child);
-            }
-        }
-
         Ok(restored)
     }
 
-    /// Computes the next earliest active ephemeral countdown deadline across the entire roster, if any.
+    /// Earliest upcoming ephemeral auto-archive deadline across all active `Done` ephemeral agents.
     #[must_use]
     pub fn next_ephemeral_deadline_millis(&self) -> Option<u64> {
         self.agents
             .values()
-            .filter_map(|record| {
-                if record.is_archived() {
-                    return None;
-                }
-                match record.ephemeral_timer {
-                    EphemeralTimerState::Counting { deadline_millis } => Some(deadline_millis),
-                    EphemeralTimerState::Inactive | EphemeralTimerState::HeldBySelection => None,
-                }
+            .filter_map(|record| match record.ephemeral_timer {
+                EphemeralTimerState::Counting { deadline_millis } if record.is_active() => Some(deadline_millis),
+                _ => None,
             })
             .min()
     }
-}
 
-fn start_countdown(policy: EphemeralArchivePolicy, now_millis: u64) -> Option<u64> {
-    match policy {
-        EphemeralArchivePolicy::Manual => None,
-        EphemeralArchivePolicy::AfterSeconds(0) => None,
-        EphemeralArchivePolicy::AfterSeconds(seconds) => Some(now_millis.saturating_add(seconds.saturating_mul(1000))),
+    fn alloc_id(&mut self) -> AgentId {
+        let id = AgentId::new(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        id
     }
 }
 
-/// Formats a concise diagnostic when a supervision-tree rule rejects a spawn or control operation.
+/// Formats a [`RosterError`] into a wire-friendly [`Str`] for tool refusals and Desk feedback.
 #[must_use]
 pub fn format_roster_error(error: &RosterError) -> Str {
     text!("{error}")

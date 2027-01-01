@@ -6,47 +6,70 @@
 //! - Stack `#[agent(label = "...", prompt = "...", on = [...])]` directly above `#[actor(...)]` (and optionally
 //!   `#[tools]` from `aethereal-tools` on the same `impl` block). `#[agent]` automatically injects `replaceable`,
 //!   `spawns(AgentActor)`, and `with(aethereal_bloomery_agent::agent)`.
-//! - Address peer agents and the first-class `Human` actor through typed [`ActorPath`](aethereal_data::ActorPath)
-//!   values (with concise colony-relative rendering via [`format_relative_path`] and [`parse_relative_path`] strictly
-//!   at prompt/wire boundaries) alongside secondary [`AgentId`] metadata.
+//! - Address peer agents and the first-class live `HumanActor` uniformly through typed
+//!   [`ActorPath`](aethereal_data::ActorPath) values (with concise colony-relative rendering via [`format_relative_path`]
+//!   and [`parse_relative_path`] strictly at prompt/wire boundaries) alongside secondary [`AgentId`] metadata.
 //! - Compile guest bundles with `--cfg aethereal_guest` to emit both `aethereal.declared` and `bloomery.agents`
 //!   automatically via [`agents!`], verified on the host with [`read_agent_manifest`].
 
+#![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+#[cfg(any(test, feature = "actor"))]
+extern crate std;
+
+mod vocab;
+
+#[cfg(feature = "actor")]
 pub mod agent;
+#[cfg(feature = "actor")]
 mod inbox;
+#[cfg(feature = "actor")]
 mod mail;
+#[cfg(feature = "actor")]
 pub mod manifest;
 
-pub use aethereal_bloomery_derive::agent;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId};
+pub use vocab::{
+    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentKeyed, AgentManifest, AgentManifestError, AgentSet,
+    CodeSource, DEFAULT_AGENT_KIND_NAME, HUMAN_ACTOR_KIND_NAME, MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES,
+    MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES, RelativePathError, STARTER_AGENT_NAMESPACE, colony_agent_path,
+    colony_human_path, colony_supervisor, format_relative_path, is_human_actor_path, logical_actor_path,
+    parse_relative_path, read_agent_bundle_manifest, strip_generation_segment,
+};
+
+#[cfg(feature = "actor")]
+pub use aethereal_bloomery_derive::agent;
+#[cfg(feature = "actor")]
 pub use aethereal_tools::{ToolSheet, ToolSpec, Tooling, tools};
+#[cfg(feature = "actor")]
 pub use agent::{
-    Agent, AgentActor, AgentBinding, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot,
-    BindAgentActor, BroadcastEvent, CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverEvent,
-    DeliverIdentity, DeliverMail, DeliverPathMail, DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf,
-    MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools, PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools,
-    ReadAgentToolsByPath, ReadHumanInbox, RegisterAgent, ReportStatus, ScheduleSelf, SendMail, SendPathMail,
+    Agent, AgentActor, AgentBus, AgentBusConfig, AgentBusEvent, AgentGuest, AgentToolsSnapshot, BroadcastEvent,
+    CompactSelf, DefaultAgent, DefaultAgentConfig, DeliverControl, DeliverEvent, DeliverIdentity, DeliverMail,
+    DeliverTimer, DeliverTurnDone, HibernateSelf, InterruptSelf, MAX_AGENT_TOOLS_PER_AGENT, OfferAgentTools,
+    PromptSelf, RESERVED_AGENT_TOOL_NAMES, ReadAgentTools, RegisterAgent, ReportStatus, ScheduleSelf, SendMail,
     SetCodeSource, SpawnChild, SubscribeColonyBridge, ToolsEndpoint, WithdrawAgentTools, resolve_logical_path,
 };
+#[cfg(feature = "actor")]
 pub use inbox::{
-    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard,
+    AutoTriagePolicy, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
+    PatchReviewCard,
 };
+#[cfg(feature = "actor")]
 pub use mail::{
-    AgentControl, AgentEvent, AgentIdentity, AgentKeyed, AgentLifetime, AgentMail, AgentStatus, AgentTimer, CodeSource,
-    DataLink, DataLinkPatch, InitialPrompt, MailAttachment, PromptRequest, Recipient, RelativePathError,
-    STARTER_AGENT_NAMESPACE, SessionScope, SpawnAgentSpec, SupervisionScope, TimerToken, TurnDone,
-    format_relative_path, parse_relative_path, strip_generation_segment,
+    AgentControl, AgentEvent, AgentIdentity, AgentLifetime, AgentMail, AgentStatus, AgentTimer, DataLink,
+    DataLinkPatch, InitialPrompt, MailAttachment, PromptRequest, SessionScope, SpawnAgentSpec, SupervisionScope,
+    TimerToken, TurnDone,
 };
+#[cfg(feature = "actor")]
 pub use manifest::{
-    ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBundleManifest, AgentManifest, AgentManifestError, AgentSet,
-    MAX_AGENT_CRATE_NAME_BYTES, MAX_AGENT_LABEL_BYTES, MAX_AGENT_PROMPT_BYTES, MAX_AGENT_SOURCE_FILE_BYTES,
     declared_is_replaceable, declared_offers_tooling, declared_spawns_agent_actor, read_agent_manifest,
 };
 
 /// Items named by [`agents!`], `#[agent]`, `agent::handles!`, and `agent::depends!` so agent crates need not import
 /// them explicitly.
+#[cfg(feature = "actor")]
 #[doc(hidden)]
 pub mod __private {
     pub use crate::manifest::section;
@@ -58,6 +81,7 @@ pub mod __private {
 /// [`AgentIdentity`], followed by each of `$own`.
 ///
 /// Re-exported as `aethereal_bloomery_agent::agent::handles!` for `#[actor(..., with(aethereal_bloomery_agent::agent))]`.
+#[cfg(feature = "actor")]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! agent_handles {
@@ -77,6 +101,7 @@ macro_rules! agent_handles {
 /// An agent's `Depends`: narrowed [`AgentBus`]: [`AgentGuest`], followed by each of `$own`.
 ///
 /// Re-exported as `aethereal_bloomery_agent::agent::depends!` for `#[actor(..., with(aethereal_bloomery_agent::agent))]`.
+#[cfg(feature = "actor")]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! agent_depends {
@@ -88,6 +113,7 @@ macro_rules! agent_depends {
 /// Implements [`AgentMail`], [`AgentEvent`], [`TurnDone`], [`AgentTimer`], [`AgentControl`], and [`AgentIdentity`]
 /// actor handlers for each listed [`Agent`] type without emitting `guest!` or `bloomery.agents` (used internally by
 /// [`agents!`] and library stubs).
+#[cfg(feature = "actor")]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! impl_agent_handlers {
@@ -223,6 +249,7 @@ macro_rules! impl_agent_handlers {
 /// Single-agent crates normally invoke this automatically through `#[agent(...)]`; multi-agent crates pass
 /// `bundle = false` on each `#[agent(...)]` block and call `agents!(AgentA, AgentB; helpers: HelperA)` once at crate
 /// root.
+#[cfg(feature = "actor")]
 #[macro_export]
 macro_rules! agents {
     ($($agent:ty),+ $(; helpers: $($helper:ty),+)? $(,)?) => {
@@ -238,8 +265,7 @@ macro_rules! agents {
             );
             assert!(
                 $crate::__private::section::valid(AGENTS),
-                "an agent module's agents must declare non-empty labels, bounded prompts and source paths, and \
-                 distinct subscriptions"
+                "an agent module's agents must declare non-empty labels, bounded prompts and source paths, and                  distinct subscriptions"
             );
         };
 

@@ -7,14 +7,14 @@ use crate::items::{DrawerTab, StageLens};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_stage::{
-    AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch, Recipient,
-    StageBusCommand, StageColonyAction, StageId, StageInputKind, StageViewerAction,
+    AgentId, HumanInbox, InboxEntryId, InboxEntryKind as ColonyInboxEntryKind, PaneId, PatchId, QueuedPatch,
+    StageBusCommand, StageColonyAction, StageId, StageInputKind, StageViewerAction, is_human_actor_path,
 };
 use aethereal_data::Kind;
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 
-/// Kind of one typed message delivered to `Recipient::Human`'s `Inbox` (Bloomery ADR-0006 §2.2).
+/// Kind of one typed message delivered to `HumanActor`'s `Inbox` (Bloomery ADR-0006 §2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxEntryKind {
     /// Escalation or decision request from an agent (`Needs You`).
@@ -270,9 +270,12 @@ impl Desk {
             if entry.kind == ColonyInboxEntryKind::Patch {
                 continue;
             }
-            let (sender_id, sender_name) = match entry.sender {
-                Recipient::Human => (None, Str::from_static("Human")),
-                Recipient::Agent(id) => (Some(id), self.agent_title_by_id(id)),
+            let (sender_id, sender_name) = if is_human_actor_path(&entry.sender) {
+                (None, Str::from_static("Human"))
+            } else if let Some(agent) = self.stage_hub.colony.agents.iter().find(|a| a.path == entry.sender) {
+                (Some(agent.agent_id), self.agent_title_by_id(agent.agent_id))
+            } else {
+                (None, text!("{}", entry.sender))
             };
             let project = sender_id
                 .and_then(|id| self.stage_hub.colony.agents.iter().find(|a| a.agent_id == id).map(|a| a.project))

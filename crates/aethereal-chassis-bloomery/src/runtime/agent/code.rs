@@ -2,12 +2,11 @@
 //! self-edit compile failures (Bloomery ADR-0005 §2.6–2.7, ADR-0006 §2.2).
 
 use super::roster::{AgentRoster, KnownGoodWasm};
-use aethereal_bloomery_agent::CodeSource;
 use aethereal_bloomery_agent::{
-    AgentLifetime, AgentStatus, DataLink, InboxEntry, InboxEntryId, InboxEntryKind, Recipient,
+    AgentLifetime, AgentManifest, AgentStatus, CodeSource, DataLink, InboxEntry, InboxEntryId, InboxEntryKind,
 };
 use aethereal_bloomery_journal::{AgentId, Blob, HeadRef, Ref};
-use aethereal_data::{Kind, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, KindName, Plain, Str, text};
 use core::fmt;
 use std::collections::BTreeSet;
 
@@ -183,7 +182,7 @@ pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<
                 return Ok(ResolvedCodeSource::Branch { owner: id, branch: branch.clone() });
             }
         }
-        cursor = record.lineage.parent_id();
+        cursor = roster.parent_id_of(id);
     }
 
     Ok(ResolvedCodeSource::EngineMain)
@@ -192,11 +191,11 @@ pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<
 /// Resolves the strictly monotonic promotion target for `agent_id`: the nearest persistent ancestor owning a
 /// `codeBranch`, or [`PromotionTarget::HumanInboxEngineMain`] when none does (Bloomery ADR-0005 §2.6).
 pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<PromotionTarget, CodeError> {
-    let Some(record) = roster.get(agent_id) else {
+    let Some(_record) = roster.get(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
     };
 
-    let mut cursor = record.lineage.parent_id();
+    let mut cursor = roster.parent_id_of(agent_id);
     let mut visited = BTreeSet::new();
     visited.insert(agent_id);
 
@@ -212,7 +211,7 @@ pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<
                 return Ok(PromotionTarget::AncestorBranch { owner: id, branch: branch.clone() });
             }
         }
-        cursor = ancestor.lineage.parent_id();
+        cursor = roster.parent_id_of(id);
     }
 
     Ok(PromotionTarget::HumanInboxEngineMain)
@@ -305,6 +304,7 @@ pub fn record_compile_failure(
 
     let retained_wasm = record.last_known_good_wasm;
     let label = record.label.clone();
+    let actor_path = record.actor_path.clone();
     record.status = AgentStatus::Error;
     record.status_detail = diagnostic.clone();
 
@@ -317,7 +317,7 @@ pub fn record_compile_failure(
     let inbox_entry = InboxEntry {
         id: entry_id,
         kind: InboxEntryKind::CompileError,
-        sender: Recipient::Agent(agent_id),
+        sender: actor_path,
         title,
         body: diagnostic,
         attachments,
@@ -329,105 +329,77 @@ pub fn record_compile_failure(
     Ok(CompileFailureReport { agent: agent_id, retained_wasm, inbox_entry })
 }
 
-/// Structured self-identity metadata grounding an agent's ACP prompt in its exact Rust crate, source file, and
-/// `codeBranch` (Bloomery ADR-0005 §2.8).
+/// Structured self-identity metadata grounding an agent's ACP prompt in its live `bloomery.agents` manifest, logical
+/// [`ActorPath`], and effective `code_source` (Bloomery ADR-0005 §2.8).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.self_identity")]
 pub struct AgentSelfIdentity {
-    /// Durable numeric colony identifier for this agent.
-    pub agent_id: AgentId,
+    /// Colony logical [`ActorPath`] of this agent.
+    pub path: ActorPath,
+    /// Colony-relative logical path string (for example `"default_agent:1"`).
+    pub relative_path: Str,
+    /// Colony-relative parent path string (or `"root"`).
+    pub parent_path: Str,
     /// Qualified Aethereal actor kind name of this agent's archetype.
     pub archetype: KindName,
-    /// Workspace-relative crate directory holding this agent's `Cargo.toml`.
-    pub crate_dir: Str,
-    /// Workspace-relative Rust source file implementing this agent's `#[agent]` actor.
+    /// Cargo crate name from `bloomery.agents` [`AgentManifest`].
+    pub crate_name: Str,
+    /// Repo-relative Rust source file from `bloomery.agents` [`AgentManifest`].
     pub source_file: Str,
-    /// Effective `codeBranch` (or working branch) where self-edits compile and hot-swap.
+    /// Active code source (`Inherit` or `Branch(head)`).
+    pub code_source: CodeSource,
+    /// Effective working branch where self-edits compile and hot-swap.
     pub code_branch: HeadRef,
 }
 
 impl AgentSelfIdentity {
-    /// Formats the canonical `[Self: ...]` prompt header injected alongside `CORE_SYSTEM_PROMPT`.
+    /// Formats the compact `[Self: ...]` Self-Card grounded in live manifest metadata.
     #[must_use]
     pub fn format_prompt_header(&self) -> Str {
         text!(
-            "[Self: agent_id={}, archetype={}, crate={}, file={}, code_branch={}]",
-            self.agent_id.raw(),
-            self.archetype,
-            self.crate_dir,
+            "[Self: path={}, parent={}, crate={}, file={}, code_source={:?}, branch={}]",
+            self.relative_path,
+            self.parent_path,
+            self.crate_name,
             self.source_file,
+            self.code_source,
             self.code_branch,
         )
     }
 }
 
-/// Resolves built-in `(archetype_kind, crate_dir, source_file)` metadata from an archetype `KindName` or display label.
-#[must_use]
-pub fn resolve_builtin_agent_source(archetype_or_label: &str) -> (KindName, &'static str, &'static str) {
-    let trimmed = archetype_or_label.trim();
-    if trimmed == aethereal_bloomery_agents::BuildMedic::NAME.as_str()
-        || trimmed.eq_ignore_ascii_case("BuildMedic")
-        || trimmed.eq_ignore_ascii_case("Build Medic")
-    {
-        (
-            aethereal_bloomery_agents::BuildMedic::NAME,
-            aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR,
-            aethereal_bloomery_agents::BUILD_MEDIC_SOURCE_PATH,
-        )
-    } else if trimmed == aethereal_bloomery_agents::HumanActor::NAME.as_str()
-        || trimmed == "bloomery.agents.human_actor"
-        || trimmed.eq_ignore_ascii_case("HumanActor")
-        || trimmed.eq_ignore_ascii_case("Human")
-    {
-        (
-            aethereal_bloomery_agents::HumanActor::NAME,
-            aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR,
-            aethereal_bloomery_agents::HUMAN_ACTOR_SOURCE_PATH,
-        )
-    } else {
-        (
-            aethereal_bloomery_agents::DefaultAgent::NAME,
-            aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR,
-            aethereal_bloomery_agents::DEFAULT_AGENT_SOURCE_PATH,
-        )
-    }
-}
-
-/// Computes the canonical [`AgentSelfIdentity`] for `agent_id` from `roster`, falling back to its isolated `app_branch`
-/// when no explicit `codeBranch` override is open yet.
-pub fn agent_self_identity(roster: &AgentRoster, agent_id: AgentId) -> Result<AgentSelfIdentity, CodeError> {
+/// Computes the canonical [`AgentSelfIdentity`] for `agent_id` from `roster` and its live `bloomery.agents`
+/// [`AgentManifest`] (never from hardcoded source path tables).
+pub fn agent_self_identity(
+    roster: &AgentRoster,
+    agent_id: AgentId,
+    manifest: Option<&AgentManifest>,
+) -> Result<AgentSelfIdentity, CodeError> {
     let Some(record) = roster.get(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
     };
-    let (resolved_kind, crate_dir, source_file) = resolve_builtin_agent_source(record.archetype.as_str());
-    let archetype = if record.archetype == aethereal_bloomery_agent::DefaultAgent::NAME {
-        resolved_kind
-    } else {
-        record.archetype.clone()
+    let supervisor = roster.supervisor();
+    let relative_path = aethereal_bloomery_agent::format_relative_path(supervisor, &record.actor_path);
+    let parent_path = roster.parent_path_of(agent_id).map_or_else(
+        || Str::from_static("root"),
+        |parent| aethereal_bloomery_agent::format_relative_path(supervisor, &parent),
+    );
+    let (archetype, crate_name, source_file) = match manifest {
+        Some(entry) => (entry.actor_kind.clone(), entry.crate_name.clone(), entry.source_file.clone()),
+        None => (record.archetype.clone(), Str::from_static("unknown"), Str::from_static("unknown")),
     };
     let code_branch = match effective_code_source(roster, agent_id)? {
         ResolvedCodeSource::Branch { branch, .. } => branch,
         ResolvedCodeSource::EngineMain => record.app_branch.clone(),
     };
     Ok(AgentSelfIdentity {
-        agent_id,
+        path: record.actor_path.clone(),
+        relative_path,
+        parent_path,
         archetype,
-        crate_dir: Str::from_static(crate_dir),
-        source_file: Str::from_static(source_file),
+        crate_name,
+        source_file,
+        code_source: record.code_source.clone(),
         code_branch,
     })
-}
-
-/// Formats a structured `[Self: ...]` prompt header directly from `(agent_id, archetype_or_label, code_branch)`.
-#[must_use]
-pub fn format_self_identity_header(agent_id: AgentId, archetype_or_label: &str, code_branch: &HeadRef) -> Str {
-    let (archetype, crate_dir, source_file) = resolve_builtin_agent_source(archetype_or_label);
-    AgentSelfIdentity {
-        agent_id,
-        archetype,
-        crate_dir: Str::from_static(crate_dir),
-        source_file: Str::from_static(source_file),
-        code_branch: code_branch.clone(),
-    }
-    .format_prompt_header()
 }

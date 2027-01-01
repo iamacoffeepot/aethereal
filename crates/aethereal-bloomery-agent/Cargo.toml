@@ -7,23 +7,29 @@ publish.workspace = true
 description = "Programmable #[agent] actor contract, colony mail vocabulary, HumanInbox, Patch, and bloomery.agents WASM section (Bloomery ADR-0005, ADR-0006)"
 
 [features]
-default = []
+default = ["actor"]
+actor = [
+  "aethereal-bloomery-journal/actor",
+  "dep:aethereal-actor",
+  "dep:aethereal-bloomery-derive",
+  "dep:aethereal-tools",
+]
 # Compiles the sample `#[agent]` guest crate at `guests/sample` to `wasm32-unknown-unknown` with `--cfg aethereal_guest`
 # on native targets so tests verify real compiled `.wasm` custom sections.
-bundled = []
-host = ["dep:aethereal-substrate"]
+bundled = ["actor"]
+host = ["actor", "dep:aethereal-substrate"]
 
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
 
 [dependencies]
-aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
-aethereal-bloomery-derive = { path = "../aethereal-bloomery-derive" }
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
+aethereal-actor = { path = "../aethereal-actor", features = ["guest"], optional = true }
+aethereal-bloomery-derive = { path = "../aethereal-bloomery-derive", optional = true }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
-aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"] }
+aethereal-tools = { path = "../aethereal-tools", default-features = false, features = ["mail"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-guest-agent-sample = { path = "guests/sample" }

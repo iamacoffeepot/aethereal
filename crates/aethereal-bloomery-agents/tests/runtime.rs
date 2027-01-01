@@ -5,11 +5,11 @@
 
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_agent::{
-    AgentBinding, AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentEvent, AgentId, AgentIdentity, AgentMail,
-    AgentSessionId, AgentStatus, AgentToolsSnapshot, BindAgentActor, BroadcastEvent, CodeSource, DataLink,
-    DeliverIdentity, DeliverMail, DeliverTimer, DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind,
-    Patch, PatchId, PatchPreviewWasm, PatchReviewCard, ReadAgentTools, ReadAgentToolsByPath, ReadHumanInbox, Recipient,
-    SessionScope, SubscribeColonyBridge, SupervisionScope, TimerToken, ToolsEndpoint, TurnDone,
+    AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentEvent, AgentId, AgentIdentity, AgentMail,
+    AgentSessionId, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, DataLink, DeliverIdentity,
+    DeliverMail, DeliverTimer, DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId,
+    PatchPreviewWasm, PatchReviewCard, ReadAgentTools, SessionScope, SubscribeColonyBridge, SupervisionScope,
+    TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
 };
 use aethereal_bloomery_agents::{
     AutoReplyUpdate, AutoTriagePolicy, BuildMedic, BuildMedicConfig, ChildSpawnConfig, DefaultAgent,
@@ -20,13 +20,13 @@ use aethereal_bloomery_agents::{
     SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn, SetSelfNoteOut, SetWakeThresholdIn, SetWakeThresholdOut,
     SpawnChildIn, SpawnChildOut, TerminateChildIn, TerminateChildOut,
 };
+use aethereal_bloomery_build::{BuildCompleted, BuildFailed};
 use aethereal_bloomery_journal::{Batch, Blob, HeadMoved, Seq};
 use aethereal_data::{ActorPath, Bound, Budget, Kind, Plain, Str, fixed, from_bytes, text, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_tools::{Call, Called, Caller, ToolScope};
 use core::num::NonZeroUsize;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.test.probe_cfg")]
@@ -153,14 +153,6 @@ impl AgentToolCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agents.test.invoke_tool")]
-struct InvokeTool {
-    target: AgentId,
-    call: AgentToolCall,
-    caller: Caller,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.test.invoke_tool_by_path")]
 struct InvokeToolByPath {
     target: ActorPath,
@@ -209,7 +201,7 @@ struct RecordedEvents {
     statuses: Vec<(AgentStatus, Str)>,
     human_mail_count: u32,
     path_mails: Vec<(ActorPath, Str)>,
-    code_sources: Vec<(AgentBinding, CodeSource)>,
+    code_sources: Vec<(ActorPath, CodeSource)>,
     session_tool_names: Vec<Str>,
     colony_tool_names: Vec<Str>,
 }
@@ -234,11 +226,10 @@ struct AgentsProbe {
     statuses: Vec<(AgentStatus, Str)>,
     human_mail_count: u32,
     path_mails: Vec<(ActorPath, Str)>,
-    code_sources: Vec<(AgentBinding, CodeSource)>,
+    code_sources: Vec<(ActorPath, CodeSource)>,
     session_tool_names: Vec<Str>,
     colony_tool_names: Vec<Str>,
     scopes: TestScopes,
-    pending_binds: BTreeMap<Str, AgentId>,
     pending_tool: PendingTool,
     humans: Vec<ActorRef<HumanActor>>,
     medics: Vec<ActorRef<BuildMedic>>,
@@ -264,7 +255,6 @@ impl AgentsProbe {
                 parent: ToolScope::beginning(turn, fixed!("parent")),
                 peer: ToolScope::beginning(turn, fixed!("peer")),
             },
-            pending_binds: BTreeMap::new(),
             pending_tool: PendingTool::Idle,
             humans: Vec::new(),
             medics: Vec::new(),
@@ -273,16 +263,13 @@ impl AgentsProbe {
     }
 
     #[tell]
-    fn on_bus_event(&mut self, event: AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn on_bus_event(&mut self, event: AgentBusEvent) -> Result<(), Fault> {
         match event {
-            AgentBusEvent::Registered { actor, label, .. } => {
-                self.registered_paths.push(actor.clone());
-                if let Some(agent_id) = self.pending_binds.remove(&label) {
-                    turn.to(path::<AgentBus>(())).send(&BindAgentActor { actor, agent_id })?;
-                }
+            AgentBusEvent::Registered { concrete, .. } => {
+                self.registered_paths.push(concrete);
             }
-            AgentBusEvent::Unregistered { actor, .. } => {
-                self.unregistered_paths.push(actor);
+            AgentBusEvent::Unregistered { concrete, .. } => {
+                self.unregistered_paths.push(concrete);
             }
             AgentBusEvent::PromptRequested { request, .. } => {
                 self.prompts.push(request.text);
@@ -290,18 +277,20 @@ impl AgentsProbe {
             AgentBusEvent::StatusReported { status, detail, .. } => {
                 self.statuses.push((status, detail));
             }
-            AgentBusEvent::MailSent { recipient: Recipient::Human, .. } => {
-                self.human_mail_count = self.human_mail_count.saturating_add(1);
-            }
-            AgentBusEvent::PathMailSent { to, mail, .. } => {
+            AgentBusEvent::MailSent { to, mail, .. } => {
+                if is_human_actor_path(&to) {
+                    self.human_mail_count = self.human_mail_count.saturating_add(1);
+                }
                 self.path_mails.push((to, mail.body));
             }
-            AgentBusEvent::ToolsChanged { session_tools, colony_tools, .. } => {
-                self.session_tool_names = session_tools.into_iter().map(|t| t.name).collect();
-                self.colony_tool_names = colony_tools.into_iter().map(|t| t.name).collect();
+            AgentBusEvent::ToolsChanged { actor, session_tools, colony_tools, .. } => {
+                if !is_human_actor_path(&actor) {
+                    self.session_tool_names = session_tools.into_iter().map(|t| t.name).collect();
+                    self.colony_tool_names = colony_tools.into_iter().map(|t| t.name).collect();
+                }
             }
-            AgentBusEvent::CodeSourceChanged { agent_id, source, .. } => {
-                self.code_sources.push((agent_id, source));
+            AgentBusEvent::CodeSourceChanged { actor, source } => {
+                self.code_sources.push((actor, source));
             }
             _ => {}
         }
@@ -310,7 +299,6 @@ impl AgentsProbe {
 
     #[tell]
     fn spawn_human(&mut self, msg: SpawnHuman, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.pending_binds.insert(Str::from_static("Human"), msg.agent_id);
         let Ok(actor) = turn.spawn::<HumanActor>(&(), HumanActorConfig { auto_triage: msg.auto_triage }) else {
             return Err(Fault::new(&ProbeErr(Str::from_static("spawn HumanActor failed")))?);
         };
@@ -320,7 +308,6 @@ impl AgentsProbe {
 
     #[tell]
     fn spawn_medic(&mut self, msg: SpawnMedic, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.pending_binds.insert(Str::from_static("Build Medic"), msg.agent_id);
         let cfg = BuildMedicConfig { wake_threshold: msg.wake_threshold };
         let Ok(actor) = turn.spawn::<BuildMedic>(&msg.key, cfg) else {
             return Err(Fault::new(&ProbeErr(Str::from_static("spawn BuildMedic failed")))?);
@@ -331,21 +318,12 @@ impl AgentsProbe {
 
     #[tell]
     fn spawn_default(&mut self, msg: SpawnDefault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.pending_binds.insert(Str::from_static("DefaultAgent"), msg.agent_id);
         let cfg = DefaultAgentConfig { note: msg.note, auto_reply_enabled: msg.auto_reply_enabled };
         let Ok(actor) = turn.spawn::<DefaultAgent>(&msg.key, cfg) else {
             return Err(Fault::new(&ProbeErr(Str::from_static("spawn DefaultAgent failed")))?);
         };
         self.defaults.push(actor);
         Ok(())
-    }
-
-    #[request]
-    fn invoke_tool(&mut self, msg: InvokeTool, turn: &mut Turn<'_, Self>) -> Result<Reply<AgentToolResult>, Fault> {
-        let (held, later) = turn.hold();
-        self.pending_tool = PendingTool::Waiting { held, call: msg.call, caller: msg.caller };
-        turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentTools { target: msg.target })?;
-        Ok(Reply::Later(later))
     }
 
     #[request]
@@ -356,7 +334,7 @@ impl AgentsProbe {
     ) -> Result<Reply<AgentToolResult>, Fault> {
         let (held, later) = turn.hold();
         self.pending_tool = PendingTool::Waiting { held, call: msg.call, caller: msg.caller };
-        turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentToolsByPath { target: msg.target })?;
+        turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentTools { target: msg.target })?;
         Ok(Reply::Later(later))
     }
 
@@ -446,22 +424,32 @@ fn unwrap_answer<T>(answered: Answered<T>, context: &str) -> T {
 fn invoke_as(
     harness: &mut Harness<Bench>,
     probe: ActorRef<AgentsProbe>,
-    target: AgentId,
+    target: ActorPath,
     call: AgentToolCall,
     caller: Caller,
 ) -> Result<AgentToolResult, Unheard> {
-    let asked = harness.ask(probe, &InvokeTool { target, call, caller })?;
+    let asked = harness.ask(probe, &InvokeToolByPath { target, call, caller })?;
     harness.settle();
-    Ok(unwrap_answer(harness.answer(asked)?, "InvokeTool"))
+    Ok(unwrap_answer(harness.answer(asked)?, "InvokeToolByPath"))
 }
 
 fn invoke(
     harness: &mut Harness<Bench>,
     probe: ActorRef<AgentsProbe>,
-    target: AgentId,
+    target: ActorPath,
     call: AgentToolCall,
 ) -> Result<AgentToolResult, Unheard> {
     invoke_as(harness, probe, target, call, Caller::Owner)
+}
+
+fn probe_logical(kind: aethereal_data::KindName, key: Option<u64>) -> ActorPath {
+    use aethereal_data::PathSegment;
+    let root = ActorPath::from_root(&PathSegment::new(AgentsProbe::NAME, &()));
+    let seg = match key {
+        Some(k) => PathSegment::new(kind, &k),
+        None => PathSegment::new(kind, &()),
+    };
+    root.child(&seg).expect("logical path")
 }
 
 #[test]
@@ -472,6 +460,12 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
     let bus = harness.root::<AgentBus>();
     let probe = harness.root::<AgentsProbe>();
     let human_id = AgentId::new(1);
+    let human_path = probe_logical(HumanActor::NAME, None);
+    let peer_2 = probe_logical(DefaultAgent::NAME, Some(2));
+    let peer_3 = probe_logical(DefaultAgent::NAME, Some(3));
+    let peer_4 = probe_logical(DefaultAgent::NAME, Some(4));
+    let peer_5 = probe_logical(DefaultAgent::NAME, Some(5));
+    let peer_6 = probe_logical(DefaultAgent::NAME, Some(6));
 
     harness.tell(probe, &SpawnHuman { agent_id: human_id, auto_triage: AutoTriagePolicy::Manual })?;
     harness.settle();
@@ -498,17 +492,16 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
     harness.tell(
         bus,
         &DeliverMail {
-            target: human_id,
-            mail: AgentMail::new(Recipient::Agent(AgentId::new(2)), Str::from_static("Need design decision"))
-                .at_millis(1000),
+            to: human_path.clone(),
+            mail: AgentMail::new(peer_2, Str::from_static("Need design decision")).at_millis(1000),
         },
     )?;
     harness.settle();
     harness.tell(
         human_actor,
         &RecordPatchEntry {
-            sender: AgentId::new(4),
-            patch_ref,
+            sender: peer_4.clone(),
+            patch_ref: aethereal_bloomery_agent::DataLinkPatch::Patch(patch_ref),
             diff_blob,
             title: Str::from_static("Tighten frame pacing"),
             summary: Str::from_static("Avoids double submit on idle frames."),
@@ -518,7 +511,7 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
     harness.tell(
         human_actor,
         &RecordCompileError {
-            sender: AgentId::new(5),
+            sender: peer_5,
             branch: HeadRef::DeskAgent(AgentId::new(5)),
             file_path: Str::from_static("src/medic.rs"),
             diagnostic: Str::from_static("expected u32, found Str"),
@@ -528,7 +521,7 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
     harness.tell(
         human_actor,
         &RecordCircuitBreaker {
-            sender: AgentId::new(6),
+            sender: peer_6,
             reason: Str::from_static("Reached 12 autonomous peer turns without human input"),
             autonomous_turns: 12,
             occurred_at_millis: 4000,
@@ -537,7 +530,7 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
     harness.settle();
 
     let call = AgentToolCall::ListInbox(ListInboxIn { include_resolved: false });
-    let listed = match invoke(&mut harness, probe, human_id, call)? {
+    let listed = match invoke(&mut harness, probe, human_path.clone(), call)? {
         AgentToolResult::ListInbox(out) => out,
         other => panic!("expected ListInbox result, got {other:?}"),
     };
@@ -555,7 +548,7 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
 
     // Resolve the first entry via mark_resolved tool and verify pending_count drops cleanly.
     let call = AgentToolCall::MarkResolved(MarkResolvedIn { entry_id: InboxEntryId::new(1) });
-    let resolved = match invoke(&mut harness, probe, human_id, call)? {
+    let resolved = match invoke(&mut harness, probe, human_path.clone(), call)? {
         AgentToolResult::MarkResolved(out) => out,
         other => panic!("expected MarkResolved result, got {other:?}"),
     };
@@ -564,7 +557,7 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
 
     // Enable AutoResolvePlainMessages via set_auto_triage tool: plain mail auto-resolves, patches stay pending!
     let call = AgentToolCall::SetAutoTriage(SetAutoTriageIn { policy: AutoTriagePolicy::AutoResolvePlainMessages });
-    let updated = match invoke(&mut harness, probe, human_id, call)? {
+    let updated = match invoke(&mut harness, probe, human_path.clone(), call)? {
         AgentToolResult::SetAutoTriage(out) => out,
         other => panic!("expected SetAutoTriage result, got {other:?}"),
     };
@@ -574,16 +567,15 @@ fn human_actor_ingests_typed_entries_and_serves_inbox_tools() -> Result<(), Unhe
     harness.tell(
         bus,
         &DeliverMail {
-            target: human_id,
-            mail: AgentMail::new(Recipient::Agent(AgentId::new(3)), Str::from_static("FYI cache warmed"))
-                .at_millis(5000),
+            to: human_path.clone(),
+            mail: AgentMail::new(peer_3, Str::from_static("FYI cache warmed")).at_millis(5000),
         },
     )?;
     harness.tell(
         bus,
         &DeliverMail {
-            target: human_id,
-            mail: AgentMail::new(Recipient::Agent(AgentId::new(4)), Str::from_static("Second patch ready"))
+            to: human_path,
+            mail: AgentMail::new(peer_4, Str::from_static("Second patch ready"))
                 .with_attachment(DataLink::for_patch(patch_ref, diff_blob, Str::from_static("Follow-up patch")))
                 .at_millis(6000),
         },
@@ -611,10 +603,13 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
     let bus = harness.root::<AgentBus>();
     let probe = harness.root::<AgentsProbe>();
     let medic_id = AgentId::new(2);
+    let medic_path = probe_logical(BuildMedic::NAME, Some(2));
 
+    harness.tell(probe, &SpawnHuman { agent_id: AgentId::new(1), auto_triage: AutoTriagePolicy::Manual })?;
     harness.tell(probe, &SpawnMedic { key: 2, agent_id: medic_id, wake_threshold: 2 })?;
     harness.settle();
 
+    let human_actor = *harness.state(probe)?.humans.last().expect("HumanActor spawned");
     let medic_actor = *harness.state(probe)?.medics.last().expect("BuildMedic spawned");
 
     // Subscribed `HeadMoved` `AgentEvent` delivered via `BroadcastEvent` runs at 0 LLM tokens.
@@ -623,10 +618,11 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
     harness.tell(bus, &BroadcastEvent { event: AgentEvent::for_kind::<HeadMoved>(Seq::new(9), event_blob) })?;
     harness.settle();
 
-    let stats = match invoke(&mut harness, probe, medic_id, AgentToolCall::ReadEventStats(ReadEventStatsIn {}))? {
-        AgentToolResult::ReadEventStats(out) => out,
-        other => panic!("expected ReadEventStats result, got {other:?}"),
-    };
+    let stats =
+        match invoke(&mut harness, probe, medic_path.clone(), AgentToolCall::ReadEventStats(ReadEventStatsIn {}))? {
+            AgentToolResult::ReadEventStats(out) => out,
+            other => panic!("expected ReadEventStats result, got {other:?}"),
+        };
     assert_eq!(stats.events_seen, 1);
     assert_eq!(stats.last_event_seq, Seq::new(9));
 
@@ -704,7 +700,7 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
 
     // Tune wake_threshold to 3 via set_wake_threshold tool and verify per-branch tracking on a second branch.
     let call = AgentToolCall::SetWakeThreshold(SetWakeThresholdIn { wake_threshold: 3 });
-    let tuned = match invoke(&mut harness, probe, medic_id, call)? {
+    let tuned = match invoke(&mut harness, probe, medic_path.clone(), call)? {
         AgentToolResult::SetWakeThreshold(out) => out,
         other => panic!("expected SetWakeThreshold result, got {other:?}"),
     };
@@ -743,7 +739,7 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
     harness.settle();
 
     let call = AgentToolCall::ReadBranchHealth(ReadBranchHealthIn { branch: agent_branch.clone() });
-    let health = match invoke(&mut harness, probe, medic_id, call)? {
+    let health = match invoke(&mut harness, probe, medic_path.clone(), call)? {
         AgentToolResult::ReadBranchHealth(out) => out,
         other => panic!("expected ReadBranchHealth result, got {other:?}"),
     };
@@ -753,17 +749,17 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
     assert_eq!(health.woken_count, 1);
 
     let call = AgentToolCall::ResetBranchFailures(ResetBranchFailuresIn { branch: agent_branch });
-    let reset = match invoke(&mut harness, probe, medic_id, call)? {
+    let reset = match invoke(&mut harness, probe, medic_path.clone(), call)? {
         AgentToolResult::ResetBranchFailures(out) => out,
         other => panic!("expected ResetBranchFailures result, got {other:?}"),
     };
     assert_eq!(reset.previous_consecutive, 3);
 
-    // Completed cortex diagnosis forwards a concise report to Recipient::Human on AgentBus.
+    // Completed cortex diagnosis forwards a concise report directly to live HumanActor via logical ActorPath.
     harness.tell(
         bus,
         &DeliverTurnDone {
-            target: medic_id,
+            target: medic_path,
             done: TurnDone {
                 session: AgentSessionId::new(medic_id, 1),
                 succeeded: true,
@@ -774,11 +770,11 @@ fn build_medic_stays_zero_token_until_threshold_and_handles_agent_events() -> Re
     )?;
     harness.settle();
 
-    let inbox_ask = harness.ask(bus, &ReadHumanInbox)?;
+    let inbox_ask = harness.ask(human_actor, &ReadHumanActorInbox)?;
     harness.settle();
-    let bus_inbox: HumanInbox = unwrap_answer(harness.answer(inbox_ask)?, "ReadHumanInbox");
-    assert_eq!(bus_inbox.entries.len(), 1);
-    assert_eq!(bus_inbox.entries[0].body.as_str(), "Identified missing Plain derive on BranchState");
+    let human_inbox: HumanInbox = unwrap_answer(harness.answer(inbox_ask)?, "ReadHumanActorInbox");
+    assert_eq!(human_inbox.entries.len(), 1);
+    assert_eq!(human_inbox.entries[0].body.as_str(), "Identified missing Plain derive on BranchState");
 
     // Pause control stops further wakes cleanly.
     harness.tell(medic_actor, &AgentControl::Pause)?;
@@ -795,7 +791,10 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let bus = harness.root::<AgentBus>();
     let probe = harness.root::<AgentsProbe>();
     let agent_id = AgentId::new(30);
+    let default_path = probe_logical(DefaultAgent::NAME, Some(30));
+    let human_path = probe_logical(HumanActor::NAME, None);
 
+    harness.tell(probe, &SpawnHuman { agent_id: AgentId::new(1), auto_triage: AutoTriagePolicy::Manual })?;
     harness.tell(
         probe,
         &SpawnDefault { key: 30, agent_id, note: Str::from_static("initial note"), auto_reply_enabled: true },
@@ -807,7 +806,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     // 1. `"ping"` mail with `auto_reply_enabled = true` triggers the 0-token reflex without waking the LLM cortex.
     harness.tell(
         bus,
-        &DeliverMail { target: agent_id, mail: AgentMail::new(Recipient::Human, Str::from_static("ping")) },
+        &DeliverMail { to: default_path.clone(), mail: AgentMail::new(human_path.clone(), Str::from_static("ping")) },
     )?;
     harness.settle();
 
@@ -821,8 +820,8 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     harness.tell(
         bus,
         &DeliverMail {
-            target: agent_id,
-            mail: AgentMail::new(Recipient::Human, Str::from_static("review stage layout")),
+            to: default_path.clone(),
+            mail: AgentMail::new(human_path.clone(), Str::from_static("review stage layout")),
         },
     )?;
     harness.settle();
@@ -833,7 +832,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     assert_eq!(recorded.prompts, vec![Str::from_static("review stage layout")]);
 
     // 3. Timer, build event, and turn_done update durable counters at 0 tokens.
-    harness.tell(bus, &DeliverTimer { target: agent_id, token: TimerToken::new(7) })?;
+    harness.tell(bus, &DeliverTimer { target: default_path.clone(), token: TimerToken::new(7) })?;
     harness.tell(
         default_actor,
         &DefaultBuildEvent {
@@ -846,7 +845,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     harness.tell(
         bus,
         &DeliverTurnDone {
-            target: agent_id,
+            target: default_path.clone(),
             done: TurnDone {
                 session: AgentSessionId::new(agent_id, 1),
                 succeeded: true,
@@ -858,10 +857,11 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     harness.settle();
 
     // 4. `read_self_state` and `set_self_note` tools operate cleanly at 0 LLM tokens.
-    let state = match invoke(&mut harness, probe, agent_id, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))? {
-        AgentToolResult::ReadSelfState(out) => out,
-        other => panic!("expected ReadSelfState result, got {other:?}"),
-    };
+    let state =
+        match invoke(&mut harness, probe, default_path.clone(), AgentToolCall::ReadSelfState(ReadSelfStateIn {}))? {
+            AgentToolResult::ReadSelfState(out) => out,
+            other => panic!("expected ReadSelfState result, got {other:?}"),
+        };
     assert_eq!(state.turn_count, 1);
     assert_eq!(state.timer_count, 1);
     assert_eq!(state.reflex_count, 3);
@@ -873,7 +873,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let updated = match invoke(
         &mut harness,
         probe,
-        agent_id,
+        default_path.clone(),
         AgentToolCall::SetSelfNote(SetSelfNoteIn {
             note: Str::from_static("specialized reflex"),
             auto_reply: AutoReplyUpdate::Disabled,
@@ -889,7 +889,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     // 5. With `auto_reply_enabled = false`, `"ping"` now forwards to the LLM cortex.
     harness.tell(
         bus,
-        &DeliverMail { target: agent_id, mail: AgentMail::new(Recipient::Human, Str::from_static("ping")) },
+        &DeliverMail { to: default_path.clone(), mail: AgentMail::new(human_path.clone(), Str::from_static("ping")) },
     )?;
     harness.settle();
     let asked = harness.ask(probe, &ReadRecorded)?;
@@ -918,9 +918,9 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     harness.tell(
         bus,
         &DeliverIdentity {
-            target: agent_id,
+            target: default_path.clone(),
             identity: AgentIdentity {
-                agent_id,
+                path: default_path.clone(),
                 own_scope: SessionScope::Active(scopes.own),
                 supervision: SupervisionScope::Child { parent_scope: SessionScope::Active(scopes.parent) },
             },
@@ -935,7 +935,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let peer_res = invoke_as(
         &mut harness,
         probe,
-        agent_id,
+        default_path.clone(),
         AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) }),
         Caller::Scoped { scope: scopes.peer },
     )?;
@@ -944,7 +944,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let session_res = invoke_as(
         &mut harness,
         probe,
-        agent_id,
+        default_path.clone(),
         AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) }),
         Caller::Session { session: 99 },
     )?;
@@ -959,7 +959,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let own_res = invoke_as(
         &mut harness,
         probe,
-        agent_id,
+        default_path.clone(),
         AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) }),
         Caller::Scoped { scope: scopes.own },
     )?;
@@ -971,7 +971,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let parent_res = invoke_as(
         &mut harness,
         probe,
-        agent_id,
+        default_path.clone(),
         AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_b.clone()) }),
         Caller::Scoped { scope: scopes.parent },
     )?;
@@ -983,7 +983,7 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     let owner_res = invoke_as(
         &mut harness,
         probe,
-        agent_id,
+        default_path.clone(),
         AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Inherit }),
         Caller::Owner,
     )?;
@@ -995,19 +995,20 @@ fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), 
     assert_eq!(
         recorded.code_sources,
         vec![
-            (AgentBinding::Bound(agent_id), CodeSource::Branch(branch_a)),
-            (AgentBinding::Bound(agent_id), CodeSource::Branch(branch_b)),
-            (AgentBinding::Bound(agent_id), CodeSource::Inherit),
+            (default_path.clone(), CodeSource::Branch(branch_a)),
+            (default_path.clone(), CodeSource::Branch(branch_b)),
+            (default_path.clone(), CodeSource::Inherit),
         ]
     );
 
     // 6. Pause and Archive controls behave cleanly.
     harness.tell(default_actor, &AgentControl::Pause)?;
     harness.settle();
-    let paused_state = match invoke(&mut harness, probe, agent_id, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))? {
-        AgentToolResult::ReadSelfState(out) => out,
-        other => panic!("expected ReadSelfState result, got {other:?}"),
-    };
+    let paused_state =
+        match invoke(&mut harness, probe, default_path.clone(), AgentToolCall::ReadSelfState(ReadSelfStateIn {}))? {
+            AgentToolResult::ReadSelfState(out) => out,
+            other => panic!("expected ReadSelfState result, got {other:?}"),
+        };
     assert!(paused_state.paused);
 
     harness.tell(default_actor, &AgentControl::Archive)?;
@@ -1037,7 +1038,7 @@ fn compiled_wasm_declares_starter_agents_with_metadata_replaceable_and_spawns() 
 
     let medic = manifest.agent(&BuildMedic::NAME).expect("BuildMedic declared in bloomery.agents");
     assert_eq!(medic.label.as_str(), "Build Medic");
-    assert_eq!(medic.subscriptions, vec![HeadMoved::KEY]);
+    assert_eq!(medic.subscriptions, vec![HeadMoved::KEY, BuildCompleted::KEY, BuildFailed::KEY]);
     assert_eq!(medic.crate_name.as_str(), "aethereal-bloomery-agents");
     assert_eq!(medic.source_file.as_str(), aethereal_bloomery_agents::BUILD_MEDIC_SOURCE_PATH);
 
@@ -1118,7 +1119,6 @@ mod wasm_runtime {
         statuses: Vec<(AgentStatus, Str)>,
         path_mails: Vec<(ActorPath, Str)>,
         scopes: TestScopes,
-        pending_binds: BTreeMap<Str, AgentId>,
         pending_tool: PendingTool,
     }
 
@@ -1137,22 +1137,18 @@ mod wasm_runtime {
                     parent: ToolScope::beginning(turn, fixed!("wasm_parent")),
                     peer: ToolScope::beginning(turn, fixed!("wasm_peer")),
                 },
-                pending_binds: BTreeMap::new(),
                 pending_tool: PendingTool::Idle,
             })
         }
 
         #[tell]
-        fn on_bus_event(&mut self, event: AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        fn on_bus_event(&mut self, event: AgentBusEvent) -> Result<(), Fault> {
             match event {
-                AgentBusEvent::Registered { actor, label, .. } => {
-                    self.registered_paths.push(actor.clone());
-                    if let Some(agent_id) = self.pending_binds.remove(&label) {
-                        turn.to(path::<AgentBus>(())).send(&BindAgentActor { actor, agent_id })?;
-                    }
+                AgentBusEvent::Registered { concrete, .. } => {
+                    self.registered_paths.push(concrete);
                 }
-                AgentBusEvent::Unregistered { actor, .. } => {
-                    self.unregistered_paths.push(actor);
+                AgentBusEvent::Unregistered { concrete, .. } => {
+                    self.unregistered_paths.push(concrete);
                 }
                 AgentBusEvent::PromptRequested { request, .. } => {
                     self.prompts.push(request.text);
@@ -1160,7 +1156,7 @@ mod wasm_runtime {
                 AgentBusEvent::StatusReported { status, detail, .. } => {
                     self.statuses.push((status, detail));
                 }
-                AgentBusEvent::PathMailSent { to, mail, .. } => {
+                AgentBusEvent::MailSent { to, mail, .. } => {
                     self.path_mails.push((to, mail.body));
                 }
                 _ => {}
@@ -1170,8 +1166,6 @@ mod wasm_runtime {
 
         #[tell]
         fn spawn_roots(&mut self, msg: SpawnWasmRootAgents, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-            self.pending_binds.insert(Str::from_static("Human"), msg.human_agent_id);
-            self.pending_binds.insert(Str::from_static("DefaultAgent"), msg.default_agent_id);
             let Ok(_human) = turn.spawn_named::<AgentActor>(&HumanActor::NAME, &(), &HumanActorConfig::default())
             else {
                 return Err(Fault::new(&ProbeErr(Str::from_static("spawn_named WASM HumanActor failed")))?);
@@ -1192,7 +1186,7 @@ mod wasm_runtime {
         ) -> Result<Reply<AgentToolResult>, Fault> {
             let (held, later) = turn.hold();
             self.pending_tool = PendingTool::Waiting { held, call: msg.call, caller: msg.caller };
-            turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentToolsByPath { target: msg.target })?;
+            turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentTools { target: msg.target })?;
             Ok(Reply::Later(later))
         }
 
@@ -1208,7 +1202,7 @@ mod wasm_runtime {
                 return Ok(());
             };
             let Answered::Yes(snapshot) = answered else {
-                turn.answer(held, &AgentToolResult::Error(Str::from_static("ReadAgentToolsByPath failed")))?;
+                turn.answer(held, &AgentToolResult::Error(Str::from_static("ReadAgentTools failed")))?;
                 return Ok(());
             };
             let ToolsEndpoint::Offered(worker) = snapshot.worker else {
@@ -1327,9 +1321,9 @@ mod wasm_runtime {
         harness.tell(
             bus,
             &DeliverIdentity {
-                target: default_id,
+                target: default_logical.clone(),
                 identity: AgentIdentity {
-                    agent_id: default_id,
+                    path: default_logical.clone(),
                     own_scope: SessionScope::Active(scopes.own),
                     supervision: SupervisionScope::Child { parent_scope: SessionScope::Active(scopes.parent) },
                 },

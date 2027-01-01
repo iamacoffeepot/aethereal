@@ -1,12 +1,13 @@
-//! Typed [`Patch`] and [`HumanInbox`] artifacts for the first-class `Human` actor (Bloomery ADR-0006).
+//! Typed [`Patch`] and [`HumanInbox`] artifacts for the first-class live `HumanActor` (Bloomery ADR-0006).
 //!
 //! Reviewable patches, agent escalations, compile errors, circuit-breaker notices, and arbitrary future typed
 //! artifacts all travel through one uniform mailbox and open in whichever `Stage` declares `type Input = T`.
 
-use crate::{DataLink, Recipient};
+use crate::DataLink;
 use aethereal_bloomery_journal::{AgentId, Blob, ErasedRef, HeadRef, Ref, Seq};
-use aethereal_data::{Key, KindKey, Migrate, Plain, Str};
+use aethereal_data::{ActorPath, Key, KindKey, Migrate, Plain, Str};
 use core::fmt;
+use std::vec::Vec;
 
 /// Stable numeric identifier for one reviewable [`Patch`] artifact.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
@@ -149,7 +150,7 @@ impl fmt::Display for InboxEntryId {
     }
 }
 
-/// Classification of one [`InboxEntry`] delivered to [`Recipient::Human`] (Bloomery ADR-0006 §2.2).
+/// Classification of one [`InboxEntry`] delivered to live `HumanActor` (Bloomery ADR-0006 §2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
 #[kind(name = "bloomery.inbox_entry_kind")]
 pub enum InboxEntryKind {
@@ -165,6 +166,19 @@ pub enum InboxEntryKind {
     Artifact(KindKey),
 }
 
+/// Deterministic `0`-token inbox triage policy configured on `HumanActor` (Bloomery ADR-0006 §2.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.auto_triage_policy")]
+pub enum AutoTriagePolicy {
+    /// Leave every incoming item unread and unresolved for explicit human review.
+    #[default]
+    Manual,
+    /// Mark plain informational `Message` entries as read automatically while keeping patches and alerts unread.
+    AutoReadMessages,
+    /// Resolve plain `Message` entries without attachments automatically while keeping patches and alerts pending.
+    AutoResolvePlainMessages,
+}
+
 /// One typed entry stored in [`HumanInbox`] (Bloomery ADR-0006 §2.2).
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.inbox_entry")]
@@ -173,8 +187,8 @@ pub struct InboxEntry {
     pub id: InboxEntryId,
     /// Classification determining badge, triage behavior, and Stage dispatch.
     pub kind: InboxEntryKind,
-    /// Colony identity that delivered this item.
-    pub sender: Recipient,
+    /// Logical colony [`ActorPath`] that delivered this item.
+    pub sender: ActorPath,
     /// Short subject or headline shown in the Inbox list.
     pub title: Str,
     /// Concise message body or diagnostic summary.
@@ -189,7 +203,7 @@ pub struct InboxEntry {
     pub resolved: bool,
 }
 
-/// Durable mailbox state for the first-class `Human` actor (Bloomery ADR-0006 §2.1, §2.4).
+/// Durable mailbox state owned exclusively by live `HumanActor` (Bloomery ADR-0006 §2.1, §2.4).
 ///
 /// Also serves as `Stage::Input = HumanInbox` so clicking `Open Stage` in Desk opens the full Inbox Stage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
@@ -254,6 +268,7 @@ mod tests {
     use super::*;
     use aethereal_bloomery_journal::Batch;
     use aethereal_data::{Budget, Kind, from_bytes, to_bytes};
+    use std::vec;
 
     #[derive(Debug, Clone, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.agent.test.sample_evidence")]
@@ -289,7 +304,7 @@ mod tests {
         inbox.push(InboxEntry {
             id: InboxEntryId::new(1),
             kind: InboxEntryKind::Patch,
-            sender: Recipient::Agent(AgentId::new(2)),
+            sender: ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:2"),
             title: Str::from_static("Optimize audio bounce"),
             body: Str::from_static("All checks green."),
             attachments: vec![DataLink::for_patch(patch_ref, diff_blob, Str::from_static("Patch #7"))],
@@ -300,7 +315,7 @@ mod tests {
         inbox.push(InboxEntry {
             id: InboxEntryId::new(2),
             kind: InboxEntryKind::Artifact(SampleEvidence::KEY),
-            sender: Recipient::Agent(AgentId::new(3)),
+            sender: ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:3"),
             title: Str::from_static("Trace ready"),
             body: Str::from_static("Captured frame."),
             attachments: Vec::new(),

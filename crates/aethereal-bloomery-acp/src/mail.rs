@@ -2,11 +2,10 @@
 
 use crate::Token;
 use aethereal_actor::{ProtocolRef, protocol};
-use aethereal_bloomery_agent::SessionScope;
-use aethereal_bloomery_agent::{AgentLifetime, AgentMail, AgentStatus, Recipient, SpawnAgentSpec};
+use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, CodeSource, SessionScope};
 use aethereal_bloomery_journal::{AgentId, ErasedRef, ProjectId, Seq};
 use aethereal_bloomery_llm::{AgentProfileName, ModeId, ModelId, SessionId, UserPrompted};
-use aethereal_data::{Bound, FixedStr, Key, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, Bound, FixedStr, Key, KindName, Plain, Str, text};
 use aethereal_tools::{ToolSheet, Tooling};
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
@@ -386,76 +385,30 @@ impl SessionColony {
     }
 }
 
-/// Request from an ACP session to the host colony bridge to deliver mail on behalf of `sender`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.colony_send_mail")]
-pub struct ColonySendMail {
-    /// Sending agent identity owned by the calling ACP session.
-    pub sender: AgentId,
-    /// Typed addressee (`Recipient::Agent` or `Recipient::Human`).
-    pub recipient: Recipient,
-    /// Message payload to route through the colony host runtime.
-    pub mail: AgentMail,
-}
-
-/// Answer to [`ColonySendMail`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.colony_mail_sent")]
-pub enum ColonyMailSent {
-    /// Mail was accepted and routed (or appended to `HumanInbox`).
-    Delivered,
-    /// Mail was refused (for example unknown/archived target or autonomous turn circuit breaker).
-    Refused { reason: Str },
-}
-
-/// Request from an ACP session to the host colony bridge to spawn a child agent under `parent`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.colony_spawn_agent")]
-pub struct ColonySpawnAgent {
-    /// Supervising parent agent identity owned by the calling ACP session.
-    pub parent: AgentId,
-    /// Child archetype, label, lifetime, and optional initial prompt.
-    pub spec: SpawnAgentSpec,
-}
-
-/// Answer to [`ColonySpawnAgent`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.colony_agent_spawned")]
-pub enum ColonyAgentSpawned {
-    /// Child agent was registered in the colony supervision tree.
-    Spawned { agent_id: AgentId, depth: u16, lifetime: AgentLifetime },
-    /// Spawn was refused (for example `max_depth` exceeded or paused parent).
-    Refused { reason: Str },
-}
-
-/// Notification sent by [`AcpSessions`](crate::AcpSessions) to [`ColonyDispatcher`] whenever a colony-bound ACP
-/// session's unforgeable [`ToolScope`] is minted, rebound, or retired.
+/// Notification from [`AcpSessions`](crate::AcpSessions) to [`ColonyDispatcher`] carrying the unforgeable
+/// [`ToolScope`](aethereal_tools::ToolScope) state of a colony-bound ACP session worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.colony_session_scope")]
 pub struct ColonySessionScope {
     /// Durable colony agent bound to this ACP session.
     pub agent_id: AgentId,
-    /// Unforgeable [`ToolScope`] state of the session's live worker.
+    /// Unforgeable [`ToolScope`](aethereal_tools::ToolScope) state of the session's live worker.
     pub scope: SessionScope,
 }
 
-/// Protocol spoken by the host colony runtime (`AgentBridge`) to serve `send_mail` and `spawn_agent` tool calls and
-/// receive per-session [`ToolScope`] updates from colony-bound ACP sessions.
-#[protocol(
-    ColonySendMail(answers = ColonyMailSent),
-    ColonySpawnAgent(answers = ColonyAgentSpawned),
-    ColonySessionScope,
-)]
+/// Protocol spoken by the host colony runtime (`AgentBridge`) to receive per-session
+/// [`ToolScope`](aethereal_tools::ToolScope) updates from colony-bound ACP sessions.
+#[protocol(ColonySessionScope)]
 pub struct ColonyDispatcher;
 
-/// Live [`ColonyDispatcher`] actor endpoint backing colony-wide `send_mail` and `spawn_agent` calls.
+/// Live [`ColonyDispatcher`] actor endpoint receiving colony session scope notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.acp.colony_worker")]
 pub enum ColonyWorker {
     /// No active colony host bridge is registered.
     #[default]
     Absent,
-    /// Live colony bridge actor serving [`ColonyDispatcher`] requests.
+    /// Live colony bridge actor serving [`ColonyDispatcher`] notifications.
     Active(ProtocolRef<ColonyDispatcher>),
 }
 
@@ -470,20 +423,92 @@ pub enum AgentToolsWorker {
     Active(ProtocolRef<Tooling>),
 }
 
+/// Supervisor root [`ActorPath`] of the colony snapshot, used for formatting and parsing colony-relative paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_supervisor")]
+pub enum ColonySupervisor {
+    /// No colony bridge supervisor path is bound yet.
+    #[default]
+    Unset,
+    /// Logical [`ActorPath`] of the supervising `AgentBridge`.
+    Root(ActorPath),
+}
+
+impl ColonySupervisor {
+    /// Returns the supervisor root [`ActorPath`] when bound.
+    #[must_use]
+    pub const fn path(&self) -> Option<&ActorPath> {
+        match self {
+            Self::Unset => None,
+            Self::Root(path) => Some(path),
+        }
+    }
+}
+
+/// Secondary durable Desk [`AgentId`] metadata attached to a colony actor when it has a Desk session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.colony_agent_id")]
+pub enum ColonyAgentId {
+    /// Actor is addressed solely by its logical [`ActorPath`] (for example `HumanActor` or a WASM-only sub-actor).
+    #[default]
+    None,
+    /// Actor is linked to a durable Desk [`AgentId`].
+    Id(AgentId),
+}
+
+impl ColonyAgentId {
+    /// Returns the linked Desk [`AgentId`] when present.
+    #[must_use]
+    pub const fn get(self) -> Option<AgentId> {
+        match self {
+            Self::None => None,
+            Self::Id(id) => Some(id),
+        }
+    }
+}
+
+/// Direct supervising parent logical [`ActorPath`] of a colony actor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.parent_actor_path")]
+pub enum ParentActorPath {
+    /// Root colony actor directly beneath the supervisor.
+    #[default]
+    Root,
+    /// Child actor beneath `Parent(path)`.
+    Parent(ActorPath),
+}
+
+impl ParentActorPath {
+    /// Returns the direct parent logical [`ActorPath`] when not a root actor.
+    #[must_use]
+    pub const fn path(&self) -> Option<&ActorPath> {
+        match self {
+            Self::Root => None,
+            Self::Parent(path) => Some(path),
+        }
+    }
+}
+
 /// Live metadata and offered tools for one agent in a [`ColonySnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.acp.colony_agent_entry")]
 pub struct ColonyAgentEntry {
-    /// Durable typed agent identifier.
-    pub agent_id: AgentId,
-    /// Direct parent agent in the supervision tree, or `None` for root agents.
-    pub parent: Option<AgentId>,
-    /// Supervision tree depth (`0` for root agents).
-    pub depth: u16,
+    /// Logical [`ActorPath`] of this colony actor (generation segment stripped).
+    pub path: ActorPath,
+    /// Direct supervising parent logical [`ActorPath`], or [`ParentActorPath::Root`] for root actors.
+    pub parent_path: ParentActorPath,
+    /// Optional durable Desk [`AgentId`] linking this actor to its Desk chat session.
+    pub agent_id: ColonyAgentId,
     /// Qualified Aethereal actor kind name of this agent's archetype.
     pub archetype: KindName,
     /// Human-readable display label (never used for internal routing).
     pub label: Str,
+    /// Cargo crate name declared in the live `bloomery.agents` manifest.
+    pub crate_name: Str,
+    /// Repo-relative Rust source file declared in the live `bloomery.agents` manifest.
+    pub source_file: Str,
+    /// Active code source governing this agent's live WASM bundle.
+    pub code_source: CodeSource,
     /// Persistent or ephemeral lifetime policy.
     pub lifetime: AgentLifetime,
     /// Live execution status.
@@ -506,22 +531,30 @@ pub struct ColonyAgentEntry {
 pub struct ColonySnapshot {
     /// Monotonically increasing colony snapshot revision.
     pub revision: u64,
-    /// All known colony agents in deterministic `AgentId` order.
+    /// Supervising `AgentBridge` [`ActorPath`] used to format and parse colony-relative paths.
+    pub supervisor: ColonySupervisor,
+    /// All known colony agents in deterministic path order.
     pub agents: Vec<ColonyAgentEntry>,
-    /// Host colony dispatcher serving `send_mail` and `spawn_agent`.
+    /// Host colony dispatcher receiving per-session scope updates.
     pub dispatcher: ColonyWorker,
 }
 
 impl ColonySnapshot {
-    /// The agent `id`, or none when the colony has no such agent.
+    /// Returns the agent linked to durable Desk `id`, or `None` when absent.
     #[must_use]
     pub fn agent(&self, id: AgentId) -> Option<&ColonyAgentEntry> {
-        self.agents.iter().find(|entry| entry.agent_id == id)
+        self.agents.iter().find(|entry| entry.agent_id == ColonyAgentId::Id(id))
+    }
+
+    /// Returns the agent at logical [`ActorPath`] `path`, or `None` when absent.
+    #[must_use]
+    pub fn agent_by_path(&self, path: &ActorPath) -> Option<&ColonyAgentEntry> {
+        self.agents.iter().find(|entry| entry.path == *path)
     }
 }
 
 /// Associates `session` with `colony` inside [`AcpSessions`](crate::AcpSessions) so colony-bound sessions receive the
-/// five fixed colony tools (`list_agents`, `describe_agent`, `call_agent_tool`, `send_mail`, `spawn_agent`).
+/// three fixed colony discovery/invocation tools (`list_agents`, `describe_agent`, `call_agent_tool`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.bind_session_colony")]
 pub struct BindSessionColony {

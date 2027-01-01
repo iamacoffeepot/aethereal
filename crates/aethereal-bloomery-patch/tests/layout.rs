@@ -7,8 +7,9 @@
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Reply, Services, Tick, actor};
 use aethereal_bloomery_agent::{
     AgentId, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm,
-    PatchReviewCard, Recipient,
+    PatchReviewCard,
 };
+use aethereal_bloomery_agent::{DEFAULT_AGENT_KIND_NAME, colony_agent_path};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
 use aethereal_bloomery_journal::{Batch, Blob, Seq};
 use aethereal_bloomery_patch::{
@@ -23,7 +24,7 @@ use aethereal_bloomery_stage::{
 };
 #[cfg(feature = "bundled")]
 use aethereal_data::Kind;
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{ActorPath, Bound, KindName, Plain, Str, text};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
@@ -399,7 +400,11 @@ fn sample_inbox() -> HumanInbox {
     inbox.push(InboxEntry {
         id: InboxEntryId::new(1),
         kind: InboxEntryKind::Patch,
-        sender: Recipient::Agent(AgentId::new(4)),
+        sender: colony_agent_path(
+            &ActorPath::new("bloomery.agent_bridge.actor"),
+            KindName::new(DEFAULT_AGENT_KIND_NAME),
+            4,
+        ),
         title: Str::from_static("Pool scratch render targets"),
         body: Str::from_static("Verified on engine/main with Sabi Cost proofs."),
         attachments: vec![DataLink::for_patch(patch_ref, diff_blob, Str::from_static("Patch #11"))],
@@ -410,7 +415,11 @@ fn sample_inbox() -> HumanInbox {
     inbox.push(InboxEntry {
         id: InboxEntryId::new(2),
         kind: InboxEntryKind::CompileError,
-        sender: Recipient::Agent(AgentId::new(5)),
+        sender: colony_agent_path(
+            &ActorPath::new("bloomery.agent_bridge.actor"),
+            KindName::new(DEFAULT_AGENT_KIND_NAME),
+            5,
+        ),
         title: Str::from_static("Compile error in src/medic.rs"),
         body: Str::from_static("desk/agent-5: mismatched types on line 42"),
         attachments: Vec::new(),
@@ -421,7 +430,11 @@ fn sample_inbox() -> HumanInbox {
     inbox.push(InboxEntry {
         id: InboxEntryId::new(3),
         kind: InboxEntryKind::CircuitBreaker,
-        sender: Recipient::Agent(AgentId::new(6)),
+        sender: colony_agent_path(
+            &ActorPath::new("bloomery.agent_bridge.actor"),
+            KindName::new(DEFAULT_AGENT_KIND_NAME),
+            6,
+        ),
         title: Str::from_static("Circuit breaker after 12 turns"),
         body: Str::from_static("Autonomous peer loop paused awaiting human steering."),
         attachments: Vec::new(),

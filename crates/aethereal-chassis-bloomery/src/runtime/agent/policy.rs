@@ -2,10 +2,10 @@
 //! turn circuit breaker (Bloomery ADR-0005 §2.5, §2.7).
 
 use super::roster::ModelSelection;
-use aethereal_bloomery_agent::{InboxEntry, InboxEntryId, InboxEntryKind, Recipient};
+use aethereal_bloomery_agent::{InboxEntry, InboxEntryId, InboxEntryKind};
 use aethereal_bloomery_journal::AgentId;
 use aethereal_bloomery_llm::{AgentProfileName, ModelId};
-use aethereal_data::{Key, Plain, text};
+use aethereal_data::{ActorPath, Key, Plain, text};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Default context token threshold before suggesting transcript compaction.
@@ -216,7 +216,7 @@ impl CircuitBreaker {
     #[must_use]
     pub fn build_inbox_entry(
         entry_id: InboxEntryId,
-        trigger_sender: AgentId,
+        trigger_sender: ActorPath,
         hops: u32,
         max_hops: u32,
         paused_agents: &[AgentId],
@@ -231,7 +231,7 @@ impl CircuitBreaker {
         InboxEntry {
             id: entry_id,
             kind: InboxEntryKind::CircuitBreaker,
-            sender: Recipient::Agent(trigger_sender),
+            sender: trigger_sender,
             title,
             body,
             attachments: Vec::new(),
