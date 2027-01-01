@@ -470,30 +470,17 @@ impl Desk {
     }
 }
 
-/// Computes `(files, added, removed)` totals for one [`QueuedPatch`], preferring exact pre-truncation `diff_stats`.
+/// Computes `(added, removed)` line totals for one [`QueuedPatch`], preferring exact pre-truncation `diff_stats`.
 #[must_use]
-pub fn patch_diff_totals(patch: &QueuedPatch) -> (usize, usize, usize) {
+pub fn patch_diff_totals(patch: &QueuedPatch) -> (usize, usize) {
     if patch.diff_stats.is_populated() {
         return (
-            usize::try_from(patch.diff_stats.files).unwrap_or(usize::MAX),
             usize::try_from(patch.diff_stats.added).unwrap_or(usize::MAX),
             usize::try_from(patch.diff_stats.removed).unwrap_or(usize::MAX),
         );
     }
-    let mut files = 0usize;
-    let mut added = 0usize;
-    let mut removed = 0usize;
-    for line in &patch.diff_lines {
-        let text = line.as_str();
-        if text.starts_with("+++ ") {
-            files = files.saturating_add(1);
-        } else if text.starts_with('+') && !text.starts_with("+++") {
-            added = added.saturating_add(1);
-        } else if text.starts_with('-') && !text.starts_with("---") {
-            removed = removed.saturating_add(1);
-        }
-    }
-    (files, added, removed)
+
+    aethereal_bloomery_desk_ui::review::count_changes(patch.diff_lines.iter().map(Str::as_str))
 }
 
 /// Compact inline Domain Review Card badge rendered on Inbox patch cards when attached.

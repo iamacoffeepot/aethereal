@@ -8,7 +8,6 @@ description = "Pure, actor-free UI widgets, styles, themes, syntax, diff review,
 
 [dependencies]
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
-aethereal-bloomery-stage = { path = "../stage" }
 aethereal-bloomery-views = { path = "../views", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-lattice = { path = "../../../aethereal-lattice" }

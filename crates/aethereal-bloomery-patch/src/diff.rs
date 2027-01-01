@@ -2,6 +2,7 @@
 //! [`Rope`] blocks for O(1) `RopeText` rendering (ADR-0062).
 
 use aethereal_bloomery_desk_ui::DiffLineKind;
+use aethereal_bloomery_desk_ui::review::{DiffLine, DiffReader};
 use aethereal_data::{Plain, Rope, Str, text};
 
 /// Aggregate file and line-change counts computed from a unified diff.
@@ -122,6 +123,7 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
     let mut next_chunk_id = 1_u64;
     let mut old_line = 0_u32;
     let mut new_line = 0_u32;
+    let mut reader = DiffReader::default();
     let mut total_added = 0_u32;
     let mut total_removed = 0_u32;
 
@@ -132,6 +134,7 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
         };
         let owned = line_rope.to_str();
         let raw = owned.as_str().trim_end_matches(['\r', '\n']);
+        let read = reader.read(raw);
 
         if let Some(file_path) = parse_git_diff_header(raw) {
             flush_chunk(&mut active_chunk, &mut current_chunks);
@@ -149,12 +152,7 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
             continue;
         }
 
-        if raw.starts_with("index ")
-            || raw.starts_with("new file mode")
-            || raw.starts_with("deleted file mode")
-            || raw.starts_with("--- ")
-            || raw.starts_with("+++ ")
-        {
+        if read == DiffLine::Header {
             if current_path.is_empty() {
                 if let Some(path) = parse_plus_file_header(raw) {
                     current_path = path;
@@ -167,31 +165,36 @@ pub fn parse_unified_diff(source: &Rope) -> ParsedDiff {
             current_path = Str::from_static("Patch diff");
         }
 
-        let (kind, line_number) = if let Some((parsed_old, parsed_new)) = parse_hunk_start(raw) {
-            old_line = parsed_old;
-            new_line = parsed_new;
-            (DiffLineKind::Hunk, None)
-        } else if raw.starts_with('+') {
-            current_added = current_added.saturating_add(1);
-            total_added = total_added.saturating_add(1);
-            let num = (new_line > 0).then_some(new_line);
-            new_line = new_line.saturating_add(1);
-            (DiffLineKind::Added, num)
-        } else if raw.starts_with('-') {
-            current_removed = current_removed.saturating_add(1);
-            total_removed = total_removed.saturating_add(1);
-            let num = (old_line > 0).then_some(old_line);
-            old_line = old_line.saturating_add(1);
-            (DiffLineKind::Removed, num)
-        } else {
-            let num = (new_line > 0).then_some(new_line);
-            if old_line > 0 {
-                old_line = old_line.saturating_add(1);
+        let (kind, line_number) = match read {
+            DiffLine::Hunk { old_start, new_start } => {
+                old_line = old_start;
+                new_line = new_start;
+                (DiffLineKind::Hunk, None)
             }
-            if new_line > 0 {
+            DiffLine::Added => {
+                current_added = current_added.saturating_add(1);
+                total_added = total_added.saturating_add(1);
+                let num = (new_line > 0).then_some(new_line);
                 new_line = new_line.saturating_add(1);
+                (DiffLineKind::Added, num)
             }
-            (DiffLineKind::Context, num)
+            DiffLine::Removed => {
+                current_removed = current_removed.saturating_add(1);
+                total_removed = total_removed.saturating_add(1);
+                let num = (old_line > 0).then_some(old_line);
+                old_line = old_line.saturating_add(1);
+                (DiffLineKind::Removed, num)
+            }
+            DiffLine::Header | DiffLine::Context => {
+                let num = (new_line > 0).then_some(new_line);
+                if old_line > 0 {
+                    old_line = old_line.saturating_add(1);
+                }
+                if new_line > 0 {
+                    new_line = new_line.saturating_add(1);
+                }
+                (DiffLineKind::Context, num)
+            }
         };
 
         let can_append = match &active_chunk {
@@ -272,15 +275,6 @@ fn parse_plus_file_header(line: &str) -> Option<Str> {
     Some(Str::copy_str(trimmed))
 }
 
-fn parse_hunk_start(line: &str) -> Option<(u32, u32)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (old_part, after_old) = rest.split_once(" +")?;
-    let (new_part, _) = after_old.split_once(" @@")?;
-    let old_start = old_part.split(',').next()?.parse::<u32>().ok()?;
-    let new_start = new_part.split(',').next()?.parse::<u32>().ok()?;
-    Some((old_start, new_start))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +315,32 @@ mod tests {
         assert_eq!(parsed.sections[0].chunks[3].text.line_count(), 2);
         assert_eq!(parsed.sections[1].file_path.as_str(), "src/ui.rs");
         assert_eq!(parsed.sections[1].added, 1);
+    }
+
+    #[test]
+    fn a_removed_line_that_looks_like_a_header_is_shown_counted_and_numbered() {
+        // Catches a removed SQL, Lua, or Haskell comment taken for a file's header: left out of what is approved, off
+        // the counts, and every removed line after it numbered one short.
+        let mut rope = Rope::new();
+        rope.push_str(
+            "diff --git a/q.sql b/q.sql\n\
+             @@ -1,4 +1,2 @@\n\
+             \x20select 1;\n\
+             --- only admins\n\
+             \x20select 2;\n\
+             -select 3;\n",
+        );
+        rope.freeze();
+
+        let parsed = parse_unified_diff(&rope);
+        let removed: Vec<(Str, Str)> = parsed.sections[0]
+            .chunks
+            .iter()
+            .filter(|chunk| chunk.kind == DiffLineKind::Removed)
+            .map(|chunk| (chunk.line_range.clone(), chunk.text.to_str()))
+            .collect();
+
+        assert_eq!(removed, [(text!("2"), text!("--- only admins")), (text!("4"), text!("-select 3;"))]);
+        assert_eq!(parsed.stats, DiffStats { files: 1, added: 0, removed: 2 });
     }
 }
