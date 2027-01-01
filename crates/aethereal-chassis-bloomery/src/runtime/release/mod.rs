@@ -96,6 +96,9 @@ pub const SANDBOX_STAGE_KEY: &str = "aethereal-bloomery-sandbox";
 /// Stage bundle key under which Bloomery's bundled Ichor Character & Sculpt stages are recorded in [`StageSet`].
 pub const ICHOR_STAGE_KEY: &str = "aethereal-bloomery-ichor";
 
+/// Stage bundle key under which Bloomery's bundled universal `KindViewer` stage is recorded in [`StageSet`].
+pub const KIND_STAGE_KEY: &str = "aethereal-bloomery-kind";
+
 /// Stage bundle key under which Bloomery's bundled typed `Patch` and `Inbox` stages are recorded in [`StageSet`].
 pub const PATCH_STAGE_KEY: &str = "aethereal-bloomery-patch";
 
@@ -137,6 +140,19 @@ pub const fn bundled_ichor_wasm() -> Option<&'static [u8]> {
     #[cfg(feature = "bundled")]
     {
         Some(aethereal_bloomery_ichor::wasm())
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled universal `KindViewer` stage `.wasm` module, when built with `bundled`.
+#[must_use]
+pub const fn bundled_kind_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        Some(aethereal_bloomery_kind::wasm())
     }
     #[cfg(not(feature = "bundled"))]
     {
@@ -748,6 +764,8 @@ impl GenesisPreparer {
             insert_bundled(&mut stages, PONG_STAGE_KEY, bundled_pong_wasm());
             insert_bundled(&mut stages, SANDBOX_STAGE_KEY, bundled_sandbox_wasm());
             insert_bundled(&mut stages, ICHOR_STAGE_KEY, bundled_ichor_wasm());
+            insert_bundled(&mut stages, KIND_STAGE_KEY, bundled_kind_wasm());
+            insert_bundled(&mut stages, KIND_STAGE_KEY, bundled_kind_wasm());
             insert_bundled(&mut stages, PATCH_STAGE_KEY, bundled_patch_wasm());
             insert_bundled(&mut agents, STARTER_AGENTS_KEY, bundled_agents_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())

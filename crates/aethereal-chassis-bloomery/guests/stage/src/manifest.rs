@@ -50,6 +50,8 @@ pub enum StageInputSpec {
     BlobKind(&'static str),
     /// Opens any unframed file whose lowercase extension (without leading dot) matches.
     Extension(&'static str),
+    /// Opens any self-describing ADR-0063 [`Envelope`](aethereal_data::Envelope) blob as a generic fallback.
+    AnyEnvelope,
 }
 
 /// Marker trait for an unframed file extension used as [`Extension<T>`] in [`Stage::Input`].
@@ -69,8 +71,20 @@ impl<T: ExtensionInput> IntoKinds for Extension<T> {
     }
 }
 
+/// Zero-sized [`Stage::Input`] marker for a universal viewer matching any self-describing ADR-0063
+/// [`Envelope`](aethereal_data::Envelope) blob (Bloomery ADR-0003, ADR-0004).
+pub struct AnyEnvelope;
+
+impl IntoKinds for AnyEnvelope {
+    type Kinds = Self;
+
+    fn into_kinds(self) -> Self {
+        self
+    }
+}
+
 mod sealed {
-    use super::{Extension, ExtensionInput};
+    use super::{AnyEnvelope, Extension, ExtensionInput};
     use aethereal_data::Kind;
 
     pub trait StageInputFormSealed {}
@@ -80,6 +94,8 @@ mod sealed {
     impl<K: Kind> StageInputFormSealed for (K,) {}
 
     impl<T: ExtensionInput> StageInputFormSealed for Extension<T> {}
+
+    impl StageInputFormSealed for AnyEnvelope {}
 }
 
 /// Maps `<T as IntoKinds>::Kinds` onto its compile-time [`StageInputSpec`] (mirroring
@@ -87,6 +103,7 @@ mod sealed {
 /// - `type Input = ();` -> [`StageInputSpec::Standalone`]
 /// - `type Input = MyBlob;` (any `Kind`) -> `StageInputSpec::BlobKind(MyBlob::NAME.as_str())`
 /// - `type Input = Extension<MyExt>;` -> `StageInputSpec::Extension(MyExt::EXTENSION)`
+/// - `type Input = AnyEnvelope;` -> [`StageInputSpec::AnyEnvelope`]
 pub trait StageInputForm: sealed::StageInputFormSealed {
     /// Compile-time input trigger written into `bloomery.stages`.
     const SPEC: StageInputSpec;
@@ -104,6 +121,10 @@ impl<T: ExtensionInput> StageInputForm for Extension<T> {
     const SPEC: StageInputSpec = StageInputSpec::Extension(T::EXTENSION);
 }
 
+impl StageInputForm for AnyEnvelope {
+    const SPEC: StageInputSpec = StageInputSpec::AnyEnvelope;
+}
+
 /// Decoded input trigger declared by one stage in `bloomery.stages` (Bloomery ADR-0003).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "bloomery.stage.input_kind")]
@@ -114,6 +135,8 @@ pub enum StageInputKind {
     BlobKind(KindName),
     /// Unframed file matching normalized lowercase [`FileExtension`].
     Extension(FileExtension),
+    /// Any self-describing ADR-0063 [`Envelope`](aethereal_data::Envelope) blob.
+    AnyEnvelope,
 }
 
 impl StageInputKind {
@@ -128,7 +151,7 @@ impl StageInputKind {
     pub fn blob_kind_key(&self) -> Option<KindKey> {
         match self {
             Self::BlobKind(name) => Some(KindKey::name(name)),
-            Self::Standalone | Self::Extension(_) => None,
+            Self::Standalone | Self::Extension(_) | Self::AnyEnvelope => None,
         }
     }
 
@@ -140,6 +163,7 @@ impl StageInputKind {
             Self::Standalone => None,
             Self::BlobKind(name) => Some(ViewerMatcher::Kind(KindKey::name(name))),
             Self::Extension(ext) => Some(ViewerMatcher::Extension(ext.clone())),
+            Self::AnyEnvelope => Some(ViewerMatcher::AnyEnvelope),
         }
     }
 }
@@ -351,7 +375,7 @@ pub fn read_stage_manifest(wasm: &[u8]) -> Result<StageBundleManifest, StageMani
             return Err(StageManifestError::InvalidLabel { actor_kind: stage.actor_kind });
         }
         match &stage.input {
-            StageInputKind::Standalone | StageInputKind::BlobKind(_) => {}
+            StageInputKind::Standalone | StageInputKind::BlobKind(_) | StageInputKind::AnyEnvelope => {}
             StageInputKind::Extension(ext) => {
                 if FileExtension::parse(ext.as_str()).as_ref() != Some(ext) {
                     return Err(StageManifestError::InvalidInput { actor_kind: stage.actor_kind });
@@ -466,7 +490,7 @@ pub mod section {
                 return false;
             }
             let input_ok = match stage.input {
-                StageInputSpec::Standalone | StageInputSpec::BlobKind(_) => true,
+                StageInputSpec::Standalone | StageInputSpec::BlobKind(_) | StageInputSpec::AnyEnvelope => true,
                 StageInputSpec::Extension(ext) => is_valid_lowercase_extension(ext),
             };
             if !input_ok {
@@ -513,6 +537,7 @@ pub mod section {
                     let at = count(out, at, 2);
                     text(out, at, ext)
                 }
+                StageInputSpec::AnyEnvelope => count(out, at, 3),
             };
             at = put(
                 out,

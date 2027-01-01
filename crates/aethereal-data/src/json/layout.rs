@@ -6,10 +6,11 @@ use alloc::vec::Vec;
 
 pub use crate::schema::DEPTH_LIMIT;
 
-/// A place in a schema: a node, and how many nodes below the root it is.
+/// A place in a schema: a node, its index, and how many nodes below the root it is.
 #[derive(Debug, Clone, Copy)]
 pub struct At<'schema> {
     schema: &'schema SchemaNodes,
+    index: u32,
     node: &'schema SchemaNode,
     level: u32,
 }
@@ -17,8 +18,14 @@ pub struct At<'schema> {
 impl<'schema> At<'schema> {
     /// The root of `schema`, at level zero.
     pub fn root(schema: &'schema SchemaNodes) -> Self {
+        let index = schema.count().saturating_sub(1);
         let node = schema.root();
-        Self { schema, node, level: 0 }
+        Self { schema, index, node, level: 0 }
+    }
+
+    /// The node index within `schema`.
+    pub fn index(self) -> u32 {
+        self.index
     }
 
     /// The schema node at this place.
@@ -30,7 +37,7 @@ impl<'schema> At<'schema> {
     pub fn rooted(schema: &'schema SchemaNodes, index: u32) -> Option<Self> {
         let node = schema.node(index)?;
 
-        Some(Self { schema, node, level: 0 })
+        Some(Self { schema, index, node, level: 0 })
     }
 
     /// The node at `index`, one level down.
@@ -47,7 +54,19 @@ impl<'schema> At<'schema> {
             return Err(DecodeError::InvalidSchema { node: index, fault }.into());
         };
 
-        Ok(Self { schema: self.schema, node, level })
+        Ok(Self { schema: self.schema, index, node, level })
+    }
+
+    /// Follows transparent `Reference` and `Link` wrappers until a concrete schema node is reached.
+    pub fn unwrap_transparent(mut self) -> Result<Self, JsonError> {
+        loop {
+            match self.node {
+                SchemaNode::Reference { written, .. } | SchemaNode::Link { written, .. } => {
+                    self = self.child(*written)?;
+                }
+                _ => return Ok(self),
+            }
+        }
     }
 
     /// Whether a value here could itself be written `null`.

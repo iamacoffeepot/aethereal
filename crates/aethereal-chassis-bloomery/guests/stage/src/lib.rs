@@ -54,8 +54,9 @@ pub use git::{
     validate_author_identity, validate_remote_config, validate_secret_name,
 };
 pub use manifest::{
-    ACTIVE_STAGES, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME, StageBundleManifest,
-    StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet, read_stage_manifest,
+    ACTIVE_STAGES, AnyEnvelope, Extension, ExtensionInput, MAX_STAGE_LABEL_BYTES, STAGE_SECTION_NAME,
+    StageBundleManifest, StageInputForm, StageInputKind, StageInputSpec, StageManifest, StageManifestError, StageSet,
+    read_stage_manifest,
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,

@@ -3,7 +3,7 @@
 //! their modules, published as one group (ADR-0054, ADR-0071).
 
 use super::Plan;
-use crate::runtime::release::{ICHOR_STAGE_KEY, PONG_STAGE_KEY, SANDBOX_STAGE_KEY};
+use crate::runtime::release::{ICHOR_STAGE_KEY, KIND_STAGE_KEY, PONG_STAGE_KEY, SANDBOX_STAGE_KEY};
 use aethereal_actor::{Answered, Bytes, Turn};
 use aethereal_bloomery_build::BuildStatus as Standing;
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
@@ -101,6 +101,7 @@ pub fn shipped(
         modules.push(blob);
         let stage_key = match screen_key.as_str() {
             "ichor" => ICHOR_STAGE_KEY,
+            "kind" => KIND_STAGE_KEY,
             "pong" => PONG_STAGE_KEY,
             "sandbox" => SANDBOX_STAGE_KEY,
             other => other,

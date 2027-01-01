@@ -15,6 +15,7 @@ bundled = [
     "aethereal-bloomery-desk/bundled",
     "aethereal-bloomery-agents/bundled",
     "aethereal-bloomery-ichor/bundled",
+    "aethereal-bloomery-kind/bundled",
     "aethereal-bloomery-patch/bundled",
     "aethereal-bloomery-pong/bundled",
     "aethereal-bloomery-sandbox/bundled",
@@ -45,6 +46,7 @@ aethereal-bloomery-agents = { path = "../aethereal-bloomery-agents" }
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
 aethereal-bloomery-ichor = { path = "guests/ichor" }
+aethereal-bloomery-kind = { path = "guests/kind" }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
 aethereal-bloomery-patch = { path = "../aethereal-bloomery-patch" }

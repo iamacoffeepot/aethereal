@@ -108,6 +108,7 @@ pub fn format_viewer_matcher_with_kinds(
             )
         }
         ViewerMatcher::Extension(ext) => text!("*.{}", ext.as_str()),
+        ViewerMatcher::AnyEnvelope => Str::from_static("Any Envelope"),
     }
 }
 

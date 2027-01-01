@@ -10,7 +10,7 @@ use core::str::from_utf8;
 
 /// The shape a map key comes down to, through any structs of one field (ADR-0002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum KeyShape {
+pub enum KeyShape {
     /// An integer of any width.
     Integer(Integer),
     /// A string.
@@ -41,7 +41,7 @@ pub(super) struct MapKey {
 }
 
 /// The key shape at `at`, following structs of one field and links by loop.
-pub(super) fn shape(mut at: At<'_>) -> Result<KeyShape, JsonError> {
+pub fn shape(mut at: At<'_>) -> Result<KeyShape, JsonError> {
     loop {
         match at.node() {
             SchemaNode::Integer(kind) => {
@@ -202,6 +202,13 @@ pub(super) fn from_name(shape: KeyShape, name: &str) -> Result<MapKey, JsonFault
             Ok(MapKey { name: key_name, bytes, order })
         }
     }
+}
+
+/// Validates map key text `name` against `shape` (ADR-0007).
+pub fn validate_name(key_shape: KeyShape, name: &str) -> Result<(), JsonFault> {
+    let _ = from_name(key_shape, name)?;
+
+    Ok(())
 }
 
 #[cfg(test)]

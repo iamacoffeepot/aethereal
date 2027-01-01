@@ -6,14 +6,14 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 /// Appends each byte as two lowercase digits.
-pub(super) fn write(bytes: &[u8], out: &mut String) {
+pub fn write(bytes: &[u8], out: &mut String) {
     for byte in bytes {
         let _ = write!(out, "{byte:02x}");
     }
 }
 
 /// Appends the bytes `text` states; `OddHexLength` or `HexDigit` otherwise.
-pub(super) fn read(text: &str, out: &mut Vec<u8>) -> Result<(), JsonFault> {
+pub fn read(text: &str, out: &mut Vec<u8>) -> Result<(), JsonFault> {
     let bytes = text.as_bytes();
     let (pairs, rest) = bytes.as_chunks::<2>();
     let odd = !rest.is_empty();
