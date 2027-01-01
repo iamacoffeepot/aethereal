@@ -21,9 +21,8 @@ Unify standalone apps, file viewers, and typed data viewers into one **Stage** p
 ### 2.1 Typed `Stage::Input` Defines the Trigger
 Every Bloomery Stage implements `aethereal_bloomery_stage::Stage` and specifies `type Input: IntoKinds<Kinds: StageInputForm>` (reusing `aethereal_data::IntoKinds`, mirroring `aethereal_bloomery_reactor::ConfigForm`):
 - `type Input = ()` (`StageInputSpec::Standalone`): launchable directly with no input (games, sandboxes, studio tools).
-- `type Input = SculptContents` (any `Kind`, zero wrapper -> `StageInputSpec::BlobKind(T::KEY)`): opens any 16-byte ADR-0063 framed typed blob or typed inbox data reference matching `T::KEY` (including `Patch` and `HumanInbox` per Bloomery ADR-0006).
-- `type Input = AssetBundle<T>` (`StageInputSpec::AssetBundle("character")`): opens any bundle whose `ichor.asset.json` or `asset.json` holds a matching `"kind"`. The stage matches that file directly and resolves sibling slots in the file's parent folder.
-- `type Input = Extension<T>` (`StageInputSpec::Extension("wgsl")`): opens unframed files matching a validated lowercase extension.
+- `type Input = CharacterManifest` / `SculptContents` (any `Kind`, zero wrapper -> `StageInputSpec::BlobKind(T::NAME.as_str())`, decoded as `StageInputKind::BlobKind(KindName)` and matched via `ViewerMatcher::Kind(KindKey::name(&name))`): opens any 16-byte ADR-0063 framed blob, self-describing `Envelope<T>` file (such as `ichor.asset.bin` for `CharacterManifest`), directory containing `ichor.asset.bin`, or typed inbox/patch data reference matching `T::KEY` (including `Patch` and `HumanInbox` per Bloomery ADR-0006). Carrying `KindName` in `bloomery.stages` preserves human-readable binary kind badges (`ichor.asset.character_manifest`, `ichor.mesh.sculpt`) across the Files tree, File Stage header, and Settings without stringly-typed bundle matchers.
+- `type Input = Extension<T>` (`StageInputSpec::Extension("wgsl")`): opens unframed raw external or text files matching a validated lowercase extension.
 
 The Rust `Input` type *is* the trigger—there is no separate TOML manifest or stringly-typed trigger list that can drift from the actor's implementation.
 
@@ -34,7 +33,7 @@ The Rust `Input` type *is* the trigger—there is no separate TOML manifest or s
 
 Expanding `stages!(...)`:
 1. Generates `StageControl` and `Unpin` handlers for every listed stage.
-2. Checks at compile time that all listed stages have distinct `actor_kind` names, non-empty labels, and valid `AssetBundle` / `Extension` identifiers.
+2. Checks at compile time that all listed stages have distinct `actor_kind` names, non-empty labels, and valid `Extension` identifiers.
 3. Under `#[cfg(aethereal_guest)]`, expands `aethereal_actor::guest!(...)` over all stages **and** helpers (eliminating separate `guest!(...)` calls) and writes the `bloomery.stages` WebAssembly custom section containing **only** the listed stages (internal helpers are excluded automatically).
 
 ### 2.3 `StageSet` at `stages/active` and Deployed-Only Execution

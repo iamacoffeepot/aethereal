@@ -6,9 +6,9 @@ use crate::styles::{
     WorkbenchTheme, agent_dropdown_label, agent_dropdown_row, chrome, compact_glyph_slot, drawer_body_text,
     drawer_muted_text, drawer_section_card, dropdown_caption, dropdown_list, file_branch_btn, file_branch_label,
     file_branch_panel, file_branch_row, file_diff_entry_row, file_entry_btn, file_entry_name, file_entry_row,
-    file_header_controls_row, file_link_action_btn, file_link_action_text, file_link_info, file_link_meta_text,
-    file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn, file_search_box,
-    file_search_error_text, file_search_field_wrap, file_search_input, file_search_match_btn,
+    file_header_controls_row, file_kind_badge_pill, file_kind_badge_text, file_link_action_btn, file_link_action_text,
+    file_link_info, file_link_meta_text, file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn,
+    file_search_box, file_search_error_text, file_search_field_wrap, file_search_input, file_search_match_btn,
     file_search_match_line_badge, file_search_match_row, file_search_match_snippet, file_search_placeholder,
     file_search_regex_btn, file_search_regex_label, files_body_scroll, files_drawer_pane, files_links_list,
     files_links_section, files_sticky_header, git_action_btn, git_action_btn_text, git_remote_target_text,
@@ -467,6 +467,11 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                                 fit: PictureFit::Contain,
                             }
                             Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.label }
+                            Column {
+                                show: entry.show_kind_badge,
+                                style: file_kind_badge_pill(self.theme),
+                                Text { style: file_kind_badge_text(self.theme), text: entry.kind_badge_label }
+                            }
                         }
                     }
                 }

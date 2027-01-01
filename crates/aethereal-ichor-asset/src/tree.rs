@@ -1,7 +1,7 @@
 //! Bundles kept in Bloomery trees, and found across the branches a tree links (ADR-0068).
 
 use crate::bundle::read_manifest;
-use crate::{AssetError, AssetKind, AssetManifest, AssetSource, MANIFEST_FILE, RigFamily, encode_manifest_json};
+use crate::{AssetError, AssetKind, AssetManifest, AssetSource, MANIFEST_FILE, RigFamily, encode_manifest};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_tree::{BlobRead, BlobWrite, Name, Node, Tree, TreePath, TreeRead, TreeWrite, lookup, write};
 use aethereal_data::{Str, text};
@@ -13,26 +13,47 @@ use core::fmt::Display;
 /// either is synced, though no tree can hold itself.
 const MOST_DEPTH: usize = 64;
 
+/// Where a bundle sits inside a tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum BundleRoot {
+    #[default]
+    Root,
+    Directory(TreePath),
+}
+
+impl BundleRoot {
+    fn from_option(path: Option<TreePath>) -> Self {
+        path.map_or(Self::Root, Self::Directory)
+    }
+
+    fn as_path(&self) -> Option<&TreePath> {
+        match self {
+            Self::Root => None,
+            Self::Directory(path) => Some(path),
+        }
+    }
+}
+
 /// The files of a bundle in a tree, read through whatever branches lie on the way to it.
 #[derive(Debug)]
 pub struct TreeAssetSource<'store, S> {
     store: &'store S,
     root: Ref<Tree>,
-    bundle: Option<TreePath>,
+    bundle: BundleRoot,
 }
 
 impl<'store, S> TreeAssetSource<'store, S> {
     /// The bundle in the directory `bundle` of the tree `root`, or in the root itself for none, as
     /// [`DiscoveredAsset::bundle`] says it.
     #[must_use]
-    pub const fn new(store: &'store S, root: Ref<Tree>, bundle: Option<TreePath>) -> Self {
-        Self { store, root, bundle }
+    pub fn new(store: &'store S, root: Ref<Tree>, bundle: Option<TreePath>) -> Self {
+        Self { store, root, bundle: BundleRoot::from_option(bundle) }
     }
 }
 
 impl<S: TreeRead<Error: Display> + BlobRead<Error: Display>> AssetSource for TreeAssetSource<'_, S> {
     fn read(&self, file_name: &str) -> Result<Option<Vec<u8>>, AssetError> {
-        let path = within(self.bundle.as_ref(), file_name)?;
+        let path = within(self.bundle.as_path(), file_name)?;
         let Some(node) = lookup(self.store, self.root, &path).map_err(failed)? else {
             return Ok(None);
         };
@@ -74,42 +95,81 @@ impl DiscoveredAsset {
     }
 }
 
+/// Filter over [`AssetKind`] in an [`AssetQuery`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AssetKindFilter {
+    /// Match assets of any kind.
+    #[default]
+    Any,
+    /// Match only assets of this kind.
+    Only(AssetKind),
+}
+
+/// Filter over tags in an [`AssetQuery`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TagFilter {
+    /// Match assets regardless of tags.
+    #[default]
+    Any,
+    /// Match only assets carrying this tag.
+    Has(Str),
+}
+
+/// Filter over [`RigFamily`] in an [`AssetQuery`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RigFamilyFilter {
+    /// Match assets regardless of rig family.
+    #[default]
+    Any,
+    /// Match only assets bound to this rig family.
+    Only(RigFamily),
+}
+
 /// Which assets are looked for: those of which all that is asked is so. The default asks nothing, and is every asset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AssetQuery {
     /// What it is to be.
-    pub kind: Option<AssetKind>,
+    pub kind: AssetKindFilter,
     /// A tag it is to have.
-    pub tag: Option<Str>,
+    pub tag: TagFilter,
     /// The family it is to be of.
-    pub rig_family: Option<RigFamily>,
+    pub rig_family: RigFamilyFilter,
 }
 
 impl AssetQuery {
     /// This query, of assets that are a `kind`.
     #[must_use]
     pub fn of_kind(self, kind: AssetKind) -> Self {
-        Self { kind: Some(kind), ..self }
+        Self { kind: AssetKindFilter::Only(kind), ..self }
     }
 
     /// This query, of assets that have `tag`.
     #[must_use]
     pub fn tagged(self, tag: Str) -> Self {
-        Self { tag: Some(tag), ..self }
+        Self { tag: TagFilter::Has(tag), ..self }
     }
 
     /// This query, of assets of `family`.
     #[must_use]
     pub fn of_family(self, family: RigFamily) -> Self {
-        Self { rig_family: Some(family), ..self }
+        Self { rig_family: RigFamilyFilter::Only(family), ..self }
     }
 
     /// Whether the asset that `manifest` tells of is looked for.
     #[must_use]
     pub fn matches(&self, manifest: &AssetManifest) -> bool {
-        let is_kind = self.kind.is_none_or(|kind| kind == manifest.kind);
-        let is_tagged = self.tag.as_ref().is_none_or(|tag| manifest.tags.contains(tag));
-        let is_related = self.rig_family.is_none() || self.rig_family == manifest.rig_family;
+        let is_kind = match self.kind {
+            AssetKindFilter::Any => true,
+            AssetKindFilter::Only(kind) => kind == manifest.kind,
+        };
+        let is_tagged = match &self.tag {
+            TagFilter::Any => true,
+            TagFilter::Has(tag) => manifest.tags.contains(tag),
+        };
+        let is_related = match &self.rig_family {
+            RigFamilyFilter::Any => true,
+            RigFamilyFilter::Only(family) => manifest.rig_family.family() == Some(family),
+        };
 
         is_kind && is_tagged && is_related
     }
@@ -118,7 +178,7 @@ impl AssetQuery {
 /// A directory that a search is in.
 struct Searched {
     tree: Ref<Tree>,
-    path: Option<TreePath>,
+    path: BundleRoot,
     via_link: bool,
     /// What of it is still to be looked at.
     entries: IntoIter<Name, Node>,
@@ -128,7 +188,7 @@ impl Searched {
     fn open<S: TreeRead<Error: Display>>(
         store: &S,
         tree: Ref<Tree>,
-        path: Option<TreePath>,
+        path: BundleRoot,
         via_link: bool,
     ) -> Result<Self, AssetError> {
         let entries = store.read_tree(tree).map_err(failed)?.entries.into_iter();
@@ -150,7 +210,7 @@ pub fn discover_assets<S: TreeRead<Error: Display> + BlobRead<Error: Display>>(
 ) -> Result<Vec<DiscoveredAsset>, AssetError> {
     let mut found = Vec::new();
     // The directories from the root down to the one that is looked through.
-    let mut searched = Vec::from([Searched::open(store, root, None, false)?]);
+    let mut searched = Vec::from([Searched::open(store, root, BundleRoot::Root, false)?]);
 
     while let Some(directory) = searched.last_mut() {
         let Some((name, node)) = directory.entries.next() else {
@@ -159,8 +219,8 @@ pub fn discover_assets<S: TreeRead<Error: Display> + BlobRead<Error: Display>>(
         };
 
         let path = match &directory.path {
-            Some(path) => path.join(&name).map_err(failed)?,
-            None => TreePath::from_name(name.clone()),
+            BundleRoot::Directory(path) => path.join(&name).map_err(failed)?,
+            BundleRoot::Root => TreePath::from_name(name.clone()),
         };
         let via_link = directory.via_link || node.link().is_some();
 
@@ -171,7 +231,7 @@ pub fn discover_assets<S: TreeRead<Error: Display> + BlobRead<Error: Display>>(
                 return Err(AssetError::Nested.at(&text!("{path}")));
             }
 
-            searched.push(Searched::open(store, tree, Some(path), via_link)?);
+            searched.push(Searched::open(store, tree, BundleRoot::Directory(path), via_link)?);
             continue;
         }
 
@@ -214,8 +274,8 @@ pub fn write_bundle<S>(
 where
     S: TreeWrite + TreeRead<Error: Display> + BlobWrite + BlobRead<Error: Display>,
 {
-    let json = encode_manifest_json(manifest)?;
-    let mut root = write_file(store, root, &within(bundle, MANIFEST_FILE)?, json.as_bytes().to_vec())?;
+    let manifest_bytes = encode_manifest(manifest)?;
+    let mut root = write_file(store, root, &within(bundle, MANIFEST_FILE)?, manifest_bytes)?;
     for BundleFile { name, bytes } in files {
         root = write_file(store, root, &within(bundle, name)?, bytes.clone())?;
     }
@@ -243,10 +303,10 @@ where
 mod tests {
     use super::*;
     use crate::samples::{Bundle, character_bundle, character_manifest, detail, form, materials, sculpt, spec};
-    use crate::{AssetId, AssetSlots, MOST_SLOT_BYTES, decode_slot, encode_slot, load_character};
+    use crate::{AssetId, AssetSlots, MOST_SLOT_BYTES, RigBinding, SlotFile, decode_slot, encode_slot, load_character};
     use aethereal_bloomery_journal::Symbol;
     use aethereal_bloomery_tree::{BranchLink, LinkTarget, MemoryStore, put_link};
-    use aethereal_data::{Budget, Digest, from_bytes};
+    use aethereal_data::{Budget, Digest, EnvelopeError, FrameError, from_bytes};
     use aethereal_ichor_render::Likeness;
     use aethereal_ichor_rig::{Intent, Rig, RigSpec};
     use aethereal_ichor_sdf::{Form, RigidPose};
@@ -274,8 +334,8 @@ mod tests {
             name: text!("Walk"),
             kind: AssetKind::Motion,
             tags: vec![text!("calm")],
-            rig_family: Some(RigFamily::Humanoid),
-            slots: AssetSlots { motion: Some(text!("walk.bin")), ..AssetSlots::default() },
+            rig_family: RigBinding::Family(RigFamily::Humanoid),
+            slots: AssetSlots { motion: SlotFile::File(text!("walk.bin")), ..AssetSlots::default() },
         };
 
         Ok((manifest, vec![(text!("walk.bin"), encode_slot(&walk())?)]))
@@ -311,7 +371,7 @@ mod tests {
         let motions = branch(store, Some(&path("gaits/walk")), motion_bundle()?)?;
         let prop = AssetManifest {
             kind: AssetKind::Prop,
-            rig_family: None,
+            rig_family: RigBinding::Unrigged,
             slots: AssetSlots::default(),
             ..character_manifest()
         };
@@ -329,9 +389,9 @@ mod tests {
     fn a_world_finds_its_own_assets_and_those_of_the_branches_it_links() -> Result<(), AssetError> {
         // Catches a search that stops at a link or forgets having crossed one a directory further down, one that passes
         // over a bundle at a branch's root, and a condition of a query that is not asked.
-        const BALL: (&str, bool) = ("cast/ball/ichor.asset.json", true);
-        const WALK: (&str, bool) = ("motions/gaits/walk/ichor.asset.json", true);
-        const PROP: (&str, bool) = ("props/ball/ichor.asset.json", false);
+        const BALL: (&str, bool) = ("cast/ball/ichor.asset.bin", true);
+        const WALK: (&str, bool) = ("motions/gaits/walk/ichor.asset.bin", true);
+        const PROP: (&str, bool) = ("props/ball/ichor.asset.bin", false);
         let mut store = MemoryStore::new();
         let world = world(&mut store)?;
 
@@ -461,9 +521,13 @@ mod tests {
         // Catches a broken manifest passed over, whose asset is then gone with nobody told.
         let mut store = MemoryStore::new();
         let world = world(&mut store)?;
-        let broken = write_file(&mut store, world, &path("props/ball/ichor.asset.json"), b"\xff".to_vec())?;
+        let broken = write_file(&mut store, world, &path("props/ball/ichor.asset.bin"), b"\xff".to_vec())?;
         let refused = discover_assets(&store, broken, &AssetQuery::default());
-        assert_eq!(refused, Err(AssetError::ManifestText.at(&text!("props/ball/ichor.asset.json"))));
+        assert_eq!(
+            refused,
+            Err(AssetError::Slot(EnvelopeError::Outer(FrameError::Truncated { length: 1 }))
+                .at(&text!("props/ball/ichor.asset.bin")))
+        );
 
         Ok(())
     }

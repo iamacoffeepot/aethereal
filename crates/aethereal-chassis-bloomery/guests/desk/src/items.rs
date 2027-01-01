@@ -5,7 +5,7 @@ use aethereal_bloomery_desk_ui::code::CodeLineItem;
 use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{AgentId, StageId, StageState, StageTabId};
+use aethereal_bloomery_stage::{AgentId, BinaryKindBadge, StageId, StageState, StageTabId};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{PickPin, PinSource, PinTarget, PinViewer, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
@@ -186,6 +186,9 @@ pub struct FileTreeRow {
     pub active: bool,
     pub icon: SvgSource,
     pub icon_colour: Colour,
+    pub kind_badge: BinaryKindBadge,
+    pub kind_badge_label: Str,
+    pub show_kind_badge: bool,
 }
 
 /// View projection for one grouped file header or clickable match row inside the Files `Search` mode.

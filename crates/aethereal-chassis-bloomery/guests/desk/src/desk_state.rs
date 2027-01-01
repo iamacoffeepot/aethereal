@@ -4,7 +4,7 @@ use crate::canvas::{DockAnchor, Stroke};
 use crate::items::{EffortLevel, RecordedSequence};
 use crate::pins::HeldPin;
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_stage::{AgentId, ProjectId, StageId, StageRect, StageTabId};
+use aethereal_bloomery_stage::{AgentId, BinaryKindBadge, ProjectId, StageId, StageRect, StageTabId};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
@@ -733,6 +733,8 @@ pub struct OpenFileTab {
     pub total_lines: usize,
     pub remaining_lines: Vec<Str>,
     pub markdown_rendered: bool,
+    pub rendered_as_json: bool,
+    pub binary_kind: BinaryKindBadge,
     pub active_line: Option<u32>,
     pub diff_mode: OpenFileDiffMode,
 }
@@ -846,6 +848,8 @@ impl ProjectOpenFiles {
             total_lines,
             remaining_lines: Vec::new(),
             markdown_rendered,
+            rendered_as_json: false,
+            binary_kind: BinaryKindBadge::None,
             active_line,
             diff_mode,
         });

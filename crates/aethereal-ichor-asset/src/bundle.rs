@@ -1,8 +1,8 @@
 //! Reading a bundle, wherever its files are kept.
 
 use crate::{
-    AssetError, AssetKind, AssetManifest, CharacterSlot, MANIFEST_FILE, MOST_SLOT_BYTES, Materials,
-    decode_manifest_json, decode_slot,
+    AssetError, AssetKind, AssetManifest, CharacterSlot, MANIFEST_FILE, MOST_SLOT_BYTES, Materials, decode_manifest,
+    decode_slot,
 };
 use aethereal_actor::{Bytes, Refused};
 use aethereal_data::{
@@ -14,7 +14,6 @@ use aethereal_ichor_render::{Character, Likeness};
 use aethereal_ichor_rig::RigSpec;
 use aethereal_ichor_sdf::Form;
 use alloc::vec::Vec;
-use core::str::from_utf8;
 
 /// Where the files of one bundle are kept.
 pub trait AssetSource {
@@ -39,11 +38,13 @@ pub fn load_manifest(source: &dyn AssetSource) -> Result<AssetManifest, AssetErr
     read_manifest(&bytes)
 }
 
-/// The manifest whose file is `bytes`.
+/// The manifest whose binary `Envelope` file is `bytes`.
+///
+/// # Errors
+///
+/// [`AssetError::Slot`] or [`AssetError::UnknownManifestKind`] when `bytes` is not a valid Ichor manifest envelope.
 pub fn read_manifest(bytes: &[u8]) -> Result<AssetManifest, AssetError> {
-    let json = from_utf8(bytes).map_err(|_| AssetError::ManifestText)?;
-
-    decode_manifest_json(json)
+    decode_manifest(bytes)
 }
 
 /// The character of the bundle in `source`, its form to be cut as finely as `detail` says.
@@ -66,12 +67,12 @@ pub fn load_character(
         return Err(AssetError::WrongKind { wanted: AssetKind::Character, given: kind });
     }
 
-    let form = needed(source, slots.form.as_ref(), CharacterSlot::Form, |file| document::<Form>(&file))?;
-    let rig = needed(source, slots.rig.as_ref(), CharacterSlot::Rig, |file| document::<RigSpec>(&file))?;
+    let form = needed(source, slots.form.as_str(), CharacterSlot::Form, |file| document::<Form>(&file))?;
+    let rig = needed(source, slots.rig.as_str(), CharacterSlot::Rig, |file| document::<RigSpec>(&file))?;
     let likeness: Likeness =
-        needed(source, slots.likeness.as_ref(), CharacterSlot::Likeness, |file| decode_slot(&file, MOST_SLOT_BYTES))?;
+        needed(source, slots.likeness.as_str(), CharacterSlot::Likeness, |file| decode_slot(&file, MOST_SLOT_BYTES))?;
     let Materials(materials) =
-        needed(source, slots.materials.as_ref(), CharacterSlot::Materials, |file| decode_slot(&file, MOST_SLOT_BYTES))?;
+        needed(source, slots.materials.as_str(), CharacterSlot::Materials, |file| decode_slot(&file, MOST_SLOT_BYTES))?;
     let sculpts: Vec<Vec<u8>> =
         slots.sculpts.iter().map(|file| read_file(source, file, sculpt)).collect::<Result<_, _>>()?;
 
@@ -136,7 +137,7 @@ fn sculpt(file: Vec<u8>) -> Result<Vec<u8>, AssetError> {
 mod tests {
     use super::*;
     use crate::samples::{Kept, character_bundle, detail, spec};
-    use crate::{encode_manifest_json, encode_slot};
+    use crate::{SlotFile, encode_manifest, encode_slot};
     use aethereal_data::{EnvelopeError, FrameError, text};
     use aethereal_ichor_mesh::SculptRefused;
 
@@ -182,12 +183,12 @@ mod tests {
         // Catches a motion entered on a stage, and a slot that is left out taken for one that is empty by choice.
         let (mut manifest, files) = character_bundle()?;
         let mut kept = Kept::of(&(manifest.clone(), files))?;
-        manifest.slots.likeness = None;
-        kept.files.insert(Str::from_static(MANIFEST_FILE), encode_manifest_json(&manifest)?.as_bytes().to_vec());
+        manifest.slots.likeness = SlotFile::Empty;
+        kept.files.insert(Str::from_static(MANIFEST_FILE), encode_manifest(&manifest)?);
         assert_eq!(refused(&kept), Some(AssetError::EmptySlot(CharacterSlot::Likeness)));
 
         manifest.kind = AssetKind::Motion;
-        kept.files.insert(Str::from_static(MANIFEST_FILE), encode_manifest_json(&manifest)?.as_bytes().to_vec());
+        kept.files.insert(Str::from_static(MANIFEST_FILE), encode_manifest(&manifest)?);
         let wrong = AssetError::WrongKind { wanted: AssetKind::Character, given: AssetKind::Motion };
         assert_eq!(refused(&kept), Some(wrong));
 

@@ -7,12 +7,12 @@ use crate::items::{DeployedStageMenuItem, OpenStageTabItem};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{HeadRef, StageId};
 use aethereal_bloomery_stage::{
-    BuiltinViewer, OpenStageTab, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbeActiveViewerPin, ProbePinReply,
-    ResolvedFileViewer, StageBus, StageBusCommand, StageTabId, StageViewerAction, ViewerCandidate, ViewerDefaultScope,
-    ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
+    BinaryKindBadge, BuiltinViewer, OpenStageTab, PROBE_PIN_DEADLINE_MILLIS, PaneId, ProbeActiveViewerPin,
+    ProbePinReply, ResolvedFileViewer, StageBus, StageBusCommand, StageInputKind, StageManifest, StageTabId,
+    StageViewerAction, ViewerCandidate, ViewerDefaultScope, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
 };
 use aethereal_bloomery_tree::TreePath;
-use aethereal_data::{KindName, Plain, Str, text};
+use aethereal_data::{KindKey, KindName, Plain, Str, text};
 use aethereal_math::Vec2;
 use core::time::Duration;
 
@@ -69,8 +69,31 @@ pub struct HexDumpLineItem {
 /// Formats one typed [`ViewerMatcher`] for Settings and dropdown descriptions.
 #[must_use]
 pub fn format_viewer_matcher(matcher: &ViewerMatcher) -> Str {
+    format_viewer_matcher_with_kinds(matcher, &[], &[])
+}
+
+/// Formats one typed [`ViewerMatcher`], resolving [`ViewerMatcher::Kind`] to its human-readable [`KindName`] when
+/// present in `stages` or `known_kinds`.
+#[must_use]
+pub fn format_viewer_matcher_with_kinds(
+    matcher: &ViewerMatcher,
+    stages: &[StageManifest],
+    known_kinds: &[KindName],
+) -> Str {
     match matcher {
         ViewerMatcher::Kind(key) => {
+            for stage in stages {
+                if let StageInputKind::BlobKind(name) = &stage.input {
+                    if KindKey::name(name) == *key {
+                        return Str::copy_str(name.as_str());
+                    }
+                }
+            }
+            for name in known_kinds {
+                if KindKey::name(name) == *key {
+                    return Str::copy_str(name.as_str());
+                }
+            }
             let b = key.plain_bytes();
             text!(
                 "Kind ({:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x})",
@@ -84,7 +107,6 @@ pub fn format_viewer_matcher(matcher: &ViewerMatcher) -> Str {
                 b[7]
             )
         }
-        ViewerMatcher::AssetBundle(bundle) => text!("Bundle: {}", bundle.as_str()),
         ViewerMatcher::Extension(ext) => text!("*.{}", ext.as_str()),
     }
 }
@@ -463,10 +485,54 @@ impl Desk {
         text!("{}", self.stage_hub.viewer.registered.len())
     }
 
+    /// Binary kind badge resolved for the active open file tab (from its decoded blob header or cached tree probe).
+    #[must_use]
+    pub fn active_file_binary_kind(&self) -> BinaryKindBadge {
+        let Some(tab) = self.active_open_file_tab() else {
+            return BinaryKindBadge::None;
+        };
+        if tab.binary_kind.is_present() {
+            return tab.binary_kind.clone();
+        }
+        if let Some(resolved) = self.active_resolved_file_viewer() {
+            for matcher in &resolved.detected_matchers {
+                if let ViewerMatcher::Kind(key) = matcher {
+                    for stage in &self.stage_hub.viewer.stages {
+                        if let StageInputKind::BlobKind(name) = &stage.input {
+                            if KindKey::name(name) == *key {
+                                return BinaryKindBadge::Named(name.clone());
+                            }
+                        }
+                    }
+                    for name in &self.stage_hub.viewer.known_kinds {
+                        if KindKey::name(name) == *key {
+                            return BinaryKindBadge::Named(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        BinaryKindBadge::None
+    }
+
+    /// Whether the active open file tab has a binary kind badge to show in `file_stage_header`.
+    #[must_use]
+    pub fn show_active_file_binary_kind(&self) -> bool {
+        self.active_file_binary_kind().is_present()
+    }
+
+    /// Human-readable binary kind badge text for `file_stage_header`.
+    #[must_use]
+    pub fn active_file_binary_kind_label(&self) -> Str {
+        self.active_file_binary_kind().label().map_or_else(Str::empty, Str::copy_str)
+    }
+
     /// Projected configured defaults table rows for `Settings -> File Viewers`.
     #[must_use]
     pub fn viewer_default_rows(&self) -> Vec<ViewerDefaultRowItem> {
         let specs = &self.stage_hub.viewer.registered;
+        let stages = &self.stage_hub.viewer.stages;
+        let known_kinds = &self.stage_hub.viewer.known_kinds;
         self.stage_hub
             .viewer
             .defaults
@@ -475,7 +541,7 @@ impl Desk {
             .map(|(index, entry)| ViewerDefaultRowItem {
                 id: u64::try_from(index).unwrap_or(u64::MAX),
                 scope_label: format_viewer_scope(entry.scope),
-                matcher_label: format_viewer_matcher(&entry.matcher),
+                matcher_label: format_viewer_matcher_with_kinds(&entry.matcher, stages, known_kinds),
                 viewer_label: format_viewer_kind(&entry.viewer, specs),
             })
             .collect()
@@ -484,6 +550,8 @@ impl Desk {
     /// Projected registered actor viewers for `Settings -> File Viewers`.
     #[must_use]
     pub fn registered_viewer_rows(&self) -> Vec<RegisteredViewerRowItem> {
+        let stages = &self.stage_hub.viewer.stages;
+        let known_kinds = &self.stage_hub.viewer.known_kinds;
         self.stage_hub
             .viewer
             .registered
@@ -494,8 +562,13 @@ impl Desk {
                     ViewerOrigin::Studio => Str::from_static("Studio"),
                     ViewerOrigin::Project(project) => text!("Project #{}", project.number()),
                 };
-                let matchers_joined: Vec<String> =
-                    spec.matchers.iter().map(|matcher| String::from(format_viewer_matcher(matcher).as_str())).collect();
+                let matchers_joined: Vec<String> = spec
+                    .matchers
+                    .iter()
+                    .map(|matcher| {
+                        String::from(format_viewer_matcher_with_kinds(matcher, stages, known_kinds).as_str())
+                    })
+                    .collect();
                 let probe_pin_label = if spec.supports_probe_pin {
                     Str::from_static("Semantic :pin_N:")
                 } else {

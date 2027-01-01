@@ -21,7 +21,7 @@ aethereal_ui::subview! { SettingsViewersPane for Desk, ui,
             }
             Text {
                 style: settings_helper_text(self.theme),
-                "Actor-routed viewers for typed blobs, asset.json bundles, and file extensions. Per-file choices override project defaults, which override Studio defaults."
+                "Actor-routed viewers for typed binary kinds and file extensions. Per-file choices override project defaults, which override Studio defaults."
             }
         }
         Column {

@@ -952,8 +952,12 @@ impl Desk {
             }
         }
         let prev_active_stage_tab = self.stage_hub.viewer.active_stage_tab;
+        let prev_viewer_revision = self.stage_hub.viewer.revision;
         self.apply_project_roster(&snapshot.project_roster);
         self.stage_hub = snapshot;
+        if self.stage_hub.viewer.revision != prev_viewer_revision {
+            self.refresh_file_tree_cache();
+        }
         self.reconcile_playable_app_tabs(prev_stage, turn)?;
         self.reconcile_standalone_stage_tabs(prev_active_stage_tab, turn)?;
         let next_git_pull = self.active_git_remote().filter(|remote| {

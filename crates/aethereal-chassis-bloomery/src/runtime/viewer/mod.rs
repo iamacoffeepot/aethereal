@@ -2,9 +2,8 @@
 //! [`ViewerPrefsStore`], and bounded target inspection (Bloomery ADR-0004).
 //!
 //! [`ViewerBridge`] subscribes to [`StageBus`], `Screens`, and [`Journal`], and reads what it opens from [`Files`]:
-//! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or the whole of
-//!   a bundle's `ichor.asset.json` / `asset.json`, or, where no file is, a directory's descriptor found by a
-//!   [`ListEntries`].
+//! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or,
+//!   where no file is, a directory's binary `ichor.asset.bin` manifest found by a [`ListEntries`].
 //! - Resolves opened files and asset bundles against the 4-tier OS-style default cascade.
 //! - Keeps one warm `Screens` `PinLayer::Board` viewer actor per [`ViewerSlotKey`] (`(pane, actor_kind)`), reusing
 //!   it via [`OpenTarget`] across files of the same type and unpinning it cleanly when the last open tab using that
@@ -22,10 +21,7 @@ pub mod registry;
 #[cfg(all(test, feature = "bundled"))]
 mod tests;
 
-pub use inspect::{
-    BUNDLE_DESCRIPTORS, DESCRIPTOR_READ_BYTES, InspectedTarget, MAX_ASSET_JSON_BYTES, UTF8_SNIFF_BYTES,
-    inspect_asset_json, inspect_blob_bytes, inspect_tree_bundle, inspected_bytes, is_bundle_descriptor,
-};
+pub use inspect::{InspectedTarget, UTF8_SNIFF_BYTES, inspect_blob_bytes, inspect_directory_manifest};
 pub use prefs::{
     FileViewerChoice, MAX_SAVED_STATE_ENTRIES, SavedViewerStateEntry, VIEWER_PREFS_FORMAT_VERSION, ViewerPrefsDocument,
     ViewerPrefsStore,
@@ -125,9 +121,9 @@ pub struct ScanningHeads;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.reading_target")]
 pub enum ReadingTarget {
-    /// Reading the path as a file: its first bytes, or the whole of a bundle's descriptor ([`inspected_bytes`]).
+    /// Reading the path as a file: its first [`UTF8_SNIFF_BYTES`] bytes.
     Prefix { job_id: u64 },
-    /// Reading the `asset.json` of the path, a bundle directory.
+    /// Reading the `ichor.asset.bin` manifest header of an opened bundle directory.
     Descriptor { job_id: u64 },
 }
 
@@ -649,8 +645,8 @@ impl<D: DefaultPins> ViewerBridge<D> {
         };
         let revision = self.state.head_moves.get(&branch).copied().unwrap_or(Seq::ZERO);
 
-        let bytes = inspected_bytes(&job.path);
-        let read = ReadRange { mount: mount.clone(), path: file_path.clone(), offset: 0, bytes };
+        let read =
+            ReadRange { mount: mount.clone(), path: file_path.clone(), offset: 0, bytes: UTF8_SNIFF_BYTES as u64 };
         let job_id = self.state.next_job_id;
         self.state.next_job_id = self.state.next_job_id.saturating_add(1);
         self.state.inspections.insert(job_id, Inspection { job, mount, path: file_path, revision });
@@ -960,7 +956,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         }
 
         let Some(manifest) =
-            self.state.deployed_stages.iter().find(|stage| stage.input == StageInputKind::BlobKind(input_key)).cloned()
+            self.state.deployed_stages.iter().find(|stage| stage.input.blob_kind_key() == Some(input_key)).cloned()
         else {
             return Ok(());
         };
@@ -1529,12 +1525,20 @@ impl<D: DefaultPins> ViewerBridge<D> {
             })
         });
 
+        let mut known_kinds: BTreeSet<KindName> = aethereal_ichor_asset::KNOWN_KIND_NAMES.iter().cloned().collect();
+        for stage in &self.state.deployed_stages {
+            if let StageInputKind::BlobKind(name) = &stage.input {
+                known_kinds.insert(name.clone());
+            }
+        }
+
         StageViewerSnapshot {
             revision: self.state.revision,
             stages: self.state.deployed_stages.clone(),
             open_stages,
             active_stage_tab,
             registered: self.state.registry.specs(),
+            known_kinds: known_kinds.into_iter().collect(),
             defaults: self.state.prefs.defaults().to_vec(),
             active_slot,
             active_target,
@@ -2078,11 +2082,12 @@ impl<D: DefaultPins> ViewerBridge<D> {
             }
             (ReadingTarget::Prefix { .. }, _) => self.finish_unresolved(inspection.job, turn),
             (ReadingTarget::Descriptor { .. }, answered) => {
+                let known_keys = self.state.registry.registered_kind_keys();
                 let descriptor = match &answered {
                     Answered::Yes(RangeRead::Read { bytes, .. }) => Some(turn.read(bytes)),
                     _ => None,
                 };
-                let inspected = inspect_tree_bundle(descriptor);
+                let inspected = inspect_directory_manifest(descriptor, &known_keys);
                 let (job, target) = inspection.found(ViewerTargetKind::Directory);
                 self.finish_inspect(job, inspected, Some(target), turn)
             }
@@ -2107,16 +2112,16 @@ impl<D: DefaultPins> ViewerBridge<D> {
             return self.finish_unresolved(inspection.job, turn);
         }
 
-        let descriptor = BUNDLE_DESCRIPTORS
-            .iter()
-            .filter_map(|name| FilePath::parse(format!("{}/{name}", inspection.path)).ok())
-            .find(|descriptor| entries.iter().any(|entry| entry.path == *descriptor));
-        let Some(descriptor) = descriptor else {
+        let manifest_path = FilePath::parse(format!("{}/{}", inspection.path, aethereal_ichor_asset::MANIFEST_FILE))
+            .ok()
+            .filter(|descriptor| entries.iter().any(|entry| entry.path == *descriptor));
+        let Some(descriptor) = manifest_path else {
+            let known_keys = self.state.registry.registered_kind_keys();
             let (job, target) = inspection.found(ViewerTargetKind::Directory);
-            return self.finish_inspect(job, inspect_tree_bundle(None), Some(target), turn);
+            return self.finish_inspect(job, inspect_directory_manifest(None, &known_keys), Some(target), turn);
         };
         let mount = inspection.mount.clone();
-        let read = ReadRange { mount, path: descriptor, offset: 0, bytes: DESCRIPTOR_READ_BYTES };
+        let read = ReadRange { mount, path: descriptor, offset: 0, bytes: UTF8_SNIFF_BYTES as u64 };
         self.state.inspections.insert(job_id, inspection);
         turn.to(path::<Files>(())).ask(&read, &ReadingTarget::Descriptor { job_id })?;
         Ok(())

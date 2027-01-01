@@ -1,4 +1,4 @@
-//! Interactive 3D Ichor Character bundle viewer stage (`AssetBundle("character")`, ADR-0009).
+//! Interactive 3D Ichor Character bundle viewer stage (`CharacterManifest`, ICDR-0009).
 
 use crate::state::{
     BakerLink, DEFAULT_BOUNDS, INITIAL_STAGE_SIZE, MemAssetSource, PREVIEW_DETAIL, PREVIEW_ENTITY, RenderStage,
@@ -7,12 +7,12 @@ use crate::state::{
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Bytes, Ended, Fault, Portability, Reply, Tick, Turn, Upgrades, actor, path, path_as,
 };
-use aethereal_bloomery_stage::{
-    AssetBundle, AssetBundleInput, OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetKind, stage,
-};
+use aethereal_bloomery_stage::{OpenTarget, PinContext, ProbePin, ProbePinReply, StageRect, ViewerTargetKind, stage};
 use aethereal_data::{Bound, FilePath, Plain, Str, text};
 use aethereal_files::{EntriesListed, FileRead, Files, ListEntries, Mount, ReadFile};
-use aethereal_ichor_asset::{AssetManifest, MANIFEST_FILE, decode_manifest_json, load_character};
+use aethereal_ichor_asset::{
+    AssetManifest, CharacterManifest, MANIFEST_FILE, RigBinding, decode_manifest, load_character,
+};
 use aethereal_ichor_mesh::{BakerDaemon, Baking};
 use aethereal_ichor_render::{
     BakerSource, Enter, Entered, Grounded, Look, Output, Replace, Replaced, SetBaker, Stage as IchorStage, StageConfig,
@@ -31,13 +31,6 @@ use aethereal_render::texture::TextureFormat;
 use aethereal_ui::prelude::*;
 use core::mem;
 use std::collections::BTreeMap;
-
-/// Typed bundle tag declaring `AssetBundle("character")` in `bloomery.stages`.
-pub struct CharacterBundle;
-
-impl AssetBundleInput for CharacterBundle {
-    const BUNDLE_KIND: &'static str = "character";
-}
 
 /// Where an opened bundle's files are in its mount.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -94,7 +87,7 @@ pub struct ListingBundle {
 #[kind(name = "bloomery.ichor.reading_bundle_file")]
 pub struct ReadingBundleFile {
     generation: u64,
-    /// The file's path within the bundle directory, such as `asset.json` or `skins/base.png`.
+    /// The file's path within the bundle directory, such as `ichor.asset.bin` or `form.bin`.
     name: Str,
 }
 
@@ -115,7 +108,7 @@ pub struct CharacterEnter {
     generation: u64,
 }
 
-/// Interactive 3D viewer for Ichor character bundles (`asset.json` with `"kind": "character"`).
+/// Interactive 3D viewer for Ichor character bundles (`ichor.asset.bin` holding a `CharacterManifest` `Envelope`).
 #[derive(Bound, Portability, Upgrades)]
 #[kind(name = "bloomery.ichor.character_viewer")]
 pub struct CharacterViewer {
@@ -197,7 +190,7 @@ impl CharacterViewer {
 
 #[aethereal_bloomery_stage::stage(
     label = "Character",
-    input = AssetBundle<CharacterBundle>,
+    input = CharacterManifest,
     probe_pin,
     bundle = false
 )]
@@ -498,12 +491,13 @@ impl CharacterViewer {
 impl CharacterViewer {
     /// Loads the character `files` hold, each by its path within the bundle, and enters it into the stage.
     fn load_bundle(&mut self, files: BTreeMap<Str, Vec<u8>>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(manifest_bytes) = files.get(MANIFEST_FILE).or_else(|| files.get("asset.json")) {
-            if let Ok(manifest_str) = core::str::from_utf8(manifest_bytes) {
-                if let Ok(AssetManifest { name, rig_family, .. }) = decode_manifest_json(manifest_str) {
-                    self.asset_name = name;
-                    self.rig_family = rig_family.map_or_else(Str::empty, |family| text!("{family:?}"));
-                }
+        if let Some(manifest_bytes) = files.get(MANIFEST_FILE) {
+            if let Ok(AssetManifest { name, rig_family, .. }) = decode_manifest(manifest_bytes) {
+                self.asset_name = name;
+                self.rig_family = match rig_family {
+                    RigBinding::Unrigged => Str::empty(),
+                    RigBinding::Family(family) => text!("{family:?}"),
+                };
             }
         }
 

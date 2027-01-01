@@ -364,6 +364,30 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
     }
+    /// Quiet right-aligned binary kind badge pill (e.g. `ichor.asset.character_manifest`) on a File Tree row or File
+    /// Stage header.
+    pub file_kind_badge_pill(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        height: Length::Pixels(18.0),
+        max_width: Length::Pixels(168.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(5.0, 5.0, 0.0, 0.0),
+        radius: 4.0,
+        background: palette.drawer_card_bg,
+        border: Border { width: 1.0, colour: palette.drawer_card_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.5,
+    }
+    /// Monospace label inside [`file_kind_badge_pill`].
+    pub file_kind_badge_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: chrome(theme).ink_secondary,
+        min_width: Length::Pixels(0.0),
+        shrink: 1.0,
+        text_flow: Flow::Ellipsis,
+    }
     /// Quiet cross-branch links section displayed above the file tree when a branch mounts links.
     pub files_links_section {
         width: Length::Share(1.0),

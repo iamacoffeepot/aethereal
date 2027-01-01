@@ -2,8 +2,8 @@
 //!
 //! No numeric priority heuristics:
 //! 1. Per-file choice (`(stage, path)`)
-//! 2. Per-project default (`(Project(id), matcher)` in specificity order `Kind -> AssetBundle -> Extension`)
-//! 3. Studio global default (`(Studio, matcher)` in specificity order `Kind -> AssetBundle -> Extension`)
+//! 2. Per-project default (`(Project(id), matcher)` in specificity order `Kind -> Extension`)
+//! 3. Studio global default (`(Studio, matcher)` in specificity order `Kind -> Extension`)
 //! 4. First matching registered actor viewer (most specific matcher first, registration order tie-break), or built-in
 //!    `Text` / `Hex` fallback.
 
