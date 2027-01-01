@@ -2557,7 +2557,7 @@ fn remote_user_stage_markup_enrichment_resolves_remote_guest_crate_rather_than_d
         "Restyle this button\n\n",
         "[Viewport markup] (logical pixels of a 1280x800 viewport)\n",
         "- Element :bench_cta:\n",
-        "  actor: aether.ui.cork_board/bloomery.bench_button:3\n",
+        "  actor: aether.ui.screens/bloomery.bench_button:3\n",
         "  screen: bench_button:3 (bloomery.bench_button)\n",
         "  key: bench_cta\n",
         "  role: button · aether.render.interface\n",
@@ -2612,7 +2612,7 @@ fn desk_requested_remote_user_stage_pin_resolves_remote_guest_crate_rather_than_
                 screen: ScreenOf {
                     name: Some(text!("bench_button:3")),
                     kind: KindName::new("bloomery.bench_button"),
-                    actor: ActorPath::new("aether.ui.cork_board/bloomery.bench_button:3"),
+                    actor: ActorPath::new("aether.ui.screens/bloomery.bench_button:3"),
                 },
                 key: text!("bench_cta"),
                 role: text!("button · aether.render.interface"),

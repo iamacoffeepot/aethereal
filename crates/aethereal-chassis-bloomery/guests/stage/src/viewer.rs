@@ -1,7 +1,7 @@
 //! Actor-routed typed file viewer protocol, matcher newtypes, warm slot keys, and `StageBus` bridge types
 //! (Bloomery ADR-0004).
 //!
-//! Viewers are ordinary `wasm32` `Screen` actors pinned on `CorkBoard` (`PinLayer::Board`) bounded to Desk's center
+//! Viewers are ordinary `wasm32` `Screen` actors pinned on `Screens` (`PinLayer::Board`) bounded to Desk's center
 //! viewport rectangle beneath the `Top`-layer Markup Canvas. This module holds only `#[no_std]`-compatible plain
 //! protocol types so both `aethereal-chassis-bloomery` (host `ViewerBridge`) and guest crates (`Desk` and third-party
 //! viewer actors packed over `aethereal-bloomery-sabi-base`) share one exact contract.
@@ -164,7 +164,7 @@ impl PaneId {
 /// Unique host-allocated identifier for one open actor-backed tab (either a file-backed viewer tab or a standalone
 /// Stage tab; Bloomery ADR-0003).
 ///
-/// Every open tab owns its own `CorkBoard` actor instance under [`Self::pin_name`], never sharing or sharding state
+/// Every open tab owns its own `Screens` actor instance under [`Self::pin_name`], never sharing or sharding state
 /// across multiple open tabs of the same stage kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
 #[kind(name = "bloomery.viewer.stage_tab_id")]
@@ -180,7 +180,7 @@ impl StageTabId {
         Self(self.0.saturating_add(1))
     }
 
-    /// Derives the deterministic, collision-free `CorkBoard` [`PinName`] for this tab's actor instance.
+    /// Derives the deterministic, collision-free `Screens` [`PinName`] for this tab's actor instance.
     #[must_use]
     pub fn pin_name(self) -> PinName {
         let raw = format!("stage-tab-{}", self.0);
@@ -191,7 +191,7 @@ impl StageTabId {
     }
 }
 
-/// Deterministic identity of one warm `CorkBoard` viewer actor slot (`(pane, actor_kind)`).
+/// Deterministic identity of one warm `Screens` viewer actor slot (`(pane, actor_kind)`).
 ///
 /// Switching between two open files of the same viewer type in the same pane reuses the warm actor via [`OpenTarget`]
 /// instead of tearing down and recreating GPU pipelines.
@@ -209,7 +209,7 @@ impl ViewerSlotKey {
         Self { pane, kind }
     }
 
-    /// Derives the deterministic, valid `CorkBoard` [`PinName`] (always 1..=64 bytes conforming to [`KeyName`]) for
+    /// Derives the deterministic, valid `Screens` [`PinName`] (always 1..=64 bytes conforming to [`KeyName`]) for
     /// this warm viewer slot.
     #[must_use]
     pub fn pin_name(&self) -> PinName {
@@ -283,7 +283,7 @@ impl ViewerKind {
         }
     }
 
-    /// Returns whether this viewer renders natively inside `Desk` without pinning a `CorkBoard` actor.
+    /// Returns whether this viewer renders natively inside `Desk` without pinning a `Screens` actor.
     #[must_use]
     pub const fn is_builtin(&self) -> bool {
         matches!(self, Self::Builtin(_))
@@ -451,7 +451,7 @@ pub struct ViewerActor;
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.subscribe_viewer")]
 pub struct SubscribeViewer {
-    /// The `CorkBoard` [`PinName`] passed to the viewer in `PinConfig::name`.
+    /// The `Screens` [`PinName`] passed to the viewer in `PinConfig::name`.
     pub pin_name: PinName,
 }
 
@@ -533,7 +533,7 @@ pub struct ResolvedFileViewer {
     pub fault_notice: Option<Str>,
 }
 
-/// Currently active `CorkBoard` viewer actor slot driving the center viewport (when [`ViewerKind::Actor`] is selected).
+/// Currently active `Screens` viewer actor slot driving the center viewport (when [`ViewerKind::Actor`] is selected).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.active_slot")]
 pub struct ViewerActiveSlot {
@@ -545,7 +545,7 @@ pub struct ViewerActiveSlot {
     pub supports_probe_pin: bool,
 }
 
-/// Classification of an open deployed Stage tab on `CorkBoard` (Bloomery ADR-0003, ADR-0006).
+/// Classification of an open deployed Stage tab on `Screens` (Bloomery ADR-0003, ADR-0006).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.stage_tab_kind")]
 pub enum StageTabKind {
@@ -558,7 +558,7 @@ pub enum StageTabKind {
     Inbox,
 }
 
-/// One open deployed Stage tab (`Pong`, `Particle Sandbox`, `Patch`, `Inbox`, etc.) backed by its own `CorkBoard`
+/// One open deployed Stage tab (`Pong`, `Particle Sandbox`, `Patch`, `Inbox`, etc.) backed by its own `Screens`
 /// actor instance (Bloomery ADR-0003, ADR-0006).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer.open_stage_tab")]
@@ -592,7 +592,7 @@ pub struct StageViewerSnapshot {
     pub revision: u64,
     /// Deployed stages decoded from `StageSet` (`ACTIVE_STAGES`) `bloomery.stages` custom sections (ADR-0009).
     pub stages: Vec<StageManifest>,
-    /// Open standalone Stage tabs, each backed by its own `CorkBoard` actor instance (ADR-0009).
+    /// Open standalone Stage tabs, each backed by its own `Screens` actor instance (ADR-0009).
     pub open_stages: Vec<OpenStageTab>,
     /// Active foreground standalone Stage tab in the primary pane, if any.
     pub active_stage_tab: Option<StageTabId>,
@@ -603,7 +603,7 @@ pub struct StageViewerSnapshot {
 }
 
 impl StageViewerSnapshot {
-    /// Returns the `CorkBoard` [`PinName`] of the currently visible actor (either the active standalone stage tab or
+    /// Returns the `Screens` [`PinName`] of the currently visible actor (either the active standalone stage tab or
     /// the active file viewer slot), if any.
     #[must_use]
     pub fn active_pin(&self) -> Option<&PinName> {

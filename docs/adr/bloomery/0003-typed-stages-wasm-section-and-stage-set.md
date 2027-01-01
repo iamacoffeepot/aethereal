@@ -54,8 +54,8 @@ pub struct StageSet {
 - **Deployed-only execution:** Live Bloomery tabs run deployed Stages from `StageSet` / `Library` heads (`engine/deployed`). Agents verify unmerged stage builds via `UiSandbox` (Bloomery ADR-0002) before sending a `Patch` to `Human`'s `Inbox`.
 
 ### 2.4 One Tab = One Stage Actor Instance
-Every open Stage tab owns its own `CorkBoard` pin (`PinName` per tab -> fresh `key = u64` actor instance under `CorkBoard`), whether `Input = ()` or typed/file-backed:
-- **Open tab:** `CorkBoard` pins a dedicated actor instance; file-backed stages receive `OpenTarget`, naming their target by mount and path (Bloomery ADR-0004), and again each time its branch moves.
+Every open Stage tab owns its own `Screens` pin (`PinName` per tab -> fresh `key = u64` actor instance under `Screens`), whether `Input = ()` or typed/file-backed:
+- **Open tab:** `Screens` pins a dedicated actor instance; file-backed stages receive `OpenTarget`, naming their target by mount and path (Bloomery ADR-0004), and again each time its branch moves.
 - **Switch tabs:** Backgrounded tabs receive `SetActive(false)` (zero simulation ticks and zero GPU draw passes while keeping live camera, playback, or game state intact in memory); foreground tabs receive `SetActive(true)`.
 - **Close tab:** `Unpin` tears down the actor and releases its textures cleanly.
 - **Shared heavy GPU resources:** Compiled `ShaderModule`s and pipelines are cached transparently inside `aethereal-render::Renderer` so multiple concurrent stage tabs share GPU compilation cost without sharding actor state.

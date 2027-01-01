@@ -1,4 +1,4 @@
-//! Consolidated CorkBoard management program (`manage_board`) offered to `Main` sessions (ADR-0059, ADR-0069).
+//! Consolidated Screens management program (`manage_board`) offered to `Main` sessions (ADR-0059, ADR-0069).
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
@@ -6,7 +6,7 @@ use aethereal_data::{KindName, Plain};
 use aethereal_tools::Done;
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen};
 
-/// Which CorkBoard operation `manage_board` performs.
+/// Which Screens operation `manage_board` performs.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.board.action")]
 pub enum BoardAction {
@@ -61,7 +61,7 @@ pub enum BoardOutput {
     Reordered(Done),
 }
 
-/// Consolidated CorkBoard management program (`manage_board`): lists, pins, unpins, or reorders live board screens.
+/// Consolidated Screens management program (`manage_board`): lists, pins, unpins, or reorders live board screens.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ManageBoardProgram;
 

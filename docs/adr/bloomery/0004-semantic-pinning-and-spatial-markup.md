@@ -17,7 +17,7 @@ To make spatial feedback precise across both runnable apps and file-backed stage
 ## 2. Decision
 
 ### 2.1 Composition & Layer Flow
-- `Desk` renders the 3-pane workbench chrome on `CorkBoard`'s `Overlay` layer with a transparent center cutout (`StageRect`) whenever an actor-backed `Stage` is active in the center tab strip.
+- `Desk` renders the 3-pane workbench chrome on `Screens`'s `Overlay` layer with a transparent center cutout (`StageRect`) whenever an actor-backed `Stage` is active in the center tab strip.
 - Each active `Stage` actor renders into `StageRect` on the `Board` layer underneath `Desk`'s markup overlay, so `Pen` / `Arrow` / `Box` strokes, `:pin_N:` markers, and `UI X-Ray` overlays composite uniformly over any stage (2D UI, 3D mesh, shader, or game) with zero per-stage markup code.
 - `BuiltinViewer::Text` and `BuiltinViewer::Hex` render directly inside `Desk` as always-available fallbacks for any file tab.
 

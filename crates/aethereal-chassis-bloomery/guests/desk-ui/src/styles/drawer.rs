@@ -6,7 +6,7 @@ use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
 
-/// Logical height of `file_stage_header` inside `FileStage` so `Desk::stage_well_rect_ui` insets `CorkBoard`'s
+/// Logical height of `file_stage_header` inside `FileStage` so `Desk::stage_well_rect_ui` insets `Screens`'s
 /// `Board` viewport directly beneath the header bar when an actor file viewer is active.
 pub const FILE_STAGE_HEADER_HEIGHT_PIXELS: f32 = 42.0;
 
@@ -436,7 +436,7 @@ aethereal_ui::style! {
         colour: if follow { chrome(theme).ink_secondary } else { chrome(theme).ink_muted },
         text_flow: Flow::Unbroken,
     }
-    /// Full-stage File Viewer header bar above the scrolled file content or live `CorkBoard` viewer viewport.
+    /// Full-stage File Viewer header bar above the scrolled file content or live `Screens` viewer viewport.
     pub file_stage_header(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         height: Length::Pixels(FILE_STAGE_HEADER_HEIGHT_PIXELS),

@@ -1,4 +1,4 @@
-//! A dynamic draw-list host for guest screens (ADR-0054, ADR-0056, ADR-0059): [`CorkBoard`] is a root actor on the
+//! A dynamic draw-list host for guest screens (ADR-0054, ADR-0056, ADR-0059): [`Screens`] is a root actor on the
 //! program's first window that spawns published guest screens by [`KindName`] under the [`Pinned`] protocol, passes
 //! each the full window [`Viewport`] via [`Area::WINDOW`] and [`Resize`], keeps them in layered draw order
 //! ([`PinLayer::Back`], [`PinLayer::Board`], [`PinLayer::Top`]), optionally publishes and pins bundled [`DefaultPins`]
@@ -7,7 +7,7 @@
 //! and each screen pinned, unpinned, reordered, or ended after.
 //!
 //! ```text
-//! CorkBoard<(Bg, Overlay)> begin ──> Library::Defaults ──> Defaulted::Taken ──> auto-pin defaults in their layers
+//! Screens<(Bg, Overlay)> begin ──> Library::Defaults ──> Defaulted::Taken ──> auto-pin defaults in their layers
 //! pin_screen <name> <kind> [--layer back|board|top] [--at <index>] ──> turn.spawn_named::<Pinned> ──> DrawList
 //! window Event::Resized ──> Resize { viewport } to every pinned screen
 //! unpin_screen <name>   ──> Unpin to screen, removed from DrawList
@@ -20,7 +20,7 @@ mod tests;
 mod tools;
 
 pub use defaults::{DefaultPins, DefaultSpec, Defaulting};
-pub use tools::{CorkBoardTools, CorkBoardToolsConfig};
+pub use tools::{ScreensTools, ScreensToolsConfig};
 
 use super::{
     BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,
@@ -50,28 +50,28 @@ use core::marker::PhantomData;
 use core::ops::Range;
 use std::collections::BTreeMap;
 
-/// What [`CorkBoard`] is configured with: the window it hosts screens on.
+/// What [`Screens`] is configured with: the window it hosts screens on.
 #[derive(Bound)]
-#[kind(name = "aether.ui.cork_board_config")]
-pub struct CorkBoardConfig {
+#[kind(name = "aether.ui.screens_config")]
+pub struct ScreensConfig {
     pub window: InitialWindow,
 }
 
-/// Context kept for offering [`CorkBoardTools`] to `Tools`.
+/// Context kept for offering [`ScreensTools`] to `Tools`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ui.cork_board_offering")]
+#[kind(name = "aether.ui.screens_offering")]
 pub struct Offering;
 
 /// Context kept while forwarding [`InspectScreen`] to a live pinned screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ui.cork_board_inspecting")]
+#[kind(name = "aether.ui.screens_inspecting")]
 pub struct BoardInspecting {
     call: u64,
 }
 
 /// Context kept while forwarding [`SandboxInput`] to a live pinned screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ui.cork_board_driving")]
+#[kind(name = "aether.ui.screens_driving")]
 pub struct BoardDriving {
     call: u64,
 }
@@ -104,19 +104,19 @@ pub enum BoardPinFilter {
     Only(Str),
 }
 
-/// Updates [`CorkBoard`] active `Board` pin filter.
+/// Updates [`Screens`] active `Board` pin filter.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.set_active_board_pin")]
 pub struct SetActiveBoardPin {
     pub filter: BoardPinFilter,
 }
 
-/// What [`CorkBoard`] tells each subscriber.
+/// What [`Screens`] tells each subscriber.
 type Hearing = (BoardEvent,);
 
-/// Where [`CorkBoard`]'s bundled defaults stand.
+/// Where [`Screens`]'s bundled defaults stand.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "aether.ui.cork_board_defaults")]
+#[kind(name = "aether.ui.screens_defaults")]
 enum DefaultsState {
     /// Being registered with `Library`, and pinned once it takes them.
     Loading,
@@ -126,7 +126,7 @@ enum DefaultsState {
     Failed(Str),
 }
 
-/// One live screen pinned on [`CorkBoard`].
+/// One live screen pinned on [`Screens`].
 #[derive(Debug, Bound)]
 struct Pin {
     name: PinName,
@@ -139,9 +139,9 @@ struct Pin {
     path: ActorPath,
 }
 
-/// Bootstraps [`CorkBoard`] on the program's first window.
-impl<H: Host, D: DefaultPins> Bootstrap<H> for CorkBoard<D> {
-    const SECTION: &'static str = "cork_board";
+/// Bootstraps [`Screens`] on the program's first window.
+impl<H: Host, D: DefaultPins> Bootstrap<H> for Screens<D> {
+    const SECTION: &'static str = "screens";
     type Settings = ();
     type Needs = (InitialWindows,);
     type Provides = ();
@@ -151,7 +151,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for CorkBoard<D> {
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, H, Self>,
     ) -> Result<(), Unbuilt> {
-        cx.begin(&(), CorkBoardConfig { window: windows.first() })?;
+        cx.begin(&(), ScreensConfig { window: windows.first() })?;
 
         Ok(())
     }
@@ -162,10 +162,10 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for CorkBoard<D> {
 ///
 /// The optional type parameter `D` (`()` by default) lists bundled [`DefaultPin`](crate::DefaultPin) guest screens that
 /// the board registers with `Library` via `Defaults` (so any override in `Code` wins) and pins automatically on
-/// startup: `.root::<CorkBoard<(Backdrop, Overlay)>>()`.
+/// startup: `.root::<Screens<(Backdrop, Overlay)>>()`.
 ///
-/// A program has one, as `CorkBoard<D>` shares one kind name whatever `D` is.
-pub struct CorkBoard<D = ()> {
+/// A program has one, as `Screens<D>` shares one kind name whatever `D` is.
+pub struct Screens<D = ()> {
     frame: Frame,
     viewport: Viewport,
     board_rect: Option<Rect2>,
@@ -180,9 +180,9 @@ pub struct CorkBoard<D = ()> {
     listed: PhantomData<fn() -> D>,
 }
 
-impl<D> Schema for CorkBoard<D> {
+impl<D> Schema for Screens<D> {
     const SHAPE: Shape = Shape::Struct {
-        name: "CorkBoard",
+        name: "Screens",
         fields: &[
             Field { name: "frame", shape: Frame::SHAPE },
             Field { name: "viewport", shape: Viewport::SHAPE },
@@ -200,11 +200,11 @@ impl<D> Schema for CorkBoard<D> {
 }
 
 /// Named as one, whatever its bundled default list.
-impl<D> Kind for CorkBoard<D> {
-    const NAME: KindName = KindName::new("aether.ui.cork_board");
+impl<D> Kind for Screens<D> {
+    const NAME: KindName = KindName::new("aether.ui.screens");
 }
 
-impl<D, B: Boundary> Encode<B> for CorkBoard<D>
+impl<D, B: Boundary> Encode<B> for Screens<D>
 where
     Frame: Encode<B>,
     Viewport: Encode<B>,
@@ -232,7 +232,7 @@ where
     }
 }
 
-impl<D, B: Boundary> Decode<B> for CorkBoard<D>
+impl<D, B: Boundary> Decode<B> for Screens<D>
 where
     Frame: Decode<B>,
     Viewport: Decode<B>,
@@ -263,7 +263,7 @@ where
     }
 }
 
-impl<D> CorkBoard<D> {
+impl<D> Screens<D> {
     /// The pinned screens in draw order, from bottom (`Back`) to top (`Top`).
     #[must_use]
     pub fn screens(&self) -> Vec<PinnedScreen> {
@@ -352,17 +352,17 @@ impl<D> CorkBoard<D> {
     }
 }
 
-#[actor(depends(Renderer, Tools, Library), spawns(Pinned, CorkBoardTools))]
-impl<D: DefaultPins> CorkBoard<D> {
-    /// Subscribes to the window, spawns and offers [`CorkBoardTools`], submits any bundled [`DefaultPins`] to
+#[actor(depends(Renderer, Tools, Library), spawns(Pinned, ScreensTools))]
+impl<D: DefaultPins> Screens<D> {
+    /// Subscribes to the window, spawns and offers [`ScreensTools`], submits any bundled [`DefaultPins`] to
     /// `Library`, and sends an empty initial draw list.
-    fn begin(config: CorkBoardConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    fn begin(config: ScreensConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(config.window.actor()).send(&window::Subscribe)?;
         let board = turn.me().protocol();
-        let Ok(worker) = turn.spawn::<CorkBoardTools>(&(), CorkBoardToolsConfig { board }) else {
-            return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(CorkBoardTools::NAME.as_str())))?);
+        let Ok(worker) = turn.spawn::<ScreensTools>(&(), ScreensToolsConfig { board }) else {
+            return Err(Fault::new(&Unlisted::Unspawned(Str::copy_str(ScreensTools::NAME.as_str())))?);
         };
-        let offer = Offer { tools: CorkBoardTools::tool_sheets(), worker: worker.protocol() };
+        let offer = Offer { tools: ScreensTools::tool_sheets(), worker: worker.protocol() };
         turn.to(path::<Tools>(())).ask(&offer, &Offering)?;
         let specs = D::specs();
         let defaults = if specs.is_empty() {
@@ -443,7 +443,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         self.send_draw_list(turn)
     }
 
-    /// Logs if `Tools` refused the offer of [`CorkBoardTools`].
+    /// Logs if `Tools` refused the offer of [`ScreensTools`].
     #[answer]
     #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
     #[allow(clippy::unused_self, reason = "handler takes &mut self")]
@@ -453,7 +453,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if answered != Answered::Yes(Offered::Yes) {
-            turn.log(Level::Error, format_args!("corkboard tools were not held: {answered:?}"));
+            turn.log(Level::Error, format_args!("Screens tools were not held: {answered:?}"));
         }
 
         Ok(())
@@ -471,7 +471,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         let specs = D::specs();
         let Answered::Yes(Defaulted::Taken { .. }) = answered else {
             let detail = describe_default_failure(&specs, &answered);
-            turn.log(Level::Error, format_args!("corkboard defaults were not taken by library: {answered:?}"));
+            turn.log(Level::Error, format_args!("Screens defaults were not taken by library: {answered:?}"));
             self.defaults = DefaultsState::Failed(detail);
             turn.to(&self.subscribers).send(&self.standing())?;
             return Ok(());
@@ -733,7 +733,7 @@ impl<D: DefaultPins> CorkBoard<D> {
     }
 }
 
-impl<D: DefaultPins> CorkBoard<D> {
+impl<D: DefaultPins> Screens<D> {
     /// Spawns a screen of `kind` under `name`, watches it, and inserts it into `layer` at `at` (or the top of `layer`
     /// when `at` is `None`). Caller sends the updated draw list.
     fn spawn_pin(
@@ -804,7 +804,7 @@ fn refusal_text(kind: &KindName, refused: &Refused) -> Str {
         Refused::NoHead => text!("no code is published for `{kind}`: publish its module first"),
         Refused::Unplaced => {
             text!(
-                "`{kind}` does not stand beneath `CorkBoard` keyed by `u64`: declare `#[actor(parent = Anywhere, key = u64, ...)]`"
+                "`{kind}` does not stand beneath `Screens` keyed by `u64`: declare `#[actor(parent = Anywhere, key = u64, ...)]`"
             )
         }
         Refused::Nonconforming => text!("`{kind}` does not handle the `Pinned` protocol (`Resize` and `Unpin`)"),

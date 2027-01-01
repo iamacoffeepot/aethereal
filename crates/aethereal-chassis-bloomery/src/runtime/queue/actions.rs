@@ -988,7 +988,7 @@ fn complete_merged_patch(
 }
 
 /// Normalizes the layer used when pinning a patch screen so stage apps never land on `PinLayer::Back` (which is
-/// reserved for the full-window `void` backdrop and bypasses `CorkBoard`'s `SetBoardViewport` framing).
+/// reserved for the full-window `void` backdrop and bypasses `Screens`'s `SetBoardViewport` framing).
 #[must_use]
 pub fn resolve_stage_pin_layer(name: &PinName, requested: Option<PinLayer>) -> Option<PinLayer> {
     if requested == Some(PinLayer::Back) && name.key().as_str() != "void" {

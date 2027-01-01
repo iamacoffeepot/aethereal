@@ -2,7 +2,7 @@
 //!
 //! Queries [`Renderer::InspectPixel`](aethereal_render::inspect::InspectPixel) at the cursor so X-ray works
 //! uniformly across every actor drawn into the window — `Desk`'s own UI widgets, dynamically pinned WASM `Screen`
-//! guests on `CorkBoard`, 2D/3D game actors (`Pong`, `Sandbox`, world meshes), and overlays — completely unaffected
+//! guests on `Screens`, 2D/3D game actors (`Pong`, `Sandbox`, world meshes), and overlays — completely unaffected
 //! by post-processing `Does::Effect` passes (motion blur, bloom, tone mapping) or unpicked FX draw passes.
 
 use super::canvas::HoveredInspect;
@@ -625,7 +625,7 @@ pub fn parse_key_path(raw: &str) -> Option<KeyPath> {
     Some(KeyPath::of(&segments))
 }
 
-/// Extracts the final short identifier segment of an [`ActorPath`] (e.g. `aether.ui.cork_board/bloomery.pong` -> `pong`).
+/// Extracts the final short identifier segment of an [`ActorPath`] (e.g. `aether.ui.screens/bloomery.pong` -> `pong`).
 pub fn short_actor_segment(actor: &ActorPath) -> &str {
     let tail = actor.as_str().rsplit('/').next().unwrap_or(actor.as_str());
     tail.rsplit('.').next().unwrap_or(tail)
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn bare_scene_actor_produces_3d_chip_with_actor_path_and_entry() {
         let hit = InspectHit {
-            actor: ActorPath::new("aether.ui.cork_board/bloomery.pong"),
+            actor: ActorPath::new("aether.ui.screens/bloomery.pong"),
             describer: None,
             entry: 3,
             pass: PassName::of::<Main>(),
@@ -750,17 +750,17 @@ mod tests {
         assert_eq!(hovered.kind, ElementKind::Scene3d);
         assert_eq!(hovered.kind.badge(), "3D");
         assert_eq!(hovered.chip.as_str(), "pong#3");
-        assert_eq!(hovered.actor.as_str(), "aether.ui.cork_board/bloomery.pong");
+        assert_eq!(hovered.actor.as_str(), "aether.ui.screens/bloomery.pong");
         assert_eq!(hovered.entry, 3);
         assert_eq!(hovered.layer_count, 2);
         assert!(hovered.rect.is_none());
-        assert!(hovered.format_summary().as_str().contains("aether.ui.cork_board/bloomery.pong"));
+        assert!(hovered.format_summary().as_str().contains("aether.ui.screens/bloomery.pong"));
     }
 
     #[test]
     fn remote_screen_described_element_shifts_rect_by_origin_and_uses_markup_name() {
         let hit = InspectHit {
-            actor: ActorPath::new("aether.ui.cork_board/sabi.cost_card:0"),
+            actor: ActorPath::new("aether.ui.screens/sabi.cost_card:0"),
             describer: None,
             entry: 12,
             pass: PassName::of::<Interface>(),
@@ -795,7 +795,7 @@ mod tests {
         use aethereal_math::Vec3;
 
         let hit = InspectHit {
-            actor: ActorPath::new("aether.ui.cork_board/world.scene"),
+            actor: ActorPath::new("aether.ui.screens/world.scene"),
             describer: None,
             entry: 5,
             pass: PassName::of::<Main>(),
@@ -826,8 +826,8 @@ mod tests {
     fn hovering_same_remote_widget_never_flashes_none_rect_or_redispatches_describe() {
         // Catches clobbering a resolved remote widget with a `rect: None` provisional or spamming `DescribeEntry`
         // while moving across pixels of the same `(actor, entry, origin)`.
-        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
-        let hit = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
+        let own = ActorPath::new("aether.ui.screens/bloomery.desk");
+        let hit = remote_screen_hit("aether.ui.screens/sabi.cost_card:0", 12, 77);
         let rect_a = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(140.0, 60.0) };
         let mut rt = XrayRuntime::default();
 
@@ -856,8 +856,8 @@ mod tests {
     fn continuous_pointer_motion_does_not_drop_in_flight_describe_entry() {
         // Catches `dispatch_inspect_pixel` bumping a shared generation counter and causing in-flight `DescribeEntry`
         // replies to be silently discarded whenever `pending_cursor` triggers the next `InspectPixel`.
-        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
-        let hit_a = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
+        let own = ActorPath::new("aether.ui.screens/bloomery.desk");
+        let hit_a = remote_screen_hit("aether.ui.screens/sabi.cost_card:0", 12, 77);
         let rect_a = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(140.0, 60.0) };
         let mut rt = XrayRuntime::default();
 
@@ -889,9 +889,9 @@ mod tests {
     fn switching_between_remote_widgets_transitions_rect_without_provisional_flash() {
         // Catches snapping to a `rect: None` cursor box between Remote Widget A and Remote Widget B, and verifies
         // stale in-flight `DescribeEntry` replies are rejected if the cursor bounces back before they arrive.
-        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
-        let hit_a = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
-        let hit_b = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 19, 77);
+        let own = ActorPath::new("aether.ui.screens/bloomery.desk");
+        let hit_a = remote_screen_hit("aether.ui.screens/sabi.cost_card:0", 12, 77);
+        let hit_b = remote_screen_hit("aether.ui.screens/sabi.cost_card:0", 19, 77);
         let rect_a = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(120.0, 56.0) };
         let rect_b = Rect2 { min: Vec2::new(10.0, 80.0), max: Vec2::new(160.0, 120.0) };
         let mut rt = XrayRuntime::default();
@@ -938,9 +938,9 @@ mod tests {
     #[test]
     fn clicking_during_in_flight_probe_at_different_pixel_waits_for_click_pixel() {
         // Catches a click at pixel B committing the hit of an earlier in-flight hover probe at pixel A.
-        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
-        let hit_a = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
-        let hit_b = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 19, 77);
+        let own = ActorPath::new("aether.ui.screens/bloomery.desk");
+        let hit_a = remote_screen_hit("aether.ui.screens/sabi.cost_card:0", 12, 77);
+        let hit_b = remote_screen_hit("aether.ui.screens/sabi.cost_card:0", 19, 77);
         let rect_b = Rect2 { min: Vec2::new(10.0, 80.0), max: Vec2::new(160.0, 120.0) };
         let mut rt = XrayRuntime::default();
 

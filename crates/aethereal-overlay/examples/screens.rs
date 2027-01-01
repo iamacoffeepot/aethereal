@@ -1,4 +1,4 @@
-//! A desktop engine hosting [`CorkBoard`] beneath the dev [`Overlay`], linked to a hub with guest WASM execution,
+//! A desktop engine hosting [`Screens`] beneath the dev [`Overlay`], linked to a hub with guest WASM execution,
 //! `Library` (`publish` / `upgrades`), clipboard and sleep guest jobs, and chat relay (ADR-0054, ADR-0056, ADR-0057,
 //! ADR-0059).
 //!
@@ -24,7 +24,7 @@ use aethereal_render::{CaptureTool, RecordTool, Renderer, StatsTool, TargetTool}
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{LogsTool, Toolbox, Tools};
-use aethereal_ui::CorkBoard;
+use aethereal_ui::Screens;
 use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
 use core::error::Error;
 use core::num::{NonZeroU32, NonZeroUsize};
@@ -36,7 +36,7 @@ use std::thread;
 const MOST_WORKERS: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 
 /// The window's title unless `--title` names another.
-const TITLE: &str = "Aethereal CorkBoard (press backtick for console)";
+const TITLE: &str = "Aethereal Screens (press backtick for console)";
 
 /// The most bytes of a frame on the link: room for an image of a large frame.
 const MOST_LINK_BYTES: u32 = 16 << 20;
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Launches the desktop `CorkBoard` with the dev overlay on top, guest WASM runtime and `Library`, clipboard and sleep
+/// Launches the desktop `Screens` with the dev overlay on top, guest WASM runtime and `Library`, clipboard and sleep
 /// guest jobs, hub link + chat relay, and the standard inspection/control tools.
 fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
     let workers = NonZeroU32::try_from(
@@ -87,7 +87,7 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         .root::<Tcp>()
         .root_with::<Link>(link)
         .root::<ChatRelay>()
-        .root::<CorkBoard<(Overlay,)>>()
+        .root::<Screens<(Overlay,)>>()
         .root::<Toolbox<
             (
                 (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
@@ -95,7 +95,7 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
             ),
             Tools,
         >>()
-        .draws::<(CorkBoard<(Overlay,)>,)>()
+        .draws::<(Screens<(Overlay,)>,)>()
         .flags(|flags| {
             flags.flag("size", 's', WindowsSettings::FIRST_SIZE).flag("mode", 'm', WindowsSettings::FIRST_MODE).flag(
                 "title",
@@ -103,5 +103,5 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
                 WindowSettings::TITLE.in_element::<WindowsSettings>(0),
             )
         })
-        .launch("corkboard")?)
+        .launch("screens")?)
 }

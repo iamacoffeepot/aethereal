@@ -1,4 +1,4 @@
-//! [`VoidBackdrop`]: the back layer pinned on `CorkBoard` (`PinLayer::Back`), filling the window with a two-stage
+//! [`VoidBackdrop`]: the back layer pinned on `Screens` (`PinLayer::Back`), filling the window with a two-stage
 //! GPU typographic ocean backdrop over Bloom's warm washi ground.
 //!
 //! Stage 1 (`VoidFieldPass`) evaluates 6 layered parallax Ukiyo-e ocean swells into an auto-resizing quarter-resolution
@@ -487,7 +487,7 @@ impl VoidBackdrop {
         Ok(())
     }
 
-    /// Closes the backdrop actor when unpinned from `CorkBoard`.
+    /// Closes the backdrop actor when unpinned from `Screens`.
     #[tell]
     fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.close();

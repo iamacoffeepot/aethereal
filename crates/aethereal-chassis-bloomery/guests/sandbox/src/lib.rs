@@ -2,7 +2,7 @@
 //!
 //! Demonstrates that Bloomery stages do not require a finite state machine: Sandbox has no Title/Paused/Game Over
 //! screens and instead advertises domain-specific actions (`Burst +12`, `Gravity`, `Reset`) while rendering cleanly
-//! into whatever viewport `CorkBoard` assigns via `Area::inherit`.
+//! into whatever viewport `Screens` assigns via `Area::inherit`.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]

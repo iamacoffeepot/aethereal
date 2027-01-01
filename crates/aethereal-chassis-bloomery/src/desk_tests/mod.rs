@@ -2868,7 +2868,7 @@ fn a_blank_stage_s_prompt_starts_from_the_packed_crates_and_fills_in_its_own_pin
 
 #[test]
 fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chrome() -> Result<(), Unheard> {
-    // Catches blank-stage agent prompts asking for `layer: "Back"` (which bypassed `CorkBoard`'s `SetBoardViewport`
+    // Catches blank-stage agent prompts asking for `layer: "Back"` (which bypassed `Screens`'s `SetBoardViewport`
     // framing) and `LensStrip` staying visible over the top of a stage app when collapsing into full-bleed Play Mode.
     use crate::tests::program_with_guests;
     use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect};

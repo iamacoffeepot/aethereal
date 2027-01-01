@@ -8,14 +8,14 @@
 Aethereal currently provides two actor lifetimes:
 
 1. **Engine roots** (`aethereal_actor::Root`, `aethereal_substrate::Bootstrap`), listed at program build time and sealed before the first step (ADR-0008, ADR-0029). Roots are native capabilities (`Renderer`, `Files`, `Windows`, `Audio`, `Library`, `Tools`) whose faults end the engine.
-2. **Private children** (`Spawn::spawn`), tied to one parent actor and unaddressable outside that parent's subtree — plus **UI screens** pinned beneath `CorkBoard` (`aethereal_ui::CorkBoard`, `turn.spawn_named::<Pinned>`) that live per window/tab.
+2. **Private children** (`Spawn::spawn`), tied to one parent actor and unaddressable outside that parent's subtree — plus **UI screens** pinned beneath `Screens` (`aethereal_ui::Screens`, `turn.spawn_named::<Pinned>`) that live per window/tab.
 
 What is missing is a **user-space daemon** layer: dynamic, headless WASM actors loaded from `Library` (`aethereal_library::Library`) that outlive any single UI screen or caller, can be addressed by typed path from across the engine, and can be started, stopped, upgraded, and supervised without restarting the host binary or hardcoding domain crates into `main.rs`.
 
 Concrete needs that drive this across both Bloomery and standalone Aethereal games:
 
 - **Shared domain runtimes & caches:** e.g., a shared 3D baking/rendering host serving 20–50 open viewer tabs without duplicating shaders, bakers, or baked GPU meshes per tab; or moddable/plugin game systems (AI director, audio mixer, economy sim, language server) loaded dynamically from `.wasm`.
-- **Fault isolation:** unlike a kernel `Root`, a trapping WASM child actor ends cleanly and notifies its parent via `#[ended]` (as `CorkBoard::ended` relies on), never crashing the host process.
+- **Fault isolation:** unlike a kernel `Root`, a trapping WASM child actor ends cleanly and notifies its parent via `#[ended]` (as `Screens::ended` relies on), never crashing the host process.
 - **Zero bespoke discovery layer:** `aethereal_actor::Rooted` and `aethereal_actor::path::<T>` already allow any actor whose parent is a `Top` root to be reached by typed path and declared in `#[actor(depends(...))]` (ADR-0022, ADR-0059). `Seat::reaching` (`aethereal_actor::turn::seat`) already validates every singleton path in `Declared::depends()` against `Table::holds_protocol` before a spawned actor's `begin` runs, refusing with `Refused::Missing` or `Refused::Incompatible`.
 - **Existing live-reliance and hot-upgrade machinery:** `Table::holders` and `Table::guests_of` (`aethereal_actor::boundary::Table`) already expose step-start read-only views of every live reliance edge and guest blob hash, and `Library` publish groups already coordinate atomic hot-upgrades via `Upgrades` (ADR-0054).
 - **Tools integration:** `Tools` (`aethereal_tools::Tools`) already accepts dynamic `Offer` / `OfferScoped` from any actor speaking `Tooling` and auto-withdraws a worker's tools on `Ended` (`Table::ended`, `Scoped::ended`), but currently refuses same-worker updates with `Offered::Taken`.
@@ -37,7 +37,7 @@ Dynamic shared actors declare **`parent = Daemons, replaceable`** (ADR-0076):
 Top
  ├── Library        (code heads & ADR-0054 publish groups)
  ├── Tools          (global & scoped tool routing)
- ├── CorkBoard      (dynamic UI screens)
+ ├── Screens        (dynamic UI screens)
  └── Daemons        (dynamic headless shared actors)
       ├── Baker                 key = ()         (/daemons/baker)
       ├── IchorHost             key = ()         (/daemons/ichor_host)
@@ -114,7 +114,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 - **Control vs. query authority (capability-gated, zero ACL tables):**
   - **`DaemonsQuery`** (`List`, `Subscribe`) is readable at ambient `path_as::<Daemons, DaemonsQuery>(())` by any actor declaring `depends(Daemons as DaemonsQuery)`.
   - **`DaemonsControl`** (`Start`, `StartBatch`, `Stop`, `Restart`) is capability-gated: `Daemons::bootstrap` returns `Provides = (ProtocolRef<DaemonsControl>,)` (or serves control through a dedicated host-held child controller), so only roots/hosts that explicitly receive `ProtocolRef<DaemonsControl>` (e.g., `Boot`, `ViewerBridge`, `DaemonsTools`) can start, stop, or force-terminate daemons. Arbitrary guest stages cannot kill shared daemons.
-- **Management tools (`DaemonsTools`, mirroring `CorkBoardTools`):**
+- **Management tools (`DaemonsTools`, mirroring `ScreensTools`):**
   - Opt-in companion worker offering `list_daemons`, `start_daemon`, `stop_daemon`, and `restart_daemon` using the host's `ProtocolRef<DaemonsControl>`.
 
 ## Consequences

@@ -2545,13 +2545,13 @@ visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-ui/src/board/cork_board/defaults.rs"]
+["crates/aethereal-ui/src/board/screens/defaults.rs"]
 glued = 0
 visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-ui/src/board/cork_board/mod.rs"]
+["crates/aethereal-ui/src/board/screens/mod.rs"]
 glued = 0
 visibility = 0
 guards = 0

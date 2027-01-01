@@ -5,7 +5,7 @@
 //!
 //! Listed after `StudioBoard` in `.draws::<(StudioBoard, BootSplash)>()`, [`BootSplash`] draws above the board while
 //! bundled guests compile and Studio boots, then unsubscribes from `Tick`/`Prepare`, clears its draw list, and closes
-//! itself once Desk is pinned so steady-state runtime overhead is zero and `CorkBoard::list_screens` stays clean.
+//! itself once Desk is pinned so steady-state runtime overhead is zero and `Screens::list_screens` stays clean.
 
 mod state;
 mod styles;
@@ -51,7 +51,7 @@ pub struct UpdateBootSplash {
 }
 
 impl UpdateBootSplash {
-    /// Status emitted while `CorkBoard` and `Library` compile bundled Studio `.wasm` modules.
+    /// Status emitted while `Screens` and `Library` compile bundled Studio `.wasm` modules.
     #[must_use]
     pub fn compiling_runtime() -> Self {
         Self {
@@ -113,7 +113,7 @@ impl BootError {
         Self { title, detail, recovery }
     }
 
-    /// Fatal error shown when `CorkBoard` default UI modules are rejected by `Library` (for example, an ABI mismatch).
+    /// Fatal error shown when `Screens` default UI modules are rejected by `Library` (for example, an ABI mismatch).
     #[must_use]
     pub fn defaults_rejected(detail: Str) -> Self {
         Self {

@@ -1,18 +1,18 @@
 //! Host-side actor-routed file viewer runtime: [`ViewerBridge`], [`ViewerRegistry`], studio-local mutable
 //! [`ViewerPrefsStore`], and bounded target inspection (Bloomery ADR-0004).
 //!
-//! [`ViewerBridge`] subscribes to [`StageBus`], `CorkBoard`, and [`Journal`], and reads what it opens from [`Files`]:
+//! [`ViewerBridge`] subscribes to [`StageBus`], `Screens`, and [`Journal`], and reads what it opens from [`Files`]:
 //! - Inspects an opened path in its branch's [`BranchMount`]: the first bytes of a file by a [`ReadRange`], or the whole of
 //!   a bundle's `ichor.asset.json` / `asset.json`, or, where no file is, a directory's descriptor found by a
 //!   [`ListEntries`].
 //! - Resolves opened files and asset bundles against the 4-tier OS-style default cascade.
-//! - Keeps one warm `CorkBoard` `PinLayer::Board` viewer actor per [`ViewerSlotKey`] (`(pane, actor_kind)`), reusing
+//! - Keeps one warm `Screens` `PinLayer::Board` viewer actor per [`ViewerSlotKey`] (`(pane, actor_kind)`), reusing
 //!   it via [`OpenTarget`] across files of the same type and unpinning it cleanly when the last open tab using that
 //!   viewer closes or when switching projects.
 //! - Watches `Journal` head moves (`HeadMoved`): `stages/active` loads the [`StageSet`] deployed, and a branch's pushes a
 //!   live [`OpenTarget`] hot-reload to each open file of that branch.
 //! - Publishes each module of the [`StageSet`] through [`Library`] before the stages it declares are offered, so
-//!   `CorkBoard` finds code for every stage it is asked to pin (Bloomery ADR-0003).
+//!   `Screens` finds code for every stage it is asked to pin (Bloomery ADR-0003).
 //! - Persists studio-local viewer preferences and per-file opaque state in `viewer-prefs.json` outside both Git trees
 //!   and the append-only `Journal`.
 
@@ -59,7 +59,7 @@ use aethereal_library::{BytesPublished, Defaulted, Defaults, Library, PublishByt
 use aethereal_math::Vec2;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_ui::{
-    BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinName, PinScreen, UnpinScreen,
+    BoardEvent, BoardReply, BoardSubscribe, DefaultPins, PinLayer, PinName, PinScreen, Screens, UnpinScreen,
 };
 use core::marker::PhantomData;
 use core::mem;
@@ -187,7 +187,7 @@ enum StagePublishing {
     Underway,
 }
 
-/// Ask context for `CorkBoard` pin/unpin operations.
+/// Ask context for `Screens` pin/unpin operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.viewer_bridge.probing_pin")]
 pub struct ProbingViewerPin {
@@ -301,7 +301,7 @@ struct FileTarget {
     revision: Seq,
 }
 
-/// Lifecycle phase of one per-tab `CorkBoard` file viewer actor.
+/// Lifecycle phase of one per-tab `Screens` file viewer actor.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.warm_slot_phase")]
 enum WarmSlotPhase {
@@ -319,7 +319,7 @@ struct LoadedTarget {
     target: FileTarget,
 }
 
-/// Per-tab `CorkBoard` file viewer actor instance keyed by [`StageTabId`] (Bloomery ADR-0003: 1 tab = 1 actor).
+/// Per-tab `Screens` file viewer actor instance keyed by [`StageTabId`] (Bloomery ADR-0003: 1 tab = 1 actor).
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.warm_slot")]
 struct WarmSlot {
@@ -333,7 +333,7 @@ struct WarmSlot {
     desired: Option<LoadedTarget>,
 }
 
-/// Lifecycle phase of one standalone `CorkBoard` Stage tab actor (`type Input = ()`).
+/// Lifecycle phase of one standalone `Screens` Stage tab actor (`type Input = ()`).
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.standalone_stage_phase")]
 enum StandaloneStagePhase {
@@ -350,7 +350,7 @@ enum StandaloneStagePhase {
     },
 }
 
-/// One open deployed Stage tab (`Pong`, `Particle Sandbox`, `Patch`, `Inbox`, etc.) owning its own `CorkBoard` actor instance.
+/// One open deployed Stage tab (`Pong`, `Particle Sandbox`, `Patch`, `Inbox`, etc.) owning its own `Screens` actor instance.
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.viewer_bridge.standalone_stage_record")]
 struct StandaloneStageRecord {
@@ -572,7 +572,7 @@ impl ViewerBridgeState {
     }
 }
 
-/// Host actor coordinating typed file viewer resolution, warm `CorkBoard` viewer slots, studio-local preferences, and
+/// Host actor coordinating typed file viewer resolution, warm `Screens` viewer slots, studio-local preferences, and
 /// live branch-commit hot-reloads (Bloomery ADR-0004).
 pub struct ViewerBridge<D = ()> {
     state: ViewerBridgeState,
@@ -772,7 +772,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
 
         if needs_pin {
             let request = PinScreen { name: pin_name, kind: actor_kind, layer: Some(PinLayer::Board), at: None };
-            turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::Pin(tab_id))?;
+            turn.to(path::<Screens<D>>(())).ask(&request, &BoardOp::Pin(tab_id))?;
         } else {
             self.sync_warm_slot(tab_id, turn)?;
         }
@@ -841,7 +841,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.active_slots.retain(|item| item.tab_id != tab_id);
         if let Some(removed) = self.state.remove_warm_slot(tab_id) {
             let unpin = UnpinScreen { name: removed.pin_name };
-            turn.to(path::<CorkBoard<D>>(())).ask(&unpin, &BoardOp::Unpin(tab_id))?;
+            turn.to(path::<Screens<D>>(())).ask(&unpin, &BoardOp::Unpin(tab_id))?;
         }
         Ok(())
     }
@@ -934,7 +934,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.set_active_stage_tab(pane, tab_id);
 
         let request = PinScreen { name: pin_name, kind: actor_kind, layer: Some(PinLayer::Board), at: None };
-        turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
+        turn.to(path::<Screens<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
         self.publish_snapshot(turn)
     }
 
@@ -991,7 +991,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         self.state.set_active_stage_tab(pane, tab_id);
 
         let request = PinScreen { name: pin_name, kind: manifest.actor_kind, layer: Some(PinLayer::Board), at: None };
-        turn.to(path::<CorkBoard<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
+        turn.to(path::<Screens<D>>(())).ask(&request, &BoardOp::PinStageTab(tab_id))?;
         self.publish_snapshot(turn)
     }
 
@@ -1127,7 +1127,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         }
         if let Some(removed) = self.state.remove_stage_tab(tab_id) {
             let unpin = UnpinScreen { name: removed.pin_name };
-            turn.to(path::<CorkBoard<D>>(())).ask(&unpin, &BoardOp::UnpinStageTab(tab_id))?;
+            turn.to(path::<Screens<D>>(())).ask(&unpin, &BoardOp::UnpinStageTab(tab_id))?;
             self.publish_snapshot(turn)?;
         }
         Ok(())
@@ -1670,7 +1670,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     }
 }
 
-#[actor(depends(Journal, Files, Library, StageBus, CorkBoard<D>))]
+#[actor(depends(Journal, Files, Library, StageBus, Screens<D>))]
 impl<D: DefaultPins> ViewerBridge<D> {
     fn begin(config: ViewerBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let prefs = config
@@ -1681,7 +1681,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
         registry.register_all(config.initial_specs);
 
         turn.to(path::<StageBus>(())).send(&SubscribeViewerBridge)?;
-        turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+        turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(()))
             .ask(&ReadEntries { since: Seq::ZERO, limit: HEAD_SCAN_PAGE_ENTRIES }, &ScanningHeads)?;
@@ -1944,7 +1944,7 @@ impl<D: DefaultPins> ViewerBridge<D> {
     fn on_board_event(
         &mut self,
         event: BoardEvent,
-        turn: &mut Turn<'_, Self, ActorRef<CorkBoard<D>>>,
+        turn: &mut Turn<'_, Self, ActorRef<Screens<D>>>,
     ) -> Result<(), Fault> {
         if let BoardEvent::ScreenEnded { name, faulted, .. } = event {
             if let Some(tab_id) = self.state.warm_slots.iter().find(|slot| slot.pin_name == name).map(|s| s.tab_id) {

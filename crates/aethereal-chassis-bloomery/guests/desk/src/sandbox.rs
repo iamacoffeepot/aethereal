@@ -1,7 +1,7 @@
 //! Sandbox-native runtime binding for [`Desk`] when mounted on an offscreen `Frame::Texture` (`DeskWindow::Offscreen`):
 //! clones live [`StageBus`] state read-only (or loads named stress fixtures via `PinName`), handles every
 //! [`StageBusCommand`] and composer prompt 100% locally in memory without mutating live `StageBus`, `Journal`,
-//! `AcpSessions`, or `CorkBoard`, and expands X-ray `/optimize` commands into structured offscreen UX optimization
+//! `AcpSessions`, or `Screens`, and expands X-ray `/optimize` commands into structured offscreen UX optimization
 //! briefs.
 
 use crate::{Desk, DeskWindow, DrawerTab, QueuedMessage, StageLens};
@@ -67,7 +67,7 @@ impl Desk {
     }
 
     /// Executes a [`StageBusCommand`] purely in-memory against this sandboxed desk's local `stage_hub`, never sending
-    /// any mutation to live [`StageBus`], `CorkBoard`, or `QueueBridge`.
+    /// any mutation to live [`StageBus`], `Screens`, or `QueueBridge`.
     fn sandbox_create_blank_stage(&mut self, title: &Str, min_project: ProjectId) {
         let project = self.next_fresh_project_id().max(min_project);
         let id = StageId::Project(project);

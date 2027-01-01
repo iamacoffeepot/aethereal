@@ -1,4 +1,4 @@
-//! Full-stage file viewer subview: viewer picker hairline dropdown, transparent cutout over live `CorkBoard`
+//! Full-stage file viewer subview: viewer picker hairline dropdown, transparent cutout over live `Screens`
 //! `Board`-layer viewer actors, instant built-in `Hex`, and `Rendered | Plain` Markdown / code lines with `+`
 //! line-to-chat pinning (Bloomery ADR-0004).
 

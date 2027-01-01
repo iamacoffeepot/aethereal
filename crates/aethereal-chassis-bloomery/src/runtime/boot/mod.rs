@@ -1,6 +1,6 @@
 //! Bloomery's last root: seeds a fresh journal from a genesis [`Release`](super::Release), refreshes stale bundled
 //! guest `.wasm` blobs (`RELEASE_HEAD`, `ACTIVE_REACTORS`, and open-session tool bundles) when an upgraded host boots
-//! against an existing journal, records [`Booted`], and restores deployed user stages onto `Library` and `CorkBoard`
+//! against an existing journal, records [`Booted`], and restores deployed user stages onto `Library` and `Screens`
 //! (ADR-0064, ADR-0071).
 
 mod rebuild;
@@ -46,7 +46,7 @@ use aethereal_data::{
 use aethereal_library::{BytesPublished, Library};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Called, ListTools, Sheets, Tools};
-use aethereal_ui::{BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinLayer, PinnedScreen};
+use aethereal_ui::{BoardEvent, BoardReply, BoardSubscribe, DefaultPins, PinLayer, PinnedScreen, Screens};
 use core::marker::PhantomData;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -162,7 +162,7 @@ pub enum PublishingStage {
     Rebuild { generation: u32 },
 }
 
-/// Context kept while pinning restored or rebuilt user stages onto `CorkBoard`.
+/// Context kept while pinning restored or rebuilt user stages onto `Screens`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.pinning_stage")]
 pub enum PinningStage {
@@ -207,7 +207,7 @@ pub enum Stage {
     Appending { started_millis: u64 },
     /// Appending [`DeskPrewarm`] so the default desk ACP session warms in the background.
     Prewarming,
-    /// Re-publishing and re-pinning deployed user stages onto `Library` and `CorkBoard`.
+    /// Re-publishing and re-pinning deployed user stages onto `Library` and `Screens`.
     RestoringStages,
     /// Rebuilding incompatible restored user stages in the background against the current `BASE_LAYER`.
     RebuildingStages,
@@ -248,7 +248,7 @@ enum GenesisBatch {
 
 /// Seeds a fresh journal with Bloomery's genesis [`Release`] (when configured), refreshes stale bundled guest `.wasm`
 /// sets when an upgraded binary boots against an existing journal, appends [`Booted`], and restores deployed user
-/// stages onto `Library` and `CorkBoard`.
+/// stages onto `Library` and `Screens`.
 ///
 /// A program has one, as `Boot<D>` shares one kind name whatever `D` is.
 pub struct Boot<D = ()> {
@@ -425,7 +425,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     depends(
         Journal,
         Tools,
-        CorkBoard<D>,
+        Screens<D>,
         Driver,
         Reactors,
         Library,
@@ -440,7 +440,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
 impl<D: DefaultPins> Boot<D> {
     /// Asks the board to say where it stands.
     fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        turn.to(path::<CorkBoard<D>>(())).send(&BoardSubscribe)?;
+        turn.to(path::<Screens<D>>(())).send(&BoardSubscribe)?;
         turn.to(path::<StageBus>(())).send(&SubscribeProjectRoster)?;
         let source = match &config.genesis {
             Some(GenesisSource::Directory(source_dir)) => FreshnessSource::Directory(source_dir.clone()),
@@ -477,11 +477,7 @@ impl<D: DefaultPins> Boot<D> {
     /// The board's word: once it is ready, records its default screens and asks the engine's tools for their list;
     /// once running, forwards faulted pinned board screens to [`StageBus`] as visible [`StageRuntimeFault`] notices.
     #[tell]
-    fn board_event(
-        &mut self,
-        event: BoardEvent,
-        turn: &mut Turn<'_, Self, ActorRef<CorkBoard<D>>>,
-    ) -> Result<(), Fault> {
+    fn board_event(&mut self, event: BoardEvent, turn: &mut Turn<'_, Self, ActorRef<Screens<D>>>) -> Result<(), Fault> {
         if let Some(fault) = board_screen_fault_notice(&event) {
             let _ = turn.to(path::<StageBus>(())).send(&fault);
             return Ok(());
@@ -943,7 +939,7 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    /// Result of pinning one restored or rebuilt stage onto `CorkBoard`.
+    /// Result of pinning one restored or rebuilt stage onto `Screens`.
     #[answer]
     fn stage_pinned(
         &mut self,
@@ -1084,7 +1080,7 @@ impl<D: DefaultPins> Boot<D> {
     #[must_use]
     pub fn is_helper_refusal(&self, kind: &KindName, why: &str) -> bool {
         let no_screen =
-            why.contains("does not stand beneath `CorkBoard`") || why.contains("does not handle the `Pinned` protocol");
+            why.contains("does not stand beneath `Screens`") || why.contains("does not handle the `Pinned` protocol");
 
         no_screen && self.scan.pins_another_of(&self.published_kinds, kind)
     }

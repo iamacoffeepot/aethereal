@@ -2,7 +2,7 @@
 //!
 //! All internal Bloomery state, events, and actor messages carry these structured values rather than formatted
 //! composite strings (`"stage-<N>"`, `"agent-<id>-g<gen>"`, `"swarm-<N>"`, `"branch/desk-agent-<id>"`). String
-//! serialization happens only at substrate/wire boundaries (such as `CorkBoard` pin keys, Merkle `Symbol` heads, or
+//! serialization happens only at substrate/wire boundaries (such as `Screens` pin keys, Merkle `Symbol` heads, or
 //! generic `SessionId` wire names) and is never parsed back into integers internally.
 
 use crate::{Symbol, SymbolError};
@@ -57,7 +57,7 @@ impl ProjectId {
         text!("{adjective} {noun}")
     }
 
-    /// Substrate-only `CorkBoard` pin name formatted at the board boundary. Never parsed back into a `ProjectId`.
+    /// Substrate-only `Screens` pin name formatted at the board boundary. Never parsed back into a `ProjectId`.
     #[must_use]
     pub fn pin_label(self) -> Str {
         text!("project-{}", self.0)
@@ -97,7 +97,7 @@ impl StageId {
         }
     }
 
-    /// Substrate-only `CorkBoard` pin name when this stage is a project, or `None` for Void.
+    /// Substrate-only `Screens` pin name when this stage is a project, or `None` for Void.
     #[must_use]
     pub fn pin_label(self) -> Option<Str> {
         self.project().map(ProjectId::pin_label)

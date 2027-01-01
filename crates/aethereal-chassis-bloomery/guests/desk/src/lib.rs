@@ -1,4 +1,4 @@
-//! [`Desk`]: Bloomery Studio v5 workbench. Pinned on `CorkBoard` at `PinLayer::Top`, Direct Mode coordinates a
+//! [`Desk`]: Bloomery Studio v5 workbench. Pinned on `Screens` at `PinLayer::Top`, Direct Mode coordinates a
 //! decluttered Studio Sidebar (`368px` Chat Rail with 42px Rail Header placing `[Q]` on the far right seam, single-row
 //! 36px Simulation Stage Deck, virtualized Markdown chat thread, Queued Next interrupt/send rows, and flush embedded
 //! composer with Model/Effort chip) plus an outward-expanding `320px` Worker & Patch Queue Pane and full-width Stage

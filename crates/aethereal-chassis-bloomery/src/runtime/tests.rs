@@ -375,7 +375,7 @@ pub mod booting {
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
     use aethereal_tcp::{Tcp, TcpSettings};
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardReply, CorkBoard, DefaultPin, PinName, UnpinScreen};
+    use aethereal_ui::{BoardReply, DefaultPin, PinName, Screens, UnpinScreen};
     use aethereal_window::Windows;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -470,10 +470,10 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
-            .root::<CorkBoard<Board>>()
+            .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool, SourceTools), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)
-            .draws::<(CorkBoard<Board>,)>();
+            .draws::<(Screens<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(started_millis));
@@ -490,7 +490,7 @@ pub mod booting {
     /// seen in, in order, each once: the last is where it stood.
     fn booted(harness: &mut Harness<Bench>) -> Vec<Stage> {
         let boot = harness.root::<Boot<Board>>();
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let mut seen = vec![Stage::WaitingBoard];
         let _ = harness.wait_until(|harness| {
             run(harness, 1);
@@ -556,7 +556,7 @@ pub mod booting {
         assert!(stages.iter().all(|stage| order.any(|next| next == stage)), "stages in order: {stages:?}");
         assert_eq!(boots(&log(&mut harness)?), vec![1_000]);
 
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &UnpinScreen { name: PinName::new("desk") })?;
         assert_eq!(harness.answer(asked)?, Answered::Yes(BoardReply::Done));
         harness.settle();
@@ -667,8 +667,8 @@ pub mod booting {
             panic!("ManageBoardProgram::List must return BoardOutput::Listed");
         };
 
-        let board = harness.root::<CorkBoard<Board>>();
-        let board_path = ActorPath::from_root(&PathSegment::new(CorkBoard::<Board>::NAME, &()));
+        let board = harness.root::<Screens<Board>>();
+        let board_path = ActorPath::from_root(&PathSegment::new(Screens::<Board>::NAME, &()));
         assert_eq!(listed.board, board_path);
         assert_eq!(listed.viewport, harness.state(board)?.viewport());
         assert_eq!(listed.screens, harness.state(board)?.screens());
@@ -1390,10 +1390,10 @@ pub mod booting {
         // Launch 2: fresh host harness against the same persisted journal must publish & pin stage-1 on Board.
         let mut harness = launch(Arc::clone(&vault), 2_000)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         let restored = screens
             .iter()
@@ -1482,10 +1482,10 @@ pub mod booting {
         for boot_time in [2_000_u64, 3_000_u64] {
             let mut harness = launch(Arc::clone(&vault), boot_time)?;
             assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
-            let board = harness.root::<CorkBoard<Board>>();
+            let board = harness.root::<Screens<Board>>();
             let asked = harness.ask(board, &ListScreens)?;
             let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-                panic!("CorkBoard answers ListScreens");
+                panic!("Screens answers ListScreens");
             };
             let restored = screens
                 .iter()
@@ -1597,10 +1597,10 @@ pub mod booting {
         // Launch 2: fresh host harness must recover stage-1 from BuildDeployed + AgentScope::Project.
         let mut harness = launch(Arc::clone(&vault), 2_000)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         let restored = screens
             .iter()
@@ -1667,10 +1667,10 @@ pub mod booting {
         // Launch 2: Boot must skip the corrupt stage cleanly, keep Desk healthy, and still restore stage-2.
         let mut harness = launch(Arc::clone(&vault), 2_000)?;
         assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         assert!(screens.iter().any(|screen| screen.name == PinName::new("desk")), "Desk remains pinned");
         assert!(screens.iter().any(|screen| screen.name == PinName::new("void")), "VoidBackdrop remains pinned");
@@ -2010,13 +2010,13 @@ pub mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<BootProbe>()
-            .root::<CorkBoard<Board>>()
+            .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>();
         if let Some(mode) = stub_mode {
             let built = program
                 .root::<RebuildToolsStub>()
                 .root_with::<Boot<Board>>(boot_settings)
-                .draws::<(CorkBoard<Board>,)>()
+                .draws::<(Screens<Board>,)>()
                 .build()
                 .map_err(|error| Unheard::Program(error.to_string()))?;
             let mut harness = Harness::over(built)?;
@@ -2030,7 +2030,7 @@ pub mod booting {
         }
         let built = program
             .root_with::<Boot<Board>>(boot_settings)
-            .draws::<(CorkBoard<Board>,)>()
+            .draws::<(Screens<Board>,)>()
             .build()
             .map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
@@ -2205,15 +2205,15 @@ pub mod booting {
             "Boot must emit Rebuilding -> Ready stage-upgrade notices on StageBus"
         );
 
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         let pinned = screens
             .iter()
             .find(|screen| screen.name == PinName::new("project-1"))
-            .expect("rebuilt stage-1 must be pinned live onto CorkBoard");
+            .expect("rebuilt stage-1 must be pinned live onto Screens");
         assert_eq!(pinned.kind, KindName::new("bloomery.pong"));
         assert_eq!(pinned.layer, PinLayer::Board);
         drop(harness);
@@ -2228,10 +2228,10 @@ pub mod booting {
         );
         let probe = harness.root::<BootProbe>();
         assert!(harness.state(probe)?.faults.is_empty());
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         assert!(screens.iter().any(|screen| screen.name == PinName::new("project-1")));
 
@@ -2240,7 +2240,7 @@ pub mod booting {
 
     #[test]
     fn boot_auto_rebuilds_when_pin_screen_refuses_compatibility_mismatch() -> Result<(), Unheard> {
-        // Catches a stale `.wasm` that passes Library::PublishBytes but fails CorkBoard::PinScreen with a compatibility
+        // Catches a stale `.wasm` that passes Library::PublishBytes but fails Screens::PinScreen with a compatibility
         // refusal (NoHead / Missing / Nonconforming / Config) emitting Detached instead of queuing a Sabi rebuild.
         use aethereal_data::KindName;
         use aethereal_ui::{ListScreens, PinLayer, ScreenList};
@@ -2273,10 +2273,10 @@ pub mod booting {
             vec![RebuildToolHit::Plan, RebuildToolHit::Request, RebuildToolHit::Wait]
         );
 
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         let pinned = screens
             .iter()
@@ -2340,10 +2340,10 @@ pub mod booting {
             other => panic!("expected StageUpgradeState::Failed, got {other:?}"),
         }
 
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         assert!(screens.iter().any(|screen| screen.name == PinName::new("desk")));
         assert!(screens.iter().any(|screen| screen.name == PinName::new("void")));
@@ -2546,10 +2546,10 @@ pub mod booting {
             other => panic!("expected Failed for project-2, got {other:?}"),
         }
 
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
         assert!(screens.iter().any(|screen| screen.name == PinName::new("project-1")));
         assert!(!screens.iter().any(|screen| screen.name == PinName::new("project-2")));
@@ -2559,10 +2559,10 @@ pub mod booting {
 
     /// The screens pinned on the launch's board, by name.
     fn pinned_names(harness: &mut Harness<Bench>) -> Result<Vec<PinName>, Unheard> {
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let asked = harness.ask(board, &aethereal_ui::ListScreens)?;
         let Answered::Yes(aethereal_ui::ScreenList { screens, .. }) = harness.answer(asked)? else {
-            panic!("CorkBoard answers ListScreens");
+            panic!("Screens answers ListScreens");
         };
 
         Ok(screens.into_iter().map(|screen| screen.name).collect())
@@ -2758,7 +2758,7 @@ pub mod booting {
     #[test]
     fn boot_drives_native_splash_through_startup_phases_and_dismisses_once_desk_is_pinned() -> Result<(), Unheard> {
         // Catches Boot failing to update BootSplash while bundled defaults compile and workspace opens, failing to
-        // dismiss and close BootSplash once Desk is pinned, or leaking a splash entry into CorkBoard::list_screens.
+        // dismiss and close BootSplash once Desk is pinned, or leaking a splash entry into Screens::list_screens.
         use crate::splash::BootSplash;
         use aethereal_ui::ListScreens;
         use core::time::Duration;
@@ -2788,10 +2788,10 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
-            .root::<CorkBoard<Board>>()
+            .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
             .root_with::<Boot<Board>>(BootSettings::default())
-            .draws::<(CorkBoard<Board>, BootSplash)>();
+            .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(1_000));
@@ -2800,7 +2800,7 @@ pub mod booting {
         Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
         let boot = harness.root::<Boot<Board>>();
-        let board = harness.root::<CorkBoard<Board>>();
+        let board = harness.root::<Screens<Board>>();
         let splash = harness.root::<BootSplash>();
         let mut observed_phases: Vec<String> = vec![harness.state(splash)?.state().phase().as_str().to_owned()];
 
@@ -2834,10 +2834,10 @@ pub mod booting {
 
         let asked = harness.ask(board, &ListScreens)?;
         let Answered::Yes(listed) = harness.answer(asked)? else {
-            panic!("CorkBoard did not answer ListScreens");
+            panic!("Screens did not answer ListScreens");
         };
         let names: Vec<&str> = listed.screens.iter().map(|screen| screen.name.key().as_str()).collect();
-        assert_eq!(names, vec!["void", "desk"], "steady-state CorkBoard list_screens must not contain splash");
+        assert_eq!(names, vec!["void", "desk"], "steady-state Screens list_screens must not contain splash");
 
         Ok(())
     }
@@ -2898,10 +2898,10 @@ pub mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
-            .root::<CorkBoard<Board>>()
+            .root::<Screens<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
             .root_with::<Boot<Board>>(BootSettings::default())
-            .draws::<(CorkBoard<Board>, BootSplash)>();
+            .draws::<(Screens<Board>, BootSplash)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(1_000));
@@ -2984,7 +2984,7 @@ mod desk_prompt {
                 screen: ScreenOf {
                     name: Some(Str::from_static("desk")),
                     kind: KindName::new("bloomery.desk"),
-                    actor: ActorPath::new("aether.ui.cork_board/bloomery.desk:1"),
+                    actor: ActorPath::new("aether.ui.screens/bloomery.desk:1"),
                 },
                 key: Str::from_static("desk/msg_43"),
                 role: Str::from_static("UserBubble"),
@@ -3041,7 +3041,7 @@ mod desk_prompt {
         let expanded = markup.split_once('\n').map(|(_, items)| items).expect("the markup lists the pin");
         assert_eq!(
             expanded,
-            "- Element :desk/msg_43:\n  actor: aether.ui.cork_board/bloomery.desk:1\n  screen: desk (bloomery.desk)\n  \
+            "- Element :desk/msg_43:\n  actor: aether.ui.screens/bloomery.desk:1\n  screen: desk (bloomery.desk)\n  \
          key: desk/msg_43\n  role: UserBubble\n  detail: User #43: fix the header\n  \
          bounds: (412, 220)..(780, 268), 368x48\n  picked at: (500, 240)"
         );

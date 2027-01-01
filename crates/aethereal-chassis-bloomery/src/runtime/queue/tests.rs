@@ -2138,7 +2138,7 @@ fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result
 #[test]
 fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
     // Catches an agent submitting a stage patch with `layer: Some(PinLayer::Back)` pinning the stage beneath `Desk`
-    // chrome instead of on `PinLayer::Board` where `CorkBoard` applies `SetBoardViewport`.
+    // chrome instead of on `PinLayer::Board` where `Screens` applies `SetBoardViewport`.
     use super::actions::resolve_stage_pin_layer;
     use aethereal_ui::{PinLayer, PinName};
 

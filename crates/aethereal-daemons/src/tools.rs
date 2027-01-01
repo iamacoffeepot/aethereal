@@ -1,5 +1,5 @@
 //! Management tools for [`Daemons`] (`list_daemons`, `start_daemon`, `stop_daemon`, `restart_daemon`), mirroring
-//! `CorkBoardTools` (ADR-0053, ADR-0075).
+//! `ScreensTools` (ADR-0053, ADR-0075).
 
 use crate::{
     DaemonList, DaemonRestarted, DaemonSpec, DaemonStarted, DaemonStopped, Daemons, DaemonsControl, DaemonsQuery,

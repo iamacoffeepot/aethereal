@@ -1,6 +1,6 @@
-//! A native root host for [`Overlay`] (ADR-0053): for programs that do not run a `CorkBoard` or guest `Library` and
-//! want the dev overlay compiled directly into the binary. Programs with `CorkBoard` instead bundle [`Overlay`] as a
-//! hot-reloadable default guest via `CorkBoard<(Overlay,)>`.
+//! A native root host for [`Overlay`] (ADR-0053): for programs that do not run `Screens` or guest `Library` and
+//! want the dev overlay compiled directly into the binary. Programs with `Screens` instead bundle [`Overlay`] as a
+//! hot-reloadable default guest via `Screens<(Overlay,)>`.
 
 use super::Overlay;
 use aethereal_actor::{ActorRef, Beginning, Fault, Turn, actor, child, path};
@@ -23,7 +23,7 @@ pub struct OverlayHostConfig {
     pub window: InitialWindow,
 }
 
-/// Native singleton root that hosts [`Overlay`] on the program's first window without `CorkBoard` or `Library`.
+/// Native singleton root that hosts [`Overlay`] on the program's first window without `Screens` or `Library`.
 #[derive(Bound)]
 #[kind(name = "aether.overlay.host")]
 pub struct OverlayHost {

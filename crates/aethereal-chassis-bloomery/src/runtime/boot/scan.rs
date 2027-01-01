@@ -128,7 +128,7 @@ pub struct LegacyCrateDirHint {
     pub kind: Option<KindName>,
 }
 
-/// One pin to restore onto `CorkBoard` after its module group is published into `Library`.
+/// One pin to restore onto `Screens` after its module group is published into `Library`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.restored_pin")]
 pub struct RestoredPin {
@@ -157,7 +157,7 @@ pub struct RestoredStageGroup {
 /// What boot does with the journal's deployed user stages.
 #[derive(Debug, Default)]
 pub struct RestorePlan {
-    /// Published into `Library` and pinned onto `CorkBoard` now, in order.
+    /// Published into `Library` and pinned onto `Screens` now, in order.
     pub groups: Vec<RestoredStageGroup>,
     /// Those of archived and soft-deleted projects, left alone until their owner brings the project back.
     pub shelved: BTreeMap<ProjectId, RestoredStageGroup>,
@@ -212,7 +212,7 @@ impl JournalScanState {
         self.non_stage_kinds.extend(kinds);
     }
 
-    /// Computes the deployed user-stage module groups to publish into `Library` and pin onto `CorkBoard` on cold
+    /// Computes the deployed user-stage module groups to publish into `Library` and pin onto `Screens` on cold
     /// restart, with the projects put away set apart. Empty on freshly seeded genesis journals.
     #[must_use]
     pub fn build_restore_plan(&self, default_screens: &[PinnedScreen]) -> RestorePlan {

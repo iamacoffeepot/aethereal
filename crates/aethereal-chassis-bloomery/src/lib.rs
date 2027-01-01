@@ -1,14 +1,14 @@
 //! Bloomery, the desktop omni-application: a soft, pixel-dithered stone-and-washi ground, the live guest
-//! screens a person's requests take form as on a [`CorkBoard`](aethereal_ui::CorkBoard) over it, and one quiet
+//! screens a person's requests take form as on [`Screens`](aethereal_ui::Screens) over it, and one quiet
 //! request bar, the desk, over both.
 //!
 //! Both [`VoidBackdrop`] (`PinLayer::Back`) and [`Desk`] (`PinLayer::Top`) are bundled as hot-reloadable default WASM
-//! guests on `CorkBoard<(VoidBackdrop, Desk)>` (ADR-0054), so the shell itself can be refined live in place without
+//! guests on `Screens<(VoidBackdrop, Desk)>` (ADR-0054), so the shell itself can be refined live in place without
 //! restarting the window. Each is a module of its own: the backdrop (`aethereal-bloomery-backdrop`) and desk (`aethereal-bloomery-desk`) are crates of their own,
 //! re-exported here, so editing one rebuilds and reloads it alone (ADR-0071):
 //!
 //! ```text
-//! CorkBoard<(VoidBackdrop, Desk)>
+//! Screens<(VoidBackdrop, Desk)>
 //!   ├── Back  ──> VoidBackdrop: ordered Bayer pixel-dithered warm ground, opaque
 //!   ├── Board ──> guest screens pinned as requests take form (none while inert)
 //!   └── Top   ──> Desk: centered cherry blossom + request bar while inert, docked foot bar with separate fold
