@@ -1,10 +1,12 @@
 //! The host's vault, where the journal's entries, artifacts, and schemas are kept: a service the host serves its jobs
 //! (ADR-0034, ADR-0063).
 
-use crate::{Entry, ErasedRef, KindSchema, Seq, StagedArtifact, StagedEvent};
+use crate::{Batch, Entry, ErasedRef, KindSchema, Seq, StagedArtifact, StagedEvent};
 use aethereal_actor::SendServiceFuture;
 use aethereal_data::{Digest, KindId, KindKey, Plain, Str};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::fmt;
 
 /// The host could not do what was asked of the vault: its storage failed, or is not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +233,56 @@ pub trait Vault: Send + Sync + 'static {
     fn read_stats(&self) -> VaultReadingStats<'_> {
         VaultFuture::ready(Err(Unkept))
     }
+}
+
+/// Why a vault does not keep every artifact of a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unstaged {
+    /// The batch holds no schema of the kind an artifact is written as.
+    Undescribed(ErasedRef),
+    /// The vault could not keep an artifact.
+    Unkept(ErasedRef),
+    /// The vault keeps an artifact by another digest than the batch names it by, so nothing that cites it finds it.
+    Misnamed {
+        /// The reference the batch names it by.
+        reference: ErasedRef,
+        /// The digest the vault keeps it by.
+        kept: Digest,
+    },
+}
+
+impl fmt::Display for Unstaged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Undescribed(reference) => write!(f, "the batch does not describe the kind of {}", reference.digest()),
+            Self::Unkept(reference) => write!(f, "the vault could not keep {}", reference.digest()),
+            Self::Misnamed { reference, kept } => {
+                write!(f, "the vault keeps {} by another digest, {kept}", reference.digest())
+            }
+        }
+    }
+}
+
+/// Keeps every artifact of `batch` in `vault`, in the order staged, so each after those it cites; the batch's events
+/// are not appended. Every one is kept once this answers `Ok`: a reference into the batch may then be told.
+///
+/// # Errors
+///
+/// The first artifact the vault does not keep, and why. Those before it stay kept, which nothing cites.
+pub async fn stage_batch(vault: &dyn Vault, batch: Batch, recorded_at_millis: u64) -> Result<(), Unstaged> {
+    let (artifacts, _, schemas) = batch.into_parts();
+    let schemas: BTreeMap<KindId, KindSchema> = schemas.into_iter().map(|schema| (schema.kind_id, schema)).collect();
+    for artifact in artifacts {
+        let reference = artifact.reference();
+        let schema = schemas.get(&reference.kind_id()).ok_or(Unstaged::Undescribed(reference))?;
+        let staged = vault.stage(schema.clone(), artifact.payload().to_vec(), recorded_at_millis).await;
+        let kept = staged.map_err(|Unkept| Unstaged::Unkept(reference))?;
+        if kept.digest != reference.digest() {
+            return Err(Unstaged::Misnamed { reference, kept: kept.digest });
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

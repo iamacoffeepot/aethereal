@@ -58,9 +58,9 @@ pub use actor::{
     ArtifactsStat, Decision, EntriesRead, EntryPage, Followed, Follower, Found, GetHead, HeadIs, Journal,
     JournalConfig, JournalSettings, JournalSync, Kept, Landed, Lane, Listen, NextRead, PassedOver, ReadArtifact,
     ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, ReadStats, SchemaRead, Stage, StagePayload, Staged,
-    StatArtifact, StatArtifacts, StatsRead, Stored, StoredStat, Unfoldable, Unfollowed, Unkept, Unopened, Vault,
-    VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
-    VaultPaging, VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing,
+    StatArtifact, StatArtifacts, StatsRead, Stored, StoredStat, Unfoldable, Unfollowed, Unkept, Unopened, Unstaged,
+    Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
+    VaultPaging, VaultReadingStats, VaultStating, VaultStatingMany, VaultStats, VaultTracing, stage_batch,
 };
 #[cfg(feature = "memory")]
 pub use actor::{OverlayBase, OverlayVault};
