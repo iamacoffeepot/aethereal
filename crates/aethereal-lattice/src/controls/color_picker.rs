@@ -13,6 +13,7 @@ use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets::ring;
 use aethereal_ui::{
     Arrange, Draws, Event, Handed, Hears, Input, Key, KeyCode, Laid, Measuring, Offer, Offered, Pointing, Quad, Raises,
     Raising, Sample, Stateless, Style, Used, Widget, is_carry_tag, rgba,
@@ -443,7 +444,7 @@ impl<E: Event> Widget for ColorPlane<E> {
         Vec2::new(measure_axis(offer.width, default_width), measure_axis(offer.height, default_height))
     }
 
-    fn draw(&self, _: &ColorDragging, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+    fn draw(&self, _: &ColorDragging, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let rect = laid.content;
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
@@ -502,6 +503,7 @@ impl<E: Event> Widget for ColorPlane<E> {
             radius: inner_side * 0.5,
             sample: Sample::Solid,
         });
+        ring(style, laid, draws);
     }
 
     fn pointer(&self, state: &ColorDragging) -> Pointer {
@@ -614,7 +616,7 @@ impl<E: Event> Widget for ColorHueBar<E> {
         Vec2::new(measure_axis(offer.width, default_width), measure_axis(offer.height, default_height))
     }
 
-    fn draw(&self, _: &ColorDragging, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+    fn draw(&self, _: &ColorDragging, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let rect = laid.content;
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
@@ -636,6 +638,7 @@ impl<E: Event> Widget for ColorHueBar<E> {
         paint(draws, fills, laid.clip);
         draw_frame(draws, rect, laid.clip, self.border_colour, 2.0, laid.scale);
         draw_bar_thumb(draws, rect, laid.clip, self.hue.rem_euclid(360.0) / 360.0, laid.scale);
+        ring(style, laid, draws);
     }
 
     fn pointer(&self, state: &ColorDragging) -> Pointer {
@@ -743,7 +746,7 @@ impl<E: Event> Widget for ColorAlphaBar<E> {
         Vec2::new(measure_axis(offer.width, default_width), measure_axis(offer.height, default_height))
     }
 
-    fn draw(&self, _: &ColorDragging, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+    fn draw(&self, _: &ColorDragging, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let rect = laid.content;
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
@@ -766,6 +769,7 @@ impl<E: Event> Widget for ColorAlphaBar<E> {
         paint(draws, fills, laid.clip);
         draw_frame(draws, rect, laid.clip, self.border_colour, 2.0, laid.scale);
         draw_bar_thumb(draws, rect, laid.clip, self.colour.alpha, laid.scale);
+        ring(style, laid, draws);
     }
 
     fn pointer(&self, state: &ColorDragging) -> Pointer {

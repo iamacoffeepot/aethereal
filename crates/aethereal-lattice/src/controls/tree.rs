@@ -16,6 +16,7 @@ use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
 use aethereal_ui::__private::CarryTag;
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets::ring;
 use aethereal_ui::{
     Arrange, Axis, Draws, Element, Event, Handed, Hears, Input, ItemKey, Key, KeyCode, KeyPath, Laid, Node, Pointing,
     Raised, Raises, Raising, Screen, Segment, Stateless, Style, Used, Widget,
@@ -285,7 +286,9 @@ impl<E: Event> Widget for TreeRowHit<E> {
         Arrange::Flex(Axis::Row)
     }
 
-    fn draw(&self, _: &TreeRowPress, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+    fn draw(&self, _: &TreeRowPress, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        ring(style, laid, draws);
+    }
 
     fn pointer(&self, _: &TreeRowPress) -> Pointer {
         Pointer::Blocks(Cursor::Hand)
@@ -384,7 +387,9 @@ impl<E: Event> Widget for TreeActionButton<E> {
         Arrange::Flex(Axis::Row)
     }
 
-    fn draw(&self, _: &TreeRowPress, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+    fn draw(&self, _: &TreeRowPress, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        ring(style, laid, draws);
+    }
 
     fn pointer(&self, _: &TreeRowPress) -> Pointer {
         Pointer::Blocks(Cursor::Hand)
