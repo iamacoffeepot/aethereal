@@ -875,6 +875,28 @@ impl Desk {
             ColonyDeskDirective::FocusAgentCode { agent_id } => {
                 self.open_agent_code_stage(turn, u64::from(agent_id.raw()))?;
             }
+            ColonyDeskDirective::FocusActorChat { path, from_label } => {
+                if let Some(agent_id) =
+                    self.stage_hub.colony.agents.iter().find(|agent| agent.path == path).map(|agent| agent.agent_id)
+                {
+                    self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
+                    self.drawer_tab = DrawerTab::Chat;
+                    self.queue_open = false;
+                    if !self.right_panel_open() {
+                        self.enter_direct_mode(turn)?;
+                    }
+                    if !from_label.is_empty() {
+                        self.drawer_cache.inbox.return_bar = crate::inbox::InboxReturnBar::Active { from_label };
+                    }
+                }
+            }
+            ColonyDeskDirective::FocusActorCode { path } => {
+                if let Some(agent_id) =
+                    self.stage_hub.colony.agents.iter().find(|agent| agent.path == path).map(|agent| agent.agent_id)
+                {
+                    self.open_agent_code_stage(turn, u64::from(agent_id.raw()))?;
+                }
+            }
             ColonyDeskDirective::OpenHumanCode => {
                 self.open_human_code(turn)?;
             }
@@ -3187,13 +3209,77 @@ fn sanitize_slug(raw: &str) -> String {
 
 fn default_agent_source_stub(name: &str) -> Str {
     let ident: String = name.chars().filter(|ch| ch.is_ascii_alphanumeric()).collect();
-    let struct_name = if ident.is_empty() {
+    let struct_name = if ident.is_empty() || ident.as_bytes()[0].is_ascii_digit() {
         String::from("CustomAgent")
     } else {
         ident
     };
+    let mut snake = String::new();
+    for (idx, ch) in struct_name.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if idx > 0 {
+                snake.push('_');
+            }
+            snake.push(ch.to_ascii_lowercase());
+        } else {
+            snake.push(ch.to_ascii_lowercase());
+        }
+    }
+    let kind_slug = if snake.is_empty() {
+        String::from("custom_agent")
+    } else {
+        snake
+    };
     text!(
-        "use aethereal_bloomery_agent::prelude::*;\n\n#[agent(name = \"{name}\")]\npub struct {struct_name};\n\nimpl {struct_name} {{\n    #[tool]\n    pub fn status(&self) -> Str {{\n        Str::from_static(\"Resting\")\n    }}\n}}\n"
+        "use aethereal_actor::{{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor}};\n\
+use aethereal_bloomery_agent::{{AgentControl, AgentMail, AgentStatus, PromptRequest, TurnDone, agent}};\n\
+use aethereal_data::{{Plain, Str}};\n\
+use aethereal_tools::{{ToolSpec, tools}};\n\n\
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]\n\
+#[kind(name = \"bloomery.agents.{kind_slug}.config\")]\n\
+pub struct {struct_name}Config {{}}\n\n\
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Portability, Upgrades)]\n\
+#[kind(name = \"bloomery.agents.{kind_slug}\")]\n\
+pub struct {struct_name} {{\n\
+    paused: bool,\n\
+}}\n\n\
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, ToolSpec)]\n\
+#[kind(name = \"bloomery.agents.{kind_slug}.status_in\")]\n\
+#[tool(name = \"status\", output = Str, doc = \"Returns this agent's live status summary.\")]\n\
+pub struct {struct_name}StatusIn {{}}\n\n\
+#[aethereal_bloomery_agent::agent(label = \"{name}\", bundle = false)]\n\
+#[tools]\n\
+#[actor(parent = Anywhere, key = u64)]\n\
+impl {struct_name} {{\n\
+    fn begin(_config: {struct_name}Config, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {{\n\
+        agent::begin(turn)?;\n\
+        agent::offer_tools(turn, Self::tool_sheets(), turn.me().protocol())?;\n\
+        Ok(Self {{ paused: false }})\n\
+    }}\n\n\
+    #[tool(spec)]\n\
+    fn status(&self, _: {struct_name}StatusIn) -> Str {{\n\
+        if self.paused {{ Str::from_static(\"Paused\") }} else {{ Str::from_static(\"Resting\") }}\n\
+    }}\n\n\
+    #[agent]\n\
+    fn on_mail(&mut self, mail: AgentMail, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {{\n\
+        if self.paused {{ return Ok(()); }}\n\
+        agent::prompt_with(turn, PromptRequest {{ text: mail.body, attachments: mail.attachments }})\n\
+    }}\n\n\
+    #[agent]\n\
+    fn on_turn_done(&mut self, done: TurnDone, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {{\n\
+        let status = if done.succeeded {{ AgentStatus::Resting }} else {{ AgentStatus::Error }};\n\
+        agent::report_status(turn, status, done.summary)\n\
+    }}\n\n\
+    #[agent]\n\
+    fn on_control(&mut self, control: AgentControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {{\n\
+        match control {{\n\
+            AgentControl::Pause => {{ self.paused = true; agent::interrupt(turn)?; agent::report_status(turn, AgentStatus::Paused, Str::from_static(\"paused\")) }}\n\
+            AgentControl::Resume | AgentControl::Wake => {{ self.paused = false; agent::report_status(turn, AgentStatus::Resting, Str::from_static(\"ready\")) }}\n\
+            AgentControl::StopTurn => agent::interrupt(turn),\n\
+            AgentControl::Archive => {{ self.paused = true; agent::interrupt(turn)?; agent::withdraw_tools(turn)?; turn.close(); Ok(()) }}\n\
+        }}\n\
+    }}\n\
+}}\n"
     )
 }
 

@@ -10,7 +10,7 @@ use crate::medic::{BuildMedic, BuildMedicConfig};
 use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Turn, Upgrades, actor};
 use aethereal_bloomery_agent::{
     AgentActor, AgentControl, AgentEvent, AgentIdentity, AgentMail, AgentStatus, CodeSource, HeadRef, MailAttachment,
-    PromptRequest, Recipient, TimerToken, TurnDone, agent,
+    PromptRequest, TimerToken, TurnDone, agent,
 };
 use aethereal_bloomery_journal::Seq;
 use aethereal_data::{ActorPath, Kind, KindName, PathSegment, Plain, Str, text};
@@ -87,7 +87,7 @@ pub enum AutoReplyUpdate {
 }
 
 /// Whether [`DefaultAgent`] has received its authoritative host [`AgentIdentity`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.identity_binding")]
 pub enum IdentityBinding {
     /// Host identity has not been delivered yet.
@@ -131,10 +131,9 @@ pub struct SetSelfNoteOut {
     name = "set_code_source",
     output = SetCodeSourceOut,
     doc = "Switches this agent's live `#[agent]` WASM code source to `\"Inherit\"` (nearest ancestor or \
-           `ACTIVE_AGENTS`) \
-           or `{\"Branch\": <HeadRef>}` (for example `{\"Branch\":{\"DeskAgent\":1}}` or \
+           `ACTIVE_AGENTS`) or `{\"Branch\": <HeadRef>}` (for example `{\"Branch\":{\"DeskAgent\":1}}` or \
            `{\"Branch\":{\"Branch\":\"my-branch\"}}`). Authorized strictly for the host owner, this agent's own ACP \
-           session, or its direct supervising parent.",
+           session, or its direct supervising parent."
 )]
 pub struct SetCodeSourceIn {
     /// Target code source (`CodeSource::Inherit` or `CodeSource::Branch(HeadRef)`).
@@ -155,9 +154,9 @@ pub struct SetCodeSourceOut {
 #[tool(
     name = "send_mail",
     output = SendMailOut,
-    doc = "Sends asynchronous colony mail uniformly to a target logical or concrete `ActorPath` (peer, parent, child, \
-           `.../human`, or self). Authorized strictly for the host owner, this agent's own ACP session, or its direct \
-           supervising parent.",
+    doc = "Sends asynchronous colony mail uniformly to a target logical or concrete `ActorPath` (peer, parent, \
+           child, `.../human`, or self). Authorized strictly for the host owner, this agent's own ACP session, or \
+           its direct supervising parent.",
 )]
 pub struct SendMailIn {
     /// Target logical or concrete [`ActorPath`].
@@ -172,7 +171,7 @@ pub struct SendMailIn {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.send_mail_out")]
 pub struct SendMailOut {
-    /// Target [`ActorPath`] the mail was sent to over `AgentGuest::SendPathMail`.
+    /// Target [`ActorPath`] the mail was sent to over `AgentGuest::SendMail`.
     pub to: ActorPath,
 }
 
@@ -227,9 +226,9 @@ pub struct SpawnChildOut {
 #[tool(
     name = "terminate_child",
     output = TerminateChildOut,
-    doc = "Forcefully terminates a direct child `#[agent]` actor (and its entire subtree) at `(archetype, key)` via \
-           native Aethereal `turn.terminate_child`, automatically unbinding the logical slot for respawn. Authorized \
-           strictly for the host owner, this agent's own ACP session, or its direct supervising parent.",
+    doc = "Forcefully terminates a direct child `#[agent]` actor (and its entire subtree) at `(archetype, key)` \
+           via native Aethereal `turn.terminate_child`, automatically unbinding the logical slot for respawn. \
+           Authorized strictly for the host owner, this agent's own ACP session, or its direct supervising parent.",
 )]
 pub struct TerminateChildIn {
     /// Qualified actor kind of the direct child to terminate.
@@ -310,8 +309,8 @@ impl DefaultAgent {
 
     /// Last authoritative colony identity and unforgeable session scopes delivered by the host.
     #[must_use]
-    pub const fn identity(&self) -> IdentityBinding {
-        self.identity
+    pub const fn identity(&self) -> &IdentityBinding {
+        &self.identity
     }
 
     /// Current code source last requested through `set_code_source`.
@@ -323,7 +322,7 @@ impl DefaultAgent {
     fn is_authorized_caller(&self, caller: Caller) -> bool {
         match caller {
             Caller::Owner => true,
-            Caller::Scoped { scope } => match self.identity {
+            Caller::Scoped { scope } => match &self.identity {
                 IdentityBinding::Bound(identity) => identity.is_authorized_controller(Caller::Scoped { scope }),
                 IdentityBinding::Unbound => false,
             },
@@ -331,10 +330,10 @@ impl DefaultAgent {
         }
     }
 
-    fn sender_recipient(&self) -> Recipient {
-        match self.identity {
-            IdentityBinding::Bound(identity) => Recipient::Agent(identity.agent_id),
-            IdentityBinding::Unbound => Recipient::Human,
+    fn sender_logical_path(&self, turn: &Turn<'_, Self>) -> ActorPath {
+        match &self.identity {
+            IdentityBinding::Bound(identity) => identity.path.clone(),
+            IdentityBinding::Unbound => turn.path().clone(),
         }
     }
 }
@@ -342,9 +341,8 @@ impl DefaultAgent {
 #[aethereal_bloomery_agent::agent(
     label = "DefaultAgent",
     prompt = "Help the human build, verify, and evolve Bloomery stages or agents. Read your own source file from \
-              [Self: ...] (`crates/aethereal-bloomery-agents/src/default_agent.rs`), edit it on your `code_branch`, \
-              compile with `build`, then call your native session-local `set_code_source` tool to run on your branch \
-              or revert to `Inherit`.",
+              [Self: ...], edit it on your `code_branch`, compile with `build`, then call your native session-local \
+              `set_code_source` tool to run on your branch or revert to `Inherit`.",
     bundle = false
 )]
 #[tools]
@@ -409,8 +407,7 @@ impl DefaultAgent {
     ) -> Result<SetCodeSourceOut, ToolError> {
         if !self.is_authorized_caller(caller) {
             return Err(ToolError::refused(Str::from_static(
-                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
-                 `set_code_source`",
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call                  `set_code_source`",
             )));
         }
         agent::set_code_source(turn, input.source.clone())?;
@@ -419,7 +416,7 @@ impl DefaultAgent {
         Ok(SetCodeSourceOut { source: input.source })
     }
 
-    /// Sends asynchronous colony mail uniformly to a logical or concrete [`ActorPath`] over `AgentGuest::SendPathMail`,
+    /// Sends asynchronous colony mail uniformly to a logical or concrete [`ActorPath`] over `AgentGuest::SendMail`,
     /// strictly allowing only `Caller::Owner`, this agent's own ACP session, or its direct supervising parent.
     #[tool(spec)]
     fn send_mail(
@@ -430,13 +427,12 @@ impl DefaultAgent {
     ) -> Result<SendMailOut, ToolError> {
         if !self.is_authorized_caller(caller) {
             return Err(ToolError::refused(Str::from_static(
-                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
-                 `send_mail`",
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call                  `send_mail`",
             )));
         }
-        let mut mail = AgentMail::new(self.sender_recipient(), input.body);
+        let mut mail = AgentMail::new(self.sender_logical_path(turn), input.body);
         mail.attachments = input.attachments;
-        agent::send_mail_to(turn, input.to.clone(), mail)?;
+        agent::send_mail(turn, input.to.clone(), mail)?;
         self.reflex_count = self.reflex_count.saturating_add(1);
         Ok(SendMailOut { to: input.to })
     }
@@ -453,8 +449,7 @@ impl DefaultAgent {
     ) -> Result<SpawnChildOut, ToolError> {
         if !self.is_authorized_caller(caller) {
             return Err(ToolError::refused(Str::from_static(
-                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
-                 `spawn_child`",
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call                  `spawn_child`",
             )));
         }
 
@@ -513,8 +508,7 @@ impl DefaultAgent {
     ) -> Result<TerminateChildOut, ToolError> {
         if !self.is_authorized_caller(caller) {
             return Err(ToolError::refused(Str::from_static(
-                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call \
-                 `terminate_child`",
+                "unauthorized caller: only the host owner, this agent's own session, or its direct parent may call                  `terminate_child`",
             )));
         }
 
@@ -560,7 +554,7 @@ impl DefaultAgent {
         if self.auto_reply_enabled && mail.body.as_str().trim().eq_ignore_ascii_case("ping") {
             self.reflex_count = self.reflex_count.saturating_add(1);
             agent::report_status(turn, AgentStatus::Reflex, Str::from_static("0-token ping reflex"))?;
-            let reply = AgentMail::new(mail.sender, Str::from_static("pong"));
+            let reply = AgentMail::new(self.sender_logical_path(turn), Str::from_static("pong"));
             return agent::send_mail(turn, mail.sender, reply);
         }
         agent::prompt_with(turn, PromptRequest { text: mail.body, attachments: mail.attachments })

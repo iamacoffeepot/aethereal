@@ -12,9 +12,9 @@ mod stage_tools;
 use crate::host::locks::SlotLocks;
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionStage, ApplyStageTools, ColonyAgentSpawned, ColonyMailSent, ColonySnapshot, Prewarm, Registered,
-    RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage,
-    StageToolSnapshot, StopSession, Undriven,
+    ApplySessionStage, ApplyStageTools, ColonySnapshot, Prewarm, Registered, RemoteEndpointTarget, RunEnded,
+    RunOutcome, RunPrompt, SessionColony, SessionConfig, SessionKey, SessionStage, StageToolSnapshot, StopSession,
+    Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -249,20 +249,6 @@ pub enum Offering {
 pub enum ProxiedToolCalling {
     Stage { number: u64 },
     Colony { number: u64 },
-}
-
-/// What the worker keeps for an in-flight `send_mail` call to [`ColonyDispatcher`](crate::ColonyDispatcher).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.colony_mail_calling")]
-pub struct ColonyMailCalling {
-    pub number: u64,
-}
-
-/// What the worker keeps for an in-flight `spawn_agent` call to [`ColonyDispatcher`](crate::ColonyDispatcher).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.acp.colony_spawn_calling")]
-pub struct ColonySpawnCalling {
-    pub number: u64,
 }
 
 /// What the worker keeps for its ask of the ACP capability, and of the agent: which step it is.
@@ -540,26 +526,6 @@ impl AcpSession {
             ProxiedToolCalling::Stage { number } => self.take_stage_tool_answered(number, answered, turn),
             ProxiedToolCalling::Colony { number } => self.take_colony_tool_answered(number, answered, turn),
         }
-    }
-
-    /// The host colony dispatcher answered a proxied `send_mail` call.
-    #[answer]
-    fn colony_mail_answered(
-        &mut self,
-        (answered, ColonyMailCalling { number }): (Answered<ColonyMailSent>, ColonyMailCalling),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.take_colony_mail_answered(number, answered, turn)
-    }
-
-    /// The host colony dispatcher answered a proxied `spawn_agent` call.
-    #[answer]
-    fn colony_spawn_answered(
-        &mut self,
-        (answered, ColonySpawnCalling { number }): (Answered<ColonyAgentSpawned>, ColonySpawnCalling),
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.take_colony_spawn_answered(number, answered, turn)
     }
 
     /// The agent's connection opened, or did not.

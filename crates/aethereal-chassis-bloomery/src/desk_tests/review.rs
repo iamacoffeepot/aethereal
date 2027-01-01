@@ -11,7 +11,8 @@ use crate::Desk;
 use crate::tests::{Bench, desk_of, program};
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_agent::{
-    AgentLifetime, AgentStatus, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Recipient,
+    AgentLifetime, AgentStatus, DEFAULT_AGENT_KIND_NAME, DataLink, HumanInbox, InboxEntry, InboxEntryId,
+    InboxEntryKind, colony_agent_path,
 };
 use aethereal_bloomery_desk::styles::WorkbenchTheme;
 use aethereal_bloomery_desk::{
@@ -128,6 +129,12 @@ fn desk_inbox_patch_cards_colony_directives_and_four_theme_audits() -> Result<()
                 revision: 1,
                 agents: vec![StageColonyAgent {
                     agent_id,
+                    path: colony_agent_path(
+                        &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
+                        aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                        u64::from(agent_id.raw()),
+                    ),
+                    crate_name: Str::from_static("aethereal-bloomery-agents"),
                     label: Str::from_static("ShaderLeaf"),
                     parent: None,
                     project: StageId::Project(ProjectId::new(1)),
@@ -153,7 +160,11 @@ fn desk_inbox_patch_cards_colony_directives_and_four_theme_audits() -> Result<()
                     entries: vec![
                         InboxEntry {
                             id: InboxEntryId::new(1),
-                            sender: Recipient::Agent(agent_id),
+                            sender: colony_agent_path(
+                                &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
+                                aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                                u64::from(agent_id.raw()),
+                            ),
                             kind: InboxEntryKind::Patch,
                             title: Str::from_static("Refine SSS falloff curve"),
                             body: Str::from_static("Zero-copy borrow preserves ribbon geometry"),
@@ -167,7 +178,11 @@ fn desk_inbox_patch_cards_colony_directives_and_four_theme_audits() -> Result<()
                         },
                         InboxEntry {
                             id: InboxEntryId::new(2),
-                            sender: Recipient::Agent(agent_id),
+                            sender: colony_agent_path(
+                                &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
+                                aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                                u64::from(agent_id.raw()),
+                            ),
                             kind: InboxEntryKind::Message,
                             title: Str::from_static("Approve Burley falloff?"),
                             body: Str::from_static("Choose Burley or Gaussian subsurface profile."),

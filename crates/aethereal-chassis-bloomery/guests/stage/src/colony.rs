@@ -8,11 +8,11 @@ use crate::review::DomainReviewCard;
 use crate::sabi::{AttentionFrameId, AttentionSummary, AttentionVerdict, CostSummary};
 use aethereal_actor::protocol;
 use aethereal_bloomery_agent::{
-    AgentControl, AgentId, AgentLifetime, AgentStatus, DataLink, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind,
-    Patch, PatchId, Recipient, StageId,
+    AgentControl, AgentId, AgentLifetime, AgentStatus, AutoTriagePolicy, DataLink, HeadRef, HumanInbox, InboxEntryId,
+    InboxEntryKind, Patch, PatchId, StageId,
 };
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
-use aethereal_data::{KindName, Plain, Str};
+use aethereal_data::{ActorPath, KindName, Plain, Str};
 
 /// Hydrates `PatchStage` with a typed [`Patch`], its unified diff text, and optional Sabi / review evidence.
 #[derive(Debug, Clone, PartialEq, Plain)]
@@ -115,7 +115,7 @@ pub struct OpenInboxEntry {
     /// Classification determining which stage or chat surface opens.
     pub kind: InboxEntryKind,
     /// Colony identity that delivered the entry.
-    pub sender: Recipient,
+    pub sender: ActorPath,
     /// First attached typed [`DataLink`], when present.
     pub primary_link: Option<DataLink>,
 }
@@ -170,6 +170,8 @@ pub struct StageColonyTool {
 #[kind(name = "bloomery.colony.stage_agent")]
 pub struct StageColonyAgent {
     pub agent_id: AgentId,
+    pub path: ActorPath,
+    pub crate_name: Str,
     pub label: Str,
     pub parent: Option<AgentId>,
     pub project: StageId,
@@ -252,6 +254,10 @@ pub enum ColonyDeskDirective {
     FocusAgentChat { agent_id: AgentId, from_label: Str },
     /// Focus `agent_id`'s Code Stage tab in the center well.
     FocusAgentCode { agent_id: AgentId },
+    /// Focus the Chat pane of the agent living at logical [`ActorPath`] `path`.
+    FocusActorChat { path: ActorPath, from_label: Str },
+    /// Focus the Code Stage tab of the agent living at logical [`ActorPath`] `path`.
+    FocusActorCode { path: ActorPath },
     /// Open `Human`'s programmable mailbox actor source (`HumanActor`'s `human.rs`).
     OpenHumanCode,
     /// Deliver the output of a direct `0`-token `/` tool invocation into `Desk`'s active agent transcript.
@@ -298,6 +304,8 @@ pub enum StageColonyAction {
     ResolveInboxEntry { entry_id: InboxEntryId },
     /// Mark any `HumanInbox` entry matching `patch_id` as resolved (after `Apply` or `Dismiss`).
     ResolvePatch { patch_id: PatchId },
+    /// Update the live `HumanActor`'s `AutoTriagePolicy`.
+    SetHumanAutoTriage { policy: AutoTriagePolicy },
     /// Update colony guardrails, ephemeral auto-archive timer, and default compaction/idle policy.
     UpdateSettings {
         max_spawn_depth: u8,

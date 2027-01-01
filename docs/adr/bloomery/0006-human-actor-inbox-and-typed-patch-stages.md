@@ -21,7 +21,7 @@ Modeling the human operator as a real, live, replaceable `#[agent]` actor (`Huma
 
 ### 2.2 Single Source of Truth for `HumanInbox`
 - **`HumanActor` owns `HumanInbox` exclusively:** Duplicate `HumanInbox` buffers on `AgentBus` and `AgentBridge` are eliminated. Every message, `Patch` proposal, escalation, compile error, and circuit-breaker notice addressed to `HumanActor`'s `ActorPath` is delivered directly into `HumanActor::on_mail` (or typed `HumanActor` handlers).
-- **Authoritative snapshot projection:** `HumanActor` maintains the single durable `HumanInbox` state (persisting across `Origin::Head` upgrades via `Upgrades::take_over` and across restarts) and exposes its live snapshot (`ReadHumanInbox` / pushed `HumanInbox` updates) to Desk's Right Panel `Inbox` tab and to `InboxStage` (`Input = HumanInbox`).
+- **Authoritative snapshot projection:** `HumanActor` maintains the single durable `HumanInbox` state (persisting across `Origin::Head` upgrades via `Upgrades::take_over` and across restarts) and exposes its live snapshot (`ReadHumanActorInbox` on `HumanMailbox` / pushed `HumanInbox` updates) to Desk's Right Panel `Inbox` tab and to `InboxStage` (`Input = HumanInbox`).
 - **Direct human & peer actions:** Desk resolves or marks entries read through `HumanActor` directly, and `HumanActor`'s `#[agent(shared)]` / session-local `#[tool]` actions (`list_inbox`, `mark_resolved`, `set_auto_triage`, etc.) mutate that same single source of truth.
 
 ### 2.3 Receiver-Owned `Patch` Verification (Retiring Sender-Side `submit_patch` / `enqueue_patch`)

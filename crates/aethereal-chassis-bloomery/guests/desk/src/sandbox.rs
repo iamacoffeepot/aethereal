@@ -258,7 +258,24 @@ impl Desk {
                             self.stage_hub.colony.inbox.entries.push(aethereal_bloomery_stage::InboxEntry {
                                 id: aethereal_bloomery_stage::InboxEntryId::new(next_entry),
                                 kind: aethereal_bloomery_stage::InboxEntryKind::Patch,
-                                sender: aethereal_bloomery_stage::Recipient::Agent(*agent_id),
+                                sender: self
+                                    .stage_hub
+                                    .colony
+                                    .agents
+                                    .iter()
+                                    .find(|entry| entry.agent_id == *agent_id)
+                                    .map_or_else(
+                                        || {
+                                            aethereal_bloomery_stage::colony_agent_path(
+                                                &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
+                                                aethereal_data::KindName::new(
+                                                    aethereal_bloomery_stage::DEFAULT_AGENT_KIND_NAME,
+                                                ),
+                                                u64::from(agent_id.raw()),
+                                            )
+                                        },
+                                        |entry| entry.path.clone(),
+                                    ),
                                 title: summary.clone(),
                                 body: Str::from_static("Local code override ready for review."),
                                 attachments: Vec::new(),

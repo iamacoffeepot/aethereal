@@ -18,10 +18,12 @@ use crate::styles::{
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Portability, Speaks, Subscribers, Turn, Upgrades, actor, path,
 };
-use aethereal_bloomery_agent::{HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Recipient};
+use aethereal_bloomery_agent::{
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, colony_supervisor, format_relative_path, is_human_actor_path,
+};
 use aethereal_bloomery_desk_ui::styles::{SabiTone, WorkbenchTheme};
 use aethereal_bloomery_stage::{OpenTarget, StageRect, ViewerTargetKind, stage};
-use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, unframe_kind};
+use aethereal_data::{ActorPath, Bound, Budget, Plain, Str, from_bytes, text, unframe_kind};
 use aethereal_files::{FileRead, Files, ReadFile};
 use aethereal_render::pass::Interface;
 use aethereal_ui::prelude::*;
@@ -229,7 +231,7 @@ impl InboxStage {
         let action = InboxAction::OpenEntry(OpenInboxEntry {
             entry_id: entry.id,
             kind: entry.kind,
-            sender: entry.sender,
+            sender: entry.sender.clone(),
             primary_link: entry.attachments.into_iter().next(),
         });
         self.emit_action(&action, turn)?;
@@ -319,7 +321,7 @@ impl InboxStage {
                     entry_id: entry.id,
                     kind_label: Str::from_static(entry_kind_label(entry.kind)),
                     kind_tone: entry_kind_tone(entry.kind),
-                    sender_label: sender_badge(entry.sender),
+                    sender_label: sender_badge(&entry.sender),
                     title: if entry.title.is_empty() {
                         text!("{}", entry.id)
                     } else {
@@ -356,11 +358,12 @@ const fn entry_kind_tone(kind: InboxEntryKind) -> SabiTone {
     }
 }
 
-fn sender_badge(sender: Recipient) -> Str {
-    match sender {
-        Recipient::Human => Str::from_static("Human"),
-        Recipient::Agent(agent_id) => text!("{agent_id}"),
+fn sender_badge(sender: &ActorPath) -> Str {
+    if is_human_actor_path(sender) {
+        return Str::from_static("Human");
     }
+    let supervisor = colony_supervisor(sender);
+    format_relative_path(&supervisor, sender)
 }
 
 #[aethereal_bloomery_stage::stage(label = "Inbox", input = HumanInbox, bundle = false)]

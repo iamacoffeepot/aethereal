@@ -1,4 +1,4 @@
-//! Full-width Center `Inbox` Stage subview for `Recipient::Human`'s unified typed mailbox (Bloomery ADR-0006 §2.4).
+//! Full-width Center `Inbox` Stage subview for `HumanActor`'s unified typed mailbox (Bloomery ADR-0006 §2.4).
 
 use crate::Desk;
 use crate::styles::{

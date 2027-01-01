@@ -34,7 +34,7 @@ pub use registry::{ViewerRegistry, ViewerResolution};
 
 use super::vfs::BranchMount;
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, ProtocolRef, Turn, actor, path};
-use aethereal_bloomery_agent::{HumanInbox, InboxEntryKind, Patch, Recipient};
+use aethereal_bloomery_agent::{HumanInbox, InboxEntryKind, Patch, is_human_actor_path};
 use aethereal_bloomery_journal::{
     Advanced, ArtifactRead, Blob, EntriesRead, Entry, HeadMoved, HeadRef, Journal, JournalSettings, Listen,
     ReadArtifact, ReadEntries, Ref, Seq, StageId, Symbol,
@@ -1894,14 +1894,17 @@ impl<D: DefaultPins> ViewerBridge<D> {
                         self.open_patch_stage(PaneId::PRIMARY, project, patch_id, turn)?;
                     }
                 } else if open.kind == InboxEntryKind::CompileError {
-                    if let Recipient::Agent(agent_id) = open.sender {
+                    if !is_human_actor_path(&open.sender) {
                         turn.to(path::<StageBus>(())).send(&StageBusCommand::ColonyDirective(
-                            ColonyDeskDirective::FocusAgentCode { agent_id },
+                            ColonyDeskDirective::FocusActorCode { path: open.sender },
                         ))?;
                     }
-                } else if let Recipient::Agent(agent_id) = open.sender {
+                } else if !is_human_actor_path(&open.sender) {
                     turn.to(path::<StageBus>(())).send(&StageBusCommand::ColonyDirective(
-                        ColonyDeskDirective::FocusAgentChat { agent_id, from_label: Str::from_static("Inbox") },
+                        ColonyDeskDirective::FocusActorChat {
+                            path: open.sender,
+                            from_label: Str::from_static("Inbox"),
+                        },
                     ))?;
                 }
             }

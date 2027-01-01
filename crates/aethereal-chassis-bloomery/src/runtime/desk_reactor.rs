@@ -23,8 +23,9 @@ use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorS
 use aethereal_bloomery_reactors::DeskReactor;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    BranchHead, BranchSnapshot, BuildEntry, BuildSnapshot, DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions,
-    GenesisSnapshot, Release, ReleaseVersion, TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch,
+    ActiveAgentsHead, BranchHead, BranchSnapshot, BuildEntry, BuildSnapshot, DeskId, DeskLife, DeskRequested,
+    DeskSession, DeskSessions, GenesisSnapshot, Release, ReleaseVersion, TREE_PROGRAMS_KEY, WORKSPACE_SLOT,
+    desk_branch,
 };
 use aethereal_data::{
     ActorPath, Budget, Decode, Encode, FixedStr, Kind, KindId, KindName, Plain, Str, from_bytes, text, to_bytes,
@@ -125,7 +126,12 @@ fn a_desk_session_offers_the_consolidated_verb_first_toolset() {
         screens: BTreeMap::new(),
         reactors: staged(&ReactorSet::default()),
     };
-    let genesis = GenesisSnapshot { release: Some(staged(&release)), main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(staged(&release)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
 
     let mut run = ReactorRun::new();
     let mut step = run.start::<DeskReactor>(entry(1, &requested));
@@ -261,6 +267,7 @@ fn finished(workspace: Ref<Tree>, head: BranchHead) -> Vec<HeadMoved> {
     let genesis = GenesisSnapshot {
         release: None,
         main_source: Some(head.commit),
+        active_agents: ActiveAgentsHead::Unset,
         desk: Some(DeskSessions { last: desk, life: DeskLife::Live }),
     };
 
@@ -649,7 +656,12 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
         screens: BTreeMap::new(),
         reactors: staged(&ReactorSet::default()),
     };
-    let genesis = GenesisSnapshot { release: Some(staged(&release)), main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(staged(&release)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
 
     let mut run = ReactorRun::new();
     let _ = run.start::<DeskReactor>(entry(1, &requested));
@@ -1129,7 +1141,12 @@ fn agent_created_opens_unified_workbench_for_agent_and_main() {
         screens: BTreeMap::new(),
         reactors: staged(&ReactorSet::default()),
     };
-    let genesis = GenesisSnapshot { release: Some(staged(&release)), main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(staged(&release)),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
     let config = AgentConfig {
         profile: AgentProfileName::parse("agy").unwrap_or_else(|error| panic!("profile: {error:?}")),
         model: AgentModelChoice::ProviderDefault,
@@ -1257,7 +1274,12 @@ fn agent_turn_completed_and_cancelled_checkpoint_workspace() {
     let main_tree = tree("main");
     let main = Commit { tree: main_tree, parents: Vec::new(), message: text!("genesis"), author: None };
     let main_ref = staged(&main);
-    let genesis = GenesisSnapshot { release: None, main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: None,
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
     let agent_session = aethereal_bloomery_views::agent_wire_session_id(AgentId::new(1).session(1))
         .unwrap_or_else(|error| panic!("session: {error:?}"));
 
@@ -1531,7 +1553,12 @@ fn desk_requested_with_xray_pin_source_inlines_view_and_imported_style_snippets_
     let release_ref = staged(&release);
     artifacts.insert(release_ref.digest(), read(&release));
     artifacts.insert(main_ref.digest(), read(&main));
-    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(release_ref),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
 
     let requested = DeskRequested {
         session: session(),
@@ -2291,7 +2318,12 @@ fn agent_created_and_agent_prompted_resolve_crate_relative_and_reexported_desk_s
         reactors: staged(&ReactorSet::default()),
     };
     let release_ref = staged(&release);
-    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(release_ref),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
 
     for (digest, bytes) in [
         (chrome_ref.digest(), read(&chrome_src)),
@@ -2524,7 +2556,12 @@ fn remote_stage_xray_fixture() -> (GenesisSnapshot, BTreeMap<aethereal_data::Dig
         artifacts.insert(digest, bytes);
     }
 
-    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(release_ref),
+        main_source: Some(main_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
 
     (genesis, artifacts)
 }
@@ -2680,7 +2717,12 @@ fn agent_session_seeds_from_project_head_binds_hidden_owned_branch_and_blocks_fo
         reactors: staged(&ReactorSet::default()),
     };
     let release_ref = staged(&release);
-    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_commit_ref), desk: None };
+    let genesis = GenesisSnapshot {
+        release: Some(release_ref),
+        main_source: Some(main_commit_ref),
+        active_agents: ActiveAgentsHead::Unset,
+        desk: None,
+    };
 
     let mut artifacts = BTreeMap::new();
     artifacts.insert(release_ref.digest(), read(&release));
@@ -2839,12 +2881,25 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
         reactors: staged(&ReactorSet::default()),
     };
     let release_ref = staged(&release);
-    let genesis = GenesisSnapshot { release: Some(release_ref), main_source: Some(main_commit_ref), desk: None };
+    let agents_wasm = Blob(aethereal_bloomery_agents::wasm().to_vec());
+    let agents_wasm_ref = staged(&agents_wasm);
+    let agent_set = aethereal_bloomery_agent::AgentSet {
+        bundles: BTreeMap::from([(FixedStr::try_from("starter_agents").expect("key"), agents_wasm_ref)]),
+    };
+    let agent_set_ref = staged(&agent_set);
+    let genesis = GenesisSnapshot {
+        release: Some(release_ref),
+        main_source: Some(main_commit_ref),
+        active_agents: ActiveAgentsHead::At(agent_set_ref),
+        desk: None,
+    };
 
     let mut artifacts = BTreeMap::new();
     artifacts.insert(release_ref.digest(), read(&release));
     artifacts.insert(main_commit_ref.digest(), read(&main_commit));
     artifacts.insert(proj4_commit_ref.digest(), read(&proj4_commit));
+    artifacts.insert(agent_set_ref.digest(), read(&agent_set));
+    artifacts.insert(agents_wasm_ref.digest(), read(&agents_wasm));
 
     let created = AgentCreated {
         agent_id: AgentId::new(9),
@@ -2912,14 +2967,14 @@ fn agent_system_prompt_comes_strictly_from_agent_card_not_project_folder() {
         "describe_agent",
         "call_agent_tool",
         "send_mail",
-        "spawn_agent",
-        "Inbox",
+        "spawn_child",
+        "terminate_child",
         "Patch",
         concat!(
-            "[Self: agent_id=9, archetype=bloomery.agents.default_agent, ",
-            "crate=crates/aethereal-bloomery-agents, ",
+            "[Self: path=default_agent:9, parent=root, ",
+            "crate=aethereal-bloomery-agents, ",
             "file=crates/aethereal-bloomery-agents/src/default_agent.rs, ",
-            "code_branch=branch/desk-agent-9]"
+            "code_source=Inherit, branch=branch/desk-agent-9]"
         ),
     ] {
         assert!(

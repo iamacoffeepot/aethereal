@@ -1717,7 +1717,8 @@ fn viewer_bridge_discovers_and_pins_real_ichor_character_and_sculpt_stages_from_
 fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> Result<(), Unheard> {
     use crate::runtime::release::{PATCH_STAGE_KEY, bundled_patch_wasm};
     use aethereal_bloomery_agent::{
-        AgentId, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch, Recipient,
+        DEFAULT_AGENT_KIND_NAME, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch,
+        colony_agent_path,
     };
     use aethereal_bloomery_patch::{InboxStage, PatchStage};
     use aethereal_bloomery_stage::{
@@ -1845,7 +1846,11 @@ fn viewer_bridge_deploys_bundled_patch_and_inbox_stages_and_hydrates_them() -> R
                 inbox: HumanInbox {
                     entries: vec![InboxEntry {
                         id: InboxEntryId::new(1),
-                        sender: Recipient::Agent(AgentId::new(1)),
+                        sender: colony_agent_path(
+                            &aethereal_data::ActorPath::new("bloomery.agent_bridge.actor"),
+                            aethereal_data::KindName::new(DEFAULT_AGENT_KIND_NAME),
+                            1,
+                        ),
                         kind: InboxEntryKind::Patch,
                         title: Str::from_static("Optimize trail loop"),
                         body: Str::from_static("Avoid per-tick clone"),

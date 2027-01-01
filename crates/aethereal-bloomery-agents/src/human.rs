@@ -1,30 +1,20 @@
 //! Programmable first-class `Human` mailbox actor (`#[agent]`, Bloomery ADR-0006 §2.1).
 //!
-//! [`HumanActor`] owns a durable [`HumanInbox`], classifies incoming [`AgentMail`], [`Patch`], compile errors, and
-//! circuit-breaker alerts at `0` LLM tokens, applies optional deterministic auto-triage rules, and exposes typed
-//! `aethereal-tools` actions (`list_inbox`, `mark_resolved`, `set_auto_triage`) to both the human operator and peers.
+//! [`HumanActor`] owns the single authoritative durable [`HumanInbox`], classifies incoming [`AgentMail`], [`Patch`],
+//! compile errors, and circuit-breaker alerts at `0` LLM tokens, applies optional deterministic auto-triage rules, and
+//! exposes typed `aethereal-tools` actions (`list_inbox`, `mark_resolved`, `set_auto_triage`) plus the typed
+//! [`HumanMailbox`] host projection protocol.
 
-use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Reply, Turn, Upgrades, actor};
+use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Reply, Turn, Upgrades, actor, protocol};
 use aethereal_bloomery_agent::{
-    AgentControl, AgentId, AgentMail, AgentStatus, DataLink, HeadRef, HumanInbox, InboxEntry, InboxEntryId,
-    InboxEntryKind, Patch, Recipient, TurnDone, agent,
+    AgentControl, AgentIdentity, AgentMail, AgentStatus, DataLink, DataLinkPatch, HeadRef, HumanInbox, InboxEntry,
+    InboxEntryId, InboxEntryKind, Patch, TurnDone, agent, colony_supervisor, format_relative_path, is_human_actor_path,
 };
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_data::{Plain, Str, text};
-use aethereal_tools::{ToolSpec, tools};
+use aethereal_data::{ActorPath, Plain, Str, text};
+use aethereal_tools::{ToolError, ToolSpec, tools};
 
-/// Deterministic `0`-token triage policy applied by [`HumanActor`] when new mailbox items arrive.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agents.auto_triage_policy")]
-pub enum AutoTriagePolicy {
-    /// Leave every incoming item unread and unresolved for explicit human review.
-    #[default]
-    Manual,
-    /// Mark plain informational `Message` entries as read automatically while keeping patches and alerts unread.
-    AutoReadMessages,
-    /// Resolve plain `Message` entries without attachments automatically while keeping patches and alerts pending.
-    AutoResolvePlainMessages,
-}
+pub use aethereal_bloomery_agent::AutoTriagePolicy;
 
 /// Startup configuration for [`HumanActor`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -38,8 +28,8 @@ pub struct HumanActorConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.record_compile_error")]
 pub struct RecordCompileError {
-    /// Agent whose `codeBranch` failed to compile.
-    pub sender: AgentId,
+    /// Logical [`ActorPath`] of the agent whose `codeBranch` failed to compile.
+    pub sender: ActorPath,
     /// Branch holding the broken source edit.
     pub branch: HeadRef,
     /// Source file path referenced by the diagnostic.
@@ -54,8 +44,8 @@ pub struct RecordCompileError {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.record_circuit_breaker")]
 pub struct RecordCircuitBreaker {
-    /// Root agent whose subtree tripped the circuit breaker.
-    pub sender: AgentId,
+    /// Logical [`ActorPath`] of the agent whose subtree tripped the circuit breaker.
+    pub sender: ActorPath,
     /// Human-readable reason the subtree was paused.
     pub reason: Str,
     /// Number of consecutive autonomous turns reached before halting.
@@ -68,10 +58,10 @@ pub struct RecordCircuitBreaker {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.record_patch_entry")]
 pub struct RecordPatchEntry {
-    /// Authoring agent that submitted the patch.
-    pub sender: AgentId,
-    /// Content-addressed [`Patch`] reference.
-    pub patch_ref: Ref<Patch>,
+    /// Logical [`ActorPath`] of the authoring agent that submitted the patch.
+    pub sender: ActorPath,
+    /// Optional content-addressed [`Patch`] reference (`DataLinkPatch::None` when unstaged).
+    pub patch_ref: DataLinkPatch,
     /// Content-addressed unified diff blob for the patch.
     pub diff_blob: Ref<Blob>,
     /// Short patch headline shown in the inbox list.
@@ -82,10 +72,58 @@ pub struct RecordPatchEntry {
     pub occurred_at_millis: u64,
 }
 
+/// Marks one entry in [`HumanActor`]'s mailbox as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.mark_human_inbox_read")]
+pub struct MarkHumanInboxRead {
+    /// Identifier of the inbox entry to mark read.
+    pub entry_id: InboxEntryId,
+}
+
+/// Marks one entry in [`HumanActor`]'s mailbox as read and resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.resolve_human_inbox_entry")]
+pub struct ResolveHumanInboxEntry {
+    /// Identifier of the inbox entry to resolve.
+    pub entry_id: InboxEntryId,
+}
+
+/// Marks any [`InboxEntryKind::Patch`] entry matching `diff_blob` as read and resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.resolve_human_inbox_patch")]
+pub struct ResolveHumanInboxPatch {
+    /// Unified diff blob digest identifying the resolved patch.
+    pub diff_blob: Ref<Blob>,
+}
+
+/// Updates [`HumanActor`]'s deterministic `0`-token auto-triage policy directly from Desk / host actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.set_human_auto_triage")]
+pub struct SetHumanAutoTriage {
+    /// New deterministic auto-triage policy to apply to future incoming items.
+    pub policy: AutoTriagePolicy,
+}
+
 /// Ask message reading a snapshot of [`HumanActor`]'s current [`HumanInbox`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.read_human_inbox")]
 pub struct ReadHumanActorInbox;
+
+/// Typed protocol spoken by live [`HumanActor`] for host mailbox reads, Desk actions, and system alerts.
+#[protocol(
+    AgentMail,
+    AgentControl,
+    AgentIdentity,
+    ReadHumanActorInbox(answers = HumanInbox),
+    MarkHumanInboxRead,
+    ResolveHumanInboxEntry,
+    ResolveHumanInboxPatch,
+    SetHumanAutoTriage,
+    RecordCompileError,
+    RecordCircuitBreaker,
+    RecordPatchEntry,
+)]
+pub struct HumanMailbox;
 
 /// Input payload for [`HumanActor`]'s `list_inbox` tool.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, ToolSpec)]
@@ -228,10 +266,15 @@ fn mail_title(kind: InboxEntryKind, mail: &AgentMail) -> Str {
             .first()
             .filter(|link| !link.label.is_empty())
             .map_or_else(|| Str::from_static("Artifact delivered"), |link| link.label.clone()),
-        InboxEntryKind::Message => match mail.sender {
-            Recipient::Agent(agent_id) => text!("Message from {agent_id}"),
-            Recipient::Human => Str::from_static("Note to self"),
-        },
+        InboxEntryKind::Message => {
+            if is_human_actor_path(&mail.sender) {
+                Str::from_static("Note to self")
+            } else {
+                let supervisor = colony_supervisor(&mail.sender);
+                let relative = format_relative_path(&supervisor, &mail.sender);
+                text!("Message from {relative}")
+            }
+        }
         InboxEntryKind::CompileError => Str::from_static("Compile error"),
         InboxEntryKind::CircuitBreaker => Str::from_static("Circuit breaker triggered"),
     }
@@ -268,18 +311,74 @@ impl HumanActor {
     /// Marks one inbox entry as read and resolved by its typed [`InboxEntryId`].
     #[agent(shared)]
     #[tool(spec)]
-    fn mark_resolved(&mut self, input: MarkResolvedIn) -> MarkResolvedOut {
+    fn mark_resolved(
+        &mut self,
+        input: MarkResolvedIn,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<MarkResolvedOut, ToolError> {
         let resolved = self.inbox.resolve(input.entry_id);
-        MarkResolvedOut { resolved, pending_count: self.pending_count_u32() }
+        if resolved {
+            self.publish_mailbox_status(turn)?;
+        }
+        Ok(MarkResolvedOut { resolved, pending_count: self.pending_count_u32() })
     }
 
     /// Updates [`HumanActor`]'s deterministic `0`-token auto-triage policy for incoming items.
     #[agent(shared)]
     #[tool(spec)]
-    fn set_auto_triage(&mut self, input: SetAutoTriageIn) -> SetAutoTriageOut {
+    fn set_auto_triage(
+        &mut self,
+        input: SetAutoTriageIn,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<SetAutoTriageOut, ToolError> {
         let previous = self.auto_triage;
         self.auto_triage = input.policy;
-        SetAutoTriageOut { previous, current: self.auto_triage }
+        self.publish_mailbox_status(turn)?;
+        Ok(SetAutoTriageOut { previous, current: self.auto_triage })
+    }
+
+    /// Marks one inbox entry as read in `Human`'s authoritative mailbox.
+    #[tell]
+    fn mark_inbox_read(&mut self, cmd: MarkHumanInboxRead, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.inbox.mark_read(cmd.entry_id) {
+            self.publish_mailbox_status(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Marks one inbox entry as read and resolved in `Human`'s authoritative mailbox.
+    #[tell]
+    fn resolve_inbox_entry(&mut self, cmd: ResolveHumanInboxEntry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.inbox.resolve(cmd.entry_id) {
+            self.publish_mailbox_status(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Resolves any pending patch entry in `Human`'s mailbox whose attached diff matches `cmd.diff_blob`.
+    #[tell]
+    fn resolve_inbox_patch(&mut self, cmd: ResolveHumanInboxPatch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut changed = false;
+        for entry in &mut self.inbox.entries {
+            let matches_patch = entry.kind == InboxEntryKind::Patch
+                && entry.attachments.iter().any(|link| link.is_kind::<Patch>() && link.blob == cmd.diff_blob);
+            if matches_patch && !entry.resolved {
+                entry.read = true;
+                entry.resolved = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.publish_mailbox_status(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Updates [`HumanActor`]'s deterministic `0`-token auto-triage policy from Desk / host actions.
+    #[tell]
+    fn set_human_auto_triage(&mut self, cmd: SetHumanAutoTriage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.auto_triage = cmd.policy;
+        self.publish_mailbox_status(turn)
     }
 
     /// Records a failed self-edit build diagnostic directly into `Human`'s mailbox.
@@ -291,7 +390,7 @@ impl HumanActor {
         self.append_entry(InboxEntry {
             id,
             kind: InboxEntryKind::CompileError,
-            sender: Recipient::Agent(notice.sender),
+            sender: notice.sender,
             title,
             body,
             attachments: Vec::new(),
@@ -310,7 +409,7 @@ impl HumanActor {
         self.append_entry(InboxEntry {
             id,
             kind: InboxEntryKind::CircuitBreaker,
-            sender: Recipient::Agent(notice.sender),
+            sender: notice.sender,
             title,
             body: notice.reason,
             attachments: Vec::new(),
@@ -325,11 +424,14 @@ impl HumanActor {
     #[tell]
     fn record_patch_entry(&mut self, notice: RecordPatchEntry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let id = self.allocate_id();
-        let link = DataLink::for_patch(notice.patch_ref, notice.diff_blob, notice.title.clone());
+        let link = match notice.patch_ref {
+            DataLinkPatch::Patch(patch_ref) => DataLink::for_patch(patch_ref, notice.diff_blob, notice.title.clone()),
+            DataLinkPatch::None => DataLink::for_kind::<Patch>(notice.diff_blob, notice.title.clone()),
+        };
         self.append_entry(InboxEntry {
             id,
             kind: InboxEntryKind::Patch,
-            sender: Recipient::Agent(notice.sender),
+            sender: notice.sender,
             title: notice.title,
             body: notice.summary,
             attachments: vec![link],

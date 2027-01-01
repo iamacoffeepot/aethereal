@@ -1,192 +1,14 @@
-//! Typed colony messaging, event delivery, lifecycle, supervision, and colony-relative path formatting vocabulary
-//! (Bloomery ADR-0005).
+//! Typed colony messaging, event delivery, lifecycle, and supervision vocabulary (Bloomery ADR-0005).
 //!
-//! Internal addressing uses typed [`ActorPath`] (and secondary [`AgentId`] / [`Recipient`]) values rather than display
-//! strings so renaming an agent never breaks routing, tool dispatch, or mailbox delivery. Colony-relative formatting
-//! and parsing ([`format_relative_path`], [`parse_relative_path`]) are strictly prompt/wire boundary codecs.
+//! All internal addressing uses typed [`ActorPath`] values rather than display strings or a flat address enum so
+//! renaming an agent never breaks routing, tool dispatch, or mailbox delivery. Colony-relative formatting and parsing
+//! ([`crate::format_relative_path`], [`crate::parse_relative_path`]) are strictly prompt/wire boundary codecs.
 
 use crate::Patch;
-use aethereal_bloomery_journal::{AgentId, AgentSessionId, Blob, ErasedRef, HeadRef, Ref, Seq};
-use aethereal_data::{
-    ActorPath, Key, KeyName, Kind, KindKey, KindName, Migrate, PathSegment, Plain, Str, split_generation_key_name,
-};
+use aethereal_bloomery_journal::{AgentSessionId, Batch, Blob, Entry, ErasedRef, Ref, Seq};
+use aethereal_data::{ActorPath, Key, Kind, KindKey, KindName, Migrate, Plain, Str};
 use aethereal_tools::{Caller, ToolScope};
-use core::error::Error;
-use core::fmt;
-
-/// Starter namespace prefix condensed when rendering built-in starter agent paths concisely at LLM prompt and tool
-/// boundaries (for example `bloomery.agents.human` -> `human`, `bloomery.agents.default_agent:1` -> `default_agent:1`).
-pub const STARTER_AGENT_NAMESPACE: &str = "bloomery.agents.";
-
-/// Typed addressee or sender inside a Bloomery agent colony (Bloomery ADR-0005, ADR-0006).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
-#[kind(name = "bloomery.agent.recipient")]
-pub enum Recipient {
-    /// A specific durable agent actor addressed by its typed [`AgentId`].
-    Agent(AgentId),
-    /// The first-class human operator actor (`Human`, Bloomery ADR-0006).
-    Human,
-}
-
-impl Key for Recipient {}
-
-impl fmt::Display for Recipient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Agent(id) => write!(f, "{id}"),
-            Self::Human => f.write_str("human"),
-        }
-    }
-}
-
-/// Whether a replaceable `#[agent]` actor is a singleton (`key = ()`, such as `HumanActor`) or keyed/instanced
-/// (`key = u64` or a custom `TypedKey`, such as `DefaultAgent` and `BuildMedic`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Migrate)]
-#[kind(name = "bloomery.agent.keyed")]
-pub enum AgentKeyed {
-    /// Singleton replaceable actor whose concrete path key is the generation number alone (`...:0`, `...:1`).
-    Singleton,
-    /// Instanced replaceable actor whose concrete path key appends `.<generation>` (`...:1.0`, `...:1.1`).
-    #[default]
-    Instanced,
-}
-
-impl AgentKeyed {
-    /// Returns `true` when this actor is a singleton (`Keyed::Singleton`).
-    #[must_use]
-    pub const fn is_singleton(self) -> bool {
-        matches!(self, Self::Singleton)
-    }
-}
-
-/// Strips an ADR-0076 concrete generation suffix from `segment` according to `keyed`, returning the corresponding
-/// logical [`PathSegment`].
-///
-/// - Singleton: `bloomery.agents.human:0` -> `bloomery.agents.human`
-/// - Instanced: `bloomery.agents.default_agent:1.0` -> `bloomery.agents.default_agent:1`
-/// - Already logical or non-generation segments are returned unchanged.
-#[must_use]
-pub fn strip_generation_segment(segment: &PathSegment, keyed: AgentKeyed) -> PathSegment {
-    let Some(raw_key) = segment.key() else {
-        return segment.clone();
-    };
-    match split_generation_key_name(raw_key, keyed.is_singleton()) {
-        Some((Some(logical_key), _)) => PathSegment::instanced(segment.kind().clone(), logical_key),
-        Some((None, _)) => PathSegment::new(segment.kind().clone(), &()),
-        None => segment.clone(),
-    }
-}
-
-/// Why parsing a concise colony-relative path string back into a typed [`ActorPath`] failed at ingress.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RelativePathError {
-    /// The input path text was empty or whitespace-only.
-    Empty,
-    /// One `/` segment was not a valid actor kind or `kind:key` segment.
-    InvalidSegment { segment: Str },
-    /// Appending the relative segments beneath the colony supervisor exceeded [`ActorPath::MAX_DEPTH`].
-    TooDeep,
-}
-
-impl fmt::Display for RelativePathError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => f.write_str("colony-relative actor path must not be empty"),
-            Self::InvalidSegment { segment } => write!(f, "invalid colony actor path segment `{segment}`"),
-            Self::TooDeep => write!(f, "colony actor path exceeds max depth of {}", ActorPath::MAX_DEPTH),
-        }
-    }
-}
-
-impl Error for RelativePathError {}
-
-/// Formats a logical [`ActorPath`] concisely relative to `supervisor` for LLM prompt headers and tool output schemas
-/// (Bloomery ADR-0005 §2.2).
-///
-/// Strips the constant `supervisor/` prefix and condenses built-in starter actor kinds beneath
-/// [`STARTER_AGENT_NAMESPACE`] (for example `bloomery.agent_bridge/bloomery.agents.default_agent:1/bloomery.agents.build_medic:2`
-/// renders as `default_agent:1/build_medic:2`, and `.../bloomery.agents.human` renders as `human`), while preserving
-/// user-authored qualified kind names intact (for example `my_game.watchdog:3`). Paths not beneath `supervisor`
-/// render as their full canonical path text.
-#[must_use]
-pub fn format_relative_path(supervisor: &ActorPath, path: &ActorPath) -> Str {
-    if !path.is_beneath(supervisor) {
-        return Str::from_owned(path.as_str().to_owned());
-    }
-    let prefix_segments = supervisor.segments().count();
-    let mut rendered = String::new();
-    for (index, segment) in path.segments().skip(prefix_segments).enumerate() {
-        if index > 0 {
-            rendered.push('/');
-        }
-        let kind_str = segment.kind().as_str();
-        let short_kind = kind_str
-            .strip_prefix(STARTER_AGENT_NAMESPACE)
-            .filter(|tail| !tail.is_empty() && !tail.contains('.'))
-            .unwrap_or(kind_str);
-        rendered.push_str(short_kind);
-        if let Some(key) = segment.key() {
-            rendered.push(':');
-            rendered.push_str(key.as_str());
-        }
-    }
-    Str::from_owned(rendered)
-}
-
-/// Parses a concise colony-relative path string (or full path beneath `supervisor`) strictly at ingress into a typed
-/// [`ActorPath`] beneath `supervisor` (Bloomery ADR-0005 §2.2).
-///
-/// Accepts:
-/// - Condensed starter segments (`human`, `default_agent:1`, `default_agent:1/build_medic:2`), expanding bare
-///   single-label kind names beneath [`STARTER_AGENT_NAMESPACE`].
-/// - Qualified kind segments (`bloomery.agents.human`, `my_game.watchdog:3/build_medic:1`).
-/// - Full canonical paths already prefixed by `supervisor/`.
-pub fn parse_relative_path(supervisor: &ActorPath, relative: &str) -> Result<ActorPath, RelativePathError> {
-    let trimmed = relative.trim();
-    if trimmed.is_empty() {
-        return Err(RelativePathError::Empty);
-    }
-
-    let stripped = match trimmed.strip_prefix(supervisor.as_str()) {
-        Some(rest) if rest.starts_with('/') => &rest[1..],
-        Some("") => return Err(RelativePathError::Empty),
-        _ => trimmed,
-    };
-    if stripped.is_empty() {
-        return Err(RelativePathError::Empty);
-    }
-
-    let mut current = supervisor.clone();
-    for raw_segment in stripped.split('/') {
-        if raw_segment.is_empty() {
-            return Err(RelativePathError::InvalidSegment { segment: Str::from_owned(raw_segment.to_owned()) });
-        }
-        let (kind_raw, key_raw) = match raw_segment.split_once(':') {
-            Some((kind_part, key_part)) => (kind_part, Some(key_part)),
-            None => (raw_segment, None),
-        };
-        let qualified_kind = if kind_raw.contains('.') {
-            kind_raw.to_owned()
-        } else {
-            format!("{STARTER_AGENT_NAMESPACE}{kind_raw}")
-        };
-        let Some(kind) = KindName::parse(&qualified_kind) else {
-            return Err(RelativePathError::InvalidSegment { segment: Str::from_owned(raw_segment.to_owned()) });
-        };
-        let segment = match key_raw {
-            Some(key_part) => {
-                let Some(key) = KeyName::parse(key_part) else {
-                    return Err(RelativePathError::InvalidSegment { segment: Str::from_owned(raw_segment.to_owned()) });
-                };
-                PathSegment::instanced(kind, key)
-            }
-            None => PathSegment::new(kind, &()),
-        };
-        current = current.child(&segment).map_err(|_| RelativePathError::TooDeep)?;
-    }
-
-    Ok(current)
-}
+use std::vec::Vec;
 
 /// Subscribed journal or stage event notification delivered to a live `#[agent]` actor at `0` LLM tokens
 /// (Bloomery ADR-0005 §2.3).
@@ -206,6 +28,19 @@ impl AgentEvent {
     #[must_use]
     pub const fn for_kind<K: Kind>(seq: Seq, payload: Ref<Blob>) -> Self {
         Self { kind_key: K::KEY, seq, payload }
+    }
+
+    /// Builds an [`AgentEvent`] from a raw journal [`Entry`] when `is_subscribed` accepts its [`KindKey`], staging the
+    /// entry payload bytes into a [`Blob`] reference.
+    ///
+    /// Returns `None` when no live `#[agent]` subscribes to the entry kind or staging fails.
+    pub fn from_subscribed_entry(entry: &Entry, is_subscribed: impl FnOnce(KindKey) -> bool) -> Option<Self> {
+        if !is_subscribed(entry.kind_key) {
+            return None;
+        }
+        let mut batch = Batch::new();
+        let payload = batch.stage(&Blob(entry.payload.clone())).ok()?;
+        Some(Self { kind_key: entry.kind_key, seq: entry.seq, payload })
     }
 
     /// Returns `true` when this event's `kind_key` matches `K::KEY`.
@@ -347,12 +182,13 @@ impl DataLink {
 /// Alias for [`DataLink`] when attached to [`AgentMail`], [`TurnDone`], or [`PromptRequest`].
 pub type MailAttachment = DataLink;
 
-/// Asynchronous mail delivered to an agent or to [`Recipient::Human`] (Bloomery ADR-0005, ADR-0006).
+/// Asynchronous mail delivered uniformly between colony `#[agent]` actors (including `HumanActor`) addressed by
+/// logical [`ActorPath`] (Bloomery ADR-0005, ADR-0006).
 #[derive(Debug, Clone, PartialEq, Eq, Plain, Migrate)]
 #[kind(name = "bloomery.agent.mail")]
 pub struct AgentMail {
-    /// Colony identity that sent this message.
-    pub sender: Recipient,
+    /// Logical colony [`ActorPath`] that sent this message.
+    pub sender: ActorPath,
     /// Concise prose message body.
     pub body: Str,
     /// Zero or more typed ADR-0063 data links attached to this message.
@@ -364,7 +200,7 @@ pub struct AgentMail {
 impl AgentMail {
     /// Constructs a plain prose mail message with no attachments and timestamp `0`.
     #[must_use]
-    pub const fn new(sender: Recipient, body: Str) -> Self {
+    pub const fn new(sender: ActorPath, body: Str) -> Self {
         Self { sender, body, attachments: Vec::new(), sent_at_millis: 0 }
     }
 
@@ -442,17 +278,6 @@ pub enum AgentControl {
     Wake,
 }
 
-/// Desired `#[agent]` Rust code source for an agent actor (Bloomery ADR-0005 §2.6, §2.8).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Migrate)]
-#[kind(name = "bloomery.agent.code_source")]
-pub enum CodeSource {
-    /// Inherit compiled code from the nearest code-owning ancestor or published `ACTIVE_AGENTS` (`engine/main`).
-    #[default]
-    Inherit,
-    /// Run compiled `#[agent]` WASM from `branch`, reactively resolved by `(tree_hash, crate)` in `Journal`.
-    Branch(HeadRef),
-}
-
 /// Whether an agent's bound ACP session currently holds an active `Mcp` [`ToolScope`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.session_scope")]
@@ -484,12 +309,12 @@ pub enum SupervisionScope {
 }
 
 /// Authoritative host-assigned colony identity and unforgeable `aethereal-tools` scopes delivered to a live `#[agent]`
-/// actor so its `#[tool]` handlers can enforce self, parent, and owner caller guards in Rust (Bloomery ADR-0005 §2.8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// actor so its `#[tool]` handlers can enforce self, parent, and owner caller guards in Rust (Bloomery ADR-0005 §2.9).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent.identity")]
 pub struct AgentIdentity {
-    /// Durable numeric colony identifier of this agent.
-    pub agent_id: AgentId,
+    /// Stable logical [`ActorPath`] of this agent inside the colony tree.
+    pub path: ActorPath,
     /// Unforgeable [`ToolScope`] of this agent's own ACP session, when active.
     pub own_scope: SessionScope,
     /// Supervision relationship and direct parent's active ACP session scope, if any.
@@ -602,9 +427,13 @@ impl PromptRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Patch, PatchId, PatchPreviewWasm, PatchReviewCard};
-    use aethereal_bloomery_journal::{Batch, HeadMoved, HeadRef, Seq};
-    use aethereal_data::{Budget, from_bytes, to_bytes};
+    use crate::{
+        AgentKeyed, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, RelativePathError, colony_human_path,
+        format_relative_path, parse_relative_path, strip_generation_segment,
+    };
+    use aethereal_bloomery_journal::{AgentId, Batch, HeadMoved, HeadRef, Seq};
+    use aethereal_data::{Budget, KeyName, PathSegment, from_bytes, to_bytes};
+    use std::vec;
 
     #[test]
     fn data_link_and_agent_mail_roundtrip_and_cite_journal_blobs() {
@@ -628,9 +457,8 @@ mod tests {
         assert_eq!(link.kind_key, Patch::KEY);
         assert_eq!(link.patch, DataLinkPatch::Patch(patch_ref));
 
-        let mail = AgentMail::new(Recipient::Agent(AgentId::new(4)), Str::from_static("Ready for review"))
-            .with_attachment(link)
-            .at_millis(12_345);
+        let sender = ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:4");
+        let mail = AgentMail::new(sender, Str::from_static("Ready for review")).with_attachment(link).at_millis(12_345);
         let bytes = to_bytes(&mail).expect("encode mail");
         let decoded: AgentMail = from_bytes(&bytes, &mut Budget::new(4096)).expect("decode mail");
         assert_eq!(decoded, mail);
@@ -647,14 +475,14 @@ mod tests {
         // Catches lossy starter-namespace condensation, broken multi-hop relative parsing, or acceptance of malformed
         // colony-relative paths at prompt/tool ingress (Bloomery ADR-0005 §2.2).
         let supervisor = ActorPath::new("bloomery.agent_bridge");
+        let nested =
+            ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:1/bloomery.agents.build_medic:2");
+        assert_eq!(colony_human_path(&nested), ActorPath::new("bloomery.agent_bridge/bloomery.agents.human"));
 
         let cases = [
             (ActorPath::new("bloomery.agent_bridge/bloomery.agents.human"), "human"),
             (ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:1"), "default_agent:1"),
-            (
-                ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:1/bloomery.agents.build_medic:2"),
-                "default_agent:1/build_medic:2",
-            ),
+            (nested, "default_agent:1/build_medic:2"),
             (
                 ActorPath::new("bloomery.agent_bridge/my_game.watchdog:3/bloomery.agents.build_medic:1"),
                 "my_game.watchdog:3/build_medic:1",
@@ -670,7 +498,6 @@ mod tests {
             assert_eq!(&parsed_full, canonical);
         }
 
-        // Uncondensed starter paths without supervisor prefix also parse cleanly.
         let qualified =
             parse_relative_path(&supervisor, "bloomery.agents.default_agent:1/bloomery.agents.build_medic:2")
                 .expect("qualified relative path parses");
@@ -679,12 +506,9 @@ mod tests {
             ActorPath::new("bloomery.agent_bridge/bloomery.agents.default_agent:1/bloomery.agents.build_medic:2")
         );
 
-        // Paths outside `supervisor` render unmodified rather than panicking or silently truncating.
         let external = ActorPath::new("other.root/my_game.actor:1");
         assert_eq!(format_relative_path(&supervisor, &external).as_str(), external.as_str());
 
-        // Generation stripping handles both singleton (`human:0` -> `human`) and instanced (`default_agent:1.0` ->
-        // `default_agent:1`) segments accurately.
         let concrete_human = PathSegment::instanced(KindName::new("bloomery.agents.human"), KeyName::new("0"));
         assert_eq!(
             strip_generation_segment(&concrete_human, AgentKeyed::Singleton),
@@ -697,7 +521,6 @@ mod tests {
             PathSegment::instanced(KindName::new("bloomery.agents.default_agent"), KeyName::new("1"))
         );
 
-        // Invalid ingress inputs are cleanly refused.
         assert_eq!(parse_relative_path(&supervisor, ""), Err(RelativePathError::Empty));
         assert_eq!(parse_relative_path(&supervisor, "   "), Err(RelativePathError::Empty));
         assert_eq!(parse_relative_path(&supervisor, supervisor.as_str()), Err(RelativePathError::Empty));

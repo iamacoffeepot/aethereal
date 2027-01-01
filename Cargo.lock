@@ -115,6 +115,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-actor",
  "aethereal-bloomery-agent",
+ "aethereal-bloomery-build",
  "aethereal-bloomery-journal",
  "aethereal-chassis-headless",
  "aethereal-data",
@@ -359,6 +360,7 @@ dependencies = [
 name = "aethereal-bloomery-reactors"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-agent",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
@@ -444,6 +446,7 @@ dependencies = [
 name = "aethereal-bloomery-views"
 version = "0.1.0"
 dependencies = [
+ "aethereal-bloomery-agent",
  "aethereal-bloomery-build",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",

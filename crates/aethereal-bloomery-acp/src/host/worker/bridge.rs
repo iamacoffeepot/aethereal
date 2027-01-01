@@ -4,16 +4,15 @@
 
 use super::colony::PendingColonyCall;
 use super::stage_tools::PendingStageCall;
-use super::{AcpSession, ColonyMailCalling, ColonySpawnCalling, ProxiedToolCalling};
-use crate::mail::{AgentToolsWorker, ColonySendMail, ColonySpawnAgent, ColonyWorker, SessionStage, StageToolsWorker};
+use super::{AcpSession, ProxiedToolCalling};
+use crate::mail::{AgentToolsWorker, ColonyAgentEntry, SessionStage, StageToolsWorker};
 use crate::tools::{
     AgentDescribed, AgentList, AgentSummary, CallAgentTool, CallStageTool, DEFAULT_AGENTS, DescribeAgent, ListAgents,
-    ListStageTools, MOST_AGENTS, OfferedTool, SendAgentMail, SpawnAgent, StageToolList,
+    ListStageTools, MOST_AGENTS, OfferedTool, StageToolList, format_colony_path,
 };
 use aethereal_actor::{Bytes, Fault, ProtocolRef, Reply, Turn};
-use aethereal_bloomery_agent::{AgentLifetime, AgentMail, DefaultAgent, InitialPrompt, Recipient, SpawnAgentSpec};
-use aethereal_bloomery_journal::AgentId;
-use aethereal_data::{Bound, Budget, Json, Kind, Str, text, to_bytes};
+use aethereal_bloomery_agent::parse_relative_path;
+use aethereal_data::{ActorPath, Bound, Budget, Json, Str, text, to_bytes};
 use aethereal_tools::{Call, Called, Caller, Output, ToolAnswer, ToolError, ToolSheet, Tooling, tools};
 use core::time::Duration;
 
@@ -25,8 +24,6 @@ pub const FORWARDED_CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Why a colony's tool is refused in a session no colony agent runs in.
 const UNBOUND: Str = Str::from_static("this session is not bound to a colony agent");
-/// Why mail and spawns are refused while nothing routes them.
-const NO_DISPATCHER: Str = Str::from_static("no active colony dispatcher is registered");
 
 #[tools(async)]
 impl AcpSession {
@@ -69,32 +66,41 @@ impl AcpSession {
 
     #[tool(spec, input_bytes = CODEC_BYTES)]
     fn list_agents(&self, list: ListAgents) -> Result<AgentList, ToolError> {
-        let self_agent_id = self.colony_scope.agent().ok_or(UNBOUND)?;
-        let ListAgents { parent_id, archetype, include_archived, limit } = list;
+        let self_entry = self.caller_colony_entry()?;
+        let self_path = format_colony_path(&self.colony_snapshot.supervisor, &self_entry.path);
+        let ListAgents { parent_path, archetype, include_archived, limit } = list;
+        let parent_filter = match parent_path {
+            Some(raw) => Some(self.resolve_colony_path(raw.as_str())?),
+            None => None,
+        };
         let includes_archived = include_archived.unwrap_or(false);
         let most = usize::try_from(limit.unwrap_or(DEFAULT_AGENTS).min(MOST_AGENTS)).unwrap_or(usize::MAX);
 
         let mut asked = self.colony_snapshot.agents.iter().filter(|entry| {
             let is_shown = includes_archived || !entry.archived;
-            let is_child = parent_id.is_none_or(|parent| entry.parent == Some(parent));
+            let is_child = parent_filter.as_ref().is_none_or(|parent| entry.parent_path.path() == Some(parent));
             let is_of_archetype = archetype.as_ref().is_none_or(|archetype| entry.archetype == *archetype);
 
             is_shown && is_child && is_of_archetype
         });
-        let agents = asked.by_ref().take(most).map(AgentSummary::of).collect();
+        let agents =
+            asked.by_ref().take(most).map(|entry| AgentSummary::of(entry, &self.colony_snapshot.supervisor)).collect();
         let omitted = u32::try_from(asked.count()).unwrap_or(u32::MAX);
 
-        Ok(AgentList { self_agent_id, revision: self.colony_snapshot.revision, agents, omitted })
+        Ok(AgentList { self_path, revision: self.colony_snapshot.revision, agents, omitted })
     }
 
     #[tool(spec, input_bytes = CODEC_BYTES)]
     fn describe_agent(&self, describe: DescribeAgent) -> Result<AgentDescribed, ToolError> {
-        let caller = self.colony_scope.agent().ok_or(UNBOUND)?;
-        let target = describe.agent_id.unwrap_or(caller);
-        let entry = self.colony_snapshot.agent(target).ok_or_else(|| unknown(target))?;
+        let self_entry = self.caller_colony_entry()?;
+        let target = match describe.path {
+            Some(raw) => self.resolve_colony_path(raw.as_str())?,
+            None => self_entry.path.clone(),
+        };
+        let entry = self.colony_snapshot.agent_by_path(&target).ok_or_else(|| unknown(&target))?;
         let tools = entry.live_tools().iter().filter_map(OfferedTool::of).collect();
 
-        Ok(AgentDescribed { agent: AgentSummary::of(entry), tools })
+        Ok(AgentDescribed { agent: AgentSummary::of(entry, &self.colony_snapshot.supervisor), tools })
     }
 
     /// Converts the input by the sheet of the agent's tool, and forwards the call to the agent.
@@ -105,22 +111,29 @@ impl AcpSession {
         caller: Caller,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<Called>, Fault> {
-        let CallAgentTool { agent_id, tool, input } = call;
-        let Some(caller_agent) = self.colony_scope.agent() else {
-            return Ok(refused(UNBOUND));
+        let CallAgentTool { path, tool, input } = call;
+        let self_path = match self.caller_colony_entry() {
+            Ok(entry) => entry.path.clone(),
+            Err(why) => return Ok(refused(why)),
         };
-        let target = agent_id.unwrap_or(caller_agent);
-        let Some(entry) = self.colony_snapshot.agent(target) else {
-            return Ok(refused(unknown(target)));
+        let target = match path {
+            Some(raw) => match self.resolve_colony_path(raw.as_str()) {
+                Ok(parsed) => parsed,
+                Err(why) => return Ok(refused(why)),
+            },
+            None => self_path,
+        };
+        let Some(entry) = self.colony_snapshot.agent_by_path(&target).cloned() else {
+            return Ok(refused(unknown(&target)));
         };
         if entry.archived {
-            return Ok(refused(text!("colony agent {target} is archived")));
+            return Ok(refused(text!("agent `{target}` is archived")));
         }
         let AgentToolsWorker::Active(worker) = entry.worker else {
-            return Ok(refused(text!("colony agent {target} has no active tool worker")));
+            return Ok(refused(text!("agent `{target}` has no active tools worker")));
         };
         let Some(sheet) = entry.tools.iter().find(|sheet| sheet.name == tool).cloned() else {
-            return Ok(refused(text!("colony agent {target} offers no tool `{tool}`")));
+            return Ok(refused(text!("agent `{target}` offers no tool `{tool}`")));
         };
         let input = match offered_input(&sheet, &input, turn) {
             Ok(input) => input,
@@ -129,79 +142,19 @@ impl AcpSession {
 
         let number = self.number();
         let (held, later) = turn.hold();
-        let due = turn.now() + FORWARDED_CALL_TIMEOUT;
         let forwarded = Call { tool: tool.clone(), input, caller };
+        let due = turn.now() + FORWARDED_CALL_TIMEOUT;
         turn.to(worker).within(due).ask(&forwarded, &ProxiedToolCalling::Colony { number })?;
-        self.colony_calls.insert(number, PendingColonyCall::Tool { held, target, tool, output: sheet.output });
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Hands the mail to the colony, which routes it.
-    #[tool(spec, input_bytes = CODEC_BYTES)]
-    fn send_mail(&mut self, mail: SendAgentMail, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let SendAgentMail { to_human, agent_id, body } = mail;
-        let Some(sender) = self.colony_scope.agent() else {
-            return Ok(refused(UNBOUND));
-        };
-        let recipient = match (to_human.unwrap_or(false), agent_id) {
-            (true, None) => Recipient::Human,
-            (false, Some(agent)) => Recipient::Agent(agent),
-            (true, Some(_)) => {
-                return Ok(refused(text!("`send_mail` cannot set both `to_human: true` and `agent_id`")));
-            }
-            (false, None) => {
-                return Ok(refused(text!("`send_mail` requires either `to_human: true` or a numeric `agent_id`")));
-            }
-        };
-        let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher else {
-            return Ok(refused(NO_DISPATCHER));
-        };
-
-        let sent_at_millis = turn.now().nanos() / 1_000_000;
-        let mail = AgentMail::new(Recipient::Agent(sender), body).at_millis(sent_at_millis);
-        let number = self.number();
-        let (held, later) = turn.hold();
-        let due = turn.now() + FORWARDED_CALL_TIMEOUT;
-        let request = ColonySendMail { sender, recipient, mail };
-        turn.to(dispatcher).within(due).ask(&request, &ColonyMailCalling { number })?;
-        self.colony_calls.insert(number, PendingColonyCall::SendMail { held });
-
-        Ok(Reply::Later(later))
-    }
-
-    /// Asks the colony for the agent, under the one that calls.
-    #[tool(spec, input_bytes = CODEC_BYTES)]
-    fn spawn_agent(&mut self, spawn: SpawnAgent, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let SpawnAgent { label, archetype, lifetime, initial_prompt } = spawn;
-        let Some(parent) = self.colony_scope.agent() else {
-            return Ok(refused(UNBOUND));
-        };
-        if label.trim().is_empty() {
-            return Ok(refused(text!("`spawn_agent` requires a non-empty `label`")));
-        }
-        let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher else {
-            return Ok(refused(NO_DISPATCHER));
-        };
-
-        let archetype = archetype.unwrap_or(DefaultAgent::NAME);
-        let lifetime = lifetime.unwrap_or(AgentLifetime::Ephemeral);
-        let number = self.number();
-        let (held, later) = turn.hold();
-        let due = turn.now() + FORWARDED_CALL_TIMEOUT;
-        let initial_prompt = initial_prompt.map_or(InitialPrompt::None, InitialPrompt::Text);
-        let request = ColonySpawnAgent { parent, spec: SpawnAgentSpec { archetype, label, lifetime, initial_prompt } };
-        turn.to(dispatcher).within(due).ask(&request, &ColonySpawnCalling { number })?;
-        self.colony_calls.insert(number, PendingColonyCall::SpawnAgent { held });
+        self.colony_calls.insert(number, PendingColonyCall { held, target, tool, output: sheet.output });
 
         Ok(Reply::Later(later))
     }
 }
 
-/// How a call reached the stage, which says how the agent reads its answer.
+/// How a stage's tool was called: directly by its name, or through `call_stage_tool`.
 #[derive(Bound)]
 pub enum StageRoute {
-    /// By the tool's own name: the answer is the tool's own.
+    /// Directly: the answer is the tool's wire bytes as they are.
     Direct,
     /// Through `call_stage_tool`, for a tool of this output: the answer is a [`ToolAnswer`].
     Bridged(Output),
@@ -213,15 +166,32 @@ impl AcpSession {
         vec![ToolSheet::json_spec::<ListStageTools>(), ToolSheet::json_spec::<CallStageTool>()]
     }
 
-    /// The sheets of the colony's fixed tools.
+    /// The sheets of the colony's three fixed discovery and invocation tools.
     pub(super) fn colony_sheets() -> Vec<ToolSheet> {
         vec![
             ToolSheet::json_spec::<ListAgents>(),
             ToolSheet::json_spec::<DescribeAgent>(),
             ToolSheet::json_spec::<CallAgentTool>(),
-            ToolSheet::json_spec::<SendAgentMail>(),
-            ToolSheet::json_spec::<SpawnAgent>(),
         ]
+    }
+
+    /// Returns the snapshot entry for this session's bound colony agent.
+    fn caller_colony_entry(&self) -> Result<&ColonyAgentEntry, Str> {
+        let caller = self.colony_scope.agent().ok_or(UNBOUND)?;
+        self.colony_snapshot
+            .agent(caller)
+            .ok_or_else(|| text!("bound colony agent `{caller}` is not present in the colony snapshot"))
+    }
+
+    /// Parses a colony-relative logical path string (or full `ActorPath` if supervisor is unset) into an [`ActorPath`].
+    fn resolve_colony_path(&self, raw: &str) -> Result<ActorPath, Str> {
+        if let Some(entry) = self.colony_snapshot.agents.iter().find(|entry| entry.path.as_str() == raw) {
+            return Ok(entry.path.clone());
+        }
+        let Some(supervisor) = self.colony_snapshot.supervisor.path() else {
+            return Err(text!("colony supervisor is not active"));
+        };
+        parse_relative_path(supervisor, raw).map_err(|err| text!("invalid colony agent path `{raw}`: {err}"))
     }
 
     /// Forwards `call` to the stage's `worker`, answered as `route` says once the stage answers.
@@ -272,8 +242,8 @@ fn offered_input(sheet: &ToolSheet, input: &Json, turn: &mut Turn<'_, AcpSession
 }
 
 /// The refusal of an agent the colony has not.
-fn unknown(agent: AgentId) -> Str {
-    text!("unknown colony agent {agent}")
+fn unknown(path: &ActorPath) -> Str {
+    text!("unknown colony agent `{path}`")
 }
 
 /// A call refused at once, because of `why`.

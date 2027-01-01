@@ -2,6 +2,7 @@
 //! sessions.
 
 use crate::{DeskId, DeskLife, DeskRequested, DeskSessions, MAIN_SOURCE, RELEASE_HEAD, Release};
+use aethereal_bloomery_agent::{ACTIVE_AGENTS, AgentSet};
 use aethereal_bloomery_journal::{HeadMoved, Ref};
 use aethereal_bloomery_llm::{SessionCancelled, SessionFaulted, SessionId};
 use aethereal_bloomery_reactor::view;
@@ -21,6 +22,17 @@ pub enum GenesisQuery {
     DeskOf(SessionId),
 }
 
+/// Current `bloomery/active_agents` head state tracked by [`GenesisView`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.active_agents_head")]
+pub enum ActiveAgentsHead {
+    /// No `ACTIVE_AGENTS` head has landed yet.
+    #[default]
+    Unset,
+    /// Active deployed [`AgentSet`] artifact ref.
+    At(Ref<AgentSet>),
+}
+
 /// Snapshot answered by [`GenesisView`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.genesis_snapshot")]
@@ -29,6 +41,8 @@ pub struct GenesisSnapshot {
     pub release: Option<Ref<Release>>,
     /// Current mutable engine source [`Commit`] pointed to by [`MAIN_SOURCE`].
     pub main_source: Option<Ref<Commit>>,
+    /// Active deployed [`AgentSet`] pointed to by [`ACTIVE_AGENTS`].
+    pub active_agents: ActiveAgentsHead,
     /// The sessions of the desk the query named, once that desk has asked for one.
     pub desk: Option<DeskSessions>,
 }
@@ -38,6 +52,7 @@ pub struct GenesisSnapshot {
 pub struct GenesisView {
     release: Option<Ref<Release>>,
     main_source: Option<Ref<Commit>>,
+    active_agents: ActiveAgentsHead,
     desks: BTreeMap<DeskId, DeskSessions>,
     /// The desk that asked for each desk session.
     owners: BTreeMap<SessionId, DeskId>,
@@ -50,6 +65,7 @@ impl GenesisView {
         GenesisSnapshot {
             release: self.release,
             main_source: self.main_source,
+            active_agents: self.active_agents,
             desk: desk.and_then(|desk| self.desks.get(desk)).cloned(),
         }
     }
@@ -93,6 +109,11 @@ impl GenesisView {
             sym if sym == MAIN_SOURCE.symbol() => {
                 if let Some(reference) = moved.to.typed::<Commit>() {
                     self.main_source = Some(reference);
+                }
+            }
+            sym if sym == ACTIVE_AGENTS.symbol() => {
+                if let Some(reference) = moved.to.typed::<AgentSet>() {
+                    self.active_agents = ActiveAgentsHead::At(reference);
                 }
             }
             _ => {}

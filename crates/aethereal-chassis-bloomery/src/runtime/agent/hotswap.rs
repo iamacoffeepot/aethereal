@@ -1,24 +1,26 @@
-//! Live `#[agent]` WASM actor spawning and reactive `(tree_hash, crate)` hot-reload for [`AgentBridge`]
-//! (Bloomery ADR-0005 §2.6–2.8).
+//! Live `#[agent]` WASM actor spawning (including replaceable singleton `HumanActor`) and native ADR-0076 same-slot
+//! reactive `(tree_hash, crate)` hot-reload with rollback for [`AgentBridge`] (Bloomery ADR-0005 §2.6–2.8, ADR-0006).
 //!
-//! Spawns live `AgentActor` instances on `Origin::Head` for `CodeSource::Inherit` agents once `ACTIVE_AGENTS` has
-//! published to `Library`, and reactively stages and swaps locked `Origin::Locked` instances whenever a `Branch(head)`
-//! agent's branch tree matches a completed Sabi build in `Journal` (covering both branch advances and reverts),
-//! keeping the previous live actor intact on any manifest, staging, or spawn failure.
+//! Spawns live `AgentActor` instances on `Origin::Head` for `CodeSource::Inherit` agents (and `HumanActor` at `&()`)
+//! once `ACTIVE_AGENTS` publishes to `Library`. For `Origin::Locked` branch swaps (and `Head <-> Locked` transitions),
+//! validates `bloomery.agents` and completes `Library::StageBytes` BEFORE terminating the old generation, then spawns
+//! the replacement at the exact same logical slot on `#[ended]` (letting ADR-0076 bump `Generation<K>` behind the same
+//! logical [`ActorPath`]), rolling back automatically to last-known-good on spawn or `begin()` failure.
 
-use super::super::code::{ResolvedCodeSource, effective_code_source, record_good_wasm, resolve_builtin_agent_source};
+use super::super::code::{ResolvedCodeSource, effective_code_source, record_good_wasm};
 use super::super::loader::AGENT_JOURNAL_DECODE_BUDGET_BYTES;
-use super::super::roster::{AgentLineage, KnownGoodWasm};
+use super::super::roster::KnownGoodWasm;
 use super::{AgentBridge, OpeningAgentLibrary, ReadingAgents};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Origin, ProtocolRef, Refused, Spawn, Turn, path};
 use aethereal_bloomery_agent::{
-    AgentActor, AgentBundleManifest, AgentBus, AgentControl, AgentIdentity, BindAgentActor, DeliverIdentity,
-    SessionScope, SupervisionScope, read_agent_manifest,
+    AgentActor, AgentBundleManifest, AgentBus, AgentIdentity, CodeSource, DeliverIdentity, SessionScope,
+    SupervisionScope, colony_agent_path, colony_human_path, read_agent_manifest,
 };
+use aethereal_bloomery_agents::{HumanActor, HumanActorConfig, HumanMailbox};
 use aethereal_bloomery_journal::{AgentId, ArtifactRead, Blob, HeadRef, Journal, ReadArtifact, Ref, Seq};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{
-    ActorPath, Bound, Budget, Key, KeyName, Kind, KindName, PathSegment, Plain, Str, from_bytes, text,
+    ActorId, ActorPath, Bound, Budget, Key, KeyName, Kind, KindName, PathSegment, Plain, Str, from_bytes, text,
 };
 use aethereal_library::{BytesStaged, Defaulted, Defaults, Library, StageBytes};
 
@@ -75,6 +77,18 @@ pub struct FailedBuildRecord {
     pub detail: Str,
 }
 
+/// Logical slot owned directly by [`AgentBridge`] for spawning and same-slot ADR-0076 respawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
+#[kind(name = "bloomery.agent_bridge.swap_slot")]
+pub enum SwapSlot {
+    /// Replaceable singleton `HumanActor` (`&()`, logical path `.../human`).
+    Human,
+    /// Replaceable keyed root colony agent (`&u64::from(agent_id.raw())`).
+    Agent(AgentId),
+}
+
+impl Key for SwapSlot {}
+
 /// Which module origin a bridge-managed live `#[agent]` WASM actor is currently running on.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.active_actor_target")]
@@ -90,12 +104,29 @@ pub enum ActiveActorTarget {
 #[kind(name = "bloomery.agent_bridge.live_actor")]
 pub struct LiveAgentActor {
     pub actor: ProtocolRef<AgentActor>,
-    pub path: ActorPath,
+    pub logical_path: ActorPath,
+    pub concrete_path: ActorPath,
     pub target: ActiveActorTarget,
 }
 
-/// Last `(tree, wasm)` candidate that failed manifest validation, `Library::StageBytes`, or spawn for an agent, kept
-/// so reconciliation never spins in a retry loop while keeping the previous live actor untouched.
+/// Live replaceable singleton `HumanActor` managed directly by [`AgentBridge`].
+#[derive(Default, Bound)]
+#[kind(name = "bloomery.agent_bridge.live_human_actor")]
+pub enum LiveHumanActor {
+    /// `ACTIVE_AGENTS` has not published `HumanActor` yet (or it is mid-respawn).
+    #[default]
+    Unspawned,
+    /// Live `HumanActor` WASM instance serving `HumanMailbox` and `AgentActor`.
+    Live {
+        mailbox: ProtocolRef<HumanMailbox>,
+        logical_path: ActorPath,
+        concrete_path: ActorPath,
+        target: ActiveActorTarget,
+    },
+}
+
+/// Last `(tree, wasm)` candidate that failed manifest validation, `Library::StageBytes`, spawn, or `begin()` for one
+/// slot, kept so reconciliation never spins in a retry loop while preserving the last-known-good actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.failed_swap_target")]
 pub struct FailedSwapTarget {
@@ -103,30 +134,89 @@ pub struct FailedSwapTarget {
     pub wasm: Ref<Blob>,
 }
 
-/// Ask context for `Library::StageBytes` during a reactive `(tree, crate)` branch hot-reload.
+/// Optional failure marker recorded if a queued respawn fails at spawn or `begin()`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.failed_swap_marker")]
+pub enum FailedSwapMarker {
+    #[default]
+    None,
+    Candidate(FailedSwapTarget),
+}
+
+/// Module origin queued for a same-slot ADR-0076 respawn once the old generation ends.
+#[derive(Clone, Bound)]
+#[kind(name = "bloomery.agent_bridge.swap_origin")]
+pub enum SwapOrigin {
+    Head,
+    Locked(Bytes),
+}
+
+/// Last-known-good module state for automatic rollback if a candidate replacement fails to spawn or faults in `begin()`.
+#[derive(Clone, Default, Bound)]
+#[kind(name = "bloomery.agent_bridge.last_known_good")]
+pub enum LastKnownGood {
+    #[default]
+    None,
+    Head {
+        actor_kind: KindName,
+    },
+    Locked {
+        actor_kind: KindName,
+        branch: HeadRef,
+        tree: Ref<Tree>,
+        wasm: Ref<Blob>,
+        blob: Bytes,
+    },
+}
+
+/// Same-slot ADR-0076 respawn waiting for the previous generation child to finish terminating (`#[ended]`).
+#[derive(Bound)]
+#[kind(name = "bloomery.agent_bridge.pending_respawn")]
+pub struct PendingRespawn {
+    pub slot: SwapSlot,
+    pub next_actor_kind: KindName,
+    pub next_origin: SwapOrigin,
+    pub next_target: ActiveActorTarget,
+    pub next_good_wasm: KnownGoodWasm,
+    pub fail_marker: FailedSwapMarker,
+    pub fallback: LastKnownGood,
+}
+
+/// Rollback guard held while a newly spawned candidate generation runs `begin()` before `AgentBusEvent::Registered`.
+#[derive(Bound)]
+#[kind(name = "bloomery.agent_bridge.awaiting_begin_rollback")]
+pub struct AwaitingBeginRollback {
+    pub slot: SwapSlot,
+    pub next_good_wasm: KnownGoodWasm,
+    pub next_lkg: LastKnownGood,
+    pub fail_marker: FailedSwapMarker,
+    pub fallback: LastKnownGood,
+}
+
+/// Ask context waiting for `Library::StageBytes` to validate and stage a branch `.wasm` candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.hot_swap_staging")]
 pub struct HotSwapStaging {
     pub swap_id: u64,
 }
 
-/// Typed state-machine phase for one in-flight reactive swap.
+/// Phase of one in-flight reactive `(tree_hash, crate)` hot-swap before the old actor is terminated.
 #[derive(Bound)]
 #[kind(name = "bloomery.agent_bridge.reactive_swap_phase")]
 pub enum ReactiveSwapPhase {
-    /// Waiting for `Journal::ReadArtifact` to return the candidate `.wasm` blob.
+    /// Reading the compiled `.wasm` artifact bytes from `Journal`.
     ReadingArtifact,
-    /// Waiting for `Library::Defaults` before retrying `Library::StageBytes`.
+    /// Opening `Library` with `Defaults` so `StageBytes` can proceed.
     OpeningLibrary { actor_kind: KindName, blob: Bytes },
-    /// Waiting for `Library::StageBytes` to compile and commit the locked `.wasm` blob.
+    /// Staging validated `.wasm` bytes via `Library::StageBytes`.
     Staging { actor_kind: KindName, blob: Bytes, retried_library: bool },
 }
 
-/// In-flight reactive swap reading a candidate `.wasm` from `Journal` and staging it via `Library::StageBytes`.
+/// In-flight reactive `(tree_hash, crate)` hot-swap tracked per swap attempt.
 #[derive(Bound)]
 #[kind(name = "bloomery.agent_bridge.pending_reactive_swap")]
 pub struct PendingReactiveSwap {
-    pub agent_id: AgentId,
+    pub slot: SwapSlot,
     pub branch: HeadRef,
     pub tree: Ref<Tree>,
     pub build: Seq,
@@ -135,117 +225,212 @@ pub struct PendingReactiveSwap {
 }
 
 impl AgentBridge {
-    /// Allocates a unique slot key for spawning a fresh `AgentActor` instance without colliding with prior instances.
-    fn alloc_spawn_slot(&mut self) -> u64 {
-        let slot = self.next_spawn_slot;
-        self.next_spawn_slot = self.next_spawn_slot.saturating_add(1);
-        slot
+    /// Clears cached failed-swap markers for `root` and its descendants after an explicit code-source change or build.
+    pub(super) fn clear_failed_swaps_subtree(&mut self, root: AgentId) {
+        if let Ok(subtree) = self.roster.active_subtree(root) {
+            for id in subtree {
+                self.failed_swaps.remove(&SwapSlot::Agent(id));
+            }
+        } else {
+            self.failed_swaps.remove(&SwapSlot::Agent(root));
+        }
     }
 
-    /// Computes authoritative [`AgentIdentity`] for `agent_id` from current ACP session scopes and supervision parent.
+    /// Computes the authoritative [`AgentIdentity`] for `agent_id` using its canonical logical [`ActorPath`] and
+    /// unforgeable ACP `ToolScope`s.
     pub(super) fn identity_for(&self, agent_id: AgentId) -> AgentIdentity {
+        let path = self.roster.get(agent_id).map_or_else(
+            || {
+                colony_agent_path(
+                    self.roster.supervisor(),
+                    aethereal_bloomery_agents::DefaultAgent::NAME,
+                    u64::from(agent_id.raw()),
+                )
+            },
+            |record| record.actor_path.clone(),
+        );
         let own_scope =
             self.session_scopes.get(&agent_id).copied().map_or(SessionScope::Inactive, SessionScope::Active);
-        let supervision = match self.roster.get(agent_id).map(|record| record.lineage) {
-            Some(AgentLineage::Child { parent }) => {
+        let supervision = match self.roster.parent_id_of(agent_id) {
+            None => SupervisionScope::Root,
+            Some(parent) => {
                 let parent_scope =
                     self.session_scopes.get(&parent).copied().map_or(SessionScope::Inactive, SessionScope::Active);
                 SupervisionScope::Child { parent_scope }
             }
-            Some(AgentLineage::Root) | None => SupervisionScope::Root,
         };
-        AgentIdentity { agent_id, own_scope, supervision }
+        AgentIdentity { path, own_scope, supervision }
     }
 
-    /// Delivers fresh [`AgentIdentity`] to `agent_id`'s live actor (directly if bridge-managed, else via `AgentBus`).
-    pub(super) fn deliver_identity(&self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let identity = self.identity_for(agent_id);
-        if let Some(live) = self.live_actors.get(&agent_id) {
-            turn.to(live.actor).send(&identity)?;
-        } else {
-            turn.to(path::<AgentBus>(())).send(&DeliverIdentity { target: agent_id, identity })?;
+    /// Computes the authoritative [`AgentIdentity`] for live singleton `HumanActor`.
+    pub(super) fn human_identity(&self) -> AgentIdentity {
+        AgentIdentity {
+            path: colony_human_path(self.roster.supervisor()),
+            own_scope: SessionScope::Inactive,
+            supervision: SupervisionScope::Root,
+        }
+    }
+
+    /// Delivers the refreshed [`AgentIdentity`] to `agent_id` and its direct children when scopes or live bindings change.
+    pub(super) fn push_identity_and_children(&self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut targets = vec![agent_id];
+        targets.extend(self.roster.children_of(agent_id));
+        for id in targets {
+            let Some(record) = self.roster.get(id) else {
+                continue;
+            };
+            let identity = self.identity_for(id);
+            turn.to(path::<AgentBus>(())).send(&DeliverIdentity { target: record.actor_path.clone(), identity })?;
         }
         Ok(())
     }
 
-    /// Delivers fresh [`AgentIdentity`] to `agent_id` and every direct child (whose `parent_scope` is `agent_id`'s
-    /// own session scope).
-    pub(super) fn deliver_identity_and_children(
-        &self,
-        agent_id: AgentId,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.deliver_identity(agent_id, turn)?;
-        let children: Vec<AgentId> = self.roster.get(agent_id).map(|r| r.children.clone()).unwrap_or_default();
-        for child_id in children {
-            self.deliver_identity(child_id, turn)?;
-        }
-        Ok(())
-    }
-
-    /// Clears cached failed-swap suppression for `agent_id` and all its active descendants (e.g. after a code source
-    /// switch or new build).
-    pub(super) fn clear_failed_swaps_subtree(&mut self, root: AgentId) {
-        if let Ok(ids) = self.roster.active_subtree(root) {
-            for id in ids {
-                self.failed_swaps.remove(&id);
-            }
-        } else {
-            self.failed_swaps.remove(&root);
-        }
-    }
-
-    /// Reconciles every non-archived agent in the roster against published `ACTIVE_AGENTS` heads and completed Sabi
-    /// builds keyed by `(tree_hash, crate)`.
+    /// Reconciles live `HumanActor` and every active roster agent against published `ACTIVE_AGENTS` and completed builds.
     pub(super) fn reconcile_all_agents(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let ids: Vec<AgentId> = self.roster.iter().map(|record| record.agent_id).collect();
+        self.reconcile_human(turn)?;
+        let ids: Vec<AgentId> = self.roster.iter().filter(|r| r.is_active()).map(|r| r.agent_id).collect();
         for agent_id in ids {
             self.reconcile_agent(agent_id, turn)?;
         }
         Ok(())
     }
 
-    /// Reconciles one agent's live `AgentActor` WASM instance with its effective [`ResolvedCodeSource`].
+    /// Reconciles live replaceable singleton `HumanActor` against `self.human_code_source` and `ACTIVE_AGENTS`.
+    pub(super) fn reconcile_human(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let slot = SwapSlot::Human;
+        if self.pending_respawns.iter().any(|(_, pending)| pending.slot == slot) {
+            return Ok(());
+        }
+        match self.human_code_source.clone() {
+            CodeSource::Inherit => {
+                if !self.published_kinds.contains_key(&HumanActor::NAME) {
+                    return Ok(());
+                }
+                if matches!(&self.live_human, LiveHumanActor::Live { target: ActiveActorTarget::Head, .. }) {
+                    return Ok(());
+                }
+                self.schedule_or_spawn_slot(
+                    slot,
+                    HumanActor::NAME,
+                    SwapOrigin::Head,
+                    ActiveActorTarget::Head,
+                    KnownGoodWasm::None,
+                    FailedSwapMarker::None,
+                    turn,
+                )
+            }
+            CodeSource::Branch(branch) => {
+                if let Ok(symbol) = branch.to_symbol()
+                    && let Some(&tree) = self.branch_trees.get(&symbol)
+                    && let Some(crate_name) = self.loader.human_manifest().map(|m| m.crate_name.clone())
+                    && let Some(completed) = self.find_completed_build(tree, crate_name.as_str())
+                {
+                    let desired = ActiveActorTarget::Locked {
+                        branch: branch.clone(),
+                        tree: completed.tree,
+                        wasm: completed.wasm,
+                    };
+                    if matches!(&self.live_human, LiveHumanActor::Live { target, .. } if *target == desired) {
+                        return Ok(());
+                    }
+                    let fail_marker = FailedSwapTarget { tree: completed.tree, wasm: completed.wasm };
+                    if self.failed_swaps.get(&slot) == Some(&fail_marker) {
+                        return Ok(());
+                    }
+                    let already_in_flight = self.pending_swaps.values().any(|pending| {
+                        pending.slot == slot && pending.tree == completed.tree && pending.wasm == completed.wasm
+                    });
+                    if already_in_flight {
+                        return Ok(());
+                    }
+                    let swap_id = self.next_hot_swap_id;
+                    self.next_hot_swap_id = self.next_hot_swap_id.saturating_add(1);
+                    self.pending_swaps.insert(
+                        swap_id,
+                        PendingReactiveSwap {
+                            slot,
+                            branch,
+                            tree: completed.tree,
+                            build: completed.build,
+                            wasm: completed.wasm,
+                            phase: ReactiveSwapPhase::ReadingArtifact,
+                        },
+                    );
+                    turn.to(path::<Journal>(())).ask(
+                        &ReadArtifact { digest: completed.wasm.digest() },
+                        &ReadingAgents::ReactiveSwapArtifact { swap_id },
+                    )?;
+                    return Ok(());
+                }
+
+                if matches!(self.live_human, LiveHumanActor::Unspawned)
+                    && self.published_kinds.contains_key(&HumanActor::NAME)
+                {
+                    self.schedule_or_spawn_slot(
+                        slot,
+                        HumanActor::NAME,
+                        SwapOrigin::Head,
+                        ActiveActorTarget::Head,
+                        KnownGoodWasm::None,
+                        FailedSwapMarker::None,
+                        turn,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Reconciles one roster agent against its effective [`CodeSource`], spawning on `Origin::Head` or staging a
+    /// verified `Origin::Locked` branch swap at the exact same logical slot.
     pub(super) fn reconcile_agent(&mut self, agent_id: AgentId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(record) = self.roster.get(agent_id).cloned() else {
             return Ok(());
         };
-        if record.is_archived() {
+        if !record.is_active() {
+            return Ok(());
+        }
+        // Only root agents are directly spawned under AgentBridge; child agents are owned by their supervising actor.
+        if self.roster.parent_path_of(agent_id).is_some() {
+            return Ok(());
+        }
+        let slot = SwapSlot::Agent(agent_id);
+        if self.pending_respawns.iter().any(|(_, pending)| pending.slot == slot) {
             return Ok(());
         }
 
-        let Ok(resolved) = effective_code_source(&self.roster, agent_id) else {
-            return Ok(());
+        let effective = match effective_code_source(&self.roster, agent_id) {
+            Ok(resolved) => resolved,
+            Err(_) => return Ok(()),
         };
-        let is_externally_bound = record.actor_path.is_bound() && !self.live_actors.contains_key(&agent_id);
 
-        match resolved {
+        match effective {
             ResolvedCodeSource::EngineMain => {
-                if is_externally_bound {
-                    return Ok(());
-                }
-                if self.live_actors.get(&agent_id).is_some_and(|live| live.target == ActiveActorTarget::Head) {
-                    return Ok(());
-                }
                 let Some(actor_kind) = self.resolve_published_actor_kind(&record.archetype) else {
                     return Ok(());
                 };
-                self.spawn_and_swap_actor(
-                    agent_id,
-                    Origin::Head,
-                    &actor_kind,
+                if let Some(live) = self.live_actors.get(&agent_id)
+                    && live.target == ActiveActorTarget::Head
+                {
+                    return Ok(());
+                }
+                self.schedule_or_spawn_slot(
+                    slot,
+                    actor_kind,
+                    SwapOrigin::Head,
                     ActiveActorTarget::Head,
                     KnownGoodWasm::None,
+                    FailedSwapMarker::None,
                     turn,
-                )?;
-                Ok(())
+                )
             }
             ResolvedCodeSource::Branch { branch, .. } => {
-                let branch_tree = branch.to_symbol().ok().and_then(|sym| self.branch_trees.get(&sym).copied());
-                let crate_dir = resolve_builtin_agent_source(record.archetype.as_str()).1;
-                let matching = branch_tree.and_then(|tree| self.find_completed_build(tree, crate_dir));
-
-                if let Some(completed) = matching {
+                let crate_name = self.loader.manifest_for(&record.archetype).map(|m| m.crate_name.clone());
+                if let Ok(symbol) = branch.to_symbol()
+                    && let Some(&tree) = self.branch_trees.get(&symbol)
+                    && let Some(crate_name) = crate_name
+                    && let Some(completed) = self.find_completed_build(tree, crate_name.as_str())
+                {
                     let desired = ActiveActorTarget::Locked {
                         branch: branch.clone(),
                         tree: completed.tree,
@@ -255,11 +440,11 @@ impl AgentBridge {
                         return Ok(());
                     }
                     let fail_marker = FailedSwapTarget { tree: completed.tree, wasm: completed.wasm };
-                    if self.failed_swaps.get(&agent_id) == Some(&fail_marker) {
+                    if self.failed_swaps.get(&slot) == Some(&fail_marker) {
                         return Ok(());
                     }
                     let already_in_flight = self.pending_swaps.values().any(|pending| {
-                        pending.agent_id == agent_id && pending.tree == completed.tree && pending.wasm == completed.wasm
+                        pending.slot == slot && pending.tree == completed.tree && pending.wasm == completed.wasm
                     });
                     if already_in_flight {
                         return Ok(());
@@ -270,7 +455,7 @@ impl AgentBridge {
                     self.pending_swaps.insert(
                         swap_id,
                         PendingReactiveSwap {
-                            agent_id,
+                            slot,
                             branch,
                             tree: completed.tree,
                             build: completed.build,
@@ -287,15 +472,16 @@ impl AgentBridge {
 
                 // No completed build for `(branch_tree, crate)` yet: keep any existing live actor running untouched,
                 // or spawn the published baseline so the agent's tools remain live while waiting for the build.
-                if !record.actor_path.is_bound()
+                if !self.live_actors.contains_key(&agent_id)
                     && let Some(actor_kind) = self.resolve_published_actor_kind(&record.archetype)
                 {
-                    self.spawn_and_swap_actor(
-                        agent_id,
-                        Origin::Head,
-                        &actor_kind,
+                    self.schedule_or_spawn_slot(
+                        slot,
+                        actor_kind,
+                        SwapOrigin::Head,
                         ActiveActorTarget::Head,
                         KnownGoodWasm::None,
+                        FailedSwapMarker::None,
                         turn,
                     )?;
                 }
@@ -305,7 +491,7 @@ impl AgentBridge {
     }
 
     /// Validates a fetched candidate `.wasm` artifact's `bloomery.agents` manifest and stages it via
-    /// `Library::StageBytes` without modifying `ACTIVE_AGENTS` or `engine/main`.
+    /// `Library::StageBytes` BEFORE touching the currently running actor.
     pub(super) fn finish_reactive_swap_artifact_read(
         &mut self,
         swap_id: u64,
@@ -323,24 +509,24 @@ impl AgentBridge {
                 turn.log(
                     Level::Warn,
                     format_args!(
-                        "reactive swap for agent {} build {} `.wasm` artifact missing from Journal; keeping previous live actor",
-                        pending.agent_id,
+                        "reactive swap for {:?} build {} `.wasm` artifact missing from Journal; keeping previous live actor",
+                        pending.slot,
                         pending.build.value(),
                     ),
                 );
-                self.failed_swaps.insert(pending.agent_id, fail_marker);
+                self.failed_swaps.insert(pending.slot, fail_marker);
                 return Ok(());
             }
             Answered::No(why) => {
                 turn.log(
                     Level::Warn,
                     format_args!(
-                        "reactive swap for agent {} build {} could not read `.wasm` artifact ({why:?}); keeping previous live actor",
-                        pending.agent_id,
+                        "reactive swap for {:?} build {} could not read `.wasm` artifact ({why:?}); keeping previous live actor",
+                        pending.slot,
                         pending.build.value(),
                     ),
                 );
-                self.failed_swaps.insert(pending.agent_id, fail_marker);
+                self.failed_swaps.insert(pending.slot, fail_marker);
                 return Ok(());
             }
         };
@@ -359,57 +545,60 @@ impl AgentBridge {
                 turn.log(
                     Level::Warn,
                     format_args!(
-                        "reactive swap for agent {} build {} failed `bloomery.agents` validation ({error}); keeping previous live actor",
-                        pending.agent_id,
+                        "reactive swap for {:?} build {} rejected by `bloomery.agents` manifest ({error}); keeping previous live actor",
+                        pending.slot,
                         pending.build.value(),
                     ),
                 );
-                self.failed_swaps.insert(pending.agent_id, fail_marker);
+                self.failed_swaps.insert(pending.slot, fail_marker);
                 return Ok(());
             }
         };
 
-        let Some(record) = self.roster.get(pending.agent_id) else {
-            return Ok(());
+        let desired_archetype = match pending.slot {
+            SwapSlot::Human => HumanActor::NAME,
+            SwapSlot::Agent(agent_id) => match self.roster.get(agent_id) {
+                Some(record) => record.archetype.clone(),
+                None => return Ok(()),
+            },
         };
-        let Some(actor_kind) = resolve_manifest_actor_kind(&record.archetype, &manifest) else {
+        let Some(actor_kind) = resolve_manifest_actor_kind(&desired_archetype, &manifest) else {
             turn.log(
                 Level::Warn,
                 format_args!(
-                    "reactive swap for agent {} build {} does not declare `{}` in `bloomery.agents`; keeping previous live actor",
-                    pending.agent_id,
+                    "reactive swap for {:?} build {} does not declare `{desired_archetype}`; keeping previous live actor",
+                    pending.slot,
                     pending.build.value(),
-                    record.archetype,
                 ),
             );
-            self.failed_swaps.insert(pending.agent_id, fail_marker);
+            self.failed_swaps.insert(pending.slot, fail_marker);
             return Ok(());
         };
 
-        let Ok(module_blob) = turn.put(wasm) else {
+        let Ok(blob) = turn.put(wasm) else {
             turn.log(
                 Level::Warn,
                 format_args!(
-                    "reactive swap for agent {} build {} could not buffer `.wasm` blob; keeping previous live actor",
-                    pending.agent_id,
+                    "reactive swap for {:?} build {} `.wasm` could not be placed in transport; keeping previous live actor",
+                    pending.slot,
                     pending.build.value(),
                 ),
             );
-            self.failed_swaps.insert(pending.agent_id, fail_marker);
+            self.failed_swaps.insert(pending.slot, fail_marker);
             return Ok(());
         };
 
-        pending.phase = ReactiveSwapPhase::Staging { actor_kind, blob: module_blob.clone(), retried_library: false };
+        pending.phase = ReactiveSwapPhase::Staging { actor_kind, blob: blob.clone(), retried_library: false };
         self.pending_swaps.insert(swap_id, pending);
-        turn.to(path::<Library>(())).ask(&StageBytes { module: module_blob }, &HotSwapStaging { swap_id })?;
+        turn.to(path::<Library>(())).ask(&StageBytes { module: blob }, &HotSwapStaging { swap_id })?;
         Ok(())
     }
 
-    /// Retries `Library::StageBytes` once after `Library::Defaults` opens the guest library.
-    pub(super) fn finish_reactive_swap_library_ready(
+    /// Retries `Library::StageBytes` once `Library` finishes opening with `Defaults`.
+    pub(super) fn finish_reactive_swap_library_opened(
         &mut self,
         swap_id: u64,
-        answered: Answered<Defaulted>,
+        answered: &Answered<Defaulted>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(mut pending) = self.pending_swaps.remove(&swap_id) else {
@@ -420,15 +609,15 @@ impl AgentBridge {
             turn.log(
                 Level::Warn,
                 format_args!(
-                    "Library could not open for agent {} reactive swap ({answered:?}); keeping previous live actor",
-                    pending.agent_id,
+                    "Library could not open for {:?} reactive swap ({answered:?}); keeping previous live actor",
+                    pending.slot,
                 ),
             );
-            self.failed_swaps.insert(pending.agent_id, fail_marker);
+            self.failed_swaps.insert(pending.slot, fail_marker);
             return Ok(());
         }
         let ReactiveSwapPhase::OpeningLibrary { actor_kind, blob } = pending.phase else {
-            self.failed_swaps.insert(pending.agent_id, fail_marker);
+            self.failed_swaps.insert(pending.slot, fail_marker);
             return Ok(());
         };
         pending.phase = ReactiveSwapPhase::Staging { actor_kind, blob: blob.clone(), retried_library: true };
@@ -437,8 +626,8 @@ impl AgentBridge {
         Ok(())
     }
 
-    /// Spawns and binds the locked candidate `AgentActor` after `Library::StageBytes` succeeds, keeping the previous
-    /// live actor intact if staging or spawning fails or if the agent's desired target already moved on.
+    /// Initiates same-slot ADR-0076 respawn once `Library::StageBytes` succeeds, keeping the previous live actor
+    /// intact if staging fails or if the slot's desired target already moved on.
     pub(super) fn finish_reactive_swap_staged(
         &mut self,
         swap_id: u64,
@@ -450,7 +639,7 @@ impl AgentBridge {
         };
         let fail_marker = FailedSwapTarget { tree: pending.tree, wasm: pending.wasm };
         let ReactiveSwapPhase::Staging { actor_kind, blob: module_blob, retried_library } = pending.phase else {
-            self.failed_swaps.insert(pending.agent_id, fail_marker);
+            self.failed_swaps.insert(pending.slot, fail_marker);
             return Ok(());
         };
 
@@ -467,19 +656,20 @@ impl AgentBridge {
                     turn.log(
                         Level::Warn,
                         format_args!(
-                            "staged build {} for agent {} does not export `{actor_kind}` (exported: {kinds:?}); keeping previous live actor",
+                            "staged build {} for {:?} does not export `{actor_kind}` (exported: {kinds:?}); keeping previous live actor",
                             pending.build.value(),
-                            pending.agent_id,
+                            pending.slot,
                         ),
                     );
-                    self.failed_swaps.insert(pending.agent_id, fail_marker);
+                    self.failed_swaps.insert(pending.slot, fail_marker);
                     return Ok(());
                 }
 
-                // Re-check that this agent still wants this exact `(branch, tree)` (for example, it did not switch
-                // back to `Inherit` or move its branch while `StageBytes` was in flight).
-                if !self.agent_still_wants_locked(pending.agent_id, &pending.branch, pending.tree) {
-                    return self.reconcile_agent(pending.agent_id, turn);
+                if !self.slot_still_wants_locked(pending.slot, &pending.branch, pending.tree) {
+                    return match pending.slot {
+                        SwapSlot::Human => self.reconcile_human(turn),
+                        SwapSlot::Agent(id) => self.reconcile_agent(id, turn),
+                    };
                 }
 
                 let target = ActiveActorTarget::Locked {
@@ -487,112 +677,343 @@ impl AgentBridge {
                     tree: pending.tree,
                     wasm: pending.wasm,
                 };
-                let swapped = self.spawn_and_swap_actor(
-                    pending.agent_id,
-                    Origin::Locked(&module_blob),
-                    &actor_kind,
+                self.schedule_or_spawn_slot(
+                    pending.slot,
+                    actor_kind,
+                    SwapOrigin::Locked(module_blob),
                     target,
                     KnownGoodWasm::Verified(pending.wasm),
+                    FailedSwapMarker::Candidate(fail_marker),
                     turn,
-                )?;
-                if swapped {
-                    self.failed_swaps.remove(&pending.agent_id);
-                } else {
-                    self.failed_swaps.insert(pending.agent_id, fail_marker);
-                }
-                Ok(())
+                )
             }
             other => {
                 turn.log(
                     Level::Warn,
                     format_args!(
-                        "Library::StageBytes refused build {} for agent {} ({other:?}); keeping previous live actor",
+                        "Library::StageBytes refused build {} for {:?} ({other:?}); keeping previous live actor",
                         pending.build.value(),
-                        pending.agent_id,
+                        pending.slot,
                     ),
                 );
-                self.failed_swaps.insert(pending.agent_id, fail_marker);
+                self.failed_swaps.insert(pending.slot, fail_marker);
                 Ok(())
             }
         }
     }
 
-    fn agent_still_wants_locked(&self, agent_id: AgentId, branch: &HeadRef, tree: Ref<Tree>) -> bool {
-        let Some(record) = self.roster.get(agent_id) else {
-            return false;
-        };
-        if record.is_archived() {
-            return false;
-        }
-        let Ok(ResolvedCodeSource::Branch { branch: current_branch, .. }) =
-            effective_code_source(&self.roster, agent_id)
-        else {
-            return false;
-        };
-        if current_branch != *branch {
-            return false;
-        }
-        let current_tree = branch.to_symbol().ok().and_then(|sym| self.branch_trees.get(&sym).copied());
-        current_tree == Some(tree)
-    }
-
-    /// Spawns a live `AgentActor` from `origin`, binds it in `AgentRoster` + `AgentBus`, delivers authoritative
-    /// [`AgentIdentity`], retires the previous live actor cleanly, and publishes the updated colony snapshot.
-    ///
-    /// Returns `Ok(true)` if the new actor spawned and bound cleanly, or `Ok(false)` if spawning failed (leaving the
-    /// previous live actor untouched).
-    fn spawn_and_swap_actor(
-        &mut self,
-        agent_id: AgentId,
-        origin: Origin<'_>,
-        actor_kind: &KindName,
-        target: ActiveActorTarget,
-        good_wasm: KnownGoodWasm,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<bool, Fault> {
-        let slot = self.alloc_spawn_slot();
-        let (new_actor, segment) = match spawn_agent_actor(turn, origin, actor_kind, slot) {
-            Ok(spawned) => spawned,
-            Err(refused) => {
-                turn.log(
-                    Level::Warn,
-                    format_args!(
-                        "failed to spawn `{actor_kind}` for agent {agent_id} ({refused:?}); keeping previous live actor"
-                    ),
-                );
-                return Ok(false);
+    fn slot_still_wants_locked(&self, slot: SwapSlot, branch: &HeadRef, tree: Ref<Tree>) -> bool {
+        let desired_branch = match slot {
+            SwapSlot::Human => match &self.human_code_source {
+                CodeSource::Branch(b) => b.clone(),
+                CodeSource::Inherit => return false,
+            },
+            SwapSlot::Agent(agent_id) => {
+                let Some(record) = self.roster.get(agent_id) else {
+                    return false;
+                };
+                if !record.is_active() {
+                    return false;
+                }
+                match effective_code_source(&self.roster, agent_id) {
+                    Ok(ResolvedCodeSource::Branch { branch: b, .. }) => b,
+                    _ => return false,
+                }
             }
         };
+        if desired_branch != *branch {
+            return false;
+        }
+        branch.to_symbol().ok().and_then(|sym| self.branch_trees.get(&sym).copied()) == Some(tree)
+    }
 
-        let bridge_path =
-            turn.path_of(turn.me().into()).unwrap_or_else(|| ActorPath::from_root(&PathSegment::new(Self::NAME, &())));
-        let Ok(new_path) = bridge_path.child(&segment) else {
-            turn.to(new_actor).send(&AgentControl::Archive)?;
-            return Ok(false);
+    /// Either spawns immediately at the logical slot (when vacant) or terminates the currently bound child generation
+    /// first and queues a [`PendingRespawn`] so `on_ended` spawns the replacement at the exact same logical slot
+    /// (native ADR-0076 generation bump, zero `next_spawn_slot`).
+    #[allow(clippy::too_many_arguments, reason = "same-slot respawn carries typed origin, target, and rollback guard")]
+    fn schedule_or_spawn_slot(
+        &mut self,
+        slot: SwapSlot,
+        actor_kind: KindName,
+        origin: SwapOrigin,
+        target: ActiveActorTarget,
+        good_wasm: KnownGoodWasm,
+        fail_marker: FailedSwapMarker,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let fallback = self.last_known_good.get(&slot).cloned().unwrap_or(LastKnownGood::None);
+        let existing_child = match slot {
+            SwapSlot::Human => match &self.live_human {
+                LiveHumanActor::Live { mailbox, .. } => Some(mailbox.erase()),
+                LiveHumanActor::Unspawned => None,
+            },
+            SwapSlot::Agent(agent_id) => self.live_actors.get(&agent_id).map(|live| live.actor.erase()),
         };
 
-        if self.roster.bind_actor(agent_id, new_path.clone()).is_err() {
-            turn.to(new_actor).send(&AgentControl::Archive)?;
-            return Ok(false);
-        }
-        if let KnownGoodWasm::Verified(wasm) = good_wasm {
-            let _ = record_good_wasm(&mut self.roster, agent_id, wasm);
+        if let Some(old_ref) = existing_child {
+            let old_id = old_ref.id();
+            let pending = PendingRespawn {
+                slot,
+                next_actor_kind: actor_kind,
+                next_origin: origin,
+                next_target: target,
+                next_good_wasm: good_wasm,
+                fail_marker,
+                fallback,
+            };
+            if turn.terminate_child(old_ref) {
+                self.pending_respawns.push((old_id, pending));
+                return Ok(());
+            }
+            // Old child already ended before this turn: clear stale handle and spawn immediately at the same slot.
+            match slot {
+                SwapSlot::Human => self.live_human = LiveHumanActor::Unspawned,
+                SwapSlot::Agent(id) => {
+                    self.live_actors.remove(&id);
+                }
+            }
+            return self.execute_slot_spawn(pending, turn);
         }
 
-        turn.watch(new_actor);
-        turn.to(path::<AgentBus>(())).send(&BindAgentActor { actor: new_path.clone(), agent_id })?;
-        let identity = self.identity_for(agent_id);
-        turn.to(new_actor).send(&identity)?;
+        self.execute_slot_spawn(
+            PendingRespawn {
+                slot,
+                next_actor_kind: actor_kind,
+                next_origin: origin,
+                next_target: target,
+                next_good_wasm: good_wasm,
+                fail_marker,
+                fallback,
+            },
+            turn,
+        )
+    }
 
-        let previous = self.live_actors.insert(agent_id, LiveAgentActor { actor: new_actor, path: new_path, target });
-        if let Some(old) = previous
-            && old.actor.id() != new_actor.id()
+    /// Completes a queued same-slot respawn when the retiring generation finishes terminating, or rolls back to
+    /// last-known-good if a newly spawned candidate generation faults during `begin()`.
+    ///
+    /// Returns `true` when `ended_id` belonged to a pending respawn or rollback guard.
+    pub(super) fn handle_hot_swap_child_ended(
+        &mut self,
+        ended_id: ActorId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<bool, Fault> {
+        if let Some(idx) = self.pending_respawns.iter().position(|(id, _)| *id == ended_id) {
+            let (_, pending) = self.pending_respawns.swap_remove(idx);
+            self.execute_slot_spawn(pending, turn)?;
+            return Ok(true);
+        }
+
+        if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == ended_id) {
+            let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
+            turn.log(
+                Level::Warn,
+                format_args!(
+                    "candidate generation for {:?} ended before completing `begin()`; rolling back to last-known-good",
+                    guard.slot,
+                ),
+            );
+            if let FailedSwapMarker::Candidate(marker) = guard.fail_marker {
+                self.failed_swaps.insert(guard.slot, marker);
+            }
+            self.respawn_fallback(guard.slot, guard.fallback, turn)?;
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
+    /// Confirms a newly spawned generation after `AgentBusEvent::Registered` arrives, promoting its `(origin, blob)`
+    /// to last-known-good and updating its concrete `ActorPath` (including ADR-0076 generation suffix).
+    pub(super) fn confirm_generation_registered(
+        &mut self,
+        logical: &ActorPath,
+        concrete: &ActorPath,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let LiveHumanActor::Live { mailbox, logical_path, concrete_path, .. } = &mut self.live_human
+            && *logical_path == *logical
         {
-            turn.to(old.actor).send(&AgentControl::Archive)?;
+            *concrete_path = concrete.clone();
+            let actor_id = mailbox.id();
+            if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == actor_id) {
+                let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
+                self.last_known_good.insert(guard.slot, guard.next_lkg);
+                self.failed_swaps.remove(&guard.slot);
+            }
+            self.flush_pending_human_notices(turn)?;
+            self.request_human_inbox_refresh(turn)?;
+            return Ok(());
         }
 
-        self.publish_colony_snapshot(turn)?;
-        Ok(true)
+        if let Some(agent_id) = self.roster.find_by_actor_path(logical)
+            && let Some(live) = self.live_actors.get_mut(&agent_id)
+            && live.logical_path == *logical
+        {
+            live.concrete_path = concrete.clone();
+            let actor_id = live.actor.id();
+            if let Some(idx) = self.awaiting_begin_rollback.iter().position(|(id, _)| *id == actor_id) {
+                let (_, guard) = self.awaiting_begin_rollback.swap_remove(idx);
+                self.last_known_good.insert(guard.slot, guard.next_lkg);
+                self.failed_swaps.remove(&guard.slot);
+                if let KnownGoodWasm::Verified(wasm) = guard.next_good_wasm {
+                    let _ = record_good_wasm(&mut self.roster, agent_id, wasm);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_slot_spawn(&mut self, pending: PendingRespawn, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let next_lkg = match (&pending.next_origin, &pending.next_target) {
+            (SwapOrigin::Head, _) => LastKnownGood::Head { actor_kind: pending.next_actor_kind.clone() },
+            (SwapOrigin::Locked(blob), ActiveActorTarget::Locked { branch, tree, wasm }) => LastKnownGood::Locked {
+                actor_kind: pending.next_actor_kind.clone(),
+                branch: branch.clone(),
+                tree: *tree,
+                wasm: *wasm,
+                blob: blob.clone(),
+            },
+            (SwapOrigin::Locked(_), ActiveActorTarget::Head) => {
+                LastKnownGood::Head { actor_kind: pending.next_actor_kind.clone() }
+            }
+        };
+        let origin = match &pending.next_origin {
+            SwapOrigin::Head => Origin::Head,
+            SwapOrigin::Locked(blob) => Origin::Locked(blob),
+        };
+
+        match pending.slot {
+            SwapSlot::Human => {
+                let spawned = turn.spawn_named_from::<HumanMailbox>(
+                    origin,
+                    &pending.next_actor_kind,
+                    &(),
+                    &HumanActorConfig::default(),
+                );
+                let mailbox = match spawned {
+                    Ok(mailbox) => mailbox,
+                    Err(refused) => {
+                        turn.log(
+                            Level::Warn,
+                            format_args!(
+                                "failed to spawn HumanActor `{}` ({refused:?}); rolling back to last-known-good",
+                                pending.next_actor_kind,
+                            ),
+                        );
+                        if let FailedSwapMarker::Candidate(marker) = pending.fail_marker {
+                            self.failed_swaps.insert(SwapSlot::Human, marker);
+                        }
+                        return self.respawn_fallback(SwapSlot::Human, pending.fallback, turn);
+                    }
+                };
+                let logical_path = colony_human_path(turn.path());
+                turn.watch(mailbox);
+                let identity = self.human_identity();
+                turn.to(mailbox).send(&identity)?;
+                self.live_human = LiveHumanActor::Live {
+                    mailbox,
+                    logical_path: logical_path.clone(),
+                    concrete_path: logical_path,
+                    target: pending.next_target,
+                };
+                self.awaiting_begin_rollback.push((
+                    mailbox.id(),
+                    AwaitingBeginRollback {
+                        slot: SwapSlot::Human,
+                        next_good_wasm: pending.next_good_wasm,
+                        next_lkg,
+                        fail_marker: pending.fail_marker,
+                        fallback: pending.fallback,
+                    },
+                ));
+                self.flush_pending_human_notices(turn)?;
+                self.request_human_inbox_refresh(turn)?;
+                self.publish_colony_snapshot(turn)
+            }
+            SwapSlot::Agent(agent_id) => {
+                let key = u64::from(agent_id.raw());
+                let spawned = spawn_keyed_agent_actor(turn, origin, &pending.next_actor_kind, key);
+                let (new_actor, segment) = match spawned {
+                    Ok(pair) => pair,
+                    Err(refused) => {
+                        turn.log(
+                            Level::Warn,
+                            format_args!(
+                                "failed to spawn `{}` for agent {agent_id} ({refused:?}); rolling back to last-known-good",
+                                pending.next_actor_kind,
+                            ),
+                        );
+                        if let FailedSwapMarker::Candidate(marker) = pending.fail_marker {
+                            self.failed_swaps.insert(SwapSlot::Agent(agent_id), marker);
+                        }
+                        return self.respawn_fallback(SwapSlot::Agent(agent_id), pending.fallback, turn);
+                    }
+                };
+
+                let logical_path = turn.path().child(&segment).unwrap_or_else(|_| turn.path().clone());
+                let _ = self.roster.bind_actor(agent_id, logical_path.clone());
+                turn.watch(new_actor);
+                let identity = self.identity_for(agent_id);
+                turn.to(new_actor).send(&identity)?;
+
+                self.live_actors.insert(
+                    agent_id,
+                    LiveAgentActor {
+                        actor: new_actor,
+                        logical_path: logical_path.clone(),
+                        concrete_path: logical_path,
+                        target: pending.next_target,
+                    },
+                );
+                self.awaiting_begin_rollback.push((
+                    new_actor.id(),
+                    AwaitingBeginRollback {
+                        slot: SwapSlot::Agent(agent_id),
+                        next_good_wasm: pending.next_good_wasm,
+                        next_lkg,
+                        fail_marker: pending.fail_marker,
+                        fallback: pending.fallback,
+                    },
+                ));
+                self.publish_colony_snapshot(turn)
+            }
+        }
+    }
+
+    fn respawn_fallback(
+        &mut self,
+        slot: SwapSlot,
+        fallback: LastKnownGood,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match fallback {
+            LastKnownGood::None => Ok(()),
+            LastKnownGood::Head { actor_kind } => self.execute_slot_spawn(
+                PendingRespawn {
+                    slot,
+                    next_actor_kind: actor_kind,
+                    next_origin: SwapOrigin::Head,
+                    next_target: ActiveActorTarget::Head,
+                    next_good_wasm: KnownGoodWasm::None,
+                    fail_marker: FailedSwapMarker::None,
+                    fallback: LastKnownGood::None,
+                },
+                turn,
+            ),
+            LastKnownGood::Locked { actor_kind, branch, tree, wasm, blob } => self.execute_slot_spawn(
+                PendingRespawn {
+                    slot,
+                    next_actor_kind: actor_kind,
+                    next_origin: SwapOrigin::Locked(blob),
+                    next_target: ActiveActorTarget::Locked { branch, tree, wasm },
+                    next_good_wasm: KnownGoodWasm::Verified(wasm),
+                    fail_marker: FailedSwapMarker::None,
+                    fallback: LastKnownGood::None,
+                },
+                turn,
+            ),
+        }
     }
 
     /// Resolves the published `KindName` in `self.published_kinds` for `archetype`, upgrading the lightweight
@@ -646,20 +1067,20 @@ fn resolve_manifest_actor_kind(archetype: &KindName, manifest: &AgentBundleManif
     None
 }
 
-/// Spawns one `#[agent]` guest instance from `origin` (`Origin::Head` or `Origin::Locked`) with its typed startup
-/// configuration.
-fn spawn_agent_actor(
+/// Spawns one keyed `#[agent]` guest instance from `origin` (`Origin::Head` or `Origin::Locked`) at its stable
+/// logical key `slot_key` (`u64::from(agent_id.raw())`).
+fn spawn_keyed_agent_actor(
     turn: &mut Turn<'_, AgentBridge>,
     origin: Origin<'_>,
     actor_kind: &KindName,
-    slot: u64,
+    slot_key: u64,
 ) -> Result<(ProtocolRef<AgentActor>, PathSegment), Refused> {
-    let segment = PathSegment::new(actor_kind.clone(), &slot);
+    let segment = PathSegment::new(actor_kind.clone(), &slot_key);
     if *actor_kind == aethereal_bloomery_agents::DefaultAgent::NAME {
         let actor = turn.spawn_named_from::<AgentActor>(
             origin,
             actor_kind,
-            &slot,
+            &slot_key,
             &aethereal_bloomery_agents::DefaultAgentConfig::default(),
         )?;
         return Ok((actor, segment));
@@ -668,31 +1089,22 @@ fn spawn_agent_actor(
         let actor = turn.spawn_named_from::<AgentActor>(
             origin,
             actor_kind,
-            &slot,
+            &slot_key,
             &aethereal_bloomery_agents::BuildMedicConfig::default(),
         )?;
         return Ok((actor, segment));
-    }
-    if *actor_kind == aethereal_bloomery_agents::HumanActor::NAME {
-        let actor = turn.spawn_named_from::<AgentActor>(
-            origin,
-            actor_kind,
-            &(),
-            &aethereal_bloomery_agents::HumanActorConfig::default(),
-        )?;
-        return Ok((actor, PathSegment::new(actor_kind.clone(), &())));
     }
     if *actor_kind == aethereal_bloomery_agent::DefaultAgent::NAME {
         let actor = turn.spawn_named_from::<AgentActor>(
             origin,
             actor_kind,
-            &slot,
+            &slot_key,
             &aethereal_bloomery_agent::DefaultAgentConfig,
         )?;
         return Ok((actor, segment));
     }
 
-    let key = KeyName::parse(text!("{slot}").as_str());
+    let key = KeyName::parse(text!("{slot_key}").as_str());
     let raw_segment = match key.as_ref() {
         Some(key_name) => PathSegment::instanced(actor_kind.clone(), key_name.clone()),
         None => PathSegment::new(actor_kind.clone(), &()),

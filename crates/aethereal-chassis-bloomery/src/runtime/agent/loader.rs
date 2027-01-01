@@ -11,7 +11,7 @@ use aethereal_bloomery_agent::{
     AgentManifest, AgentManifestError, AgentSet, declared_offers_tooling, read_agent_manifest,
 };
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
-use aethereal_data::{Bound, Budget, FixedStr, Plain, from_bytes};
+use aethereal_data::{Bound, Budget, FixedStr, Kind, KindName, Plain, from_bytes};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum decode budget for journal entries and [`AgentSet`], and minimum budget per agent bundle.
@@ -172,5 +172,30 @@ impl AgentBundleLoader {
     /// Sorts pending modules deterministically so each module publishes in its own `Library::PublishBytes` group.
     pub fn prepare_publish_queue(&mut self) {
         self.unpublished_modules.sort_by_key(|unpublished| unpublished.key);
+    }
+}
+
+impl AgentBundleLoader {
+    /// Looks up the validated [`AgentManifest`] for `archetype` from the currently deployed `ACTIVE_AGENTS` set
+    /// (upgrading the lightweight `bloomery.agent.default` stub onto `DefaultAgent` when published).
+    #[must_use]
+    pub fn manifest_for(&self, archetype: &KindName) -> Option<&AgentManifest> {
+        if let Some(found) = self.deployed_agents.iter().find(|entry| entry.manifest.actor_kind == *archetype) {
+            return Some(&found.manifest);
+        }
+        if *archetype == aethereal_bloomery_agent::DefaultAgent::NAME {
+            return self
+                .deployed_agents
+                .iter()
+                .find(|entry| entry.manifest.actor_kind == aethereal_bloomery_agents::DefaultAgent::NAME)
+                .map(|entry| &entry.manifest);
+        }
+        None
+    }
+
+    /// Returns the validated [`AgentManifest`] for live `HumanActor`, once `ACTIVE_AGENTS` has loaded.
+    #[must_use]
+    pub fn human_manifest(&self) -> Option<&AgentManifest> {
+        self.manifest_for(&aethereal_bloomery_agents::HumanActor::NAME)
     }
 }
