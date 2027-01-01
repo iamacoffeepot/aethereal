@@ -16,7 +16,7 @@ use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, Slices, Stateless, Widget};
 use aethereal_math::{Rect2, Vec2};
 
-/// How a [`Picture`] scales inside its content box while preserving its aspect ratio.
+/// How a [`Picture`] or [`ViewportTexture`](crate::widgets::ViewportTexture) fits inside its content box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PictureFit {
     /// Scales down to fit within its box, never enlarging past its natural pixel size.
@@ -24,6 +24,8 @@ pub enum PictureFit {
     ScaleDown,
     /// Scales up or down to fill as much of its box as possible while keeping its proportions.
     Contain,
+    /// Stretches to fill the entire content box without letterboxing.
+    Fill,
 }
 
 /// The image `pixels`, tinted by its style's colour and fitted as `fit` says.
@@ -59,13 +61,17 @@ impl Picture {
     }
 }
 
-/// `natural`, scaled to fit within `room`, its proportions kept according to `fit`.
+/// `natural`, scaled to fit within `room` according to `fit`.
 pub fn fitted(natural: Vec2, room: Vec2, fit: PictureFit) -> Vec2 {
+    if fit == PictureFit::Fill {
+        return Vec2::new(room.x.max(0.0), room.y.max(0.0));
+    }
     let across = room.x / natural.x.max(f32::MIN_POSITIVE);
     let down = room.y / natural.y.max(f32::MIN_POSITIVE);
     let ratio = match fit {
         PictureFit::ScaleDown => across.min(down).clamp(0.0, 1.0),
         PictureFit::Contain => across.min(down).max(0.0),
+        PictureFit::Fill => 1.0,
     };
 
     natural * ratio
@@ -76,7 +82,7 @@ pub fn fitted(natural: Vec2, room: Vec2, fit: PictureFit) -> Vec2 {
 /// [`PictureFit::Contain`] is offered an exact box, that box, so draw can fill it proportionally. A [`Picture`]
 /// measures so, and an [`Svg`](crate::widgets::Svg) as its document asks to be drawn.
 pub fn measured(natural: Vec2, least: f32, fit: PictureFit, offer: Offer) -> Vec2 {
-    if fit == PictureFit::Contain
+    if matches!(fit, PictureFit::Contain | PictureFit::Fill)
         && let (Offered::Exactly(width), Offered::Exactly(height)) = (offer.width, offer.height)
     {
         return Vec2::new(width.max(0.0), height.max(0.0));
@@ -84,7 +90,7 @@ pub fn measured(natural: Vec2, least: f32, fit: PictureFit, offer: Offer) -> Vec
     let width = match offer.width {
         Offered::Exactly(width) | Offered::AtMost(width) => match fit {
             PictureFit::ScaleDown => width.min(natural.x),
-            PictureFit::Contain => width,
+            PictureFit::Contain | PictureFit::Fill => width,
         },
         Offered::MinContent => natural.x.min(least),
         Offered::MaxContent => natural.x,
@@ -92,7 +98,7 @@ pub fn measured(natural: Vec2, least: f32, fit: PictureFit, offer: Offer) -> Vec
     let room_y = match offer.height {
         Offered::Exactly(height) | Offered::AtMost(height) => height.max(0.0),
         Offered::MinContent | Offered::MaxContent => match fit {
-            PictureFit::ScaleDown => natural.y,
+            PictureFit::ScaleDown | PictureFit::Fill => natural.y,
             PictureFit::Contain => f32::MAX,
         },
     };

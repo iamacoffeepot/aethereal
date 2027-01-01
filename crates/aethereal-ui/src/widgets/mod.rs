@@ -22,6 +22,7 @@ mod text;
 mod text_input;
 mod toggle;
 mod tooltip;
+mod viewport;
 
 pub use crate::widget::Keeps;
 pub use bar::{Bar, Fill};
@@ -49,3 +50,4 @@ pub use text::{RopeText, Text};
 pub use text_input::{Along, Composing, Editing, Enter, TextInput};
 pub use toggle::Toggle;
 pub use tooltip::{DELAY, Tooltip};
+pub use viewport::ViewportTexture;
