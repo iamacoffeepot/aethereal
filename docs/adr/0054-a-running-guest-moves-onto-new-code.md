@@ -23,7 +23,7 @@ What is already decided:
 - **A reference's layout names each kind with no parameters by its name** (ADR-0006, ADR-0016), so that a kind holding a reference to itself can be hashed. The layout therefore does not say which layout of a named kind the reference was proven for.
 - **A native actor's kinds and protocols are the program's own.** They change only when the program is built again and started over, so what a native actor was proven to take holds for the life of the process.
 - **A kind one guest module defines can be used by another module,** whose actors hold references proven for it and send it. A module published alone that changes such a kind leaves the other module's references proving what its new code does not take, and its senders writing a layout the new code does not read.
-- **A guest is built where its agent works,** in a session's container (ADR-0057), and reaches the hub's store with `check_in` (ADR-0039: `check_in`). An engine reads `Code` on its own host, and nothing carried a stored module there.
+- **A guest is built where its agent works,** and reaches the hub's store with `check_in` (ADR-0039: `check_in`). An engine reads `Code` on its own host, and nothing carried a stored module there.
 
 ## Decision
 

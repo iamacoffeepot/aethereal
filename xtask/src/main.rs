@@ -7,8 +7,6 @@
 //!                                                           `clippy` and `test`, and `hygiene` runs the daily sweep
 //! cargo xtask affected [--base <ref>] [--github-output] [--run]
 //!                                                           the packages whose tests a change can fail
-//! cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
-//!     [--rust <version>] [--tag <tag>]                       the image Claude sessions run in, built on Docker
 //! cargo xtask secrets <command> [<argument>...]             the host's secrets tool, `aethereal-secrets` (ADR-0067),
 //!                                                           run with every argument as given: `--help` lists them
 //! cargo xtask pack-release [--output <path>] [--check]      packs the workspace source tree as a genesis TreeArchive
@@ -49,8 +47,6 @@ mod release;
 mod sabi_base;
 #[cfg(not(target_arch = "wasm32"))]
 mod secrets;
-#[cfg(not(target_arch = "wasm32"))]
-mod session_image;
 mod ui_invariants;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,7 +60,6 @@ fn main() -> ExitCode {
         args::Command::Example { name, serving } => example::run(&name, serving),
         args::Command::Check { jobs, scope } => check::run(&jobs, &scope),
         args::Command::Affected(request) => affected::run(&request),
-        args::Command::CreateSessionImage(request) => session_image::run(&request),
         args::Command::Secrets(args) => secrets::run(&args),
         args::Command::PackRelease(request) => release::run(&request),
         args::Command::PackSabiBase(request) => sabi_base::run(&request),

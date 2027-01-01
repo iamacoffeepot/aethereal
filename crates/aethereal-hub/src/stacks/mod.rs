@@ -1,9 +1,6 @@
-//! The hub's two stacks (ADR-0035, ADR-0057), each the actor that owns one port: the owner's, on the loopback, and
-//! the sessions', where their containers reach it. Each is its own section, which suggests no flags.
+//! The hub's stack (ADR-0035), the actor that owns its one port: on the loopback, for the owner. It is its own section,
+//! which suggests no flags.
 
-mod container;
 mod local;
-mod routes;
 
-pub use container::{ContainerStack, defaults as container};
 pub use local::{LocalStack, defaults as local};

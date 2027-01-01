@@ -577,7 +577,6 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
- "aethereal-git",
  "aethereal-guest-build",
  "aethereal-guest-echo",
  "aethereal-http",
@@ -587,7 +586,6 @@ dependencies = [
  "aethereal-pace",
  "aethereal-process",
  "aethereal-secrets",
- "aethereal-sessions",
  "aethereal-store",
  "aethereal-substrate",
  "aethereal-tcp",
@@ -652,19 +650,6 @@ dependencies = [
  "aethereal-actor",
  "aethereal-data",
  "aethereal-substrate",
- "aethereal-tools",
-]
-
-[[package]]
-name = "aethereal-git"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-http",
- "aethereal-process",
- "aethereal-substrate",
- "aethereal-tcp",
  "aethereal-tools",
 ]
 
@@ -808,12 +793,10 @@ dependencies = [
  "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-files",
- "aethereal-git",
  "aethereal-http",
  "aethereal-link",
  "aethereal-mcp",
  "aethereal-process",
- "aethereal-sessions",
  "aethereal-store",
  "aethereal-substrate",
  "aethereal-tcp",
@@ -1058,20 +1041,6 @@ dependencies = [
  "aethereal-data",
  "aethereal-substrate",
  "zeroize",
-]
-
-[[package]]
-name = "aethereal-sessions"
-version = "0.1.0"
-dependencies = [
- "aethereal-actor",
- "aethereal-data",
- "aethereal-files",
- "aethereal-http",
- "aethereal-store",
- "aethereal-substrate",
- "aethereal-tcp",
- "aethereal-tools",
 ]
 
 [[package]]

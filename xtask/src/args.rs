@@ -5,7 +5,6 @@ use crate::check::{Job, Scope};
 use crate::failure::Failure;
 use crate::release;
 use crate::sabi_base;
-use crate::session_image::{self, Base, Claude, Request, Tag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -15,8 +14,6 @@ const DEFAULT_PORT: u16 = 8000;
 const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port>]]
        cargo xtask check [fmt | deny | clippy | pedantic | browser | test | hygiene]... [-p <package>]...
        cargo xtask affected [--base <ref>] [--github-output] [--run]
-       cargo xtask create-session-image --claude <version | latest | stable> [--uid <uid>] [--gid <gid>]
-           [--rust <version>] [--tag <tag>]
        cargo xtask secrets <command> [<argument>...]
        cargo xtask pack-release [--output <path>] [--check]
        cargo xtask pack-sabi-base --sabi-repo <dir> --programs <file> --store <dir> --out <file>
@@ -34,8 +31,6 @@ pub enum Command {
     Check { jobs: Vec<Job>, scope: Scope },
     /// The packages a change selects the tests of, printed, and written or run when asked.
     Affected(affected::Request),
-    /// The image Claude sessions run in, made as asked.
-    CreateSessionImage(Request),
     /// The host's secrets tool, run with these arguments as given (ADR-0067).
     Secrets(Vec<String>),
     /// Packs the workspace source tree as a deterministic genesis `TreeArchive`.
@@ -62,7 +57,6 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Failure>
         Some("example") => example(args),
         Some("check") => check(args),
         Some("affected") => affected(args),
-        Some("create-session-image") => create_session_image(args),
         Some("secrets") => Ok(Command::Secrets(args.collect())),
         Some("pack-release") => pack_release(args),
         Some("pack-sabi-base") => pack_sabi_base(args),
@@ -144,41 +138,6 @@ fn affected(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> 
         }
     }
     Ok(Command::Affected(affected::Request { base, github_output, run }))
-}
-
-fn create_session_image(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {
-    // What `--claude` and `--rust` named, where they named it: `--claude` must, and `--rust` defaults to the
-    // repository's toolchain.
-    let mut claude = None;
-    let mut rust = None;
-    let mut uid = session_image::DEFAULT_ID;
-    let mut gid = session_image::DEFAULT_ID;
-    let mut tag = Tag::Versioned;
-    while let Some(flag) = args.next() {
-        let value = args.next().ok_or_else(|| Failure::usage(USAGE))?;
-        match flag.as_str() {
-            "--claude" => claude = Some(Claude::read(&value)?),
-            "--rust" => rust = Some(Base::pinned(&value)?),
-            "--uid" => uid = id(&value)?,
-            "--gid" => gid = id(&value)?,
-            "--tag" => tag = Tag::Named(value),
-            _ => return Err(Failure::usage(USAGE)),
-        }
-    }
-
-    let claude = claude.ok_or_else(|| {
-        Failure::usage(format_args!("refused: --claude names the Claude Code the image holds\n{USAGE}"))
-    })?;
-    let base = match rust {
-        Some(base) => base,
-        None => Base::toolchain()?,
-    };
-    Ok(Command::CreateSessionImage(Request { claude, uid, gid, base, tag }))
-}
-
-/// The uid or gid `value` writes.
-fn id(value: &str) -> Result<u32, Failure> {
-    value.parse().map_err(|_| Failure::usage(format_args!("refused id={value}: a uid or gid is a number\n{USAGE}")))
 }
 
 fn pack_release(mut args: impl Iterator<Item = String>) -> Result<Command, Failure> {

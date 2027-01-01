@@ -5,7 +5,7 @@
 
 ## Context
 
-`aethereal-tcp` (ADR-0033) and `aethereal-http` (ADR-0035) provide raw TCP/Unix sockets and an HTTP/1.1 client (`Http` / `Client`) with keep-alive, chunked transfer decoding, and credit-paced response streaming (`Receiving`). Both ADRs deliberately deferred TLS: a local hub serving MCP on loopback or talking to Docker over a Unix socket did not need encryption.
+`aethereal-tcp` (ADR-0033) and `aethereal-http` (ADR-0035) provide raw TCP/Unix sockets and an HTTP/1.1 client (`Http` / `Client`) with keep-alive, chunked transfer decoding, and credit-paced response streaming (`Receiving`). Both ADRs deliberately deferred TLS: a local hub serving MCP on loopback did not need encryption.
 
 Reaching external services — LLM APIs (such as Anthropic's Messages API with SSE streaming), GitHub, webhooks, and remote registries — requires outbound **TLS 1.3 / HTTPS** with:
 
