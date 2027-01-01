@@ -33,5 +33,10 @@ toml = "1"
 # The bindings' version is the one the browser chassis depends on, so the glue matches the module it binds.
 wasm-bindgen-cli-support = "=0.2.129"
 
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aethereal-bloomery-journal = { path = "../crates/aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-tree = { path = "../crates/aethereal-bloomery-tree", features = ["programs", "vault"] }
+
 [lints]
 workspace = true

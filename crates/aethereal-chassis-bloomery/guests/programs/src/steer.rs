@@ -7,7 +7,7 @@ use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq, StageId};
 use aethereal_bloomery_program::{Env, Sampled, program};
 use aethereal_bloomery_tree::Tree;
-use aethereal_bloomery_tree::programs::{EditFileInput, edit_file_in, find_enclosing_crate_dir};
+use aethereal_bloomery_tree::programs::{EditFileInput, edit_file_in, resolve_guest_crate_dir};
 use aethereal_data::{Plain, Str};
 use aethereal_tools::ToolSpec;
 
@@ -105,7 +105,7 @@ async fn maybe_steer_rust_edit(
     }
 
     let tree_path = aethereal_bloomery_tree::TreePath::parse(path_str).ok()?;
-    let crate_dir = find_enclosing_crate_dir(env, new_tree, &tree_path).await.ok()??;
+    let crate_dir = resolve_guest_crate_dir(env, new_tree, &[tree_path]).await.ok()?.into_target_dir().ok()?;
     let plan_req = PlanCrateGraph { tree: new_tree, crate_dir: crate_dir.clone(), mode: PlanMode::Guest };
     let graph = env.call_typed(&plan_req).await.ok()?;
     let build_req = RequestBuild { tree: new_tree, graph };

@@ -22,6 +22,7 @@ mod list;
 mod patch;
 mod read;
 mod search;
+mod target;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +46,9 @@ pub use read::{
 #[cfg(feature = "vault")]
 pub use search::search_tree_in_vault;
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
+#[cfg(feature = "vault")]
+pub use target::resolve_guest_crate_dir_in_vault;
+pub use target::{GUEST_TRIPLE, GuestTargetResolution, guest_target_spec_holds, resolve_guest_crate_dir};
 
 use crate::{LinkTarget, Node, SymlinkTarget, TreePath};
 use aethereal_bloomery_journal::{Blob, Ref, Symbol};

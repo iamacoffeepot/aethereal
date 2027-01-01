@@ -14,7 +14,9 @@ use aethereal_bloomery_build::{BuildGraph, BuildStatus as SabiBuildStatus};
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, Symbol};
 use aethereal_bloomery_program::{Env, FaultError, Sampled, program};
-use aethereal_bloomery_tree::programs::{EntryKind, FileEdit, diff_trees_in, find_enclosing_crate_dir};
+use aethereal_bloomery_tree::programs::{
+    EntryKind, FileEdit, GuestTargetResolution, diff_trees_in, find_enclosing_crate_dir, resolve_guest_crate_dir,
+};
 use aethereal_bloomery_tree::{Commit, Name, Tree, TreePath};
 use aethereal_bloomery_views::{BranchSnapshot, BuildQuery, BuildSnapshot, MAIN_SOURCE, OwnedBranch};
 use aethereal_data::{KindName, Plain, Str, text};
@@ -347,7 +349,7 @@ pub async fn build_crate(input: &BuildCrate, env: &mut Env<_>) -> Result<BuildCr
     };
     let inline_edits = (!input.edits.is_empty()).then_some(input.edits.as_slice());
     let (current_tree, edits_applied, crate_dir) =
-        apply_edits_and_resolve_crate_dir(input.tree, inline_edits, explicit_crate_dir, owned, env).await?;
+        apply_edits_and_resolve_guest_crate_dir(input.tree, inline_edits, explicit_crate_dir, owned, env).await?;
 
     let commit_req = CommitWorkspace {
         branch: branch_str,
@@ -474,6 +476,82 @@ pub struct TreeEditsApplied {
     pub edits_applied: u32,
     /// Nearest enclosing crate directory containing `Cargo.toml` for the edited files, if found.
     pub inferred_crate_dir: Option<Str>,
+}
+
+/// Applies optional inline `edits` to `tree` and resolves the guest `cdylib` target `crate_dir` (explicit override,
+/// resolved from inline edits, or resolved from the branch diff against `owned.base` / `engine/main`).
+async fn apply_edits_and_resolve_guest_crate_dir(
+    tree: Ref<Tree>,
+    edits: Option<&[FilePatch]>,
+    explicit_crate_dir: Option<&Str>,
+    owned: OwnedBranch,
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+) -> Result<(Ref<Tree>, u32, Str), FaultError> {
+    let pending_edits = edits.unwrap_or(&[]);
+    let (current_tree, edits_applied) = if pending_edits.is_empty() {
+        (tree, 0)
+    } else {
+        let apply_req = ApplyTreeEdits { tree, edits: pending_edits.to_vec() };
+        let applied: TreeEditsApplied = env.call_typed(&apply_req).await?;
+        (applied.new_tree, applied.edits_applied)
+    };
+
+    if let Some(dir) = explicit_crate_dir.and_then(clean_non_empty) {
+        return Ok((current_tree, edits_applied, dir));
+    }
+
+    if !pending_edits.is_empty() {
+        let edit_paths = collect_edit_paths(pending_edits);
+        match resolve_guest_crate_dir(env, current_tree, &edit_paths).await? {
+            GuestTargetResolution::Direct(dir) | GuestTargetResolution::ResolvedDownstream { target: dir, .. } => {
+                return Ok((current_tree, edits_applied, dir));
+            }
+            resolution @ GuestTargetResolution::NoDownstreamGuest { .. } => {
+                let dir = resolution.into_target_dir()?;
+                return Ok((current_tree, edits_applied, dir));
+            }
+            GuestTargetResolution::Ambiguous { .. } | GuestTargetResolution::NoCrateFound => {}
+        }
+    }
+
+    let crate_dir = infer_guest_crate_dir_from_diff(env, current_tree, owned).await?;
+
+    Ok((current_tree, edits_applied, crate_dir))
+}
+
+/// Collects every path touched by inline `edits` (including move destinations).
+fn collect_edit_paths(edits: &[FilePatch]) -> Vec<TreePath> {
+    let mut paths = Vec::with_capacity(edits.len());
+    for patch in edits {
+        paths.push(patch.path.clone());
+        if let FileEdit::Move { to } = &patch.edit {
+            paths.push(to.clone());
+        }
+    }
+
+    paths
+}
+
+/// Resolves the guest `cdylib` target crate directory from all files changed against `owned.base` / `engine/main`.
+async fn infer_guest_crate_dir_from_diff(
+    env: &mut Env<Sampled<(CallToolRequest,)>>,
+    tree: Ref<Tree>,
+    owned: OwnedBranch,
+) -> Result<Str, FaultError> {
+    let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
+    let base_symbol = owned.base;
+    let main_tree = branches
+        .heads
+        .iter()
+        .find(|head| head.head == base_symbol)
+        .or_else(|| branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()))
+        .map(|head| head.tree);
+    let diff = diff_trees_in(env, main_tree, tree, None, Some(false), Some(0), None).await?;
+    let changed_paths: Vec<TreePath> =
+        diff.files.into_iter().filter(|file| file.kind != EntryKind::Directory).map(|file| file.path).collect();
+    let resolution = resolve_guest_crate_dir(env, tree, &changed_paths).await?;
+
+    resolution.into_target_dir()
 }
 
 /// Applies optional inline `edits` to `tree` and resolves the target `crate_dir` (explicit, inferred from edits, or
