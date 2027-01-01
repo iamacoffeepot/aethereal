@@ -1,25 +1,31 @@
-//! Runtime `Harness` and compiled `wasm32` custom-section tests for [`HumanActor`] and [`BuildMedic`] (Bloomery
+//! Runtime `Harness` and compiled `wasm32` custom-section tests for [`HumanActor`], [`BuildMedic`], and
+//! [`DefaultAgent`] (Bloomery
 //! ADR-0005, ADR-0006).
 
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Held, Reply, Turn, actor, path};
 use aethereal_bloomery_agent::{
-    AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentId, AgentMail, AgentSessionId, AgentStatus,
-    AgentToolsSnapshot, BindAgentActor, DataLink, DeliverMail, DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId,
-    InboxEntryKind, Patch, PatchId, ReadAgentTools, ReadHumanInbox, Recipient, SubscribeColonyBridge, TurnDone,
+    AgentBus, AgentBusConfig, AgentBusEvent, AgentControl, AgentId, AgentIdentity, AgentMail, AgentSessionId,
+    AgentStatus, AgentToolsSnapshot, BindAgentActor, CodeSource, DataLink, DeliverIdentity, DeliverMail, DeliverTimer,
+    DeliverTurnDone, HeadRef, HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, ReadAgentTools, ReadHumanInbox,
+    Recipient, SessionScope, SubscribeColonyBridge, SupervisionScope, TimerToken, TurnDone,
 };
 use aethereal_bloomery_agents::{
-    AutoTriagePolicy, BuildMedic, BuildMedicConfig, HumanActor, HumanActorConfig, ListInboxIn, ListInboxOut,
-    MarkResolvedIn, MarkResolvedOut, ObserveBuildResult, ReadBranchHealthIn, ReadBranchHealthOut, ReadHumanActorInbox,
-    RecordCircuitBreaker, RecordCompileError, RecordPatchEntry, ResetBranchFailuresIn, ResetBranchFailuresOut,
-    SetAutoTriageIn, SetAutoTriageOut, SetWakeThresholdIn, SetWakeThresholdOut,
+    AutoReplyUpdate, AutoTriagePolicy, BuildMedic, BuildMedicConfig, DefaultAgent, DefaultAgentConfig,
+    DefaultBuildEvent, HumanActor, HumanActorConfig, ListInboxIn, ListInboxOut, MarkResolvedIn, MarkResolvedOut,
+    ObserveBuildResult, ReadBranchHealthIn, ReadBranchHealthOut, ReadHumanActorInbox, ReadSelfStateIn,
+    ReadSelfStateOut, RecordCircuitBreaker, RecordCompileError, RecordPatchEntry, ResetBranchFailuresIn,
+    ResetBranchFailuresOut, SetAutoTriageIn, SetAutoTriageOut, SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn,
+    SetSelfNoteOut, SetWakeThresholdIn, SetWakeThresholdOut,
 };
 use aethereal_bloomery_journal::{Batch, Blob, Seq};
-use aethereal_data::{Bound, Budget, Kind, Plain, Str, from_bytes, text, to_bytes};
+#[cfg(feature = "bundled")]
+use aethereal_data::Kind;
+use aethereal_data::{Bound, Budget, Plain, Str, fixed, from_bytes, text, to_bytes};
 use aethereal_substrate::Engine;
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
-use aethereal_tools::{Call, Called, Caller};
+use aethereal_tools::{Call, Called, Caller, ToolScope};
 use core::num::NonZeroUsize;
 use std::collections::BTreeMap;
 
@@ -48,6 +54,15 @@ struct SpawnMedic {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.test.spawn_default")]
+struct SpawnDefault {
+    key: u64,
+    agent_id: AgentId,
+    note: Str,
+    auto_reply_enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agents.test.tool_call_kind")]
 enum AgentToolCall {
     ListInbox(ListInboxIn),
@@ -56,6 +71,9 @@ enum AgentToolCall {
     SetWakeThreshold(SetWakeThresholdIn),
     ReadBranchHealth(ReadBranchHealthIn),
     ResetBranchFailures(ResetBranchFailuresIn),
+    ReadSelfState(ReadSelfStateIn),
+    SetSelfNote(SetSelfNoteIn),
+    SetCodeSource(SetCodeSourceIn),
 }
 
 impl AgentToolCall {
@@ -67,6 +85,9 @@ impl AgentToolCall {
             Self::SetWakeThreshold(_) => "set_wake_threshold",
             Self::ReadBranchHealth(_) => "read_branch_health",
             Self::ResetBranchFailures(_) => "reset_branch_failures",
+            Self::ReadSelfState(_) => "read_self_state",
+            Self::SetSelfNote(_) => "set_self_note",
+            Self::SetCodeSource(_) => "set_code_source",
         }
     }
 
@@ -78,6 +99,9 @@ impl AgentToolCall {
             Self::SetWakeThreshold(input) => to_bytes(input),
             Self::ReadBranchHealth(input) => to_bytes(input),
             Self::ResetBranchFailures(input) => to_bytes(input),
+            Self::ReadSelfState(input) => to_bytes(input),
+            Self::SetSelfNote(input) => to_bytes(input),
+            Self::SetCodeSource(input) => to_bytes(input),
         };
         match encoded {
             Ok(bytes) => Ok(bytes),
@@ -100,6 +124,12 @@ impl AgentToolCall {
                 .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::ReadBranchHealth),
             Self::ResetBranchFailures(_) => from_bytes::<ResetBranchFailuresOut>(bytes, &mut budget)
                 .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::ResetBranchFailures),
+            Self::ReadSelfState(_) => from_bytes::<ReadSelfStateOut>(bytes, &mut budget)
+                .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::ReadSelfState),
+            Self::SetSelfNote(_) => from_bytes::<SetSelfNoteOut>(bytes, &mut budget)
+                .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::SetSelfNote),
+            Self::SetCodeSource(_) => from_bytes::<SetCodeSourceOut>(bytes, &mut budget)
+                .map_or_else(|err| AgentToolResult::Error(text!("{err:?}")), AgentToolResult::SetCodeSource),
         }
     }
 }
@@ -109,6 +139,19 @@ impl AgentToolCall {
 struct InvokeTool {
     target: AgentId,
     call: AgentToolCall,
+    caller: Caller,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.test.read_scopes")]
+struct ReadScopes;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agents.test.test_scopes")]
+struct TestScopes {
+    own: ToolScope,
+    parent: ToolScope,
+    peer: ToolScope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -120,6 +163,10 @@ enum AgentToolResult {
     SetWakeThreshold(SetWakeThresholdOut),
     ReadBranchHealth(ReadBranchHealthOut),
     ResetBranchFailures(ResetBranchFailuresOut),
+    ReadSelfState(ReadSelfStateOut),
+    SetSelfNote(SetSelfNoteOut),
+    SetCodeSource(SetCodeSourceOut),
+    Refused(Str),
     Error(Str),
 }
 
@@ -129,6 +176,9 @@ struct RecordedEvents {
     prompts: Vec<Str>,
     statuses: Vec<(AgentStatus, Str)>,
     human_mail_count: u32,
+    code_sources: Vec<(Option<AgentId>, CodeSource)>,
+    session_tool_names: Vec<Str>,
+    colony_tool_names: Vec<Str>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -139,7 +189,7 @@ struct ReadRecorded;
 #[kind(name = "bloomery.agents.test.pending_tool")]
 enum PendingTool {
     Idle,
-    Waiting { held: Held<AgentToolResult>, call: AgentToolCall },
+    Waiting { held: Held<AgentToolResult>, call: AgentToolCall, caller: Caller },
 }
 
 #[derive(Bound)]
@@ -148,13 +198,18 @@ struct AgentsProbe {
     prompts: Vec<Str>,
     statuses: Vec<(AgentStatus, Str)>,
     human_mail_count: u32,
+    code_sources: Vec<(Option<AgentId>, CodeSource)>,
+    session_tool_names: Vec<Str>,
+    colony_tool_names: Vec<Str>,
+    scopes: TestScopes,
     pending_binds: BTreeMap<Str, AgentId>,
     pending_tool: PendingTool,
     humans: Vec<ActorRef<HumanActor>>,
     medics: Vec<ActorRef<BuildMedic>>,
+    defaults: Vec<ActorRef<DefaultAgent>>,
 }
 
-#[actor(spawns(HumanActor, BuildMedic), depends(AgentBus))]
+#[actor(spawns(HumanActor, BuildMedic, DefaultAgent), depends(AgentBus))]
 impl AgentsProbe {
     fn begin(_: ProbeCfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<AgentBus>(())).send(&SubscribeColonyBridge)?;
@@ -162,10 +217,19 @@ impl AgentsProbe {
             prompts: Vec::new(),
             statuses: Vec::new(),
             human_mail_count: 0,
+            code_sources: Vec::new(),
+            session_tool_names: Vec::new(),
+            colony_tool_names: Vec::new(),
+            scopes: TestScopes {
+                own: ToolScope::beginning(turn, fixed!("own")),
+                parent: ToolScope::beginning(turn, fixed!("parent")),
+                peer: ToolScope::beginning(turn, fixed!("peer")),
+            },
             pending_binds: BTreeMap::new(),
             pending_tool: PendingTool::Idle,
             humans: Vec::new(),
             medics: Vec::new(),
+            defaults: Vec::new(),
         })
     }
 
@@ -185,6 +249,13 @@ impl AgentsProbe {
             }
             AgentBusEvent::MailSent { recipient: Recipient::Human, .. } => {
                 self.human_mail_count = self.human_mail_count.saturating_add(1);
+            }
+            AgentBusEvent::ToolsChanged { session_tools, colony_tools, .. } => {
+                self.session_tool_names = session_tools.into_iter().map(|t| t.name).collect();
+                self.colony_tool_names = colony_tools.into_iter().map(|t| t.name).collect();
+            }
+            AgentBusEvent::CodeSourceChanged { agent_id, source, .. } => {
+                self.code_sources.push((agent_id, source));
             }
             _ => {}
         }
@@ -212,10 +283,21 @@ impl AgentsProbe {
         Ok(())
     }
 
+    #[tell]
+    fn spawn_default(&mut self, msg: SpawnDefault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.pending_binds.insert(Str::from_static("DefaultAgent"), msg.agent_id);
+        let cfg = DefaultAgentConfig { note: msg.note, auto_reply_enabled: msg.auto_reply_enabled };
+        let Ok(actor) = turn.spawn::<DefaultAgent>(&msg.key, cfg) else {
+            return Err(Fault::new(&ProbeErr(Str::from_static("spawn DefaultAgent failed")))?);
+        };
+        self.defaults.push(actor);
+        Ok(())
+    }
+
     #[request]
     fn invoke_tool(&mut self, msg: InvokeTool, turn: &mut Turn<'_, Self>) -> Result<Reply<AgentToolResult>, Fault> {
         let (held, later) = turn.hold();
-        self.pending_tool = PendingTool::Waiting { held, call: msg.call };
+        self.pending_tool = PendingTool::Waiting { held, call: msg.call, caller: msg.caller };
         turn.to(path::<AgentBus>(())).ask_bare(&ReadAgentTools { target: msg.target })?;
         Ok(Reply::Later(later))
     }
@@ -226,7 +308,8 @@ impl AgentsProbe {
         answered: Answered<AgentToolsSnapshot>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let PendingTool::Waiting { held, call } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle) else {
+        let PendingTool::Waiting { held, call, caller } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle)
+        else {
             return Ok(());
         };
         let Answered::Yes(snapshot) = answered else {
@@ -242,18 +325,20 @@ impl AgentsProbe {
             return Ok(());
         };
         let tool = Str::from_static(call.tool_name());
-        self.pending_tool = PendingTool::Waiting { held, call };
-        turn.to(worker).ask_bare(&Call { tool, input, caller: Caller::Owner })?;
+        self.pending_tool = PendingTool::Waiting { held, call, caller };
+        turn.to(worker).ask_bare(&Call { tool, input, caller })?;
         Ok(())
     }
 
     #[answer]
     fn on_tool_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let PendingTool::Waiting { held, call } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle) else {
+        let PendingTool::Waiting { held, call, .. } = core::mem::replace(&mut self.pending_tool, PendingTool::Idle)
+        else {
             return Ok(());
         };
         let reply = match answered {
             Answered::Yes(Called::Output(bytes)) => call.decode_output(turn.read(&bytes)),
+            Answered::Yes(Called::Refused(reason)) => AgentToolResult::Refused(reason),
             Answered::Yes(other) => AgentToolResult::Error(text!("tool call failed: {other:?}")),
             Answered::No(_) => AgentToolResult::Error(Str::from_static("tool call dropped")),
         };
@@ -267,7 +352,15 @@ impl AgentsProbe {
             prompts: self.prompts.clone(),
             statuses: self.statuses.clone(),
             human_mail_count: self.human_mail_count,
+            code_sources: self.code_sources.clone(),
+            session_tool_names: self.session_tool_names.clone(),
+            colony_tool_names: self.colony_tool_names.clone(),
         })
+    }
+
+    #[request]
+    fn read_scopes(&mut self, _: ReadScopes) -> Result<TestScopes, Fault> {
+        Ok(self.scopes)
     }
 }
 
@@ -289,15 +382,25 @@ fn unwrap_answer<T>(answered: Answered<T>, context: &str) -> T {
     }
 }
 
+fn invoke_as(
+    harness: &mut Harness<Bench>,
+    probe: ActorRef<AgentsProbe>,
+    target: AgentId,
+    call: AgentToolCall,
+    caller: Caller,
+) -> Result<AgentToolResult, Unheard> {
+    let asked = harness.ask(probe, &InvokeTool { target, call, caller })?;
+    harness.settle();
+    Ok(unwrap_answer(harness.answer(asked)?, "InvokeTool"))
+}
+
 fn invoke(
     harness: &mut Harness<Bench>,
     probe: ActorRef<AgentsProbe>,
     target: AgentId,
     call: AgentToolCall,
 ) -> Result<AgentToolResult, Unheard> {
-    let asked = harness.ask(probe, &InvokeTool { target, call })?;
-    harness.settle();
-    Ok(unwrap_answer(harness.answer(asked)?, "InvokeTool"))
+    invoke_as(harness, probe, target, call, Caller::Owner)
 }
 
 #[test]
@@ -602,9 +705,230 @@ fn build_medic_stays_zero_token_until_threshold_and_tunes_via_tool() -> Result<(
     Ok(())
 }
 
+#[test]
+fn default_agent_runs_zero_token_reflexes_and_serves_self_tools() -> Result<(), Unheard> {
+    // Catches broken DefaultAgent 0-token ping/timer/build reflexes, broken mail-to-cortex forwarding, or broken
+    // `read_self_state` / `set_self_note` `#[tool]` dispatch on the editable starter actor.
+    let mut harness = build_harness()?;
+    let bus = harness.root::<AgentBus>();
+    let probe = harness.root::<AgentsProbe>();
+    let agent_id = AgentId::new(30);
+
+    harness.tell(
+        probe,
+        &SpawnDefault { key: 30, agent_id, note: Str::from_static("initial note"), auto_reply_enabled: true },
+    )?;
+    harness.settle();
+
+    let default_actor = harness.state(probe)?.defaults[0];
+
+    // 1. `"ping"` mail with `auto_reply_enabled = true` triggers the 0-token reflex without waking the LLM cortex.
+    harness.tell(
+        bus,
+        &DeliverMail { target: agent_id, mail: AgentMail::new(Recipient::Human, Str::from_static("ping")) },
+    )?;
+    harness.settle();
+
+    let asked = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded: RecordedEvents = unwrap_answer(harness.answer(asked)?, "ReadRecorded");
+    assert!(recorded.prompts.is_empty(), "ping reflex must stay at 0 LLM tokens");
+    assert_eq!(recorded.human_mail_count, 1, "ping reflex must reply pong to sender");
+
+    // 2. Non-ping mail forwards straight to the LLM cortex.
+    harness.tell(
+        bus,
+        &DeliverMail {
+            target: agent_id,
+            mail: AgentMail::new(Recipient::Human, Str::from_static("review stage layout")),
+        },
+    )?;
+    harness.settle();
+
+    let asked = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded: RecordedEvents = unwrap_answer(harness.answer(asked)?, "ReadRecorded");
+    assert_eq!(recorded.prompts, vec![Str::from_static("review stage layout")]);
+
+    // 3. Timer, build event, and turn_done update durable counters at 0 tokens.
+    harness.tell(bus, &DeliverTimer { target: agent_id, token: TimerToken::new(7) })?;
+    harness.tell(
+        default_actor,
+        &DefaultBuildEvent {
+            branch: HeadRef::DeskAgent(agent_id),
+            build_seq: Seq::new(42),
+            succeeded: true,
+            summary: Str::from_static("compiled cleanly"),
+        },
+    )?;
+    harness.tell(
+        bus,
+        &DeliverTurnDone {
+            target: agent_id,
+            done: TurnDone {
+                session: AgentSessionId::new(agent_id, 1),
+                succeeded: true,
+                summary: Str::from_static("Completed review"),
+                attachments: Vec::new(),
+            },
+        },
+    )?;
+    harness.settle();
+
+    // 4. `read_self_state` and `set_self_note` tools operate cleanly at 0 LLM tokens.
+    let state = match invoke(&mut harness, probe, agent_id, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))? {
+        AgentToolResult::ReadSelfState(out) => out,
+        other => panic!("expected ReadSelfState result, got {other:?}"),
+    };
+    assert_eq!(state.turn_count, 1);
+    assert_eq!(state.timer_count, 1);
+    assert_eq!(state.reflex_count, 3);
+    assert_eq!(state.last_note.as_str(), "initial note");
+    assert!(state.auto_reply_enabled);
+    assert!(!state.paused);
+
+    let updated = match invoke(
+        &mut harness,
+        probe,
+        agent_id,
+        AgentToolCall::SetSelfNote(SetSelfNoteIn {
+            note: Str::from_static("specialized reflex"),
+            auto_reply: AutoReplyUpdate::Disabled,
+        }),
+    )? {
+        AgentToolResult::SetSelfNote(out) => out,
+        other => panic!("expected SetSelfNote result, got {other:?}"),
+    };
+    assert_eq!(updated.previous_note.as_str(), "initial note");
+    assert_eq!(updated.current_note.as_str(), "specialized reflex");
+    assert!(!updated.auto_reply_enabled);
+
+    // 5. With `auto_reply_enabled = false`, `"ping"` now forwards to the LLM cortex.
+    harness.tell(
+        bus,
+        &DeliverMail { target: agent_id, mail: AgentMail::new(Recipient::Human, Str::from_static("ping")) },
+    )?;
+    harness.settle();
+    let asked = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded: RecordedEvents = unwrap_answer(harness.answer(asked)?, "ReadRecorded");
+    assert_eq!(recorded.prompts.len(), 2);
+
+    // 5b. Verify `DefaultAgent` offers its tools strictly as `session_tools` (empty `colony_tools`) and enforces
+    // unforgeable `Caller` authorization (`Owner`, `own_scope`, `parent_scope` allowed; unrelated `peer_scope` and
+    // `Caller::Session` refused).
+    let rec_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec: RecordedEvents = unwrap_answer(harness.answer(rec_ask)?, "ReadRecorded");
+    assert!(rec.colony_tool_names.is_empty(), "DefaultAgent must keep self tools session-local");
+    assert!(rec.session_tool_names.iter().any(|name| name.as_str() == "set_code_source"));
+
+    let scopes_ask = harness.ask(probe, &ReadScopes)?;
+    harness.settle();
+    let scopes: TestScopes = unwrap_answer(harness.answer(scopes_ask)?, "ReadScopes");
+    harness.tell(
+        bus,
+        &DeliverIdentity {
+            target: agent_id,
+            identity: AgentIdentity {
+                agent_id,
+                own_scope: SessionScope::Active(scopes.own),
+                supervision: SupervisionScope::Child { parent_scope: SessionScope::Active(scopes.parent) },
+            },
+        },
+    )?;
+    harness.settle();
+
+    let branch_a = HeadRef::DeskAgent(agent_id);
+    let branch_b = HeadRef::Branch(Str::from_static("custom-reflex"));
+
+    // Unrelated peer ToolScope and Caller::Session are REFUSED without emitting CodeSourceChanged.
+    let peer_res = invoke_as(
+        &mut harness,
+        probe,
+        agent_id,
+        AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) }),
+        Caller::Scoped { scope: scopes.peer },
+    )?;
+    assert!(matches!(peer_res, AgentToolResult::Refused(_)), "unrelated peer must be refused: {peer_res:?}");
+
+    let session_res = invoke_as(
+        &mut harness,
+        probe,
+        agent_id,
+        AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) }),
+        Caller::Session { session: 99 },
+    )?;
+    assert!(matches!(session_res, AgentToolResult::Refused(_)), "raw session caller must be refused: {session_res:?}");
+
+    let asked = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded: RecordedEvents = unwrap_answer(harness.answer(asked)?, "ReadRecorded");
+    assert!(recorded.code_sources.is_empty(), "refused callers must not emit CodeSourceChanged");
+
+    // Own scope, parent scope, and Owner are all allowed and emit AgentBusEvent::CodeSourceChanged.
+    let own_res = invoke_as(
+        &mut harness,
+        probe,
+        agent_id,
+        AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) }),
+        Caller::Scoped { scope: scopes.own },
+    )?;
+    assert_eq!(
+        own_res,
+        AgentToolResult::SetCodeSource(SetCodeSourceOut { source: CodeSource::Branch(branch_a.clone()) })
+    );
+
+    let parent_res = invoke_as(
+        &mut harness,
+        probe,
+        agent_id,
+        AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Branch(branch_b.clone()) }),
+        Caller::Scoped { scope: scopes.parent },
+    )?;
+    assert_eq!(
+        parent_res,
+        AgentToolResult::SetCodeSource(SetCodeSourceOut { source: CodeSource::Branch(branch_b.clone()) })
+    );
+
+    let owner_res = invoke_as(
+        &mut harness,
+        probe,
+        agent_id,
+        AgentToolCall::SetCodeSource(SetCodeSourceIn { source: CodeSource::Inherit }),
+        Caller::Owner,
+    )?;
+    assert_eq!(owner_res, AgentToolResult::SetCodeSource(SetCodeSourceOut { source: CodeSource::Inherit }));
+
+    let asked = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let recorded: RecordedEvents = unwrap_answer(harness.answer(asked)?, "ReadRecorded");
+    assert_eq!(
+        recorded.code_sources,
+        vec![
+            (Some(agent_id), CodeSource::Branch(branch_a)),
+            (Some(agent_id), CodeSource::Branch(branch_b)),
+            (Some(agent_id), CodeSource::Inherit),
+        ]
+    );
+
+    // 6. Pause and Archive controls behave cleanly.
+    harness.tell(default_actor, &AgentControl::Pause)?;
+    harness.settle();
+    let paused_state = match invoke(&mut harness, probe, agent_id, AgentToolCall::ReadSelfState(ReadSelfStateIn {}))? {
+        AgentToolResult::ReadSelfState(out) => out,
+        other => panic!("expected ReadSelfState result, got {other:?}"),
+    };
+    assert!(paused_state.paused);
+
+    harness.tell(default_actor, &AgentControl::Archive)?;
+    harness.settle();
+    Ok(())
+}
+
 #[cfg(feature = "bundled")]
 #[test]
-fn compiled_wasm_declares_human_and_build_medic_with_tooling() {
+fn compiled_wasm_declares_starter_agents_with_tooling() {
     // Catches broken `bloomery.agents` multi-agent custom section emission, missing `HeadMoved` subscription, or
     // missing `Tooling` conformance in `aethereal.declared` on the real compiled `.wasm` binary.
     use aethereal_bloomery_agent::{declared_offers_tooling, read_agent_manifest};
@@ -612,7 +936,7 @@ fn compiled_wasm_declares_human_and_build_medic_with_tooling() {
 
     let wasm = aethereal_bloomery_agents::wasm();
     let manifest = read_agent_manifest(wasm).expect("aethereal-bloomery-agents .wasm manifest must validate");
-    assert_eq!(manifest.agents.len(), 2);
+    assert_eq!(manifest.agents.len(), 3);
 
     let human = manifest.agent(&HumanActor::NAME).expect("HumanActor declared in bloomery.agents");
     assert_eq!(human.label.as_str(), "Human");
@@ -622,12 +946,16 @@ fn compiled_wasm_declares_human_and_build_medic_with_tooling() {
     assert_eq!(medic.label.as_str(), "Build Medic");
     assert_eq!(medic.subscriptions, vec![HeadMoved::KEY]);
 
-    assert!(
-        declared_offers_tooling(wasm, &HumanActor::NAME).expect("inspect HumanActor tooling"),
-        "HumanActor must offer Tooling in aethereal.declared"
-    );
-    assert!(
-        declared_offers_tooling(wasm, &BuildMedic::NAME).expect("inspect BuildMedic tooling"),
-        "BuildMedic must offer Tooling in aethereal.declared"
-    );
+    let default_agent = manifest.agent(&DefaultAgent::NAME).expect("DefaultAgent declared in bloomery.agents");
+    assert_eq!(default_agent.label.as_str(), "DefaultAgent");
+    assert!(default_agent.subscriptions.is_empty());
+
+    for (name, label) in
+        [(&HumanActor::NAME, "HumanActor"), (&BuildMedic::NAME, "BuildMedic"), (&DefaultAgent::NAME, "DefaultAgent")]
+    {
+        assert!(
+            declared_offers_tooling(wasm, name).expect("inspect starter agent tooling"),
+            "{label} must offer Tooling in aethereal.declared"
+        );
+    }
 }

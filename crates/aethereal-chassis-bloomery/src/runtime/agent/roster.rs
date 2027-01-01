@@ -2,7 +2,8 @@
 //! cascades (Bloomery ADR-0005 §2.5, §2.7).
 
 use aethereal_bloomery_acp::ThoughtLevel;
-use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, DefaultAgent, SpawnAgentSpec};
+use aethereal_bloomery_agent::{AgentLifetime, AgentStatus, CodeSource, SpawnAgentSpec};
+use aethereal_bloomery_agents::DefaultAgent;
 use aethereal_bloomery_journal::{AgentId, Blob, HeadRef, Ref};
 use aethereal_bloomery_llm::{AgentProfileName, ModelId, SessionId};
 use aethereal_data::{ActorPath, Kind, KindName, Plain, Str, text};
@@ -60,8 +61,8 @@ pub struct RootAgentSpec {
     pub model: Option<ModelId>,
     /// Optional initial reasoning effort within `provider`.
     pub effort: Option<ThoughtLevel>,
-    /// Optional isolated `codeBranch` (permitted strictly on `Persistent` agents).
-    pub code_branch: Option<HeadRef>,
+    /// Initial `#[agent]` Rust code source (`Branch` permitted strictly on `Persistent` agents).
+    pub code_source: CodeSource,
 }
 
 impl RootAgentSpec {
@@ -75,7 +76,7 @@ impl RootAgentSpec {
             provider,
             model: None,
             effort: None,
-            code_branch: None,
+            code_source: CodeSource::Inherit,
         }
     }
 }
@@ -114,8 +115,8 @@ pub struct AgentRecord {
     pub effort: Option<ThoughtLevel>,
     /// Isolated application working branch (`OwnedBranch`, Bloomery ADR-0001).
     pub app_branch: HeadRef,
-    /// Optional local `codeBranch` override for `#[agent]` Rust code (strictly `None` on ephemeral agents).
-    pub code_branch: Option<HeadRef>,
+    /// Local `#[agent]` Rust code source (`Branch` permitted strictly on `Persistent` agents).
+    pub code_source: CodeSource,
     /// Last-known-good compiled `.wasm` blob retained across self-edit compile failures.
     pub last_known_good_wasm: Option<Ref<Blob>>,
     /// Ephemeral auto-archive countdown state.
@@ -271,7 +272,7 @@ impl AgentRoster {
         }
 
         let agent_id = self.next_id;
-        if spec.lifetime == AgentLifetime::Ephemeral && spec.code_branch.is_some() {
+        if spec.lifetime == AgentLifetime::Ephemeral && matches!(spec.code_source, CodeSource::Branch(_)) {
             return Err(RosterError::EphemeralCodeBranchForbidden { agent: agent_id });
         }
 
@@ -292,7 +293,7 @@ impl AgentRoster {
             model: spec.model,
             effort: spec.effort,
             app_branch: HeadRef::DeskAgent(agent_id),
-            code_branch: spec.code_branch,
+            code_source: spec.code_source,
             last_known_good_wasm: None,
             ephemeral_timer: EphemeralTimerState::Inactive,
             session: None,
@@ -349,7 +350,7 @@ impl AgentRoster {
             model,
             effort,
             app_branch: HeadRef::DeskAgent(agent_id),
-            code_branch: None,
+            code_source: CodeSource::Inherit,
             last_known_good_wasm: None,
             ephemeral_timer: EphemeralTimerState::Inactive,
             session: None,

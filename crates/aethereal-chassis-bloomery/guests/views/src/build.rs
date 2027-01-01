@@ -33,6 +33,13 @@ pub enum BuildQuery {
     Build(Seq),
     /// The seeded toolchain and base layer, and the builds requested at these positions, wherever each stands.
     Builds(Vec<Seq>),
+    /// The latest completed build matching `(tree, target)`, if one already exists in the journal.
+    CompletedForTree {
+        /// Immutable Merkle tree hash that was compiled.
+        tree: Ref<Tree>,
+        /// Target crate name (or directory leaf; `-` and `_` are normalized identically).
+        target: Str,
+    },
 }
 
 /// One build as [`BuildView`] answers it: the position of its request, which names it, and what its events told.
@@ -200,6 +207,20 @@ impl BuildView {
                     self.place_one(&mut snapshot, *build);
                 }
             }
+            BuildQuery::CompletedForTree { tree, target } => {
+                let found = self
+                    .progress
+                    .builds()
+                    .filter(|(_, record)| {
+                        record.request.tree == *tree
+                            && build_target_matches(record.request.target.as_str(), target.as_str())
+                            && matches!(record.status, BuildStatus::Completed { .. })
+                    })
+                    .last();
+                if let Some((build, record)) = found {
+                    snapshot.ended.push(BuildEntry { build, record: record.clone() });
+                }
+            }
         }
 
         snapshot
@@ -342,4 +363,29 @@ impl BuildView {
     fn build_failed(&mut self, _: BuildFailed, entry: &Entry) -> Result<(), FaultError> {
         self.progressed(entry)
     }
+}
+
+/// Checks whether two crate target names refer to the same Rust crate (normalizing `-` and `_` and directory paths).
+fn build_target_matches(recorded: &str, requested: &str) -> bool {
+    let left = recorded.trim().trim_end_matches('/');
+    let right = requested.trim().trim_end_matches('/');
+    if left == right {
+        return true;
+    }
+    let left_leaf = left.rsplit('/').next().unwrap_or(left);
+    let right_leaf = right.rsplit('/').next().unwrap_or(right);
+    left_leaf.len() == right_leaf.len()
+        && left_leaf.bytes().zip(right_leaf.bytes()).all(|(a, b)| {
+            let a = if a == b'-' {
+                b'_'
+            } else {
+                a.to_ascii_lowercase()
+            };
+            let b = if b == b'-' {
+                b'_'
+            } else {
+                b.to_ascii_lowercase()
+            };
+            a == b
+        })
 }

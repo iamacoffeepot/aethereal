@@ -6,10 +6,11 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, ImplItem, ImplItemFn, ItemImpl, LitBool, LitStr, Meta, Path, Token, Type, bracketed, parenthesized,
+    Attribute, FnArg, ImplItem, ImplItemFn, ItemImpl, LitBool, LitStr, Meta, Path, Token, Type, bracketed,
+    parenthesized,
 };
 
-const VALID_AGENT_METHODS: &[&str] = &["on_mail", "on_turn_done", "on_timer", "on_control"];
+const VALID_AGENT_METHODS: &[&str] = &["on_mail", "on_turn_done", "on_timer", "on_control", "on_identity"];
 
 pub struct AgentArgs {
     label: LitStr,
@@ -150,27 +151,77 @@ pub fn expand(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
         ));
     }
 
+    let tools_prefix = extract_tools_prefix(&item.attrs)?;
+
     let mut kept_items: Vec<ImplItem> = Vec::with_capacity(item.items.len());
     let mut agent_methods: Vec<ImplItemFn> = Vec::new();
+    let mut shared_tool_names: Vec<TokenStream> = Vec::new();
     for impl_item in item.items {
         match impl_item {
             ImplItem::Fn(mut method) => {
                 let mut is_agent_method = false;
+                let mut is_shared_tool = false;
+                let mut shared_attr_span = None;
                 let mut remaining_attrs = Vec::with_capacity(method.attrs.len());
                 for attr in method.attrs {
                     if attr.path().segments.last().is_some_and(|seg| seg.ident == "agent") {
-                        if !matches!(attr.meta, Meta::Path(_)) {
-                            return Err(syn::Error::new(attr.span(), "method-level `#[agent]` takes no arguments"));
+                        match &attr.meta {
+                            Meta::Path(_) => {
+                                if is_agent_method {
+                                    return Err(syn::Error::new(
+                                        attr.span(),
+                                        "duplicate `#[agent]` attribute on method",
+                                    ));
+                                }
+                                is_agent_method = true;
+                            }
+                            Meta::List(list) => {
+                                let ident: syn::Ident = list.parse_args().map_err(|_| {
+                                    syn::Error::new(
+                                        attr.span(),
+                                        "method-level `#[agent(...)]` only supports `#[agent(shared)]`",
+                                    )
+                                })?;
+                                if ident != "shared" {
+                                    return Err(syn::Error::new(
+                                        ident.span(),
+                                        format!("unknown `#[agent({ident})]` option; expected `#[agent(shared)]`"),
+                                    ));
+                                }
+                                if is_shared_tool {
+                                    return Err(syn::Error::new(
+                                        attr.span(),
+                                        "duplicate `#[agent(shared)]` attribute on method",
+                                    ));
+                                }
+                                is_shared_tool = true;
+                                shared_attr_span = Some(attr.span());
+                            }
+                            Meta::NameValue(_) => {
+                                return Err(syn::Error::new(
+                                    attr.span(),
+                                    "method-level `#[agent]` does not accept `name = value` syntax",
+                                ));
+                            }
                         }
-                        if is_agent_method {
-                            return Err(syn::Error::new(attr.span(), "duplicate `#[agent]` attribute on method"));
-                        }
-                        is_agent_method = true;
                     } else {
                         remaining_attrs.push(attr);
                     }
                 }
                 method.attrs = remaining_attrs;
+
+                if is_agent_method && is_shared_tool {
+                    return Err(syn::Error::new(
+                        method.sig.ident.span(),
+                        "cannot combine `#[agent]` lifecycle hook with `#[agent(shared)]` on the same method",
+                    ));
+                }
+
+                if is_shared_tool {
+                    let span = shared_attr_span.unwrap_or_else(|| method.sig.ident.span());
+                    let tool_name_expr = resolve_shared_tool_name(&method, tools_prefix.as_deref(), span)?;
+                    shared_tool_names.push(tool_name_expr);
+                }
 
                 if is_agent_method {
                     let name = method.sig.ident.to_string();
@@ -218,6 +269,9 @@ pub fn expand(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> {
             const DEFAULT_PROMPT: &'static str = #prompt;
             const SUBSCRIPTIONS: &'static [#agent_crate::__private::KindKey] = &[
                 #( <#on_tys as #agent_crate::__private::Kind>::KEY ),*
+            ];
+            const SHARED_TOOLS: &'static [&'static str] = &[
+                #( #shared_tool_names ),*
             ];
 
             #(#agent_methods)*
@@ -271,4 +325,121 @@ fn inject_with_agent(attr: &mut Attribute, agent_module_path: &Path) -> syn::Res
 
 fn normalize_path(path: &Path) -> String {
     path.to_token_stream().to_string().replace(' ', "")
+}
+
+fn extract_tools_prefix(attrs: &[Attribute]) -> syn::Result<Option<String>> {
+    for attr in attrs {
+        if !attr.path().segments.last().is_some_and(|seg| seg.ident == "tools") {
+            continue;
+        }
+        let Meta::List(list) = &attr.meta else {
+            continue;
+        };
+        let mut prefix = None;
+        let _ = list.parse_args_with(|stream: ParseStream<'_>| {
+            while !stream.is_empty() {
+                if stream.peek(Token![async]) {
+                    let _: Token![async] = stream.parse()?;
+                } else {
+                    let key: syn::Ident = stream.parse()?;
+                    if key == "prefix" {
+                        let _: Token![=] = stream.parse()?;
+                        let lit: LitStr = stream.parse()?;
+                        prefix = Some(lit.value());
+                    } else if stream.peek(Token![=]) {
+                        let _: Token![=] = stream.parse()?;
+                        let _: syn::Expr = stream.parse()?;
+                    }
+                }
+                if stream.peek(Token![,]) {
+                    let _: Token![,] = stream.parse()?;
+                }
+            }
+            Ok(())
+        });
+        if prefix.is_some() {
+            return Ok(prefix);
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_shared_tool_name(
+    method: &ImplItemFn,
+    block_prefix: Option<&str>,
+    shared_span: proc_macro2::Span,
+) -> syn::Result<TokenStream> {
+    let tool_attr = method
+        .attrs
+        .iter()
+        .find(|attr| attr.path().segments.last().is_some_and(|seg| seg.ident == "tool"))
+        .ok_or_else(|| syn::Error::new(shared_span, "`#[agent(shared)]` may only be placed on a `#[tool]` method"))?;
+
+    let mut is_spec = false;
+    let mut explicit_name: Option<LitStr> = None;
+    if let Meta::List(list) = &tool_attr.meta {
+        list.parse_args_with(|stream: ParseStream<'_>| {
+            while !stream.is_empty() {
+                let key: syn::Ident = stream.parse()?;
+                match key.to_string().as_str() {
+                    "spec" => is_spec = true,
+                    "name" => {
+                        let _: Token![=] = stream.parse()?;
+                        explicit_name = Some(stream.parse()?);
+                    }
+                    "doc" | "input_bytes" => {
+                        let _: Token![=] = stream.parse()?;
+                        let _: syn::Expr = stream.parse()?;
+                    }
+                    _ => {}
+                }
+                if stream.peek(Token![,]) {
+                    let _: Token![,] = stream.parse()?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+
+    if is_spec {
+        let mut spec_ty = None;
+        for arg in &method.sig.inputs {
+            let FnArg::Typed(pat_ty) = arg else {
+                continue;
+            };
+            if is_turn_or_caller_ty(&pat_ty.ty) {
+                continue;
+            }
+            spec_ty = Some((*pat_ty.ty).clone());
+            break;
+        }
+        let spec_ty = spec_ty.ok_or_else(|| {
+            syn::Error::new(
+                method.sig.span(),
+                "`#[agent(shared)]` on `#[tool(spec)]` requires a `ToolSpec` input parameter",
+            )
+        })?;
+        return Ok(quote!(<#spec_ty as ::aethereal_tools::ToolSpec>::NAME));
+    }
+
+    if let Some(name) = explicit_name {
+        return Ok(quote!(#name));
+    }
+
+    let full = format!("{}{}", block_prefix.unwrap_or(""), method.sig.ident);
+    let lit = LitStr::new(&full, method.sig.ident.span());
+    Ok(quote!(#lit))
+}
+
+fn is_turn_or_caller_ty(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(reference) => {
+            let Type::Path(path) = &*reference.elem else {
+                return false;
+            };
+            path.path.segments.last().is_some_and(|seg| seg.ident == "Turn" || seg.ident == "Caller")
+        }
+        Type::Path(path) => path.path.segments.last().is_some_and(|seg| seg.ident == "Caller"),
+        _ => false,
+    }
 }

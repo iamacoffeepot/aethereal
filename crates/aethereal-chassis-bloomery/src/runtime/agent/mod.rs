@@ -20,9 +20,10 @@ pub use bus::{
     SendHumanMail, SweepEphemeralArchives, UpdateAgentModel, UpdateAgentModelResult,
 };
 pub use code::{
-    CodeError, CodeSource, CompileFailureReport, PromotionPlan, PromotionTarget, complete_code_promotion,
-    effective_code_source, nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure,
-    record_good_wasm, reset_code_branch,
+    AgentSelfIdentity, CodeError, CompileFailureReport, PromotionPlan, PromotionTarget, ResolvedCodeSource,
+    agent_self_identity, complete_code_promotion, effective_code_source, format_self_identity_header,
+    nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure, record_good_wasm,
+    reset_code_branch, resolve_builtin_agent_source,
 };
 pub use loader::{AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, DeployedAgent};
 pub use policy::{

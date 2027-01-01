@@ -5,10 +5,10 @@
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
     AgentToolsWorker, ApplyColonySnapshot, ApplySessionColony, ApplySessionConfig, ApplySessionRemote,
-    ApplySessionStage, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage, ColonySnapshot,
-    ColonyWorker, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionColony, SessionConfig,
-    SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession,
-    ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot, UpdateStageTools,
+    ApplySessionStage, ApplyStageTools, BindSessionColony, BindSessionRemote, BindSessionStage, ColonySessionScope,
+    ColonySnapshot, ColonyWorker, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionColony,
+    SessionConfig, SessionKey, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, StageToolsWorker,
+    StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateColonySnapshot, UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -18,6 +18,7 @@ use crate::stream::{AcpStreamEvent, StreamEvent, SubscribeStream, UnsubscribeStr
 use crate::tracker::{Folded, Tracker};
 use crate::{AcpSessionsSettings, IdleHibernation};
 use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Sleep, Slept, Spawn, Turn, path};
+use aethereal_bloomery_agent::SessionScope;
 use aethereal_bloomery_journal::{
     Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ProjectId,
     ReadEntries, Seq,
@@ -279,22 +280,31 @@ impl AcpSessions {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let colony = bind.colony;
-        match colony {
-            SessionColony::Agent(agent_id) => {
-                self.session_colonies.insert(bind.session.clone(), agent_id);
-            }
-            SessionColony::Unbound => {
-                self.session_colonies.remove(&bind.session);
-            }
-        }
+        let previous = match colony {
+            SessionColony::Agent(agent_id) => self.session_colonies.insert(bind.session.clone(), agent_id),
+            SessionColony::Unbound => self.session_colonies.remove(&bind.session),
+        };
         let snapshot = if colony.is_bound() {
             self.colony_snapshot.clone()
         } else {
             ColonySnapshot::default()
         };
-        let worker_actor = self.workers.values().find(|worker| worker.session == bind.session).map(|w| w.actor);
-        if let Some(actor) = worker_actor {
+        let worker_info =
+            self.workers.values().find(|worker| worker.session == bind.session).map(|w| (w.actor, w.scope));
+        if let Some((actor, scope)) = worker_info {
             turn.to(actor).send(&ApplySessionColony { colony, snapshot })?;
+            if let Some(prev_id) = previous
+                && colony != SessionColony::Agent(prev_id)
+            {
+                self.notify_colony_scope(prev_id, SessionScope::Inactive, turn)?;
+            }
+            if let SessionColony::Agent(agent_id) = colony {
+                self.notify_colony_scope(agent_id, SessionScope::Active(scope), turn)?;
+            }
+        } else if let Some(prev_id) = previous
+            && colony != SessionColony::Agent(prev_id)
+        {
+            self.notify_colony_scope(prev_id, SessionScope::Inactive, turn)?;
         }
         Ok(())
     }
@@ -307,6 +317,7 @@ impl AcpSessions {
         if update.snapshot.revision < self.colony_snapshot.revision {
             return Ok(());
         }
+        let previous_dispatcher = self.colony_snapshot.dispatcher;
         if let ColonyWorker::Active(dispatcher) = update.snapshot.dispatcher {
             turn.watch(dispatcher);
         }
@@ -316,7 +327,35 @@ impl AcpSessions {
             }
         }
         self.colony_snapshot = update.snapshot;
+        if self.colony_snapshot.dispatcher != previous_dispatcher {
+            self.sync_all_colony_scopes(turn)?;
+        }
         self.fan_out_colony_snapshot(turn)
+    }
+
+    fn notify_colony_scope(
+        &self,
+        agent_id: aethereal_bloomery_journal::AgentId,
+        scope: SessionScope,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher {
+            turn.to(dispatcher).send(&ColonySessionScope { agent_id, scope })?;
+        }
+        Ok(())
+    }
+
+    fn sync_all_colony_scopes(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let ColonyWorker::Active(dispatcher) = self.colony_snapshot.dispatcher else {
+            return Ok(());
+        };
+        for worker in self.workers.values() {
+            if let Some(&agent_id) = self.session_colonies.get(&worker.session) {
+                turn.to(dispatcher)
+                    .send(&ColonySessionScope { agent_id, scope: SessionScope::Active(worker.scope) })?;
+            }
+        }
+        Ok(())
     }
 
     fn fan_out_colony_snapshot(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -331,6 +370,12 @@ impl AcpSessions {
 
     pub(crate) fn handle_ended(&mut self, ended: &Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let id = ended.actor().id();
+        let ended_agents: Vec<aethereal_bloomery_journal::AgentId> = self
+            .workers
+            .values()
+            .filter(|worker| worker.actor.id() == id)
+            .filter_map(|worker| self.session_colonies.get(&worker.session).copied())
+            .collect();
         self.workers.retain(|_, worker| worker.actor.id() != id);
         self.subscribers.retain(|subscriber| subscriber.listener.id() != id);
 
@@ -361,11 +406,15 @@ impl AcpSessions {
         for entry in &mut self.colony_snapshot.agents {
             if let AgentToolsWorker::Active(worker) = entry.worker {
                 if worker.id() == id {
+                    entry.session_tools.clear();
                     entry.tools.clear();
                     entry.worker = AgentToolsWorker::Absent;
                     colony_changed = true;
                 }
             }
+        }
+        for agent_id in ended_agents {
+            self.notify_colony_scope(agent_id, SessionScope::Inactive, turn)?;
         }
         if colony_changed {
             self.colony_snapshot.revision = self.colony_snapshot.revision.saturating_add(1);
@@ -651,6 +700,9 @@ impl AcpSessions {
             key,
             Worker { session: session.clone(), actor, scope, bearer: Bearer::None, idle: WorkerIdle::Active },
         );
+        if let SessionColony::Agent(agent_id) = colony {
+            self.notify_colony_scope(agent_id, SessionScope::Active(scope), turn)?;
+        }
 
         Ok(actor)
     }

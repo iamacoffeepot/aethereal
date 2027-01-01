@@ -9,15 +9,19 @@ use super::bus::{
     SelectAgent, SendHumanMail, SweepEphemeralArchives, UpdateAgentModel, UpdateAgentModelResult,
 };
 use super::code::{
-    CodeError, CodeSource, PromotionTarget, complete_code_promotion, effective_code_source, nearest_code_ancestor,
-    open_code_branch, plan_code_promotion, record_compile_failure, record_good_wasm,
+    AgentSelfIdentity, CodeError, PromotionTarget, ResolvedCodeSource, agent_self_identity, complete_code_promotion,
+    effective_code_source, format_self_identity_header, nearest_code_ancestor, open_code_branch, plan_code_promotion,
+    record_compile_failure, record_good_wasm,
 };
 use super::policy::{CircuitBreaker, CircuitBreakerDecision, CompactionPolicy, CompactionTable};
 use super::roster::{AgentRoster, EphemeralArchivePolicy, EphemeralTimerState, RootAgentSpec, RosterError};
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::section as declared;
-use aethereal_actor::{Actor, ActorRef, Answered, Anywhere, Beginning, Declared, Fault, Root, Table as _, Turn, actor};
+use aethereal_actor::{
+    Actor, ActorRef, Answered, Anywhere, Beginning, Bytes, Declared, Fault, Portability, Root, Table as _, Turn,
+    Upgrades, actor, path,
+};
 use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, AgentDescribed, AgentList, CallAgentTool, ColonyAgentSpawned,
     ColonySpawnAgent, DescribeAgent, FIXED_COLONY_TOOL_NAMES, ListAgents, SendAgentMail, SpawnAgent, SpawnedAgent,
@@ -29,7 +33,7 @@ use aethereal_bloomery_agent::agent::{
 use aethereal_bloomery_agent::manifest::section as agent_section;
 use aethereal_bloomery_agent::{
     ACTIVE_AGENTS, AGENT_SECTION_NAME, AgentBus, AgentBusConfig, AgentControl, AgentLifetime, AgentMail, AgentSet,
-    AgentStatus, DefaultAgent, InboxEntryId, InboxEntryKind, Recipient, SpawnAgentSpec, TimerToken, agent,
+    AgentStatus, CodeSource, DefaultAgent, InboxEntryId, InboxEntryKind, Recipient, SpawnAgentSpec, TimerToken, agent,
 };
 use aethereal_bloomery_journal::{
     AgentId, Append, Appended, Batch, Blob, Cause, HeadMoved, HeadRef, Journal, JournalSettings, Seq,
@@ -39,7 +43,7 @@ use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    ActorPath, Budget, FixedStr, Json, JsonView, Kind, PathSegment, Plain, Str, read_json, text, to_bytes,
+    ActorPath, Bound, Budget, FixedStr, Json, JsonView, Kind, PathSegment, Plain, Str, read_json, text, to_bytes,
 };
 use aethereal_files::Files;
 use aethereal_library::Library;
@@ -142,6 +146,7 @@ impl ProbeAgent {
     }
 
     /// Updates this probe agent's budget and returns previous and current values.
+    #[agent(shared)]
     #[tool(spec)]
     fn reset_budget(&mut self, input: ResetBudgetIn) -> ResetBudgetOut {
         let previous = self.budget;
@@ -372,7 +377,7 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
 
     let root =
         roster.spawn_root(RootAgentSpec::persistent_default(Str::from_static("Root"), claude)).expect("spawn root");
-    assert_eq!(effective_code_source(&roster, root), Ok(CodeSource::EngineMain));
+    assert_eq!(effective_code_source(&roster, root), Ok(ResolvedCodeSource::EngineMain));
     assert_eq!(nearest_code_ancestor(&roster, root), Ok(PromotionTarget::HumanInboxEngineMain));
 
     let parent = roster
@@ -391,7 +396,7 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
     // Ephemeral agents inherit nearest persistent ancestor's codeBranch and cannot open their own.
     assert_eq!(
         effective_code_source(&roster, ephemeral_sibling),
-        Ok(CodeSource::Branch { owner: parent, branch: parent_branch.clone() })
+        Ok(ResolvedCodeSource::Branch { owner: parent, branch: parent_branch.clone() })
     );
     assert_eq!(
         open_code_branch(&mut roster, ephemeral_sibling, HeadRef::Branch(Str::from_static("illegal"))),
@@ -407,7 +412,7 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
 
     assert_eq!(
         effective_code_source(&roster, grandchild),
-        Ok(CodeSource::Branch { owner: child, branch: child_branch.clone() })
+        Ok(ResolvedCodeSource::Branch { owner: child, branch: child_branch.clone() })
     );
     assert_eq!(
         nearest_code_ancestor(&roster, child),
@@ -431,11 +436,11 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
     assert_eq!(complete_code_promotion(&mut roster, child), Ok(child_branch));
     assert_eq!(
         effective_code_source(&roster, child),
-        Ok(CodeSource::Branch { owner: parent, branch: parent_branch.clone() })
+        Ok(ResolvedCodeSource::Branch { owner: parent, branch: parent_branch.clone() })
     );
     assert_eq!(
         effective_code_source(&roster, grandchild),
-        Ok(CodeSource::Branch { owner: parent, branch: parent_branch.clone() })
+        Ok(ResolvedCodeSource::Branch { owner: parent, branch: parent_branch.clone() })
     );
 
     // Now Parent has no code-owning ancestor, so Parent promotes to HumanInbox -> engine/main.
@@ -443,9 +448,9 @@ fn nearest_ancestor_code_branch_inheritance_and_monotonic_promotion_prevent_gran
         plan_code_promotion(&roster, parent, Some(&HeadRef::EngineMain)).expect("parent promotes to main");
     assert_eq!(parent_plan.target, PromotionTarget::HumanInboxEngineMain);
     assert_eq!(complete_code_promotion(&mut roster, parent), Ok(parent_branch));
-    assert_eq!(effective_code_source(&roster, parent), Ok(CodeSource::EngineMain));
-    assert_eq!(effective_code_source(&roster, child), Ok(CodeSource::EngineMain));
-    assert_eq!(effective_code_source(&roster, grandchild), Ok(CodeSource::EngineMain));
+    assert_eq!(effective_code_source(&roster, parent), Ok(ResolvedCodeSource::EngineMain));
+    assert_eq!(effective_code_source(&roster, child), Ok(ResolvedCodeSource::EngineMain));
+    assert_eq!(effective_code_source(&roster, grandchild), Ok(ResolvedCodeSource::EngineMain));
 }
 
 #[test]
@@ -1153,7 +1158,7 @@ fn stage_bus_colony_actions_drive_agent_bridge_and_direct_zero_token_tools() -> 
                 provider: profile("claude"),
                 model: Some(model("claude-sonnet")),
                 effort: None,
-                code_branch: None,
+                code_source: CodeSource::Inherit,
             },
         },
     )?;
@@ -1238,6 +1243,762 @@ fn stage_bus_colony_actions_drive_agent_bridge_and_direct_zero_token_tools() -> 
     assert!(tool_result.succeeded, "tool call succeeded: {:?}", tool_result.output);
     assert_eq!(tool_result.tool_name.as_str(), "reset_budget");
     assert!(tool_result.output.as_str().contains(r#""current":9"#));
+
+    Ok(())
+}
+
+#[test]
+fn self_identity_header_maps_builtin_archetypes_and_code_branches() {
+    // Catches wrong archetype-to-source-file mapping or malformed `[Self: ...]` headers injected into agent prompts.
+    let mut roster = AgentRoster::new(4, EphemeralArchivePolicy::Manual);
+    let claude = profile("claude");
+    let default_id = roster
+        .spawn_root(RootAgentSpec::persistent_default(Str::from_static("General"), claude.clone()))
+        .expect("spawn default");
+    let medic_id = roster
+        .spawn_root(RootAgentSpec {
+            archetype: aethereal_bloomery_agents::BuildMedic::NAME,
+            label: Str::from_static("Build Medic"),
+            lifetime: AgentLifetime::Persistent,
+            provider: claude.clone(),
+            model: None,
+            effort: None,
+            code_source: CodeSource::Branch(HeadRef::Project(aethereal_bloomery_journal::ProjectId::new(3))),
+        })
+        .expect("spawn medic");
+    let human_id = roster
+        .spawn_root(RootAgentSpec {
+            archetype: aethereal_bloomery_agents::HumanActor::NAME,
+            label: Str::from_static("Human"),
+            lifetime: AgentLifetime::Persistent,
+            provider: claude,
+            model: None,
+            effort: None,
+            code_source: CodeSource::Inherit,
+        })
+        .expect("spawn human");
+
+    let default_self = agent_self_identity(&roster, default_id).expect("default self identity");
+    assert_eq!(
+        default_self,
+        AgentSelfIdentity {
+            agent_id: default_id,
+            archetype: aethereal_bloomery_agents::DefaultAgent::NAME,
+            crate_dir: Str::from_static(aethereal_bloomery_agents::STARTER_AGENTS_CRATE_DIR),
+            source_file: Str::from_static(aethereal_bloomery_agents::DEFAULT_AGENT_SOURCE_PATH),
+            code_branch: HeadRef::DeskAgent(default_id),
+        }
+    );
+    assert_eq!(
+        default_self.format_prompt_header().as_str(),
+        format!(
+            "[Self: agent_id={}, archetype=bloomery.agents.default_agent, crate=crates/aethereal-bloomery-agents, file=crates/aethereal-bloomery-agents/src/default_agent.rs, code_branch=branch/desk-agent-{}]",
+            default_id.raw(),
+            default_id.raw(),
+        )
+    );
+
+    let medic_self = agent_self_identity(&roster, medic_id).expect("medic self identity");
+    assert_eq!(
+        medic_self.format_prompt_header().as_str(),
+        format!(
+            "[Self: agent_id={}, archetype=bloomery.agents.build_medic, crate=crates/aethereal-bloomery-agents, file=crates/aethereal-bloomery-agents/src/medic.rs, code_branch=project/3]",
+            medic_id.raw(),
+        )
+    );
+
+    let human_self = agent_self_identity(&roster, human_id).expect("human self identity");
+    assert_eq!(
+        human_self.format_prompt_header().as_str(),
+        format!(
+            "[Self: agent_id={}, archetype=bloomery.agents.human, crate=crates/aethereal-bloomery-agents, file=crates/aethereal-bloomery-agents/src/human.rs, code_branch=branch/desk-agent-{}]",
+            human_id.raw(),
+            human_id.raw(),
+        )
+    );
+
+    let formatted = format_self_identity_header(AgentId::new(9), "BuildMedic", &HeadRef::DeskAgent(AgentId::new(9)));
+    assert_eq!(
+        formatted.as_str(),
+        "[Self: agent_id=9, archetype=bloomery.agents.build_medic, crate=crates/aethereal-bloomery-agents, file=crates/aethereal-bloomery-agents/src/medic.rs, code_branch=branch/desk-agent-9]"
+    );
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.direct_caller_cfg")]
+struct DirectCallerCfg;
+
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.agent_bridge.test.direct_call_req")]
+struct DirectCallReq {
+    agent_id: AgentId,
+    tool: Str,
+    input: Bytes,
+    caller: Caller,
+}
+
+#[derive(Bound)]
+#[kind(name = "bloomery.agent_bridge.test.direct_call_pending")]
+enum DirectCallPending {
+    Idle,
+    Waiting { held: aethereal_actor::Held<Called>, tool: Str, input: Bytes, caller: Caller },
+}
+
+#[derive(Bound)]
+#[kind(name = "bloomery.agent_bridge.test.direct_caller")]
+struct DirectWorkerCaller {
+    pending: DirectCallPending,
+}
+
+#[actor(parent = Anywhere, depends(AgentBus))]
+impl DirectWorkerCaller {
+    fn begin(_: DirectCallerCfg, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        Ok(Self { pending: DirectCallPending::Idle })
+    }
+
+    #[request]
+    fn call_worker(
+        &mut self,
+        req: DirectCallReq,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<aethereal_actor::Reply<Called>, Fault> {
+        let (held, later) = turn.hold();
+        self.pending = DirectCallPending::Waiting { held, tool: req.tool, input: req.input, caller: req.caller };
+        turn.to(path::<AgentBus>(())).ask_bare(&aethereal_bloomery_agent::ReadAgentTools { target: req.agent_id })?;
+        Ok(aethereal_actor::Reply::Later(later))
+    }
+
+    #[answer]
+    fn on_tools(
+        &mut self,
+        answered: Answered<aethereal_bloomery_agent::AgentToolsSnapshot>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let DirectCallPending::Waiting { held, tool, input, caller } =
+            core::mem::replace(&mut self.pending, DirectCallPending::Idle)
+        else {
+            return Ok(());
+        };
+        let Answered::Yes(snap) = answered else {
+            turn.answer(held, &Called::Refused(Str::from_static("ReadAgentTools failed")))?;
+            return Ok(());
+        };
+        let Some(worker) = snap.worker else {
+            turn.answer(held, &Called::Refused(Str::from_static("agent has no live Tooling worker")))?;
+            return Ok(());
+        };
+        self.pending = DirectCallPending::Waiting { held, tool: tool.clone(), input: input.clone(), caller };
+        turn.to(worker).ask_bare(&Call { tool, input, caller })?;
+        Ok(())
+    }
+
+    #[answer]
+    fn on_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let DirectCallPending::Waiting { held, .. } = core::mem::replace(&mut self.pending, DirectCallPending::Idle)
+        else {
+            return Ok(());
+        };
+        let reply = match answered {
+            Answered::Yes(called) => called,
+            Answered::No(why) => Called::Refused(text!("worker call unanswered: {why:?}")),
+        };
+        turn.answer(held, &reply)?;
+        Ok(())
+    }
+}
+
+/// Helper invoking `tool` directly on `agent_id`'s live `Tooling` worker with `caller` via `DirectWorkerCaller`.
+fn call_agent_worker_directly<I: Plain>(
+    harness: &mut Harness<Headless>,
+    agent_id: AgentId,
+    tool: &str,
+    input: &I,
+    caller: Caller,
+) -> Result<Called, Unheard> {
+    let helper = harness.root::<DirectWorkerCaller>();
+    let input_bytes = to_bytes(input).map_err(|why| Unheard::Program(format!("encode tool input: {why}")))?;
+    let input_blob = harness.put(input_bytes)?;
+    let asked =
+        harness.ask(helper, &DirectCallReq { agent_id, tool: Str::copy_str(tool), input: input_blob, caller })?;
+    harness.settle();
+    match harness.answer(asked)? {
+        Answered::Yes(called) => Ok(called),
+        other @ Answered::No(_) => {
+            Err(Unheard::Program(format!("direct worker call `{tool}` did not answer: {other:?}")))
+        }
+    }
+}
+
+/// Helper building a full guest-enabled Headless harness with `StageBus`, `AgentBus`, and `AgentBridge`.
+fn build_wasm_colony_harness(label: &str) -> Result<(Harness<Headless>, Scratch), Unheard> {
+    let dir = Scratch::new(label);
+    let journal = JournalSettings { root: dir.named("journal"), ..JournalSettings::default() };
+    let acp_sessions = AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() };
+    let mut harness = Harness::of(
+        Headless::program()
+            .with_guests(std::sync::Arc::new(aethereal_chassis_headless::guest::Runtime::default()))
+            .with_engine(EngineSettings { read_limit: 16 << 20, ..EngineSettings::default() })
+            .root::<Files>()
+            .root::<Library>()
+            .root::<Tcp>()
+            .root_by::<NativeJournal>(journal)
+            .root_by_default::<NativeDriver>()
+            .root::<Processes>()
+            .root_with::<Acp>(AcpSettings::default())
+            .root::<Mcp>()
+            .root_by::<NativeAcpSessions>(acp_sessions)
+            .root_with::<AcpStack>(acp_stack_defaults()),
+    )?;
+    harness.add_root::<aethereal_bloomery_stage::StageBus>(&(), aethereal_bloomery_stage::StageBusConfig)?;
+    harness.add_root::<AgentBus>(&(), AgentBusConfig)?;
+    harness.add_root::<AgentBridge>(&(), AgentBridgeConfig { settings: AgentBridgeSettings::default() })?;
+    harness.add_root::<DirectWorkerCaller>(&(), DirectCallerCfg)?;
+    harness.settle();
+    Ok((harness, dir))
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "full end-to-end live WASM spawn, session-local tools, and reactive hot-reload test"
+)]
+fn live_default_agent_spawns_projects_session_tools_and_hot_reloads_reactively() -> Result<(), Unheard> {
+    // Catches broken automatic live `DefaultAgent` WASM spawning on creation (both before and after `ACTIVE_AGENTS`
+    // publishes), broken session-local `OfferScoped` isolation (leaking `set_code_source` into peer `describe_agent` /
+    // `call_agent_tool`), broken `Caller` identity delivery from `AcpSessions` -> `AgentBridge` -> WASM actor, and
+    // broken reactive `(tree_hash, crate)` hot-reload / revert / `Inherit` restoration / invalid-WASM preservation.
+    use aethereal_bloomery_agent::CodeSource;
+    use aethereal_bloomery_agents::{
+        AutoReplyUpdate, ReadSelfStateIn, ReadSelfStateOut, SetCodeSourceIn, SetCodeSourceOut, SetSelfNoteIn,
+    };
+    use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildGraph, BuildRequested, SabiToolchain};
+    use aethereal_bloomery_tree::{Commit, Tree};
+
+    let (mut harness, _dir) = build_wasm_colony_harness("reactive_self_edit_e2e")?;
+    let bridge = harness.root::<AgentBridge>();
+    let sessions = harness.root::<AcpSessions>();
+
+    // 1. Create `agent_a` BEFORE `ACTIVE_AGENTS` publishes to prove pending agents spawn once `ACTIVE_AGENTS` lands!
+    let created_a = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Alpha"), profile("claude")) },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id: agent_a }) = harness.answer(created_a)? else {
+        panic!("agent_a must be created");
+    };
+
+    let session_a = SessionId::parse("reactive-session-a").expect("valid session id");
+    let session_b = SessionId::parse("reactive-session-b").expect("valid session id");
+    harness.tell(bridge, &BindAgentSession { agent_id: agent_a, session: session_a.clone() })?;
+
+    // 2. Publish real compiled `aethereal-bloomery-agents` `.wasm` via `ACTIVE_AGENTS` + open `session_a`.
+    let real_wasm_bytes = aethereal_bloomery_agents::wasm().to_vec();
+    let mut batch = Batch::new();
+    let active_wasm_ref = batch.stage(&Blob(real_wasm_bytes.clone())).expect("stage active agents wasm");
+    let mut bundles = BTreeMap::new();
+    bundles.insert(FixedStr::<64>::try_from_str("starter_agents").expect("key"), active_wasm_ref);
+    let set_ref = batch.stage(&AgentSet { bundles }).expect("stage AgentSet");
+    batch
+        .event(&HeadMoved { symbol: ACTIVE_AGENTS.symbol(), to: set_ref.erase() }, Cause::Seed)
+        .expect("stage ACTIVE_AGENTS");
+    batch
+        .event(
+            &SessionOpened {
+                session: session_a.clone(),
+                driver: SessionDriver::Acp(AcpDriver {
+                    agent: profile("claude"),
+                    model: None,
+                    mode: None,
+                    external_session_id: None,
+                }),
+                system: Str::from_static("self-editing test session"),
+                tools: Vec::new(),
+                slots: BTreeMap::new(),
+                max_tool_result_bytes: 65_536,
+            },
+            Cause::Seed,
+        )
+        .expect("stage SessionOpened for session_a");
+    let mut head = append_events(&mut harness, Seq::ZERO, &batch)?;
+
+    // Verify only the 5 fixed colony tools exist (NO `hot_swap_self`!).
+    assert_eq!(FIXED_COLONY_TOOL_NAMES.len(), 5);
+    assert!(!FIXED_COLONY_TOOL_NAMES.contains(&"hot_swap_self"));
+    for tool_name in FIXED_COLONY_TOOL_NAMES {
+        wait_until_mcp_has_tool(&mut harness, &session_a, tool_name, true);
+    }
+    wait_until_mcp_has_tool(&mut harness, &session_a, "hot_swap_self", false);
+
+    // 3. Verify `agent_a`'s live `DefaultAgent` WASM actor auto-spawned once `ACTIVE_AGENTS` published and projected
+    // its session-local tools (`set_code_source`, `read_self_state`, `set_self_note`) straight into `session_a`'s Mcp!
+    for local_tool in ["set_code_source", "read_self_state", "set_self_note"] {
+        wait_until_mcp_has_tool(&mut harness, &session_a, local_tool, true);
+    }
+
+    // 4. Create `agent_b` AFTER `ACTIVE_AGENTS` is already published and bind `session_b` -> auto-spawns immediately!
+    let created_b = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Beta"), profile("claude")) },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id: agent_b }) = harness.answer(created_b)? else {
+        panic!("agent_b must be created");
+    };
+    harness.tell(bridge, &BindAgentSession { agent_id: agent_b, session: session_b.clone() })?;
+    harness.settle();
+    let mut open_b = Batch::new();
+    open_b
+        .event(
+            &SessionOpened {
+                session: session_b.clone(),
+                driver: SessionDriver::Acp(AcpDriver {
+                    agent: profile("claude"),
+                    model: None,
+                    mode: None,
+                    external_session_id: None,
+                }),
+                system: Str::from_static("peer agent test session"),
+                tools: Vec::new(),
+                slots: BTreeMap::new(),
+                max_tool_result_bytes: 65_536,
+            },
+            Cause::Seed,
+        )
+        .expect("stage SessionOpened for session_b");
+    head = append_events(&mut harness, head, &open_b)?;
+    wait_until_mcp_has_tool(&mut harness, &session_b, "set_code_source", true);
+
+    // 5. Verify session-local isolation: peer `session_b` CANNOT see `agent_a`'s `set_code_source` in `describe_agent`
+    // and CANNOT invoke it via `call_agent_tool`!
+    let described_a = call_fixed_tool(&mut harness, &session_b, &DescribeAgent { agent_id: Some(agent_a) })?;
+    let described_a: AgentDescribed = output_of(&mut harness, &described_a);
+    assert!(
+        !described_a.tools.iter().any(|t| t.name.as_str() == "set_code_source"),
+        "peer `describe_agent` must NEVER expose session-local `set_code_source`: {:?}",
+        described_a.tools
+    );
+
+    let peer_call = call_fixed_tool(
+        &mut harness,
+        &session_b,
+        &CallAgentTool {
+            agent_id: Some(agent_a),
+            tool: Str::from_static("set_code_source"),
+            input: json(r#"{"source":"Inherit"}"#),
+        },
+    )?;
+    assert!(
+        matches!(peer_call, Called::Refused(_)),
+        "peer `call_agent_tool` must refuse session-local tools: {peer_call:?}"
+    );
+
+    // Defense-in-depth: even if `agent_a`'s live WASM worker is called directly with `session_b`'s ToolScope,
+    // `DefaultAgent`'s Rust `Caller` guard REFUSES it!
+    let scope_a = harness.state(sessions)?.session_scope(&session_a).expect("scope_a minted");
+    let scope_b = harness.state(sessions)?.session_scope(&session_b).expect("scope_b minted");
+    let direct_peer_refused = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "set_code_source",
+        &SetCodeSourceIn { source: CodeSource::Branch(HeadRef::DeskAgent(agent_a)) },
+        Caller::Scoped { scope: scope_b },
+    )?;
+    assert!(
+        matches!(direct_peer_refused, Called::Refused(_)),
+        "unrelated peer ToolScope must be refused by DefaultAgent::set_code_source: {direct_peer_refused:?}"
+    );
+
+    // Mutate note on the initial `Origin::Head` DefaultAgent instance so we can prove reactive hot-reload spawns a
+    // brand-new locked WASM instance!
+    let noted = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "set_self_note",
+        &SetSelfNoteIn { note: Str::from_static("before-swap"), auto_reply: AutoReplyUpdate::Keep },
+        Caller::Scoped { scope: scope_a },
+    )?;
+    assert!(matches!(noted, Called::Output(_)));
+
+    // 6. Call `set_code_source(Branch(DeskAgent(agent_a)))` using `agent_a`'s own unforgeable `ToolScope`!
+    let branch_a = HeadRef::DeskAgent(agent_a);
+    let switched = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "set_code_source",
+        &SetCodeSourceIn { source: CodeSource::Branch(branch_a.clone()) },
+        Caller::Scoped { scope: scope_a },
+    )?;
+    let switched_out: SetCodeSourceOut = output_of(&mut harness, &switched);
+    assert_eq!(switched_out.source, CodeSource::Branch(branch_a.clone()));
+    harness.settle();
+
+    // Effective code source is now Branch(DeskAgent(agent_a)), while the existing live actor stays running until a
+    // build exists for its branch tree!
+    let code_ask = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a })?;
+    harness.settle();
+    let Answered::Yes(CodeInheritance::Resolved { effective_source, .. }) = harness.answer(code_ask)? else {
+        panic!("expected CodeInheritance::Resolved");
+    };
+    assert_eq!(effective_source, ResolvedCodeSource::Branch { owner: agent_a, branch: branch_a.clone() });
+
+    let still_old = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "read_self_state",
+        &ReadSelfStateIn {},
+        Caller::Scoped { scope: scope_a },
+    )?;
+    let still_old: ReadSelfStateOut = output_of(&mut harness, &still_old);
+    assert_eq!(still_old.last_note.as_str(), "before-swap");
+
+    // 7. Append `commit_1` (`tree_1`) on `branch/desk-agent-<agent_a>` + `BuildRequested` + `BuildCompleted(wasm_1)` ->
+    // `AgentBridge` reactively stages `wasm_1` via `Library::StageBytes` and swaps `agent_a` onto a fresh locked actor!
+    let mut build1_batch = Batch::new();
+    let tree_1_ref = build1_batch.stage(&Tree { entries: BTreeMap::new() }).expect("stage tree_1");
+    let commit_1_ref = build1_batch
+        .stage(&Commit { tree: tree_1_ref, parents: Vec::new(), message: Str::from_static("v1"), author: None })
+        .expect("stage commit_1");
+    let wasm_1_ref = build1_batch.stage(&Blob(real_wasm_bytes)).expect("stage wasm_1");
+    let analyse_blob = build1_batch.stage(&Blob(b"analyse".to_vec())).expect("stage analyse");
+    let emit_blob = build1_batch.stage(&Blob(b"emit".to_vec())).expect("stage emit");
+    let link_blob = build1_batch.stage(&Blob(b"link".to_vec())).expect("stage link");
+    let toolchain_ref = build1_batch
+        .stage(&SabiToolchain { analyse: analyse_blob, emit: emit_blob, link: link_blob })
+        .expect("stage toolchain");
+    let base_ref = build1_batch
+        .stage(&BaseLayer {
+            triple: Str::from_static("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: Vec::new(),
+            artifacts: Vec::new(),
+        })
+        .expect("stage base");
+    let graph_ref = build1_batch
+        .stage(&BuildGraph { target: Str::from_static("aethereal-bloomery-agents"), crates: Vec::new() })
+        .expect("stage graph");
+    let req_1_seq = Seq::new(head.value() + 2);
+    build1_batch
+        .event(
+            &HeadMoved { symbol: branch_a.to_symbol().expect("branch symbol"), to: commit_1_ref.erase() },
+            Cause::Seed,
+        )
+        .expect("stage HeadMoved commit_1");
+    build1_batch
+        .event(
+            &BuildRequested {
+                target: Str::from_static("aethereal-bloomery-agents"),
+                tree: tree_1_ref,
+                toolchain: toolchain_ref,
+                base: base_ref,
+                graph: graph_ref,
+            },
+            Cause::Seed,
+        )
+        .expect("stage BuildRequested 1");
+    build1_batch
+        .event(
+            &BuildCompleted {
+                build: req_1_seq,
+                target: Str::from_static("aethereal-bloomery-agents"),
+                wasm: wasm_1_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 0,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("stage BuildCompleted 1");
+    head = append_events(&mut harness, head, &build1_batch)?;
+
+    // Wait until reactive swap completes (`last_known_good_wasm == Some(wasm_1_ref)` and fresh actor note is empty).
+    let mut swapped_to_v1 = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(q) = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a }) else {
+            return false;
+        };
+        harness.settle();
+        if let Ok(Answered::Yes(CodeInheritance::Resolved { last_known_good_wasm, .. })) = harness.answer(q) {
+            if last_known_good_wasm == Some(wasm_1_ref) {
+                if let Ok(res) = call_agent_worker_directly(
+                    &mut harness,
+                    agent_a,
+                    "read_self_state",
+                    &ReadSelfStateIn {},
+                    Caller::Scoped { scope: scope_a },
+                ) && let Called::Output(_) = res
+                {
+                    let state: ReadSelfStateOut = output_of(&mut harness, &res);
+                    if state.last_note.is_empty() {
+                        swapped_to_v1 = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    });
+    assert!(swapped_to_v1, "reactive hot-reload did not swap agent_a onto locked build for (tree_1, agents)");
+
+    // Mark the locked v1 actor so we can verify invalid-WASM preserves it and `Inherit` swaps off it!
+    let noted_v1 = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "set_self_note",
+        &SetSelfNoteIn { note: Str::from_static("locked-v1"), auto_reply: AutoReplyUpdate::Keep },
+        Caller::Scoped { scope: scope_a },
+    )?;
+    assert!(matches!(noted_v1, Called::Output(_)));
+
+    // 8. Move `branch_a` to `commit_2` (`tree_2`) with an INVALID `.wasm` build -> previous locked v1 actor MUST stay
+    // completely intact!
+    let mut bad_batch = Batch::new();
+    let mut tree_2_entries = BTreeMap::new();
+    let dummy_blob = bad_batch.stage(&Blob(b"v2-src".to_vec())).expect("stage dummy");
+    tree_2_entries.insert(
+        aethereal_bloomery_tree::Name::parse("marker.txt").expect("segment"),
+        aethereal_bloomery_tree::Node::File(dummy_blob),
+    );
+    let tree_2_ref = bad_batch.stage(&Tree { entries: tree_2_entries }).expect("stage tree_2");
+    let commit_2_ref = bad_batch
+        .stage(&Commit {
+            tree: tree_2_ref,
+            parents: vec![commit_1_ref],
+            message: Str::from_static("v2-bad"),
+            author: None,
+        })
+        .expect("stage commit_2");
+    let bad_wasm_ref = bad_batch.stage(&Blob(b"not-a-valid-wasm".to_vec())).expect("stage bad wasm");
+    let req_2_seq = Seq::new(head.value() + 2);
+    bad_batch
+        .event(
+            &HeadMoved { symbol: branch_a.to_symbol().expect("branch symbol"), to: commit_2_ref.erase() },
+            Cause::Seed,
+        )
+        .expect("stage HeadMoved commit_2");
+    bad_batch
+        .event(
+            &BuildRequested {
+                target: Str::from_static("aethereal-bloomery-agents"),
+                tree: tree_2_ref,
+                toolchain: toolchain_ref,
+                base: base_ref,
+                graph: graph_ref,
+            },
+            Cause::Seed,
+        )
+        .expect("stage BuildRequested 2");
+    bad_batch
+        .event(
+            &BuildCompleted {
+                build: req_2_seq,
+                target: Str::from_static("aethereal-bloomery-agents"),
+                wasm: bad_wasm_ref,
+                diagnostics: Str::empty(),
+                cached_steps: 0,
+                ran_steps: 1,
+            },
+            Cause::Seed,
+        )
+        .expect("stage BuildCompleted 2");
+    head = append_events(&mut harness, head, &bad_batch)?;
+    for _ in 0..10 {
+        harness.settle();
+    }
+
+    let after_bad = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "read_self_state",
+        &ReadSelfStateIn {},
+        Caller::Scoped { scope: scope_a },
+    )?;
+    let after_bad: ReadSelfStateOut = output_of(&mut harness, &after_bad);
+    assert_eq!(after_bad.last_note.as_str(), "locked-v1", "invalid WASM must keep previous live actor untouched");
+
+    // 9. Revert branch back to `commit_1` (`HeadMoved` -> `commit_1`) AND switch back to `Inherit` via
+    // `set_code_source(Inherit)` -> swaps cleanly back to `Origin::Head` from `ACTIVE_AGENTS`!
+    let mut revert_batch = Batch::new();
+    revert_batch
+        .event(
+            &HeadMoved { symbol: branch_a.to_symbol().expect("branch symbol"), to: commit_1_ref.erase() },
+            Cause::Seed,
+        )
+        .expect("stage revert HeadMoved");
+    let _head = append_events(&mut harness, head, &revert_batch)?;
+    harness.settle();
+
+    let back_to_inherit = call_agent_worker_directly(
+        &mut harness,
+        agent_a,
+        "set_code_source",
+        &SetCodeSourceIn { source: CodeSource::Inherit },
+        Caller::Scoped { scope: scope_a },
+    )?;
+    let back_out: SetCodeSourceOut = output_of(&mut harness, &back_to_inherit);
+    assert_eq!(back_out.source, CodeSource::Inherit);
+
+    let mut swapped_to_inherit = false;
+    waiting::until(BUDGET, || {
+        harness.settle();
+        let Ok(q) = harness.ask(bridge, &QueryCodeInheritance { agent_id: agent_a }) else {
+            return false;
+        };
+        harness.settle();
+        if let Ok(Answered::Yes(CodeInheritance::Resolved { effective_source, .. })) = harness.answer(q) {
+            if effective_source == ResolvedCodeSource::EngineMain {
+                if let Ok(res) = call_agent_worker_directly(
+                    &mut harness,
+                    agent_a,
+                    "read_self_state",
+                    &ReadSelfStateIn {},
+                    Caller::Scoped { scope: scope_a },
+                ) && let Called::Output(_) = res
+                {
+                    let state: ReadSelfStateOut = output_of(&mut harness, &res);
+                    if state.last_note.is_empty() {
+                        swapped_to_inherit = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    });
+    assert!(swapped_to_inherit, "switching back to CodeSource::Inherit must swap cleanly back to Origin::Head");
+    wait_until_mcp_has_tool(&mut harness, &session_a, "set_code_source", true);
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.local_v1_cfg")]
+struct LocalV1Cfg;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Portability, Upgrades)]
+#[kind(name = "bloomery.agent_bridge.test.local_v1")]
+struct LocalV1Agent;
+
+#[aethereal_bloomery_agent::agent(label = "LocalV1", bundle = false)]
+#[tools]
+#[actor(parent = Anywhere, key = u64)]
+impl LocalV1Agent {
+    fn begin(_: LocalV1Cfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        agent_begin(turn)?;
+        offer_tools(turn, Self::tool_sheets(), turn.me().protocol())?;
+        Ok(Self)
+    }
+
+    /// Session-local tool v1.
+    #[tool]
+    fn local_alpha(&mut self) -> Str {
+        Str::from_static("alpha")
+    }
+}
+aethereal_bloomery_agent::impl_agent_handlers!(LocalV1Agent);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test.local_v2_cfg")]
+struct LocalV2Cfg;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain, Portability, Upgrades)]
+#[kind(name = "bloomery.agent_bridge.test.local_v2")]
+struct LocalV2Agent;
+
+#[aethereal_bloomery_agent::agent(label = "LocalV2", bundle = false)]
+#[tools]
+#[actor(parent = Anywhere, key = u64)]
+impl LocalV2Agent {
+    fn begin(_: LocalV2Cfg, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        agent_begin(turn)?;
+        offer_tools(turn, Self::tool_sheets(), turn.me().protocol())?;
+        Ok(Self)
+    }
+
+    /// Session-local tool v2 added after reload.
+    #[tool]
+    fn local_beta(&mut self) -> Str {
+        Str::from_static("beta")
+    }
+}
+aethereal_bloomery_agent::impl_agent_handlers!(LocalV2Agent);
+
+#[test]
+fn hot_reload_dynamically_replaces_session_local_offer_scoped_tools() -> Result<(), Unheard> {
+    // Catches stale session-local `OfferScoped` tools lingering in `Mcp` after an agent actor reloads with a new
+    // `Tooling` worker and changed `session_tools`, or session-local tools leaking into peer `describe_agent`.
+    let (mut harness, _dir) = build_colony_harness("session_local_reload", AgentBridgeSettings::default())?;
+    let bridge = harness.root::<AgentBridge>();
+
+    let created_a = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("LocalOwner"), profile("claude")) },
+    )?;
+    let created_b = harness.ask(
+        bridge,
+        &CreateRootAgent { spec: RootAgentSpec::persistent_default(Str::from_static("Peer"), profile("claude")) },
+    )?;
+    harness.settle();
+    let Answered::Yes(CreateRootResult::Created { agent_id: agent_a }) = harness.answer(created_a)? else {
+        panic!("agent_a must be created");
+    };
+    let Answered::Yes(CreateRootResult::Created { agent_id: agent_b }) = harness.answer(created_b)? else {
+        panic!("agent_b must be created");
+    };
+
+    let session_a = SessionId::parse("local-reload-a").expect("session a");
+    let session_b = SessionId::parse("local-reload-b").expect("session b");
+    harness.tell(bridge, &BindAgentSession { agent_id: agent_a, session: session_a.clone() })?;
+    harness.tell(bridge, &BindAgentSession { agent_id: agent_b, session: session_b.clone() })?;
+
+    let mut batch = Batch::new();
+    for sid in [&session_a, &session_b] {
+        batch
+            .event(
+                &SessionOpened {
+                    session: sid.clone(),
+                    driver: SessionDriver::Acp(AcpDriver {
+                        agent: profile("claude"),
+                        model: None,
+                        mode: None,
+                        external_session_id: None,
+                    }),
+                    system: Str::from_static("local tool test"),
+                    tools: Vec::new(),
+                    slots: BTreeMap::new(),
+                    max_tool_result_bytes: 65_536,
+                },
+                Cause::Seed,
+            )
+            .expect("stage SessionOpened");
+    }
+    let _head = append_events(&mut harness, Seq::ZERO, &batch)?;
+    wait_until_mcp_has_tool(&mut harness, &session_a, "list_agents", true);
+    wait_until_mcp_has_tool(&mut harness, &session_b, "list_agents", true);
+
+    // 1. Bind V1 offering `local_alpha` as a session-local tool -> appears in `session_a`, invisible to `session_b`!
+    harness.add_root::<LocalV1Agent>(&101, LocalV1Cfg)?;
+    harness.settle();
+    let (_, v1_path) = keyed_root::<LocalV1Agent>(&mut harness, 101);
+    harness.tell(bridge, &BindAgentActorPath { agent_id: agent_a, actor: v1_path })?;
+
+    wait_until_mcp_has_tool(&mut harness, &session_a, "local_alpha", true);
+    wait_until_mcp_has_tool(&mut harness, &session_b, "local_alpha", false);
+
+    let peer_desc = call_fixed_tool(&mut harness, &session_b, &DescribeAgent { agent_id: Some(agent_a) })?;
+    let peer_desc: AgentDescribed = output_of(&mut harness, &peer_desc);
+    assert!(peer_desc.tools.is_empty(), "session-local `local_alpha` must not appear in peer describe_agent");
+
+    // 2. Reload onto V2 offering `local_beta` -> `local_alpha` is withdrawn and `local_beta` appears dynamically!
+    harness.add_root::<LocalV2Agent>(&102, LocalV2Cfg)?;
+    harness.settle();
+    let (_, v2_path) = keyed_root::<LocalV2Agent>(&mut harness, 102);
+    harness.tell(bridge, &BindAgentActorPath { agent_id: agent_a, actor: v2_path })?;
+
+    wait_until_mcp_has_tool(&mut harness, &session_a, "local_beta", true);
+    wait_until_mcp_has_tool(&mut harness, &session_a, "local_alpha", false);
+    wait_until_mcp_has_tool(&mut harness, &session_b, "local_beta", false);
 
     Ok(())
 }
