@@ -1,7 +1,8 @@
 //! Shared viewer persistence, in-memory bundle loading, and sculpt preview character helpers for Ichor stages.
 
 use aethereal_actor::{ActorRef, Bytes, Ended, Fault, ProtocolRef, Refused};
-use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_bloomery_stage::StageRect;
+use aethereal_data::{Budget, FilePath, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_ichor_asset::{AssetError, AssetSource};
 use aethereal_ichor_mesh::{Baking, Detail, Sculpt};
 use aethereal_ichor_render::{Character, EntityId, Likeness, Material, Medium, Stage as IchorStage, StorybookMood};
@@ -35,6 +36,64 @@ pub(crate) const PREVIEW_DETAIL: Detail = Detail { cell_meters: 0.02, halvings: 
 pub(crate) enum RenderStage {
     Unbound,
     Live(ActorRef<IchorStage>),
+}
+
+/// Currently opened file or bundle path inside a viewer stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.ichor.opened_path")]
+pub(crate) enum OpenedPath {
+    #[default]
+    Unopened,
+    Open(FilePath),
+}
+
+impl OpenedPath {
+    /// Returns the opened path when a target has been opened.
+    #[must_use]
+    pub(crate) const fn as_path(&self) -> Option<&FilePath> {
+        match self {
+            Self::Unopened => None,
+            Self::Open(path) => Some(path),
+        }
+    }
+}
+
+/// Last reported logical center-pane bounding rectangle for a viewer stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Plain)]
+#[kind(name = "bloomery.ichor.viewport_rect")]
+pub(crate) enum ViewportRect {
+    #[default]
+    Unlaid,
+    Laid(StageRect),
+}
+
+impl ViewportRect {
+    /// Converts an optional incoming [`StageRect`] into [`ViewportRect`].
+    #[must_use]
+    pub(crate) const fn from_option(rect: Option<StageRect>) -> Self {
+        match rect {
+            Some(rect) => Self::Laid(rect),
+            None => Self::Unlaid,
+        }
+    }
+}
+
+/// Whether `PREVIEW_ENTITY` has already been entered on the child [`IchorStage`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.ichor.stage_entity")]
+pub(crate) enum StageEntity {
+    #[default]
+    Empty,
+    Entered,
+}
+
+/// Whether the viewer camera has already been framed to the loaded asset bounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.ichor.camera_framing")]
+pub(crate) enum CameraFraming {
+    #[default]
+    Unframed,
+    Framed,
 }
 
 /// Retry interval when re-resolving [`aethereal_ichor_mesh::BakerDaemon`] while `Daemons` is restarting or backing off.

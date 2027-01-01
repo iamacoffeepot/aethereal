@@ -82,12 +82,13 @@ pub use upgrade::{StageUpgradeNotice, StageUpgradeState};
 pub use viewer::{
     BinaryKindBadge, BuiltinViewer, FileExtension, MAX_FILE_EXTENSION_BYTES, MAX_PIN_CONTEXT_FIELDS,
     MAX_PIN_CONTEXT_KEY_BYTES, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_PIN_CONTEXT_VALUE_BYTES, MAX_VIEWER_STATE_BYTES,
-    OfferViewers, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin,
-    ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect, StageTabId,
-    StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot, StageViewerSync,
-    SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate, ViewerDefaultEntry,
-    ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey, ViewerSpec,
-    ViewerTargetKind, ViewersOffered, peek_blob_kind_key, peek_envelope_schema_type, resolve_binary_kind_badge,
+    OfferViewers, OpenReason, OpenStageTab, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext,
+    ProbeActiveViewerPin, ProbePin, ProbePinReply, ResolvedFileViewer, SaveViewerState, SetViewerActive, SetViewerRect,
+    StageTabId, StageTabKind, StageViewerAction, StageViewerEvent, StageViewerProbeResult, StageViewerSnapshot,
+    StageViewerSync, SubscribeViewer, SubscribeViewerBridge, ViewerActiveSlot, ViewerActor, ViewerCandidate,
+    ViewerDefaultEntry, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSlotKey,
+    ViewerSpec, ViewerTargetKind, ViewersOffered, peek_blob_kind_key, peek_envelope_schema_type,
+    resolve_binary_kind_badge,
 };
 
 use aethereal_actor::{

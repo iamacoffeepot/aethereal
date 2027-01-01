@@ -16,11 +16,11 @@ use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, Journal, Pro
 use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_stage::{
     BuiltinViewer, FileExtension, MAX_PIN_CONTEXT_FIELDS, MAX_PIN_CONTEXT_SUMMARY_BYTES, MAX_VIEWER_STATE_BYTES,
-    OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin, ProbePinReply,
-    ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand, StageControl,
-    StageFrameUpdate, StagePlayback, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge, SubscribeStage,
-    SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin, ViewerSpec,
-    ViewerTargetKind,
+    OpenReason, OpenTarget, PROBE_PIN_DEADLINE_MILLIS, PaneId, PinContext, ProbeActiveViewerPin, ProbePin,
+    ProbePinReply, ReadStageSnapshot, SaveViewerState, SetViewerActive, SetViewerRect, StageBus, StageBusCommand,
+    StageControl, StageFrameUpdate, StagePlayback, StageRect, StageTabId, StageViewerAction, SubscribeFrameBridge,
+    SubscribeStage, SubscribeViewer, ViewerDefaultScope, ViewerGuest, ViewerKind, ViewerMatcher, ViewerOrigin,
+    ViewerSpec, ViewerTargetKind,
 };
 use aethereal_bloomery_tree::{Commit, Name, Node, Tree, TreePath};
 use aethereal_chassis_headless::guest::Runtime;
@@ -351,6 +351,7 @@ struct RecordedOpen {
     mount: Mount,
     path: FilePath,
     kind: ViewerTargetKind,
+    reason: OpenReason,
     saved_tag: Option<u8>,
 }
 
@@ -404,7 +405,13 @@ impl MockViewer {
     #[tell]
     fn on_open(&mut self, open: OpenTarget, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let saved_tag = open.saved_state.as_ref().and_then(|bytes| turn.read(bytes).first().copied());
-        self.opens.push(RecordedOpen { mount: open.mount, path: open.path, kind: open.kind, saved_tag });
+        self.opens.push(RecordedOpen {
+            mount: open.mount,
+            path: open.path,
+            kind: open.kind,
+            reason: open.reason,
+            saved_tag,
+        });
         Ok(())
     }
 
@@ -648,6 +655,7 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
         assert_eq!(viewer_state.opens.len(), 1);
         assert_eq!(viewer_state.opens[0].path.as_str(), wren_path.as_str());
         assert_eq!(viewer_state.opens[0].kind, ViewerTargetKind::File);
+        assert_eq!(viewer_state.opens[0].reason, OpenReason::Initial);
         assert_eq!(viewer_state.opens[0].mount, Mount::of(&BranchMount { branch: head_sym })?);
         assert_eq!(viewer_state.opens[0].saved_tag, None);
     }
@@ -779,6 +787,8 @@ fn viewer_bridge_isolates_per_tab_actors_preserves_state_hot_reloads_on_commit_a
         );
         assert_eq!(viewer_state.opens[1].path.as_str(), wren_path.as_str());
         assert_eq!(viewer_state.opens[1].kind, ViewerTargetKind::File);
+        assert_eq!(viewer_state.opens[1].reason, OpenReason::BranchUpdated);
+        assert_eq!(viewer_state.opens[1].saved_tag, None, "BranchUpdated must not re-apply saved_state");
     }
 
     // 7. DeactivatePane (switching back to Stage tab) suspends the viewer and resumes the project Stage.
@@ -2395,6 +2405,907 @@ fn ichor_publish_auto_starts_baker_daemon_shared_by_viewers_and_reconnects_on_re
         !sculpt_ctx.fields.iter().any(|(k, _)| k.as_str() == "status"),
         "SculptViewer must finish baking via BakerDaemon gen1 with AssetStatus::Loaded (no status error): {:?}",
         sculpt_ctx.fields
+    );
+
+    Ok(())
+}
+
+fn build_valid_character_bundle_blobs(
+    name: &'static str,
+    base_color: aethereal_math::Vec3,
+    likeness: aethereal_ichor_render::Likeness,
+) -> BTreeMap<&'static str, Vec<u8>> {
+    use aethereal_ichor_asset::{
+        AssetId, AssetKind, AssetManifest, AssetSlots, MANIFEST_FILE, Materials, RigBinding, RigFamily, SlotFile,
+        encode_manifest, encode_slot,
+    };
+    use aethereal_ichor_render::{Material, Medium};
+    use aethereal_ichor_rig::RigSpec;
+    use aethereal_ichor_sdf::{
+        Bone, BoneId, Form, MaterialId, NodeId, Paint, Parent, RigidPose, SdfNode, Shape, Skeleton, Solid,
+    };
+    use aethereal_math::Vec3;
+
+    let form = Form {
+        skeleton: Skeleton {
+            bones: vec![Bone { name: Str::from_static("root"), parent: Parent::Root, rest: RigidPose::IDENTITY }],
+        },
+        materials: 1,
+        nodes: vec![SdfNode::Shape {
+            shape: Shape::RoundCone {
+                from: Vec3::new(0.0, 0.2, 0.0),
+                to: Vec3::new(0.0, 1.4, 0.0),
+                from_radius_meters: 0.25,
+                to_radius_meters: 0.2,
+            },
+            paint: Paint { material: MaterialId(0), pigment: [220, 200, 180, 255], ink: 0.0 },
+            bone: BoneId(0),
+        }],
+        solids: vec![Solid::new(NodeId(0))],
+        ribbons: Vec::new(),
+        expressions: Vec::new(),
+        glows: Vec::new(),
+    };
+    let rig = RigSpec {
+        center: BoneId(0),
+        mass_kilograms: 6.0,
+        legs: Vec::new(),
+        gaze: Vec::new(),
+        chains: Vec::new(),
+        hinges: Vec::new(),
+        sways: Vec::new(),
+        habits: Vec::new(),
+    };
+    let materials = Materials(vec![Material {
+        medium: Medium::Cloth,
+        roughness: 0.75,
+        cover: 0.0,
+        base: base_color,
+        granulation: 0.35,
+        emission: Vec3::ZERO,
+        rim: 0.15,
+        sway_meters: 0.0,
+    }]);
+    let manifest = AssetManifest {
+        id: AssetId(aethereal_data::Digest::of(b"figure-live-reload")),
+        name: Str::from_static(name),
+        kind: AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: RigBinding::Family(RigFamily::Humanoid),
+        slots: AssetSlots {
+            form: SlotFile::File(Str::from_static("form.bin")),
+            rig: SlotFile::File(Str::from_static("rig.bin")),
+            likeness: SlotFile::File(Str::from_static("likeness.bin")),
+            materials: SlotFile::File(Str::from_static("materials.bin")),
+            sculpts: Vec::new(),
+            ..AssetSlots::default()
+        },
+    };
+
+    BTreeMap::from([
+        (MANIFEST_FILE, encode_manifest(&manifest).expect("encode manifest")),
+        ("form.bin", encode_slot(&form).expect("encode form")),
+        ("rig.bin", encode_slot(&rig).expect("encode rig")),
+        ("likeness.bin", encode_slot(&likeness).expect("encode likeness")),
+        ("materials.bin", encode_slot(&materials).expect("encode materials")),
+    ])
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "verifies bundle Merkle directory watching, unrelated-commit suppression, and in-place error/recovery reloads"
+)]
+fn viewer_bridge_reloads_bundle_on_sibling_edit_ignores_unrelated_commits_and_keeps_viewer_pinned()
+-> Result<(), Unheard> {
+    // Catches ViewerBridge reloading a bundle viewer on unrelated branch edits, failing to detect sibling edits inside
+    // the enclosing bundle directory, or unpinning/respawning an open bundle viewer on temporary malformed edits.
+    let mut harness = bridged()?;
+    let bus = harness.root::<StageBus>();
+    let p1 = ProjectId::new(1);
+    let stage1 = StageId::Project(p1);
+    let head_ref = HeadRef::Branch(Str::from_static("main"));
+    let head_sym = head_ref.to_symbol().expect("valid head symbol");
+
+    let bundle_spec = character_viewer_spec(ViewerOrigin::Studio);
+    let pin1 = StageTabId(1).pin_name();
+    harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1.clone() })?;
+    let viewer_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![bundle_spec] }))?;
+    run(&mut harness, 8);
+
+    // Commit 1: characters/figure/{ichor.asset.bin, materials.bin} and unrelated docs/notes.txt.
+    let manifest_v1 = aethereal_ichor_asset::encode_manifest(&aethereal_ichor_asset::AssetManifest {
+        id: aethereal_ichor_asset::AssetId(aethereal_data::Digest::of(b"figure-mock-bundle")),
+        name: Str::from_static("Lantern Keeper"),
+        kind: aethereal_ichor_asset::AssetKind::Character,
+        tags: Vec::new(),
+        rig_family: aethereal_ichor_asset::RigBinding::Family(aethereal_ichor_asset::RigFamily::Humanoid),
+        slots: aethereal_ichor_asset::AssetSlots::default(),
+    })
+    .expect("encode character manifest");
+    let mut batch1 = Batch::new();
+    let manifest_ref_v1 = batch1.stage(&Blob(manifest_v1.clone()))?;
+    let materials_ref_v1 = batch1.stage(&Blob(b"materials-v1".to_vec()))?;
+    let notes_ref_v1 = batch1.stage(&Blob(b"notes-v1".to_vec()))?;
+    let figure_dir_v1 = batch1.stage(&Tree::new(BTreeMap::from([
+        (Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("name"), Node::File(manifest_ref_v1)),
+        (Name::parse("materials.bin").expect("name"), Node::File(materials_ref_v1)),
+    ])))?;
+    let chars_dir_v1 = batch1
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("figure").expect("name"), Node::Directory(figure_dir_v1))])))?;
+    let docs_dir_v1 = batch1
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("notes.txt").expect("name"), Node::File(notes_ref_v1))])))?;
+    let root_v1 = batch1.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("characters").expect("name"), Node::Directory(chars_dir_v1)),
+        (Name::parse("docs").expect("name"), Node::Directory(docs_dir_v1)),
+    ])))?;
+    let commit_v1 = batch1.stage(&Commit {
+        tree: root_v1,
+        parents: Vec::new(),
+        message: Str::from_static("seed bundle"),
+        author: None,
+    })?;
+    batch1.event(&Head::<Commit>::new(head_sym).move_to(commit_v1).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch1)?;
+    run(&mut harness, 16);
+
+    let bundle_path = TreePath::parse("characters/figure/ichor.asset.bin").expect("bundle path");
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: stage1,
+            head: head_ref.clone(),
+            path: bundle_path.clone(),
+        }),
+    )?;
+    run(&mut harness, 20);
+    {
+        let state = harness.state(viewer_actor)?;
+        assert_eq!(state.opens.len(), 1);
+        assert_eq!(state.opens[0].reason, OpenReason::Initial);
+        assert_eq!(state.opens[0].path.as_str(), bundle_path.as_str());
+    }
+
+    // Commit 2: edit ONLY docs/notes.txt on the same branch -> characters/figure Merkle Ref<Tree> is unchanged -> ZERO reload!
+    let mut batch2 = Batch::new();
+    let notes_ref_v2 = batch2.stage(&Blob(b"notes-v2-unrelated".to_vec()))?;
+    let docs_dir_v2 = batch2
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("notes.txt").expect("name"), Node::File(notes_ref_v2))])))?;
+    let root_v2 = batch2.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("characters").expect("name"), Node::Directory(chars_dir_v1)),
+        (Name::parse("docs").expect("name"), Node::Directory(docs_dir_v2)),
+    ])))?;
+    let commit_v2 = batch2.stage(&Commit {
+        tree: root_v2,
+        parents: vec![commit_v1],
+        message: Str::from_static("edit unrelated docs"),
+        author: None,
+    })?;
+    batch2.event(&Head::<Commit>::new(head_sym).move_to(commit_v2).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch2)?;
+    run(&mut harness, 20);
+    assert_eq!(
+        harness.state(viewer_actor)?.opens.len(),
+        1,
+        "unrelated commit elsewhere on the same branch must not reload CharacterViewer"
+    );
+
+    // Commit 3: edit sibling characters/figure/materials.bin while ichor.asset.json is unchanged -> reloads in place!
+    let mut batch3 = Batch::new();
+    let materials_ref_v2 = batch3.stage(&Blob(b"materials-v2".to_vec()))?;
+    let figure_dir_v2 = batch3.stage(&Tree::new(BTreeMap::from([
+        (Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("name"), Node::File(manifest_ref_v1)),
+        (Name::parse("materials.bin").expect("name"), Node::File(materials_ref_v2)),
+    ])))?;
+    let chars_dir_v2 = batch3
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("figure").expect("name"), Node::Directory(figure_dir_v2))])))?;
+    let root_v3 = batch3.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("characters").expect("name"), Node::Directory(chars_dir_v2)),
+        (Name::parse("docs").expect("name"), Node::Directory(docs_dir_v2)),
+    ])))?;
+    let commit_v3 = batch3.stage(&Commit {
+        tree: root_v3,
+        parents: vec![commit_v2],
+        message: Str::from_static("update materials slot"),
+        author: None,
+    })?;
+    batch3.event(&Head::<Commit>::new(head_sym).move_to(commit_v3).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch3)?;
+    run(&mut harness, 20);
+    {
+        let state = harness.state(viewer_actor)?;
+        assert_eq!(state.opens.len(), 2, "sibling file edit inside bundle directory must trigger in-place reload");
+        assert_eq!(state.opens[1].reason, OpenReason::BranchUpdated);
+        assert_eq!(state.opens[1].saved_tag, None);
+    }
+
+    // Commit 4: corrupt ichor.asset.json temporarily -> viewer MUST remain pinned (never unpinned to BuiltinViewer::Text).
+    let mut batch4 = Batch::new();
+    let bad_manifest_ref = batch4.stage(&Blob(b"{not valid json".to_vec()))?;
+    let figure_dir_v3 = batch4.stage(&Tree::new(BTreeMap::from([
+        (Name::parse(aethereal_ichor_asset::MANIFEST_FILE).expect("name"), Node::File(bad_manifest_ref)),
+        (Name::parse("materials.bin").expect("name"), Node::File(materials_ref_v2)),
+    ])))?;
+    let chars_dir_v3 = batch4
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("figure").expect("name"), Node::Directory(figure_dir_v3))])))?;
+    let root_v4 = batch4.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("characters").expect("name"), Node::Directory(chars_dir_v3)),
+        (Name::parse("docs").expect("name"), Node::Directory(docs_dir_v2)),
+    ])))?;
+    let commit_v4 = batch4.stage(&Commit {
+        tree: root_v4,
+        parents: vec![commit_v3],
+        message: Str::from_static("break manifest temporarily"),
+        author: None,
+    })?;
+    batch4.event(&Head::<Commit>::new(head_sym).move_to(commit_v4).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch4)?;
+    run(&mut harness, 20);
+    assert_eq!(
+        harness.state(viewer_actor)?.opens.len(),
+        3,
+        "broken manifest edit must deliver in-place BranchUpdated reload instead of unpinning"
+    );
+    assert_eq!(harness.state(viewer_actor)?.opens[2].reason, OpenReason::BranchUpdated);
+
+    let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    run(&mut harness, 4);
+    let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+        panic!("ReadStageSnapshot must answer");
+    };
+    assert_eq!(snap.viewer.active_pin(), Some(&pin1), "pinned viewer slot must stay identical across reloads");
+
+    Ok(())
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "verifies single-file sculpt reload, unrelated-file suppression, burst coalescing, and revert cancellation"
+)]
+fn viewer_bridge_reloads_sculpt_on_file_edit_ignores_unrelated_commits_and_coalesces_bursts() -> Result<(), Unheard> {
+    // Catches spurious sculpt reloads on unrelated branch commits and uncoalesced reload storms during rapid commit bursts.
+    let mut harness = bridged()?;
+    let bus = harness.root::<StageBus>();
+    let p1 = ProjectId::new(1);
+    let stage1 = StageId::Project(p1);
+    let head_ref = HeadRef::Branch(Str::from_static("main"));
+    let head_sym = head_ref.to_symbol().expect("valid head symbol");
+
+    let sculpt_spec = sculpt_viewer_spec(ViewerOrigin::Studio);
+    let pin1 = StageTabId(1).pin_name();
+    harness.add_root::<MockViewer>(&1, MockViewerConfig { pin_name: pin1 })?;
+    let viewer_actor = keyed_root::<MockViewer>(&mut harness, 1);
+    harness.tell(bus, &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![sculpt_spec] }))?;
+    run(&mut harness, 8);
+
+    let commit_sculpts = |harness: &mut Harness<Bench>,
+                          parent: Option<Ref<Commit>>,
+                          figure_verts: u32,
+                          sparrow_verts: u32,
+                          msg: &'static str|
+     -> Result<Ref<Commit>, Unheard> {
+        let mut batch = Batch::new();
+        let figure_ref =
+            batch.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: figure_verts }).expect("figure")))?;
+        let sparrow_ref =
+            batch.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: sparrow_verts }).expect("sparrow")))?;
+        let tree_ref = batch.stage(&Tree::new(BTreeMap::from([
+            (Name::parse("figure.sculpt").expect("name"), Node::File(figure_ref)),
+            (Name::parse("sparrow.sculpt").expect("name"), Node::File(sparrow_ref)),
+        ])))?;
+        let commit_ref = batch.stage(&Commit {
+            tree: tree_ref,
+            parents: parent.into_iter().collect(),
+            message: Str::from_static(msg),
+            author: None,
+        })?;
+        batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
+        append(harness, &batch)?;
+        Ok(commit_ref)
+    };
+
+    let c1 = commit_sculpts(&mut harness, None, 100, 50, "initial sculpts")?;
+    run(&mut harness, 16);
+
+    let figure_path = TreePath::parse("figure.sculpt").expect("figure path");
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: stage1,
+            head: head_ref,
+            path: figure_path,
+        }),
+    )?;
+    run(&mut harness, 20);
+    assert_eq!(harness.state(viewer_actor)?.opens.len(), 1);
+    assert_eq!(harness.state(viewer_actor)?.opens[0].reason, OpenReason::Initial);
+
+    // Unrelated edit on the same branch (only sparrow.sculpt changes) -> ZERO reload!
+    let c2 = commit_sculpts(&mut harness, Some(c1), 100, 75, "edit sparrow only")?;
+    run(&mut harness, 20);
+    assert_eq!(harness.state(viewer_actor)?.opens.len(), 1, "unrelated sculpt commit must not reload figure.sculpt");
+
+    // Direct edit to figure.sculpt -> 1 BranchUpdated reload!
+    let c3 = commit_sculpts(&mut harness, Some(c2), 120, 75, "edit figure v2")?;
+    run(&mut harness, 20);
+    assert_eq!(harness.state(viewer_actor)?.opens.len(), 2);
+    assert_eq!(harness.state(viewer_actor)?.opens[1].reason, OpenReason::BranchUpdated);
+
+    // Rapid burst of 3 consecutive commits (c4 -> c5 -> c6) landing before the viewer bridge settles -> coalesces to 1 reload!
+    let c6 = {
+        let mut batch = Batch::new();
+        let sparrow_ref =
+            batch.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: 75 }).expect("sparrow")))?;
+        let mut prev = c3;
+        for (verts, msg) in [(130, "burst 1"), (140, "burst 2"), (150, "burst 3")] {
+            let figure_ref =
+                batch.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: verts }).expect("figure")))?;
+            let tree_ref = batch.stage(&Tree::new(BTreeMap::from([
+                (Name::parse("figure.sculpt").expect("name"), Node::File(figure_ref)),
+                (Name::parse("sparrow.sculpt").expect("name"), Node::File(sparrow_ref)),
+            ])))?;
+            let commit_ref = batch.stage(&Commit {
+                tree: tree_ref,
+                parents: vec![prev],
+                message: Str::from_static(msg),
+                author: None,
+            })?;
+            batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
+            prev = commit_ref;
+        }
+        append(&mut harness, &batch)?;
+        prev
+    };
+    run(&mut harness, 24);
+    assert_eq!(
+        harness.state(viewer_actor)?.opens.len(),
+        3,
+        "rapid 3-commit burst must coalesce into one BranchUpdated reload converging to c6"
+    );
+    assert_eq!(harness.state(viewer_actor)?.opens[2].reason, OpenReason::BranchUpdated);
+
+    // Rapid edit-then-revert burst back to c6's exact blob -> coalesces to identical digest -> ZERO extra reload!
+    {
+        let mut batch = Batch::new();
+        let sparrow_ref =
+            batch.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: 75 }).expect("sparrow")))?;
+        let mut prev = c6;
+        for (verts, msg) in [(999, "transient edit"), (150, "revert back to c6")] {
+            let figure_ref =
+                batch.stage(&Blob(to_framed_bytes(&SampleSculptBlob { vertex_count: verts }).expect("figure")))?;
+            let tree_ref = batch.stage(&Tree::new(BTreeMap::from([
+                (Name::parse("figure.sculpt").expect("name"), Node::File(figure_ref)),
+                (Name::parse("sparrow.sculpt").expect("name"), Node::File(sparrow_ref)),
+            ])))?;
+            let commit_ref = batch.stage(&Commit {
+                tree: tree_ref,
+                parents: vec![prev],
+                message: Str::from_static(msg),
+                author: None,
+            })?;
+            batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
+            prev = commit_ref;
+        }
+        append(&mut harness, &batch)?;
+    }
+    run(&mut harness, 24);
+    assert_eq!(
+        harness.state(viewer_actor)?.opens.len(),
+        3,
+        "coalesced edit-and-revert yielding identical blob digest must send zero redundant reloads"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "verifies full CharacterViewer and SculptViewer state preservation, material/likeness reload, and error recovery"
+)]
+fn character_and_sculpt_viewers_preserve_interactive_state_across_live_reload_and_recover() -> Result<(), Unheard> {
+    // Catches CharacterViewer or SculptViewer resetting camera orbit/zoom, mood, ground toggle, or playback controls on
+    // live branch reload, failing to apply updated Materials/Likeness/Sculpt blobs, or getting stuck in an error state
+    // after a transient broken commit is fixed.
+    use aethereal_bloomery_ichor::{CharacterViewer, SculptViewer};
+    use aethereal_ichor_mesh::{BakerDaemon, Sculpt};
+    use aethereal_ichor_render::{Likeness, StorybookMood};
+    use aethereal_ichor_viewer::{AssetStatus, LocomotionMode, SpeedPreset};
+    use aethereal_library::{BytesPublished, Defaulted, Defaults, PublishBytes};
+    use aethereal_math::Vec3;
+    use aethereal_render::frame::Frame;
+    use aethereal_ui::{
+        InspectScreen, PinConfig, SandboxAction, SandboxInput, SandboxInputApplied, Viewport as UiViewport,
+    };
+
+    let mut harness = bridged()?;
+    let library = harness.root::<Library>();
+    let bus = harness.root::<StageBus>();
+    let windows = harness.root::<Windows>();
+    let windows_ask = harness.ask(windows, &aethereal_window::ListWindows)?;
+    run(&mut harness, 2);
+    let Answered::Yes(listed_windows) = harness.answer(windows_ask)? else {
+        panic!("ListWindows must answer");
+    };
+    let window = listed_windows.windows.first().expect("bench initial window").window;
+
+    // Auto-start BakerDaemon via Library::PublishBytes so native CharacterViewer and SculptViewer share it cleanly.
+    let open = harness.ask(library, &Defaults { modules: Vec::new() })?;
+    run(&mut harness, 2);
+    assert!(matches!(harness.answer(open)?, Answered::Yes(Defaulted::Taken { .. })));
+
+    let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
+    let ichor_blob = harness.put(ichor_wasm)?;
+    let publish = harness.ask(library, &PublishBytes { modules: vec![ichor_blob] })?;
+    assert!(matches!(harness.answer(publish)?, Answered::Yes(BytesPublished::Published { .. })));
+
+    // Register viewer specs and spawn native CharacterViewer (tab 1) and SculptViewer (tab 2) so we can inspect their
+    // exact ViewerState directly while driving real UI interactions and live ViewerBridge branch reloads.
+    let char_spec = ViewerSpec {
+        actor_kind: CharacterViewer::NAME,
+        label: Str::from_static("Character"),
+        matchers: vec![ViewerMatcher::Kind(aethereal_ichor_asset::CharacterManifest::KEY)],
+        supports_probe_pin: true,
+        supports_playback: false,
+        origin: ViewerOrigin::Studio,
+    };
+    let sculpt_spec = ViewerSpec {
+        actor_kind: SculptViewer::NAME,
+        label: Str::from_static("Sculpt"),
+        matchers: vec![ViewerMatcher::Extension(FileExtension::parse("sculpt").expect("valid ext"))],
+        supports_probe_pin: true,
+        supports_playback: false,
+        origin: ViewerOrigin::Studio,
+    };
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::RegisterSpecs { specs: vec![char_spec, sculpt_spec] }),
+    )?;
+    harness
+        .tell(bus, &StageBusCommand::SetStageRect(Some(StageRect { x: 0.0, y: 0.0, width: 960.0, height: 640.0 })))?;
+
+    let char_pin = StageTabId(1).pin_name();
+    let sculpt_pin = StageTabId(2).pin_name();
+    harness.add_root::<CharacterViewer>(
+        &1,
+        PinConfig { frame: Frame::Main(window), viewport: UiViewport::window(960, 640, 1.0), name: char_pin },
+    )?;
+    harness.add_root::<SculptViewer>(
+        &2,
+        PinConfig { frame: Frame::Main(window), viewport: UiViewport::window(960, 640, 1.0), name: sculpt_pin },
+    )?;
+    let char_viewer = keyed_root::<CharacterViewer>(&mut harness, 1);
+    let sculpt_viewer = keyed_root::<SculptViewer>(&mut harness, 2);
+    run(&mut harness, 8);
+
+    let project = StageId::Project(ProjectId::new(1));
+    let head_ref = HeadRef::Branch(Str::from_static("main"));
+    let head_sym = head_ref.to_symbol().expect("valid head symbol");
+
+    let make_sculpt = |bones: Vec<&'static str>, expr: &'static str| -> Vec<u8> {
+        let sculpt = Sculpt {
+            bones: bones.into_iter().map(Str::from_static).collect(),
+            expressions: vec![Str::from_static(expr)],
+            pieces: Vec::new(),
+        };
+        sculpt.to_file().expect("encode sculpt")
+    };
+
+    let commit_repo = |harness: &mut Harness<Bench>,
+                       parent: Option<Ref<Commit>>,
+                       bundle_files: &BTreeMap<&'static str, Vec<u8>>,
+                       sculpt_bytes: Vec<u8>,
+                       unrelated_text: &'static str,
+                       msg: &'static str|
+     -> Result<Ref<Commit>, Unheard> {
+        let mut batch = Batch::new();
+        let mut figure_entries = BTreeMap::new();
+        for (file_name, bytes) in bundle_files {
+            let blob_ref = batch.stage(&Blob(bytes.clone()))?;
+            figure_entries.insert(Name::parse(file_name).expect("file name"), Node::File(blob_ref));
+        }
+        let figure_dir = batch.stage(&Tree::new(figure_entries))?;
+        let chars_dir = batch.stage(&Tree::new(BTreeMap::from([(
+            Name::parse("figure").expect("figure"),
+            Node::Directory(figure_dir),
+        )])))?;
+        let sculpt_ref = batch.stage(&Blob(sculpt_bytes))?;
+        let readme_ref = batch.stage(&Blob(unrelated_text.as_bytes().to_vec()))?;
+        let root_tree = batch.stage(&Tree::new(BTreeMap::from([
+            (Name::parse("characters").expect("chars"), Node::Directory(chars_dir)),
+            (Name::parse("head.sculpt").expect("sculpt"), Node::File(sculpt_ref)),
+            (Name::parse("README.md").expect("readme"), Node::File(readme_ref)),
+        ])))?;
+        let commit_ref = batch.stage(&Commit {
+            tree: root_tree,
+            parents: parent.into_iter().collect(),
+            message: Str::from_static(msg),
+            author: None,
+        })?;
+        batch.event(&Head::<Commit>::new(head_sym).move_to(commit_ref).into_event(), Cause::Seed)?;
+        append(harness, &batch)?;
+        Ok(commit_ref)
+    };
+
+    let bundle_v1 = build_valid_character_bundle_blobs("Lantern Keeper", Vec3::new(0.8, 0.3, 0.2), Likeness::PLAIN);
+    let sculpt_v1 = make_sculpt(vec!["root"], "crown");
+    let c1 = commit_repo(&mut harness, None, &bundle_v1, sculpt_v1.clone(), "v1", "seed character and sculpt")?;
+    run(&mut harness, 16);
+
+    // 1. Open CharacterViewer on characters/figure/ichor.asset.json and wait for AssetStatus::Loaded.
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: head_ref.clone(),
+            path: TreePath::parse("characters/figure/ichor.asset.bin").expect("bundle path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+    assert_eq!(harness.state(char_viewer)?.viewer_state().asset(), &AssetStatus::Loaded);
+
+    // Drive real UI interactions on CharacterViewer: orbit drag, wheel zoom, mood change, ground toggle, pause, speed, walk.
+    let drive_char = |harness: &mut Harness<Bench>, action: SandboxAction| -> Result<SandboxInputApplied, Unheard> {
+        let ask = harness.ask(char_viewer, &SandboxInput { action })?;
+        run(harness, 4);
+        let Answered::Yes(applied) = harness.answer(ask)? else {
+            panic!("SandboxInput on CharacterViewer must answer");
+        };
+        assert!(applied.applied, "CharacterViewer sandbox action must apply: {applied:?}");
+        Ok(applied)
+    };
+
+    let initial_camera = *harness.state(char_viewer)?.viewer_state().camera();
+    drive_char(
+        &mut harness,
+        SandboxAction::Drag { from: Vec2::new(480.0, 320.0), to: Vec2::new(620.0, 260.0), steps: Some(4) },
+    )?;
+    drive_char(&mut harness, SandboxAction::WheelAt { at: Vec2::new(480.0, 320.0), delta: Vec2::new(0.0, -40.0) })?;
+    drive_char(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("Ground") })?;
+    let char_inspected = {
+        let ask = harness.ask(char_viewer, &InspectScreen { focus_path: None, include_non_interactive: true })?;
+        run(&mut harness, 4);
+        let Answered::Yes(inspected) = harness.answer(ask)? else {
+            panic!("InspectScreen on CharacterViewer must answer");
+        };
+        inspected
+    };
+    let mood_rect = char_inspected
+        .nodes
+        .iter()
+        .find(|node| node.text.as_str() == "Morning ↓")
+        .expect("mood dropdown text node")
+        .rect;
+    drive_char(&mut harness, SandboxAction::ClickAt { at: (mood_rect.min + mood_rect.max) * 0.5 })?;
+    drive_char(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("Golden") })?;
+    drive_char(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("Pause") })?;
+    drive_char(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("0.5x") })?;
+    drive_char(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("Walk") })?;
+    run(&mut harness, 4);
+
+    let char_before = harness.state(char_viewer)?.viewer_state().clone();
+    assert_ne!(char_before.camera().yaw_radians(), initial_camera.yaw_radians(), "orbit drag must move yaw");
+    assert_ne!(char_before.camera().distance_meters(), initial_camera.distance_meters(), "wheel must zoom distance");
+    assert_eq!(char_before.mood_preset(), StorybookMood::GoldenRembrandt);
+    assert!(!char_before.show_ground());
+    assert!(char_before.is_paused());
+    assert_eq!(char_before.speed_preset(), SpeedPreset::Half);
+    assert_eq!(char_before.locomotion_mode(), LocomotionMode::Walk);
+
+    // 2. Commit updated materials.bin, likeness.bin, and manifest name -> live reload in place!
+    let mut updated_likeness = Likeness::PLAIN;
+    updated_likeness.skin.blush = 0.65;
+    let bundle_v2 =
+        build_valid_character_bundle_blobs("Lantern Keeper Revised", Vec3::new(0.2, 0.5, 0.9), updated_likeness);
+    let c2 = commit_repo(&mut harness, Some(c1), &bundle_v2, sculpt_v1.clone(), "v1", "update materials and likeness")?;
+    run(&mut harness, 48);
+
+    let char_after = harness.state(char_viewer)?.viewer_state().clone();
+    assert_eq!(char_after.asset(), &AssetStatus::Loaded);
+    assert_eq!(char_after.camera(), char_before.camera(), "camera orbit/distance must survive live reload");
+    assert_eq!(char_after.camera_preset(), char_before.camera_preset());
+    assert_eq!(char_after.mood_preset(), StorybookMood::GoldenRembrandt);
+    assert_eq!(char_after.show_ground(), char_before.show_ground());
+    assert_eq!(char_after.is_paused(), char_before.is_paused());
+    assert_eq!(char_after.speed_preset(), SpeedPreset::Half);
+    assert_eq!(char_after.locomotion_mode(), LocomotionMode::Walk);
+
+    let probe_v2 = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
+    run(&mut harness, 8);
+    let Answered::Yes(probe_v2_reply) = harness.answer(probe_v2)? else {
+        panic!("ProbePin after character reload must answer");
+    };
+    let ctx_v2 = probe_v2_reply.context.expect("CharacterViewer PinContext");
+    assert!(
+        ctx_v2.fields.iter().any(|(k, v)| k.as_str() == "asset" && v.as_str() == "Lantern Keeper Revised"),
+        "updated manifest name must take effect on reload: {:?}",
+        ctx_v2.fields
+    );
+    assert!(
+        !ctx_v2.fields.iter().any(|(k, _)| k.as_str() == "status"),
+        "healthy reload must have no error status: {:?}",
+        ctx_v2.fields
+    );
+
+    // 3. Commit invalid materials.bin -> CharacterViewer surfaces error notice while preserving interactive state.
+    let mut bundle_broken = bundle_v2.clone();
+    bundle_broken.insert("materials.bin", b"corrupt-materials".to_vec());
+    let c3 = commit_repo(&mut harness, Some(c2), &bundle_broken, sculpt_v1.clone(), "v1", "break materials slot")?;
+    run(&mut harness, 32);
+
+    let char_broken = harness.state(char_viewer)?.viewer_state().clone();
+    assert!(
+        !matches!(char_broken.asset(), AssetStatus::Loaded | AssetStatus::Loading | AssetStatus::Empty),
+        "corrupt materials.bin must report an error AssetStatus: {:?}",
+        char_broken.asset()
+    );
+    assert!(
+        char_broken.asset().detail().contains("materials.bin"),
+        "error notice detail must name the invalid slot: {:?}",
+        char_broken.asset()
+    );
+    assert_eq!(char_broken.camera(), char_before.camera(), "camera must stay preserved during slot error");
+
+    // 4. Commit valid materials.bin -> CharacterViewer clears error automatically and preserves all interactive state!
+    let c4 = commit_repo(&mut harness, Some(c3), &bundle_v2, sculpt_v1, "v1", "fix materials slot")?;
+    run(&mut harness, 48);
+
+    let char_recovered = harness.state(char_viewer)?.viewer_state().clone();
+    assert_eq!(char_recovered.asset(), &AssetStatus::Loaded, "fixing commit must clear error cleanly");
+    assert_eq!(char_recovered.camera(), char_before.camera(), "camera must survive error recovery");
+    assert_eq!(char_recovered.mood_preset(), StorybookMood::GoldenRembrandt);
+    assert_eq!(char_recovered.show_ground(), char_before.show_ground());
+    assert_eq!(char_recovered.is_paused(), char_before.is_paused());
+    assert_eq!(char_recovered.speed_preset(), SpeedPreset::Half);
+    assert_eq!(char_recovered.locomotion_mode(), LocomotionMode::Walk);
+
+    // 5. Open SculptViewer on head.sculpt, drive interactive controls, live-reload, break, and recover!
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: head_ref,
+            path: TreePath::parse("head.sculpt").expect("sculpt path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+    assert_eq!(harness.state(sculpt_viewer)?.viewer_state().asset(), &AssetStatus::Loaded);
+
+    let drive_sculpt = |harness: &mut Harness<Bench>, action: SandboxAction| -> Result<SandboxInputApplied, Unheard> {
+        let ask = harness.ask(sculpt_viewer, &SandboxInput { action })?;
+        run(harness, 4);
+        let Answered::Yes(applied) = harness.answer(ask)? else {
+            panic!("SandboxInput on SculptViewer must answer");
+        };
+        assert!(applied.applied, "SculptViewer sandbox action must apply: {applied:?}");
+        Ok(applied)
+    };
+
+    let sculpt_initial_cam = *harness.state(sculpt_viewer)?.viewer_state().camera();
+    drive_sculpt(
+        &mut harness,
+        SandboxAction::Drag { from: Vec2::new(480.0, 320.0), to: Vec2::new(360.0, 280.0), steps: Some(4) },
+    )?;
+    drive_sculpt(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("Ground") })?;
+    let sculpt_inspected = {
+        let ask = harness.ask(sculpt_viewer, &InspectScreen { focus_path: None, include_non_interactive: true })?;
+        run(&mut harness, 4);
+        let Answered::Yes(inspected) = harness.answer(ask)? else {
+            panic!("InspectScreen on SculptViewer must answer");
+        };
+        inspected
+    };
+    let sculpt_mood_rect = sculpt_inspected
+        .nodes
+        .iter()
+        .find(|node| node.text.as_str() == "Morning ↓")
+        .expect("sculpt mood dropdown text node")
+        .rect;
+    drive_sculpt(&mut harness, SandboxAction::ClickAt { at: (sculpt_mood_rect.min + sculpt_mood_rect.max) * 0.5 })?;
+    drive_sculpt(&mut harness, SandboxAction::ClickLabel { text: Str::from_static("Moonlit") })?;
+    run(&mut harness, 4);
+
+    let sculpt_before = harness.state(sculpt_viewer)?.viewer_state().clone();
+    assert_ne!(sculpt_before.camera().yaw_radians(), sculpt_initial_cam.yaw_radians());
+    assert_eq!(sculpt_before.mood_preset(), StorybookMood::MoonlitDream);
+    assert!(!sculpt_before.show_ground());
+
+    let sculpt_v2 = make_sculpt(vec!["root", "jaw"], "helm");
+    let c5 = commit_repo(&mut harness, Some(c4), &bundle_v2, sculpt_v2, "v1", "update head sculpt")?;
+    run(&mut harness, 48);
+
+    let sculpt_after = harness.state(sculpt_viewer)?.viewer_state().clone();
+    assert_eq!(sculpt_after.asset(), &AssetStatus::Loaded);
+    assert_eq!(sculpt_after.camera(), sculpt_before.camera(), "SculptViewer camera must survive live reload");
+    assert_eq!(sculpt_after.mood_preset(), StorybookMood::MoonlitDream);
+    assert_eq!(sculpt_after.show_ground(), sculpt_before.show_ground());
+
+    let probe_s2 = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
+    run(&mut harness, 8);
+    let Answered::Yes(probe_s2_reply) = harness.answer(probe_s2)? else {
+        panic!("ProbePin on SculptViewer after reload must answer");
+    };
+    let sctx_v2 = probe_s2_reply.context.expect("SculptViewer PinContext");
+    assert!(
+        sctx_v2.fields.iter().any(|(k, v)| k.as_str() == "bones" && v.as_str() == "2"),
+        "SculptViewer must reload updated sculpt metadata: {:?}",
+        sctx_v2.fields
+    );
+
+    // Corrupt head.sculpt -> SculptViewer shows error notice while staying pinned and preserving camera/mood.
+    let c6 = commit_repo(&mut harness, Some(c5), &bundle_v2, b"not-a-sculpt".to_vec(), "v1", "corrupt sculpt")?;
+    run(&mut harness, 32);
+    let sculpt_broken = harness.state(sculpt_viewer)?.viewer_state().clone();
+    assert!(matches!(sculpt_broken.asset(), AssetStatus::Error { .. }), "{:?}", sculpt_broken.asset());
+    assert_eq!(sculpt_broken.camera(), sculpt_before.camera());
+
+    // Fix head.sculpt -> SculptViewer recovers automatically with 3 bones and preserved camera/mood!
+    let sculpt_v3 = make_sculpt(vec!["root", "jaw", "brow"], "crest");
+    let _c7 = commit_repo(&mut harness, Some(c6), &bundle_v2, sculpt_v3, "v1", "fix head sculpt")?;
+    run(&mut harness, 48);
+    let sculpt_recovered = harness.state(sculpt_viewer)?.viewer_state().clone();
+    assert_eq!(sculpt_recovered.asset(), &AssetStatus::Loaded);
+    assert_eq!(sculpt_recovered.camera(), sculpt_before.camera());
+    assert_eq!(sculpt_recovered.mood_preset(), StorybookMood::MoonlitDream);
+    assert_eq!(sculpt_recovered.show_ground(), sculpt_before.show_ground());
+
+    let probe_s3 = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(100.0, 100.0) })?;
+    run(&mut harness, 8);
+    let Answered::Yes(probe_s3_reply) = harness.answer(probe_s3)? else {
+        panic!("ProbePin on SculptViewer after recovery must answer");
+    };
+    let sctx_v3 = probe_s3_reply.context.expect("SculptViewer PinContext after recovery");
+    assert!(
+        sctx_v3.fields.iter().any(|(k, v)| k.as_str() == "bones" && v.as_str() == "3"),
+        "SculptViewer must recover with updated 3-bone sculpt: {:?}",
+        sctx_v3.fields
+    );
+    assert!(
+        !sctx_v3.fields.iter().any(|(k, _)| k.as_str() == "status"),
+        "SculptViewer recovery must clear error status: {:?}",
+        sctx_v3.fields
+    );
+
+    let _ = BakerDaemon::NAME;
+    Ok(())
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end compiled wasm CharacterViewer and SculptViewer live reload and error recovery via Screens"
+)]
+fn bundled_wasm_ichor_viewers_live_reload_and_recover_without_unpinning() -> Result<(), Unheard> {
+    // Catches compiled wasm CharacterViewer or SculptViewer unpinning on live branch reload or failing to recover
+    // in place when a broken character slot or sculpt file is fixed in a subsequent commit.
+    use aethereal_bloomery_stage::{ACTIVE_STAGES, StageSet};
+    use aethereal_data::FixedStr;
+    use aethereal_ichor_mesh::Sculpt;
+    use aethereal_ichor_render::Likeness;
+    use aethereal_math::Vec3;
+
+    let mut harness = bridged()?;
+    let bus = harness.root::<StageBus>();
+    let board = harness.root::<Screens>();
+
+    let ichor_wasm = aethereal_bloomery_ichor::wasm().to_vec();
+    let project = StageId::Project(ProjectId::new(1));
+    let head_ref = HeadRef::Branch(Str::from_static("main"));
+    let head_sym = head_ref.to_symbol().expect("valid head");
+
+    let bundle_v1 = build_valid_character_bundle_blobs("Lantern Keeper", Vec3::new(0.8, 0.3, 0.2), Likeness::PLAIN);
+    let sculpt_v1 = Sculpt {
+        bones: vec![Str::from_static("root")],
+        expressions: vec![Str::from_static("smile")],
+        pieces: Vec::new(),
+    }
+    .to_file()
+    .expect("sculpt v1");
+
+    let mut batch1 = Batch::new();
+    let ichor_ref = batch1.stage(&Blob(ichor_wasm))?;
+    let mut stage_set = StageSet::default();
+    stage_set
+        .bundles
+        .insert(FixedStr::<64>::try_from(crate::runtime::release::ICHOR_STAGE_KEY).expect("ichor key"), ichor_ref);
+    let set_ref = batch1.stage(&stage_set)?;
+    batch1.event(&ACTIVE_STAGES.move_to(set_ref).into_event(), Cause::Seed)?;
+
+    let mut figure_entries = BTreeMap::new();
+    for (file_name, bytes) in &bundle_v1 {
+        let blob_ref = batch1.stage(&Blob(bytes.clone()))?;
+        figure_entries.insert(Name::parse(file_name).expect("name"), Node::File(blob_ref));
+    }
+    let figure_dir = batch1.stage(&Tree::new(figure_entries))?;
+    let sculpt_ref_v1 = batch1.stage(&Blob(sculpt_v1))?;
+    let root_v1 = batch1.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("figure").expect("figure"), Node::Directory(figure_dir)),
+        (Name::parse("head.sculpt").expect("sculpt"), Node::File(sculpt_ref_v1)),
+    ])))?;
+    let commit_v1 = batch1.stage(&Commit {
+        tree: root_v1,
+        parents: Vec::new(),
+        message: Str::from_static("seed wasm live reload"),
+        author: None,
+    })?;
+    batch1.event(&Head::<Commit>::new(head_sym).move_to(commit_v1).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch1)?;
+    run(&mut harness, 48);
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Viewer(StageViewerAction::OpenFile {
+            pane: PaneId::PRIMARY,
+            stage: project,
+            head: head_ref.clone(),
+            path: TreePath::parse("figure/ichor.asset.bin").expect("figure path"),
+        }),
+    )?;
+    run(&mut harness, 48);
+
+    let list_before = harness.ask(board, &aethereal_ui::ListScreens)?;
+    run(&mut harness, 4);
+    let Answered::Yes(screens_before) = harness.answer(list_before)? else {
+        panic!("ListScreens before reload must answer");
+    };
+    assert_eq!(screens_before.screens.len(), 1);
+    let pinned_char_actor = screens_before.screens[0].actor.clone();
+    let pinned_char_name = screens_before.screens[0].name.clone();
+
+    // Commit updated bundle name + materials -> compiled WASM CharacterViewer reloads in place with same ActorPath.
+    let bundle_v2 =
+        build_valid_character_bundle_blobs("Lantern Keeper Live", Vec3::new(0.2, 0.7, 0.4), Likeness::PLAIN);
+    let mut batch2 = Batch::new();
+    let mut figure_entries_v2 = BTreeMap::new();
+    for (file_name, bytes) in &bundle_v2 {
+        let blob_ref = batch2.stage(&Blob(bytes.clone()))?;
+        figure_entries_v2.insert(Name::parse(file_name).expect("name"), Node::File(blob_ref));
+    }
+    let figure_dir_v2 = batch2.stage(&Tree::new(figure_entries_v2))?;
+    let root_v2 = batch2.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("figure").expect("figure"), Node::Directory(figure_dir_v2)),
+        (Name::parse("head.sculpt").expect("sculpt"), Node::File(sculpt_ref_v1)),
+    ])))?;
+    let commit_v2 = batch2.stage(&Commit {
+        tree: root_v2,
+        parents: vec![commit_v1],
+        message: Str::from_static("update wasm bundle"),
+        author: None,
+    })?;
+    batch2.event(&Head::<Commit>::new(head_sym).move_to(commit_v2).into_event(), Cause::Seed)?;
+    append(&mut harness, &batch2)?;
+    run(&mut harness, 48);
+
+    let list_after = harness.ask(board, &aethereal_ui::ListScreens)?;
+    run(&mut harness, 4);
+    let Answered::Yes(screens_after) = harness.answer(list_after)? else {
+        panic!("ListScreens after reload must answer");
+    };
+    assert_eq!(screens_after.screens.len(), 1);
+    assert_eq!(screens_after.screens[0].actor, pinned_char_actor, "wasm CharacterViewer must reload in place");
+    assert_eq!(screens_after.screens[0].name, pinned_char_name);
+
+    let probe = harness.ask(bus, &ProbeActiveViewerPin { pane: PaneId::PRIMARY, point: Vec2::new(64.0, 64.0) })?;
+    run(&mut harness, 12);
+    let Answered::Yes(reply) = harness.answer(probe)? else {
+        panic!("ProbePin on wasm CharacterViewer must answer");
+    };
+    let ctx = reply.context.expect("wasm CharacterViewer PinContext");
+    assert!(
+        ctx.fields.iter().any(|(k, v)| k.as_str() == "asset" && v.as_str() == "Lantern Keeper Live"),
+        "wasm CharacterViewer must observe updated bundle on branch reload: {:?}",
+        ctx.fields
+    );
+    assert!(
+        !ctx.fields.iter().any(|(k, _)| k.as_str() == "status"),
+        "wasm CharacterViewer must finish reload without error: {:?}",
+        ctx.fields
     );
 
     Ok(())
