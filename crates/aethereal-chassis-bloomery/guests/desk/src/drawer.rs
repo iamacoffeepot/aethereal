@@ -11,6 +11,7 @@ use crate::sabi_view::{override_count_label, queue_patch_sabi_meta};
 use crate::{DeskNode, FileStageNode, FilesPaneNode};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::marks;
+use aethereal_bloomery_desk_ui::review::count_changes;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, SteeringCadence, WorkerPhase};
@@ -1415,7 +1416,7 @@ impl Desk {
                     .open_stages
                     .iter()
                     .any(|tab| tab.tab_kind == aethereal_bloomery_stage::StageTabKind::Patch(patch.id));
-                let (_, added, removed) = patch_diff_totals(patch);
+                let (added, removed) = patch_diff_totals(patch);
                 let has_override_alert = patch.attention.has_overrides();
                 let override_label = if has_override_alert {
                     override_count_label(patch.attention.discharged_count)
@@ -1465,15 +1466,7 @@ impl Desk {
                 .open_stages
                 .iter()
                 .any(|tab| tab.tab_kind == aethereal_bloomery_stage::StageTabKind::Patch(pid));
-            let mut added = 0usize;
-            let mut removed = 0usize;
-            for line in loaded.diff_text.as_str().lines() {
-                if line.starts_with('+') && !line.starts_with("+++") {
-                    added = added.saturating_add(1);
-                } else if line.starts_with('-') && !line.starts_with("---") {
-                    removed = removed.saturating_add(1);
-                }
-            }
+            let (added, removed) = count_changes(loaded.diff_text.as_str().lines());
             let owner_project = self
                 .stage_hub
                 .colony

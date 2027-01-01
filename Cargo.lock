@@ -194,7 +194,6 @@ name = "aethereal-bloomery-desk-ui"
 version = "0.1.0"
 dependencies = [
  "aethereal-bloomery-llm",
- "aethereal-bloomery-stage",
  "aethereal-bloomery-views",
  "aethereal-data",
  "aethereal-lattice",
