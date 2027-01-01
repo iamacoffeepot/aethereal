@@ -13,6 +13,8 @@ description = "The workspace's commands, run as `cargo xtask`: a browser example
 aethereal-data = { path = "../crates/aethereal-data" }
 # `cargo xtask pack-sabi-base`: the guest ABI its bundle's sidecar records (ADR-0071).
 aethereal-actor = { path = "../crates/aethereal-actor" }
+# `cargo xtask pack-sabi-base`: shared WRB1 bundle framing, sidecar serialization, and repack recipe types (ADR-0071).
+aethereal-bloomery-build = { path = "../crates/aethereal-bloomery-build", default-features = false, features = ["sidecar"] }
 aethereal-files = { path = "../crates/aethereal-files" }
 aethereal-bloomery-tree = { path = "../crates/aethereal-bloomery-tree", features = ["archive-fs"] }
 # `cargo xtask affected`: the workspace's package graph, and the packages a set of changed paths reaches through it.

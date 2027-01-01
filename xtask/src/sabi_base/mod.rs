@@ -16,13 +16,18 @@ mod tests;
 
 use crate::cargo::{root, run as run_step};
 use crate::failure::Failure;
+use aethereal_bloomery_build::repack::{
+    BuildScriptOutputs, REPACK_RECIPE_VERSION, RepackCrate, RepackDep, RepackProcMacro, RepackRecipe,
+};
+use aethereal_bloomery_build::sidecar::{SidecarRecipe, parse_lock_packages, sidecar_path as shared_sidecar_path};
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::{default_workspace_filter, import_archive, snapshot_directory};
-use pack::{Bundle, Store, code_of, gzip, libraries, packed_sets, write_file};
-use sidecar::AbiStamp;
-use std::collections::BTreeMap;
+use aethereal_data::{Digest as DataDigest, Str};
+use pack::{Store, bundle_of, code_of, gzip, libraries, packed_sets, read_bundle, write_bundle, write_file};
+use sidecar::WORKSPACE_ABI;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -48,9 +53,6 @@ const STALE_WORK_FILES: [&str; 3] = ["build-graph.json", "base-graph.json", "pip
 /// Generated directories cleared from a build work directory before each run so stale staged sources or outputs are
 /// never reused across workspace edits.
 const STALE_WORK_DIRS: [&str; 6] = ["out", "macros", "sources", "stage", "build-scripts", "target"];
-
-/// File suffix appended to the packed bundle path for its sidecar of the guest ABI and workspace crate digests.
-const SOURCES_SIDECAR_SUFFIX: &str = ".sources.toml";
 
 /// What `cargo xtask pack-sabi-base` was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,9 +130,9 @@ pub fn run(request: &Request) -> Result<(), Failure> {
     };
 
     let store = Store(store);
-    let (set, extra) = libraries(&described, sysroot, &packed_sets(&log)?, &store)?;
-    let bundle = Bundle::of(&set, &extra, &store)?;
-    let raw = bundle.write()?;
+    let packed = libraries(&described, sysroot, &packed_sets(&log)?, &store)?;
+    let bundle = bundle_of(&packed, &store)?;
+    let raw = write_bundle(&bundle)?;
     let written = if request.gzipped() {
         gzip(&raw)?
     } else {
@@ -140,13 +142,13 @@ pub fn run(request: &Request) -> Result<(), Failure> {
 
     let read_back = fs::read(&request.out)
         .map_err(|error| Failure::new(format_args!("failed to read back {}: {error}", request.out.display())))?;
-    if Bundle::read(&read_back)? != bundle {
+    if read_bundle(&read_back)? != bundle {
         return Err(Failure::new(format_args!(
             "failed check={}: it does not read back as written",
             request.out.display()
         )));
     }
-    for library in &set.libraries {
+    for library in &packed.set.libraries {
         println!(
             "library name={} code={} metadata={}",
             library.crate_name,
@@ -155,15 +157,16 @@ pub fn run(request: &Request) -> Result<(), Failure> {
         );
     }
     let source_digests = workspace_source_digests(root(), &described.crates, &described.proc_macros)?;
+    let recipe = build_repack_recipe(root(), &described, &packed.crate_metadata, &packed.macro_metadata)?;
     let sidecar_path = sources_sidecar_path(&request.out);
-    let rendered = sidecar::render(AbiStamp::WORKSPACE, &source_digests)?;
+    let rendered = sidecar::render(WORKSPACE_ABI, &source_digests, SidecarRecipe::Present(recipe))?;
     write_file(&sidecar_path, rendered.as_bytes())?;
     println!("fingerprint crates={} out={}", source_digests.len(), sidecar_path.display());
 
-    let proc_macros = set.libraries.iter().filter(|library| code_of(library) == "proc-macro").count();
+    let proc_macros = packed.set.libraries.iter().filter(|library| code_of(library) == "proc-macro").count();
     println!(
         "packed libraries={} proc_macros={proc_macros} artifacts={} raw_bytes={} bytes={} set={} out={}",
-        set.libraries.len(),
+        packed.set.libraries.len(),
         bundle.artifacts.len(),
         raw.len(),
         written.len(),
@@ -309,13 +312,246 @@ pub fn clean_work_dir(work: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Sidecar path beside `bundle_out` (`<bundle>.sources.toml`), holding its guest ABI and per-crate workspace source
-/// digests.
+/// Sidecar path beside `bundle_out` (`<bundle>.sources.toml`), holding its guest ABI, per-crate workspace source
+/// digests, and incremental repack recipe.
 pub fn sources_sidecar_path(bundle_out: &Path) -> PathBuf {
-    let mut name = OsString::from(bundle_out.as_os_str());
-    name.push(SOURCES_SIDECAR_SUFFIX);
+    shared_sidecar_path(bundle_out)
+}
 
-    PathBuf::from(name)
+/// Builds a deterministic [`RepackRecipe`] from the packed build graph so Bloomery can incrementally recompile stale
+/// workspace `wasm32` libraries inside its embedded Sabi toolchain without an external Sabi checkout.
+pub fn build_repack_recipe(
+    workspace_root: &Path,
+    described: &graph::Described,
+    crate_metadata: &BTreeMap<String, DataDigest>,
+    macro_metadata: &BTreeMap<String, DataDigest>,
+) -> Result<RepackRecipe, Failure> {
+    let canonical_root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let discovered = discover_workspace_crates(&canonical_root);
+
+    let mut workspace_ids: BTreeMap<&str, (&graph::GraphCrate, PathBuf)> = BTreeMap::new();
+    let mut crates_by_id: BTreeMap<&str, &graph::GraphCrate> = BTreeMap::new();
+    let mut third_party_packages: BTreeSet<String> = BTreeSet::new();
+    for krate in &described.crates {
+        crates_by_id.insert(krate.id.as_str(), krate);
+        if let Some(dir) =
+            resolve_workspace_crate_dir(&canonical_root, krate.source_dir.as_deref(), &krate.crate_name, &discovered)
+        {
+            workspace_ids.insert(krate.id.as_str(), (krate, dir));
+        } else {
+            let pkg = krate.env.get("CARGO_PKG_NAME").cloned().unwrap_or_else(|| krate.crate_name.clone());
+            third_party_packages.insert(pkg);
+        }
+    }
+
+    let macros_by_id: BTreeMap<&str, &graph::GraphMacro> =
+        described.proc_macros.iter().map(|found| (found.id.as_str(), found)).collect();
+    let macros_by_name: BTreeMap<&str, &graph::GraphMacro> =
+        described.proc_macros.iter().map(|found| (found.crate_name.as_str(), found)).collect();
+
+    let mut proc_macros = Vec::new();
+    for found in &described.proc_macros {
+        if let Some(dir) = resolve_workspace_crate_dir(&canonical_root, None, &found.crate_name, &discovered)
+            && let Ok(rel) = dir.strip_prefix(&canonical_root)
+        {
+            proc_macros.push(RepackProcMacro {
+                crate_name: Str::copy_str(&found.crate_name),
+                workspace_dir: Str::copy_str(&rel.to_string_lossy().replace('\\', "/")),
+            });
+        }
+    }
+    proc_macros.sort_by(|a, b| a.workspace_dir.cmp(&b.workspace_dir));
+
+    let mut crates = Vec::new();
+    for krate in &described.crates {
+        let Some((_, dir)) = workspace_ids.get(krate.id.as_str()) else {
+            continue;
+        };
+        let Ok(rel) = dir.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        let workspace_dir = Str::copy_str(&rel.to_string_lossy().replace('\\', "/"));
+        let manifest_digest = file_digest(&dir.join("Cargo.toml"))?;
+        let parsed = parse_crate_flags(&krate.flags);
+        let build_script = krate
+            .env
+            .get("OUT_DIR")
+            .map_or(BuildScriptOutputs::None, |out_dir| BuildScriptOutputs::StagedOutDir(Str::copy_str(out_dir)));
+        let env = krate.env.iter().map(|(k, v)| (Str::copy_str(k), Str::copy_str(v))).collect();
+
+        let mut deps = Vec::with_capacity(krate.deps.len() + krate.proc_macro_deps.len());
+        for dep in &krate.deps {
+            let Some(&dep_crate) = crates_by_id.get(dep.id.as_str()) else {
+                return Err(Failure::new(format_args!(
+                    "repack recipe: `{}` references unknown dep `{}`",
+                    krate.crate_name, dep.id
+                )));
+            };
+            if workspace_ids.contains_key(dep.id.as_str()) {
+                deps.push(RepackDep::Workspace {
+                    extern_name: Str::copy_str(&dep.extern_name),
+                    crate_name: Str::copy_str(&dep_crate.crate_name),
+                });
+            } else {
+                let Some(&metadata) = crate_metadata.get(&dep.id) else {
+                    return Err(Failure::new(format_args!(
+                        "repack recipe: missing metadata digest for prebuilt dep `{}`",
+                        dep.id
+                    )));
+                };
+                deps.push(RepackDep::Prebuilt {
+                    extern_name: Str::copy_str(&dep.extern_name),
+                    crate_name: Str::copy_str(&dep_crate.crate_name),
+                    metadata,
+                });
+            }
+        }
+        for pm_dep in &krate.proc_macro_deps {
+            let found = macros_by_id
+                .get(pm_dep.proc_macro_id.as_str())
+                .or_else(|| macros_by_name.get(pm_dep.extern_name.as_str()));
+            let Some(&found) = found else {
+                return Err(Failure::new(format_args!(
+                    "repack recipe: `{}` references unknown proc-macro `{}`",
+                    krate.crate_name, pm_dep.proc_macro_id
+                )));
+            };
+            let Some(&metadata) = macro_metadata.get(&found.id) else {
+                return Err(Failure::new(format_args!(
+                    "repack recipe: missing metadata digest for proc-macro `{}`",
+                    found.id
+                )));
+            };
+            deps.push(RepackDep::ProcMacro {
+                extern_name: Str::copy_str(&pm_dep.extern_name),
+                crate_name: Str::copy_str(&found.crate_name),
+                metadata,
+            });
+        }
+
+        crates.push(RepackCrate {
+            crate_name: Str::copy_str(&krate.crate_name),
+            workspace_dir,
+            manifest_digest,
+            root: Str::copy_str(&krate.root),
+            edition: parsed.edition,
+            crate_type: parsed.crate_type,
+            cfgs: parsed.cfgs,
+            extra_args: parsed.extra_args,
+            env,
+            build_script,
+            deps,
+        });
+    }
+    crates.sort_by(|a, b| a.crate_name.cmp(&b.crate_name));
+
+    let base_manifest_path = canonical_root.join(MANIFEST);
+    let base_manifest_digest = if base_manifest_path.is_file() {
+        file_digest(&base_manifest_path)?
+    } else {
+        Str::empty()
+    };
+
+    let mut third_party_lock = BTreeMap::new();
+    let lock_path = canonical_root.join("Cargo.lock");
+    if let Ok(lock_text) = fs::read_to_string(&lock_path) {
+        let all_locked = parse_lock_packages(&lock_text);
+        for pkg in third_party_packages {
+            if let Some(stamps) = all_locked.get(pkg.as_str()) {
+                third_party_lock.insert(Str::copy_str(&pkg), stamps.clone());
+            }
+        }
+    }
+
+    Ok(RepackRecipe {
+        version: REPACK_RECIPE_VERSION,
+        target: Str::copy_str(described.target.as_deref().unwrap_or(TARGET)),
+        base_manifest: Str::from_static(MANIFEST),
+        base_manifest_digest,
+        third_party_lock,
+        proc_macros,
+        crates,
+    })
+}
+
+/// Parsed subset of a crate's `flags` array from `base-graph.json`.
+struct ParsedFlags {
+    edition: Str,
+    crate_type: Str,
+    cfgs: Vec<Str>,
+    extra_args: Vec<Str>,
+}
+
+/// Splits `base-graph.json` rustc flags into `edition`, `crate_type`, `cfgs`, and `extra_args` accepted by
+/// `aethereal_bloomery_build::sabi::options`.
+fn parse_crate_flags(flags: &[String]) -> ParsedFlags {
+    let mut edition = Str::from_static("2024");
+    let mut crate_type = Str::from_static("lib");
+    let mut cfgs = Vec::new();
+    let mut extra_args = Vec::new();
+    let mut iter = flags.iter();
+
+    while let Some(word) = iter.next() {
+        match word.as_str() {
+            "--crate-name" | "--target" => {
+                let _ = iter.next();
+            }
+            "--edition" => {
+                if let Some(value) = iter.next() {
+                    edition = Str::copy_str(value);
+                }
+            }
+            "--crate-type" => {
+                if let Some(value) = iter.next() {
+                    crate_type = Str::copy_str(value);
+                }
+            }
+            "--cfg" => {
+                if let Some(value) = iter.next() {
+                    cfgs.push(Str::copy_str(value));
+                }
+            }
+            "-C" | "-Z" | "--check-cfg" | "--cap-lints" | "-A" | "-W" | "-D" | "-F" => {
+                if let Some(value) = iter.next() {
+                    extra_args.push(Str::copy_str(word));
+                    extra_args.push(Str::copy_str(value));
+                }
+            }
+            other if other.starts_with("--edition=") => {
+                edition = Str::copy_str(&other["--edition=".len()..]);
+            }
+            other if other.starts_with("--crate-type=") => {
+                crate_type = Str::copy_str(&other["--crate-type=".len()..]);
+            }
+            other if other.starts_with("--cfg=") => {
+                cfgs.push(Str::copy_str(&other["--cfg=".len()..]));
+            }
+            other
+                if other.starts_with("-C")
+                    || other.starts_with("-Z")
+                    || other.starts_with("--check-cfg=")
+                    || other.starts_with("--cap-lints=")
+                    || other.starts_with("-A")
+                    || other.starts_with("-W")
+                    || other.starts_with("-D")
+                    || other.starts_with("-F") =>
+            {
+                extra_args.push(Str::copy_str(other));
+            }
+            _ => {}
+        }
+    }
+
+    ParsedFlags { edition, crate_type, cfgs, extra_args }
+}
+
+/// Computes the hex BLAKE3 digest of a single file on disk.
+fn file_digest(path: &Path) -> Result<Str, Failure> {
+    let bytes =
+        fs::read(path).map_err(|error| Failure::new(format_args!("failed to read {}: {error}", path.display())))?;
+    let digest = DataDigest::of(&bytes);
+
+    Ok(Str::copy_str(&digest.to_string()))
 }
 
 /// Computes deterministic BLAKE3 source digests (via `aethereal-bloomery-tree`'s `snapshot_directory` with

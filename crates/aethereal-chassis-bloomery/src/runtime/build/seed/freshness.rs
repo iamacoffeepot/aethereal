@@ -13,19 +13,16 @@
     reason = "base-bundle freshness reads run on a blocking worker outside actor turns, as SabiSeed does"
 )]
 
-use super::abi::AbiStamp;
+use super::abi::{AbiStamp, HOST_ABI};
+use aethereal_bloomery_build::sidecar::{BaseSidecar, parse_sidecar, sidecar_path as shared_sidecar_path};
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::{default_workspace_filter, import_archive, snapshot_directory};
 use aethereal_data::{Plain, Str};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// Suffix appended to a bundle path by `cargo xtask pack-sabi-base` for its guest ABI and source-digest sidecar.
-const SOURCES_SIDECAR_SUFFIX: &str = ".sources.toml";
 
 /// What a prebuilt base bundle is checked against besides this binary's guest ABI.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -78,10 +75,15 @@ pub enum BaseFreshness {
 /// Sidecar path beside `bundle_path` (`<bundle>.sources.toml`).
 #[must_use]
 pub fn sidecar_path(bundle_path: &Path) -> PathBuf {
-    let mut name = OsString::from(bundle_path.as_os_str());
-    name.push(SOURCES_SIDECAR_SUFFIX);
+    shared_sidecar_path(bundle_path)
+}
 
-    PathBuf::from(name)
+/// Reads and parses `<bundle_path>.sources.toml`, returning `None` if absent or unreadable.
+#[must_use]
+pub(crate) fn load_sidecar(bundle_path: &Path) -> Option<BaseSidecar> {
+    let text = fs::read_to_string(sidecar_path(bundle_path)).ok()?;
+
+    parse_sidecar(&text).ok()
 }
 
 /// Checks whether `bundle_path` matches this binary's guest ABI, and then the workspace sources under `source_dir`.
@@ -94,8 +96,8 @@ pub fn check_base_freshness(bundle_path: &Path, source_dir: Option<&Path>) -> Op
         return None;
     }
 
-    let sidecar = read_sidecar(bundle_path);
-    let host = AbiStamp::HOST;
+    let sidecar = read_sidecar_table(bundle_path);
+    let host = HOST_ABI;
     let recorded = AbiStamp::read(&sidecar);
     if let Some(bundle) = recorded.filter(|bundle| *bundle != host) {
         return Some(BaseFreshness::AbiMismatch { bundle, host });
@@ -109,7 +111,7 @@ pub fn check_base_freshness(bundle_path: &Path, source_dir: Option<&Path>) -> Op
 }
 
 /// The sidecar beside `bundle_path`: empty when it is missing or does not read, as neither records anything.
-fn read_sidecar(bundle_path: &Path) -> toml::Table {
+fn read_sidecar_table(bundle_path: &Path) -> toml::Table {
     let text = fs::read_to_string(sidecar_path(bundle_path)).unwrap_or_default();
 
     text.parse().unwrap_or_default()
@@ -155,7 +157,7 @@ fn check_against_sidecar(expected: &BTreeMap<String, String>, source_dir: &Path)
 }
 
 /// Deterministic BLAKE3 digest of `crate_dir` using `aethereal-bloomery-tree`'s workspace snapshot filter.
-fn crate_digest(crate_dir: &Path) -> Option<String> {
+pub(crate) fn crate_digest(crate_dir: &Path) -> Option<String> {
     let archive = snapshot_directory(crate_dir, default_workspace_filter).ok()?;
     let mut store = MemoryStore::new();
     let tree_ref = import_archive(&archive, &mut store).ok()?;

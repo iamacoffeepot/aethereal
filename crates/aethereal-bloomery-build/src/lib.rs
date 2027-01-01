@@ -9,12 +9,14 @@
 //! or a [`BuildFailed`] holding the diagnostics that say why.
 //!
 //! The crate's core is pure and `#![no_std]`: the journal vocabulary; [`BuildMemo`] and [`BuildProgress`], folds of
-//! the log from `&Entry` alone; Sabi's framing, in [`sabi`], byte for byte as `sabi_contracts` writes it; the
-//! [`Plan`] of one build, a state machine over its crate graph that hands out each step as it is ready and reads each
-//! result; [`gather`], which reads a request's inputs from the journal's artifacts; and [`lay_base`], which lays a
-//! [`BaseLayer`] out from the sysroot's `LibrarySet`. The default `host` feature adds
-//! [`BuildDriver`], the root that follows the journal and runs each requested build's steps through the WASI root.
-//! Without it the crate depends on neither the actor runtime nor the substrate, so a guest's view of a build reads it.
+//! the log from `&Entry` alone; Sabi's framing, in [`sabi`], byte for byte as `sabi_contracts` writes it; `WRB1`
+//! library bundles in [`bundle`]; incremental base-bundle self-repack planning in [`repack`]; the [`Plan`] of one
+//! build, a state machine over its crate graph that hands out each step as it is ready and reads each result;
+//! [`gather`], which reads a request's inputs from the journal's artifacts; and [`lay_base`], which lays a
+//! [`BaseLayer`] out from the sysroot's `LibrarySet`. The optional `sidecar` feature adds `.sources.toml` and
+//! `Cargo.lock` parsing/rendering in [`sidecar`]. The default `host` feature adds [`BuildDriver`], the root that
+//! follows the journal and runs each requested build's steps through the WASI root. Without it the crate depends on
+//! neither the actor runtime nor the substrate, so a guest's view of a build reads it.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -24,20 +26,25 @@
 )]
 
 extern crate alloc;
-#[cfg(any(test, feature = "host"))]
+#[cfg(any(test, feature = "host", feature = "sidecar"))]
 extern crate std;
 
+pub mod bundle;
 mod fold;
 #[cfg(feature = "host")]
 mod host;
 mod lay;
 mod load;
 mod plan;
+pub mod repack;
 pub mod sabi;
 #[cfg(test)]
 mod samples;
+#[cfg(feature = "sidecar")]
+pub mod sidecar;
 mod vocabulary;
 
+pub use bundle::{BUNDLE_MAGIC, Bundle};
 pub use fold::{BuildMemo, BuildProgress, BuildRecord, BuildStatus, CachedStep, FailedStep, StepKey};
 #[cfg(feature = "host")]
 pub use host::{BuildDriver, BuildDriverSettings, Unfit};

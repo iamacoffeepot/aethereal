@@ -1,19 +1,19 @@
 //! The libraries a built graph packed, gathered from Sabi's store into one `LibrarySet`, and that set's closure packed as
-//! a `WRB1` bundle, raw or gzipped, as Bloomery's seed reads one (ADR-0071).
+//! a `WRB1` bundle, raw or gzipped, via `aethereal_bloomery_build::Bundle` (ADR-0071).
 
 use super::graph::{Described, GraphCrate, digest};
 use crate::failure::Failure;
+use aethereal_bloomery_build::Bundle;
+use aethereal_bloomery_build::sabi::{from_sabi, to_sabi};
+use aethereal_data::{Digest as DataDigest, text};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
-use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Ref, citations, frame, unframe};
+use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Ref, frame, unframe};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-
-/// The four bytes a bundle begins with.
-const BUNDLE_MAGIC: &[u8; 4] = b"WRB1";
 
 /// Sabi's store: each framed artifact at `<ab>/<digest>` beneath its root.
 pub struct Store(pub PathBuf);
@@ -66,13 +66,23 @@ pub fn packed_sets(log: &str) -> Result<BTreeMap<String, Digest>, Failure> {
     Ok(packed)
 }
 
+/// Packed libraries, any extra framed artifacts not stored in Sabi's store, and the packed metadata digest of each
+/// graph crate and procedural macro (keyed by graph id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedLibraries {
+    /// Combined sorted `LibrarySet`.
+    pub set: LibrarySet,
+    /// Framed artifacts not present in Sabi's store (for example procedural-macro metadata read from disk).
+    pub extra: BTreeMap<DataDigest, Vec<u8>>,
+    /// Graph crate id -> framed `CrateMetadata` digest.
+    pub crate_metadata: BTreeMap<String, DataDigest>,
+    /// Graph proc-macro id -> framed `CrateMetadata` digest.
+    pub macro_metadata: BTreeMap<String, DataDigest>,
+}
+
 /// Every library the graph `described` packed, each as it packed it, and every procedural macro it built, each read from
-/// `store` and the sets `packed` names: the `LibrarySet` of them all, in Sabi's order, none named by an extern name, and
-/// each framed artifact it cites that is not in the store, by its digest.
-///
-/// A crate's packed set holds the sysroot, each crate it reaches as it was compiled against, and the crate itself as it
-/// was packed with its objects: the crate is the one library of it whose metadata neither the sysroot nor the packed set
-/// of any crate it reaches holds, as Sabi's pipe finds it.
+/// `store` and the sets `packed` names: the `LibrarySet` of them all, in Sabi's order, none named by an extern name,
+/// each framed artifact it cites that is not in the store, and the metadata digest of every graph crate and macro.
 ///
 /// # Errors
 ///
@@ -83,7 +93,7 @@ pub fn libraries(
     sysroot: Digest,
     packed: &BTreeMap<String, Digest>,
     store: &Store,
-) -> Result<(LibrarySet, BTreeMap<Digest, Vec<u8>>), Failure> {
+) -> Result<PackedLibraries, Failure> {
     let sysroot: BTreeSet<Digest> =
         read_set(store, sysroot)?.libraries.iter().map(|library| library.metadata.digest()).collect();
     let mut sets: BTreeMap<&str, LibrarySet> = BTreeMap::new();
@@ -95,6 +105,7 @@ pub fn libraries(
     }
 
     let mut libraries = Vec::with_capacity(described.crates.len() + described.proc_macros.len());
+    let mut crate_metadata = BTreeMap::new();
     for krate in &described.crates {
         let mut known = sysroot.clone();
         for reached in reaches(described, krate) {
@@ -114,23 +125,28 @@ pub fn libraries(
                 krate.id, own.crate_name
             )));
         }
+        crate_metadata.insert(krate.id.clone(), from_sabi(own.metadata.digest()));
         libraries.push(Library { extern_name: None, ..own.clone() });
     }
 
     let mut extra = BTreeMap::new();
+    let mut macro_metadata = BTreeMap::new();
     for found in &described.proc_macros {
         let bytes = fs::read(&found.metadata_path)
             .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", found.metadata_path.display())))?;
         let metadata =
             frame(&CrateMetadata(bytes)).map_err(|error| Failure::new(format_args!("metadata frames: {error:?}")))?;
+        let sabi_meta_digest = Digest::of(&metadata);
+        let data_meta_digest = from_sabi(sabi_meta_digest);
+        macro_metadata.insert(found.id.clone(), data_meta_digest);
         libraries.push(Library {
             crate_name: found.crate_name.clone(),
             extern_name: None,
-            metadata: Ref::new(Digest::of(&metadata)),
+            metadata: Ref::new(sabi_meta_digest),
             code: LibraryCode::ProcMacro { program: Ref::new(found.program) },
             source: None,
         });
-        extra.insert(Digest::of(&metadata), metadata);
+        extra.insert(data_meta_digest, metadata);
     }
     libraries.sort_by(|first, second| {
         (first.crate_name.as_bytes(), first.metadata.digest())
@@ -138,20 +154,42 @@ pub fn libraries(
     });
     libraries.dedup();
 
-    Ok((LibrarySet { libraries }, extra))
+    Ok(PackedLibraries { set: LibrarySet { libraries }, extra, crate_metadata, macro_metadata })
+}
+
+/// Assembles a [`Bundle`] for `packed` using `aethereal_bloomery_build::Bundle::of`, pulling artifacts from
+/// `packed.extra` or `store`.
+pub fn bundle_of(packed: &PackedLibraries, store: &Store) -> Result<Bundle, Failure> {
+    Bundle::of(&packed.set, |digest| {
+        if let Some(bytes) = packed.extra.get(&digest) {
+            return Ok(bytes.clone());
+        }
+        store.get(to_sabi(digest)).map_err(|failure| text!("{}", failure.message()))
+    })
+    .map_err(|error| Failure::new(error.as_str()))
+}
+
+/// Reads a `WRB1` bundle, raw or gzipped, via `aethereal_bloomery_build::Bundle::read`.
+pub fn read_bundle(bytes: &[u8]) -> Result<Bundle, Failure> {
+    let unpacked = gunzip(bytes)?;
+    Bundle::read(&unpacked).map_err(|error| Failure::new(error.as_str()))
+}
+
+/// Encodes `bundle` as raw `WRB1` bytes via `aethereal_bloomery_build::Bundle::write`.
+pub fn write_bundle(bundle: &Bundle) -> Result<Vec<u8>, Failure> {
+    bundle.write().map_err(|error| Failure::new(error.as_str()))
 }
 
 /// The id of every crate `krate` reaches through the graph's dependencies.
 fn reaches<'a>(described: &'a Described, krate: &'a GraphCrate) -> BTreeSet<&'a str> {
     let by_id: BTreeMap<&str, &GraphCrate> = described.crates.iter().map(|other| (other.id.as_str(), other)).collect();
     let mut reached = BTreeSet::new();
-    // An explicit work stack, as a graph is as deep as its crates make it.
-    let mut stack: Vec<&str> = krate.deps.iter().map(String::as_str).collect();
+    let mut stack: Vec<&str> = krate.deps.iter().map(|dep| dep.id.as_str()).collect();
     while let Some(id) = stack.pop() {
         if reached.insert(id)
             && let Some(dep) = by_id.get(id)
         {
-            stack.extend(dep.deps.iter().map(String::as_str));
+            stack.extend(dep.deps.iter().map(|nested| nested.id.as_str()));
         }
     }
 
@@ -162,103 +200,6 @@ fn reaches<'a>(described: &'a Described, krate: &'a GraphCrate) -> BTreeSet<&'a 
 fn read_set(store: &Store, digest: Digest) -> Result<LibrarySet, Failure> {
     unframe::<LibrarySet>(&store.get(digest)?)
         .map_err(|error| Failure::new(format_args!("refused set={digest}: {error}")))
-}
-
-/// A bundle: its `LibrarySet`, and every framed artifact of the set's closure, the set among them, by digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bundle {
-    /// The set.
-    pub set: Digest,
-    /// Each artifact.
-    pub artifacts: BTreeMap<Digest, Vec<u8>>,
-}
-
-impl Bundle {
-    /// The bundle of `set`: the set framed, and every artifact it reaches, each from `extra` or `store`.
-    ///
-    /// # Errors
-    ///
-    /// The set does not frame, or an artifact it reaches is in neither or does not read.
-    pub fn of(set: &LibrarySet, extra: &BTreeMap<Digest, Vec<u8>>, store: &Store) -> Result<Self, Failure> {
-        let framed = frame(set).map_err(|error| Failure::new(format_args!("the set does not frame: {error:?}")))?;
-        let set = Digest::of(&framed);
-        let mut artifacts = BTreeMap::from([(set, framed)]);
-        // An explicit work stack, as the closure is as deep as the libraries' citations make it.
-        let mut stack = vec![set];
-        while let Some(digest) = stack.pop() {
-            let cited = citations(&artifacts[&digest])
-                .map_err(|error| Failure::new(format_args!("refused artifact={digest}: {error}")))?;
-            for cited in cited.into_iter().map(|cited| cited.digest) {
-                if artifacts.contains_key(&cited) {
-                    continue;
-                }
-                let bytes = match extra.get(&cited) {
-                    Some(bytes) => bytes.clone(),
-                    None => store.get(cited)?,
-                };
-                artifacts.insert(cited, bytes);
-                stack.push(cited);
-            }
-        }
-
-        Ok(Self { set, artifacts })
-    }
-
-    /// The bundle's bytes: `WRB1`, the set's digest, the count of artifacts, then each artifact's digest, length, and
-    /// bytes, ordered by digest, each count and length a little-endian `u32`.
-    ///
-    /// # Errors
-    ///
-    /// The count or an artifact's length does not fit a `u32`.
-    pub fn write(&self) -> Result<Vec<u8>, Failure> {
-        let length = |value: usize| {
-            u32::try_from(value).map(u32::to_le_bytes).map_err(|_| Failure::new("refused bundle: past 4 GiB"))
-        };
-        let mut bytes = BUNDLE_MAGIC.to_vec();
-        bytes.extend_from_slice(self.set.bytes());
-        bytes.extend_from_slice(&length(self.artifacts.len())?);
-        for (digest, framed) in &self.artifacts {
-            bytes.extend_from_slice(digest.bytes());
-            bytes.extend_from_slice(&length(framed.len())?);
-            bytes.extend_from_slice(framed);
-        }
-
-        Ok(bytes)
-    }
-
-    /// Reads the bundle `bytes`, raw or gzipped, checking every artifact against its digest.
-    ///
-    /// # Errors
-    ///
-    /// Why it is not one: it does not unpack, another magic, an artifact cut short or not its digest's bytes, or bytes
-    /// past the last.
-    pub fn read(bytes: &[u8]) -> Result<Self, Failure> {
-        let unpacked = gunzip(bytes)?;
-        let cut = || Failure::new("refused bundle: cut short");
-        let rest = unpacked
-            .strip_prefix(BUNDLE_MAGIC)
-            .ok_or_else(|| Failure::new("refused bundle: it does not begin WRB1"))?;
-        let (set, rest) = rest.split_first_chunk::<32>().ok_or_else(cut)?;
-        let (count, mut rest) = rest.split_first_chunk::<4>().ok_or_else(cut)?;
-        let mut artifacts = BTreeMap::new();
-        for _ in 0..u32::from_le_bytes(*count) {
-            let (digest, after) = rest.split_first_chunk::<32>().ok_or_else(cut)?;
-            let (length, after) = after.split_first_chunk::<4>().ok_or_else(cut)?;
-            let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| cut())?;
-            let (framed, after) = after.split_at_checked(length).ok_or_else(cut)?;
-            let digest = Digest::from_bytes(*digest);
-            if Digest::of(framed) != digest {
-                return Err(Failure::new(format_args!("refused artifact={digest}: its bytes are not its digest's")));
-            }
-            artifacts.insert(digest, framed.to_vec());
-            rest = after;
-        }
-        if !rest.is_empty() {
-            return Err(Failure::new("refused bundle: bytes past its last artifact"));
-        }
-
-        Ok(Self { set: Digest::from_bytes(*set), artifacts })
-    }
 }
 
 /// `bytes` gzipped, the same for the same bytes: no name and no time in its header.

@@ -1,10 +1,15 @@
-//! Patching a graph, and packing a synthetic store as `sabi-pipe graph` leaves one.
+//! Patching a graph, packing a synthetic store as `sabi-pipe graph` leaves one, and building an incremental repack
+//! recipe for `<bundle>.sources.toml`.
 
 use super::LEFT_OUT;
-use super::graph::{Described, GraphCrate, GraphMacro, describe, patch};
-use super::pack::{Bundle, Store, gzip, libraries, packed_sets};
-use super::sidecar::{AbiStamp, render};
+use super::graph::{Described, GraphCrate, GraphDep, GraphMacro, GraphProcMacroDep, describe, patch};
+use super::pack::{Store, bundle_of, gzip, libraries, packed_sets, read_bundle, write_bundle};
+use super::sidecar::{AbiStamp, SidecarRecipe, WORKSPACE_ABI, render};
 use aethereal_actor::GUEST_ABI_HASH;
+use aethereal_bloomery_build::repack::{BuildScriptOutputs, REPACK_RECIPE_VERSION, RepackDep};
+use aethereal_bloomery_build::sabi::from_sabi;
+use aethereal_bloomery_build::sidecar::parse_sidecar;
+use aethereal_data::Str;
 use sabi_contracts::{CrateMetadata, Digest, Library, LibraryCode, LibrarySet, Module, Object, Ref, SourceTree, frame};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -22,6 +27,20 @@ fn graph_crate(id: &str, crate_name: &str, types: &[&str], deps: &[&str]) -> Val
     let deps: Vec<Value> = deps.iter().map(|dep| json!({ "extern_name": dep, "id": dep })).collect();
 
     json!({ "id": id, "crate_name": crate_name, "flags": flags, "deps": deps, "proc_macro_deps": [] })
+}
+
+/// Minimal synthetic [`GraphCrate`] helper for unit tests.
+fn simple_graph_crate(id: &str, crate_name: &str, source_dir: Option<PathBuf>, deps: Vec<GraphDep>) -> GraphCrate {
+    GraphCrate {
+        id: String::from(id),
+        crate_name: String::from(crate_name),
+        root: String::from("src/lib.rs"),
+        source_dir,
+        flags: Vec::new(),
+        env: BTreeMap::new(),
+        deps,
+        proc_macro_deps: Vec::new(),
+    }
 }
 
 /// The crate types `krate`'s flags name.
@@ -154,28 +173,23 @@ fn a_built_graph_packs_each_crate_as_it_was_packed_two_versions_of_one_name_apar
     let metadata_path = dir.0.join("derive_it.rmeta");
     fs::write(&metadata_path, b"derive_it metadata").unwrap_or_else(|error| panic!("the metadata is written: {error}"));
     let described = Described {
+        target: None,
         sysroot: Some(sysroot),
         crates: vec![
-            GraphCrate {
-                id: String::from("old"),
-                crate_name: String::from("miniz_oxide"),
-                source_dir: None,
-                deps: Vec::new(),
-            },
-            GraphCrate {
-                id: String::from("new"),
-                crate_name: String::from("miniz_oxide"),
-                source_dir: None,
-                deps: Vec::new(),
-            },
-            GraphCrate {
-                id: String::from("flate"),
-                crate_name: String::from("flate"),
-                source_dir: None,
-                deps: vec![String::from("old"), String::from("new")],
-            },
+            simple_graph_crate("old", "miniz_oxide", None, Vec::new()),
+            simple_graph_crate("new", "miniz_oxide", None, Vec::new()),
+            simple_graph_crate(
+                "flate",
+                "flate",
+                None,
+                vec![
+                    GraphDep { extern_name: String::from("old"), id: String::from("old") },
+                    GraphDep { extern_name: String::from("new"), id: String::from("new") },
+                ],
+            ),
         ],
         proc_macros: vec![GraphMacro {
+            id: String::from("derive_it@0.1.0"),
             crate_name: String::from("derive_it"),
             metadata_path,
             program: program.digest(),
@@ -184,34 +198,37 @@ fn a_built_graph_packs_each_crate_as_it_was_packed_two_versions_of_one_name_apar
 
     let packed = packed_sets(&log).unwrap_or_else(|failure| panic!("the log reads: {}", failure.message()));
     let store = Store(store);
-    let (packed_set, extra) = libraries(&described, sysroot, &packed, &store)
+    let packed_libs = libraries(&described, sysroot, &packed, &store)
         .unwrap_or_else(|failure| panic!("it packs: {}", failure.message()));
-    let names: Vec<&str> = packed_set.libraries.iter().map(|library| library.crate_name.as_str()).collect();
+    let names: Vec<&str> = packed_libs.set.libraries.iter().map(|library| library.crate_name.as_str()).collect();
     assert_eq!(names, ["derive_it", "flate", "miniz_oxide", "miniz_oxide"]);
     assert!(
-        packed_set.libraries.contains(&flate)
-            && packed_set.libraries.contains(&old)
-            && packed_set.libraries.contains(&new)
+        packed_libs.set.libraries.contains(&flate)
+            && packed_libs.set.libraries.contains(&old)
+            && packed_libs.set.libraries.contains(&new)
     );
-    let LibraryCode::ProcMacro { program: packed_program } = packed_set.libraries[0].code else {
+    let LibraryCode::ProcMacro { program: packed_program } = packed_libs.set.libraries[0].code else {
         panic!("the macro is packed as one");
     };
     assert_eq!(packed_program, program);
 
-    let bundle =
-        Bundle::of(&packed_set, &extra, &store).unwrap_or_else(|failure| panic!("it bundles: {}", failure.message()));
-    for cited in [program.digest(), flate.metadata.digest(), packed_set.libraries[0].metadata.digest()] {
+    let bundle = bundle_of(&packed_libs, &store).unwrap_or_else(|failure| panic!("it bundles: {}", failure.message()));
+    for cited in [
+        from_sabi(program.digest()),
+        from_sabi(flate.metadata.digest()),
+        from_sabi(packed_libs.set.libraries[0].metadata.digest()),
+    ] {
         assert!(bundle.artifacts.contains_key(&cited), "{cited} is bundled");
     }
-    assert!(!bundle.artifacts.contains_key(&core.metadata.digest()), "the sysroot is not bundled");
-    let raw = bundle.write().unwrap_or_else(|failure| panic!("it writes: {}", failure.message()));
+    assert!(!bundle.artifacts.contains_key(&from_sabi(core.metadata.digest())), "the sysroot is not bundled");
+    let raw = write_bundle(&bundle).unwrap_or_else(|failure| panic!("it writes: {}", failure.message()));
     for written in [raw.clone(), gzip(&raw).unwrap_or_default()] {
-        let read = Bundle::read(&written).unwrap_or_else(|failure| panic!("it reads: {}", failure.message()));
+        let read = read_bundle(&written).unwrap_or_else(|failure| panic!("it reads: {}", failure.message()));
         assert_eq!(read, bundle);
     }
     // Tripwire: the layout Bloomery's seed reads, `WRB1`, the set's digest, then the count of artifacts.
     assert_eq!(&raw[..4], b"WRB1");
-    assert_eq!(&raw[4..36], bundle.set.bytes());
+    assert_eq!(&raw[4..36], &bundle.set.bytes());
     assert_eq!(raw[36..40], u32::try_from(bundle.artifacts.len()).unwrap_or(u32::MAX).to_le_bytes());
 
     let unpacked = format!("crate id=flate name=flate status=packed-metadata library-set={flate_set} wall_millis=1\n");
@@ -227,6 +244,7 @@ fn a_graph_is_described_with_its_sysroot_crates_and_procedural_macros_its_paths_
     // sysroot a graph names ignored.
     let program = Digest::of(b"program");
     let graph = json!({
+        "target": "wasm32-unknown-unknown",
         "sysroot_libraries": Digest::of(b"sysroot").to_string(),
         "crates": [graph_crate("views", "views", &["rlib"], &[])],
         "proc_macros": [{
@@ -238,17 +256,14 @@ fn a_graph_is_described_with_its_sysroot_crates_and_procedural_macros_its_paths_
     });
 
     let described = describe(&graph, Path::new("work")).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    assert_eq!(described.target.as_deref(), Some("wasm32-unknown-unknown"));
     assert_eq!(described.sysroot, Some(Digest::of(b"sysroot")));
-    assert_eq!(
-        described.crates,
-        [GraphCrate {
-            id: String::from("views"),
-            crate_name: String::from("views"),
-            source_dir: None,
-            deps: Vec::new()
-        }]
-    );
+    assert_eq!(described.crates.len(), 1);
+    assert_eq!(described.crates[0].id, "views");
+    assert_eq!(described.crates[0].crate_name, "views");
+    assert_eq!(described.crates[0].root, "src/lib.rs");
     let expected = GraphMacro {
+        id: String::from("derive@0.1.0"),
         crate_name: String::from("derive_it"),
         metadata_path: Path::new("work").join("macros/derive_it.rmeta"),
         program,
@@ -311,18 +326,8 @@ fn workspace_source_digests_tracks_workspace_edits_and_ignores_target_and_extern
     fs::write(target_dir.join("ignored.o"), b"a").unwrap_or_else(|e| panic!("{e}"));
 
     let crates = vec![
-        GraphCrate {
-            id: String::from("sample@0.1.0"),
-            crate_name: String::from("sample"),
-            source_dir: Some(crate_dir),
-            deps: Vec::new(),
-        },
-        GraphCrate {
-            id: String::from("ext@1.0.0"),
-            crate_name: String::from("ext"),
-            source_dir: Some(external.0.clone()),
-            deps: Vec::new(),
-        },
+        simple_graph_crate("sample@0.1.0", "sample", Some(crate_dir), Vec::new()),
+        simple_graph_crate("ext@1.0.0", "ext", Some(external.0.clone()), Vec::new()),
     ];
 
     let first = super::workspace_source_digests(&workspace.0, &crates, &[])
@@ -374,26 +379,17 @@ fn workspace_source_digests_resolves_staged_crates_and_proc_macros_back_to_works
     }
 
     let crates = vec![
-        GraphCrate {
-            id: String::from("aethereal_ui_0_1_0"),
-            crate_name: String::from("aethereal_ui"),
-            source_dir: Some(staged_ui),
-            deps: Vec::new(),
-        },
-        GraphCrate {
-            id: String::from("aethereal_bloomery_views_0_1_0"),
-            crate_name: String::from("aethereal_bloomery_views"),
-            source_dir: Some(staged_views),
-            deps: Vec::new(),
-        },
-        GraphCrate {
-            id: String::from("arrayvec_0_7_8"),
-            crate_name: String::from("arrayvec"),
-            source_dir: Some(staged_ext),
-            deps: Vec::new(),
-        },
+        simple_graph_crate("aethereal_ui_0_1_0", "aethereal_ui", Some(staged_ui), Vec::new()),
+        simple_graph_crate(
+            "aethereal_bloomery_views_0_1_0",
+            "aethereal_bloomery_views",
+            Some(staged_views),
+            Vec::new(),
+        ),
+        simple_graph_crate("arrayvec_0_7_8", "arrayvec", Some(staged_ext), Vec::new()),
     ];
     let proc_macros = vec![GraphMacro {
+        id: String::from("aethereal-ui-macros@0.1.0"),
         crate_name: String::from("aethereal_ui_macros"),
         metadata_path: work_stage.0.join("macros").join("aethereal_ui_macros.rmeta"),
         program: Digest::of(b"macro"),
@@ -416,18 +412,140 @@ fn workspace_source_digests_resolves_staged_crates_and_proc_macros_back_to_works
 }
 
 #[test]
+fn build_repack_recipe_captures_workspace_graph_third_party_lock_and_out_dir_and_round_trips() {
+    // Catches `pack-sabi-base` omitting workspace deps, third-party metadata digests, proc-macro tracking, Cargo.lock
+    // stamps, or `OUT_DIR` from the `[repack]` sidecar section.
+    let workspace = Dir::new("recipe-ws");
+    let data_dir = workspace.0.join("crates").join("aethereal-data");
+    let render_dir = workspace.0.join("crates").join("aethereal-ichor-render");
+    let macro_dir = workspace.0.join("crates").join("aethereal-data-derive");
+    let base_dir = workspace.0.join("crates").join("aethereal-bloomery-sabi-base");
+    for dir in [&data_dir, &render_dir, &macro_dir, &base_dir] {
+        fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
+    }
+    fs::write(data_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-data\"\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(render_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-ichor-render\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(macro_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-data-derive\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(base_dir.join("Cargo.toml"), b"[package]\nname = \"aethereal-bloomery-sabi-base\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(
+        workspace.0.join("Cargo.lock"),
+        b"[[package]]\nname = \"blake3\"\nversion = \"1.8.2\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    let blake3_meta = aethereal_data::Digest::of(b"blake3-meta");
+    let derive_meta = aethereal_data::Digest::of(b"derive-meta");
+    let described = Described {
+        target: Some(String::from("wasm32-unknown-unknown")),
+        sysroot: None,
+        crates: vec![
+            GraphCrate {
+                id: String::from("blake3_1_8_2"),
+                crate_name: String::from("blake3"),
+                root: String::from("src/lib.rs"),
+                source_dir: None,
+                flags: vec![String::from("--edition"), String::from("2021")],
+                env: BTreeMap::from([(String::from("CARGO_PKG_NAME"), String::from("blake3"))]),
+                deps: Vec::new(),
+                proc_macro_deps: Vec::new(),
+            },
+            GraphCrate {
+                id: String::from("data_0_1_0"),
+                crate_name: String::from("aethereal_data"),
+                root: String::from("src/lib.rs"),
+                source_dir: Some(data_dir),
+                flags: vec![
+                    String::from("--crate-name"),
+                    String::from("aethereal_data"),
+                    String::from("--edition"),
+                    String::from("2024"),
+                    String::from("--crate-type"),
+                    String::from("lib"),
+                    String::from("--cfg"),
+                    String::from("feature=\"json\""),
+                    String::from("-C"),
+                    String::from("opt-level=3"),
+                ],
+                env: BTreeMap::from([(String::from("CARGO_CRATE_NAME"), String::from("aethereal_data"))]),
+                deps: vec![GraphDep { extern_name: String::from("blake3"), id: String::from("blake3_1_8_2") }],
+                proc_macro_deps: vec![GraphProcMacroDep {
+                    extern_name: String::from("aethereal_data_derive"),
+                    proc_macro_id: String::from("aethereal-data-derive@0.1.0"),
+                }],
+            },
+            GraphCrate {
+                id: String::from("ichor_render_0_1_0"),
+                crate_name: String::from("aethereal_ichor_render"),
+                root: String::from("src/lib.rs"),
+                source_dir: Some(render_dir),
+                flags: vec![
+                    String::from("--edition"),
+                    String::from("2024"),
+                    String::from("--crate-type"),
+                    String::from("lib"),
+                ],
+                env: BTreeMap::from([(String::from("OUT_DIR"), String::from("/_sabi_out"))]),
+                deps: vec![GraphDep { extern_name: String::from("aethereal_data"), id: String::from("data_0_1_0") }],
+                proc_macro_deps: Vec::new(),
+            },
+        ],
+        proc_macros: vec![GraphMacro {
+            id: String::from("aethereal-data-derive@0.1.0"),
+            crate_name: String::from("aethereal_data_derive"),
+            metadata_path: PathBuf::from("macros/derive.rmeta"),
+            program: Digest::of(b"prog"),
+        }],
+    };
+    let crate_meta = BTreeMap::from([(String::from("blake3_1_8_2"), blake3_meta)]);
+    let macro_meta = BTreeMap::from([(String::from("aethereal-data-derive@0.1.0"), derive_meta)]);
+
+    let recipe = super::build_repack_recipe(&workspace.0, &described, &crate_meta, &macro_meta)
+        .unwrap_or_else(|failure| panic!("recipe builds: {}", failure.message()));
+    assert_eq!(recipe.version, REPACK_RECIPE_VERSION);
+    assert_eq!(recipe.proc_macros.len(), 1);
+    assert_eq!(recipe.proc_macros[0].workspace_dir, "crates/aethereal-data-derive");
+    assert!(recipe.third_party_lock.contains_key("blake3"));
+    assert_eq!(recipe.crates.len(), 2);
+
+    let data_crate = recipe.crates.iter().find(|k| k.crate_name == "aethereal_data").expect("data crate");
+    assert_eq!(data_crate.cfgs, [Str::from_static("feature=\"json\"")]);
+    assert!(data_crate.deps.contains(&RepackDep::Prebuilt {
+        extern_name: Str::from_static("blake3"),
+        crate_name: Str::from_static("blake3"),
+        metadata: blake3_meta,
+    }));
+    assert!(data_crate.deps.contains(&RepackDep::ProcMacro {
+        extern_name: Str::from_static("aethereal_data_derive"),
+        crate_name: Str::from_static("aethereal_data_derive"),
+        metadata: derive_meta,
+    }));
+
+    let render_crate = recipe.crates.iter().find(|k| k.crate_name == "aethereal_ichor_render").expect("render crate");
+    assert_eq!(render_crate.build_script, BuildScriptOutputs::StagedOutDir(Str::from_static("/_sabi_out")));
+
+    let rendered = render(WORKSPACE_ABI, &BTreeMap::new(), SidecarRecipe::Present(recipe.clone()))
+        .unwrap_or_else(|failure| panic!("renders: {}", failure.message()));
+    let parsed = parse_sidecar(&rendered).unwrap_or_else(|error| panic!("parses: {error}"));
+    assert_eq!(parsed.recipe, SidecarRecipe::Present(recipe));
+}
+
+#[test]
 fn a_sidecar_records_the_abi_beside_the_crates_under_the_names_bloomery_reads() {
     // Catches a stamp of something other than the guest SDK's own hash, the hash cut to a TOML integer's 63 bits or
     // written without its leading zeros, which Bloomery refuses, and `[crates]` moved or renamed.
     let digests = BTreeMap::from([(String::from("crates/sample"), String::from("abc123"))]);
-    let text = render(AbiStamp::WORKSPACE, &digests).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    let text = render(WORKSPACE_ABI, &digests, SidecarRecipe::Absent)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
 
     // Tripwire: the sidecar's text, whose names and forms Bloomery's seed reads in a crate this one does not build.
     let expected =
         format!("[abi]\nguest_abi_hash = \"0x{GUEST_ABI_HASH:016x}\"\n\n[crates]\n\"crates/sample\" = \"abc123\"\n");
     assert_eq!(text, expected);
 
-    let short = render(AbiStamp { guest_abi_hash: 0xAB }, &BTreeMap::new());
+    let short = render(AbiStamp { guest_abi_hash: 0xAB }, &BTreeMap::new(), SidecarRecipe::Absent);
     let short = short.unwrap_or_else(|failure| panic!("{}", failure.message()));
     assert_eq!(short, "[abi]\nguest_abi_hash = \"0x00000000000000ab\"\n");
 }
@@ -436,7 +554,8 @@ fn a_sidecar_records_the_abi_beside_the_crates_under_the_names_bloomery_reads() 
 fn a_sidecar_of_no_workspace_crates_records_the_abi_and_no_crates_table() {
     // Catches the ABI left unwritten when nothing was fingerprinted, and an empty `[crates]`, which Bloomery would take
     // for a bundle whose every crate is fresh.
-    let text = render(AbiStamp::WORKSPACE, &BTreeMap::new()).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    let text = render(WORKSPACE_ABI, &BTreeMap::new(), SidecarRecipe::Absent)
+        .unwrap_or_else(|failure| panic!("{}", failure.message()));
     let table: toml::Table = text.parse().unwrap_or_else(|error| panic!("the sidecar reads: {error}"));
 
     assert!(table.contains_key("abi"));

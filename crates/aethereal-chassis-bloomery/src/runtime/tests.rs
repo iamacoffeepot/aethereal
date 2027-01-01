@@ -459,6 +459,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_wasi::Wasi>()
             .root::<SabiSeed>()
             .root::<Driver>()
             .root::<Reactors>()
@@ -1998,6 +1999,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_wasi::Wasi>()
             .root::<SabiSeed>()
             .root::<Driver>()
             .root::<Reactors>()
@@ -2777,6 +2779,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_wasi::Wasi>()
             .root::<SabiSeed>()
             .root::<Driver>()
             .root::<Reactors>()
@@ -2846,7 +2849,7 @@ pub mod booting {
     fn boot_halts_with_fatal_splash_when_sabi_base_bundle_has_mismatched_guest_abi() -> Result<(), Unheard> {
         // Catches `Boot` dismissing `BootSplash` and silently starting Bloomery with an ABI-mismatched Sabi libraries
         // bundle instead of halting on a fatal diagnostic splash screen and logging `Level::Error`.
-        use super::super::build::{AbiStamp, SabiSeedSettings, seed_tests};
+        use super::super::build::{HOST_ABI, SabiSeedSettings, seed_tests};
         use crate::splash::{BootSplash, SplashLifecycle};
         use aethereal_actor::{Entry as LogEntry, Level};
         use aethereal_chassis_headless::scratch::Scratch;
@@ -2863,7 +2866,7 @@ pub mod booting {
             .unwrap_or_else(|error| panic!("sysroot writes: {error}"));
         fs::write(&libraries_path, seed_tests::gzip(&seed_tests::bundle(libraries_set, &libraries_artifacts)))
             .unwrap_or_else(|error| panic!("libraries write: {error}"));
-        let mismatched_hash = AbiStamp::HOST.guest_abi_hash ^ 1;
+        let mismatched_hash = HOST_ABI.guest_abi_hash ^ 1;
         let sidecar_path = dir.path("base.bundle.gz.sources.toml");
         fs::write(&sidecar_path, format!("[abi]\nguest_abi_hash = \"0x{mismatched_hash:016x}\"\n"))
             .unwrap_or_else(|error| panic!("sidecar writes: {error}"));
@@ -2887,6 +2890,7 @@ pub mod booting {
             .root::<Tcp>()
             .root::<Http>()
             .root::<Journal>()
+            .root::<aethereal_wasi::Wasi>()
             .root_with::<SabiSeed>(sabi_settings)
             .root::<Driver>()
             .root::<Reactors>()

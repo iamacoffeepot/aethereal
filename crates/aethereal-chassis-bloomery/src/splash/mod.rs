@@ -27,7 +27,7 @@ use self::styles::{
 use aethereal_actor::{Actor, Beginning, Fault, Guard, Prepare, Tick, Turn, actor, path, protocol};
 use aethereal_bloomery_desk::marks;
 use aethereal_bloomery_desk::styles::{WorkbenchTheme, chrome};
-use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, Str};
+use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, Str, text};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::DrawList;
 use aethereal_render::frame::Frame;
@@ -75,6 +75,21 @@ impl UpdateBootSplash {
     #[must_use]
     pub fn seeding_sabi(detail: Str, progress: Option<f32>) -> Self {
         Self { phase: Str::from_static("Preparing build environment…"), detail, progress }
+    }
+
+    /// Status emitted while `SabiSeed` incrementally repacks stale workspace libraries in the Sabi base bundle.
+    #[must_use]
+    pub fn repacking_sabi_base(completed: u32, total: u32, current_crate: &str) -> Self {
+        let clamped_total = total.max(1);
+        let shown_index = completed.saturating_add(1).min(clamped_total);
+        // Crate counts in a base bundle are small integers (< 100), well within f32 exact precision.
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = (completed as f32) / (clamped_total as f32);
+        Self {
+            phase: text!("Repacking Sabi base ({shown_index}/{clamped_total} crates)…"),
+            detail: text!("Compiling {current_crate}"),
+            progress: Some(ratio),
+        }
     }
 
     /// Status emitted while `Boot` prepares a fresh workspace genesis release.

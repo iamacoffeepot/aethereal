@@ -1,10 +1,10 @@
 //! Sabi's `sabi.build_graph.v1`, as `cargo xtask graph` writes it: patched to build the libraries of a base layer, and
-//! read for what packing them needs.
+//! read for what packing them and building their incremental self-repack recipe needs.
 
 use crate::failure::Failure;
 use sabi_contracts::Digest;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -20,9 +20,9 @@ pub struct Patched {
 }
 
 /// `graph` patched to build only the libraries its roots depend on: each root, a crate no other crate depends on such as
-/// the seed the graph was made for, is dropped, then the crate rustc names `left_out`, which only a root may depend on. A
-/// library a dependency declares as a `cdylib` too has that type
-/// stripped, so Sabi packs it as a library rather than linking it as a module.
+/// the seed the graph was made for, is dropped, then the crate rustc names `left_out`, which only a root may depend on.
+/// A library a dependency declares as a `cdylib` too has that type stripped, so Sabi packs it as a library rather than
+/// linking it as a module.
 ///
 /// # Errors
 ///
@@ -94,23 +94,51 @@ fn depended_on(crates: &[Value]) -> Result<BTreeSet<String>, Failure> {
     deps.map(|dep| text(dep, "id").map(str::to_owned)).collect()
 }
 
-/// One crate of a graph, as packing reads it.
+/// One direct library dependency edge in a Sabi build graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphDep {
+    /// The extern name rustc binds the dependency under.
+    pub extern_name: String,
+    /// The dependency crate's graph id.
+    pub id: String,
+}
+
+/// One direct procedural-macro dependency edge in a Sabi build graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphProcMacroDep {
+    /// The extern name rustc binds the procedural macro under.
+    pub extern_name: String,
+    /// The procedural macro's id in `proc_macros`.
+    pub proc_macro_id: String,
+}
+
+/// One crate of a graph, as packing and repack-recipe generation read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphCrate {
     /// Its id in the graph.
     pub id: String,
     /// The name rustc gives it.
     pub crate_name: String,
+    /// Crate root relative to the crate directory (defaults to `"src/lib.rs"`).
+    pub root: String,
     /// The directory holding the crate's sources, when the graph records one.
     pub source_dir: Option<PathBuf>,
-    /// The id of each crate of the graph it depends on directly.
-    pub deps: Vec<String>,
+    /// Rustc flags recorded by the build graph.
+    pub flags: Vec<String>,
+    /// Environment variables recorded by the build graph.
+    pub env: BTreeMap<String, String>,
+    /// Direct library dependencies in the graph.
+    pub deps: Vec<GraphDep>,
+    /// Direct procedural-macro dependencies in the graph.
+    pub proc_macro_deps: Vec<GraphProcMacroDep>,
 }
 
 /// One procedural macro of a graph, as Sabi's `graph` built it: its metadata, written by the host's rustc, and its
 /// program, in the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphMacro {
+    /// Its id in the graph (defaults to `crate_name` when absent).
+    pub id: String,
     /// The name rustc gives it.
     pub crate_name: String,
     /// The file of its metadata.
@@ -119,9 +147,11 @@ pub struct GraphMacro {
     pub program: Digest,
 }
 
-/// What packing reads of a graph: the sysroot's set when it names one, its crates, and its procedural macros.
+/// What packing reads of a graph: its target triple, sysroot set, crates, and procedural macros.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
+    /// Target triple recorded in the graph, when present.
+    pub target: Option<String>,
     /// The `LibrarySet` of the sysroot it was built against, when it names one.
     pub sysroot: Option<Digest>,
     /// Each crate.
@@ -136,33 +166,69 @@ pub struct Described {
 ///
 /// A field it needs missing or of another type, or a digest that is not 64 hexadecimal digits.
 pub fn describe(graph: &Value, base_dir: &Path) -> Result<Described, Failure> {
+    let target = graph.get("target").and_then(Value::as_str).map(str::to_owned);
     let sysroot = match graph.get("sysroot_libraries").and_then(Value::as_str) {
         Some(hex) => Some(digest(hex)?),
         None => None,
     };
     let mut crates = Vec::new();
     for krate in list(graph, "crates")? {
-        let deps = krate.get("deps").and_then(Value::as_array).into_iter().flatten();
-        let deps = deps.map(|dep| text(dep, "id").map(str::to_owned)).collect::<Result<_, _>>()?;
+        let mut deps = Vec::new();
+        for dep in krate.get("deps").and_then(Value::as_array).into_iter().flatten() {
+            let id = text(dep, "id")?.to_owned();
+            let extern_name = dep.get("extern_name").and_then(Value::as_str).map_or_else(|| id.clone(), str::to_owned);
+            deps.push(GraphDep { extern_name, id });
+        }
+        let mut proc_macro_deps = Vec::new();
+        for dep in krate.get("proc_macro_deps").and_then(Value::as_array).into_iter().flatten() {
+            let proc_macro_id = text(dep, "proc_macro_id")?.to_owned();
+            let extern_name =
+                dep.get("extern_name").and_then(Value::as_str).map_or_else(|| proc_macro_id.clone(), str::to_owned);
+            proc_macro_deps.push(GraphProcMacroDep { extern_name, proc_macro_id });
+        }
+        let flags = krate
+            .get("flags")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut env = BTreeMap::new();
+        if let Some(env_map) = krate.get("env").and_then(Value::as_object) {
+            for (key, value) in env_map {
+                if let Some(val) = value.as_str() {
+                    env.insert(key.clone(), val.to_owned());
+                }
+            }
+        }
+        let root = krate.get("root").and_then(Value::as_str).unwrap_or("src/lib.rs").to_owned();
         let source_dir = krate.get("source_dir").and_then(Value::as_str).map(|dir| base_dir.join(Path::new(dir)));
         crates.push(GraphCrate {
             id: text(krate, "id")?.to_owned(),
             crate_name: text(krate, "crate_name")?.to_owned(),
+            root,
             source_dir,
+            flags,
+            env,
             deps,
+            proc_macro_deps,
         });
     }
     let mut proc_macros = Vec::new();
     for found in graph.get("proc_macros").and_then(Value::as_array).into_iter().flatten() {
+        let crate_name = text(found, "crate_name")?.to_owned();
+        let id = found.get("id").and_then(Value::as_str).map_or_else(|| crate_name.clone(), str::to_owned);
         let metadata_path = Path::new(text(found, "metadata_path")?);
         proc_macros.push(GraphMacro {
-            crate_name: text(found, "crate_name")?.to_owned(),
+            id,
+            crate_name,
             metadata_path: base_dir.join(metadata_path),
             program: digest(text(found, "program_digest")?)?,
         });
     }
 
-    Ok(Described { sysroot, crates, proc_macros })
+    Ok(Described { target, sysroot, crates, proc_macros })
 }
 
 /// The digest the 64 hexadecimal digits `hex` write.

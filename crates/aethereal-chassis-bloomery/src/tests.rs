@@ -232,6 +232,24 @@ impl Bootstrap<Bench> for Renderer {
     }
 }
 
+impl Bootstrap<Bench> for aethereal_wasi::Wasi {
+    const SECTION: &'static str = "wasi";
+    type Settings = aethereal_wasi::WasiSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(
+        settings: aethereal_wasi::WasiSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        let bounds = settings.bounds().map_err(|error| Unbuilt::Failed(Box::new(error)))?;
+        cx.begin(&(), aethereal_wasi::WasiConfig { bounds, host: None })?;
+
+        Ok(())
+    }
+}
+
 impl Bootstrap<Bench> for aethereal_bloomery_journal::Journal {
     const SECTION: &'static str = "journal";
     type Settings = aethereal_bloomery_journal::JournalSettings;
