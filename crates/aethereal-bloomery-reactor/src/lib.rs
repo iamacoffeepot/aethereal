@@ -41,6 +41,8 @@ mod event;
 mod exchange;
 mod fold;
 pub mod guest;
+#[cfg(all(feature = "host", any(test, feature = "harness")))]
+pub mod harness;
 #[cfg(feature = "host")]
 mod host;
 mod inspect;

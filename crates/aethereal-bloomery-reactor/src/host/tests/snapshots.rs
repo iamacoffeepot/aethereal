@@ -119,7 +119,7 @@ struct CountingBundle {
 }
 
 struct CountingView {
-    inner: Replayed,
+    inner: ReplayedView,
     folded_entries: Arc<AtomicUsize>,
     trap_on_snapshot: Arc<AtomicBool>,
 }
@@ -158,7 +158,7 @@ impl CompiledViewBundle for CountingBundle {
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("unknown view") };
         }
         OpenedView::Ready(ViewInstance::new(CountingView {
-            inner: Replayed { declared: SNAP_SUM_DECLARED, calls: Vec::new() },
+            inner: ReplayedView::new(SNAP_SUM_DECLARED),
             folded_entries: Arc::clone(&self.folded_entries),
             trap_on_snapshot: Arc::clone(&self.trap_on_snapshot),
         }))

@@ -9,9 +9,7 @@
 //! tests carry them, and its secrets lent from a store the test hands it (ADR-0036, ADR-0066, ADR-0067).
 
 use crate::programs::{anthropic_bundle, providers_bundle, tools_bundle};
-use aethereal_actor::{
-    Actor, ActorRef, Answered, Cancels, Declared as DeclaredActor, Root, Service, Services, Table, WallTime,
-};
+use aethereal_actor::{Actor, ActorRef, Answered, Declared as DeclaredActor, Root, Service, Services, Table, WallTime};
 use aethereal_bloomery_effects::https::{HttpsEffects, HttpsEffectsConfig};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -19,20 +17,18 @@ use aethereal_bloomery_journal::{
     ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_llm::{SessionAnswer, SessionQuery, SessionReactor, SessionView};
+use aethereal_bloomery_program::harness::ReplayedPrograms;
 use aethereal_bloomery_program::{
-    CompiledProgramBundle, Declared, Driver, DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason,
-    ProgramBundleCode, ProgramCompiler, ResumeInput, Run, StartRequest, Step, Suspended, SuspendedRun, decode,
+    Declared, Driver, DriverSettings, Executor, ProgramBundleCode, ProgramCompiler, decode,
 };
+use aethereal_bloomery_reactor::harness::{ReplayedReactors, ReplayedViews};
 use aethereal_bloomery_reactor::section::reactor::DeclaredReactor;
 use aethereal_bloomery_reactor::section::view::DeclaredView;
 use aethereal_bloomery_reactor::section::{reactor, view};
 use aethereal_bloomery_reactor::{
-    CompiledReactorBundle, CompiledViewBundle, LiveFold, LiveQuery, LiveSnapshot, LiveView, OpenedView, QueryView,
-    REACTOR_SECTION_NAME, ReactionLimits, Reactor, ReactorBundleCode, ReactorCompiler, ReactorExecutionStep,
-    ReactorExecutor, ReactorFaultReason, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorSettings,
-    ReactorStart, Reactors, SubscriptionSet, SuspendedReaction, SuspendedReactor, VIEW_SECTION_NAME, View,
-    ViewBundleCode, ViewCompiler, ViewExecutor, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance,
-    ViewLimits, ViewName, ViewQueried, ViewQueryReply, ViewRef, ViewRun, matches_subscriptions,
+    QueryView, REACTOR_SECTION_NAME, Reactor, ReactorBundleCode, ReactorCompiler, ReactorExecutor, ReactorRef,
+    ReactorSet, ReactorSettings, Reactors, SubscriptionSet, VIEW_SECTION_NAME, View, ViewBundleCode, ViewCompiler,
+    ViewExecutor, ViewFoldStep, ViewQueried, ViewQueryReply, ViewRef, matches_subscriptions,
 };
 use aethereal_data::{
     ActorPath, Bare, Budget, Decode, Digest, Encode, Kind, KindId, PathSegment, Reader, Str, Writer, bounded,
@@ -116,11 +112,10 @@ impl Bootstrap<Desk> for Reactors {
 /// The wall time an engine starts at.
 pub const NOW: WallTime = WallTime::from_millis(1_700_000_000_000);
 
-/// A view and a reactor bundle's code: the guests it declares, by its digest.
+/// The executors of every bundle of the tests: each program bundle's programs, by its digest, beside the one view
+/// bundle's and the one reactor bundle's.
 struct Guests {
     programs: BTreeMap<Digest, &'static [&'static Declared]>,
-    view: &'static DeclaredView,
-    reactor: &'static DeclaredReactor,
 }
 
 /// The view bundle's guests.
@@ -183,59 +178,8 @@ impl Guests {
         let programs = [tools_bundle(), providers_bundle(), anthropic_bundle()]
             .into_iter()
             .map(|(blob, declared)| (reference(&blob).digest(), declared));
-        let [view] = VIEWS else {
-            panic!("the view bundle holds one view");
-        };
-        let [reactor] = REACTORS else {
-            panic!("the reactor bundle holds one reactor");
-        };
 
-        Self { programs: programs.collect(), view, reactor }
-    }
-}
-
-/// A run suspended: what it was started on, and each answer it was resumed with since.
-struct ProgramReplay {
-    declared: &'static Declared,
-    request: StartRequest,
-    answers: Vec<ResumeInput>,
-}
-
-impl ProgramReplay {
-    /// Replays the run, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ExecutionStep {
-        let mut run = Run::new();
-        let mut step = self.declared.start(&mut run, self.request.input_ref, &self.request.input_bytes);
-        for answer in &self.answers {
-            step = run.resume(answer.clone());
-        }
-
-        match step {
-            Step::Read(targets) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
-            Step::Effect(call) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
-            Step::Done { result, batch } => ExecutionStep::Done { result, batch },
-            Step::Fault(detail) => ExecutionStep::Fault { reason: FaultReason::Failed, detail },
-        }
-    }
-}
-
-impl Suspended for ProgramReplay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
-        self.answers.push(input);
-        self.step()
-    }
-}
-
-/// A program bundle's code: its programs.
-struct ProgramCode(&'static [&'static Declared]);
-
-impl CompiledProgramBundle for ProgramCode {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
-        let Some(&declared) = self.0.iter().find(|declared| declared.name() == request.name) else {
-            return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
-        };
-
-        ProgramReplay { declared, request, answers: Vec::new() }.step()
+        Self { programs: programs.collect() }
     }
 }
 
@@ -243,140 +187,19 @@ impl Executor for Guests {
     fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, Str> {
         let programs = self.programs.get(&bundle_digest).ok_or_else(|| text!("unknown program bundle"))?;
 
-        Ok(ProgramBundleCode::new(ProgramCode(programs)))
-    }
-}
-
-/// One call that changed a view.
-enum ViewCall {
-    Fold(Vec<Entry>),
-    Resume(ViewFoldResume),
-}
-
-/// A view as each call has left it, replayed through a fresh runner.
-struct ViewReplay {
-    declared: &'static DeclaredView,
-    calls: Vec<ViewCall>,
-}
-
-impl ViewReplay {
-    /// The view, as its calls so far left it.
-    fn rebuilt(&self) -> ViewRun {
-        let mut run = self.declared.open();
-        for call in &self.calls {
-            let _ = match call {
-                ViewCall::Fold(entries) => run.fold_batch(entries.clone()),
-                ViewCall::Resume(input) => run.resume(input.clone()),
-            };
-        }
-        run
-    }
-
-    /// The view's step on `call`, which it then keeps.
-    fn call(&mut self, call: ViewCall) -> LiveFold {
-        let mut run = self.rebuilt();
-        let step = match &call {
-            ViewCall::Fold(entries) => run.fold_batch(entries.clone()),
-            ViewCall::Resume(input) => run.resume(input.clone()),
-        };
-        self.calls.push(call);
-
-        match step {
-            ViewFoldStep::Read(targets) => LiveFold::Read(targets),
-            ViewFoldStep::ReadSchema(kind_id) => LiveFold::ReadSchema(kind_id),
-            ViewFoldStep::Done => LiveFold::Done,
-            ViewFoldStep::Fault { entry, detail } => LiveFold::Fault { reason: ViewFaultReason::Failed, entry, detail },
-        }
-    }
-}
-
-impl LiveView for ViewReplay {
-    fn fold_batch(&mut self, entries: Vec<Entry>, _: &dyn Cancels) -> LiveFold {
-        self.call(ViewCall::Fold(entries))
-    }
-
-    fn resume(&mut self, input: ViewFoldResume, _: &dyn Cancels) -> LiveFold {
-        self.call(ViewCall::Resume(input))
-    }
-
-    fn query(&mut self, query: &[u8], _: &dyn Cancels) -> LiveQuery {
-        LiveQuery::Reply(self.rebuilt().query(query))
-    }
-
-    fn snapshot(&mut self, _: &dyn Cancels) -> LiveSnapshot {
-        self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
-    }
-
-    fn restore(&mut self, bytes: &[u8], _: &dyn Cancels) -> Result<(), aethereal_bloomery_program::FaultError> {
-        self.rebuilt().restore(bytes)
-    }
-}
-
-/// The view bundle's code.
-struct ViewCode(&'static DeclaredView);
-
-impl CompiledViewBundle for ViewCode {
-    fn open(&self, name: ViewName, _: ViewLimits, _: &dyn Cancels) -> OpenedView {
-        if self.0.name() != name {
-            return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
-        }
-
-        OpenedView::Ready(ViewInstance::new(ViewReplay { declared: self.0, calls: Vec::new() }))
+        Ok(ProgramBundleCode::new(ReplayedPrograms(programs)))
     }
 }
 
 impl ViewExecutor for Guests {
     fn compile(&self, _: Digest, _: &[u8]) -> Result<ViewBundleCode, Str> {
-        Ok(ViewBundleCode::new(ViewCode(self.view)))
-    }
-}
-
-/// A suspended reaction: what it was started on, and each answer it was resumed with since.
-struct ReactionReplay {
-    declared: &'static DeclaredReactor,
-    entry: Entry,
-    answers: Vec<ReactorResume>,
-}
-
-impl ReactionReplay {
-    /// Replays the reaction, and answers with its step, suspending it again when it waits.
-    fn step(self) -> ReactorExecutionStep {
-        let mut run = ReactorRun::new();
-        let mut step = self.declared.start(&mut run, self.entry.clone());
-        for answer in &self.answers {
-            step = run.resume(answer.clone());
-        }
-
-        ReactorExecutionStep::of_guest(step, move || SuspendedReaction::new(self))
-    }
-}
-
-impl SuspendedReactor for ReactionReplay {
-    fn resume(mut self: Box<Self>, input: &ReactorResume, _: &dyn Cancels) -> ReactorExecutionStep {
-        self.answers.push(input.clone());
-        self.step()
-    }
-}
-
-/// The reactor bundle's code.
-struct ReactorCode(&'static DeclaredReactor);
-
-impl CompiledReactorBundle for ReactorCode {
-    fn start(&self, request: ReactorStart, _: ReactionLimits, _: &dyn Cancels) -> ReactorExecutionStep {
-        if self.0.name() != request.name {
-            return ReactorExecutionStep::Fault {
-                reason: ReactorFaultReason::UnknownReactor,
-                detail: text!("no such reactor"),
-            };
-        }
-
-        ReactionReplay { declared: self.0, entry: request.entry, answers: Vec::new() }.step()
+        Ok(ViewBundleCode::new(ReplayedViews(VIEWS)))
     }
 }
 
 impl ReactorExecutor for Guests {
     fn compile(&self, _: Digest, _: &[u8]) -> Result<ReactorBundleCode, Str> {
-        Ok(ReactorBundleCode::new(ReactorCode(self.reactor)))
+        Ok(ReactorBundleCode::new(ReplayedReactors(REACTORS)))
     }
 }
 
