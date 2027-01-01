@@ -3,7 +3,8 @@
 //! (ADR-0054).
 
 use super::{
-    CodeCompiled, CompilingModule, CompilingStart, Deferred, Library, Listing, Module, Reading, ReadingModule, Stage,
+    CodeCompiled, CompilingModule, CompilingStart, Deferred, Library, Listing, Module, PendingSync, Reading,
+    ReadingModule, Stage,
 };
 use crate::Defaulted;
 use aethereal_actor::{Answered, Bytes, CompiledCode, Fault, Handle, Level, Turn, path};
@@ -176,9 +177,15 @@ impl Library {
         }
         let making: BTreeSet<usize> = made.values().copied().collect();
         let group: Vec<Bytes> = making.into_iter().map(|at| modules[at].blob.clone()).collect();
-        let is_empty = group.is_empty();
-        if !is_empty && let Err(refused) = self.publish(&group, made.into_keys(), turn) {
-            return self.stop(turn, &format!("`Code` was not published: {refused:?}"), deferred);
+        if !group.is_empty() {
+            let (number, kinds) = match self.publish(&group, made.into_keys(), turn) {
+                Ok(published) => published,
+                Err(refused) => return self.stop(turn, &format!("`Code` was not published: {refused:?}"), deferred),
+            };
+            if self.hook.is_some() {
+                self.stage = Stage::Syncing { deferred };
+                return self.sync_with_hook(number, kinds, PendingSync::Start, turn);
+            }
         }
         self.stage = Stage::Open;
         self.enqueue_defaults(deferred, turn)
@@ -186,7 +193,7 @@ impl Library {
 
     /// Stops the program as it starts, for `why`, logged as the library's own: the defaults `deferred` held meanwhile
     /// are answered that it stopped.
-    fn stop(&mut self, turn: &mut Turn<'_, Self>, why: &str, deferred: Vec<Deferred>) -> Result<(), Fault> {
+    pub(super) fn stop(&mut self, turn: &mut Turn<'_, Self>, why: &str, deferred: Vec<Deferred>) -> Result<(), Fault> {
         turn.log(Level::Error, format_args!("{why}, so the program stops"));
         turn.quit();
         self.stage = Stage::Stopped;

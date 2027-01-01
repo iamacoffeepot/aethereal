@@ -2,7 +2,8 @@
 //! head (ADR-0054).
 
 use super::{
-    CodeCompiled, CompilingDefaults, CompilingModule, CompilingStart, Defaulting, Deferred, Library, Reading, Stage,
+    CodeCompiled, CompilingDefaults, CompilingModule, CompilingStart, Defaulting, Deferred, Library, PendingSync,
+    Reading, Stage,
 };
 use crate::{Defaulted, Defaults};
 use aethereal_actor::{Answered, Bytes, CompiledCode, Fault, Handle, Level, Reply, Turn};
@@ -21,10 +22,11 @@ impl Library {
         let deferred = match &mut self.stage {
             Stage::Listing(deferred)
             | Stage::Reading(Reading { deferred, .. })
-            | Stage::Compiling(CompilingStart { deferred, .. }) => deferred,
+            | Stage::Compiling(CompilingStart { deferred, .. })
+            | Stage::Syncing { deferred } => deferred,
             Stage::Stopped => return Ok(Reply::Now(Defaulted::Stopped)),
             Stage::Open => {
-                if let Defaulting::Compiling { queued, .. } = &mut self.defaulting {
+                if let Defaulting::Compiling { queued, .. } | Defaulting::Syncing { queued } = &mut self.defaulting {
                     let (held, later) = turn.hold();
                     queued.push(Deferred { held, modules });
                     return Ok(Reply::Later(later));
@@ -102,10 +104,21 @@ impl Library {
                     return Ok(());
                 };
                 let CompilingDefaults { held, modules, compiled, .. } = active;
-                let defaulted = self.finish_defaults(&modules, compiled, turn)?;
-                turn.answer(held, &defaulted)?;
-
-                return self.enqueue_defaults(queued, turn);
+                return match self.finish_defaults(&modules, compiled, turn)? {
+                    DefaultsOutcome::Immediate(defaulted) => {
+                        turn.answer(held, &defaulted)?;
+                        self.enqueue_defaults(queued, turn)
+                    }
+                    DefaultsOutcome::Published { number, kinds, published, kept } => {
+                        if self.hook.is_some() {
+                            self.defaulting = Defaulting::Syncing { queued };
+                            self.sync_with_hook(number, kinds, PendingSync::Defaults { held, published, kept }, turn)
+                        } else {
+                            turn.answer(held, &Defaulted::Taken { published, kept })?;
+                            self.enqueue_defaults(queued, turn)
+                        }
+                    }
+                };
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why}"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
@@ -129,13 +142,13 @@ impl Library {
         modules: &[Bytes],
         mut compiled: BTreeMap<u32, Handle<CompiledCode>>,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<Defaulted, Fault> {
+    ) -> Result<DefaultsOutcome, Fault> {
         let mut made: BTreeMap<KindName, usize> = BTreeMap::new();
         for (at, module) in modules.iter().enumerate() {
             let module_number = u32::try_from(at).unwrap_or(u32::MAX);
             let Some(handle) = compiled.remove(&module_number) else {
                 Self::discard_all(compiled, turn)?;
-                return Ok(Defaulted::Unfit { module: module_number });
+                return Ok(DefaultsOutcome::Immediate(Defaulted::Unfit { module: module_number }));
             };
             let kinds = match turn.commit_code(module, handle)? {
                 Ok(kinds) => kinds,
@@ -145,14 +158,14 @@ impl Library {
                         Level::Error,
                         format_args!("default {module_number} is no module this engine runs: {unfit}"),
                     );
-                    return Ok(Defaulted::Unfit { module: module_number });
+                    return Ok(DefaultsOutcome::Immediate(Defaulted::Unfit { module: module_number }));
                 }
             };
             for kind in kinds {
                 let is_twice = made.insert(kind.clone(), at).is_some();
                 if is_twice {
                     Self::discard_all(compiled, turn)?;
-                    return Ok(Defaulted::Twice { kind });
+                    return Ok(DefaultsOutcome::Immediate(Defaulted::Twice { kind }));
                 }
             }
         }
@@ -175,12 +188,25 @@ impl Library {
         }
         let published = u32::try_from(kinds.len()).unwrap_or(u32::MAX);
         let group: Vec<Bytes> = publishing.into_iter().map(|at| modules[at].clone()).collect();
-        let is_empty = group.is_empty();
-        if !is_empty && let Err(refused) = self.publish(&group, kinds, turn) {
-            turn.log(Level::Error, format_args!("the defaults were not published: {refused:?}"));
-            return Ok(Defaulted::Refused);
+        if group.is_empty() {
+            return Ok(DefaultsOutcome::Immediate(Defaulted::Taken { published: 0, kept: held }));
         }
+        let (number, published_kinds) = match self.publish(&group, kinds, turn) {
+            Ok(result) => result,
+            Err(refused) => {
+                turn.log(Level::Error, format_args!("the defaults were not published: {refused:?}"));
+                return Ok(DefaultsOutcome::Immediate(Defaulted::Refused));
+            }
+        };
 
-        Ok(Defaulted::Taken { published, kept: held })
+        Ok(DefaultsOutcome::Published { number, kinds: published_kinds, published, kept: held })
     }
+}
+
+/// Result of committing a compiled [`Defaults`] batch before answering the caller.
+enum DefaultsOutcome {
+    /// Answered immediately without waiting on [`PublishHook`](crate::PublishHook).
+    Immediate(Defaulted),
+    /// Non-empty group published; must synchronize with any registered [`PublishHook`](crate::PublishHook).
+    Published { number: u64, kinds: Vec<KindName>, published: u32, kept: u32 },
 }

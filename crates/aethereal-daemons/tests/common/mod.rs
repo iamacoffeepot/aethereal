@@ -11,9 +11,9 @@ use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_chassis_headless::{FileRoots, Headless};
 use aethereal_daemons::{
-    BatchResult, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonSpec, Daemons, DaemonsControl, DaemonsQuery,
-    DaemonsSettings, DaemonsTools, ListDaemons, RestartDaemon, RestartResult, StartBatch, StartDaemon, StartResult,
-    StopDaemon, StopMode, StopResult, SubscribeDaemons,
+    BatchResult, ConfigureDaemon, DaemonConfigured, DaemonEntry, DaemonEvent, DaemonId, DaemonList, DaemonPreset,
+    DaemonSpec, Daemons, DaemonsControl, DaemonsQuery, DaemonsSettings, DaemonsTools, ListDaemons, RestartDaemon,
+    RestartResult, StartBatch, StartDaemon, StartResult, StopDaemon, StopMode, StopResult, SubscribeDaemons,
 };
 use aethereal_data::{ActorPath, Bound, Budget, Json, KeyName, Kind, KindName, Plain, Str, from_bytes, to_bytes};
 use aethereal_files::Files;
@@ -200,8 +200,9 @@ pub struct Env {
 }
 
 impl Env {
-    /// Boots a fresh engine with the provided [`DaemonsSettings`] and publishes `SAMPLE_WASM` (`v1`).
-    pub fn with_settings(test_name: &str, settings: DaemonsSettings) -> Result<Self, Unheard> {
+    /// Boots a fresh engine with the provided [`DaemonsSettings`] without publishing any guest module yet, waiting
+    /// until `Library` finishes its initial `Code` scan (via an empty `Defaults` barrier).
+    pub fn boot(test_name: &str, settings: DaemonsSettings) -> Result<Self, Unheard> {
         let scratch = Scratch::new(test_name);
         let roots = FileRoots {
             assets: scratch.named("assets"),
@@ -231,12 +232,23 @@ impl Env {
         let control = ProtocolRef::<DaemonsControl>::found(control.seated());
 
         let mut env = Self { _scratch: scratch, harness, control };
+        // Synchronize until `Library` opens after its initial `Code` scan and `Daemons` has registered its hook.
+        let library = env.harness.root::<Library>();
+        let open = env.harness.ask(library, &Defaults { modules: Vec::new() })?;
+        assert!(matches!(env.harness.answer(open)?, Answered::Yes(Defaulted::Taken { published: 0, kept: 0 })));
+
+        Ok(env)
+    }
+
+    /// Boots a fresh engine with the provided [`DaemonsSettings`] and publishes `SAMPLE_WASM` (`v1`).
+    pub fn with_settings(test_name: &str, settings: DaemonsSettings) -> Result<Self, Unheard> {
+        let mut env = Self::boot(test_name, settings)?;
         env.publish_defaults(SAMPLE_WASM)?;
 
         Ok(env)
     }
 
-    /// Boots a fresh engine with fast test settings.
+    /// Boots a fresh engine with fast manual-control test settings (`autostart: false`) and `SAMPLE_WASM` published.
     pub fn new(test_name: &str) -> Result<Self, Unheard> {
         Self::with_settings(
             test_name,
@@ -245,18 +257,27 @@ impl Env {
                 max_backoff_nanos: 40_000_000,
                 crash_window_nanos: 2_000_000_000,
                 most_crashes_in_window: 3,
+                autostart: false,
+                presets: Default::default(),
             },
         )
     }
 
-    /// Publishes initial `wasm` via `Library::Defaults`, which queues until `Library` finishes its initial `Code`
-    /// directory scan and answers `Defaulted::Taken` with zero polling.
-    fn publish_defaults(&mut self, wasm: &[u8]) -> Result<(), Unheard> {
+    /// Publishes initial `wasm` via `Library::Defaults` and returns the raw [`Defaulted`] answer.
+    pub fn publish_defaults_raw(&mut self, wasm: &[u8]) -> Result<Defaulted, Unheard> {
         let library = self.harness.root::<Library>();
         let blob: Bytes = self.harness.put(wasm.to_vec())?;
         let asked = self.harness.ask(library, &Defaults { modules: vec![blob] })?;
         match self.harness.answer(asked)? {
-            Answered::Yes(Defaulted::Taken { .. }) => {
+            Answered::Yes(defaulted) => Ok(defaulted),
+            Answered::No(why) => panic!("Defaults unanswered: {why:?}"),
+        }
+    }
+
+    /// Publishes initial `wasm` via `Library::Defaults` and asserts `Defaulted::Taken`.
+    pub fn publish_defaults(&mut self, wasm: &[u8]) -> Result<(), Unheard> {
+        match self.publish_defaults_raw(wasm)? {
+            Defaulted::Taken { .. } => {
                 self.harness.step();
                 Ok(())
             }
@@ -264,17 +285,34 @@ impl Env {
         }
     }
 
-    /// Publishes one compiled WASM module through `Library::PublishBytes` and settles the step.
-    pub fn publish_bytes(&mut self, wasm: &[u8]) -> Result<(), Unheard> {
+    /// Publishes one compiled WASM module through `Library::PublishBytes` and returns the raw [`BytesPublished`].
+    pub fn publish_bytes_raw(&mut self, wasm: &[u8]) -> Result<BytesPublished, Unheard> {
         let library = self.harness.root::<Library>();
         let blob: Bytes = self.harness.put(wasm.to_vec())?;
         let asked = self.harness.ask(library, &PublishBytes { modules: vec![blob] })?;
         match self.harness.answer(asked)? {
-            Answered::Yes(BytesPublished::Published { .. }) => {
+            Answered::Yes(published) => Ok(published),
+            Answered::No(why) => panic!("PublishBytes unanswered: {why:?}"),
+        }
+    }
+
+    /// Publishes one compiled WASM module through `Library::PublishBytes` and settles the step.
+    pub fn publish_bytes(&mut self, wasm: &[u8]) -> Result<(), Unheard> {
+        match self.publish_bytes_raw(wasm)? {
+            BytesPublished::Published { .. } => {
                 self.harness.step();
                 Ok(())
             }
             other => panic!("expected BytesPublished::Published, got {other:?}"),
+        }
+    }
+
+    /// Registers or updates a [`DaemonPreset`] via `DaemonsControl::ConfigureDaemon`.
+    pub fn configure_daemon(&mut self, kind: KindName, preset: DaemonPreset) -> Result<DaemonConfigured, Unheard> {
+        let asked = self.harness.ask(self.control, &ConfigureDaemon { kind, preset })?;
+        match self.harness.answer(asked)? {
+            Answered::Yes(configured) => Ok(configured),
+            Answered::No(why) => panic!("ConfigureDaemon unanswered: {why:?}"),
         }
     }
 

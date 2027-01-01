@@ -62,16 +62,28 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
   - `stop_grace_nanos: u64` (defaults to `DEFAULT_STOP_GRACE_NANOS`, e.g., `5_000_000_000`)
 - Storing `config` as `Option<Json>` lets `Daemons` replay it cleanly on respawn even after the daemon hot-upgrades its `Config` struct (`v1 → v2`), avoiding `OutdatedLayout` on stale `Plain` bytes.
 
-### 3. Startup Ordering (`Start` and `StartBatch`)
+### 3. Publish Barrier, Engine Presets, and Startup Ordering (`SyncPublish`, `Start`, `StartBatch`)
 
-`Daemons` inspects `Declared::depends()` directly from `Table`'s folded `Library` heads view (`turn.head(&kind)`) with zero mail round-trips to `Library`:
+`Daemons` declares `depends(Library)` (listed after `Library` in `Program`) and inspects `Declared::depends()` directly from `Table`'s folded `Library` heads view (`turn.head(&kind)`).
 
-- **`Start(DaemonSpec)` (strict, zero hidden magic):**
-  - Rejects if the kind is unpublished, does not declare `parent = Daemons`, does not opt into ADR-0076 `replaceable` (`Declared::is_replaceable()`), does not speak `Supervised`, or already runs under that `(kind, key)`.
-  - If any singleton `parent = Daemons` dependency in `Declared::depends()` is not currently live, refuses with `StartRefused::MissingDependency(KindName)` rather than silently guessing config for an unrequested daemon.
+- **Tight `Library` ↔ `Daemons` publish barrier (`PublishHook` / `SyncPublish`):**
+  - `aethereal-library` defines a narrow barrier protocol `PublishHook` (`SyncPublish { number, kinds }` → `PublishSynced::{Ready, Failed { kind, why }}`) and `RegisterPublishHook { hook: ProtocolRef<PublishHook> }` on `Library` (avoiding any circular dependency from `aethereal-library` to `aethereal-daemons`). `Library` watches the registered hook and clears it if the hook actor ends.
+  - Programs without `Daemons` register no hook and pay zero barrier overhead.
+  - When `Daemons` begins, it registers its private `Controller` as `Library`'s `PublishHook` (keeping ambient `path::<Daemons>(())` strictly read-only `DaemonsQuery`). If `Library` already published code before registration arrived, `Library` immediately sends a catch-up `SyncPublish`.
+  - Whenever `Library` publishes a non-empty group (`Code` startup scan, `Defaults`, `PublishModules`, or `PublishBytes`), it commits the publish via `turn.publish(...)` so heads fold into `Table`, holds the publish caller's reply, and asks the registered `PublishHook` with `SyncPublish { number, kinds }`.
+  - With `DaemonsSettings::autostart` enabled (the default), `Daemons` selects every eligible published singleton daemon (`parent = Daemons`, `replaceable`, `key = ()`, speaking `Supervised`) that is neither already tracked nor administratively stopped, expands any missing transitive singleton daemon dependencies, validates presets and acyclicity upfront, spawns wave-by-wave across steps using each kind's `DaemonPreset` (or default `{}`), and runs a post-final-wave confirmation step to verify every spawned daemon is live and folded in `Table`.
+  - **Fail-closed publish semantics:** If any daemon fails validation, traps in `begin()`, or exits during startup, `Daemons` rolls back every partial daemon started in that `SyncPublish` batch in reverse wave order (`StopMode::Force`) and answers `PublishSynced::Failed { kind, why }`. `Library` logs the error and refuses the held caller (`Refused` / `Stopped` on initial `Code`), never answering `Published` or `Taken`. Only on `PublishSynced::Ready` does `Library` answer `Published` / `Taken` — guaranteeing callers can immediately spawn or message depended-on singleton daemons on the very next turn with zero race and without weakening `Seat::reaching()`.
+  - `Daemons` also emits `DaemonEvent::PublishSynced { number }` to `DaemonsQuery` subscribers once publish `number` settles.
+  - Explicitly stopping a singleton daemon via `DaemonsControl::Stop` marks it administratively stopped so subsequent publishes do not resurrect it; explicit `Start` / `StartBatch` clears that mark.
+- **Engine config presets (`DaemonPreset`, `DaemonsSettings`, `ConfigureDaemon`):**
+  - `DaemonPreset` bundles `config: Option<Json>`, `restart: RestartPolicy`, `on_dependency_restart: DependencyRestart`, and `stop_grace_nanos: u64`.
+  - Hosts configure initial presets and `autostart: bool` via `DaemonsSettings` (`presets: BTreeMap<KindName, DaemonPreset>`), and privileged controllers can register or update presets dynamically at runtime via `DaemonsControl::ConfigureDaemon { kind, preset }` → `DaemonConfigured`.
+- **`Start(DaemonSpec)` (with recursive transitive singleton dependency startup):**
+  - Rejects upfront if the kind is unpublished, does not declare `parent = Daemons`, does not opt into ADR-0076 `replaceable` (`Declared::is_replaceable()`), does not speak `Supervised`, or already runs under that `(kind, key)`.
+  - If declared singleton `parent = Daemons` dependencies are not currently live, walks `Declared::depends()` transitively. When every missing dependency is an eligible published replaceable `Supervised` singleton daemon (and acyclic), starts the missing dependencies in earlier topological waves using their configured `DaemonPreset` (or default `{}`), then starts `spec.kind` in the final wave. Refuses upfront with `StartRefused::MissingDependency(KindName)` if any dependency is unpublished, ineligible, or unavailable, and `StartRefused::Cycle(Vec<KindName>)` on cycles.
 - **`StartBatch(Vec<DaemonSpec>)` (topological wave startup):**
   - Builds the dependency DAG across singleton `parent = Daemons` edges (plus any explicit ordering edges for instanced daemons).
-  - Rejects cycles (`StartRefused::Cycle`) and missing external dependencies upfront before spawning anything.
+  - Rejects cycles (`BatchRefused::Cycle`) and missing external dependencies upfront before spawning anything.
   - Spawns wave-by-wave across steps: wave 0 starts daemons whose dependencies are already live, waits one step for `Table` to fold them in (also catching any immediate `begin()` trap before dependents spawn), then starts wave 1, and so on. Answers `Reply::Later` once all waves are live (or reports the failing wave).
 
 ### 4. Supervision, Restart Policies, and Crash-Loop Protection
@@ -113,7 +125,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
   - Extend `aethereal-tools` with **`ReplaceOffer`** (atomic same-worker replacement of tool sheets for a `worker: ProtocolRef<Tooling>`) so hot-upgraded daemons can add, edit, or withdraw tools after `take_over` with zero flicker.
 - **Control vs. query authority (capability-gated, zero ACL tables):**
   - **`DaemonsQuery`** (`List`, `Subscribe`) is readable at ambient `path_as::<Daemons, DaemonsQuery>(())` by any actor declaring `depends(Daemons as DaemonsQuery)`.
-  - **`DaemonsControl`** (`Start`, `StartBatch`, `Stop`, `Restart`) is capability-gated: `Daemons::bootstrap` returns `Provides = (ProtocolRef<DaemonsControl>,)` (or serves control through a dedicated host-held child controller), so only roots/hosts that explicitly receive `ProtocolRef<DaemonsControl>` (e.g., `Boot`, `ViewerBridge`, `DaemonsTools`) can start, stop, or force-terminate daemons. Arbitrary guest stages cannot kill shared daemons.
+  - **`DaemonsControl`** (`Start`, `StartBatch`, `Stop`, `Restart`, `ConfigureDaemon`) is capability-gated: `Daemons::bootstrap` returns `Provides = (ProtocolRef<DaemonsControl>,)` (or serves control through a dedicated host-held child controller), so only roots/hosts that explicitly receive `ProtocolRef<DaemonsControl>` (e.g., `Boot`, `ViewerBridge`, `DaemonsTools`) can start, stop, or force-terminate daemons. Arbitrary guest stages cannot kill shared daemons.
 - **Management tools (`DaemonsTools`, mirroring `ScreensTools`):**
   - Opt-in companion worker offering `list_daemons`, `start_daemon`, `stop_daemon`, and `restart_daemon` using the host's `ProtocolRef<DaemonsControl>`.
 
@@ -139,6 +151,7 @@ To spawn heterogeneous daemons without forcing a single config or key type acros
 
 - **Allowing dynamic `Top` roots after engine boot:** Violates ADR-0008 / ADR-0029 ("a running engine gains no root"), conflates trapping user-space WASM with fatal kernel roots, and complicates `RootList` compile-time ordering.
 - **Hardcoding domain daemons (e.g., Ichor `Baker` / rendering host) as native roots in `main.rs`:** Couples the host OS binary to domain crates at compile time and breaks dynamic installation and hot-reloading.
-- **Hidden lazy auto-spawning on `depends(...)` miss:** Obscures ownership, config provenance, supervision, and shutdown lifecycle ("black magic").
+- **Loose async `LibraryPublished` pub-sub without a publish barrier:** Creates a race where `Library::Publish` answers `Published` before `Daemons` has started and folded newly published daemons into `Table` (causing immediate `Seat::reaching()` `Refused::Missing` failures) and silently succeeds even when a required daemon traps in `begin()`. A tight `PublishHook` barrier preserves strict `Seat::reaching()` while making publish fail-closed.
+- **Hidden lazy auto-spawning inside `Seat::reaching()`:** Obscures ownership, supervision, and shutdown lifecycle inside the kernel actor table rather than keeping daemon startup explicit in `Daemons`.
 - **Proxying daemon tools through `Daemons`:** Adds call-path indirection without preventing a daemon with `depends(Tools)` from calling `Tools` directly; tool-registration policy belongs in `Tools`.
 - **Silent force-kill on `StopMode::Unused` / `Cascade` timeout:** Risks data loss if a daemon is legitimately flushing state; restricting `terminate_child` to explicit `StopMode::Force` preserves safety while guaranteeing evictability.

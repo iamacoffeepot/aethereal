@@ -20,21 +20,22 @@ mod bootstrap;
 mod protocol;
 mod root;
 mod spec;
+mod state;
 #[cfg(feature = "host")]
 mod supervisor;
 #[cfg(feature = "host")]
 mod tools;
 
 pub use protocol::{
-    BatchRefused, BatchResult, DaemonEvent, DaemonList, DaemonRestarted, DaemonStarted, DaemonStopped, DaemonsControl,
-    DaemonsQuery, ListDaemons, RestartDaemon, RestartDaemonInput, RestartRefused, RestartResult, StartBatch,
-    StartDaemon, StartDaemonInput, StartRefused, StartResult, Stop, StopDaemon, StopDaemonInput, StopRefused,
-    StopResult, SubscribeDaemons, Supervised, acknowledge_stop,
+    BatchRefused, BatchResult, ConfigureDaemon, DaemonConfigured, DaemonEvent, DaemonList, DaemonRestarted,
+    DaemonStarted, DaemonStopped, DaemonsControl, DaemonsQuery, ListDaemons, RestartDaemon, RestartDaemonInput,
+    RestartRefused, RestartResult, StartBatch, StartDaemon, StartDaemonInput, StartRefused, StartResult, Stop,
+    StopDaemon, StopDaemonInput, StopRefused, StopResult, SubscribeDaemons, Supervised, acknowledge_stop,
 };
 pub use root::Daemons;
 pub use spec::{
-    CodeStatus, DEFAULT_STOP_GRACE_NANOS, DaemonEntry, DaemonId, DaemonSpec, DaemonState, DaemonsSettings,
-    DependencyRestart, HolderSummary, RestartPolicy, StopMode,
+    CodeStatus, DEFAULT_STOP_GRACE_NANOS, DaemonEntry, DaemonId, DaemonPreset, DaemonSpec, DaemonState,
+    DaemonsSettings, DependencyRestart, HolderSummary, RestartPolicy, StopMode,
 };
 #[cfg(feature = "host")]
 pub use tools::{DaemonsTools, DaemonsToolsConfig, DaemonsToolsOffering};

@@ -11,7 +11,7 @@ default = ["host"]
 # The `Daemons` supervisor actor, its bootstrap on any host, and the `DaemonsTools` worker. Without it the crate
 # exposes only `no_std` protocol, spec, and marker types so WASM guests can declare `parent = Daemons` and
 # `depends(Daemons as DaemonsQuery)` without linking host runtime code (ADR-0001, ADR-0006, ADR-0075).
-host = ["dep:aethereal-substrate", "aethereal-tools/host"]
+host = ["dep:aethereal-library", "dep:aethereal-substrate", "aethereal-tools/host"]
 # Compiles the sample WASM daemon guest crate (v1 and v2) for native integration tests.
 test-guest = []
 
@@ -21,6 +21,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data", features = ["json"] }
+aethereal-library = { path = "../aethereal-library", optional = true }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tools = { path = "../aethereal-tools", default-features = false }
 

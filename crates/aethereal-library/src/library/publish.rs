@@ -3,7 +3,9 @@
 //! every kind its modules make (ADR-0054). Both asks share every step after the read, and differ only in how a module
 //! is named and how what became of the group is answered.
 
-use super::{Answering, CodeCompiled, CompilingModule, Library, PublishPhase, Publishing, ReadingModule, Stage};
+use super::{
+    Answering, CodeCompiled, CompilingModule, Library, PendingSync, PublishPhase, Publishing, ReadingModule, Stage,
+};
 use crate::{BytesPublished, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishModules, Unloaded};
 use aethereal_actor::{Answered, Bytes, CompiledCode, Dependent, Fault, Handle, Level, Refused, Reply, Turn, path};
 use aethereal_data::{EncodeError, KindName, to_bytes};
@@ -14,7 +16,7 @@ use std::mem;
 /// What became of a group the library compiled, before it is answered as it was asked.
 enum Grouped {
     /// Published under `publish`: `made` is what each module makes, written as the ask answers it, in a blob.
-    Published { publish: u64, modules: Vec<Bytes>, made: Bytes },
+    Published { publish: u64, modules: Vec<Bytes>, made: Bytes, kinds: Vec<KindName> },
     /// The module at `place` is no module this engine runs.
     Unfit { place: u32 },
     /// The module at `place` makes no actor type.
@@ -181,6 +183,16 @@ impl Library {
                     return Ok(());
                 };
                 let grouped = self.publish_group(&answering, modules, compiled, turn)?;
+                if let Grouped::Published { publish, modules, made, kinds } = grouped {
+                    if self.hook.is_some() {
+                        let pending = match answering {
+                            Answering::Paths { held, .. } => PendingSync::Modules { held, publish, modules, made },
+                            Answering::Bytes { held } => PendingSync::Bytes { held, publish, made },
+                        };
+                        return self.sync_with_hook(publish, kinds, pending, turn);
+                    }
+                    return Self::answer_group(answering, Grouped::Published { publish, modules, made, kinds }, turn);
+                }
                 return Self::answer_group(answering, grouped, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why}"),
@@ -242,7 +254,7 @@ impl Library {
             return Ok(Grouped::Refused);
         };
         let refused = match self.publish(&modules, made.into_iter().flatten(), turn) {
-            Ok(publish) => return Ok(Grouped::Published { publish, modules, made: made_bytes }),
+            Ok((publish, kinds)) => return Ok(Grouped::Published { publish, modules, made: made_bytes, kinds }),
             Err(refused) => refused,
         };
         turn.log(Level::Error, format_args!("{} were not published: {refused:?}", answering.group()));
@@ -283,7 +295,7 @@ impl Library {
                     Some(ModulesPublished::Unloaded { path, why })
                 };
                 let published = match grouped {
-                    Grouped::Published { publish, modules, made } => {
+                    Grouped::Published { publish, modules, made, .. } => {
                         Some(ModulesPublished::Published { publish, modules, made })
                     }
                     Grouped::Unfit { place } => unloaded(place, Unloaded::Unfit),

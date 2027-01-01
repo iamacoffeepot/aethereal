@@ -1,15 +1,17 @@
-//! Private child actor serving [`DaemonsControl`] on behalf of [`Daemons`](super::Daemons) (ADR-0075).
+//! Private child actor serving [`DaemonsControl`] and `Library`'s [`PublishHook`](aethereal_library::PublishHook) on
+//! behalf of [`Daemons`](crate::Daemons) (ADR-0075).
 //!
 //! Because `Controller` is crate-private and never exported, ambient paths cannot name it: only actors explicitly
-//! handed its `ProtocolRef<DaemonsControl>` from `Daemons::bootstrap`'s `Provides` can start, stop, or restart
-//! daemons.
+//! handed its `ProtocolRef<DaemonsControl>` from `Daemons::bootstrap`'s `Provides` can control daemons, and only
+//! `Library` (handed `ProtocolRef<PublishHook>` by `Daemons::begin`) can invoke the publish barrier.
 
 use crate::{
-    BatchResult, DaemonSpec, Daemons, RestartDaemon, RestartRefused, RestartResult, StartBatch, StartDaemon,
-    StartRefused, StartResult, StopDaemon, StopRefused, StopResult,
+    BatchResult, ConfigureDaemon, DaemonConfigured, DaemonSpec, Daemons, RestartDaemon, RestartRefused, RestartResult,
+    StartBatch, StartDaemon, StartRefused, StartResult, StopDaemon, StopRefused, StopResult,
 };
 use aethereal_actor::{Answered, Fault, Held, Later, Turn, actor};
-use aethereal_data::{Bound, Plain, text};
+use aethereal_data::{Bound, Kind, Plain, text};
+use aethereal_library::{PublishSynced, SyncPublish};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -32,6 +34,16 @@ pub struct ControlStop(pub StopDaemon);
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.daemons.internal.restart")]
 pub struct ControlRestart(pub RestartDaemon);
+
+/// Internal request forwarding [`ConfigureDaemon`] from [`Controller`] to its parent [`Daemons`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.internal.configure")]
+pub struct ControlConfigure(pub ConfigureDaemon);
+
+/// Internal request forwarding `Library`'s [`SyncPublish`] barrier from [`Controller`] to its parent [`Daemons`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.internal.sync_publish")]
+pub struct ControlSyncPublish(pub SyncPublish);
 
 /// Context correlating a forwarded [`StartDaemon`] answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -61,12 +73,26 @@ pub struct ForwardRestart {
     serial: u64,
 }
 
+/// Context correlating a forwarded [`ConfigureDaemon`] answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.internal.configure_ctx")]
+pub struct ForwardConfigure {
+    serial: u64,
+}
+
+/// Context correlating a forwarded [`SyncPublish`] answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.daemons.internal.sync_publish_ctx")]
+pub struct ForwardSyncPublish {
+    serial: u64,
+}
+
 /// Configuration for [`Controller`]: empty unit kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.daemons.controller_config")]
 pub struct ControllerConfig;
 
-/// Capability-gated control endpoint spawned privately beneath [`Daemons`].
+/// Capability-gated control and publish-barrier endpoint spawned privately beneath [`Daemons`].
 #[derive(Bound)]
 #[kind(name = "aether.daemons.controller")]
 pub struct Controller {
@@ -74,6 +100,8 @@ pub struct Controller {
     batches: BTreeMap<u64, Held<BatchResult>>,
     stops: BTreeMap<u64, Held<StopResult>>,
     restarts: BTreeMap<u64, Held<RestartResult>>,
+    configures: BTreeMap<u64, Held<DaemonConfigured>>,
+    syncs: BTreeMap<u64, Held<PublishSynced>>,
     next: u64,
 }
 
@@ -85,6 +113,8 @@ impl Controller {
             batches: BTreeMap::new(),
             stops: BTreeMap::new(),
             restarts: BTreeMap::new(),
+            configures: BTreeMap::new(),
+            syncs: BTreeMap::new(),
             next: 0,
         })
     }
@@ -133,6 +163,30 @@ impl Controller {
         Ok(later)
     }
 
+    #[request]
+    fn configure_daemon(
+        &mut self,
+        request: ConfigureDaemon,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<DaemonConfigured>, Fault> {
+        let (held, later) = turn.hold();
+        let serial = self.take_serial();
+        self.configures.insert(serial, held);
+        turn.to(turn.parent()).ask(&ControlConfigure(request), &ForwardConfigure { serial })?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn sync_publish(&mut self, request: SyncPublish, turn: &mut Turn<'_, Self>) -> Result<Later<PublishSynced>, Fault> {
+        let (held, later) = turn.hold();
+        let serial = self.take_serial();
+        self.syncs.insert(serial, held);
+        turn.to(turn.parent()).ask(&ControlSyncPublish(request), &ForwardSyncPublish { serial })?;
+
+        Ok(later)
+    }
+
     #[answer]
     fn start_answered(
         &mut self,
@@ -165,7 +219,7 @@ impl Controller {
         let reply = match answered {
             Answered::Yes(result) => result,
             Answered::No(why) => BatchResult::Refused(crate::BatchRefused::SpecRefused {
-                daemon: crate::DaemonId::singleton(<Daemons as aethereal_data::Kind>::NAME),
+                daemon: crate::DaemonId::singleton(Daemons::NAME),
                 reason: StartRefused::SpawnRefused(text!("daemons root unavailable: {why:?}")),
             }),
         };
@@ -185,9 +239,7 @@ impl Controller {
         };
         let reply = match answered {
             Answered::Yes(result) => result,
-            Answered::No(_) => StopResult::Refused(StopRefused::NotRunning(crate::DaemonId::singleton(
-                <Daemons as aethereal_data::Kind>::NAME,
-            ))),
+            Answered::No(_) => StopResult::Refused(StopRefused::NotRunning(crate::DaemonId::singleton(Daemons::NAME))),
         };
         turn.answer(held, &reply)?;
 
@@ -208,6 +260,42 @@ impl Controller {
             Answered::No(why) => RestartResult::Refused(RestartRefused::RespawnFailed(StartRefused::SpawnRefused(
                 text!("daemons root unavailable: {why:?}"),
             ))),
+        };
+        turn.answer(held, &reply)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn configure_answered(
+        &mut self,
+        (answered, ForwardConfigure { serial }): (Answered<DaemonConfigured>, ForwardConfigure),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.configures.remove(&serial) else {
+            return Ok(());
+        };
+        if let Answered::Yes(result) = answered {
+            turn.answer(held, &result)?;
+        }
+
+        Ok(())
+    }
+
+    #[answer]
+    fn sync_publish_answered(
+        &mut self,
+        (answered, ForwardSyncPublish { serial }): (Answered<PublishSynced>, ForwardSyncPublish),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.syncs.remove(&serial) else {
+            return Ok(());
+        };
+        let reply = match answered {
+            Answered::Yes(result) => result,
+            Answered::No(why) => {
+                PublishSynced::Failed { kind: Daemons::NAME, why: text!("daemons root unavailable: {why:?}") }
+            }
         };
         turn.answer(held, &reply)?;
 
