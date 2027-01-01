@@ -1945,6 +1945,7 @@ pub mod booting {
                     thought_level: AgentThoughtLevel::Medium,
                 },
                 initial_prompt: None,
+                initial_media: Vec::new(),
                 system_prompt: Str::empty(),
             },
             Cause::Seed,

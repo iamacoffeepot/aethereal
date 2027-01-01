@@ -628,7 +628,7 @@ impl DeskReactor {
         };
         if let Some(prompt) = created.initial_prompt {
             let content = enrich_agent_prompt(prompt, &[], workspace_tree, env).await;
-            env.emit(&UserPrompted { session: created.session, content, attachments: alloc::vec::Vec::new() })?;
+            env.emit(&UserPrompted { session: created.session, content, attachments: created.initial_media })?;
         }
         Ok(())
     }

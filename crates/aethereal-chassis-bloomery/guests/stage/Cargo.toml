@@ -14,6 +14,7 @@ host = ["dep:aethereal-substrate"]
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
 aethereal-bloomery-agent = { path = "../../../aethereal-bloomery-agent" }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
 aethereal-bloomery-derive = { path = "../../../aethereal-bloomery-derive" }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["git"] }

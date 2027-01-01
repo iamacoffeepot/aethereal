@@ -487,6 +487,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
             title: text!("Main"),
             config: agent_config.clone(),
             initial_prompt: None,
+            initial_media: Vec::new(),
             system_prompt: Str::empty(),
         },
         &[],

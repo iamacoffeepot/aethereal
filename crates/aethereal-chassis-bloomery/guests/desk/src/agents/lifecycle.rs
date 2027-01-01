@@ -10,7 +10,7 @@ use crate::{ChatRole, Desk};
 use aethereal_actor::{Fault, Tick, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use aethereal_bloomery_desk_ui::thread::Thread;
-use aethereal_bloomery_llm::{SessionId, SessionQuery, SessionView};
+use aethereal_bloomery_llm::{MediaRef, SessionId, SessionQuery, SessionView};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBus, StageBusCommand, StageColonyAction,
@@ -436,6 +436,7 @@ impl Desk {
         draft_id: u64,
         title_prompt: &Str,
         outbound_prompt: &Str,
+        initial_media: Vec<MediaRef>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() else {
@@ -484,6 +485,7 @@ impl Desk {
             model: draft.model.to_wire(),
             thought_level,
             initial_prompt: Some(outbound_prompt.clone()),
+            initial_media,
             system_prompt,
         };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;

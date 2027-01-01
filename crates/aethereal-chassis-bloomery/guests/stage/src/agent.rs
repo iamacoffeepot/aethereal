@@ -2,6 +2,7 @@
 //! `QueueBridge`, and `Desk`.
 
 use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId};
+use aethereal_bloomery_llm::MediaRef;
 use aethereal_data::{Plain, Str, text};
 
 /// Role of one projected Bloomery agent.
@@ -127,6 +128,8 @@ pub enum StageAgentAction {
         model: Str,
         thought_level: StageThoughtLevel,
         initial_prompt: Option<Str>,
+        /// Staged media attachments (viewport screenshots, step-recording frames) traveling with `initial_prompt`.
+        initial_media: Vec<MediaRef>,
         /// Archetype / `#[agent(prompt = "...")]` system prompt for this agent (never derived from project folder).
         system_prompt: Str,
     },
@@ -155,6 +158,7 @@ pub enum StageAgentAction {
     Prompt {
         agent_id: AgentId,
         content: Str,
+        media: Vec<MediaRef>,
         sources: Vec<aethereal_ui::SourceLocation>,
     },
     OpenGeneration {

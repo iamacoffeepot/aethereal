@@ -437,6 +437,7 @@ dependencies = [
  "aethereal-bloomery-agent",
  "aethereal-bloomery-derive",
  "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-tree",
  "aethereal-daemons",

@@ -3310,6 +3310,260 @@ fn draft_first_send_forwards_xray_pins_before_clearing_markup() -> Result<(), Un
 }
 
 #[test]
+fn draft_first_send_captures_viewport_png_and_recording_media_into_agent_created() -> Result<(), Unheard> {
+    // Catches `ActiveAgent::Draft` returning early before `submit_or_capture` and dropping both captured viewport
+    // markup PNGs and step-recording frames instead of forwarding them into `AgentCreated.initial_media`.
+    use crate::tests::program_with_queue_bridge;
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{ArtifactRead, Blob, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
+    use aethereal_bloomery_llm::MediaType;
+    use aethereal_bloomery_program::decode;
+    use aethereal_bloomery_stage::{ProjectId, StageBus, StageBusCommand, StageId};
+    use aethereal_bloomery_views::AgentCreated;
+    use aethereal_data::{Budget, Kind as _, from_bytes};
+    use aethereal_render::Capture;
+    use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tooling, Tools};
+
+    let mut harness = program_with_queue_bridge()?;
+    let tools = harness.root::<Tools>();
+    let worker = harness.protocol::<Tooling>();
+    let offering = harness.ask(tools, &Offer { tools: vec![ToolSheet::of_spec::<Capture>()], worker })?;
+    assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
+    run(&mut harness, 3);
+
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let journal = harness.root::<Journal>();
+    harness.tell(bus, &StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
+    run(&mut harness, 3);
+
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(ProjectId::new(1))))?;
+    run(&mut harness, 3);
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentNewBtn).path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.active_agent.is_draft(), "clicking + opens Draft mode on project-1");
+
+    // Capture one step-recording frame via the live Record toggle.
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
+    run(&mut harness, 1);
+    let rec_asked = harness.asked::<Call>()?;
+    let rec_png = b"\x89PNG\r\n\x1a\ndraft-recording-frame".to_vec();
+    let rec_blob = harness.put(rec_png.clone())?;
+    harness.reply(rec_asked, &Called::Image { png: rec_blob, text: text!("frame 1280x720") })?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.collect_recording_media().len(), 1, "recorded frame PNG staged on Desk");
+
+    // Drop a pin on the viewport and submit on the Draft tab.
+    click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
+    run(&mut harness, 1);
+    let canvas_path = DeskNode::MarkupCanvas.path();
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    click_at(&mut harness, entry, 310.0, 290.0)?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1, "one viewport pin placed on Draft");
+
+    type_text(&mut harness, "Brighten this button")?;
+    enter(&mut harness)?;
+    run(&mut harness, 1);
+
+    // Pin must stay visible on screen while capture_frame is in flight so the captured PNG shows it.
+    let capture_asked = harness.asked::<Call>()?;
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1, "pins stay visible while Draft capture is in flight");
+
+    let markup_png = b"\x89PNG\r\n\x1a\ndraft-markup-frame".to_vec();
+    let markup_blob = harness.put(markup_png.clone())?;
+    harness.reply(capture_asked, &Called::Image { png: markup_blob, text: text!("frame 1280x720") })?;
+    run(&mut harness, 6);
+
+    assert!(harness.state(desk)?.picked_pins().is_empty(), "markup cleared once Draft capture finishes");
+
+    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
+    run(&mut harness, 2);
+    let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
+        panic!("Journal answers ReadEntries");
+    };
+    let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+    let entries = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?;
+    let created = entries
+        .iter()
+        .filter(|entry| entry.kind_key == AgentCreated::KEY)
+        .find_map(|entry| from_bytes::<AgentCreated>(&entry.payload, &mut Budget::new(1 << 16)).ok())
+        .expect("Draft first send must persist AgentCreated");
+
+    let prompt = created.initial_prompt.expect("Draft AgentCreated must carry initial_prompt");
+    assert!(prompt.as_str().contains("[Viewport markup]") && prompt.as_str().contains("Brighten this button"));
+    assert_eq!(
+        created.initial_media.len(),
+        2,
+        "Draft AgentCreated must carry both step-recording and viewport PNG attachments"
+    );
+    assert!(created.initial_media.iter().all(|m| m.media_type == MediaType::ImagePng));
+
+    let mut stored_payloads = Vec::new();
+    for media in &created.initial_media {
+        let read_art = harness.ask(journal, &ReadArtifact { digest: media.data.digest() })?;
+        run(&mut harness, 2);
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(read_art)? else {
+            panic!("Journal must hold staged Draft media blob");
+        };
+        let blob_bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        let Blob(raw) = decode::<Blob>(&blob_bytes)?;
+        stored_payloads.push(raw);
+    }
+    assert_eq!(stored_payloads, vec![rec_png, markup_png]);
+    Ok(())
+}
+
+#[test]
+fn active_agent_prompt_and_queued_message_capture_viewport_png_and_recording_media() -> Result<(), Unheard> {
+    // Catches `ActiveAgent::Agent` prompts and queued follow-up messages dropping viewport screenshots and
+    // step-recording media instead of forwarding them through `StageAgentAction::Prompt` into `AgentPrompted`.
+    use crate::tests::program_with_queue_bridge;
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{ArtifactRead, Blob, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
+    use aethereal_bloomery_llm::MediaType;
+    use aethereal_bloomery_program::decode;
+    use aethereal_bloomery_stage::{
+        ProjectId, StageAgentAction, StageAgentScope, StageBus, StageBusCommand, StageId, StageThoughtLevel,
+    };
+    use aethereal_bloomery_views::AgentPrompted;
+    use aethereal_data::{Budget, Kind as _, from_bytes};
+    use aethereal_render::Capture;
+    use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tooling, Tools};
+
+    let mut harness = program_with_queue_bridge()?;
+    let tools = harness.root::<Tools>();
+    let worker = harness.protocol::<Tooling>();
+    let offering = harness.ask(tools, &Offer { tools: vec![ToolSheet::of_spec::<Capture>()], worker })?;
+    assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
+    run(&mut harness, 3);
+
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let journal = harness.root::<Journal>();
+    harness.tell(bus, &StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
+    run(&mut harness, 3);
+
+    // Create an idle live agent on project-1 and switch to it.
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::Create {
+            title: Str::from_static("Paddle Stylist"),
+            scope: StageAgentScope::Project(ProjectId::new(1)),
+            profile: Str::from_static("agy"),
+            model: Str::empty(),
+            thought_level: StageThoughtLevel::Medium,
+            initial_prompt: None,
+            initial_media: Vec::new(),
+            system_prompt: Str::empty(),
+        }),
+    )?;
+    run(&mut harness, 6);
+    harness.tell(bus, &StageBusCommand::SelectStage(StageId::Project(ProjectId::new(1))))?;
+    run(&mut harness, 4);
+    assert!(harness.state(desk)?.active_agent.agent_id().is_some(), "project-1 selects its live Agent tab");
+
+    // Record one step-recording frame, drop a viewport pin, and submit to the active agent.
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::app_stage(AppStageNode::RecBtn).path())?;
+    run(&mut harness, 1);
+    let rec_asked = harness.asked::<Call>()?;
+    let rec_png = b"\x89PNG\r\n\x1a\nagent-recording-frame".to_vec();
+    let rec_blob = harness.put(rec_png.clone())?;
+    harness.reply(rec_asked, &Called::Image { png: rec_blob, text: text!("frame 1280x720") })?;
+    run(&mut harness, 3);
+
+    click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
+    run(&mut harness, 1);
+    let canvas_path = DeskNode::MarkupCanvas.path();
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    click_at(&mut harness, entry, 310.0, 290.0)?;
+    run(&mut harness, 1);
+
+    type_text(&mut harness, "Adjust paddle color")?;
+    enter(&mut harness)?;
+    run(&mut harness, 1);
+
+    let first_capture = harness.asked::<Call>()?;
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1, "pins stay visible while active-agent capture runs");
+    let first_png = b"\x89PNG\r\n\x1a\nagent-markup-frame-1".to_vec();
+    let first_blob = harness.put(first_png.clone())?;
+    harness.reply(first_capture, &Called::Image { png: first_blob, text: text!("frame 1280x720") })?;
+    run(&mut harness, 6);
+
+    assert!(harness.state(desk)?.is_active_chat_running(), "active agent is now running after first prompt");
+
+    // While running, drop another pin and submit to queue a follow-up message with viewport capture at queue time.
+    click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
+    run(&mut harness, 1);
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    click_at(&mut harness, entry, 340.0, 300.0)?;
+    run(&mut harness, 1);
+    type_text(&mut harness, "Also widen the goal")?;
+    enter(&mut harness)?;
+    run(&mut harness, 1);
+
+    let queued_capture = harness.asked::<Call>()?;
+    assert_eq!(harness.state(desk)?.picked_pins().len(), 1, "pins stay visible while queued-message capture runs");
+    let queued_png = b"\x89PNG\r\n\x1a\nagent-queued-frame-2".to_vec();
+    let queued_blob = harness.put(queued_png.clone())?;
+    harness.reply(queued_capture, &Called::Image { png: queued_blob, text: text!("frame 1280x720") })?;
+    run(&mut harness, 4);
+
+    assert!(harness.state(desk)?.picked_pins().is_empty(), "queued capture cleared submitted markup");
+    use aethereal_ui::{ItemKey, Segment};
+    let queued_messages = harness.state(desk)?.queued_messages().to_vec();
+    assert_eq!(queued_messages.len(), 1, "queued message stays queued while active turn runs");
+    assert_eq!(queued_messages[0].media.len(), 1, "queued message attaches captured viewport PNG before dispatch");
+
+    // Click the queued message's Send Now button to dispatch it with its captured screenshot.
+    let interrupt_send_btn = DeskNode::chat(ChatPaneNode::QueuedMessagesList)
+        .path()
+        .child(Segment::Item(ItemKey::new(queued_messages[0].id)))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0));
+    click(&mut harness, &interrupt_send_btn)?;
+    run(&mut harness, 6);
+
+    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
+    run(&mut harness, 2);
+    let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
+        panic!("Journal answers ReadEntries");
+    };
+    let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+    let entries = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?;
+    let prompted_events: Vec<AgentPrompted> = entries
+        .iter()
+        .filter(|entry| entry.kind_key == AgentPrompted::KEY)
+        .filter_map(|entry| from_bytes::<AgentPrompted>(&entry.payload, &mut Budget::new(1 << 16)).ok())
+        .collect();
+
+    assert_eq!(prompted_events.len(), 2, "expected initial and queued AgentPrompted events");
+    assert_eq!(prompted_events[0].media.len(), 2, "first AgentPrompted carries recording + viewport PNG");
+    assert_eq!(prompted_events[1].media.len(), 1, "queued AgentPrompted carries its captured viewport PNG");
+    assert!(prompted_events.iter().flat_map(|ev| &ev.media).all(|m| m.media_type == MediaType::ImagePng));
+
+    let read_blob =
+        |harness: &mut Harness<Bench>, media: aethereal_bloomery_llm::MediaRef| -> Result<Vec<u8>, Unheard> {
+            let req = harness.ask(journal, &ReadArtifact { digest: media.data.digest() })?;
+            run(harness, 2);
+            let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(req)? else {
+                panic!("Journal must hold staged agent media blob");
+            };
+            let blob_bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+            let Blob(raw) = decode::<Blob>(&blob_bytes)?;
+            Ok(raw)
+        };
+    assert_eq!(read_blob(&mut harness, prompted_events[0].media[0])?, rec_png);
+    assert_eq!(read_blob(&mut harness, prompted_events[0].media[1])?, first_png);
+    assert_eq!(read_blob(&mut harness, prompted_events[1].media[0])?, queued_png);
+    Ok(())
+}
+
+#[test]
 fn project_scoped_files_flat_sidebar_and_archive_undo() -> Result<(), Unheard> {
     use aethereal_bloomery_desk::{DrawerTab, StageLens};
     use aethereal_ui::ItemKey;
