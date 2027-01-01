@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The hub: the program on the headless chassis that links engines, serves their tools over MCP, keeps the store, and runs Claude sessions"
+description = "The hub: the program on the headless chassis that links engines, serves their tools over MCP, and keeps the store"
 
 [[bin]]
 name = "aethereal-hub"
@@ -15,12 +15,10 @@ aethereal-actor = { path = "../aethereal-actor" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-data = { path = "../aethereal-data", features = ["json"] }
 aethereal-files = { path = "../aethereal-files" }
-aethereal-git = { path = "../aethereal-git" }
 aethereal-http = { path = "../aethereal-http" }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }
 aethereal-process = { path = "../aethereal-process" }
-aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }
 aethereal-store = { path = "../aethereal-store", features = ["tools"] }
 aethereal-substrate = { path = "../aethereal-substrate" }
 aethereal-tcp = { path = "../aethereal-tcp" }

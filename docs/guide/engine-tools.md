@@ -38,7 +38,6 @@ a hub.
 | --- | --- | --- | --- |
 | `EngineTools` | `aethereal-link` (`tools`) | `list_engines`, `describe_engine`, `call_tool`, `mint_token`, `spawn_engine`, `place_modules`, `terminate_engine`, `grant_engine`, `revoke_engine` | `Engines` (plus `Store` and `Processes` for spawning) |
 | `StoreTools` | `aethereal-store` (`tools`) | `check_in`, `list_stored`, `pin`, `unpin` | `Store` |
-| `SessionsTools` | `aethereal-sessions` (`tools`) | `new_session`, `message_session`, `read_session`, `list_sessions`, `interrupt_session`, `hibernate_session`, `wake_session`, `archive_session` | `Sessions` (plus `Docker`, `Files`, and `Git`) |
 | `DescribeHubTool` | `aethereal-hub` | `describe_hub` | *(none)* |
 
 ## Watch `EngineSettings::read_limit`

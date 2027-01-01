@@ -9,9 +9,9 @@ With `Journal` (ADR-0063), `Driver` / `Sampled` `Programs` (ADR-0064), `Views` /
 
 All of those require credentials, and Aethereal's architecture creates requirements that naive configuration or actor-readable stores cannot meet:
 
-- **Secrets must never enter `Journal`, `Files`, `Store`, logs, or actor records:** `Journal` is an immutable append-only audit log; `Files` is readable by actors across namespaces; `aethereal-sessions` already requires that credentials never live in `Files`, a setting's value, an argument, a log line, or a record (ADR-0057).
+- **Secrets must never enter `Journal`, `Files`, `Store`, logs, or actor records:** `Journal` is an immutable append-only audit log; `Files` is readable by actors across namespaces; so a credential never lives in `Files`, a setting's value, an argument, a log line, or a record.
 - **WASM `Programs`, `Reactors`, `Views`, and guest actors must never see raw secret bytes:** Synthesized or prompt-injected WASM code must not be able to exfiltrate an API key to an attacker's host, dump it in a `Fault` detail, or stage it into a `Journal` artifact.
-- **Secrets are not just an HTTP concern:** Outbound HTTPS (`x-api-key`, `Bearer`, `Basic`), Git (`PAT`s, SSH keys), Docker / Sessions (container env / registry auth), databases, and HMAC webhook signers all need one established, protocol-agnostic vault pattern — while each consuming capability injects secrets on demand at its own boundary without storing them.
+- **Secrets are not just an HTTP concern:** Outbound HTTPS (`x-api-key`, `Bearer`, `Basic`), Git (`PAT`s, SSH keys), containers (environment and registry auth), databases, and HMAC webhook signers all need one established, protocol-agnostic vault pattern — while each consuming capability injects secrets on demand at its own boundary without storing them.
 - **No step-barrier stalls (ADR-0011) and zero crypto cost outside native chassis (ADR-0034):** Disk I/O, AEAD decryption, and future OS keychain lookups must run off-step on `Runner::Io`, and `aethereal-secrets` itself must stay crypto-free and `wasm32`-clean (reusing `aws-lc-rs` already present in `aethereal-chassis-headless`).
 
 What is already decided and leaned on here:
@@ -30,7 +30,7 @@ What is already decided and leaned on here:
 Untrusted / WASM (Programs, Reactors, Views, Guests)
   │  passes opaque SecretName only — NEVER sees secret bytes
   ▼
-Trusted Native Capability (e.g. Https injector, Git, Sessions, HMAC signer)
+Trusted Native Capability (e.g. Https injector, Git, HMAC signer)
   │  in a Runner::Io job inside the same trusted host process, on demand (never caches secret):
   │  1. job.service::<dyn SecretStore>()?.use_secret(name, scope, |bytes| { ... })
   │     (vault checks SecretPolicy::allows(scope), decrypts, runs closure, zeroizes)
@@ -51,16 +51,16 @@ Secrets Root Actor (path::<Secrets>(()))
 
 ### 1. Protocol-agnostic data model (`crates/aethereal-secrets`)
 
-`crates/aethereal-secrets` uses `#![forbid(unsafe_code)]`, builds cleanly for `wasm32-unknown-unknown`, and depends only on `aethereal-actor`, `aethereal-data`, and `zeroize` (`MIT OR Apache-2.0`, already in `Cargo.lock` under an allowed license). It has **zero** HTTP, Git, Docker, or crypto dependencies.
+`crates/aethereal-secrets` uses `#![forbid(unsafe_code)]`, builds cleanly for `wasm32-unknown-unknown`, and depends only on `aethereal-actor`, `aethereal-data`, and `zeroize` (`MIT OR Apache-2.0`, already in `Cargo.lock` under an allowed license). It has **zero** HTTP, Git, or crypto dependencies.
 
 ```rust
 /// Validated hierarchical secret identifier: 1..=64 bytes, `/`-separated segments each matching `KeyName::spells`
-/// (e.g. `"anthropic/api-key"`, `"github/pat"`, `"sessions/claude"`).
+/// (e.g. `"anthropic/api-key"`, `"github/pat"`).
 pub struct SecretName(FixedStr<64>);
 
 /// Validated non-empty ASCII scope tag: 1..=320 bytes, no whitespace or control characters.
 /// Wide enough to hold a scheme prefix plus a full 255-byte `HostName` and `:65535` port
-/// (e.g. `"https:api.anthropic.com"`, `"https:internal.example:8443"`, `"git:github.com"`, `"sessions:claude"`).
+/// (e.g. `"https:api.anthropic.com"`, `"https:internal.example:8443"`, `"git:github.com"`).
 pub struct SecretScope(BoundedStr<320>);
 
 /// Monotonic revision allocated from a vault-wide counter on every write or policy update
@@ -121,7 +121,7 @@ pub enum SecretError {
 }
 ```
 
-- **Explicit exact scope matching:** `SecretPolicy::allows(&self, scope: &SecretScope)` checks exact membership in `allowed_scopes` (no implicit wildcards). Consuming capabilities construct canonical scopes — for example, outbound HTTPS over `Peer::Tls` uses `https:<host>` for default port 443 and `https:<host>:<port>` for non-443 ports; Git uses `git:<host>`; Sessions uses `sessions:<name>`; HMAC signers use `hmac:<name>`.
+- **Explicit exact scope matching:** `SecretPolicy::allows(&self, scope: &SecretScope)` checks exact membership in `allowed_scopes` (no implicit wildcards). Consuming capabilities construct canonical scopes — for example, outbound HTTPS over `Peer::Tls` uses `https:<host>` for default port 443 and `https:<host>:<port>` for non-443 ports; Git uses `git:<host>`; HMAC signers use `hmac:<name>`.
 - **Global monotonic versions:** `SecretVersion` is allocated from a vault-wide monotonic `next_version: u64` counter that never resets on `delete`. Deleting and re-creating a secret with the same `SecretName` always receives a strictly higher `SecretVersion`, so an AAD is never reused.
 
 ### 2. Keeping secret bytes out of actor state, mail, and blobs
@@ -247,7 +247,7 @@ Reuses `aws-lc-rs` already compiled by `aethereal-chassis-headless` (ADR-0066) �
 
 - **Injection middleware pattern (implemented per capability, outside `aethereal-secrets`):**
   - **Outbound HTTPS** (follow-up): a thin injection middleware / `Driver` `EffectHandler` takes `(Peer::Tls, Outgoing, SecretAuth)` — refusing plaintext `Peer::Tcp` — calls `SecretStore::use_secret(name, scope, |bytes| ...)` on `Runner::Io` to format the header for that single request, immediately drops the buffer, and runs uncompressed error/response bodies through `SecretStore::scrub_secret(name, scope, &mut body)` before returning them to WASM / `Journal`.
-  - **Git, Docker, Sessions, HMAC signers** (follow-ups): follow the identical `use_secret(name, "<service>:<target>", ...)` on-demand pattern without caching secrets in actor state.
+  - **Git, HMAC signers** (follow-ups): follow the identical `use_secret(name, "<service>:<target>", ...)` on-demand pattern without caching secrets in actor state.
 - **`clippy.toml` boundary lint:** Add `aethereal_secrets::SecretStore::use_secret` to `disallowed-methods` in `clippy.toml` (the exact mechanism already used to restrict `std::time` and `std::thread`). Only explicitly reviewed injection sites carry `#[allow(clippy::disallowed_methods, reason = "...")]`.
 
 ### 6. Security boundaries and honest limits
@@ -273,16 +273,16 @@ Explicit **limits** (not enforced in Phase 1):
 - **Open `ReadSecret` actor mail:** Rejected — any actor (including guests declaring `depends(Secrets)`) could read raw keys, and raw secret bytes would transit mail buffers and actor state.
 - **Vault-wide `SecretStore::scrub(&mut buf)`:** Rejected — checking every response against every active secret would either decrypt the entire vault on every response or force plaintexts to remain resident in RAM, contradicting on-demand decryption. Per-secret `scrub_secret(name, scope, &mut buf)` decrypts only the single secret used on that call.
 - **Direct KEK encryption without envelope DEK:** Simpler by ~20 lines, but makes rotating the master key require re-encrypting every entry and bumping every version; envelope encryption keeps master-key rotation O(1).
-- **HTTP-specific secret schema (`allowed_hosts`, `header_name` inside `aethereal-secrets`):** Rejected — couples the vault to HTTP and forces parallel schemas for Git, Docker, Sessions, and HMAC signers. Generic `SecretScope` keeps `aethereal-secrets` protocol-agnostic.
+- **HTTP-specific secret schema (`allowed_hosts`, `header_name` inside `aethereal-secrets`):** Rejected — couples the vault to HTTP and forces parallel schemas for Git and HMAC signers. Generic `SecretScope` keeps `aethereal-secrets` protocol-agnostic.
 - **Custom `xtask` lint for `use_secret`:** Rejected — `clippy.toml` already enforces workspace-wide `disallowed-methods` by resolved path with per-site `#[allow]` and reasons.
 
 ## Consequences
 
-- **One reusable, protocol-agnostic vault pattern:** HTTP, Git, Docker, Sessions, and future capabilities all share `SecretStore` without coupling `aethereal-secrets` to any protocol.
+- **One reusable, protocol-agnostic vault pattern:** HTTP, Git, and future capabilities all share `SecretStore` without coupling `aethereal-secrets` to any protocol.
 - **Unforgeable native-sender guard in `aethereal-actor`:** `Sender::is_native_actor(KindId)` closes the gap for any capability actor that needs a runtime allowlist of native admin types without risking guest `KindId` forgery.
 - **Zero crypto build cost:** `aethereal-secrets` stays crypto-free and `wasm32`-clean; `aethereal-chassis-headless` reuses `aws-lc-rs` already added in ADR-0066.
 - **Clean path to Bloomery UX:** `ListSecrets` / `DescribeSecret` let Bloomery validate required secrets and display scopes during graph preview without ever seeing key bytes; `SecretRetention::Ephemeral` supports one-run keys that never touch disk; `PutSecret(Given<SecretInput>)` with `SecretAdmin` lets an approved native UI admin actor store keys safely.
-- **Deferred (compatible with this exact seam):** macOS Keychain KEK/backend in `aethereal-chassis-desktop`, short-lived attenuated per-graph grants/budgets wrapping `SecretStore`, phantom-token egress proxy for Docker containers, and migrating `aethereal-sessions`'s credential file onto `SecretStore`.
+- **Deferred (compatible with this exact seam):** macOS Keychain KEK/backend in `aethereal-chassis-desktop`, short-lived attenuated per-graph grants/budgets wrapping `SecretStore`, and phantom-token egress proxy for containers.
 
 ## Phased delivery
 

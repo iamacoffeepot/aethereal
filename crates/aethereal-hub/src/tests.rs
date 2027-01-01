@@ -1,12 +1,8 @@
-use super::{
-    DescribeHubTool, Docker, EngineSettings, FileRoots, Files, Headless, Host, Http, HttpSettings, NAME, Sessions,
-    SessionsTools, Store, StoreSettings, StoreTools, Tcp, hub,
-};
+use super::{DescribeHubTool, Headless, Host, NAME, Store, StoreSettings, StoreTools, hub};
 use aethereal_actor::{Answered, Beginning, Fault, Root, actor};
 use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
 use aethereal_chassis_headless::scratch::Scratch;
 use aethereal_data::{Plain, Str, fixed};
-use aethereal_sessions::{DockerSettings, SessionsToolsConfig};
 use aethereal_store::StoreToolsConfig;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_tools::{Call, Called, Caller, Tool, ToolScope, unfit_sheets};
@@ -14,7 +10,7 @@ use aethereal_tools::{Call, Called, Caller, Tool, ToolScope, unfit_sheets};
 #[test]
 fn the_hub_reads_its_sections_and_flags_with_no_two_of_one_name() {
     // Catches a bare name the hub gives one of its flags that another of its flags already has: the hub would refuse
-    // to start, as it did when `Http` and `Docker` each suggested `--window`, before sections named their flags.
+    // to start.
     let invocation = Invocation::new([NAME], Vec::<(String, String)>::new());
 
     let read = hub().read(NAME, invocation);
@@ -32,25 +28,15 @@ fn every_sheet_is_fit_to_offer() {
 /// The hub's unit, as it is deployed.
 const UNIT: &str = include_str!("../deploy/aethereal-hub.service");
 
-/// What the deploy fills in the unit's command line, each with a value to test it by: systemd's specifiers and the
-/// variables of the host's own file.
-const FILLED: [(&str, &str); 5] = [
-    ("%h", "/home/hub"),
-    ("%U", "1000"),
-    ("%G", "1000"),
-    ("${SESSION_IMAGE}", "aethereal-session:test"),
-    ("${SESSION_CREDENTIAL}", "/srv/hub/claude.env"),
-];
+/// What systemd fills `%h` with in the unit's command line, the user's home, as the test fills it.
+const HOME: &str = "/home/hub";
 
-/// The arguments of the unit's `ExecStart=`, its lines joined where one ends in `\`, each filled in by [`FILLED`].
+/// The arguments of the unit's `ExecStart=`, its lines joined where one ends in `\`, each with the home filled in.
 fn deployed_args() -> Vec<String> {
     let joined = UNIT.replace("\\\n", " ");
     let exec_start = joined.lines().find_map(|line| line.strip_prefix("ExecStart=")).unwrap_or_default();
 
-    exec_start
-        .split_whitespace()
-        .map(|word| FILLED.iter().fold(String::from(word), |word, (from, to)| word.replace(from, to)))
-        .collect()
+    exec_start.split_whitespace().map(|word| word.replace("%h", HOME)).collect()
 }
 
 #[test]
@@ -94,28 +80,11 @@ impl Scoper {
     }
 }
 
-/// The hub's store and sessions with the tools of each, kept beneath `dir`, where no Docker listens.
+/// The hub's store with its tools, kept beneath `dir`.
 fn tools_of_the_hub(dir: &Scratch) -> Result<Harness<Headless>, Unheard> {
-    let files = FileRoots {
-        assets: dir.named("assets"),
-        save: dir.named("save"),
-        code: dir.named("code"),
-        cache: dir.named("cache"),
-        readers: 1,
-    };
-    let http = HttpSettings::default();
-    let read_limit = u32::try_from(http.most_read_bytes()).unwrap_or(u32::MAX);
-    let program = Headless::program()
-        .with_engine(EngineSettings { read_limit, ..EngineSettings::default() })
-        .root::<Tcp>()
-        .root_with::<Http>(http)
-        .root_with::<Store>(StoreSettings { root: dir.named("store"), ..StoreSettings::default() })
-        .root_with::<Files>(files)
-        .root_with::<Docker>(DockerSettings { socket: dir.named("docker.sock"), ..DockerSettings::default() })
-        .root::<Sessions>();
-    let mut harness = Harness::of(program)?;
+    let store = StoreSettings { root: dir.named("store"), ..StoreSettings::default() };
+    let mut harness = Harness::of(Headless::program().root_with::<Store>(store))?;
     harness.add_root::<StoreTools>(&(), StoreToolsConfig)?;
-    harness.add_root::<SessionsTools>(&(), SessionsToolsConfig)?;
 
     Ok(harness)
 }
@@ -141,18 +110,13 @@ fn assert_refuses_every_tool<T: Tool + Root>(
 #[test]
 fn a_tool_that_is_not_its_caller_s_to_call_refuses_it_before_it_reads_its_input() -> Result<(), Unheard> {
     // Catches one tool of a worker served without the check of who calls that the rest have: a scoped caller, an
-    // agent's own client, reading the store, or a session opening, speaking to, or ending another.
+    // agent's own client, reading the store.
     let dir = Scratch::new("hub-callers");
     let mut harness = tools_of_the_hub(&dir)?;
     harness.add_root::<Scoper>(&(), ScoperConfig)?;
     let minter = harness.root::<Scoper>();
     let scoped = Caller::Scoped { scope: harness.state(minter)?.scope };
-    let session = Caller::Session { session: 1 };
 
     let not_the_stores = "the store is reached only by the owner and its sessions";
-    assert_refuses_every_tool::<StoreTools>(&mut harness, scoped, not_the_stores)?;
-    let not_a_session_s = "the session tools are the owner's, not a session's";
-    assert_refuses_every_tool::<SessionsTools>(&mut harness, session, not_a_session_s)?;
-    let not_a_scoped_caller_s = "the session tools are the owner's, not a scoped caller's";
-    assert_refuses_every_tool::<SessionsTools>(&mut harness, scoped, not_a_scoped_caller_s)
+    assert_refuses_every_tool::<StoreTools>(&mut harness, scoped, not_the_stores)
 }

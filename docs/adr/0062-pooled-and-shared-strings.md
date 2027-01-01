@@ -148,7 +148,7 @@ All five stages are complete: every inter-actor kind is migrated, and `String` i
 - **Agents cannot silently slip back into `String` churn:** `Text::new(&s)` and `String` in `Actors` mail become compile errors rather than style-review nits.
 - **Small `#![forbid(unsafe_code)]` cost on `Inline` reads:** `Inline::as_str()` validates at most 30 bytes via `core::str::from_utf8` (~5 ns, branch-predicted, no `unsafe`).
 - **Two `Arc` string allocations still exist at the UI boundary:** retained UI text longer than 30 bytes that originates outside `Str` is allocated once into `Arc<str>` (and never re-allocated when cloned or sliced).
-- **Stage 5 migration touches existing mail kinds** across `overlay`, `sessions`, `link`, `hub`, `tools`, `render`, `http`, and `ui`, so it is explicitly deferred until Stages 1–4 prove the ergonomics.
+- **Stage 5 migration touches existing mail kinds** across `overlay`, `link`, `hub`, `tools`, `render`, `http`, and `ui`, so it is explicitly deferred until Stages 1–4 prove the ergonomics.
 
 ## Alternatives considered
 

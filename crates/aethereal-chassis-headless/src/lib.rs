@@ -26,7 +26,6 @@ mod resident;
 mod running;
 #[cfg(not(target_arch = "wasm32"))]
 mod secrets;
-mod sessions;
 mod store;
 mod tcp;
 #[cfg(test)]
@@ -71,7 +70,6 @@ pub use secrets::{
     ExternalSecretSettings, MasterKey, NativeSecretStore, SecretTyping, SecretsAdminFailure, SecretsBootSettings,
     SecretsUnopened, bootstrap_secrets, run_secrets_admin,
 };
-pub use sessions::CredentialFile;
 pub use store::StoreDirectory;
 pub use tcp::Dialers;
 #[cfg(not(target_arch = "wasm32"))]

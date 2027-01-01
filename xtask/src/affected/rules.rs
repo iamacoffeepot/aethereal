@@ -156,7 +156,7 @@ mod tests {
             "crates/aethereal-ui/src/lib.rs",
             "crates/aethereal-ui/Cargo.toml",
             "crates/aethereal-chassis-headless/guests/echo/Cargo.lock",
-            "xtask/src/session_image/pins.rs",
+            "xtask/src/release.rs",
             ".github/workflows/lint-title.yml",
         ] {
             assert_eq!(screen(&[path.to_owned()]), None, "{path} is left to the graph");

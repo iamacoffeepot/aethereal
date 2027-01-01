@@ -131,11 +131,10 @@ fn a_path_no_package_or_rule_claims_selects_every_package() {
 fn a_file_read_from_another_package_selects_its_reader() {
     // Catches each coupling the graph alone would miss: aethereal-ui's fonts, read from aethereal-render's directory
     // by `include_bytes!`; the headless chassis's guest, which its build script builds on every build of the chassis,
-    // dependents' included; and the session image's directory and the browser examples' page, which xtask reads.
+    // dependents' included; and the browser examples' page, which xtask reads.
     let workspace = loaded();
     let font = packages(selected(&workspace, &["crates/aethereal-render/fonts/IBMPlexSans-Regular.ttf"]));
     let guest = packages(selected(&workspace, &["crates/aethereal-chassis-headless/guests/echo/src/lib.rs"]));
-    let image = packages(selected(&workspace, &["crates/aethereal-sessions/image/Dockerfile"]));
     let page = packages(selected(&workspace, &["crates/aethereal-chassis-browser/examples/shared/index.html"]));
 
     assert!(font.contains("aethereal-ui"), "{font:?}");
@@ -143,7 +142,6 @@ fn a_file_read_from_another_package_selects_its_reader() {
     assert!(guest.is_superset(&builders), "{guest:?}");
     let guide = packages(selected(&workspace, &["docs/guide/first-actor-and-program.md"]));
 
-    assert!(image.contains("xtask"), "{image:?}");
     assert!(page.contains("xtask"), "{page:?}");
     assert!(guide.contains("aethereal-chassis-headless"), "{guide:?}");
 }

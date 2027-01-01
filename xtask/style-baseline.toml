@@ -1351,30 +1351,6 @@ visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-git/src/call/mod.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-git/src/git/exchange.rs"]
-glued = 0
-visibility = 15
-guards = 0
-actor_options = 0
-
-["crates/aethereal-git/src/git/hearing.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-git/src/git/repository.rs"]
-glued = 0
-visibility = 7
-guards = 0
-actor_options = 0
-
 ["crates/aethereal-guest-build/src/lib.rs"]
 glued = 0
 visibility = 0
@@ -1499,12 +1475,6 @@ actor_options = 0
 glued = 0
 visibility = 2
 guards = 0
-actor_options = 0
-
-["crates/aethereal-hub/src/cache/mod.rs"]
-glued = 0
-visibility = 0
-guards = 1
 actor_options = 0
 
 ["crates/aethereal-library/src/library/defaults.rs"]
@@ -1978,156 +1948,6 @@ actor_options = 0
 ["crates/aethereal-render/src/uniforms.rs"]
 glued = 0
 visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/asks.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/demux/mod.rs"]
-glued = 0
-visibility = 5
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/events/mod.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/relay.rs"]
-glued = 0
-visibility = 11
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/reply/mod.rs"]
-glued = 0
-visibility = 7
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/request/mod.rs"]
-glued = 0
-visibility = 14
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/spec/mod.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/docker/whole.rs"]
-glued = 0
-visibility = 13
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/asked.rs"]
-glued = 0
-visibility = 20
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/asks.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/bearers/mod.rs"]
-glued = 0
-visibility = 4
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/bootstrap.rs"]
-glued = 0
-visibility = 5
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/chat/mod.rs"]
-glued = 0
-visibility = 15
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/container/tests.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/idle.rs"]
-glued = 0
-visibility = 5
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/layer.rs"]
-glued = 0
-visibility = 2
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/lifecycle.rs"]
-glued = 0
-visibility = 17
-guards = 2
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/loading.rs"]
-glued = 0
-visibility = 5
-guards = 2
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/output/mod.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/record/mod.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/repository.rs"]
-glued = 0
-visibility = 3
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/saves.rs"]
-glued = 0
-visibility = 9
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/session.rs"]
-glued = 0
-visibility = 10
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/streams.rs"]
-glued = 0
-visibility = 11
-guards = 0
-actor_options = 0
-
-["crates/aethereal-sessions/src/sessions/volumes.rs"]
-glued = 0
-visibility = 3
 guards = 0
 actor_options = 0
 
@@ -2834,12 +2654,6 @@ guards = 1
 actor_options = 0
 
 ["xtask/src/sabi_base/pack.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["xtask/src/session_image/claude.rs"]
 glued = 0
 visibility = 0
 guards = 1

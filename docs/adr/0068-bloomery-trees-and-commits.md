@@ -7,8 +7,6 @@
 
 `aethereal-bloomery-journal` (ADR-0063) provides the append-only ledger of typed events and content-addressed BLAKE3 artifacts (`Blob`, `Text`, `Ref<K>`, `Head<K>`, `HeadMoved`, `Heads`, `Batch`, `Stage`, `Append`, `ReadArtifact`, `ReadEntries`), and explicitly leaves higher-level structures — directory trees, workspace runs, and versioned source histories — to crates above it. `aethereal-bloomery-program` (ADR-0064) and `aethereal-bloomery-reactor` (ADR-0065) compile `#![no_std]` WebAssembly programs, views, and reactors over `aethereal-bloomery-journal` with `default-features = false`.
 
-Meanwhile, `aethereal-git` (ADR-0057) is a standalone native capability that serves a bare disk repository over Smart HTTP through `git http-backend` for hub container sessions. It has no connection to `Journal`.
-
 Bloomery — the Journal, View, Reactor, and Program system — needs:
 
 1. **Content-addressed directory trees** inside the Journal that `#![no_std]` programs, views, reactors, and future container workspaces can read, diff, and transform purely by `Ref<Tree>` without host paths, mutable working directories, or Git internals.
@@ -25,7 +23,7 @@ Bloomery subsystems use the `aethereal-bloomery-{library}` naming convention. Th
 
 - **Core (`default-features = false`, `#![no_std]`, `#![forbid(unsafe_code)]`):** depends only on `aethereal-data`, `aethereal-bloomery-journal` (`default-features = false`), and `unicode-normalization` (`default-features = false`). Holds `Name`, `TreePath`, `SymlinkTarget`, `Node`, `Tree`, `Commit`, store traits (`BlobRead` / `BlobWrite`, `TreeRead` / `TreeWrite`, `CommitRead` / `CommitWrite`, `MemoryStore`), pure tree operations, structural tree diff, and commit ancestry / merge-base. Compiles for native hosts, `wasm32-unknown-unknown` browser hosts (ADR-0001), and `wasm32` program/reactor guests.
 - **Tree programs (`feature = "programs"`, §6):** `aethereal_bloomery_tree::programs`, adding only `aethereal-bloomery-program` (`default-features = false`, without the driver), so the programs stay `#![no_std]` and build into `wasm32` program bundles.
-- **`git` edge module (`feature = "git"`):** lives inside `aethereal-bloomery-tree` as `aethereal_bloomery_tree::git`. Implemented 100% in pure Rust (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, using `miniz_oxide` for zlib inflate/deflate) with **zero external `git` binary dependency** and full `wasm32-unknown-unknown` compatibility. `aethereal-git` (ADR-0057) remains untouched and uncoupled from Bloomery.
+- **`git` edge module (`feature = "git"`):** lives inside `aethereal-bloomery-tree` as `aethereal_bloomery_tree::git`. Implemented 100% in pure Rust (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, using `miniz_oxide` for zlib inflate/deflate) with **zero external `git` binary dependency** and full `wasm32-unknown-unknown` compatibility.
 
 ### 2. Content-addressed directory trees (`bloomery.tree`)
 
@@ -198,7 +196,6 @@ pub struct BranchMount { pub branch: Symbol }              // `{ "branch": "bran
 - **Pulling in `gix-*` crates:** brings a large dependency tree and transitive build cost for functionality we only need a focused import/export subset of.
 - **Full Git object database inside the Journal (lossless SHA-1, Smart HTTP server over Journal):** drags Git's internal quirks (`extra_headers`, `gpgsig`, non-UTF-8 paths, gitlinks, OID reverse index) into Bloomery's core types.
 - **Trees only, with no `Commit` type (`Head<Tree>` + companion `Committed` event using `parents: Vec<Seq>` or `merged: Vec<Ref<Tree>>`):** `Ref<Tree>` cannot disambiguate reverts, empty commits, or forks; `Seq` is unchecked by `Journal::Append` and not portable across Journals; and pairing two events per commit duplicates what `Head<Commit>` gives natively in one event.
-- **Putting the Bloomery Git bridge inside `aethereal-git`:** couples the standalone Smart HTTP hub capability (ADR-0057) to Bloomery and `Journal`, and forces Bloomery tools to pull in `aethereal-http`, `aethereal-tcp`, and `aethereal-tools`.
 - **Using `String` instead of `Str` / `BoundedStr<N>`:** violates ADR-0062's `Actors` and `Journaled` boundary rules, which refuse a `String` at compile time, and forfeits zero-allocation inline storage for short filenames, paths, and author strings in WASM guests.
 
 ## Implementation plan
