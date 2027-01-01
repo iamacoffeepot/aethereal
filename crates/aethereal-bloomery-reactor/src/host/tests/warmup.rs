@@ -7,7 +7,9 @@ use super::*;
 fn bump_unsettled(harness: &mut Harness<Desk>, by: u32) -> Result<(), Unheard> {
     let mut batch = Batch::new();
     assert_eq!(batch.event(&Bump { by }, Cause::Seed), Ok(()));
-    commit(harness, &batch)
+    commit(harness, &batch)?;
+
+    Ok(())
 }
 
 #[test]

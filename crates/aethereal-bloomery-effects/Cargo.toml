@@ -52,7 +52,7 @@ aethereal-tools = { path = "../aethereal-tools", default-features = false }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-library = { path = "../aethereal-library", features = ["harness"] }
 # The handler's tests run the driver beside it, over a journal in memory (ADR-0063, ADR-0064).
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", features = ["harness"] }
 # The handler's tests lend the client secrets from a store in memory (ADR-0067).
 aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }

@@ -3,10 +3,12 @@
 
 mod citations;
 mod stats;
+mod verbs;
 
 use super::*;
 use crate::actor::jobs::{Commit, Open, Page};
 use crate::actor::memory::{Broken, Memory};
+use crate::harness::{append, head, page as entries};
 use crate::samples::{Count, CountWide, Linked, Report, erased, reference};
 use crate::{
     Batch, Blob, Cause, Causes, Entry, ErasedRef, Head, HeadBinding, Heads, JournalSettings, KindSchema, Ref, Stored,
@@ -122,41 +124,6 @@ fn running(runner: Arc<Holding>, settings: JournalSettings) -> Result<Harness<De
 /// A harness running `Journal` over `vault`, holding nothing back.
 fn over(vault: impl Vault, settings: JournalSettings) -> Result<Harness<Desk>, Unheard> {
     running(Arc::new(Holding::over(vault, Vec::new())), settings)
-}
-
-/// The log's head, as the journal answers it.
-fn head(harness: &mut Harness<Desk>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
-/// What the journal answers an append of `batch` after `expect_head`.
-fn append(harness: &mut Harness<Desk>, expect_head: Seq, batch: &Batch) -> Result<Appended, Unheard> {
-    let journal = harness.root::<Journal>();
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(appended) = harness.answer(asked)? else {
-        panic!("the journal answers every append");
-    };
-
-    Ok(appended)
-}
-
-/// The entries after `since`, at most `limit`, and the head, as the journal answers them.
-fn entries(harness: &mut Harness<Desk>, since: Seq, limit: u32) -> Result<(Vec<Entry>, Seq), Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since, limit })?;
-    let Answered::Yes(EntriesRead::Read { entries, head }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok((from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?, head))
 }
 
 /// What the journal answered a read of the artifact `digest`: its kind and payload, or why it was not read.

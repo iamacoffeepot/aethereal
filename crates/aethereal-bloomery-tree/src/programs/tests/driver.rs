@@ -8,18 +8,16 @@ use crate::programs::{
     DiffTrees, DiffTreesInput, DirectoryPath, EditFile, EditFileInput, FileEdit, ListTree, ListTreeInput, ReadFile,
 };
 use crate::samples::path;
-use aethereal_actor::{Answered, Service, Services, WallTime};
+use aethereal_actor::{Service, Services, WallTime};
+use aethereal_bloomery_journal::harness::{artifact, commit, events, log};
 use aethereal_bloomery_journal::memory::Memory;
-use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, JournalSettings, Journaled,
-    ReadArtifact, ReadEntries, Ref, Seq, Vault,
-};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Journal, JournalSettings, Journaled, Ref, Seq, Vault};
 use aethereal_bloomery_program::harness::ReplayedPrograms;
 use aethereal_bloomery_program::{
     Declared, Driver, DriverSettings, Executor, Memoized, Program, ProgramBundleCode, ProgramCompiler, Requested,
     SECTION_NAME, Transition, decode, section,
 };
-use aethereal_data::{Budget, Decode, Digest, Encode, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Decode, Digest, Encode, Kind, Plain, Str, text};
 use aethereal_substrate::harness::{Harness, Jobbed, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Unbuilt};
 use alloc::boxed::Box;
@@ -168,7 +166,11 @@ impl Engine {
         assert_eq!(batch.event(&Requested::for_program::<P>(self.bundle, input), Cause::Seed), Ok(()));
         self.commit(&batch)?;
 
-        Ok(self.log()?.iter().rev().find(|entry| entry.kind_key == Requested::KEY).map_or(Seq::ZERO, |entry| entry.seq))
+        Ok(log(&mut self.harness)?
+            .iter()
+            .rev()
+            .find(|entry| entry.kind_key == Requested::KEY)
+            .map_or(Seq::ZERO, |entry| entry.seq))
     }
 
     /// The result of `P` the request at `request` came to: its own run's, or the one it reused.
@@ -176,29 +178,22 @@ impl Engine {
     where
         P::Result: Decode<Journaled>,
     {
-        let mut caused = self.log()?.into_iter().filter(|entry| entry.cause == Cause::Entry(request));
+        let mut caused = log(&mut self.harness)?.into_iter().filter(|entry| entry.cause == Cause::Entry(request));
         let result = caused.find_map(|entry| match entry.kind_key {
-            key if key == Transition::KEY => event::<Transition>(&entry)?.result_for::<P>(),
-            key if key == Memoized::KEY => event::<Memoized>(&entry)?.result_for::<P>(),
+            key if key == Transition::KEY => decode::<Transition>(&entry.payload).ok()?.result_for::<P>(),
+            key if key == Memoized::KEY => decode::<Memoized>(&entry.payload).ok()?.result_for::<P>(),
             _ => None,
         });
         let Some(result) = result else {
-            panic!("the request at {request:?} came to a result, as {:?}", self.log());
+            panic!("the request at {request:?} came to a result, as {:?}", log(&mut self.harness));
         };
 
-        self.artifact(result)
+        artifact(&mut self.harness, result)
     }
 
     /// Appends `batch` at the head as it is, which commits, and steps until nothing is left to run.
     fn commit(&mut self, batch: &Batch) -> Result<(), Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let expect_head = self.log()?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch = self.harness.put(to_bytes(batch)?)?;
-        let asked = self.harness.ask(journal, &Append { expect_head, batch })?;
-        let Answered::Yes(appended) = self.harness.answer(asked)? else {
-            panic!("the journal answers every append");
-        };
-        assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
+        commit(&mut self.harness, batch)?;
         self.settle();
 
         Ok(())
@@ -215,50 +210,6 @@ impl Engine {
             }
         }
     }
-
-    /// Every entry of the log.
-    fn log(&mut self) -> Result<Vec<Entry>, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries, .. }) = self.harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = self.harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-        Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-    }
-
-    /// The artifact `reference` names, as the journal keeps it.
-    fn artifact<K: Kind + Decode<Journaled>>(&mut self, reference: Ref<K>) -> Result<K, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-        let Answered::Yes(ArtifactRead::Found { kind_id, payload, .. }) = self.harness.answer(asked)? else {
-            panic!("the journal keeps the artifact");
-        };
-        assert_eq!(kind_id, KindId::of::<K>(), "the artifact is of the kind its reference says");
-        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-        let Ok(artifact) = decode::<K>(&bytes) else {
-            panic!("the artifact reads");
-        };
-
-        Ok(artifact)
-    }
-
-    /// The events of `K` in the log.
-    fn events<K: Kind + Decode<Journaled>>(&mut self) -> Result<Vec<(Seq, K)>, Unheard> {
-        let entries = self.log()?;
-
-        Ok(entries.iter().filter_map(|entry| Some((entry.seq, event::<K>(entry)?))).collect())
-    }
-}
-
-/// The event `entry` holds, when it is a `K`.
-fn event<K: Kind + Decode<Journaled>>(entry: &Entry) -> Option<K> {
-    if entry.kind_key != K::KEY {
-        return None;
-    }
-
-    decode::<K>(&entry.payload).ok()
 }
 
 #[test]
@@ -271,7 +222,7 @@ fn an_edit_commits_a_tree_the_journal_holds_whole_which_later_runs_read() -> Res
     let request =
         engine.request::<EditFile>(&EditFileInput { tree: sample.root, path: path("docs/notes/today.md"), edit })?;
     let edited = engine.result::<EditFile>(request)?;
-    let new_tree: Tree = engine.artifact(edited.new_tree)?;
+    let new_tree: Tree = artifact(&mut engine.harness, edited.new_tree)?;
     assert_eq!(new_tree.len(), 5);
 
     let request = engine.request::<ReadFile>(&reading(edited.new_tree, "docs/notes/today.md"))?;
@@ -302,11 +253,12 @@ fn a_tree_programs_result_is_reused_for_the_same_input() -> Result<(), Unheard> 
     let again = engine.request::<ListTree>(&input)?;
 
     assert_eq!(engine.result::<ListTree>(again)?, engine.result::<ListTree>(first)?);
-    let reused: Vec<Seq> = engine.events::<Memoized>()?.into_iter().map(|(_, memoized)| memoized.of).collect();
+    let reused: Vec<Seq> =
+        events::<Memoized>(&log(&mut engine.harness)?).into_iter().map(|(.., memoized)| memoized.of).collect();
     let [reused] = reused[..] else {
         panic!("one request is reused, of {reused:?}");
     };
-    let made = engine.events::<Transition>()?.into_iter().any(|(seq, _)| seq == reused);
+    let made = events::<Transition>(&log(&mut engine.harness)?).into_iter().any(|(seq, ..)| seq == reused);
     assert!(made, "the reuse names the transition that made the result");
 
     Ok(())

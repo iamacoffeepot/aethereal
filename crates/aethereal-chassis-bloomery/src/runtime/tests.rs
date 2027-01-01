@@ -17,7 +17,8 @@ use aethereal_bloomery_build::BuildDriver;
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::tools::ToolsEffects;
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
+use aethereal_bloomery_journal::harness::head;
+use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, Seq};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::ReadAgentTranscript;
 use aethereal_bloomery_reactor::Reactors;
@@ -276,17 +277,6 @@ fn lifecycle(harness: &mut Harness<Headless>) -> Lifecycle {
     harness.host().engine().lifecycle()
 }
 
-/// The journal's head, as it answers it.
-fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
 #[test]
 fn bloomery_s_embedded_runtime_starts_with_no_hub_and_keeps_its_journal_across_a_restart() -> Result<(), Unheard> {
     // Catches an embedded root that cannot bootstrap on its own (one needing a hub, a root listed before what it
@@ -360,11 +350,9 @@ pub mod booting {
     use aethereal_bloomery_effects::library::LibraryEffects;
     use aethereal_bloomery_effects::lifecycle::Booted;
     use aethereal_bloomery_effects::tools::ToolsEffects;
+    use aethereal_bloomery_journal::harness::{artifact, commit as commit_batch, head, log};
     use aethereal_bloomery_journal::memory::Memory;
-    use aethereal_bloomery_journal::{
-        Append, ArtifactRead, Batch, Blob, EntriesRead, Entry, GetHead, HeadBinding, HeadIs, Heads, Journal,
-        ReadArtifact, ReadEntries, Ref, Seq, Vault,
-    };
+    use aethereal_bloomery_journal::{Batch, Blob, Entry, HeadBinding, Heads, Journal, Ref, Seq, Vault};
     use aethereal_bloomery_program::{Driver, decode};
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_chassis_headless::guest::Runtime;
@@ -514,25 +502,6 @@ pub mod booting {
         seen
     }
 
-    /// Every entry of the launch's log.
-    pub fn log(harness: &mut Harness<Bench>) -> Result<Vec<Entry>, Unheard> {
-        let journal = harness.root::<Journal>();
-        let mut entries: Vec<Entry> = Vec::new();
-        loop {
-            let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-            let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-            let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-                panic!("the journal reads its log");
-            };
-            let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-            let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 22))?;
-            if page.is_empty() {
-                return Ok(entries);
-            }
-            entries.extend(page);
-        }
-    }
-
     /// The moment of each [`Booted`] in `entries`, in order.
     fn boots(entries: &[Entry]) -> Vec<u64> {
         entries
@@ -589,18 +558,6 @@ pub mod booting {
         Ok(())
     }
 
-    /// Reads a typed artifact out of `Journal` by its `Ref<K>`.
-    pub fn read_artifact<K: Plain>(harness: &mut Harness<Bench>, reference: Ref<K>) -> Result<K, Unheard> {
-        let journal = harness.root::<Journal>();
-        let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
-            panic!("artifact {reference:?} is kept in the journal");
-        };
-        let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-        Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))?)
-    }
-
     /// Counts how many `HeadMoved` entries in `entries` move `RELEASE_HEAD`.
     fn release_head_moves(entries: &[Entry]) -> usize {
         use aethereal_bloomery_journal::HeadMoved;
@@ -615,23 +572,7 @@ pub mod booting {
 
     /// Appends `batch` to the launch's journal at its head, and settles what it set going.
     pub fn append(harness: &mut Harness<Bench>, batch: &Batch) -> Result<(), Unheard> {
-        use aethereal_bloomery_journal::Appended;
-
-        let journal = harness.root::<Journal>();
-        let asked = harness.ask(journal, &GetHead)?;
-        let Answered::Yes(HeadIs { mut head }) = harness.answer(asked)? else {
-            panic!("the journal answers its head");
-        };
-        let raw = to_bytes(batch)?;
-        loop {
-            let bytes = harness.put(raw.clone())?;
-            let asked = harness.ask(journal, &Append { expect_head: head, batch: bytes })?;
-            match harness.answer(asked)? {
-                Answered::Yes(Appended::Committed { .. }) => break,
-                Answered::Yes(Appended::HeadMoved { actual }) => head = actual,
-                other => panic!("the journal appends at its head: {other:?}"),
-            }
-        }
+        commit_batch(harness, batch)?;
         harness.settle();
 
         Ok(())
@@ -677,7 +618,7 @@ pub mod booting {
         let Ok(made) = ran else {
             panic!("the program made no result: {ran:?}");
         };
-        let BoardOutput::Listed(listed) = read_artifact(&mut harness, made)? else {
+        let BoardOutput::Listed(listed) = artifact(&mut harness, made)? else {
             panic!("ManageBoardProgram::List must return BoardOutput::Listed");
         };
 
@@ -702,7 +643,7 @@ pub mod booting {
     where
         P: aethereal_bloomery_program::Program,
         P::Input: aethereal_data::Encode<aethereal_bloomery_journal::Journaled>,
-        P::Result: Plain,
+        P::Result: aethereal_data::Decode<aethereal_bloomery_journal::Journaled>,
     {
         use aethereal_bloomery_journal::Cause;
         use aethereal_bloomery_program::{Fault, Requested, Transition};
@@ -732,7 +673,7 @@ pub mod booting {
         })?;
 
         match ended {
-            Ok(result) => Ok(Ok(read_artifact(harness, result)?)),
+            Ok(result) => Ok(Ok(artifact(harness, result)?)),
             Err(fault) => Ok(Err(fault.detail)),
         }
     }
@@ -898,7 +839,7 @@ pub mod booting {
         let mut saw_stats = false;
         let mut saw_stalls = false;
         for diag_ref in diag_refs {
-            let output: DiagnosticsOutput = read_artifact(&mut harness, diag_ref)?;
+            let output: DiagnosticsOutput = artifact(&mut harness, diag_ref)?;
             match output {
                 DiagnosticsOutput::RecentEvents(recent) => {
                     assert!(recent.next > 0 || recent.entries.is_empty());
@@ -917,11 +858,11 @@ pub mod booting {
         }
         assert!(saw_recent && saw_stats && saw_stalls, "all 3 diagnostics queries settled");
 
-        let media: MediaResult = read_artifact(&mut harness, capture_ref)?;
+        let media: MediaResult = artifact(&mut harness, capture_ref)?;
         assert!(media.text.as_str().contains("640x480"), "report JSON carries capture dimensions: {}", media.text);
         assert_eq!(media.attachments.len(), 1);
         assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);
-        let stored_png: Blob = read_artifact(&mut harness, media.attachments[0].data)?;
+        let stored_png: Blob = artifact(&mut harness, media.attachments[0].data)?;
         assert_eq!(stored_png.0, png_bytes);
 
         Ok(())
@@ -962,7 +903,7 @@ pub mod booting {
             aethereal_bloomery_journal::Cause::Seed,
         )?;
         append(&mut harness, &seed_batch)?;
-        let main_commit: Commit = read_artifact(&mut harness, main_commit_ref)?;
+        let main_commit: Commit = artifact(&mut harness, main_commit_ref)?;
 
         let tools = harness.root::<Tools>();
         let list_ask = harness.ask(tools, &ListTools)?;
@@ -1035,7 +976,7 @@ pub mod booting {
             panic!("ACTIVE_REACTORS was set at genesis");
         };
         assert_eq!(reactors_ref, release.reactors);
-        let active_set: ReactorSet = read_artifact(harness, reactors_ref)?;
+        let active_set: ReactorSet = artifact(harness, reactors_ref)?;
         assert!(active_set.views.contains_key(&SessionView::NAME));
         assert!(active_set.views.contains_key(&GenesisView::NAME));
         assert!(active_set.reactors.contains_key(&SessionReactor::NAME));
@@ -1058,13 +999,13 @@ pub mod booting {
         impl BlobRead for HarnessStore<'_> {
             type Error = String;
             fn read_blob(&self, reference: Ref<Blob>) -> Result<Blob, Self::Error> {
-                read_artifact(&mut self.0.borrow_mut(), reference).map_err(|error| format!("{error:?}"))
+                artifact(&mut self.0.borrow_mut(), reference).map_err(|error| format!("{error:?}"))
             }
         }
         impl TreeRead for HarnessStore<'_> {
             type Error = String;
             fn read_tree(&self, reference: Ref<Tree>) -> Result<Tree, Self::Error> {
-                read_artifact(&mut self.0.borrow_mut(), reference).map_err(|error| format!("{error:?}"))
+                artifact(&mut self.0.borrow_mut(), reference).map_err(|error| format!("{error:?}"))
             }
         }
 
@@ -1111,13 +1052,13 @@ pub mod booting {
         let HeadBinding::Current(main_ref) = heads.get(&MAIN_SOURCE) else {
             panic!("MAIN_SOURCE was set at genesis");
         };
-        let release: Release = read_artifact(&mut harness, release_ref)?;
+        let release: Release = artifact(&mut harness, release_ref)?;
         assert_eq!(release.version, ReleaseVersion::current());
         assert_eq!(release.source, upstream_ref);
         assert_eq!(release.source, main_ref);
         assert_bundled_genesis(&mut harness, &heads, &release)?;
 
-        let commit: Commit = read_artifact(&mut harness, main_ref)?;
+        let commit: Commit = artifact(&mut harness, main_ref)?;
         assert!(commit.parents.is_empty());
 
         let exported = export_archive(&HarnessStore(RefCell::new(&mut harness)), commit.tree).expect("export tree");
@@ -1168,9 +1109,7 @@ pub mod booting {
         vault: &Arc<Memory>,
     ) -> Result<(Release, Ref<Blob>, aethereal_bloomery_llm::SessionOpened), Unheard> {
         use super::super::release::prepare_genesis_from_archive;
-        use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
-        };
+        use aethereal_bloomery_journal::{Batch, Cause, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_llm::{
             AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened, ToolName, ToolOffer,
         };
@@ -1202,14 +1141,9 @@ pub mod booting {
             let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(blob) })?;
             assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
         }
-        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch_bytes = harness.put(to_bytes(&genesis.batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        let Answered::Yes(Appended::Committed { head, .. }) = harness.answer(asked)? else {
-            panic!("stale genesis committed");
-        };
+        commit_batch(&mut harness, &genesis.batch)?;
 
-        let stale_release: Release = read_artifact(&mut harness, genesis.release)?;
+        let stale_release: Release = artifact(&mut harness, genesis.release)?;
         let stale_prog_ref = *stale_release.programs.get(&key).expect("stale programs recorded on release");
         let opened = SessionOpened {
             session: SessionId::parse("desk-existing").expect("valid session id"),
@@ -1232,9 +1166,7 @@ pub mod booting {
         };
         let mut session_batch = Batch::new();
         session_batch.event(&opened, Cause::Seed)?;
-        let session_bytes = harness.put(to_bytes(&session_batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: session_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &session_batch)?;
 
         Ok((stale_release, stale_prog_ref, opened))
     }
@@ -1242,7 +1174,7 @@ pub mod booting {
     #[test]
     fn boot_refreshes_stale_bundled_programs_on_reboot_without_reappending() -> Result<(), Unheard> {
         use super::super::release::bundled_programs_wasm;
-        use aethereal_bloomery_journal::{Append, Appended, Batch, Cause};
+        use aethereal_bloomery_journal::{Batch, Cause};
         use aethereal_bloomery_llm::ProgramBundleUpgraded;
         use aethereal_bloomery_program::{
             BundleDescribed, BundleManifest, DescribeBundle, Program as _, Requested, Transition,
@@ -1273,12 +1205,12 @@ pub mod booting {
         let HeadBinding::Current(refreshed_release_ref) = heads.get(&RELEASE_HEAD) else {
             panic!("RELEASE_HEAD set after refresh");
         };
-        let refreshed_release: Release = read_artifact(&mut harness, refreshed_release_ref)?;
+        let refreshed_release: Release = artifact(&mut harness, refreshed_release_ref)?;
         assert_eq!(refreshed_release.source, stale_release.source, "refresh preserves user Release::source");
         let refreshed_prog_ref = *refreshed_release.programs.get(&key).expect("refreshed programs key set");
         assert_ne!(refreshed_prog_ref, stale_prog_ref);
 
-        let refreshed_blob: Blob = read_artifact(&mut harness, refreshed_prog_ref)?;
+        let refreshed_blob: Blob = artifact(&mut harness, refreshed_prog_ref)?;
         let expected_wasm = bundled_programs_wasm().expect("bundled programs wasm compiled");
         assert_eq!(refreshed_blob.0.as_slice(), expected_wasm, "refreshed blob matches current bundled programs");
 
@@ -1304,14 +1236,12 @@ pub mod booting {
             "refreshed bundle declares current BuildProgram"
         );
 
-        let journal = harness.root::<Journal>();
-        let current_head = entries_after.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let _journal = harness.root::<Journal>();
+        let _current_head = entries_after.last().map_or(Seq::ZERO, |entry| entry.seq);
         let mut run_batch = Batch::new();
         let input = run_batch.stage(&ManageBoardInput { action: BoardAction::List })?;
         run_batch.event(&Requested::for_program::<ManageBoardProgram>(refreshed_prog_ref, input), Cause::Seed)?;
-        let run_bytes = harness.put(to_bytes(&run_batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: current_head, batch: run_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &run_batch)?;
 
         let ran = harness.wait_until(|harness| {
             run(harness, 1);
@@ -1709,9 +1639,7 @@ pub mod booting {
     #[test]
     fn boot_restores_deployed_user_stage_and_normalizes_back_layer_on_cold_restart() -> Result<(), Unheard> {
         use super::super::release::DEPLOYED_SOURCE;
-        use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
-        };
+        use aethereal_bloomery_journal::{Batch, Cause, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_tree::{Commit, Tree};
         use aethereal_bloomery_views::{BuildDeployed, StagePinLayer, StagePinned};
         use aethereal_data::{KindName, text};
@@ -1762,10 +1690,7 @@ pub mod booting {
             },
             Cause::Seed,
         )?;
-        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch_bytes = harness.put(to_bytes(&batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &batch)?;
         drop(harness);
 
         // Launch 2: fresh host harness against the same persisted journal must publish & pin stage-1 on Board.
@@ -1797,7 +1722,7 @@ pub mod booting {
         // ProjectId(1) instead of its durable host-assigned ProjectId(7).
         use super::super::release::DEPLOYED_SOURCE;
         use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Cause, ProjectId, Stage as StageArtifact, StageId, StagePayload, Staged,
+            Batch, Cause, ProjectId, Stage as StageArtifact, StageId, StagePayload, Staged,
         };
         use aethereal_bloomery_stage::{ReadStageSnapshot, StageBus, StageBusCommand};
         use aethereal_bloomery_tree::{Commit, Tree};
@@ -1851,10 +1776,7 @@ pub mod booting {
             },
             Cause::Seed,
         )?;
-        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch_bytes = harness.put(to_bytes(&batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &batch)?;
         drop(harness);
 
         // Launches 2 & 3: two consecutive cold restarts against the same persisted journal must keep the exact
@@ -1903,9 +1825,7 @@ pub mod booting {
     #[test]
     fn boot_recovers_legacy_deployed_user_stage_without_stage_pinned_event() -> Result<(), Unheard> {
         use super::super::release::DEPLOYED_SOURCE;
-        use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
-        };
+        use aethereal_bloomery_journal::{Batch, Cause, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_llm::{AgentProfileName, SessionId};
         use aethereal_bloomery_tree::{Commit, Tree};
         use aethereal_bloomery_views::{
@@ -1970,10 +1890,7 @@ pub mod booting {
             Cause::Seed,
         )?;
         batch.event(&DEPLOYED_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
-        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch_bytes = harness.put(to_bytes(&batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &batch)?;
         drop(harness);
 
         // Launch 2: fresh host harness must recover stage-1 from BuildDeployed + AgentScope::Project.
@@ -1996,9 +1913,7 @@ pub mod booting {
 
     #[test]
     fn boot_degrades_gracefully_when_deployed_stage_wasm_fails_to_publish() -> Result<(), Unheard> {
-        use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
-        };
+        use aethereal_bloomery_journal::{Batch, Cause, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_views::{StagePinLayer, StagePinned};
         use aethereal_data::KindName;
         use aethereal_ui::{ListScreens, PinLayer, ScreenList};
@@ -2040,10 +1955,7 @@ pub mod booting {
             },
             Cause::Seed,
         )?;
-        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let batch_bytes = harness.put(to_bytes(&batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &batch)?;
         drop(harness);
 
         // Launch 2: Boot must skip the corrupt stage cleanly, keep Desk healthy, and still restore stage-2.
@@ -2464,9 +2376,7 @@ pub mod booting {
         use aethereal_bloomery_build::{
             BaseLayer, BuildCompleted, BuildGraph, BuildRequested, CrateNode, CrateType, SabiToolchain,
         };
-        use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
-        };
+        use aethereal_bloomery_journal::{Batch, Cause, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_tree::{Tree, TreePath};
         use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN, StagePinLayer, StagePinned};
         use aethereal_data::{KindName, text};
@@ -2546,9 +2456,7 @@ pub mod booting {
             Cause::Seed,
         )?;
 
-        let batch_bytes = harness.put(to_bytes(&batch)?)?;
-        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut harness, &batch)?;
         drop(harness);
 
         Ok(SeededStaleStage { tree, toolchain, base, graph, fresh_pong_ref })
@@ -2807,9 +2715,7 @@ pub mod booting {
 
     fn append_second_stale_stage(vault: &Arc<Memory>, seeded: &SeededStaleStage) -> Result<(), Unheard> {
         use aethereal_bloomery_build::{BuildCompleted, BuildRequested};
-        use aethereal_bloomery_journal::{
-            Append, Appended, Batch, Blob, Cause, Stage as StageArtifact, StagePayload, Staged,
-        };
+        use aethereal_bloomery_journal::{Batch, Blob, Cause, Stage as StageArtifact, StagePayload, Staged};
         use aethereal_bloomery_llm::{SessionId, ToolCallInput, ToolCallSettled, ToolName};
         use aethereal_bloomery_views::{StagePinLayer, StagePinned};
         use aethereal_data::{KindName, text};
@@ -2823,8 +2729,7 @@ pub mod booting {
         };
         let stale2_ref = stale2_any.typed::<Blob>().expect("stage-2 blob ref");
 
-        let head = log(&mut seed_harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let build_req_seq = Seq::new(head.value() + 1);
+        let build_req_seq = Seq::new(head(&mut seed_harness)?.value() + 1);
         let mut batch = Batch::new();
         batch.event(
             &BuildRequested {
@@ -2873,9 +2778,7 @@ pub mod booting {
             },
             Cause::Seed,
         )?;
-        let batch_bytes = seed_harness.put(to_bytes(&batch)?)?;
-        let asked = seed_harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
-        assert!(matches!(seed_harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        commit_batch(&mut seed_harness, &batch)?;
 
         Ok(())
     }
@@ -3078,7 +2981,7 @@ pub mod booting {
         let HeadBinding::Current(stages) = heads.get(&ACTIVE_STAGES) else {
             panic!("`stages/active` is set");
         };
-        let stages: StageSet = read_artifact(&mut harness, stages)?;
+        let stages: StageSet = artifact(&mut harness, stages)?;
         assert_eq!(stages.bundles[&key], fresh_pong_ref, "the bundled stage stands in");
 
         Ok(())

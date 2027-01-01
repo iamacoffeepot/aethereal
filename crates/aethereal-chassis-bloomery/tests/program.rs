@@ -4,9 +4,9 @@
 #![allow(clippy::disallowed_methods, reason = "a test reads the bundle it runs and lays out its directory")]
 
 use aethereal_actor::Answered;
+use aethereal_bloomery_journal::harness::{artifact, artifact_of, commit, events, log};
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, GetHead, HeadIs, Journal,
-    JournalSettings, KindSchema, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead, Seq,
+    Batch, Blob, Cause, Journal, JournalSettings, KindSchema, ReadSchema, Ref, SchemaRead,
 };
 use aethereal_bloomery_program::{
     BundleDescribed, BundleManifest, Call, Called, DescribeBundle, Driver, DriverSettings, Fault, FaultReason,
@@ -15,7 +15,7 @@ use aethereal_bloomery_program::{
 use aethereal_chassis_bloomery::host::{NativeDriver, NativeJournal};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::scratch::Scratch;
-use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
+use aethereal_data::{Budget, KindId, from_bytes};
 use aethereal_guest_program::{
     ClockEcho, Clocked, Double, Doubled, Echoed, HttpsProbe, Number, Numbers, OOM_BYTES_PER_UNIT, Oom, Orphan,
     PanicTrap, Report, SampledEcho, Spin, Sum, SumRefs, VERBOSE_BYTES, Verbose, verbose_detail,
@@ -68,31 +68,6 @@ fn wasm() -> Vec<u8> {
     wasm
 }
 
-/// The log's head, as the journal answers it.
-fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &GetHead)?;
-    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
-        panic!("the journal answers its head");
-    };
-
-    Ok(head)
-}
-
-/// Appends `batch` at the head as it is, which commits.
-fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<(), Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = head(harness)?;
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(appended) = harness.answer(asked)? else {
-        panic!("the journal answers every append");
-    };
-    assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
-
-    Ok(())
-}
-
 /// Commits `bundle` as a blob, and the numbers `values`, each a number of its own, in one batch with a number as its
 /// event so it holds one: the bundle and each number staged returned.
 fn seed(
@@ -141,43 +116,6 @@ fn fault_reason(called: &Called) -> FaultReason {
         panic!("the call fails, not {called:?}");
     };
     *reason
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Headless>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 64 })?;
-    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(asked)? else {
-        panic!("the journal reads its log");
-    };
-    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?)
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Plain>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_key == K::KEY)
-        .filter_map(|entry| {
-            let event = from_bytes::<K>(&entry.payload, &mut Budget::new(1 << 16)).ok()?;
-            Some((entry.seq, entry.cause, event))
-        })
-        .collect()
-}
-
-/// The artifact `reference` names, as the journal keeps it on disk.
-fn artifact<K: Kind + Plain>(harness: &mut Harness<Headless>, reference: ErasedRef) -> Result<K, Unheard> {
-    let journal = harness.root::<Journal>();
-    let asked = harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-    let Answered::Yes(ArtifactRead::Found { kind_id, payload, .. }) = harness.answer(asked)? else {
-        panic!("the journal keeps the artifact");
-    };
-    assert_eq!(kind_id, KindId::of::<K>());
-    let bytes = harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-
-    Ok(from_bytes::<K>(&bytes, &mut Budget::new(1 << 16))?)
 }
 
 /// The settings of a driver that runs every program here, unless a test bounds one tighter.
@@ -230,7 +168,7 @@ fn a_pure_run_commits_its_transition_and_the_same_call_again_is_memoized() -> Re
     let Called::Transition { seq, result } = call::<Double>(&mut harness, bundle, numbers[0])? else {
         panic!("the run finishes");
     };
-    assert_eq!(artifact::<Doubled>(&mut harness, result)?, Doubled { value: 42 });
+    assert_eq!(artifact_of::<Doubled>(&mut harness, result)?, Doubled { value: 42 });
     let entries = log(&mut harness)?;
     let transitions = events::<Transition>(&entries);
     let [(at, Cause::Entry(request), transition)] = transitions.as_slice() else {
@@ -257,8 +195,8 @@ fn a_run_reads_what_it_names_from_the_journal_in_one_round_and_commits_what_it_s
     let Called::Transition { result, .. } = call::<SumRefs>(&mut harness, bundle, input)? else {
         panic!("the run finishes");
     };
-    let report = artifact::<Report>(&mut harness, result)?;
-    assert_eq!(artifact::<Sum>(&mut harness, report.sum.erase())?, Sum { total: 12, parts: numbers });
+    let report = artifact_of::<Report>(&mut harness, result)?;
+    assert_eq!(artifact::<Sum>(&mut harness, report.sum)?, Sum { total: 12, parts: numbers });
     let journal = harness.root::<Journal>();
     let asked = harness.ask(journal, &ReadSchema { kind_id: KindId::of::<Sum>() })?;
     assert_eq!(harness.answer(asked)?, Answered::Yes(SchemaRead::Found(KindSchema::of::<Sum>())));
@@ -304,7 +242,7 @@ fn a_run_that_outgrows_its_memory_is_out_of_memory() -> Result<(), Unheard> {
         panic!("a run within its memory finishes");
     };
     let held = u32::try_from(OOM_BYTES_PER_UNIT).unwrap_or(u32::MAX);
-    assert_eq!(artifact::<Doubled>(&mut harness, result)?, Doubled { value: held });
+    assert_eq!(artifact_of::<Doubled>(&mut harness, result)?, Doubled { value: held });
     assert_eq!(fault_reason(&call::<Oom>(&mut harness, bundle, numbers[1])?), FaultReason::OutOfMemory);
 
     Ok(())
@@ -357,7 +295,7 @@ fn a_sampled_program_runs_again_each_time_it_is_called() -> Result<(), Unheard> 
         panic!("each call runs");
     };
     assert_ne!(first, second);
-    assert_eq!(artifact::<Echoed>(&mut harness, result)?, Echoed { value: 9 });
+    assert_eq!(artifact_of::<Echoed>(&mut harness, result)?, Echoed { value: 9 });
     let entries = log(&mut harness)?;
     assert_eq!(events::<Transition>(&entries).len(), 2);
     assert!(events::<Memoized>(&entries).is_empty());
@@ -376,7 +314,7 @@ fn a_sampled_run_reads_and_sleeps_on_its_drivers_clock_and_commits_what_it_read(
     let Called::Transition { seq, result } = call::<ClockEcho>(&mut harness, bundle, numbers[0])? else {
         panic!("the run finishes");
     };
-    let Clocked { before, after } = artifact::<Clocked>(&mut harness, result)?;
+    let Clocked { before, after } = artifact_of::<Clocked>(&mut harness, result)?;
     assert!(after >= before + 10, "it woke at {after}, short of {before} and 10 milliseconds");
     let entries = log(&mut harness)?;
     assert!(events::<Transition>(&entries).iter().any(|(at, ..)| *at == seq));
@@ -450,7 +388,7 @@ fn a_restarted_engine_reuses_a_pure_result_its_journal_kept() -> Result<(), Unhe
     let mut harness = engine(&dir, settings())?;
     let again = call::<Double>(&mut harness, bundle, numbers[0])?;
     assert!(matches!(again, Called::Memoized { result: reused, of, .. } if reused == result && of == seq), "{again:?}");
-    assert_eq!(artifact::<Doubled>(&mut harness, result)?, Doubled { value: 10 });
+    assert_eq!(artifact_of::<Doubled>(&mut harness, result)?, Doubled { value: 10 });
 
     Ok(())
 }
@@ -592,7 +530,7 @@ fn a_restarted_headless_engine_marks_an_in_flight_request_interrupted_on_disk() 
     let Called::Transition { seq: transition_seq, result } = called else {
         panic!("new call completes after startup recovery, got {called:?}");
     };
-    assert_eq!(artifact::<Doubled>(&mut restarted, result)?, Doubled { value: 14 });
+    assert_eq!(artifact_of::<Doubled>(&mut restarted, result)?, Doubled { value: 14 });
 
     let entries = log(&mut restarted)?;
     let requests = events::<Requested>(&entries);

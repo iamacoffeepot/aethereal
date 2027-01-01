@@ -31,7 +31,7 @@ aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-f
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false }
 
 [dev-dependencies]
-aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["harness", "memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]

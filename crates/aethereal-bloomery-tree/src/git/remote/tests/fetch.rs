@@ -12,6 +12,7 @@ use crate::git::wire::{
 use crate::git::{GitNames, NamedCommit};
 use crate::{BlobRead, Commit, CommitRead, MemoryStore, Tree, TreeRead};
 use aethereal_actor::Answered;
+use aethereal_bloomery_journal::harness::{artifact, head, log};
 use aethereal_bloomery_journal::{Appended, Batch, Blob, Cause, Head, HeadBinding, Heads, Ref, Seq, Symbol};
 use aethereal_data::{Str, bounded, to_bytes};
 use aethereal_http::{Failure, Peer};
@@ -107,7 +108,7 @@ fn a_fetch_lands_the_remote_history_in_the_journal_and_moves_the_head() -> Resul
         panic!("the fetch lands");
     };
     assert_eq!((git_oid, commit), (oid(SECOND), tip));
-    let log = rig.log()?;
+    let log = log(&mut rig.harness)?;
     assert_eq!(log.last().map(|entry| (entry.seq, entry.cause)), Some((journal_head, Cause::Seed)));
     let mut heads = Heads::new();
     for entry in &log {
@@ -119,21 +120,21 @@ fn a_fetch_lands_the_remote_history_in_the_journal_and_moves_the_head() -> Resul
     let mut commits = Vec::from([tip]);
     let mut trees = Vec::new();
     while let Some(reference) = commits.pop() {
-        let kept = rig.artifact(reference)?;
+        let kept = artifact(&mut rig.harness, reference)?;
         assert_eq!(store.read_commit(reference).as_ref(), Ok(&kept));
         commits.extend(kept.parents.iter().copied());
         trees.push(kept.tree);
     }
-    let GitNames { commits: named } = rig.artifact(names.expect("the commits read are named"))?;
+    let GitNames { commits: named } = artifact(&mut rig.harness, names.expect("the commits read are named"))?;
     assert_eq!(named.len(), trees.len(), "each commit is named");
     assert!(named.contains(&NamedCommit { commit: tip, oid: oid(SECOND) }));
     while let Some(reference) = trees.pop() {
-        let kept: Tree = rig.artifact(reference)?;
+        let kept: Tree = artifact(&mut rig.harness, reference)?;
         assert_eq!(store.read_tree(reference).as_ref(), Ok(&kept));
         for node in kept.entries.values() {
             trees.extend(node.directory());
             if let Some(blob) = node.blob() {
-                let bytes: Blob = rig.artifact(blob)?;
+                let bytes: Blob = artifact(&mut rig.harness, blob)?;
                 assert_eq!(store.read_blob(blob), Ok(bytes));
             }
         }
@@ -158,7 +159,7 @@ fn a_ref_the_remote_does_not_advertise_fails_before_any_pack_is_asked() -> Resul
     let missing = FetchedGit::Err(GitRemoteError::RefNotFound { reference: Str::from_static("refs/heads/gone") });
     assert_eq!(rig.harness.answer(asked)?, Answered::Yes(missing));
     assert!(server.is_quiet(&mut rig)?, "no pack is asked for");
-    assert_eq!(rig.head()?, Seq::ZERO, "nothing is appended");
+    assert_eq!(head(&mut rig.harness)?, Seq::ZERO, "nothing is appended");
 
     Ok(())
 }
@@ -234,7 +235,7 @@ fn an_append_that_lost_a_race_for_the_head_is_retried_after_the_head_that_won() 
     let (fetched, other) = raced(&mut once)?;
     let moved = FetchedGit::Err(GitRemoteError::Append(Appended::HeadMoved { actual: other }));
     assert_eq!(fetched, Answered::Yes(moved));
-    assert_eq!(once.head()?, other, "the fetch that ran out of retries appended nothing");
+    assert_eq!(head(&mut once.harness)?, other, "the fetch that ran out of retries appended nothing");
 
     Ok(())
 }
@@ -317,8 +318,8 @@ fn a_large_pack_fetches_on_blocking_run_with_bounded_staging() -> Result<(), Unh
         panic!("the 300-blob fetch lands");
     };
     assert_eq!(git_oid, exported.tip_oid);
-    let landed = rig.artifact(commit)?;
-    let tree: Tree = rig.artifact(landed.tree)?;
+    let landed = artifact(&mut rig.harness, commit)?;
+    let tree: Tree = artifact(&mut rig.harness, landed.tree)?;
     assert_eq!(tree.entries.len(), 300);
 
     Ok(())

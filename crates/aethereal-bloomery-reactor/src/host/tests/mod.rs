@@ -25,14 +25,14 @@ use crate::{
     produced_ref,
 };
 use aethereal_actor::{ActorRef, Answered, JobId, JobType, Service, Services, Table};
+use aethereal_bloomery_journal::harness::{commit, events, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalSettings, Journaled, ReadEntries,
-    Ref, Seq, Symbol, Vault,
+    Batch, Blob, Cause, Entry, Head, Journal, JournalSettings, Journaled, Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_program::{FaultError, Memoized, ProgramName, ProgramRef, Transition, decode};
 use aethereal_data::{
-    Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindName, Migrate, Plain, Str, from_bytes, text, to_bytes,
+    Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindName, Migrate, Plain, Str, from_bytes, text,
 };
 use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk};
 use aethereal_substrate::{BlockingRunner, BlockingWork, Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
@@ -1039,20 +1039,6 @@ fn fresh() -> Result<Harness<Desk>, Unheard> {
     over(&Arc::new(Memory::default()), ReactorSettings::default())
 }
 
-/// Appends `batch` at the head as it is, which commits.
-fn commit(harness: &mut Harness<Desk>, batch: &Batch) -> Result<(), Unheard> {
-    let journal = harness.root::<Journal>();
-    let expect_head = log(harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
-    let batch = harness.put(to_bytes(batch)?)?;
-    let asked = harness.ask(journal, &Append { expect_head, batch })?;
-    let Answered::Yes(appended) = harness.answer(asked)? else {
-        panic!("the journal answers every append");
-    };
-    assert!(matches!(appended, Appended::Committed { .. }), "the batch commits, not {appended:?}");
-
-    Ok(())
-}
-
 /// Appends a batch of the seeded events `events`, and settles.
 fn seed<K: Kind + Encode<Journaled>>(harness: &mut Harness<Desk>, events: &[K]) -> Result<(), Unheard> {
     let mut batch = Batch::new();
@@ -1063,25 +1049,6 @@ fn seed<K: Kind + Encode<Journaled>>(harness: &mut Harness<Desk>, events: &[K]) 
     settle(harness);
 
     Ok(())
-}
-
-/// Every entry of the log.
-fn log(harness: &mut Harness<Desk>) -> Result<Vec<Entry>, Unheard> {
-    let journal = harness.root::<Journal>();
-    let mut entries: Vec<Entry> = Vec::new();
-    loop {
-        let since = entries.last().map_or(Seq::ZERO, |entry| entry.seq);
-        let asked = harness.ask(journal, &ReadEntries { since, limit: 64 })?;
-        let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(asked)? else {
-            panic!("the journal reads its log");
-        };
-        let bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
-        let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(1 << 20))?;
-        if page.is_empty() {
-            return Ok(entries);
-        }
-        entries.extend(page);
-    }
 }
 
 /// The names of the resources logged as dropped by each [`Reaction`] that turned since the engine began recording
@@ -1104,15 +1071,6 @@ fn dropped_by_reactions(harness: &mut Harness<Desk>) -> Vec<String> {
             aethereal_actor::Entry::Dropped(name) => Some(name.to_string()),
             _ => None,
         })
-        .collect()
-}
-
-/// The events of `K` in `entries`, each with its position and cause.
-fn events<K: Kind + Decode<Journaled>>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind_key == K::KEY)
-        .filter_map(|entry| Some((entry.seq, entry.cause, decode::<K>(&entry.payload).ok()?)))
         .collect()
 }
 

@@ -4,10 +4,10 @@
 
 use super::GitBridge;
 use aethereal_actor::{ARENA_BYTES, ActorRef, Answered, Services};
+use aethereal_bloomery_journal::harness::{artifact, commit as commit_batch, log};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
-    Append, Appended, ArtifactRead, BYTES_PER_WRITTEN, Batch, Blob, Cause, EntriesRead, Entry, GetHead, Head, HeadIs,
-    Journal, JournalConfig, ReadArtifact, ReadEntries, Ref, Seq, Symbol, Vault,
+    Append, Appended, Batch, Blob, Cause, GetHead, Head, HeadIs, Journal, JournalConfig, Ref, Symbol, Vault,
 };
 use aethereal_bloomery_stage::{
     ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteRemoved, GitRemoteStatus,
@@ -28,7 +28,7 @@ use aethereal_bloomery_tree::{
     BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Name, Node, Tree, TreeWrite,
     land_tree_and_commits,
 };
-use aethereal_data::{Budget, Kind, KindId, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_data::{Budget, Plain, Str, bounded, from_bytes, to_bytes};
 use aethereal_http::{Http, HttpSettings};
 use aethereal_secrets::{
     MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
@@ -190,65 +190,6 @@ impl GitRig {
             panic!("StageBus did not answer ReadStageSnapshot");
         };
         Ok(snap)
-    }
-
-    fn commit_batch(&mut self, batch: &Batch) -> Result<Seq, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let head = self.journal_head()?;
-        let payload = self.harness.put(to_bytes(batch).expect("batch encodes"))?;
-        let asked = self.harness.ask(journal, &Append { expect_head: head, batch: payload })?;
-        self.settle();
-        match self.harness.answer(asked)? {
-            Answered::Yes(Appended::Committed { head, .. }) => Ok(head),
-            other => panic!("journal append failed: {other:?}"),
-        }
-    }
-
-    fn journal_head(&mut self) -> Result<Seq, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 1 })?;
-        self.settle();
-        match self.harness.answer(asked)? {
-            Answered::Yes(EntriesRead::Read { head, .. }) => Ok(head),
-            _ => panic!("ReadEntries failed"),
-        }
-    }
-
-    fn read_all_entries(&mut self) -> Result<Vec<Entry>, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let mut cursor = Seq::ZERO;
-        let mut all = Vec::new();
-        loop {
-            let asked = self.harness.ask(journal, &ReadEntries { since: cursor, limit: 64 })?;
-            self.settle();
-            let Answered::Yes(EntriesRead::Read { entries, head }) = self.harness.answer(asked)? else {
-                panic!("ReadEntries failed");
-            };
-            let bytes = self.harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
-            let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(bytes.len().saturating_mul(8).max(65_536)))
-                .expect("entries decode");
-            for entry in page {
-                cursor = cursor.max(entry.seq);
-                all.push(entry);
-            }
-            if cursor >= head {
-                break;
-            }
-        }
-        Ok(all)
-    }
-
-    fn read_artifact<K: Kind + Plain>(&mut self, reference: Ref<K>) -> Result<K, Unheard> {
-        let journal = self.harness.root::<Journal>();
-        let asked = self.harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
-        self.settle();
-        let Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload }) = self.harness.answer(asked)? else {
-            panic!("artifact {} missing", reference.digest());
-        };
-        assert_eq!((kind_key, kind_id), (K::KEY, KindId::of::<K>()));
-        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
-        Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN).max(4096)))
-            .expect("artifact decodes"))
     }
 
     fn accept(&mut self) -> Result<ScriptedServer, Unheard> {
@@ -445,8 +386,8 @@ fn configure_git_remote_rejects_embedded_credentials_plaintext_secret_and_unattr
 }
 
 fn commit_linked_ichor_edit(rig: &mut GitRig, initial_commit: Ref<Commit>) -> Result<Ref<Commit>, Unheard> {
-    let pulled_commit_obj = rig.read_artifact::<Commit>(initial_commit)?;
-    let mut edited_tree = rig.read_artifact::<Tree>(pulled_commit_obj.tree)?;
+    let pulled_commit_obj = artifact::<Commit>(&mut rig.harness, initial_commit)?;
+    let mut edited_tree = artifact::<Tree>(&mut rig.harness, pulled_commit_obj.tree)?;
     let mut batch = Batch::new();
     let readme_v2 = batch.stage(&Blob(b"ichor v2 with linked asset\n".to_vec())).expect("stage readme");
     let sculpt_blob = batch.stage(&Blob(b"mesh-bytes-v1".to_vec())).expect("stage sculpt");
@@ -473,7 +414,7 @@ fn commit_linked_ichor_edit(rig: &mut GitRig, initial_commit: Ref<Commit>) -> Re
     batch
         .event(&Head::<Commit>::new(Symbol::new("project/ichor")).move_to(local_commit).into_event(), Cause::Seed)
         .expect("stage head move");
-    rig.commit_batch(&batch)?;
+    commit_batch(&mut rig.harness, &batch)?;
     Ok(local_commit)
 }
 
@@ -520,19 +461,19 @@ fn verify_refetch_and_restart_fold(
     serve_upload(rig, MAIN_REF, verify_pack.tip_oid, &verify_pack.pack)?;
     rig.settle();
     let refetched = rig.decode_tool_answer::<PullGitRemote>(refetch_ask)?.expect("refetch succeeds");
-    let refetched_commit = rig.read_artifact::<Commit>(refetched.bloomery_commit)?;
+    let refetched_commit = artifact::<Commit>(&mut rig.harness, refetched.bloomery_commit)?;
     assert_eq!(refetched_commit.author.as_deref(), Some("Grace Hopper <grace@example.com>"));
-    let refetched_root = rig.read_artifact::<Tree>(refetched_commit.tree)?;
+    let refetched_root = artifact::<Tree>(&mut rig.harness, refetched_commit.tree)?;
     let Node::Directory(assets_dir_ref) = refetched_root.entries[&name("assets")] else {
         panic!("materialized assets directory expected");
     };
-    let assets_dir = rig.read_artifact::<Tree>(assets_dir_ref)?;
+    let assets_dir = artifact::<Tree>(&mut rig.harness, assets_dir_ref)?;
     let Node::File(hero_blob_ref) = assets_dir.entries[&name("hero.sculpt")] else {
         panic!("hero.sculpt file expected");
     };
-    assert_eq!(rig.read_artifact::<Blob>(hero_blob_ref)?.0, b"mesh-bytes-v1");
+    assert_eq!(artifact::<Blob>(&mut rig.harness, hero_blob_ref)?.0, b"mesh-bytes-v1");
 
-    for entry in &rig.read_all_entries()? {
+    for entry in &log(&mut rig.harness)? {
         assert!(
             !entry.payload.windows(SECRET_VALUE.len()).any(|window| window == SECRET_VALUE),
             "raw secret token must never be persisted in Journal entry seq={:?}",
@@ -709,7 +650,7 @@ fn verify_conflicting_pull_refused(
             Cause::Seed,
         )
         .expect("head move");
-    rig.commit_batch(&conflict_batch)?;
+    commit_batch(&mut rig.harness, &conflict_batch)?;
 
     let remote_conflict_blob = fixture.store.write_blob(&Blob(b"theirs\n".to_vec())).expect("theirs blob");
     let remote_conflict_tree = fixture
@@ -784,7 +725,7 @@ fn pull_supports_three_way_merge_and_refuses_conflicts_or_non_ff() -> Result<(),
     batch
         .event(&Head::<Commit>::new(Symbol::new("project/merge-test")).move_to(local_commit).into_event(), Cause::Seed)
         .expect("head move");
-    rig.commit_batch(&batch)?;
+    commit_batch(&mut rig.harness, &batch)?;
 
     let ff_only =
         rig.ask_tool(&PullGitRemote { head: Str::from_static("project/merge-test"), fast_forward_only: true })?;
@@ -798,9 +739,9 @@ fn pull_supports_three_way_merge_and_refuses_conflicts_or_non_ff() -> Result<(),
     rig.settle();
     let merged = rig.decode_tool_answer::<PullGitRemote>(merged_ask)?.expect("three-way merge succeeds");
     assert!(merged.updated && merged.merged);
-    let merge_commit_obj = rig.read_artifact::<Commit>(merged.bloomery_commit)?;
+    let merge_commit_obj = artifact::<Commit>(&mut rig.harness, merged.bloomery_commit)?;
     assert_eq!(merge_commit_obj.parents.len(), 2);
-    let merged_tree_obj = rig.read_artifact::<Tree>(merge_commit_obj.tree)?;
+    let merged_tree_obj = artifact::<Tree>(&mut rig.harness, merge_commit_obj.tree)?;
     assert!(merged_tree_obj.entries.contains_key(&name("local.txt")));
     assert!(merged_tree_obj.entries.contains_key(&name("remote.txt")));
 
@@ -885,7 +826,7 @@ fn entries_after_one_waiting_on_its_schema_fold_behind_it() -> Result<(), Unhear
     batch.event(&prior_configured(synced), Cause::Seed).expect("prior configuration");
     batch.event(&GitRemoteRemoved { head: removed }, Cause::Seed).expect("removal");
     batch.event(&sync, Cause::Seed).expect("sync");
-    rig.commit_batch(&batch)?;
+    commit_batch(&mut rig.harness, &batch)?;
 
     let after_removal = rig.call_tool(&GitRemoteStatus { head: Str::from_static("project/removed") })?;
     assert_eq!(after_removal.expect("status answers").remote, None, "the removed remote is gone");
@@ -958,7 +899,7 @@ fn stage_commit(batch: &mut Batch, file: &str, parents: Vec<Ref<Commit>>, author
 fn land(rig: &mut GitRig, mut batch: Batch, tip: Ref<Commit>) -> Result<(), Unheard> {
     let moved = Head::<Commit>::new(Symbol::new(SYNCED_HEAD)).move_to(tip).into_event();
     batch.event(&moved, Cause::Seed).expect("head move");
-    rig.commit_batch(&batch)?;
+    commit_batch(&mut rig.harness, &batch)?;
 
     Ok(())
 }
@@ -1026,7 +967,7 @@ fn a_commit_that_lands_while_a_pull_walks_stays_in_the_head() -> Result<(), Unhe
     rig.settle();
 
     let pulled = rig.decode_tool_answer::<PullGitRemote>(pulling)?.expect("the pull lands");
-    let merge = rig.read_artifact::<Commit>(pulled.bloomery_commit)?;
+    let merge = artifact::<Commit>(&mut rig.harness, pulled.bloomery_commit)?;
     assert_eq!(merge.parents, [landing, remote], "the pull merges into the commit that landed");
 
     Ok(())
@@ -1132,7 +1073,7 @@ fn a_commit_over_a_pushed_one_is_fast_forwarded_to() -> Result<(), Unheard> {
     let pulled = pull(&mut rig, ahead_oid, &ahead, true)?.expect("the remote is ahead");
 
     assert!(pulled.updated && !pulled.merged);
-    assert_eq!(rig.read_artifact::<Commit>(pulled.bloomery_commit)?.parents, [second]);
+    assert_eq!(artifact::<Commit>(&mut rig.harness, pulled.bloomery_commit)?.parents, [second]);
 
     Ok(())
 }
@@ -1276,7 +1217,7 @@ fn a_history_whose_names_outgrow_a_piece_of_mail_is_pushed_and_pulled() -> Resul
     let (pushed, pack) = push(&mut rig, None)?;
     let (ahead_oid, ahead) = with_one_more(&[&pack], pushed.new_oid);
     let pulled = pull(&mut rig, ahead_oid, &ahead, true)?.expect("the remote is ahead");
-    assert_eq!(rig.read_artifact::<Commit>(pulled.bloomery_commit)?.parents, [tip]);
+    assert_eq!(artifact::<Commit>(&mut rig.harness, pulled.bloomery_commit)?.parents, [tip]);
 
     let mut rig = small()?;
     assert!(pull(&mut rig, ahead_oid, &ahead, true)?.expect("the whole history is pulled").updated);
