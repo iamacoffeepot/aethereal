@@ -3,11 +3,17 @@
 //! their modules, published as one group (ADR-0054, ADR-0071).
 
 use super::Plan;
+use crate::runtime::reactors::{
+    ReactorDeployUpdates, SectionInspection, ValidatedReactorsBundle, ValidatedViewsBundle, inspect_programs_section,
+    inspect_reactors_section, inspect_views_section,
+};
 use crate::runtime::release::{ICHOR_STAGE_KEY, KIND_STAGE_KEY, PONG_STAGE_KEY, SANDBOX_STAGE_KEY};
-use aethereal_actor::{Answered, Bytes, Turn};
+use aethereal_actor::{Answered, Bytes, Turn, section as actor_section};
+use aethereal_bloomery_agent::{AgentManifestError, read_agent_manifest};
 use aethereal_bloomery_build::BuildStatus as Standing;
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
-use aethereal_bloomery_program::unpack;
+use aethereal_bloomery_program::{read_wasm_section, unpack};
+use aethereal_bloomery_stage::{StageManifestError, read_stage_manifest};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BuildSnapshot, Release};
 use aethereal_data::{FixedStr, KindName, Str, text};
@@ -120,9 +126,78 @@ pub fn shipped(
         modules,
         targets,
         stage_bundles: Vec::new(),
+        agent_bundles: Vec::new(),
+        reactor_updates: ReactorDeployUpdates::default(),
         promote,
         main,
     })
+}
+
+/// Whether a fetched `.wasm` module should be submitted to `Library::PublishBytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySubmission {
+    /// Submit to `Library::PublishBytes` (declares actors or carries no recognized Bloomery bundle section).
+    Submit,
+    /// Skip `Library::PublishBytes` (pure `views`, `reactors`, or `programs` bundle with no `aethereal.declared`).
+    Skip,
+}
+
+/// Inspects a fetched `.wasm` module for `aethereal.declared` and all recognized Bloomery custom sections
+/// (`bloomery.stages`, `bloomery.agents`, `bloomery.views`, `bloomery.reactors`, `bloomery.programs`), recording
+/// validated bundle updates on `plan` and refusing any malformed section before `Library` or `Journal` is mutated.
+pub fn inspect_module_sections(
+    module: &[u8],
+    wasm: Ref<Blob>,
+    target: FixedStr<64>,
+    plan: &mut Plan,
+) -> Result<LibrarySubmission, Str> {
+    let has_actors = read_wasm_section(module, actor_section::NAME)
+        .map_err(|error| text!("a module is not valid WebAssembly: {error}"))?
+        .is_some();
+    let mut has_bloomery_section = false;
+
+    match read_stage_manifest(module) {
+        Ok(manifest) if !manifest.stages.is_empty() => {
+            if !target.as_str().is_empty() {
+                plan.stage_bundles.push((target, wasm));
+            }
+            has_bloomery_section = true;
+        }
+        Ok(_) | Err(StageManifestError::MissingSection) => {}
+        Err(why) => return Err(text!("a module's `bloomery.stages` section is invalid: {why}")),
+    }
+
+    match read_agent_manifest(module) {
+        Ok(manifest) if !manifest.agents.is_empty() => {
+            if !target.as_str().is_empty() {
+                plan.agent_bundles.push((target, wasm));
+            }
+            has_bloomery_section = true;
+        }
+        Ok(_) | Err(AgentManifestError::MissingSection) => {}
+        Err(why) => return Err(text!("a module's `bloomery.agents` section is invalid: {why}")),
+    }
+
+    if let SectionInspection::Present(names) = inspect_views_section(module)? {
+        plan.reactor_updates.views.push(ValidatedViewsBundle { bundle: wasm, names });
+        has_bloomery_section = true;
+    }
+
+    if let SectionInspection::Present(names) = inspect_reactors_section(module)? {
+        plan.reactor_updates.reactors.push(ValidatedReactorsBundle { bundle: wasm, names });
+        has_bloomery_section = true;
+    }
+
+    if let SectionInspection::Present(()) = inspect_programs_section(module)? {
+        plan.reactor_updates.programs.push(wasm);
+        has_bloomery_section = true;
+    }
+
+    if has_actors || !has_bloomery_section {
+        Ok(LibrarySubmission::Submit)
+    } else {
+        Ok(LibrarySubmission::Skip)
+    }
 }
 
 /// The builds `builds` names, each once, in the order first named.

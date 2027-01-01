@@ -12,12 +12,13 @@ use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Heads, Journal, ReadArtifact, Ref, Seq,
 };
 use aethereal_bloomery_llm::ProgramBundleUpgraded;
-use aethereal_bloomery_program::{read_manifest, unpack};
+use aethereal_bloomery_program::{ManifestError as ProgramManifestError, read_manifest, unpack};
 pub use aethereal_bloomery_programs::{DeployReactors, InspectReactorsTool, ReactorsDeployed};
 use aethereal_bloomery_reactor::{
-    DescribeReactorBundle, DescribeViewBundle, InspectReactors, QueryView, ReactorBundleDescribed,
-    ReactorBundleManifest, ReactorName, ReactorRef, ReactorSet, Reactors, ReactorsSnapshot, View, ViewBundleDescribed,
-    ViewBundleManifest, ViewName, ViewQueried, ViewRef, to_bare,
+    DescribeReactorBundle, DescribeViewBundle, InspectReactors, ManifestError as ReactorManifestError, QueryView,
+    ReactorBundleDescribed, ReactorBundleManifest, ReactorName, ReactorRef, ReactorSet, Reactors, ReactorsSnapshot,
+    View, ViewBundleDescribed, ViewBundleManifest, ViewName, ViewQueried, ViewRef, read_reactor_manifest,
+    read_view_manifest, to_bare,
 };
 use aethereal_bloomery_views::{
     BuildQuery, BuildSnapshot, BuildView, GenesisQuery, GenesisSnapshot, GenesisView, Release,
@@ -119,15 +120,98 @@ struct PendingDeploy {
     release_ref: Option<Ref<Release>>,
     current_set: Option<ReactorSet>,
     current_release: Option<Release>,
-    staged_batch: Option<PreparedCommit>,
+    staged_batch: Option<ReactorBatchApplied>,
 }
 
-/// The atomic deploy batch appended, for what its caller is answered.
-#[derive(Bound)]
-struct PreparedCommit {
-    reactors_set: Option<Ref<ReactorSet>>,
-    release: Option<Ref<Release>>,
-    programs_updated: bool,
+/// Result of inspecting a `.wasm` module for an optional Bloomery custom section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SectionInspection<T> {
+    /// The module does not carry this custom section.
+    Absent,
+    /// The module carries this custom section and it validated cleanly.
+    Present(T),
+}
+
+/// Validated `bloomery.views` bundle to merge into [`ReactorSet`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub(crate) struct ValidatedViewsBundle {
+    pub bundle: Ref<Blob>,
+    pub names: Vec<ViewName>,
+}
+
+/// Validated `bloomery.reactors` bundle to merge into [`ReactorSet`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+pub(crate) struct ValidatedReactorsBundle {
+    pub bundle: Ref<Blob>,
+    pub names: Vec<ReactorName>,
+}
+
+/// Validated view, reactor, and program bundles to merge into [`ACTIVE_REACTORS`] and [`RELEASE_HEAD`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+pub(crate) struct ReactorDeployUpdates {
+    pub views: Vec<ValidatedViewsBundle>,
+    pub reactors: Vec<ValidatedReactorsBundle>,
+    pub programs: Vec<Ref<Blob>>,
+}
+
+impl ReactorDeployUpdates {
+    /// Whether no view, reactor, or program bundles are scheduled for deployment.
+    pub const fn is_empty(&self) -> bool {
+        self.views.is_empty() && self.reactors.is_empty() && self.programs.is_empty()
+    }
+
+    /// Whether [`ACTIVE_REACTORS`] (`ReactorSet`) needs to be updated.
+    pub const fn updates_reactor_set(&self) -> bool {
+        !self.views.is_empty() || !self.reactors.is_empty()
+    }
+}
+
+/// Existing [`Release`] at [`RELEASE_HEAD`], if one has been committed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+pub(crate) enum CurrentRelease {
+    #[default]
+    Absent,
+    Present(Release),
+}
+
+/// Whether [`ACTIVE_REACTORS`] was updated by a deploy batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub(crate) enum ReactorSetOutcome {
+    Unchanged,
+    Updated(Ref<ReactorSet>),
+}
+
+impl ReactorSetOutcome {
+    const fn into_option(self) -> Option<Ref<ReactorSet>> {
+        match self {
+            Self::Unchanged => None,
+            Self::Updated(reference) => Some(reference),
+        }
+    }
+}
+
+/// Whether [`RELEASE_HEAD`] was updated by a deploy batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub(crate) enum ReleaseOutcome {
+    Unchanged,
+    Updated(Ref<Release>),
+}
+
+impl ReleaseOutcome {
+    const fn into_option(self) -> Option<Ref<Release>> {
+        match self {
+            Self::Unchanged => None,
+            Self::Updated(reference) => Some(reference),
+        }
+    }
+}
+
+/// What [`append_reactor_deploy_updates`] staged and appended to a [`Batch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub(crate) struct ReactorBatchApplied {
+    pub reactors_set: ReactorSetOutcome,
+    pub release: ReleaseOutcome,
+    pub programs_updated: bool,
 }
 
 /// Toolbox worker serving `inspect_reactors` and `deploy_reactors`.
@@ -324,11 +408,14 @@ impl ReactorTools {
             turn.answer(pending.held, &Called::Refused(text!("could not decode ViewBundleManifest")))?;
             return Ok(());
         };
-        if manifest.views.is_empty() {
-            turn.answer(pending.held, &Called::Refused(text!("views bundle declares no views")))?;
-            return Ok(());
-        }
-        pending.views_names = manifest.views.into_iter().map(|view| view.name).collect();
+        let names = match extract_view_names(manifest) {
+            Ok(names) => names,
+            Err(why) => {
+                turn.answer(pending.held, &Called::Refused(why))?;
+                return Ok(());
+            }
+        };
+        pending.views_names = names;
         self.deploys.insert(call, pending);
 
         self.advance_validation(call, turn)
@@ -375,11 +462,14 @@ impl ReactorTools {
             turn.answer(pending.held, &Called::Refused(text!("could not decode ReactorBundleManifest")))?;
             return Ok(());
         };
-        if manifest.reactors.is_empty() {
-            turn.answer(pending.held, &Called::Refused(text!("reactors bundle declares no reactors")))?;
-            return Ok(());
-        }
-        pending.reactors_names = manifest.reactors.into_iter().map(|reactor| reactor.name).collect();
+        let names = match extract_reactor_names(manifest) {
+            Ok(names) => names,
+            Err(why) => {
+                turn.answer(pending.held, &Called::Refused(why))?;
+                return Ok(());
+            }
+        };
+        pending.reactors_names = names;
         self.deploys.insert(call, pending);
 
         self.advance_validation(call, turn)
@@ -416,17 +506,21 @@ impl ReactorTools {
                     turn.answer(pending.held, &Called::Refused(text!("could not decode programs_build Blob")))?;
                     return Ok(());
                 };
-                match read_manifest(&wasm) {
-                    Ok(manifest) if !manifest.programs.is_empty() => {}
-                    Ok(_) => {
-                        turn.answer(pending.held, &Called::Refused(text!("programs bundle declares no programs")))?;
+                match inspect_programs_section(&wasm) {
+                    Ok(SectionInspection::Present(())) => {}
+                    Ok(SectionInspection::Absent) => {
+                        turn.answer(
+                            pending.held,
+                            &Called::Refused(text!("invalid programs bundle: {}", ProgramManifestError::Missing)),
+                        )?;
                         return Ok(());
                     }
-                    Err(error) => {
-                        turn.answer(pending.held, &Called::Refused(text!("invalid programs bundle: {error}")))?;
+                    Err(why) => {
+                        turn.answer(pending.held, &Called::Refused(why))?;
                         return Ok(());
                     }
                 }
+
                 self.deploys.insert(call, pending);
                 Self::start_state_read(call, turn)
             }
@@ -640,8 +734,8 @@ impl ReactorTools {
                     views_updated: pending.views_names,
                     reactors_updated: pending.reactors_names,
                     programs_updated: prepared.programs_updated,
-                    reactors_set: prepared.reactors_set,
-                    release: prepared.release,
+                    reactors_set: prepared.reactors_set.into_option(),
+                    release: prepared.release.into_option(),
                 };
                 let called = Called::output(turn, to_bytes(&outcome)?);
                 turn.answer(pending.held, &called)?;
@@ -710,42 +804,89 @@ fn decode_view_answer<T: Plain>(
     unpack::<T>(turn.read(&payload)).map_err(|why| text!("could not decode {view_name} snapshot: {why}"))
 }
 
-/// Constructs the atomic journal `Batch` merging updated views, reactors, and/or programs into `ACTIVE_REACTORS`
-/// and `RELEASE_HEAD`: its bytes, and what it updates.
-fn build_deploy_batch(pending: &PendingDeploy) -> Result<(Vec<u8>, PreparedCommit), Str> {
-    let mut batch = Batch::new();
-    let updating_reactors = pending.views_blob.is_some() || pending.reactors_blob.is_some();
+/// Validates a decoded [`ViewBundleManifest`] and returns its declared view names.
+pub(crate) fn extract_view_names(manifest: ViewBundleManifest) -> Result<Vec<ViewName>, Str> {
+    if manifest.views.is_empty() {
+        return Err(text!("views bundle declares no views"));
+    }
 
-    let reactors_set = if updating_reactors {
-        let mut set = pending.current_set.clone().unwrap_or_default();
-        if let Some(bundle) = pending.views_blob {
-            for &name in &pending.views_names {
-                set.views.insert(name, ViewRef { bundle, name });
+    Ok(manifest.views.into_iter().map(|view| view.name).collect())
+}
+
+/// Validates a decoded [`ReactorBundleManifest`] and returns its declared reactor names.
+pub(crate) fn extract_reactor_names(manifest: ReactorBundleManifest) -> Result<Vec<ReactorName>, Str> {
+    if manifest.reactors.is_empty() {
+        return Err(text!("reactors bundle declares no reactors"));
+    }
+
+    Ok(manifest.reactors.into_iter().map(|reactor| reactor.name).collect())
+}
+
+/// Validates a `bloomery.views` custom section when present in `wasm`.
+pub(crate) fn inspect_views_section(wasm: &[u8]) -> Result<SectionInspection<Vec<ViewName>>, Str> {
+    match read_view_manifest(wasm) {
+        Ok(manifest) => extract_view_names(manifest).map(SectionInspection::Present),
+        Err(ReactorManifestError::Missing { .. }) => Ok(SectionInspection::Absent),
+        Err(error) => Err(text!("invalid views bundle: {error}")),
+    }
+}
+
+/// Validates a `bloomery.reactors` custom section when present in `wasm`.
+pub(crate) fn inspect_reactors_section(wasm: &[u8]) -> Result<SectionInspection<Vec<ReactorName>>, Str> {
+    match read_reactor_manifest(wasm) {
+        Ok(manifest) => extract_reactor_names(manifest).map(SectionInspection::Present),
+        Err(ReactorManifestError::Missing { .. }) => Ok(SectionInspection::Absent),
+        Err(error) => Err(text!("invalid reactors bundle: {error}")),
+    }
+}
+
+/// Validates a `bloomery.programs` custom section when present in `wasm`.
+pub(crate) fn inspect_programs_section(wasm: &[u8]) -> Result<SectionInspection<()>, Str> {
+    match read_manifest(wasm) {
+        Ok(manifest) if !manifest.programs.is_empty() => Ok(SectionInspection::Present(())),
+        Ok(_) => Err(text!("programs bundle declares no programs")),
+        Err(ProgramManifestError::Missing) => Ok(SectionInspection::Absent),
+        Err(error) => Err(text!("invalid programs bundle: {error}")),
+    }
+}
+
+/// Appends [`ACTIVE_REACTORS`] (`ReactorSet`), [`RELEASE_HEAD`] (`Release`), and [`ProgramBundleUpgraded`] updates
+/// for `updates` onto `batch`.
+pub(crate) fn append_reactor_deploy_updates(
+    batch: &mut Batch,
+    updates: &ReactorDeployUpdates,
+    mut current_set: ReactorSet,
+    current_release: &CurrentRelease,
+) -> Result<ReactorBatchApplied, Str> {
+    let reactors_set = if updates.updates_reactor_set() {
+        for view_bundle in &updates.views {
+            for &name in &view_bundle.names {
+                current_set.views.insert(name, ViewRef { bundle: view_bundle.bundle, name });
             }
         }
-        if let Some(bundle) = pending.reactors_blob {
-            for &name in &pending.reactors_names {
-                let config = set.reactors.get(&name).and_then(|existing| existing.config);
-                set.reactors.insert(name, ReactorRef { bundle, name, config });
+        for reactor_bundle in &updates.reactors {
+            for &name in &reactor_bundle.names {
+                let config = current_set.reactors.get(&name).and_then(|existing| existing.config);
+                current_set.reactors.insert(name, ReactorRef { bundle: reactor_bundle.bundle, name, config });
             }
         }
-        let set_ref = batch.stage(&set).map_err(|error| text!("could not stage ReactorSet: {error}"))?;
+        let set_ref = batch.stage(&current_set).map_err(|error| text!("could not stage ReactorSet: {error}"))?;
         batch
             .event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed)
             .map_err(|error| text!("could not append ACTIVE_REACTORS move: {error}"))?;
-        Some(set_ref)
+        ReactorSetOutcome::Updated(set_ref)
     } else {
-        None
+        ReactorSetOutcome::Unchanged
     };
 
     let mut programs_updated = false;
-    let release = match (&pending.current_release, pending.programs_blob) {
-        (None, Some(_)) => {
+    let release = match (current_release, updates.programs.last().copied()) {
+        (CurrentRelease::Absent, Some(_)) => {
             return Err(text!("cannot deploy programs_build: no Release exists at `bloomery/release`"));
         }
-        (Some(current), programs_blob) => {
+        (CurrentRelease::Present(current), programs_blob) => {
             let mut next = current.clone();
-            if let Some(set_ref) = reactors_set {
+            if let ReactorSetOutcome::Updated(set_ref) = reactors_set {
                 next.reactors = set_ref;
             }
             if let Some(new_programs) = programs_blob {
@@ -763,19 +904,47 @@ fn build_deploy_batch(pending: &PendingDeploy) -> Result<(Vec<u8>, PreparedCommi
                 }
             }
             if next == *current {
-                None
+                ReleaseOutcome::Unchanged
             } else {
                 let release_ref = batch.stage(&next).map_err(|error| text!("could not stage Release: {error}"))?;
                 batch
                     .event(&RELEASE_HEAD.move_to(release_ref).into_event(), Cause::Seed)
                     .map_err(|error| text!("could not append RELEASE_HEAD move: {error}"))?;
-                Some(release_ref)
+                ReleaseOutcome::Updated(release_ref)
             }
         }
-        (None, None) => None,
+        (CurrentRelease::Absent, None) => ReleaseOutcome::Unchanged,
     };
 
+    Ok(ReactorBatchApplied { reactors_set, release, programs_updated })
+}
+
+/// Constructs the atomic journal `Batch` merging updated views, reactors, and/or programs into `ACTIVE_REACTORS`
+/// and `RELEASE_HEAD`: its bytes, and what it updates.
+fn build_deploy_batch(pending: &PendingDeploy) -> Result<(Vec<u8>, ReactorBatchApplied), Str> {
+    let mut updates = ReactorDeployUpdates::default();
+    if let Some(bundle) = pending.views_blob {
+        updates.views.push(ValidatedViewsBundle { bundle, names: pending.views_names.clone() });
+    }
+    if let Some(bundle) = pending.reactors_blob {
+        updates.reactors.push(ValidatedReactorsBundle { bundle, names: pending.reactors_names.clone() });
+    }
+    if let Some(bundle) = pending.programs_blob {
+        updates.programs.push(bundle);
+    }
+    let current_release = match &pending.current_release {
+        Some(release) => CurrentRelease::Present(release.clone()),
+        None => CurrentRelease::Absent,
+    };
+
+    let mut batch = Batch::new();
+    let applied = append_reactor_deploy_updates(
+        &mut batch,
+        &updates,
+        pending.current_set.clone().unwrap_or_default(),
+        &current_release,
+    )?;
     let batch_bytes = to_bytes(&batch).map_err(|error| text!("could not encode deploy_reactors batch: {error}"))?;
 
-    Ok((batch_bytes, PreparedCommit { reactors_set, release, programs_updated }))
+    Ok((batch_bytes, applied))
 }
