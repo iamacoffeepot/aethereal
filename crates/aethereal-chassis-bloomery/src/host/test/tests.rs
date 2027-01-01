@@ -387,7 +387,7 @@ fn wasm_test_executor_and_runner_classify_every_outcome_on_real_wasm_module() ->
             .index
     };
 
-    // Run every test except OOM with a tight 200ms per-test timeout under SkipIgnored.
+    // Run every test that ends by itself, except OOM, under SkipIgnored, with time enough on a busy machine.
     let batch_names = [
         "passes",
         "fails_assertion",
@@ -398,7 +398,6 @@ fn wasm_test_executor_and_runner_classify_every_outcome_on_real_wasm_module() ->
         "should_panic_expected_mismatch",
         "returns_ok_result",
         "returns_err_result",
-        "infinite_loop_timeout",
         "raw_wasm_trap",
     ];
     let indices: Vec<u32> = batch_names.iter().map(|name| index_of(name)).collect();
@@ -408,7 +407,7 @@ fn wasm_test_executor_and_runner_classify_every_outcome_on_real_wasm_module() ->
             wasm,
             tests: indices,
             ignore_policy: IgnorePolicy::SkipIgnored,
-            timeout_millis: 200,
+            timeout_millis: 30_000,
             memory_limit_bytes: 0,
         },
     )?
@@ -445,8 +444,21 @@ fn wasm_test_executor_and_runner_classify_every_outcome_on_real_wasm_module() ->
     assert!(
         matches!(outcomes["returns_err_result"], TestCaseOutcome::Failed { message } if message.contains("non-zero status code"))
     );
-    assert_eq!(outcomes["infinite_loop_timeout"], &TestCaseOutcome::TimedOut);
     assert!(matches!(outcomes["raw_wasm_trap"], TestCaseOutcome::Trapped { .. }));
+
+    // The one that never ends is run alone, as its short time would be too short for the others on a busy machine.
+    let endless_report: TestReport = call_tool::<RunTests>(
+        &mut harness,
+        &RunTests {
+            wasm,
+            tests: vec![index_of("infinite_loop_timeout")],
+            ignore_policy: IgnorePolicy::SkipIgnored,
+            timeout_millis: 200,
+            memory_limit_bytes: 0,
+        },
+    )?
+    .expect("the endless test is stopped");
+    assert_eq!(endless_report.cases[0].outcome, TestCaseOutcome::TimedOut);
 
     // Verify OOM classification with a 4 MiB linear memory limit.
     let oom_report: TestReport = call_tool::<RunTests>(
