@@ -1,6 +1,6 @@
 //! Bloomery's genesis tools bundle (ADR-0064, ADR-0068, ADR-0069, ADR-0071):
-//! - Shared core verb-first tools (11): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`,
-//!   `build`, `inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, and
+//! - Shared core verb-first tools (12): `list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`,
+//!   `sync_branch`, `build`, `inspect_screen`, `test_screen`, `read_diagnostics`, `read_history`, and
 //!   `describe_sabi_base`, which lists the crates packed for guests.
 //! - `Main` orchestrator tools (+3): `manage_board`, `manage_agents`, and `manage_git_links`.
 //! - Plus shared host tool specs.
@@ -43,7 +43,8 @@ pub use agent::{
 pub use board::{BoardAction, BoardOutput, ManageBoardInput, ManageBoardProgram};
 pub use branch::{
     BranchMerged, CommitWorkspace, CommitWorkspaceInput, CommitWorkspaceProgram, CreateBranch, ListBranches,
-    MergeBranch, MergeHow, WorkspaceCommitted,
+    MergeBranch, MergeConflictInfo, MergeConflictKind, MergeConflictPolicy, MergeHow, SyncBranchInput,
+    SyncBranchOutput, SyncBranchProgram, SyncBranchStatus, SyncFrom, WorkspaceCommitted,
 };
 pub use build::{
     ApplyTreeEdits, BuildBranch, BuildCrate, BuildCrateOutcome, BuildCrateOutput, BuildCrateTarget, BuildProgram,
@@ -101,6 +102,7 @@ aethereal_bloomery_program::bundle!(
     BuildStatusProgram,
     DeployCrateProgram,
     CommitWorkspaceProgram,
+    SyncBranchProgram,
     OpenBuildUiSandboxProgram,
     InspectUiSandboxProgram,
     CaptureUiSandboxProgram

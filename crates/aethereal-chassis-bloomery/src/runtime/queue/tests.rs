@@ -414,6 +414,7 @@ impl ReviewToolHost {
                     into: BranchHead { head: MAIN_SOURCE.symbol(), commit, tree },
                     how: MergeHow::FastForward,
                     from: commit,
+                    conflicts: Vec::new(),
                 };
                 let encoded = to_bytes(&out)?;
                 Ok(Reply::Now(Called::output(turn, encoded)))

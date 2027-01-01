@@ -4,10 +4,10 @@
 //! - On [`DeskRequested`], [`AgentCreated`] (with `initial_prompt`), or [`AgentPrompted`], it opens the session on its
 //!   isolated feature branch when needed, resolves any X-ray element `source` spans into inline ~15-line code snippets
 //!   (and style definitions) from the workspace Merkle tree, and emits [`UserPrompted`].
-//! - Every session (`Agent` and `Main`) receives the consolidated **11-tool verb-first core** (`list_tree`,
-//!   `search_tree`, `read_file`, `edit_file`, `diff_trees`, `build`, `inspect_screen`, `test_screen`,
+//! - Every session (`Agent` and `Main`) receives the consolidated **12-tool verb-first core** (`list_tree`,
+//!   `search_tree`, `read_file`, `edit_file`, `diff_trees`, `sync_branch`, `build`, `inspect_screen`, `test_screen`,
 //!   `read_diagnostics`, `read_history`, `describe_sabi_base`), while `Main` adds **3 orchestrator tools**
-//!   (`manage_board`, `manage_agents`, `manage_git_links`) for **14 tools total**.
+//!   (`manage_board`, `manage_agents`, `manage_git_links`) for **15 tools total**.
 //! - On [`TurnCompleted`], [`SessionCancelled`], and [`SessionFaulted`], any uncommitted workspace edits are
 //!   checkpointed onto the session's feature branch — never mutating `engine/main` or `engine/deployed`.
 
@@ -30,7 +30,8 @@ use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
     BuildCrate, BuildCrateOutput, BuildProgram, DescribeSabiBaseInput, DescribeSabiBaseProgram, InspectScreenProgram,
     ManageAgentsProgram, ManageBoardProgram, ManageGitLinksInput, ManageGitLinksProgram, ReadDiagnosticsProgram,
-    ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram, TestScreenProgram,
+    ReadHistoryProgram, SearchTreeProgram, SteeredEditFileOutput, SteeredEditFileProgram, SyncBranchInput,
+    SyncBranchOutput, SyncBranchProgram, TestScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
@@ -72,7 +73,8 @@ const CORE_SYSTEM_PROMPT_BODY: &str = concat!(
     "- Use `build` (inline `edits`, auto-infers `crate_dir`, keyed by `(tree, crate)` cache; edits persist on `Failed`) ",
     "to compile, then call your session-local `send_patch` tool to send a typed `PatchProposal` for receiver-owned verification. Verify with `inspect_screen`, `test_screen` (`Inspect`/`Capture`/`Click`/`Hover`/",
     "`Drag`/`Scroll`/`Type`/`Key`/`StageAction`/`StepFrames`), `read_diagnostics` (`ActorLogs`/`RecentEvents`/",
-    "`EngineStats`/`RenderStats`/`RecentStalls`), `read_history` (`Log`/`ShowCommit`/`ReadFileAt`). Reply in 2-4 ",
+    "`EngineStats`/`RenderStats`/`RecentStalls`), `read_history` (`Log`/`ShowCommit`/`ReadFileAt`), and `sync_branch` ",
+    "(merge `engine/main` or another head into your branch and resolve conflicts). Reply in 2-4 ",
     "sentences; skip edits on questions/review notes.\n\n",
     "`aethereal-ui` & `Stage` contract:\n",
     "- Text: `Str::from_static`, `Str::copy_str`, `Str::from_owned`, `text!`. Imports: ",
@@ -786,10 +788,10 @@ fn tool(name: &'static str) -> Result<ToolName, FaultError> {
 
 /// Which toolset an ACP session receives when opened by [`DeskReactor`].
 ///
-/// - [`SessionTools::Agent`]: Consolidated 11-tool verb-first core (full editing, building, screen observation,
-///   interactive sandbox testing, diagnostics, Merkle history, and the crates packed for guests).
-/// - [`SessionTools::Main`]: Same 11-tool core plus 3 Studio orchestrator tools (`manage_board`, `manage_agents`,
-///   `manage_git_links`) = 14 tools total.
+/// - [`SessionTools::Agent`]: Consolidated 12-tool verb-first core (full editing, branch syncing, building, screen
+///   observation, interactive sandbox testing, diagnostics, Merkle history, and the crates packed for guests).
+/// - [`SessionTools::Main`]: Same 12-tool core plus 3 Studio orchestrator tools (`manage_board`, `manage_agents`,
+///   `manage_git_links`) = 15 tools total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionTools {
     Main,
@@ -830,7 +832,7 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
         .slot(owned_slot, owned_branch)
         .map_err(|error| FaultError::new(text!("failed to declare owned branch slot: {error:?}")))?;
 
-    // Shared 11-tool verb-first core (offered to both `Agent` and `Main` sessions).
+    // Shared 12-tool verb-first core (offered to both `Agent` and `Main` sessions).
     builder
         .offer::<ListTree>(tool("list_tree")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_tree: {error:?}")))?
@@ -860,6 +862,16 @@ fn build_acp_session(params: AcpSessionParams) -> Result<SessionOpened, FaultErr
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
         .bind_input(field!(DiffTreesInput::target), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees head: {error:?}")))?;
+    builder
+        .offer::<SyncBranchProgram>(tool("sync_branch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer sync_branch: {error:?}")))?
+        .description(text!("{} Branch: `{branch}`.", SyncBranchProgram::DOC))
+        .bind_input(field!(SyncBranchInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind sync_branch input: {error:?}")))?
+        .bind_input(field!(SyncBranchInput::owned_branch), &owned_branch_slot)
+        .map_err(|error| FaultError::new(text!("failed to bind sync_branch owned_branch: {error:?}")))?
+        .bind_output(field!(SyncBranchOutput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind sync_branch output: {error:?}")))?;
     builder
         .offer::<BuildProgram>(tool("build")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer build: {error:?}")))?

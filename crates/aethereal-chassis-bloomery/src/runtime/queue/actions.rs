@@ -7,8 +7,8 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, StageId};
 use aethereal_bloomery_programs::{
-    BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, PlanCrateGraph, PlanMode,
-    PublishBuild, RequestBuild, WaitForBuild,
+    BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, MergeConflictPolicy,
+    PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{BindStageActor, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault};
@@ -715,6 +715,8 @@ fn dispatch_merge_into_main(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueB
         from: branch.to_ref_name(),
         into: Str::copy_str(MAIN_SOURCE.symbol().as_str()),
         owned_branch: None,
+        resolutions: Vec::new(),
+        conflict_policy: MergeConflictPolicy::Refuse,
     };
     call_tool(bridge, &req, ActionStep::MergeIntoMain, turn)
 }

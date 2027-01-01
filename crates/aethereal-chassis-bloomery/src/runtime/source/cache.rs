@@ -2,7 +2,7 @@
 //! run over, and the trees a merge wrote, to stage.
 
 use aethereal_bloomery_journal::{Batch, Blob, Ref};
-use aethereal_bloomery_tree::{BlobRead, Commit, CommitRead, MemoryError, Tree, TreeRead, TreeWrite};
+use aethereal_bloomery_tree::{BlobRead, BlobWrite, Commit, CommitRead, MemoryError, Tree, TreeRead, TreeWrite};
 use aethereal_data::Plain;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -16,6 +16,8 @@ pub struct Cache {
     blobs: BTreeMap<Ref<Blob>, Blob>,
     /// Each tree written, in the order written: a directory after every directory beneath it.
     written: Vec<Tree>,
+    /// Each blob written during a merge resolution, to stage before the trees citing it.
+    written_blobs: Vec<Blob>,
     /// How many reads are unanswered.
     waiting: u32,
 }
@@ -88,6 +90,12 @@ impl Cache {
     pub fn written(&self) -> &[Tree] {
         &self.written
     }
+
+    /// The blobs written, to stage before any tree that cites them.
+    #[must_use]
+    pub fn written_blobs(&self) -> &[Blob] {
+        &self.written_blobs
+    }
 }
 
 impl CommitRead for Cache {
@@ -124,5 +132,17 @@ impl BlobRead for Cache {
 
     fn read_blob(&self, blob: Ref<Blob>) -> Result<Blob, MemoryError> {
         self.blobs.get(&blob).cloned().ok_or_else(|| MemoryError::Missing { digest: blob.digest() })
+    }
+}
+
+impl BlobWrite for Cache {
+    fn write_blob(&mut self, blob: &Blob) -> Result<Ref<Blob>, MemoryError> {
+        let reference = Batch::new().stage(blob).map_err(MemoryError::Encode)?;
+        if let Entry::Vacant(vacant) = self.blobs.entry(reference) {
+            vacant.insert(blob.clone());
+            self.written_blobs.push(blob.clone());
+        }
+
+        Ok(reference)
     }
 }

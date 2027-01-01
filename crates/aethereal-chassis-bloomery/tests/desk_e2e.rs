@@ -296,6 +296,7 @@ fn handle_edit_prompt(
         "read_file",
         "edit_file",
         "diff_trees",
+        "sync_branch",
         "build",
         "inspect_screen",
         "test_screen",
