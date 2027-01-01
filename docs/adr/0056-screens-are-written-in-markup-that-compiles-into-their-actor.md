@@ -540,6 +540,7 @@ fn discard(&mut self, turn: &mut Turn<'_, Self>, dragged: ItemId) -> Result<(), 
 5. **If it is another actor,** the source casts it to the protocol that accepts the payload's kind and mails it the drop: the payload, the entry, and the position. That actor's library finds the widget and calls its `drop` method the same way.
 6. **If a target took the payload,** in either actor, the source raises `drop_accepted`, with the payload appended, so it lets go of what moved.
 7. **If nothing under the pointer accepts the payload,** the source raises `drop_outside`. Dropping an item on the ground is the game's decision, made in that method.
+8. **If the window loses the keyboard with the button held,** the drag ends and the source raises nothing, so the item stays where it was: nobody let go of it (ADR-0055: `Over::Lost`).
 
 - **rustc checks that the payload's type is the `drop` method's last parameter.**
 - **A target in another actor does not light up while a drag passes over it,** because it hears nothing until the drop. Targets in the source's own screen can.

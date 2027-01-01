@@ -170,6 +170,29 @@ fn the_window_losing_the_keyboard_forgets_the_keys_down() {
     assert_eq!(sent, vec![(console, 0, keyed(&down("KeyW")))]);
 }
 
+#[test]
+fn what_holds_a_key_hears_it_come_up_once_as_the_window_loses_the_keyboard() {
+    // Catches a modifier left down for a screen by a switch to another window, so its next letter is a chord; its
+    // release sent through the entries as they stand, to a console that never heard it go down; and one told again, by
+    // the keyboard lost again or by the key's own release come late.
+    let (console, field) = (actor(1), actor(2));
+    let mut cascade = listing(vec![heeds(field, 3, KeySet::All, true)]);
+    reached(&mut cascade, &[down("MetaLeft")]);
+    cascade.listed(KeysListed { entries: vec![heeds(console, 0, KeySet::All, true)] });
+
+    let lost = reached(&mut cascade, &[Event::FocusLost]);
+    let after = reached(&mut cascade, &[Event::FocusLost, Event::FocusGained, up("MetaLeft")]);
+    let pressed_again = reached(&mut cascade, &[down("MetaLeft"), up("MetaLeft")]);
+
+    assert_eq!(lost, vec![(field, 3, keyed(&up("MetaLeft")))]);
+    assert_eq!(after, vec![]);
+    assert_eq!(
+        pressed_again,
+        vec![(console, 0, keyed(&down("MetaLeft"))), (console, 0, keyed(&up("MetaLeft")))],
+        "its next press is a new one",
+    );
+}
+
 /// An actor at the window, keyed by its number, that subscribes to it raw as it begins and handles the keys its
 /// entries are sent: what it is sent is read from the turns the engine recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -308,10 +331,9 @@ fn a_window_sends_its_keys_only_through_the_entries_its_prober_lists_and_never_r
 }
 
 #[test]
-fn a_repeated_focus_loss_still_forgets_keys_recorded_down() -> Result<(), Unheard> {
-    // Catches a `FocusLost` arriving while the window is already marked unfocused skipping key-down cleanup because
-    // `is_new` is false, which would route a later `KeyUp` to whoever heard the old press instead of the current
-    // entries.
+fn a_repeated_focus_loss_still_lets_go_the_keys_performed_since() -> Result<(), Unheard> {
+    // Catches a `FocusLost` arriving while the window is already marked unfocused letting no key go because it says
+    // nothing new, so a key performed in a window without the keyboard stays down for whoever heard it.
     let (mut harness, feed, prober) = typed_at()?;
     let first = typist(&mut harness, FIRST, 2, KeySet::All, true);
     let second = typist(&mut harness, SECOND, 0, KeySet::All, false);
@@ -333,14 +355,14 @@ fn a_repeated_focus_loss_still_forgets_keys_recorded_down() -> Result<(), Unhear
     harness.settle_turns();
 
     push(&feed, &[Event::FocusLost]);
-    assert_eq!(heard(&mut harness), [vec![], vec![]], "repeated FocusLost is still deduplicated for raw subscribers");
-
-    push(&feed, &[up("KeyW")]);
     assert_eq!(
         heard(&mut harness),
-        [vec![], vec![through(0, &up("KeyW"))]],
-        "repeated FocusLost cleared keys down so KeyUp routes through the current entries",
+        [vec![through(2, &Event::KeyUp { code: text!("KeyW"), key: text!("w") })], vec![]],
+        "whoever heard it go down hears it come up, and no raw subscriber hears the repeated FocusLost",
     );
+
+    push(&feed, &[up("KeyW")]);
+    assert_eq!(heard(&mut harness), [vec![], vec![]], "its own release, come late, is no one's",);
 
     Ok(())
 }

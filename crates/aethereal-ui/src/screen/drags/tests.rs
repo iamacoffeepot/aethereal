@@ -179,6 +179,19 @@ fn a_drop_on_nothing_raises_the_source_s_drop_outside() {
 }
 
 #[test]
+fn a_drag_ends_raising_nothing_as_its_window_loses_the_keyboard() {
+    // Catches a switch to another window taken as a drop outside every target, so the item dragged is thrown away; and
+    // a grip kept, so the item follows the pointer once the window is back with no button down.
+    let (mut screen, source) = shelved();
+    drag(&mut screen, source, 20.0);
+
+    let ended = raised(release(&mut screen, source, 30.0, 10.0, Over::Lost));
+
+    assert_eq!(ended, vec![]);
+    assert_eq!(screen.grip, Grip::Loose);
+}
+
+#[test]
 fn a_drop_on_what_takes_no_drops_or_another_kind_raises_the_source_s_drop_outside() {
     // Catches a drop on a widget without `drop` taken as landed, and one on a target of another kind raised there, so
     // an item dropped on a spell slot is cast as a spell.

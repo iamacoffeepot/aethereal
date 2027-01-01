@@ -386,6 +386,9 @@ fn listen_pointer(
 /// Listens to `canvas` and `page` for focus changes: leaving or returning to the browser tab or OS window keeps
 /// `activeElement` on the canvas in browsers, so the page's blur drops focus (and releases any held pointer buttons)
 /// and its focus restores it only when this canvas is the active element.
+///
+/// The focus lost is pushed before the releases, as a desktop hears them: the window then lets what was pressed go
+/// itself, which is no click, and the releases reach its raw subscribers alone (ADR-0055).
 fn listen_focus(
     listening: &mut Listening,
     canvas: &HtmlCanvasElement,
@@ -399,12 +402,12 @@ fn listen_focus(
     })?;
     let (lost, state) = (window.clone(), Rc::clone(pointer_state));
     listening.on(canvas, "blur", move |_| {
+        lost.push(Event::FocusLost).ok();
         let mut current = state.get();
         current.release_all(None, &mut |ev| {
             lost.push(ev).ok();
         });
         state.set(current);
-        lost.push(Event::FocusLost).ok();
     })?;
     let (gained, shown, focused_page) = (window.clone(), canvas.clone(), page.clone());
     listening.on(page, "focus", move |_| {
@@ -415,12 +418,12 @@ fn listen_focus(
     })?;
     let (lost, state) = (window.clone(), Rc::clone(pointer_state));
     listening.on(page, "blur", move |_| {
+        lost.push(Event::FocusLost).ok();
         let mut current = state.get();
         current.release_all(None, &mut |ev| {
             lost.push(ev).ok();
         });
         state.set(current);
-        lost.push(Event::FocusLost).ok();
     })?;
 
     Ok(())

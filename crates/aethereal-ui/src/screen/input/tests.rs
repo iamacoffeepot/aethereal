@@ -174,6 +174,23 @@ fn a_click_is_a_press_and_a_release_over_the_same_button_and_not_one_released_el
 }
 
 #[test]
+fn a_press_its_window_let_go_as_it_lost_the_keyboard_clicks_nothing_and_is_over() {
+    // Catches a switch to another window with the button down, the pointer still over what it pressed, taken as a
+    // click; and the press kept, so the next release over the button clicks it with no press of its own.
+    let mut screen = screen();
+    let button = Node::new(Segment::Place(0), Button::new(Ev::Click(7)), sized(40.0, 20.0), vec![]);
+    laid(&mut screen, column(vec![button]), &[]);
+    let entry = hit(&screen, &child(0));
+    press(&mut screen, entry, 10.0, 10.0);
+
+    let let_go = raised(release(&mut screen, entry, 10.0, 10.0, Over::Lost));
+    let late = raised(release(&mut screen, entry, 10.0, 10.0, over(entry, 10.0, 10.0)));
+
+    assert_eq!(let_go, vec![]);
+    assert_eq!(late, vec![]);
+}
+
+#[test]
 fn a_click_after_the_view_rebuilt_raises_the_arguments_the_new_view_copied() {
     // Catches input routed through the tree built at the last `Prepare` after a method changed what the view copies,
     // so a second click before the next frame raises the first's stale arguments: two quick clicks that each should

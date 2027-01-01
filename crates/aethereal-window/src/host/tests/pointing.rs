@@ -659,6 +659,43 @@ fn pointed_holds_a_reference_to_its_own_protocol_and_has_a_constant_id_a_host_co
 }
 
 #[test]
+fn what_a_press_captured_hears_it_come_up_once_as_the_window_loses_the_keyboard() {
+    // Catches a capture freed with its entry never told, so a slider follows the pointer with no button down; the
+    // release told over what is under the pointer, which is a click or a drop; and the button's own release, come late,
+    // told again or sent to what lies beneath.
+    let (slider, beneath) = (actor(1), actor(2));
+    let mut cascade = heard(&[PRESSED, MOVED, Event::FocusLost, RELEASED, MOVED]);
+    cascade.picked(WINDOW, under(1, &[drawn_at(blocks(slider, 3), 1.0, 1.0)]));
+
+    let sent = cascade.picked(WINDOW, under(5, &[blocks(beneath, 0)]));
+
+    let up = PointerEvent::PointerUp { x: 0.0, y: 1.0, button: Button::Main, over: Over::Lost };
+    let expected = vec![
+        to(slider, 3, PointerEvent::PointerLeft),
+        to(beneath, 0, PointerEvent::PointerEntered),
+        to(slider, 3, PointerEvent::PointerMoved { x: 0.0, y: 1.0 }),
+        to(slider, 3, up),
+        to(beneath, 0, PointerEvent::PointerMoved { x: 1.0, y: 2.0 }),
+    ];
+    assert_eq!(sent, expected);
+}
+
+#[test]
+fn a_press_still_waiting_as_the_window_loses_the_keyboard_comes_up_after_it_goes_down() {
+    // Catches the keyboard's loss taken at once, ahead of a press that waits for its stacks, which then captures with
+    // no release to come; and a second loss telling of it again.
+    let button = actor(1);
+    let mut cascade = heard(&[PRESSED, Event::FocusLost, Event::FocusLost]);
+
+    let sent = cascade.picked(WINDOW, under(3, &[blocks(button, 0)]));
+
+    let down = PointerEvent::PointerDown { x: 1.0, y: 2.0, button: Button::Main };
+    let up = PointerEvent::PointerUp { x: 1.0, y: 2.0, button: Button::Main, over: Over::Lost };
+    let expected = vec![to(button, 0, PointerEvent::PointerEntered), to(button, 0, down), to(button, 0, up)];
+    assert_eq!(sent, expected);
+}
+
+#[test]
 fn focus_loss_and_duplicate_press_never_wedge_pointer_capture() {
     let (titlebar, button) = (actor(1), actor(2));
     let mut cascade = heard(&[PRESSED, PRESSED]);
@@ -676,10 +713,14 @@ fn focus_loss_and_duplicate_press_never_wedge_pointer_capture() {
     // Losing focus frees a held capture so a compositor grab (e.g. Wayland xdg_toplevel move/resize) never wedges input.
     let _ = cascade.heard(WINDOW, &Event::FocusLost);
     let _ = cascade.heard(WINDOW, &PRESSED);
-    let sent = cascade.picked(WINDOW, under(5, &[blocks(titlebar, 1)]));
+    let _ = cascade.heard(WINDOW, &RELEASED);
+    let sent = cascade.picked(WINDOW, under(7, &[blocks(titlebar, 1)]));
     assert!(
         sent.iter()
             .any(|(to, p)| *to == titlebar && p.entry == 1 && matches!(p.event, PointerEvent::PointerDown { .. })),
         "after FocusLost, a new press routes cleanly to the current stack: {sent:?}",
     );
+    let over = Over::Entry { actor: titlebar, entry: 1, x: 1.0, y: 2.0 };
+    let up = PointerEvent::PointerUp { x: 1.0, y: 2.0, button: Button::Main, over };
+    assert_eq!(sent.last(), Some(&to(titlebar, 1, up)), "and so does its release");
 }

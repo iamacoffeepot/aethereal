@@ -133,8 +133,9 @@ impl Window {
         let is_new = self.heard(&event);
         if is_new {
             self.send_on(&event, turn)?;
-        } else if event == Event::FocusLost {
-            self.keys.clear_down();
+        } else {
+            // The keyboard lost again still lets go the keys performed since it was lost.
+            self.send_keyed(&event, turn)?;
         }
         if let Some(probed) = self.probed(&event) {
             turn.to(&self.probers).send(&probed)?;
@@ -259,24 +260,30 @@ impl Window {
         }
     }
 
-    /// Sends `event`, which says something new, on: a key or typed text through the keys' cascade, to the entries it
-    /// reaches, and any other event to every subscriber. The keys' cascade takes in every event, as the window losing
-    /// the keyboard forgets the keys down.
+    /// Sends `event`, which says something new, on: what the keys' cascade makes of it to the entries it reaches, then,
+    /// unless it is a key or typed text, the event itself to every subscriber.
     fn send_on(&mut self, event: &Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let keyed = self.keys.heard(self.id, event);
-        if event.is_keys() {
-            for (hearer, keyed) in keyed {
-                turn.to(hearer).send(&keyed)?;
-            }
-        } else {
+        self.send_keyed(event, turn)?;
+        if !event.is_keys() {
             turn.to(&self.listeners).send(event)?;
         }
 
         Ok(())
     }
 
-    /// What probes `event`, a pointer event the cascade numbers and keeps until its stacks come back: none for another
-    /// event, or while no actor subscribes to the window's probes, when nothing would answer them.
+    /// Sends what the keys' cascade makes of `event` to the entries it reaches: a key or typed text, or, as the window
+    /// loses the keyboard, the release of each key held.
+    fn send_keyed(&mut self, event: &Event, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for (hearer, keyed) in self.keys.heard(self.id, event) {
+            turn.to(hearer).send(&keyed)?;
+        }
+
+        Ok(())
+    }
+
+    /// What probes `event`, a pointer event, or the keyboard lost with a button down, which the cascade numbers and
+    /// keeps until its stacks come back: none for another event, or while no actor subscribes to the window's probes,
+    /// when nothing would answer them.
     fn probed(&mut self, event: &Event) -> Option<Probed> {
         let is_probed = !self.probers.references().is_empty();
         if !is_probed {

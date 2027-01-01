@@ -21,6 +21,9 @@
 //!   button were held, with the place in that entry's coordinates, or that nothing reachable was there, [`Over`]. So an
 //!   actor that began a drag learns where it was dropped, whatever holds the capture and wherever the pointer went
 //!   after.
+//! - **The window losing the keyboard lets every button go:** what a press captured is sent a release of each button
+//!   down, over [`Over::Lost`], which is no click and no drop, in its place among the pointer's events; and the
+//!   button's own release, if it comes, is sent to no one.
 //! - **The wheel follows the pointer**, never a capture.
 //! - **The cursor follows the same stacks:** the window shows the [`Cursor`] of the topmost entry the pointer's stack
 //!   reaches, or the default over nothing; while a button is held, that of the topmost entry the press reached,
@@ -38,6 +41,7 @@ use crate::window::WindowId;
 use aethereal_actor::ProtocolRef;
 use aethereal_data::{Bound, Plain};
 use aethereal_math::Vec2;
+use core::mem;
 use std::collections::VecDeque;
 
 /// Asks a window's actor, at `path::<Window>(window)`, for its probes: from the next pointer event it hears, the sender
@@ -125,7 +129,8 @@ pub enum PointerEvent {
     PointerMoved { x: f32, y: f32 },
     /// A button went down, at `x`, `y`: every move and release is sent here until every button is up.
     PointerDown { x: f32, y: f32, button: Button },
-    /// A button came up, at `x`, `y`, over `over`: what the pointer reaches there, whoever the release is sent to.
+    /// A button came up, at `x`, `y`, over `over`: what the pointer reaches there, whoever the release is sent to. Or the
+    /// window lost the keyboard with it down, the pointer last at `x`, `y`, when `over` is [`Over::Lost`].
     PointerUp { x: f32, y: f32, button: Button, over: Over },
     /// The wheel turned, with the pointer at `x`, `y`, as [`Event::Wheel`] says.
     Wheel { x: f32, y: f32, delta_x: f32, delta_y: f32 },
@@ -145,6 +150,10 @@ pub enum PointerEvent {
 pub enum Over {
     /// Nothing the pointer reaches was under it.
     Nothing,
+    /// It was let go nowhere: the window lost the keyboard with the button down, and its own release may never come. What
+    /// the press began ends there, and the release does nothing more: it is no click, and a drag lands nowhere, not
+    /// even outside every target.
+    Lost,
     /// The entry numbered `entry` of the draw list `actor` sent, which the receiver may cast to a protocol it mails,
     /// and the release's place, `x`, `y`, in the coordinates that list was drawn in, as `actor` would hear it.
     Entry { actor: ProtocolRef<Hearer>, entry: u32, x: f32, y: f32 },
@@ -174,27 +183,40 @@ enum Capture {
     Held { reached: Vec<Reached>, buttons: Vec<Button>, cursor: Cursor },
 }
 
-/// A window's cascade, as its actor keeps it: how many pointer events it has numbered, those waiting for their stacks,
-/// the newest stack under the pointer, the entries it reached, and the capture.
+/// A window's cascade, as its actor keeps it: how many events it has numbered, those waiting for their stacks, where
+/// the last pointer event delivered was, in the window's surface pixels, the newest stack under the pointer, the
+/// entries it reached, the capture, and the buttons the window let go as it lost the keyboard, whose own releases have
+/// not come.
 #[derive(Debug, Bound)]
 pub struct Cascade {
     numbered: u64,
     waiting: VecDeque<(u64, Event)>,
+    at: Vec2,
     pointer: Vec<Reach>,
     hovered: Vec<Reached>,
     capture: Capture,
+    let_go: Vec<Button>,
 }
 
 /// Nothing numbered, nothing under the pointer, and no button down.
 impl Default for Cascade {
     fn default() -> Self {
-        Self { numbered: 0, waiting: VecDeque::new(), pointer: Vec::new(), hovered: Vec::new(), capture: Capture::Free }
+        Self {
+            numbered: 0,
+            waiting: VecDeque::new(),
+            at: Vec2::ZERO,
+            pointer: Vec::new(),
+            hovered: Vec::new(),
+            capture: Capture::Free,
+            let_go: Vec::new(),
+        }
     }
 }
 
 impl Cascade {
     /// Takes in `event`, heard by `window`: a pointer event is numbered, kept until its stacks come back, and answered
-    /// as the probe it is; any other is not the cascade's.
+    /// as the probe it is; so is the window losing the keyboard while a button may be down, where the pointer last was,
+    /// as the button comes up only once the events before it are delivered; any other is not the cascade's.
     pub fn heard(&mut self, window: WindowId, event: &Event) -> Option<Probed> {
         let (x, y, pinned) = match event {
             Event::PointerMoved { x, y } | Event::Wheel { x, y, .. } => (*x, *y, false),
@@ -210,8 +232,8 @@ impl Cascade {
             | Event::CloseRequested
             | Event::Closed => return None,
             Event::FocusLost => {
-                self.capture = Capture::Free;
-                return None;
+                let at = self.pressed_at()?;
+                (at.x, at.y, false)
             }
         };
         self.numbered += 1;
@@ -227,8 +249,9 @@ impl Cascade {
 
     /// Takes in what a frame drew at `window`'s probes, and answers each pointer event it delivers, in order: first
     /// what the pointer no longer and now reaches is told so, then each event waiting up to `picked.through`, through
-    /// the stack at its own place, the capture, or the pointer's stack. What the window shows at the pointer follows,
-    /// as [`cursor`](Self::cursor) answers.
+    /// the stack at its own place, the capture, or the pointer's stack. The window losing the keyboard, in its place
+    /// among them, releases each button down to what a press captured, and frees it. What the window shows at the
+    /// pointer follows, as [`cursor`](Self::cursor) answers.
     pub fn picked(&mut self, window: WindowId, picked: Picked) -> Vec<(ProtocolRef<Hearer>, Pointed)> {
         let Picked { through, pointer, pinned } = picked;
         let mut deliveries = Vec::new();
@@ -254,13 +277,20 @@ impl Cascade {
             let Some((at, event)) = self.waiting.pop_front() else {
                 break;
             };
+            self.at = place(&event).unwrap_or(self.at);
             match event {
                 Event::PointerDown { x, y, button } => {
+                    self.let_go.retain(|let_go| *let_go != button);
                     let stack = own_stack(&pinned, &self.pointer, at);
                     let reached = self.capture.press(stack, button);
                     send(&reached, PointerEvent::PointerDown { x, y, button });
                 }
                 Event::PointerUp { x, y, button } => {
+                    let is_told = self.let_go.contains(&button);
+                    if is_told {
+                        self.let_go.retain(|let_go| *let_go != button);
+                        continue;
+                    }
                     let stack = own_stack(&pinned, &self.pointer, at);
                     let over = Over::top_of(stack, x, y);
                     let reached = self.capture.release(stack, button);
@@ -280,15 +310,33 @@ impl Cascade {
                 | Event::Resized(_)
                 | Event::Moded(_)
                 | Event::FocusGained
-                | Event::FocusLost
                 | Event::FileDropped { .. }
                 | Event::CloseRequested
                 | Event::Closed => {}
+                Event::FocusLost => {
+                    let (reached, buttons) = self.capture.lose();
+                    for button in &buttons {
+                        let (x, y) = (self.at.x, self.at.y);
+                        send(&reached, PointerEvent::PointerUp { x, y, button: *button, over: Over::Lost });
+                    }
+                    self.let_go.extend(buttons);
+                }
             }
         }
         self.capture.seen(&self.pointer);
 
         deliveries
+    }
+
+    /// Where the pointer last was as the window heard it, while a button is down, or may be once the events waiting are
+    /// delivered.
+    fn pressed_at(&self) -> Option<Vec2> {
+        let is_held = matches!(self.capture, Capture::Held { .. });
+        let is_pressed = self.waiting.iter().any(|(_, event)| matches!(event, Event::PointerDown { .. }));
+        let newest = self.waiting.iter().rev().find_map(|(_, event)| place(event));
+        let is_down = is_held || is_pressed;
+
+        is_down.then(|| newest.unwrap_or(self.at))
     }
 
     /// The cursor the window shows: while a button is held, that of the topmost entry the press reached, as a stack
@@ -367,6 +415,27 @@ impl Reached {
     }
 }
 
+/// Where the pointer was at `event`, in the window's surface pixels, when it is the pointer's.
+fn place(event: &Event) -> Option<Vec2> {
+    match event {
+        Event::PointerMoved { x, y }
+        | Event::PointerDown { x, y, .. }
+        | Event::PointerUp { x, y, .. }
+        | Event::Wheel { x, y, .. } => Some(Vec2::new(*x, *y)),
+        Event::KeyDown { .. }
+        | Event::KeyUp { .. }
+        | Event::Text { .. }
+        | Event::Composing { .. }
+        | Event::Resized(_)
+        | Event::Moded(_)
+        | Event::FocusGained
+        | Event::FocusLost
+        | Event::FileDropped { .. }
+        | Event::CloseRequested
+        | Event::Closed => None,
+    }
+}
+
 /// The stack under the press or release numbered `at`, of those `pinned`: its own, or, past the most places a frame
 /// probes, the pointer's, `pointer`.
 fn own_stack<'a>(pinned: &'a [Pinned], pointer: &'a [Reach], at: u64) -> &'a [Reach] {
@@ -415,6 +484,15 @@ impl Capture {
         }
 
         held
+    }
+
+    /// Frees what it holds, as the window loses the keyboard, and answers the entries captured and the buttons down on
+    /// them: none of either with no capture.
+    fn lose(&mut self) -> (Vec<Reached>, Vec<Button>) {
+        match mem::replace(self, Self::Free) {
+            Self::Free => (Vec::new(), Vec::new()),
+            Self::Held { reached, buttons, .. } => (reached, buttons),
+        }
     }
 
     /// Takes in the newest stack under the pointer, `pointer`: while a button is held, the cursor the topmost entry
