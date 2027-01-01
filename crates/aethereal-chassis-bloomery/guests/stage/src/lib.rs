@@ -724,8 +724,8 @@ pub struct StageBusConfig;
 type BackdropHearing = (BackdropControl,);
 /// Narrow protocol covering the user-stage-facing messages on [`StageBus`].
 ///
-/// User stage crates declare `#[actor(..., depends(StageBus: StageGuest))]` and address [`StageBus`] through
-/// `path::<StageBus>(()).protocol::<StageGuest>()`. Only `StageGuest`'s reliances are frozen into the guest's declared
+/// User stage crates declare `#[actor(..., depends(StageBus as StageGuest))]` and address [`StageBus`] through
+/// `path_as::<StageBus, StageGuest>(())`. Only `StageGuest`'s reliances are frozen into the guest's declared
 /// metadata, so Desk, Queue, Review, Backdrop, Git, and upgrade handlers evolving on [`StageBus`] never break
 /// pre-compiled user stage `.wasm` modules.
 #[protocol(
@@ -2335,7 +2335,7 @@ mod tests {
     };
     use aethereal_actor::{
         Actor, ActorRef, Answered, Beginning, Conforms, Declared, Ended, Fault, Listed, ProtocolRef, Root, Speaks,
-        Subscribers, Table as _, Turn, actor, path,
+        Subscribers, Table as _, Turn, actor, path, path_as,
     };
     use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, Schema, SchemaNodes, Str};
     use aethereal_substrate::Engine;
@@ -2611,7 +2611,7 @@ mod tests {
         fn begin(_: NarrowStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             let narrow = Self { controls: Vec::new(), offered: Vec::new() };
             stage::begin(&narrow, turn)?;
-            let bus = path::<StageBus>(()).protocol::<StageGuest>();
+            let bus = path_as::<StageBus, StageGuest>(());
             let offer = OfferStageTools {
                 tools: vec![ToolSheet::json::<StageBusConfig>(
                     Str::from_static("ping_stage"),
@@ -2638,7 +2638,7 @@ mod tests {
         ) -> Result<(), Fault> {
             if let Answered::Yes(reply) = answered {
                 self.offered.push(reply);
-                let bus = path::<StageBus>(()).protocol::<StageGuest>();
+                let bus = path_as::<StageBus, StageGuest>(());
                 turn.to(bus).send(&WithdrawStageTools)?;
             }
             Ok(())
@@ -3094,11 +3094,11 @@ mod tests {
         received: Vec<StageControl>,
     }
 
-    #[actor(depends(StageBus: StageGuest))]
+    #[actor(depends(StageBus as StageGuest))]
     impl IncompleteStage {
         fn begin(_: IncompleteStageConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
             // Send through an erased `ProtocolRef<StageGuest>` to exercise StageBus's runtime `Speaks<StageActor>` guard.
-            if let Some(bus) = turn.found(&path::<StageBus>(()).protocol::<StageGuest>()) {
+            if let Some(bus) = turn.found(&path_as::<StageBus, StageGuest>(())) {
                 turn.to(bus).send(&SubscribeStage)?;
             }
             Ok(Self { received: Vec::new() })

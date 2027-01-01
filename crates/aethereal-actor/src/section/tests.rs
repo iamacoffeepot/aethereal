@@ -292,7 +292,7 @@ fn concrete_and_narrowed_depends_round_trip_their_frozen_reliances_through_a_sec
     #[kind(name = "aether.test.sec.narrow_dep")]
     struct NarrowDep;
 
-    #[actor(depends(Target: OnlyAsk))]
+    #[actor(depends(Target as OnlyAsk))]
     impl NarrowDep {
         fn begin(dep: Self) -> Result<Self, Fault> {
             Ok(dep)

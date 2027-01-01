@@ -126,7 +126,7 @@ pub use moves::{Behind, HeadMoves, Moves, Standing, Standings, WaitsOn};
 pub use path::{
     Beneath, Child, Fits, Follow, HasRoot, Here, HoldsRoot, MadeAfter, NeedsIn, Ordered, Parent, Path, PathParent,
     PathTo, Placed, ProtocolPath, RelyingSlice, RootAbove, Rooted, Skip, There, TypeSegment, Walked, child, parent,
-    path,
+    path, path_as,
 };
 pub use placement::{
     ActorLife, Anywhere, AtTop, ChildOf, ListsChild, ParentOf, Parented, Permanent, Placement, PlacesBeneath,

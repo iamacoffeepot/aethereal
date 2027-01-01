@@ -5,7 +5,7 @@ use super::QueueBridge;
 use crate::host::{NativeAcpSessions, NativeDriver, NativeJournal, NativeReactors};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{
-    Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
+    Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path_as,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, CallStageTool, FIXED_STAGE_TOOL_NAMES, ListStageTools, StageToolList,
@@ -111,7 +111,7 @@ impl LivePianoStage {
 }
 
 #[tools]
-#[actor(key = u64, depends(StageBus: StageGuest))]
+#[actor(key = u64, depends(StageBus as StageGuest))]
 impl LivePianoStage {
     #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
     fn begin(config: LiveStageConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -145,7 +145,7 @@ impl LivePianoStage {
         let (held, later) = turn.hold();
         self.pending_offer = PendingOffer::Waiting(held);
         let offer = OfferStageTools { tools: Self::sheets(self.version), worker: turn.me().protocol() };
-        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).ask(&offer, &OfferingTools)?;
+        turn.to(path_as::<StageBus, StageGuest>(())).ask(&offer, &OfferingTools)?;
         Ok(Reply::Later(later))
     }
 

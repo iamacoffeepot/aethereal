@@ -12,7 +12,7 @@ use syn::token::Paren;
 use syn::{LitInt, LitStr, Path, Token, Type, parenthesized, parse_quote};
 
 /// One entry in `depends(…)`: either a concrete actor type (`StageBus`) or a target narrowed to a protocol
-/// (`StageBus: StageGuest`) (ADR-0022, ADR-0059).
+/// (`StageBus as StageGuest`) (ADR-0022, ADR-0059).
 pub enum DepEntry {
     /// A concrete actor type, freezing its full public handler surface.
     Concrete(Type),
@@ -23,8 +23,8 @@ pub enum DepEntry {
 impl Parse for DepEntry {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let target: Type = input.parse()?;
-        if input.peek(Token![:]) {
-            let _: Token![:] = input.parse()?;
+        if input.peek(Token![as]) {
+            let _: Token![as] = input.parse()?;
             let protocol: Type = input.parse()?;
             Ok(Self::Protocol { target, protocol: Box::new(protocol) })
         } else {
@@ -39,7 +39,7 @@ pub struct Options {
     pub key: Type,
     /// The type it stands beneath: `Top` for a root.
     pub parent: Type,
-    /// The types (or narrowed target:protocol pairs) it reaches by typed path.
+    /// The types (or narrowed `Target as Protocol` pairs) it reaches by typed path.
     pub depends: Vec<DepEntry>,
     /// The types it spawns.
     pub spawns: Vec<Type>,

@@ -10,7 +10,7 @@ use crate::{child_id, path_id};
 use aethereal_actor::Actor;
 use aethereal_actor::{
     ActorRef, Answered, Anywhere, Ended, Ending, Fault, How, Level, Recursive, Spawn, Table, Turn, Unanswered, Why,
-    child, path,
+    child, path, path_as,
 };
 use aethereal_actor::{Beginning, Declared, Root, Tie};
 use aethereal_actor::{Entry, actor};
@@ -3122,10 +3122,10 @@ mod path_compat {
         found_proto: bool,
     }
 
-    #[actor(depends(RootV1: CompatAskProto))]
+    #[actor(depends(RootV1 as CompatAskProto))]
     impl NarrowAskCaller {
         fn begin(_: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            let narrowed = path::<RootV1>(()).protocol::<CompatAskProto>();
+            let narrowed = path_as::<RootV1, CompatAskProto>(());
             let found: Option<ProtocolRef<CompatAskProto>> = turn.found(&narrowed);
             turn.to(narrowed).ask_bare(&CompatAsk { value: 12 })?;
 
@@ -3146,10 +3146,10 @@ mod path_compat {
     #[kind(name = "aether.test.compat.narrow_tuple_caller")]
     struct NarrowTupleCaller;
 
-    #[actor(depends(RootV1: (CompatPing,)))]
+    #[actor(depends(RootV1 as (CompatPing,)))]
     impl NarrowTupleCaller {
         fn begin(caller: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-            turn.to(path::<RootV1>(()).protocol::<(CompatPing,)>()).send(&CompatPing { value: 5 })?;
+            turn.to(path_as::<RootV1, (CompatPing,)>(())).send(&CompatPing { value: 5 })?;
 
             Ok(caller)
         }

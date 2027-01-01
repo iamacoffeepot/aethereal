@@ -483,8 +483,8 @@ pub enum ViewersOffered {
 
 /// Narrow protocol covering the viewer-guest-facing messages on [`StageBus`](crate::StageBus).
 ///
-/// Viewer screen guests declare `#[actor(..., depends(StageBus: ViewerGuest))]` and address [`StageBus`](crate::StageBus)
-/// through `path::<StageBus>(()).protocol::<ViewerGuest>()`, keeping existing pre-compiled `StageGuest` modules ABI-free
+/// Viewer screen guests declare `#[actor(..., depends(StageBus as ViewerGuest))]` and address [`StageBus`](crate::StageBus)
+/// through `path_as::<StageBus, ViewerGuest>(())`, keeping existing pre-compiled `StageGuest` modules ABI-free
 /// of viewer protocol additions.
 #[protocol(
     SubscribeViewer,

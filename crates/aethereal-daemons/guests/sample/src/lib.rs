@@ -1,7 +1,7 @@
 //! Sample dynamic WASM daemons and callers used by `aethereal-daemons` integration tests (ADR-0075).
 
 use aethereal_actor::{
-    Answered, Anywhere, Beginning, Fault, Later, Portability, Turn, Upgrade, Upgrades, actor, path, protocol,
+    Answered, Anywhere, Beginning, Fault, Later, Portability, Turn, Upgrade, Upgrades, actor, path, path_as, protocol,
 };
 #[cfg(daemon_v2)]
 use aethereal_actor::{Portable, TakeOverError};
@@ -653,14 +653,14 @@ pub struct QueryDaemonsNow;
 #[kind(name = "aether.daemons.sample.query_ctx")]
 pub struct QueryCtx;
 
-/// Guest daemon declaring `depends(Daemons: DaemonsQuery)` to verify ambient read-only query access from WASM.
+/// Guest daemon declaring `depends(Daemons as DaemonsQuery)` to verify ambient read-only query access from WASM.
 #[derive(Bound, Portability)]
 #[kind(name = "aether.daemons.sample.query_guest")]
 pub struct QueryGuest {
     pending: Option<aethereal_actor::Held<DaemonList>>,
 }
 
-#[actor(parent = Daemons, replaceable, depends(Daemons: DaemonsQuery))]
+#[actor(parent = Daemons, replaceable, depends(Daemons as DaemonsQuery))]
 impl QueryGuest {
     fn begin(_: NoConfig) -> Result<Self, Fault> {
         Ok(Self { pending: None })
@@ -675,7 +675,7 @@ impl QueryGuest {
     fn query_now(&mut self, _: QueryDaemonsNow, turn: &mut Turn<'_, Self>) -> Result<Later<DaemonList>, Fault> {
         let (held, later) = turn.hold();
         self.pending = Some(held);
-        turn.to(path::<Daemons>(()).protocol::<DaemonsQuery>()).ask(&ListDaemons, &QueryCtx)?;
+        turn.to(path_as::<Daemons, DaemonsQuery>(())).ask(&ListDaemons, &QueryCtx)?;
 
         Ok(later)
     }

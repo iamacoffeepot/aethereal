@@ -199,12 +199,12 @@ impl<Me, L, R> RootIs<Me, L, R> for R {}
 // The roots of one type are its root: the root sought is here.
 impl<Me, L, R: RootIs<Me, L, X>, X> RootsHold<Me, L, R, Here> for X {}
 
-/// An actor of this type depends on `L` narrowed to protocol `P` (via `depends(L: P)`), or depends concretely on a
+/// An actor of this type depends on `L` narrowed to protocol `P` (via `depends(L as P)`), or depends concretely on a
 /// type beneath `L`'s root (via `depends(L)`), found at `I` (ADR-0022, ADR-0059).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` reaches `{L}` as `{P}`, which is not in its `depends`",
     label = "a narrowed typed path to `{L}` as `{P}` is reached here",
-    note = "list `{L}: {P}` (or `{L}`) in `{Self}`'s `#[actor(depends(…))]`"
+    note = "list `{L} as {P}` (or `{L}`) in `{Self}`'s `#[actor(depends(…))]`"
 )]
 pub trait DependsOnProtocol<L, P, I> {}
 
@@ -218,7 +218,7 @@ impl<Me: Actor, L: Rooted, P, I> DependsOnProtocol<L, P, I> for Me where
 #[diagnostic::on_unimplemented(
     message = "`{Me}` reaches `{L}` as `{P}`, which is not in its `depends`",
     label = "a narrowed typed path to `{L}` as `{P}` is reached here",
-    note = "list `{L}: {P}` (or `{R}`) in `{Me}`'s `#[actor(depends(…))]`"
+    note = "list `{L} as {P}` (or `{R}`) in `{Me}`'s `#[actor(depends(…))]`"
 )]
 pub trait ProtocolRootsHold<Me, L, P, R, I> {}
 

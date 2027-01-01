@@ -10,7 +10,7 @@ description = "Dynamic shared user-space WASM daemon supervision, protocols, and
 default = ["host"]
 # The `Daemons` supervisor actor, its bootstrap on any host, and the `DaemonsTools` worker. Without it the crate
 # exposes only `no_std` protocol, spec, and marker types so WASM guests can declare `parent = Daemons` and
-# `depends(Daemons: DaemonsQuery)` without linking host runtime code (ADR-0001, ADR-0006, ADR-0075).
+# `depends(Daemons as DaemonsQuery)` without linking host runtime code (ADR-0001, ADR-0006, ADR-0075).
 host = ["dep:aethereal-substrate", "aethereal-tools/host"]
 # Compiles the sample WASM daemon guest crate (v1 and v2) for native integration tests.
 test-guest = []
