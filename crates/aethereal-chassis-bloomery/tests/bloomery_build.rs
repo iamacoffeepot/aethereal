@@ -556,6 +556,7 @@ impl<'a> Request<'a> {
             triple: text!("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         };
         Self {

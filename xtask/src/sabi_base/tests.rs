@@ -561,3 +561,82 @@ fn a_sidecar_of_no_workspace_crates_records_the_abi_and_no_crates_table() {
     assert!(table.contains_key("abi"));
     assert!(!table.contains_key("crates"));
 }
+
+#[test]
+fn test_harness_helpers_strip_sysroot_test_parse_compile_log_and_pack_into_bundle() {
+    // Catches sysroot `test` remaining when building the drop-in harness, compile log parsing regressions, or
+    // `attach_test_harness` dropping the custom `test` crate or its artifacts from the final WRB1 bundle.
+    let dir = Dir::new("test-harness-pack");
+    let store = Store(dir.0.join("store"));
+
+    let put_kind = |bytes: Vec<u8>| store.put(&bytes).unwrap_or_else(|failure| panic!("{}", failure.message()));
+    let core_meta = put_kind(frame(&CrateMetadata(b"core-meta".to_vec())).unwrap_or_default());
+    let sys_test_meta = put_kind(frame(&CrateMetadata(b"sys-test-meta".to_vec())).unwrap_or_default());
+    let core_lib = Library {
+        crate_name: String::from("core"),
+        extern_name: None,
+        metadata: Ref::new(core_meta),
+        code: LibraryCode::Objects { objects: Vec::new() },
+        source: None,
+    };
+    let sys_test_lib = Library {
+        crate_name: String::from("test"),
+        extern_name: None,
+        metadata: Ref::new(sys_test_meta),
+        code: LibraryCode::Objects { objects: Vec::new() },
+        source: None,
+    };
+    let sysroot_set =
+        put_kind(frame(&LibrarySet { libraries: vec![core_lib.clone(), sys_test_lib] }).unwrap_or_default());
+
+    let stripped_digest = super::pack::sysroot_without_test(&store, sysroot_set)
+        .unwrap_or_else(|failure| panic!("strips sysroot test: {}", failure.message()));
+    let stripped: LibrarySet =
+        sabi_contracts::unframe(&store.get(stripped_digest).unwrap_or_else(|f| panic!("{}", f.message())))
+            .unwrap_or_else(|error| panic!("unframes: {error}"));
+    let names: Vec<&str> = stripped.libraries.iter().map(|lib| lib.crate_name.as_str()).collect();
+    assert_eq!(names, ["core"]);
+
+    let harness_meta = put_kind(frame(&CrateMetadata(b"bloomery-harness-meta".to_vec())).unwrap_or_default());
+    let harness_obj = put_kind(frame(&Object(b"bloomery-harness-obj".to_vec())).unwrap_or_default());
+    let harness_src = put_kind(frame(&SourceTree::default()).unwrap_or_default());
+    let harness_lib = Library {
+        crate_name: String::from("test"),
+        extern_name: Some(String::from("test")),
+        metadata: Ref::new(harness_meta),
+        code: LibraryCode::Objects { objects: vec![Ref::new(harness_obj)] },
+        source: Some(Ref::new(harness_src)),
+    };
+    let compiled_set = put_kind(frame(&LibrarySet { libraries: vec![core_lib, harness_lib] }).unwrap_or_default());
+    let log = format!("ran wall_millis=12\npacked library-set={compiled_set} objects=1\n");
+    assert_eq!(super::pack::parse_packed_compile_set(&log).ok(), Some(compiled_set));
+    assert!(super::pack::parse_packed_compile_set("analyse-failed\n").is_err());
+
+    let extracted = super::pack::extract_test_harness(&store, compiled_set)
+        .unwrap_or_else(|failure| panic!("extracts harness: {}", failure.message()));
+    assert_eq!(extracted.crate_name, "test");
+    assert_eq!(extracted.extern_name, None);
+
+    let mut packed = super::pack::PackedLibraries {
+        set: LibrarySet { libraries: Vec::new() },
+        extra: BTreeMap::new(),
+        crate_metadata: BTreeMap::new(),
+        macro_metadata: BTreeMap::new(),
+    };
+    super::pack::attach_test_harness(&mut packed, extracted);
+    let bundle = bundle_of(&packed, &store).unwrap_or_else(|failure| panic!("bundles: {}", failure.message()));
+    let found = bundle.find_test_harness().unwrap_or_else(|error| panic!("finds harness: {error}"));
+    assert_eq!(found.map(|lib| lib.metadata.digest()), Some(harness_meta));
+    assert!(bundle.artifacts.contains_key(&from_sabi(harness_obj)));
+
+    let workspace = Dir::new("harness-repack-crate");
+    let harness_dir = workspace.0.join(super::TEST_HARNESS_DIR);
+    fs::create_dir_all(&harness_dir).expect("create harness dir");
+    fs::write(harness_dir.join("Cargo.toml"), "[package]\nname = \"aethereal-bloomery-test-harness\"\n")
+        .expect("write manifest");
+    let repack_entry = super::test_harness_repack_crate(&workspace.0)
+        .unwrap_or_else(|failure| panic!("repack crate: {}", failure.message()));
+    assert_eq!(repack_entry.crate_name, "test");
+    assert_eq!(repack_entry.workspace_dir, super::TEST_HARNESS_DIR);
+    assert!(repack_entry.deps.is_empty());
+}

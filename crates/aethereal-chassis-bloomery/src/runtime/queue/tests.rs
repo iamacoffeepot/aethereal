@@ -136,6 +136,7 @@ fn dummy_build_request(batch: &mut Batch, target: &'static str) -> Result<(Build
             triple: Str::from_static("wasm32-unknown-unknown"),
             sysroot_libraries: Vec::new(),
             libraries: Vec::new(),
+            test_harness: aethereal_bloomery_build::TestHarness::Absent,
             artifacts: Vec::new(),
         })
         .map_err(|why| Unheard::Program(format!("{why}")))?;

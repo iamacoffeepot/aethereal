@@ -30,7 +30,7 @@ use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Listen, ReadArtifact,
     ReadEntries, Ref, Seq,
 };
-use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, RequestBuild, WaitForBuild};
+use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, PlanMode, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
@@ -130,7 +130,7 @@ enum Pending {
     /// `wait_for_build`, parked until the journal records `build` ended or `timeout` fires.
     Waiting { held: Held<Called>, build: Seq, timeout: JobId, wake: WaitWake },
     /// `plan_crate_graph`, asking `BuildView` for the prebuilt crates.
-    Planning { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath> },
+    Planning { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath>, mode: PlanMode },
     /// `plan_crate_graph`, reading the tree as the plan meets it.
     Gathering(Box<Gathering>),
 }
@@ -142,6 +142,7 @@ struct Gathering {
     held: Held<Called>,
     tree: Ref<Tree>,
     crate_dir: Option<TreePath>,
+    mode: PlanMode,
     prebuilt: Vec<Str>,
     baseline: Option<Ref<Tree>>,
     sources: Sources,
@@ -220,7 +221,7 @@ impl BuildTools {
                 };
                 self.append(call, held, batch, turn)?;
             }
-            Pending::Planning { held, tree, crate_dir } => {
+            Pending::Planning { held, tree, crate_dir, mode } => {
                 let (prebuilt, baseline) = match snapshot {
                     Ok(snapshot) => {
                         let baseline = snapshot.base_tree.or_else(|| snapshot.deployed.map(|deployed| deployed.tree));
@@ -231,8 +232,15 @@ impl BuildTools {
                         return Ok(());
                     }
                 };
-                let gathering =
-                    Box::new(Gathering { held, tree, crate_dir, prebuilt, baseline, sources: Sources::default() });
+                let gathering = Box::new(Gathering {
+                    held,
+                    tree,
+                    crate_dir,
+                    mode,
+                    prebuilt,
+                    baseline,
+                    sources: Sources::default(),
+                });
                 self.plan(call, gathering, turn)?;
             }
             // A call appending its request, parked waiting, or reading the tree asked nothing of the view: left as-is.
@@ -389,13 +397,13 @@ impl BuildTools {
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
     fn plan_crate_graph(&mut self, input: PlanCrateGraph, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let PlanCrateGraph { tree, crate_dir } = input;
+        let PlanCrateGraph { tree, crate_dir, mode } = input;
         let crate_dir = match directory(&crate_dir) {
             Ok(crate_dir) => crate_dir,
             Err(why) => return Ok(Reply::Now(Called::Refused(why))),
         };
         let query = BuildQuery::Overview { recent: 0 };
-        self.hold(&query, |held| Pending::Planning { held, tree, crate_dir }, turn)
+        self.hold(&query, |held| Pending::Planning { held, tree, crate_dir, mode }, turn)
     }
 
     #[tool(spec, input_bytes = INPUT_BYTES)]
@@ -426,6 +434,7 @@ impl BuildTools {
             &gathering.sources,
             gathering.tree,
             gathering.crate_dir.as_ref(),
+            &gathering.mode,
             &gathering.prebuilt,
             gathering.baseline,
         );

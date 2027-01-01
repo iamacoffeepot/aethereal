@@ -1,5 +1,4 @@
 //! What a whole figure and a ground are baked to, read as a renderer reads them.
-#![cfg(not(target_arch = "wasm32"))]
 
 mod figure;
 

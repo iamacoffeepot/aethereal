@@ -1,5 +1,6 @@
 //! Where each crate of a plan stands.
 
+use crate::CrateType;
 use aethereal_data::{Digest, Plain, Str};
 use alloc::vec::Vec;
 
@@ -134,8 +135,8 @@ pub struct Crate {
     pub source: Digest,
     /// Its framed `Options`.
     pub options: Digest,
-    /// Whether it is a procedural macro, which the crates using it run as they compile.
-    pub is_macro: bool,
+    /// What this crate is compiled as (`Rlib`, `ProcMacro`, `Cdylib`, or `Test`).
+    pub crate_type: CrateType,
     /// The positions in the plan of the crates of the graph it depends on directly, each with the name it uses for
     /// it.
     pub deps: Vec<(u32, Str)>,

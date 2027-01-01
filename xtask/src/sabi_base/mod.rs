@@ -16,6 +16,7 @@ mod tests;
 
 use crate::cargo::{root, run as run_step};
 use crate::failure::Failure;
+use aethereal_bloomery_build::TEST_HARNESS_CRATE_NAME;
 use aethereal_bloomery_build::repack::{
     BuildScriptOutputs, REPACK_RECIPE_VERSION, RepackCrate, RepackDep, RepackProcMacro, RepackRecipe,
 };
@@ -23,7 +24,10 @@ use aethereal_bloomery_build::sidecar::{SidecarRecipe, parse_lock_packages, side
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::{default_workspace_filter, import_archive, snapshot_directory};
 use aethereal_data::{Digest as DataDigest, Str};
-use pack::{Store, bundle_of, code_of, gzip, libraries, packed_sets, read_bundle, write_bundle, write_file};
+use pack::{
+    Store, attach_test_harness, bundle_of, code_of, extract_test_harness, gzip, libraries, packed_sets,
+    parse_packed_compile_set, read_bundle, sysroot_without_test, write_bundle, write_file,
+};
 use sidecar::WORKSPACE_ABI;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -43,6 +47,13 @@ const LEFT_OUT: &str = "aethereal_bloomery_desk";
 
 /// The target the libraries are compiled for: the one Bloomery's builds link for.
 const TARGET: &str = "wasm32-unknown-unknown";
+
+/// Workspace-relative directory of the zero-dependency drop-in `--crate-name test` harness compiled into the base
+/// bundle for WASM unit and integration tests.
+const TEST_HARNESS_DIR: &str = "crates/aethereal-bloomery-test-harness";
+
+/// Crate root of [`TEST_HARNESS_DIR`].
+const TEST_HARNESS_ROOT: &str = "src/lib.rs";
 
 /// Subdirectory name under `CARGO_TARGET_DIR` (or `<workspace>/target`) when `--work` is omitted.
 const WORK_SUBDIR: &str = "sabi-base";
@@ -104,17 +115,17 @@ pub enum Source {
 
 /// Builds or reads the libraries, packs them, writes the bundle, and reads it back to check it.
 pub fn run(request: &Request) -> Result<(), Failure> {
-    let (graph_path, log, store, programs) = match &request.source {
+    let (graph_path, log, store, programs, test_harness_set) = match &request.source {
         Source::Build { sabi_repo, programs, store, work, pipe } => {
             let target_dir = env::var_os("CARGO_TARGET_DIR");
             let work = work.clone().unwrap_or_else(|| default_work_dir(root(), target_dir.as_deref()));
-            let (graph, log) = build(sabi_repo, programs, store, &work, pipe.as_deref())?;
-            (graph, log, store.clone(), Some(programs.clone()))
+            let (graph, log, harness_set) = build(sabi_repo, programs, store, &work, pipe.as_deref())?;
+            (graph, log, store.clone(), Some(programs.clone()), Some(harness_set))
         }
         Source::Built { graph, pipe_log, store, programs } => {
             let log = fs::read_to_string(pipe_log)
                 .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", pipe_log.display())))?;
-            (graph.clone(), log, store.clone(), programs.clone())
+            (graph.clone(), log, store.clone(), programs.clone(), None)
         }
     };
     let text = fs::read_to_string(&graph_path)
@@ -130,7 +141,11 @@ pub fn run(request: &Request) -> Result<(), Failure> {
     };
 
     let store = Store(store);
-    let packed = libraries(&described, sysroot, &packed_sets(&log)?, &store)?;
+    let mut packed = libraries(&described, sysroot, &packed_sets(&log)?, &store)?;
+    if let Some(harness_set) = test_harness_set {
+        let harness = extract_test_harness(&store, harness_set)?;
+        attach_test_harness(&mut packed, harness);
+    }
     let bundle = bundle_of(&packed, &store)?;
     let raw = write_bundle(&bundle)?;
     let written = if request.gzipped() {
@@ -156,8 +171,16 @@ pub fn run(request: &Request) -> Result<(), Failure> {
             library.metadata.digest()
         );
     }
-    let source_digests = workspace_source_digests(root(), &described.crates, &described.proc_macros)?;
-    let recipe = build_repack_recipe(root(), &described, &packed.crate_metadata, &packed.macro_metadata)?;
+    let mut source_digests = workspace_source_digests(root(), &described.crates, &described.proc_macros)?;
+    let mut recipe = build_repack_recipe(root(), &described, &packed.crate_metadata, &packed.macro_metadata)?;
+    if test_harness_set.is_some() {
+        let canonical_root = fs::canonicalize(root()).unwrap_or_else(|_| root().to_path_buf());
+        let harness_dir = canonical_root.join(TEST_HARNESS_DIR);
+        insert_crate_digest(&canonical_root, &harness_dir, &mut source_digests)?;
+
+        recipe.crates.push(test_harness_repack_crate(&canonical_root)?);
+        recipe.crates.sort_by(|a, b| a.crate_name.cmp(&b.crate_name));
+    }
     let sidecar_path = sources_sidecar_path(&request.out);
     let rendered = sidecar::render(WORKSPACE_ABI, &source_digests, SidecarRecipe::Present(recipe))?;
     write_file(&sidecar_path, rendered.as_bytes())?;
@@ -185,7 +208,7 @@ fn build(
     store: &Path,
     work: &Path,
     pipe: Option<&Path>,
-) -> Result<(PathBuf, String), Failure> {
+) -> Result<(PathBuf, String, sabi_contracts::Digest), Failure> {
     clean_work_dir(work)?;
     let built_graph = work.join("build-graph.json");
     let manifest = root().join(MANIFEST);
@@ -230,7 +253,59 @@ fn build(
     let log = printed(&mut command)?;
     write_file(&work.join("pipe.log"), log.as_bytes())?;
 
-    Ok((base_graph, log))
+    let sysroot = sysroot_of(programs)?;
+    let sysroot_no_test = sysroot_without_test(&Store(store.to_path_buf()), sysroot)?;
+    let harness_dir = root().join(TEST_HARNESS_DIR);
+    let mut compile_harness = sabi_command(sabi_repo, &pipe);
+    compile_harness
+        .arg("compile")
+        .arg("--programs")
+        .arg(programs)
+        .arg("--source")
+        .arg(&harness_dir)
+        .arg("--root")
+        .arg(TEST_HARNESS_ROOT)
+        .arg("--libraries")
+        .arg(sysroot_no_test.to_string())
+        .arg("--store")
+        .arg(store)
+        .args([
+            "--",
+            "--crate-name",
+            TEST_HARNESS_CRATE_NAME,
+            "--crate-type",
+            "rlib",
+            "--edition",
+            "2024",
+            "--target",
+            TARGET,
+            "-C",
+            "opt-level=2",
+        ]);
+    let harness_log = printed(&mut compile_harness)?;
+    let harness_set = parse_packed_compile_set(&harness_log)?;
+
+    Ok((base_graph, log, harness_set))
+}
+
+/// Builds the incremental [`RepackCrate`] entry for Bloomery's zero-dependency `--crate-name test` harness.
+pub fn test_harness_repack_crate(workspace_root: &Path) -> Result<RepackCrate, Failure> {
+    let harness_dir = workspace_root.join(TEST_HARNESS_DIR);
+    let manifest_digest = file_digest(&harness_dir.join("Cargo.toml"))?;
+
+    Ok(RepackCrate {
+        crate_name: Str::from_static(TEST_HARNESS_CRATE_NAME),
+        workspace_dir: Str::from_static(TEST_HARNESS_DIR),
+        manifest_digest,
+        root: Str::from_static(TEST_HARNESS_ROOT),
+        edition: Str::from_static("2024"),
+        crate_type: Str::from_static("rlib"),
+        cfgs: Vec::new(),
+        extra_args: vec![Str::from_static("-C"), Str::from_static("opt-level=2")],
+        env: BTreeMap::new(),
+        build_script: BuildScriptOutputs::None,
+        deps: Vec::new(),
+    })
 }
 
 /// A command of `program` run in the Sabi checkout `sabi_repo`, with the toolchain its own files name: none of this

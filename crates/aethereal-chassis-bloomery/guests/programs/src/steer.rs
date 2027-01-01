@@ -1,7 +1,7 @@
 //! Live `sabi-attention` Per-Edit steering wrapper around `EditFile`, plus the host `QueueBridge` tool specs that
 //! check the active steering cadence and evaluate a compiled build's `sabi-attention` outputs without queuing a patch.
 
-use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
+use crate::build::{PlanCrateGraph, PlanMode, RequestBuild, WaitForBuild};
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq, StageId};
@@ -106,7 +106,7 @@ async fn maybe_steer_rust_edit(
 
     let tree_path = aethereal_bloomery_tree::TreePath::parse(path_str).ok()?;
     let crate_dir = find_enclosing_crate_dir(env, new_tree, &tree_path).await.ok()??;
-    let plan_req = PlanCrateGraph { tree: new_tree, crate_dir: crate_dir.clone() };
+    let plan_req = PlanCrateGraph { tree: new_tree, crate_dir: crate_dir.clone(), mode: PlanMode::Guest };
     let graph = env.call_typed(&plan_req).await.ok()?;
     let build_req = RequestBuild { tree: new_tree, graph };
     let queued = env.call_typed(&build_req).await.ok()?;

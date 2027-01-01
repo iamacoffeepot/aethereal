@@ -206,6 +206,7 @@ mod tests {
                 triple: text!("wasm32-unknown-unknown"),
                 sysroot_libraries: Vec::new(),
                 libraries: Vec::new(),
+                test_harness: aethereal_bloomery_build::TestHarness::Absent,
                 artifacts: Vec::new(),
             }),
             batch.stage(&BuildGraph { target: text!("app"), crates: Vec::new() }),

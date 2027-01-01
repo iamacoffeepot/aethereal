@@ -23,7 +23,7 @@ pub use diagnostics::render;
 pub use emit::{Emitted, read_emitted};
 pub use library::{library_set, one_library};
 pub use link::{Linked, link_input, read_linked};
-pub use options::{FlagError, options};
+pub use options::{FlagError, options, test_options};
 pub use output::{Output, accept};
 pub use source::{FramedSources, frame_sources};
 pub use store::{Framed, Held, SabiStore, Unready};

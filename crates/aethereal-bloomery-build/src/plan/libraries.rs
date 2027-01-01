@@ -3,7 +3,7 @@
 use super::Plan;
 use super::crates::CrateStage;
 use crate::sabi::{Unready, library_set, one_library, to_sabi};
-use crate::{PrebuiltLibrary, SabiBlob};
+use crate::{CrateType, PrebuiltLibrary, SabiBlob, TEST_HARNESS_CRATE_NAME, TestHarness};
 use aethereal_data::{Str, text};
 use alloc::vec::Vec;
 use sabi_contracts::{Library, LibraryCode, LibrarySet, Ref};
@@ -75,8 +75,18 @@ impl Plan {
     pub(super) fn library_set(&self, position: usize, code: Code) -> Result<LibrarySet, Unready> {
         let krate = &self.crates[position];
         let mut gathered = Gathered::default();
+        let is_test = krate.crate_type == CrateType::Test;
         for library in &self.sysroot {
+            if is_test && library.crate_name == TEST_HARNESS_CRATE_NAME {
+                continue;
+            }
             gathered.take(self.prebuilt(library, None, code))?;
+        }
+        if is_test {
+            let TestHarness::Present(harness) = &self.test_harness else {
+                return Err(Unready::Broken(text!("the base layer holds no wasm32 test harness (`test`)")));
+            };
+            gathered.take(self.prebuilt(harness, None, code))?;
         }
         for prebuilt in &self.prebuilt {
             let named = krate.prebuilt_deps.iter().find(|(set, _)| *set == prebuilt.set);

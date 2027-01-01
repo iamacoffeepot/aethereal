@@ -20,6 +20,7 @@ mod tests;
 use aethereal_bloomery_build::sabi::{SABI_EMIT_ATTENTION_ENV, SABI_EMIT_COST_ENV};
 use aethereal_bloomery_build::{BuildGraph, CrateDep, CrateNode, CrateType, DepTarget, EnvVar};
 use aethereal_bloomery_journal::{Blob, Ref};
+use aethereal_bloomery_programs::PlanMode;
 use aethereal_bloomery_tree::{BlobRead, Name, Node, Tree, TreeError, TreePath, TreeRead, lookup};
 use aethereal_data::{Plain, Str, text};
 use core::fmt;
@@ -129,11 +130,12 @@ pub fn plan(
     sources: &Sources,
     tree: Ref<Tree>,
     crate_dir: Option<&TreePath>,
+    mode: &PlanMode,
     prebuilt: &[Str],
     baseline: Option<Ref<Tree>>,
 ) -> Planned {
     let planner = Planner { sources, tree, prebuilt, baseline };
-    match planner.graph(crate_dir) {
+    match planner.graph(crate_dir, mode) {
         Ok(graph) => Planned::Graph(graph),
         Err(Halt::Read(unread)) => Planned::Read(unread),
         Err(Halt::Refused(why)) => Planned::Refused(why),
@@ -183,8 +185,11 @@ struct Crate {
     proc_macro: bool,
     /// What each of its features turns on, by name.
     features: BTreeMap<Str, Vec<Str>>,
-    /// Each dependency a guest takes.
+    /// Each normal dependency a `wasm32-unknown-unknown` build takes.
     deps: Vec<Dependency>,
+    /// Each `[dev-dependencies]` entry (and matching `[target.'...'.dev-dependencies]`), populated only for the target
+    /// crate when planning tests.
+    dev_deps: Vec<Dependency>,
 }
 
 impl Crate {
@@ -209,7 +214,7 @@ struct Dependency {
 }
 
 /// What a crate's features turn on.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Activated {
     /// Every feature on, the crate's own or an optional dependency's.
     features: BTreeSet<Str>,
@@ -225,6 +230,17 @@ enum Resolved {
     Tree(Dir),
 }
 
+/// Role a crate node plays in the planned [`BuildGraph`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeRole {
+    /// A guest `cdylib` target compiled with [`GUEST_CFG`] and stripped symbols.
+    GuestTarget,
+    /// A library unit-test `rustc --test` target compiled without [`GUEST_CFG`].
+    UnitTestTarget,
+    /// A non-target library (`rlib`) or procedural macro dependency.
+    Dependency,
+}
+
 /// Plans over one tree, with what has been read of it.
 struct Planner<'a> {
     sources: &'a Sources,
@@ -234,17 +250,23 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// The graph building the crate at `target`: every crate compiled from the tree is found, then their features
-    /// settled, as one dependent's feature can turn on a dependency, until nothing more is turned on.
-    fn graph(&self, target: Option<&TreePath>) -> Result<BuildGraph, Halt> {
+    /// The graph building the crate at `target` in `mode`: every crate compiled from the tree is found, then their
+    /// features settled, as one dependent's feature can turn on a dependency, until nothing more is turned on.
+    fn graph(&self, target: Option<&TreePath>, mode: &PlanMode) -> Result<BuildGraph, Halt> {
         let target: Dir = target.cloned();
-        let target_crate = self.krate(target.as_ref())?;
-        let dirty = self.dirty_prebuilt(&target, &target_crate)?;
+        let include_dev_deps = !matches!(mode, PlanMode::Guest);
+        let integration_root = match mode {
+            PlanMode::IntegrationTest(name) => Some(self.integration_test_root(target.as_ref(), name)?),
+            PlanMode::Guest | PlanMode::UnitTests => None,
+        };
+        let target_crate = self.krate(target.as_ref(), include_dev_deps)?;
+        let dirty = self.dirty_prebuilt(&target, &target_crate, include_dev_deps)?;
         let mut order: Vec<Dir> = vec![target.clone()];
         let mut crates: BTreeMap<Dir, Crate> = BTreeMap::from([(target.clone(), target_crate)]);
         let mut seeds: BTreeMap<Dir, BTreeSet<Str>> =
             BTreeMap::from([(target.clone(), BTreeSet::from([text!("default")]))]);
         let mut resolved: BTreeMap<Dir, (Activated, Vec<CrateDep>)> = BTreeMap::new();
+        let mut integration_deps: Vec<CrateDep> = Vec::new();
 
         loop {
             let mut changed = false;
@@ -253,46 +275,53 @@ impl Planner<'_> {
                 index += 1;
                 let krate = crates[&dir].clone();
                 let activated = activate(&krate, &seeds[&dir]);
-                let mut deps = Vec::new();
-                for dep in krate.deps.iter().filter(|dep| !dep.optional || activated.optional.contains(&dep.key)) {
-                    let extern_name = extern_name(&dep.key);
-                    match self.resolve(&krate, dep, &dirty)? {
-                        Resolved::Prebuilt(name) => {
-                            deps.push(CrateDep { extern_name, target: DepTarget::Prebuilt(name) });
-                        }
-                        Resolved::Tree(beneath) => {
-                            if !crates.contains_key(&beneath) {
-                                if crates.len() == MOST_CRATES {
-                                    return Err(Halt::Refused(text!(
-                                        "the graph would compile more than {MOST_CRATES} crates from the tree"
-                                    )));
-                                }
-                                crates.insert(beneath.clone(), self.krate(beneath.as_ref())?);
-                                seeds.insert(beneath.clone(), BTreeSet::new());
-                                order.push(beneath.clone());
-                                changed = true;
-                            }
-                            let mut wanted: BTreeSet<Str> = dep.features.iter().cloned().collect();
-                            if dep.default_features {
-                                wanted.insert(text!("default"));
-                            }
-                            wanted.extend(
-                                activated
-                                    .forwarded
-                                    .iter()
-                                    .filter(|(key, _)| *key == dep.key)
-                                    .map(|(_, feature)| feature.clone()),
-                            );
-                            let seeded = seeds.entry(beneath.clone()).or_default();
+                let is_target = dir == target;
+                let (active_deps, extra_test_deps) = if is_target {
+                    match mode {
+                        PlanMode::Guest => (active_normal_deps(&krate, &activated), Vec::new()),
+                        PlanMode::UnitTests => {
+                            let (merged, self_features) = merge_target_dev_deps(&krate, &activated, &target);
+                            let seeded = seeds.entry(target.clone()).or_default();
                             let before = seeded.len();
-                            seeded.extend(wanted);
+                            seeded.extend(self_features);
                             changed |= seeded.len() != before;
-                            deps.push(CrateDep {
-                                extern_name,
-                                target: DepTarget::Workspace(crates[&beneath].name.clone()),
-                            });
+                            (merged, Vec::new())
+                        }
+                        PlanMode::IntegrationTest(_) => {
+                            let normal = active_normal_deps(&krate, &activated);
+                            let (merged, self_features) = merge_target_dev_deps(&krate, &activated, &target);
+                            let seeded = seeds.entry(target.clone()).or_default();
+                            let before = seeded.len();
+                            seeded.extend(self_features);
+                            changed |= seeded.len() != before;
+                            (normal, merged)
                         }
                     }
+                } else {
+                    (active_normal_deps(&krate, &activated), Vec::new())
+                };
+
+                let deps = self.resolve_deps(
+                    &krate,
+                    &active_deps,
+                    &activated,
+                    &dirty,
+                    &mut order,
+                    &mut crates,
+                    &mut seeds,
+                    &mut changed,
+                )?;
+                if is_target && matches!(mode, PlanMode::IntegrationTest(_)) {
+                    integration_deps = self.resolve_deps(
+                        &krate,
+                        &extra_test_deps,
+                        &activated,
+                        &dirty,
+                        &mut order,
+                        &mut crates,
+                        &mut seeds,
+                        &mut changed,
+                    )?;
                 }
                 resolved.insert(dir, (activated, deps));
             }
@@ -301,25 +330,167 @@ impl Planner<'_> {
             }
         }
 
-        let mut nodes = Vec::with_capacity(order.len());
+        let mut nodes = Vec::with_capacity(order.len() + usize::from(integration_root.is_some()));
+        let mut target_activated = Activated::default();
         for dir in &order {
             let krate = &crates[dir];
             let Some((activated, deps)) = resolved.remove(dir) else {
                 continue;
             };
             let is_large = self.is_large_crate(dir.as_ref(), &krate.root_file)?;
-            nodes.push(node(krate, dir, *dir == target, is_large, &activated, deps));
+            let role = if *dir == target {
+                match mode {
+                    PlanMode::Guest => NodeRole::GuestTarget,
+                    PlanMode::UnitTests => NodeRole::UnitTestTarget,
+                    PlanMode::IntegrationTest(_) => {
+                        target_activated = activated.clone();
+                        NodeRole::Dependency
+                    }
+                }
+            } else {
+                NodeRole::Dependency
+            };
+            nodes.push(node(krate, dir, role, is_large, &activated, deps));
         }
-        let graph = BuildGraph { target: crates[&target].name.clone(), crates: nodes };
+
+        let graph_target = match (mode, integration_root) {
+            (PlanMode::IntegrationTest(test_name), Some(root_file)) => {
+                let lib_crate = &crates[&target];
+                let lib_extern = extern_name(&lib_crate.name);
+                let mut test_node_name = Str::copy_str(test_name.as_str());
+                let collides = nodes.iter().any(|existing| extern_name(&existing.name) == extern_name(&test_node_name));
+                if collides {
+                    test_node_name = text!("{}_test_{}", lib_crate.name, test_name);
+                }
+                let mut deps = Vec::with_capacity(integration_deps.len() + 1);
+                deps.push(CrateDep {
+                    extern_name: lib_extern.clone(),
+                    target: DepTarget::Workspace(lib_crate.name.clone()),
+                });
+                deps.extend(integration_deps.into_iter().filter(|dep| dep.extern_name != lib_extern));
+                let is_large = self.is_large_crate(target.as_ref(), &root_file)?;
+                nodes.push(integration_test_node(
+                    lib_crate,
+                    &target,
+                    &test_node_name,
+                    root_file,
+                    is_large,
+                    &target_activated,
+                    deps,
+                ));
+                test_node_name
+            }
+            _ => crates[&target].name.clone(),
+        };
+
+        let graph = BuildGraph { target: graph_target, crates: nodes };
         graph.validate().map_err(|error| text!("the planned graph cannot be built: {error}"))?;
 
         Ok(graph)
     }
 
+    /// Resolves `dep_list` for `krate`, registering newly discovered workspace path crates in `order`/`crates`/`seeds`
+    /// and forwarding requested features.
+    #[allow(clippy::too_many_arguments, reason = "internal fixed-point graph builder state")]
+    fn resolve_deps(
+        &self,
+        krate: &Crate,
+        dep_list: &[Dependency],
+        activated: &Activated,
+        dirty: &BTreeSet<Str>,
+        order: &mut Vec<Dir>,
+        crates: &mut BTreeMap<Dir, Crate>,
+        seeds: &mut BTreeMap<Dir, BTreeSet<Str>>,
+        changed: &mut bool,
+    ) -> Result<Vec<CrateDep>, Halt> {
+        let mut deps = Vec::with_capacity(dep_list.len());
+        for dep in dep_list {
+            let extern_name = extern_name(&dep.key);
+            match self.resolve(krate, dep, dirty)? {
+                Resolved::Prebuilt(name) => {
+                    deps.push(CrateDep { extern_name, target: DepTarget::Prebuilt(name) });
+                }
+                Resolved::Tree(beneath) => {
+                    if !crates.contains_key(&beneath) {
+                        if crates.len() == MOST_CRATES {
+                            return Err(Halt::Refused(text!(
+                                "the graph would compile more than {MOST_CRATES} crates from the tree"
+                            )));
+                        }
+                        crates.insert(beneath.clone(), self.krate(beneath.as_ref(), false)?);
+                        seeds.insert(beneath.clone(), BTreeSet::new());
+                        order.push(beneath.clone());
+                        *changed = true;
+                    }
+                    let mut wanted: BTreeSet<Str> = dep.features.iter().cloned().collect();
+                    if dep.default_features {
+                        wanted.insert(text!("default"));
+                    }
+                    wanted.extend(
+                        activated
+                            .forwarded
+                            .iter()
+                            .filter(|(key, _)| *key == dep.key)
+                            .map(|(_, feature)| feature.clone()),
+                    );
+                    let seeded = seeds.entry(beneath.clone()).or_default();
+                    let before = seeded.len();
+                    seeded.extend(wanted);
+                    *changed |= seeded.len() != before;
+                    deps.push(CrateDep { extern_name, target: DepTarget::Workspace(crates[&beneath].name.clone()) });
+                }
+            }
+        }
+
+        Ok(deps)
+    }
+
+    /// Resolves the crate-relative root file of an integration test `test_name` (`tests/<name>.rs` or
+    /// `tests/<name>/main.rs`).
+    fn integration_test_root(&self, dir: Option<&TreePath>, test_name: &Name) -> Result<TreePath, Halt> {
+        let stem = test_name.as_str();
+        let valid_stem =
+            !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        if !valid_stem {
+            return Err(Halt::Refused(text!(
+                "integration test name `{stem}` must be a bare test target name (without `.rs`)"
+            )));
+        }
+        let at = shown(dir);
+        let single_rel = tree_path(&format!("tests/{stem}.rs"))?;
+        if self.blob_exists(dir, &single_rel)? {
+            return Ok(single_rel);
+        }
+        let nested_rel = tree_path(&format!("tests/{stem}/main.rs"))?;
+        if self.blob_exists(dir, &nested_rel)? {
+            return Ok(nested_rel);
+        }
+
+        Err(Halt::Refused(text!("`{at}tests/{stem}.rs` does not exist in the tree")))
+    }
+
+    /// Whether `relative` beneath `dir` points to a readable blob in `self.tree`.
+    fn blob_exists(&self, dir: Option<&TreePath>, relative: &TreePath) -> Result<bool, Halt> {
+        let Some(full) = joined(dir, relative.as_str())? else {
+            return Ok(false);
+        };
+        match lookup(self.sources, self.tree, &full) {
+            Ok(Some(node)) => Ok(node.readable_blob().is_some()),
+            Ok(None) => Ok(false),
+            Err(TreeError::Store(unread)) => Err(Halt::Read(unread)),
+            Err(error) => Err(Halt::Refused(text!("`{full}`: {error}"))),
+        }
+    }
+
     /// Prebuilt workspace crates reachable from `target` whose Merkle subtree differs from `baseline`, together with
     /// every transitive reverse dependent in the workspace so a modified prebuilt crate is compiled alongside every
     /// crate that depends on it.
-    fn dirty_prebuilt(&self, target: &Dir, target_crate: &Crate) -> Result<BTreeSet<Str>, Halt> {
+    fn dirty_prebuilt(
+        &self,
+        target: &Dir,
+        target_crate: &Crate,
+        include_dev_deps: bool,
+    ) -> Result<BTreeSet<Str>, Halt> {
         let Some(base_tree) = self.baseline else {
             return Ok(BTreeSet::new());
         };
@@ -341,10 +512,23 @@ impl Planner<'_> {
                 index += 1;
                 let krate = manifests[&dir].clone();
                 let activated = activate(&krate, &seeds[&dir]);
-                for dep in krate.deps.iter().filter(|dep| !dep.optional || activated.optional.contains(&dep.key)) {
+                let dep_list = if dir == *target && include_dev_deps {
+                    let (merged, self_features) = merge_target_dev_deps(&krate, &activated, target);
+                    let seeded = seeds.entry(target.clone()).or_default();
+                    let before = seeded.len();
+                    seeded.extend(self_features);
+                    changed |= seeded.len() != before;
+                    merged
+                } else {
+                    active_normal_deps(&krate, &activated)
+                };
+                for dep in &dep_list {
                     let Some(dep_dir) = dep.path.clone() else {
                         continue;
                     };
+                    if dep_dir == *target {
+                        continue;
+                    }
                     let Some(current) = self.dir_tree_ref(self.tree, dep_dir.as_ref())? else {
                         continue;
                     };
@@ -353,7 +537,7 @@ impl Planner<'_> {
                         if manifests.len() >= MOST_CRATES {
                             continue;
                         }
-                        let dep_crate = self.krate(dep_dir.as_ref())?;
+                        let dep_crate = self.krate(dep_dir.as_ref(), false)?;
                         let previous = self.dir_tree_ref(base_tree, dep_dir.as_ref())?;
                         if Some(current) != previous {
                             dirty_dirs.insert(dep_dir.clone());
@@ -443,8 +627,8 @@ impl Planner<'_> {
         }
     }
 
-    /// The crate whose manifest is at `dir`.
-    fn krate(&self, dir: Option<&TreePath>) -> Result<Crate, Halt> {
+    /// The crate whose manifest is at `dir`, reading `[dev-dependencies]` when `include_dev_deps` is true.
+    fn krate(&self, dir: Option<&TreePath>, include_dev_deps: bool) -> Result<Crate, Halt> {
         let manifest = self.manifest(dir)?;
         let at = shown(dir);
         let Some(package) = manifest.get("package").and_then(Value::as_table) else {
@@ -483,7 +667,26 @@ impl Planner<'_> {
             deps.push(self.dependency(dir, key, entry, &at)?);
         }
 
-        Ok(Crate { name: Str::copy_str(name), edition, version, root_file, proc_macro, features, deps })
+        let mut dev_deps = Vec::new();
+        if include_dev_deps {
+            let mut dev_tables: Vec<&Table> =
+                manifest.get("dev-dependencies").and_then(Value::as_table).into_iter().collect();
+            for (spec, table) in manifest.get("target").and_then(Value::as_table).into_iter().flatten() {
+                let holds = target::holds(spec).map_err(|why| text!("`{at}{MANIFEST}`'s `[target.{spec}]`: {why}"))?;
+                if holds {
+                    if let Some(dev_dependencies) = table.get("dev-dependencies").and_then(Value::as_table) {
+                        dev_tables.push(dev_dependencies);
+                    }
+                }
+            }
+            for (key, entry) in dev_tables.into_iter().flatten() {
+                let mut dep = self.dependency(dir, key, entry, &at)?;
+                dep.optional = false;
+                dev_deps.push(dep);
+            }
+        }
+
+        Ok(Crate { name: Str::copy_str(name), edition, version, root_file, proc_macro, features, deps, dev_deps })
     }
 
     /// The dependency `key` of the manifest at `dir`, as `entry` gives it, its workspace's entry read beneath it when
@@ -680,39 +883,84 @@ fn activate(krate: &Crate, seeds: &BTreeSet<Str>) -> Activated {
     activated
 }
 
-/// The node of `krate`, standing at `dir`, its features `activated` and its dependencies `deps`.
+/// Active normal dependencies of `krate` under `activated`.
+fn active_normal_deps(krate: &Crate, activated: &Activated) -> Vec<Dependency> {
+    krate.deps.iter().filter(|dep| !dep.optional || activated.optional.contains(&dep.key)).cloned().collect()
+}
+
+/// Merges `krate`'s active normal dependencies with its `wasm32`-filtered `[dev-dependencies]`, combining duplicate
+/// keys (matching Cargo) and turning any self dev-dependency into additional features activated on `krate` itself.
+fn merge_target_dev_deps(krate: &Crate, activated: &Activated, target_dir: &Dir) -> (Vec<Dependency>, Vec<Str>) {
+    let mut merged = active_normal_deps(krate, activated);
+    let mut self_features = Vec::new();
+    let self_extern = extern_name(&krate.name);
+
+    for dev in &krate.dev_deps {
+        let is_self =
+            dev.path.as_ref() == Some(target_dir) || (dev.path.is_none() && extern_name(&dev.package) == self_extern);
+        if is_self {
+            if dev.default_features {
+                self_features.push(text!("default"));
+            }
+            self_features.extend(dev.features.iter().cloned());
+            continue;
+        }
+        let dev_extern = extern_name(&dev.key);
+        if let Some(existing) = merged.iter_mut().find(|dep| extern_name(&dep.key) == dev_extern) {
+            existing.optional = false;
+            existing.default_features |= dev.default_features;
+            if existing.path.is_none() {
+                existing.path = dev.path.clone();
+            }
+            for feature in &dev.features {
+                if !existing.features.contains(feature) {
+                    existing.features.push(feature.clone());
+                }
+            }
+        } else {
+            merged.push(dev.clone());
+        }
+    }
+
+    (merged, self_features)
+}
+
+/// Active `feature="..."` cfgs for `krate` under `activated`.
+fn feature_cfgs(krate: &Crate, activated: &Activated) -> Vec<Str> {
+    activated
+        .features
+        .iter()
+        .filter(|feature| krate.features.contains_key(*feature) || activated.optional.contains(*feature))
+        .map(|feature| text!("feature=\"{feature}\""))
+        .collect()
+}
+
+/// The node of `krate`, standing at `dir`, in `role`, its features `activated` and its dependencies `deps`.
 fn node(
     krate: &Crate,
     dir: &Dir,
-    is_target: bool,
+    role: NodeRole,
     is_large: bool,
     activated: &Activated,
     deps: Vec<CrateDep>,
 ) -> CrateNode {
-    let crate_type = if is_target {
-        CrateType::Cdylib
-    } else if krate.proc_macro {
-        CrateType::ProcMacro
-    } else {
-        CrateType::Rlib
+    let crate_type = match role {
+        NodeRole::GuestTarget => CrateType::Cdylib,
+        NodeRole::UnitTestTarget => CrateType::Test,
+        NodeRole::Dependency if krate.proc_macro => CrateType::ProcMacro,
+        NodeRole::Dependency => CrateType::Rlib,
     };
     let mut cfgs: Vec<Str> = Vec::new();
-    if is_target {
+    if role == NodeRole::GuestTarget {
         cfgs.push(Str::from_static(GUEST_CFG));
     }
-    // Cargo sets a feature's cfg only for a feature the crate has: one it lists, or an optional dependency's own.
-    let features = activated.features.iter().filter(|feature| {
-        let is_listed = krate.features.contains_key(*feature);
-        let is_optional = activated.optional.contains(*feature);
-        is_listed || is_optional
-    });
-    cfgs.extend(features.map(|feature| text!("feature=\"{feature}\"")));
+    cfgs.extend(feature_cfgs(krate, activated));
     let mut env = vec![
         EnvVar { name: text!("CARGO_PKG_NAME"), value: krate.name.clone() },
         EnvVar { name: text!("CARGO_CRATE_NAME"), value: extern_name(&krate.name) },
         EnvVar { name: text!("CARGO_PKG_VERSION"), value: krate.version.clone() },
     ];
-    if is_target {
+    if matches!(role, NodeRole::GuestTarget | NodeRole::UnitTestTarget) {
         env.push(EnvVar { name: Str::from_static(SABI_EMIT_COST_ENV), value: Str::from_static("1") });
         env.push(EnvVar { name: Str::from_static(SABI_EMIT_ATTENTION_ENV), value: Str::from_static("1") });
     }
@@ -722,7 +970,7 @@ fn node(
         SMALL_CRATE_CODEGEN_UNITS
     };
     let mut extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
-    if is_target {
+    if role == NodeRole::GuestTarget {
         extra_args.push(Str::from_static(STRIP_SYMBOLS));
     }
 
@@ -732,6 +980,44 @@ fn node(
         edition: krate.edition.clone(),
         source_root: dir.clone(),
         root_file: krate.root_file.clone(),
+        cfgs,
+        env,
+        deps,
+        extra_args,
+    }
+}
+
+/// The target [`CrateNode`] for one integration test (`tests/<name>.rs`) of `lib_crate`.
+fn integration_test_node(
+    lib_crate: &Crate,
+    dir: &Dir,
+    test_node_name: &Str,
+    root_file: TreePath,
+    is_large: bool,
+    activated: &Activated,
+    deps: Vec<CrateDep>,
+) -> CrateNode {
+    let cfgs = feature_cfgs(lib_crate, activated);
+    let env = vec![
+        EnvVar { name: text!("CARGO_PKG_NAME"), value: lib_crate.name.clone() },
+        EnvVar { name: text!("CARGO_CRATE_NAME"), value: extern_name(test_node_name) },
+        EnvVar { name: text!("CARGO_PKG_VERSION"), value: lib_crate.version.clone() },
+        EnvVar { name: Str::from_static(SABI_EMIT_COST_ENV), value: Str::from_static("1") },
+        EnvVar { name: Str::from_static(SABI_EMIT_ATTENTION_ENV), value: Str::from_static("1") },
+    ];
+    let codegen_units = if is_large {
+        LARGE_CRATE_CODEGEN_UNITS
+    } else {
+        SMALL_CRATE_CODEGEN_UNITS
+    };
+    let extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
+
+    CrateNode {
+        name: test_node_name.clone(),
+        crate_type: CrateType::Test,
+        edition: lib_crate.edition.clone(),
+        source_root: dir.clone(),
+        root_file,
         cfgs,
         env,
         deps,

@@ -51,6 +51,7 @@ pub fn requested() -> BuildRequested {
         triple: Str::from_static("wasm32-unknown-unknown"),
         sysroot_libraries: Vec::new(),
         libraries: Vec::new(),
+        test_harness: crate::TestHarness::Absent,
         artifacts: Vec::new(),
     };
     let graph = BuildGraph { target: Str::from_static("app"), crates: Vec::new() };

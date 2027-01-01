@@ -4,7 +4,7 @@
 //! round trips.
 
 use crate::branch::{CommitWorkspace, WorkspaceCommitted};
-use crate::build::{BuildPublished, DeployTarget, PlanCrateGraph, PublishBuild, RequestBuild, WaitForBuild};
+use crate::build::{BuildPublished, DeployTarget, PlanCrateGraph, PlanMode, PublishBuild, RequestBuild, WaitForBuild};
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq};
@@ -102,7 +102,9 @@ pub async fn deploy_crate(input: &DeployCrate, env: &mut Env<_>) -> Result<Crate
     let committed: WorkspaceCommitted = env
         .call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message, owned_branch: None })
         .await?;
-    let graph = env.call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() }).await?;
+    let graph = env
+        .call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone(), mode: PlanMode::Guest })
+        .await?;
     let queued = env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?;
     let snapshot = env.call_typed(&WaitForBuild { build: queued.build, timeout_millis: input.timeout_millis }).await?;
 

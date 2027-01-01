@@ -7,8 +7,8 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Blob, Ref, Seq, StageId};
 use aethereal_bloomery_programs::{
-    BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, PlanCrateGraph, PublishBuild,
-    RequestBuild, WaitForBuild,
+    BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, PlanCrateGraph, PlanMode,
+    PublishBuild, RequestBuild, WaitForBuild,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{BindStageActor, MergeStatus, StageBus, StageQueueAction, StageRuntimeFault};
@@ -745,7 +745,12 @@ fn after_merge_into_main(
     }
 
     bridge.action_state = ctx.into_running_state(MergePhase::PlanningRebuild { merged_commit, merged_tree });
-    call_tool(bridge, &PlanCrateGraph { tree: merged_tree, crate_dir }, ActionStep::PlanMergeRebuild, turn)
+    call_tool(
+        bridge,
+        &PlanCrateGraph { tree: merged_tree, crate_dir, mode: PlanMode::Guest },
+        ActionStep::PlanMergeRebuild,
+        turn,
+    )
 }
 
 fn after_plan_merge_rebuild(

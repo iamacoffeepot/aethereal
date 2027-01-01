@@ -3,8 +3,8 @@
 
 use super::graph::{Described, GraphCrate, digest};
 use crate::failure::Failure;
-use aethereal_bloomery_build::Bundle;
 use aethereal_bloomery_build::sabi::{from_sabi, to_sabi};
+use aethereal_bloomery_build::{Bundle, TEST_HARNESS_CRATE_NAME};
 use aethereal_data::{Digest as DataDigest, text};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
@@ -34,6 +34,22 @@ impl Store {
         }
 
         Ok(bytes)
+    }
+
+    /// Writes `bytes` into the store under its BLAKE3 digest if not already present, returning its digest.
+    ///
+    /// # Errors
+    ///
+    /// The directory or artifact file cannot be created or written.
+    pub fn put(&self, bytes: &[u8]) -> Result<Digest, Failure> {
+        let digest = Digest::of(bytes);
+        let name = digest.to_string();
+        let path = self.0.join(&name[..2]).join(&name);
+        if !path.is_file() {
+            write_file(&path, bytes)?;
+        }
+
+        Ok(digest)
     }
 }
 
@@ -155,6 +171,62 @@ pub fn libraries(
     libraries.dedup();
 
     Ok(PackedLibraries { set: LibrarySet { libraries }, extra, crate_metadata, macro_metadata })
+}
+
+/// Builds and stores a filtered copy of the sysroot `LibrarySet` with Rust's standard `test` crate removed, so
+/// Bloomery's drop-in `aethereal-bloomery-test-harness` can be compiled as `--crate-name test` against it.
+pub fn sysroot_without_test(store: &Store, sysroot: Digest) -> Result<Digest, Failure> {
+    let mut set = read_set(store, sysroot)?;
+    set.libraries.retain(|library| library.crate_name != TEST_HARNESS_CRATE_NAME);
+    let framed =
+        frame(&set).map_err(|error| Failure::new(format_args!("failed to frame sysroot without test: {error:?}")))?;
+
+    store.put(&framed)
+}
+
+/// Parses the `packed library-set=<digest>` line printed by `sabi-pipe compile`.
+pub fn parse_packed_compile_set(log: &str) -> Result<Digest, Failure> {
+    for line in log.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("packed ") {
+            if let Some(hex) = rest.split_whitespace().find_map(|word| word.strip_prefix("library-set=")) {
+                return digest(hex);
+            }
+        }
+    }
+
+    Err(Failure::new("refused test harness compile: sabi-pipe compile printed no `packed library-set=` line"))
+}
+
+/// Extracts the single `--crate-name test` library from the `LibrarySet` produced by `sabi-pipe compile`.
+pub fn extract_test_harness(store: &Store, packed_set: Digest) -> Result<Library, Failure> {
+    let set = read_set(store, packed_set)?;
+    let mut matches = set.libraries.into_iter().filter(|library| library.crate_name == TEST_HARNESS_CRATE_NAME);
+    match (matches.next(), matches.next()) {
+        (Some(mut harness), None) => {
+            harness.extern_name = None;
+            Ok(harness)
+        }
+        (None, _) => Err(Failure::new(format_args!(
+            "refused test harness set={packed_set}: no `{TEST_HARNESS_CRATE_NAME}` library found"
+        ))),
+        (Some(_), Some(_)) => Err(Failure::new(format_args!(
+            "refused test harness set={packed_set}: multiple `{TEST_HARNESS_CRATE_NAME}` libraries found"
+        ))),
+    }
+}
+
+/// Inserts or replaces the drop-in `--crate-name test` harness inside `packed` while preserving Sabi's canonical
+/// `LibrarySet` sort order.
+pub fn attach_test_harness(packed: &mut PackedLibraries, mut harness: Library) {
+    harness.extern_name = None;
+    packed.set.libraries.retain(|library| library.crate_name != TEST_HARNESS_CRATE_NAME);
+    packed.set.libraries.push(harness);
+    packed.set.libraries.sort_by(|first, second| {
+        (first.crate_name.as_bytes(), first.metadata.digest())
+            .cmp(&(second.crate_name.as_bytes(), second.metadata.digest()))
+    });
+    packed.set.libraries.dedup();
 }
 
 /// Assembles a [`Bundle`] for `packed` using `aethereal_bloomery_build::Bundle::of`, pulling artifacts from
