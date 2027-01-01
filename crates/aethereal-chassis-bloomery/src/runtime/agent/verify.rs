@@ -11,7 +11,7 @@
 //!    `HumanActor`, projects [`LoadPatch`] + [`VerifiedPatchRegistration`] through [`StageBus`] so `PatchStage`
 //!    (`Apply to main`, `Live Preview`, `Dismiss`, `LoadPatchFileDiff`, `RecordAttentionVerdict`) works seamlessly.
 
-use super::hotswap::{CompletedBuildRecord, FailedBuildRecord, normalize_crate_key};
+use super::hotswap::{CompletedBuildRecord, FailedBuildRecord, TreeCrateKey, normalize_crate_key};
 use super::{AgentBridge, BridgeToolCallContext};
 use crate::runtime::queue::artifacts::{
     BuildAnalyseStep, BuildSabiArtifacts, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
@@ -20,8 +20,8 @@ use crate::runtime::queue::sabi::{SabiEvaluation, SabiEvaluator, SabiPatchInput}
 use aethereal_actor::{Answered, Fault, Job, Level, Runner, Running, Turn, path};
 use aethereal_bloomery_agent::{
     AgentBus, AgentId, DataLinkPatch, DeliverPatchVerified, HeadRef, Patch, PatchId, PatchPreviewWasm, PatchProposal,
-    PatchVerificationOutcome, PatchVerified, ProposalBase, ProposalBuildRef, ProposalCrateTarget, ProposalTree,
-    is_human_actor_path,
+    PatchTestSummary, PatchVerificationOutcome, PatchVerified, ProposalBase, ProposalBuildRef, ProposalCrateTarget,
+    ProposalTree, is_human_actor_path,
 };
 use aethereal_bloomery_build::BuildGraph;
 use aethereal_bloomery_journal::{Batch, Blob, Found, KindSchema, Ref, Seq, StageId, Vault};
@@ -30,7 +30,11 @@ use aethereal_bloomery_stage::{
     AttentionSummary, CostSummary, LoadPatch, PatchCommitRef, PatchTreeRef, StageBus, VerifiedPatchPin,
     VerifiedPatchRegistration,
 };
-use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, diff_trees_in_vault, resolve_guest_crate_dir_in_vault};
+use aethereal_bloomery_test::{IgnorePolicy, ListTests, RunTests, TestCaseOutcome, TestList, TestReport};
+use aethereal_bloomery_tree::programs::{
+    DiffFile, EntryKind, diff_trees_in_vault, dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault,
+    resolve_guest_crate_dir_in_vault,
+};
 use aethereal_bloomery_tree::{Commit, Tree, TreePath};
 use aethereal_data::{ActorPath, Budget, Kind, KindId, Plain, Str, from_bytes, text, to_bytes, verify_framed};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
@@ -44,6 +48,9 @@ const MAX_ANCESTRY_HOPS: u32 = 64;
 
 /// Decode budget for vault commits and tool outputs during patch verification.
 const VERIFY_DECODE_BUDGET_BYTES: usize = 2 << 20;
+
+/// Maximum UTF-8 bytes included in bounced test or test-build failure diagnostics.
+const MAX_TEST_DIAGNOSTIC_BYTES: usize = 4096;
 
 /// Optional `BuildAnalyseStep` passed into [`VerifyPatchJob`] without `Option<T>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
@@ -66,6 +73,18 @@ impl VerifyAnalyseStep {
     }
 }
 
+/// State carried across sequential WASM unit-test verification of one or more edited crates.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.test_verification_state")]
+pub struct TestVerificationState {
+    pub guest_build: CompletedBuildRecord,
+    pub revision: u64,
+    pub current_crate_dir: Str,
+    pub remaining_crate_dirs: Vec<Str>,
+    pub passed: u32,
+    pub ignored: u32,
+}
+
 /// Asynchronous phase of one in-flight host patch verification owned by [`AgentBridge`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.verify_phase")]
@@ -80,14 +99,28 @@ pub enum VerifyPhase {
     RequestingBuild { head_tree: Ref<Tree>, crate_dir: Str, revision: u64 },
     /// Waiting on `Journal` for `BuildCompleted` or `BuildFailed` matching `build`.
     AwaitingBuild { head_tree: Ref<Tree>, crate_dir: Str, build: Seq },
+    /// Listing `Tools` after the guest build passed to verify WASM unit-test tools are registered.
+    ListingTestTools { guest_build: CompletedBuildRecord },
+    /// Detecting edited workspace package crate(s) from `Vault` diff for WASM unit-test execution.
+    DetectingTestCrates { guest_build: CompletedBuildRecord, revision: u64 },
+    /// Calling `plan_crate_graph(PlanMode::UnitTests)` for the current edited crate.
+    PlanningTestBuild { state: TestVerificationState },
+    /// Calling `request_build` for the current edited crate's unit-test `.wasm`.
+    RequestingTestBuild { state: TestVerificationState },
+    /// Waiting on `Journal` for `BuildCompleted` or `BuildFailed` matching the unit-test `build`.
+    AwaitingTestBuild { state: TestVerificationState, build: Seq },
+    /// Calling `list_tests` on the compiled unit-test `.wasm`.
+    ListingWasmTests { state: TestVerificationState, wasm: Ref<Blob> },
+    /// Calling `run_test_batch` on the discovered non-bench unit tests.
+    RunningWasmTests { state: TestVerificationState, skipped_ignored: u32 },
     /// Running `VerifyPatchJob` over `Vault` (diff, merge cleanliness, Sabi evaluation, artifact staging).
-    RunningJob { head_tree: Ref<Tree>, build: Seq, wasm: Ref<Blob>, crate_target: Str },
+    RunningJob { head_tree: Ref<Tree>, build: Seq, wasm: Ref<Blob>, crate_target: Str, test_summary: PatchTestSummary },
 }
 
-/// Durable host tracking entry for one active `VerifyPatchProposal` request.
+/// Durable metadata for one active `VerifyPatchProposal` request, separated from its mutable [`VerifyPhase`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.agent_bridge.pending_verification")]
-pub struct PendingVerification {
+#[kind(name = "bloomery.agent_bridge.verify_request_meta")]
+pub struct VerifyRequestMeta {
     pub verify_id: u64,
     pub requester: ActorPath,
     pub request_id: u64,
@@ -98,6 +131,13 @@ pub struct PendingVerification {
     pub head_commit: PatchCommitRef,
     pub base_commit: PatchCommitRef,
     pub base_tree: PatchTreeRef,
+}
+
+/// Durable host tracking entry for one active `VerifyPatchProposal` request.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.pending_verification")]
+pub struct PendingVerification {
+    pub meta: VerifyRequestMeta,
     pub phase: VerifyPhase,
 }
 
@@ -176,6 +216,82 @@ impl Job for DetectCrateDirJob {
     }
 }
 
+/// Job context for [`DetectTestCratesJob`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.detect_test_crates_ctx")]
+pub struct DetectTestCratesCtx {
+    pub verify_id: u64,
+}
+
+/// I/O job finding every edited workspace package crate directory from `(base_tree, head_tree)` in `Vault`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.detect_test_crates_job")]
+pub struct DetectTestCratesJob {
+    pub base_tree: PatchTreeRef,
+    pub head_tree: Ref<Tree>,
+    pub fallback_crate_target: ProposalCrateTarget,
+}
+
+/// Outcome of [`DetectTestCratesJob`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.detect_test_crates_done")]
+pub enum DetectTestCratesDone {
+    Crates(Vec<Str>),
+    Skipped(Str),
+}
+
+impl DetectTestCratesJob {
+    /// Diffs `base_tree` against `head_tree` in `vault` and returns every edited package crate directory, falling back
+    /// to `fallback_crate_target` when it names a real package directory in `head_tree`.
+    async fn resolve_in_vault(self, vault: &dyn Vault) -> DetectTestCratesDone {
+        let mut edited_crates = Vec::new();
+        if let Some(base) = self.base_tree.tree()
+            && base != self.head_tree
+        {
+            match diff_trees_in_vault(vault, Some(base), self.head_tree, None, Some(false), Some(0), None).await {
+                Ok(diff) => {
+                    let changed_paths: Vec<TreePath> = diff
+                        .files
+                        .into_iter()
+                        .filter(|file| file.kind != EntryKind::Directory)
+                        .map(|file| file.path)
+                        .collect();
+                    if let Ok(found) = find_edited_crate_dirs_in_vault(vault, self.head_tree, &changed_paths).await {
+                        edited_crates = found;
+                    }
+                }
+                Err(error) => {
+                    return DetectTestCratesDone::Skipped(text!("diff failed while detecting test crates: {error}"));
+                }
+            }
+        }
+
+        if edited_crates.is_empty()
+            && let Some(dir) = self.fallback_crate_target.as_str()
+            && dir_has_package_manifest_in_vault(vault, self.head_tree, dir).await.unwrap_or(false)
+        {
+            edited_crates.push(Str::copy_str(dir.trim_matches('/')));
+        }
+
+        DetectTestCratesDone::Crates(edited_crates)
+    }
+}
+
+impl Job for DetectTestCratesJob {
+    type Done = DetectTestCratesDone;
+    const RUNNER: Runner = Runner::Io;
+
+    async fn run(self, job: &mut Running) -> Result<DetectTestCratesDone, Fault> {
+        let Some(vault) = job.service::<dyn Vault>() else {
+            return Ok(DetectTestCratesDone::Skipped(Str::from_static(
+                "journal vault unavailable to detect edited test crates",
+            )));
+        };
+
+        Ok(self.resolve_in_vault(vault).await)
+    }
+}
+
 /// Job context for [`VerifyPatchJob`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.verify_patch_ctx")]
@@ -200,6 +316,7 @@ pub struct VerifyPatchJob {
     pub wasm: Ref<Blob>,
     pub crate_target: Str,
     pub analyse_step: VerifyAnalyseStep,
+    pub test_summary: PatchTestSummary,
     pub verified_at_millis: u64,
 }
 
@@ -221,6 +338,7 @@ pub struct VerifiedPatchJobOutput {
     pub attention: AttentionSummary,
     pub attention_report_json: Str,
     pub verification_summary: Str,
+    pub test_summary: PatchTestSummary,
     pub verified_at_millis: u64,
 }
 
@@ -356,8 +474,11 @@ impl Job for VerifyPatchJob {
         } else {
             text!("{files_changed} files")
         };
-        let verification_summary =
-            text!("{files_touched} changed (+{added_lines}/-{removed_lines}), build #{} passed", self.build.value());
+        let test_clause = format_test_summary_clause(&self.test_summary);
+        let verification_summary = text!(
+            "{files_touched} changed (+{added_lines}/-{removed_lines}), build #{} passed{test_clause}",
+            self.build.value()
+        );
         let attention_report_json = sabi_artifacts.attention_report_json.unwrap_or_else(Str::empty);
 
         Ok(VerifyPatchJobDone::Verified(Box::new(VerifiedPatchJobOutput {
@@ -375,6 +496,7 @@ impl Job for VerifyPatchJob {
             attention,
             attention_report_json,
             verification_summary,
+            test_summary: self.test_summary,
             verified_at_millis: self.verified_at_millis,
         })))
     }
@@ -572,14 +694,13 @@ impl AgentBridge {
             }
             if let Some(completed) = self.completed_by_seq.get(&seq).cloned() {
                 if completed.tree == head_tree {
-                    return self.launch_verify_patch_job(
+                    return self.begin_test_verification(
                         requester,
                         request_id,
                         sender,
                         proposal,
                         author,
                         stage,
-                        head_tree,
                         head_commit,
                         base_commit,
                         base_tree,
@@ -608,16 +729,18 @@ impl AgentBridge {
                 self.pending_verifications.insert(
                     verify_id,
                     PendingVerification {
-                        verify_id,
-                        requester,
-                        request_id,
-                        sender,
-                        proposal,
-                        author,
-                        stage,
-                        head_commit,
-                        base_commit,
-                        base_tree,
+                        meta: VerifyRequestMeta {
+                            verify_id,
+                            requester,
+                            request_id,
+                            sender,
+                            proposal,
+                            author,
+                            stage,
+                            head_commit,
+                            base_commit,
+                            base_tree,
+                        },
                         phase: VerifyPhase::AwaitingBuild { head_tree, crate_dir: requested.target, build: seq },
                     },
                 );
@@ -627,14 +750,13 @@ impl AgentBridge {
 
         // 2. Check cached passing build for `(head_tree, crate_target)` in `Journal`.
         if let Some(completed) = self.find_completed_for_proposal(head_tree, &proposal.crate_target) {
-            return self.launch_verify_patch_job(
+            return self.begin_test_verification(
                 requester,
                 request_id,
                 sender,
                 proposal,
                 author,
                 stage,
-                head_tree,
                 head_commit,
                 base_commit,
                 base_tree,
@@ -663,16 +785,18 @@ impl AgentBridge {
             self.pending_verifications.insert(
                 verify_id,
                 PendingVerification {
-                    verify_id,
-                    requester,
-                    request_id,
-                    sender,
-                    proposal,
-                    author,
-                    stage,
-                    head_commit,
-                    base_commit,
-                    base_tree,
+                    meta: VerifyRequestMeta {
+                        verify_id,
+                        requester,
+                        request_id,
+                        sender,
+                        proposal,
+                        author,
+                        stage,
+                        head_commit,
+                        base_commit,
+                        base_tree,
+                    },
                     phase: VerifyPhase::AwaitingBuild { head_tree, crate_dir: target, build: seq },
                 },
             );
@@ -687,16 +811,18 @@ impl AgentBridge {
                 self.pending_verifications.insert(
                     verify_id,
                     PendingVerification {
-                        verify_id,
-                        requester,
-                        request_id,
-                        sender,
-                        proposal,
-                        author,
-                        stage,
-                        head_commit,
-                        base_commit,
-                        base_tree,
+                        meta: VerifyRequestMeta {
+                            verify_id,
+                            requester,
+                            request_id,
+                            sender,
+                            proposal,
+                            author,
+                            stage,
+                            head_commit,
+                            base_commit,
+                            base_tree,
+                        },
                         phase: VerifyPhase::ListingTools { head_tree, crate_dir },
                     },
                 );
@@ -707,16 +833,18 @@ impl AgentBridge {
                 self.pending_verifications.insert(
                     verify_id,
                     PendingVerification {
-                        verify_id,
-                        requester,
-                        request_id,
-                        sender,
-                        proposal,
-                        author,
-                        stage,
-                        head_commit,
-                        base_commit,
-                        base_tree,
+                        meta: VerifyRequestMeta {
+                            verify_id,
+                            requester,
+                            request_id,
+                            sender,
+                            proposal,
+                            author,
+                            stage,
+                            head_commit,
+                            base_commit,
+                            base_tree,
+                        },
                         phase: VerifyPhase::DetectingCrate { head_tree },
                     },
                 );
@@ -732,35 +860,37 @@ impl AgentBridge {
         answered: Answered<DetectCrateDirDone>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(mut pending) = self.pending_verifications.remove(&verify_id) else {
+        let Some(PendingVerification { meta, phase }) = self.pending_verifications.remove(&verify_id) else {
             return Ok(());
         };
-        let VerifyPhase::DetectingCrate { head_tree } = pending.phase else {
-            self.pending_verifications.insert(verify_id, pending);
+        let VerifyPhase::DetectingCrate { head_tree } = phase else {
+            self.pending_verifications.insert(verify_id, PendingVerification { meta, phase });
             return Ok(());
         };
         match answered {
             Answered::Yes(DetectCrateDirDone::Found(crate_dir)) => {
-                pending.phase = VerifyPhase::ListingTools { head_tree, crate_dir };
-                self.pending_verifications.insert(verify_id, pending);
+                self.pending_verifications.insert(
+                    verify_id,
+                    PendingVerification { meta, phase: VerifyPhase::ListingTools { head_tree, crate_dir } },
+                );
                 turn.to(path::<Tools>(())).ask(&ListTools, &VerifyToolsListCtx { verify_id })?;
                 Ok(())
             }
             Answered::Yes(DetectCrateDirDone::Unavailable(diagnostic)) => self.deliver_compile_failed(
-                pending.requester,
-                pending.request_id,
-                pending.sender,
-                pending.proposal.branch,
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
                 Str::from_static("auto"),
                 diagnostic,
                 Self::now_millis(turn),
                 turn,
             ),
             Answered::No(_) => self.deliver_compile_failed(
-                pending.requester,
-                pending.request_id,
-                pending.sender,
-                pending.proposal.branch,
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
                 Str::from_static("auto"),
                 Str::from_static("crate auto-detection job was cancelled"),
                 Self::now_millis(turn),
@@ -775,19 +905,25 @@ impl AgentBridge {
         answered: Answered<Sheets>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(mut pending) = self.pending_verifications.remove(&verify_id) else {
+        let Some(PendingVerification { meta, phase }) = self.pending_verifications.remove(&verify_id) else {
             return Ok(());
         };
-        let VerifyPhase::ListingTools { head_tree, crate_dir } = pending.phase else {
-            self.pending_verifications.insert(verify_id, pending);
-            return Ok(());
+        let (head_tree, crate_dir) = match phase {
+            VerifyPhase::ListingTools { head_tree, crate_dir } => (head_tree, crate_dir),
+            VerifyPhase::ListingTestTools { guest_build } => {
+                return self.on_verify_test_tools_listed(verify_id, meta, guest_build, answered, turn);
+            }
+            other => {
+                self.pending_verifications.insert(verify_id, PendingVerification { meta, phase: other });
+                return Ok(());
+            }
         };
         let Answered::Yes(Sheets { revision, tools }) = answered else {
             return self.deliver_compile_failed(
-                pending.requester,
-                pending.request_id,
-                pending.sender,
-                pending.proposal.branch,
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
                 crate_dir,
                 Str::from_static("build tools are unavailable to verify unbuilt proposal"),
                 Self::now_millis(turn),
@@ -798,10 +934,10 @@ impl AgentBridge {
         let has_build = tools.iter().any(|t| t.name.as_str() == <RequestBuild as ToolSpec>::NAME);
         if !has_plan || !has_build {
             return self.deliver_compile_failed(
-                pending.requester,
-                pending.request_id,
-                pending.sender,
-                pending.proposal.branch,
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
                 crate_dir,
                 Str::from_static("no passing Sabi build found for tree and build tools are not registered"),
                 Self::now_millis(turn),
@@ -811,10 +947,10 @@ impl AgentBridge {
         let plan_req = PlanCrateGraph { tree: head_tree, crate_dir: crate_dir.clone(), mode: PlanMode::Guest };
         let Ok(input_bytes) = to_bytes(&plan_req) else {
             return self.deliver_compile_failed(
-                pending.requester,
-                pending.request_id,
-                pending.sender,
-                pending.proposal.branch,
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
                 crate_dir,
                 Str::from_static("failed to encode plan_crate_graph request"),
                 Self::now_millis(turn),
@@ -823,18 +959,20 @@ impl AgentBridge {
         };
         let Ok(input) = turn.put(input_bytes) else {
             return self.deliver_compile_failed(
-                pending.requester,
-                pending.request_id,
-                pending.sender,
-                pending.proposal.branch,
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
                 crate_dir,
                 Str::from_static("engine had no room to buffer plan_crate_graph input"),
                 Self::now_millis(turn),
                 turn,
             );
         };
-        pending.phase = VerifyPhase::PlanningBuild { head_tree, crate_dir, revision };
-        self.pending_verifications.insert(verify_id, pending);
+        self.pending_verifications.insert(
+            verify_id,
+            PendingVerification { meta, phase: VerifyPhase::PlanningBuild { head_tree, crate_dir, revision } },
+        );
         turn.to(path::<Tools>(())).ask(
             &CallTool {
                 revision,
@@ -853,11 +991,11 @@ impl AgentBridge {
         answered: Answered<Called>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(mut pending) = self.pending_verifications.remove(&verify_id) else {
+        let Some(PendingVerification { meta, phase }) = self.pending_verifications.remove(&verify_id) else {
             return Ok(());
         };
         let now_millis = Self::now_millis(turn);
-        match pending.phase {
+        match phase {
             VerifyPhase::PlanningBuild { head_tree, crate_dir, revision } => {
                 let graph: BuildGraph = match answered {
                     Answered::Yes(Called::Output(bytes)) => {
@@ -865,10 +1003,10 @@ impl AgentBridge {
                             Ok(graph) => graph,
                             Err(error) => {
                                 return self.deliver_compile_failed(
-                                    pending.requester,
-                                    pending.request_id,
-                                    pending.sender,
-                                    pending.proposal.branch,
+                                    meta.requester,
+                                    meta.request_id,
+                                    meta.sender,
+                                    meta.proposal.branch,
                                     crate_dir,
                                     text!("failed to decode crate build graph: {error}"),
                                     now_millis,
@@ -879,10 +1017,10 @@ impl AgentBridge {
                     }
                     Answered::Yes(Called::Refused(reason)) => {
                         return self.deliver_compile_failed(
-                            pending.requester,
-                            pending.request_id,
-                            pending.sender,
-                            pending.proposal.branch,
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
                             crate_dir,
                             reason,
                             now_millis,
@@ -891,10 +1029,10 @@ impl AgentBridge {
                     }
                     other => {
                         return self.deliver_compile_failed(
-                            pending.requester,
-                            pending.request_id,
-                            pending.sender,
-                            pending.proposal.branch,
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
                             crate_dir,
                             text!("plan_crate_graph failed: {other:?}"),
                             now_millis,
@@ -905,10 +1043,10 @@ impl AgentBridge {
                 let req = RequestBuild { tree: head_tree, graph };
                 let Ok(input_bytes) = to_bytes(&req) else {
                     return self.deliver_compile_failed(
-                        pending.requester,
-                        pending.request_id,
-                        pending.sender,
-                        pending.proposal.branch,
+                        meta.requester,
+                        meta.request_id,
+                        meta.sender,
+                        meta.proposal.branch,
                         crate_dir,
                         Str::from_static("failed to encode request_build input"),
                         now_millis,
@@ -917,18 +1055,23 @@ impl AgentBridge {
                 };
                 let Ok(input) = turn.put(input_bytes) else {
                     return self.deliver_compile_failed(
-                        pending.requester,
-                        pending.request_id,
-                        pending.sender,
-                        pending.proposal.branch,
+                        meta.requester,
+                        meta.request_id,
+                        meta.sender,
+                        meta.proposal.branch,
                         crate_dir,
                         Str::from_static("engine had no room to buffer request_build input"),
                         now_millis,
                         turn,
                     );
                 };
-                pending.phase = VerifyPhase::RequestingBuild { head_tree, crate_dir, revision };
-                self.pending_verifications.insert(verify_id, pending);
+                self.pending_verifications.insert(
+                    verify_id,
+                    PendingVerification {
+                        meta,
+                        phase: VerifyPhase::RequestingBuild { head_tree, crate_dir, revision },
+                    },
+                );
                 turn.to(path::<Tools>(())).ask(
                     &CallTool {
                         revision,
@@ -947,10 +1090,10 @@ impl AgentBridge {
                             Ok(queued) => queued,
                             Err(error) => {
                                 return self.deliver_compile_failed(
-                                    pending.requester,
-                                    pending.request_id,
-                                    pending.sender,
-                                    pending.proposal.branch,
+                                    meta.requester,
+                                    meta.request_id,
+                                    meta.sender,
+                                    meta.proposal.branch,
                                     crate_dir,
                                     text!("failed to decode request_build output: {error}"),
                                     now_millis,
@@ -961,10 +1104,10 @@ impl AgentBridge {
                     }
                     Answered::Yes(Called::Refused(reason)) => {
                         return self.deliver_compile_failed(
-                            pending.requester,
-                            pending.request_id,
-                            pending.sender,
-                            pending.proposal.branch,
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
                             crate_dir,
                             reason,
                             now_millis,
@@ -973,10 +1116,10 @@ impl AgentBridge {
                     }
                     other => {
                         return self.deliver_compile_failed(
-                            pending.requester,
-                            pending.request_id,
-                            pending.sender,
-                            pending.proposal.branch,
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
                             crate_dir,
                             text!("request_build failed: {other:?}"),
                             now_millis,
@@ -986,40 +1129,52 @@ impl AgentBridge {
                 };
                 let build = queued.build;
                 if let Some(completed) = self.completed_by_seq.get(&build).cloned() {
-                    return self.launch_verify_patch_job(
-                        pending.requester,
-                        pending.request_id,
-                        pending.sender,
-                        pending.proposal,
-                        pending.author,
-                        pending.stage,
-                        head_tree,
-                        pending.head_commit,
-                        pending.base_commit,
-                        pending.base_tree,
+                    return self.begin_test_verification(
+                        meta.requester,
+                        meta.request_id,
+                        meta.sender,
+                        meta.proposal,
+                        meta.author,
+                        meta.stage,
+                        meta.head_commit,
+                        meta.base_commit,
+                        meta.base_tree,
                         completed,
                         turn,
                     );
                 }
                 if let Some(failed) = self.failed_builds.get(&build).cloned() {
                     return self.deliver_compile_failed(
-                        pending.requester,
-                        pending.request_id,
-                        pending.sender,
-                        pending.proposal.branch,
+                        meta.requester,
+                        meta.request_id,
+                        meta.sender,
+                        meta.proposal.branch,
                         failed.failed_crate,
                         failed.detail,
                         now_millis,
                         turn,
                     );
                 }
-                pending.phase = VerifyPhase::AwaitingBuild { head_tree, crate_dir, build };
-                self.pending_verifications.insert(verify_id, pending);
+                self.pending_verifications.insert(
+                    verify_id,
+                    PendingVerification { meta, phase: VerifyPhase::AwaitingBuild { head_tree, crate_dir, build } },
+                );
                 self.start_head_scan(turn)
             }
+            VerifyPhase::PlanningTestBuild { state } => {
+                self.on_test_plan_answered(verify_id, meta, state, answered, turn)
+            }
+            VerifyPhase::RequestingTestBuild { state } => {
+                self.on_test_request_answered(verify_id, meta, state, answered, turn)
+            }
+            VerifyPhase::ListingWasmTests { state, wasm } => {
+                self.on_list_wasm_tests_answered(verify_id, meta, state, wasm, answered, turn)
+            }
+            VerifyPhase::RunningWasmTests { state, skipped_ignored } => {
+                self.on_run_wasm_tests_answered(verify_id, meta, state, skipped_ignored, answered, turn)
+            }
             other => {
-                pending.phase = other;
-                self.pending_verifications.insert(verify_id, pending);
+                self.pending_verifications.insert(verify_id, PendingVerification { meta, phase: other });
                 Ok(())
             }
         }
@@ -1031,7 +1186,7 @@ impl AgentBridge {
             .pending_verifications
             .iter()
             .filter_map(|(&id, pending)| match &pending.phase {
-                VerifyPhase::AwaitingBuild { build, .. }
+                VerifyPhase::AwaitingBuild { build, .. } | VerifyPhase::AwaitingTestBuild { build, .. }
                     if self.completed_by_seq.contains_key(build) || self.failed_builds.contains_key(build) =>
                 {
                     Some(id)
@@ -1041,39 +1196,50 @@ impl AgentBridge {
             .collect();
 
         for verify_id in ready_ids {
-            let Some(pending) = self.pending_verifications.remove(&verify_id) else {
+            let Some(PendingVerification { meta, phase }) = self.pending_verifications.remove(&verify_id) else {
                 continue;
             };
-            let VerifyPhase::AwaitingBuild { head_tree, build, .. } = pending.phase else {
-                self.pending_verifications.insert(verify_id, pending);
-                continue;
-            };
-            if let Some(completed) = self.completed_by_seq.get(&build).cloned() {
-                self.launch_verify_patch_job(
-                    pending.requester,
-                    pending.request_id,
-                    pending.sender,
-                    pending.proposal,
-                    pending.author,
-                    pending.stage,
-                    head_tree,
-                    pending.head_commit,
-                    pending.base_commit,
-                    pending.base_tree,
-                    completed,
-                    turn,
-                )?;
-            } else if let Some(failed) = self.failed_builds.get(&build).cloned() {
-                self.deliver_compile_failed(
-                    pending.requester,
-                    pending.request_id,
-                    pending.sender,
-                    pending.proposal.branch,
-                    failed.failed_crate,
-                    failed.detail,
-                    Self::now_millis(turn),
-                    turn,
-                )?;
+            match phase {
+                VerifyPhase::AwaitingBuild { build, .. } => {
+                    if let Some(completed) = self.completed_by_seq.get(&build).cloned() {
+                        self.begin_test_verification(
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal,
+                            meta.author,
+                            meta.stage,
+                            meta.head_commit,
+                            meta.base_commit,
+                            meta.base_tree,
+                            completed,
+                            turn,
+                        )?;
+                    } else if let Some(failed) = self.failed_builds.get(&build).cloned() {
+                        self.deliver_compile_failed(
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
+                            failed.failed_crate,
+                            failed.detail,
+                            Self::now_millis(turn),
+                            turn,
+                        )?;
+                    }
+                }
+                VerifyPhase::AwaitingTestBuild { state, build } => {
+                    if let Some(completed) = self.completed_by_seq.get(&build).cloned() {
+                        let key = TreeCrateKey::new(state.guest_build.tree, completed.target.as_str());
+                        self.completed_test_by_tree.insert(key, completed.clone());
+                        self.start_list_wasm_tests(verify_id, meta, state, completed.wasm, turn)?;
+                    } else if let Some(failed) = self.failed_builds.get(&build).cloned() {
+                        self.handle_test_build_failed(meta, state, failed, turn)?;
+                    }
+                }
+                other => {
+                    self.pending_verifications.insert(verify_id, PendingVerification { meta, phase: other });
+                }
             }
         }
         Ok(())
@@ -1085,10 +1251,10 @@ impl AgentBridge {
         answered: Answered<VerifyPatchJobDone>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(pending) = self.pending_verifications.remove(&verify_id) else {
+        let Some(PendingVerification { meta, phase }) = self.pending_verifications.remove(&verify_id) else {
             return Ok(());
         };
-        let VerifyPhase::RunningJob { head_tree, build, crate_target, .. } = pending.phase else {
+        let VerifyPhase::RunningJob { head_tree, build, crate_target, .. } = phase else {
             return Ok(());
         };
         let now_millis = Self::now_millis(turn);
@@ -1110,13 +1276,14 @@ impl AgentBridge {
                     attention,
                     attention_report_json,
                     verification_summary,
+                    test_summary,
                     verified_at_millis,
                 } = *output;
                 let open_hotspots = attention.open_hotspots;
                 let discharged_count = attention.discharged_count;
                 let verified = PatchVerified {
-                    request_id: pending.request_id,
-                    sender: pending.sender,
+                    request_id: meta.request_id,
+                    sender: meta.sender,
                     outcome: PatchVerificationOutcome::Verified {
                         patch_ref,
                         patch: Box::new(patch.clone()),
@@ -1125,11 +1292,12 @@ impl AgentBridge {
                         open_hotspots,
                         discharged_count,
                         merge_clean,
+                        test_summary,
                         verified_at_millis,
                     },
                 };
 
-                if is_human_actor_path(&pending.requester) {
+                if is_human_actor_path(&meta.requester) {
                     let patch_id = patch.patch_id;
                     let load_patch = LoadPatch {
                         patch: patch.clone(),
@@ -1141,18 +1309,18 @@ impl AgentBridge {
                     self.patches.retain(|existing| existing.patch.patch_id != patch_id);
                     self.patches.push(load_patch);
 
-                    let crate_dir = pending.proposal.crate_target.as_str().map_or(crate_target, Str::copy_str);
+                    let crate_dir = meta.proposal.crate_target.as_str().map_or(crate_target, Str::copy_str);
                     let registration = VerifiedPatchRegistration {
                         patch_id: patch_id.raw(),
-                        stage: pending.stage,
+                        stage: meta.stage,
                         title: patch.summary.clone(),
-                        summary: pending.proposal.summary,
+                        summary: meta.proposal.summary,
                         branch: patch.source_branch.clone(),
                         crate_dir,
-                        commit: pending.head_commit,
+                        commit: meta.head_commit,
                         parents,
-                        base_commit: pending.base_commit,
-                        base_tree: pending.base_tree,
+                        base_commit: meta.base_commit,
+                        base_tree: meta.base_tree,
                         tree: head_tree,
                         build,
                         pin: VerifiedPatchPin::Absent,
@@ -1170,7 +1338,7 @@ impl AgentBridge {
                     self.publish_colony_snapshot(turn)?;
                 }
 
-                turn.to(path::<AgentBus>(())).send(&DeliverPatchVerified { target: pending.requester, verified })?;
+                turn.to(path::<AgentBus>(())).send(&DeliverPatchVerified { target: meta.requester, verified })?;
                 Ok(())
             }
             Answered::Yes(VerifyPatchJobDone::NeedsAttention {
@@ -1180,25 +1348,25 @@ impl AgentBridge {
                 occurred_at_millis,
             }) => {
                 let verified = PatchVerified {
-                    request_id: pending.request_id,
-                    sender: pending.sender,
+                    request_id: meta.request_id,
+                    sender: meta.sender,
                     outcome: PatchVerificationOutcome::NeedsAttention {
-                        branch: pending.proposal.branch,
+                        branch: meta.proposal.branch,
                         open_defects,
                         open_hotspots,
                         findings_card,
                         occurred_at_millis,
                     },
                 };
-                turn.to(path::<AgentBus>(())).send(&DeliverPatchVerified { target: pending.requester, verified })?;
+                turn.to(path::<AgentBus>(())).send(&DeliverPatchVerified { target: meta.requester, verified })?;
                 Ok(())
             }
             Answered::Yes(VerifyPatchJobDone::Failed { diagnostic, occurred_at_millis }) => self
                 .deliver_compile_failed(
-                    pending.requester,
-                    pending.request_id,
-                    pending.sender,
-                    pending.proposal.branch,
+                    meta.requester,
+                    meta.request_id,
+                    meta.sender,
+                    meta.proposal.branch,
                     crate_target,
                     diagnostic,
                     occurred_at_millis,
@@ -1207,10 +1375,10 @@ impl AgentBridge {
             Answered::No(_) => {
                 turn.log(Level::Warn, format_args!("patch verification job {verify_id} did not answer"));
                 self.deliver_compile_failed(
-                    pending.requester,
-                    pending.request_id,
-                    pending.sender,
-                    pending.proposal.branch,
+                    meta.requester,
+                    meta.request_id,
+                    meta.sender,
+                    meta.proposal.branch,
                     crate_target,
                     Str::from_static("patch verification job failed unexpectedly"),
                     now_millis,
@@ -1220,8 +1388,8 @@ impl AgentBridge {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "internal helper launching one verified patch job")]
-    fn launch_verify_patch_job(
+    #[allow(clippy::too_many_arguments, reason = "internal helper entering WASM unit-test verification after build")]
+    fn begin_test_verification(
         &mut self,
         requester: ActorPath,
         request_id: u64,
@@ -1229,7 +1397,6 @@ impl AgentBridge {
         proposal: PatchProposal,
         author: AgentId,
         stage: StageId,
-        head_tree: Ref<Tree>,
         head_commit: PatchCommitRef,
         base_commit: PatchCommitRef,
         base_tree: PatchTreeRef,
@@ -1237,41 +1404,686 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let verify_id = self.alloc_verify_id();
+        self.pending_verifications.insert(
+            verify_id,
+            PendingVerification {
+                meta: VerifyRequestMeta {
+                    verify_id,
+                    requester,
+                    request_id,
+                    sender,
+                    proposal,
+                    author,
+                    stage,
+                    head_commit,
+                    base_commit,
+                    base_tree,
+                },
+                phase: VerifyPhase::ListingTestTools { guest_build: completed },
+            },
+        );
+        turn.to(path::<Tools>(())).ask(&ListTools, &VerifyToolsListCtx { verify_id })?;
+        Ok(())
+    }
+
+    fn on_verify_test_tools_listed(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        guest_build: CompletedBuildRecord,
+        answered: Answered<Sheets>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(Sheets { revision, tools }) = answered else {
+            return self.launch_verify_patch_job(
+                meta,
+                guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("test tools unavailable") },
+                turn,
+            );
+        };
+
+        let has_plan = tools.iter().any(|t| t.name.as_str() == <PlanCrateGraph as ToolSpec>::NAME);
+        let has_build = tools.iter().any(|t| t.name.as_str() == <RequestBuild as ToolSpec>::NAME);
+        let has_list = tools.iter().any(|t| t.name.as_str() == <ListTests as ToolSpec>::NAME);
+        let has_run = tools.iter().any(|t| t.name.as_str() == <RunTests as ToolSpec>::NAME);
+        if !has_plan || !has_build || !has_list || !has_run {
+            return self.launch_verify_patch_job(
+                meta,
+                guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("test runner or build tools are not registered") },
+                turn,
+            );
+        }
+
+        let job = DetectTestCratesJob {
+            base_tree: meta.base_tree,
+            head_tree: guest_build.tree,
+            fallback_crate_target: meta.proposal.crate_target.clone(),
+        };
+        self.pending_verifications.insert(
+            verify_id,
+            PendingVerification { meta, phase: VerifyPhase::DetectingTestCrates { guest_build, revision } },
+        );
+        turn.run(&job, &DetectTestCratesCtx { verify_id })?;
+        Ok(())
+    }
+
+    pub(super) fn on_detect_test_crates_done(
+        &mut self,
+        verify_id: u64,
+        answered: Answered<DetectTestCratesDone>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(PendingVerification { meta, phase }) = self.pending_verifications.remove(&verify_id) else {
+            return Ok(());
+        };
+        let VerifyPhase::DetectingTestCrates { guest_build, revision } = phase else {
+            self.pending_verifications.insert(verify_id, PendingVerification { meta, phase });
+            return Ok(());
+        };
+
+        match answered {
+            Answered::Yes(DetectTestCratesDone::Crates(mut dirs)) => {
+                if dirs.is_empty() {
+                    return self.launch_verify_patch_job(meta, guest_build, PatchTestSummary::NoTests, turn);
+                }
+                let current_crate_dir = dirs.remove(0);
+                let state = TestVerificationState {
+                    guest_build,
+                    revision,
+                    current_crate_dir,
+                    remaining_crate_dirs: dirs,
+                    passed: 0,
+                    ignored: 0,
+                };
+                self.start_next_crate_test_plan(verify_id, meta, state, turn)
+            }
+            Answered::Yes(DetectTestCratesDone::Skipped(reason)) => {
+                self.launch_verify_patch_job(meta, guest_build, PatchTestSummary::Skipped { reason }, turn)
+            }
+            Answered::No(_) => self.launch_verify_patch_job(
+                meta,
+                guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("edited crate detection job was cancelled") },
+                turn,
+            ),
+        }
+    }
+
+    fn start_next_crate_test_plan(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        state: TestVerificationState,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let plan_req = PlanCrateGraph {
+            tree: state.guest_build.tree,
+            crate_dir: state.current_crate_dir.clone(),
+            mode: PlanMode::UnitTests,
+        };
+        let revision = state.revision;
+        let Ok(input_bytes) = to_bytes(&plan_req) else {
+            return self.launch_verify_patch_job(
+                meta,
+                state.guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("failed to encode unit-test plan request") },
+                turn,
+            );
+        };
+        let Ok(input) = turn.put(input_bytes) else {
+            return self.launch_verify_patch_job(
+                meta,
+                state.guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("engine buffer full for unit-test plan") },
+                turn,
+            );
+        };
+        self.pending_verifications
+            .insert(verify_id, PendingVerification { meta, phase: VerifyPhase::PlanningTestBuild { state } });
+        turn.to(path::<Tools>(())).ask(
+            &CallTool {
+                revision,
+                tool: Str::from_static(<PlanCrateGraph as ToolSpec>::NAME),
+                input,
+                caller: Caller::Owner,
+            },
+            &BridgeToolCallContext::VerifyBuild { verify_id },
+        )?;
+        Ok(())
+    }
+
+    fn on_test_plan_answered(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        state: TestVerificationState,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let now_millis = Self::now_millis(turn);
+        let graph: BuildGraph = match answered {
+            Answered::Yes(Called::Output(bytes)) => {
+                match from_bytes(turn.read(&bytes), &mut Budget::new(VERIFY_DECODE_BUDGET_BYTES)) {
+                    Ok(graph) => graph,
+                    Err(error) => {
+                        return self.deliver_tests_failed(
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
+                            state.current_crate_dir,
+                            state.passed,
+                            0,
+                            text!("failed to decode unit-test build graph: {error}"),
+                            now_millis,
+                            turn,
+                        );
+                    }
+                }
+            }
+            Answered::Yes(Called::Refused(reason)) => {
+                if is_unseeded_build_env_error(reason.as_str()) {
+                    return self.launch_verify_patch_job(
+                        meta,
+                        state.guest_build,
+                        PatchTestSummary::Skipped { reason },
+                        turn,
+                    );
+                }
+                return self.deliver_tests_failed(
+                    meta.requester,
+                    meta.request_id,
+                    meta.sender,
+                    meta.proposal.branch,
+                    state.current_crate_dir,
+                    state.passed,
+                    0,
+                    reason,
+                    now_millis,
+                    turn,
+                );
+            }
+            other => {
+                return self.launch_verify_patch_job(
+                    meta,
+                    state.guest_build,
+                    PatchTestSummary::Skipped { reason: text!("unit-test plan tool unavailable: {other:?}") },
+                    turn,
+                );
+            }
+        };
+
+        let cache_key = TreeCrateKey::new(state.guest_build.tree, graph.target.as_str());
+        if let Some(cached) = self.completed_test_by_tree.get(&cache_key).cloned() {
+            return self.start_list_wasm_tests(verify_id, meta, state, cached.wasm, turn);
+        }
+        if let Some(inflight_seq) = self.find_inflight_test_build(state.guest_build.tree, graph.target.as_str()) {
+            self.pending_verifications.insert(
+                verify_id,
+                PendingVerification { meta, phase: VerifyPhase::AwaitingTestBuild { state, build: inflight_seq } },
+            );
+            return self.start_head_scan(turn);
+        }
+
+        let revision = state.revision;
+        let req = RequestBuild { tree: state.guest_build.tree, graph };
+        let Ok(input_bytes) = to_bytes(&req) else {
+            return self.deliver_tests_failed(
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
+                state.current_crate_dir,
+                state.passed,
+                0,
+                Str::from_static("failed to encode unit-test request_build input"),
+                now_millis,
+                turn,
+            );
+        };
+        let Ok(input) = turn.put(input_bytes) else {
+            return self.deliver_tests_failed(
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
+                state.current_crate_dir,
+                state.passed,
+                0,
+                Str::from_static("engine had no room to buffer unit-test request_build input"),
+                now_millis,
+                turn,
+            );
+        };
+        self.pending_verifications
+            .insert(verify_id, PendingVerification { meta, phase: VerifyPhase::RequestingTestBuild { state } });
+        turn.to(path::<Tools>(())).ask(
+            &CallTool {
+                revision,
+                tool: Str::from_static(<RequestBuild as ToolSpec>::NAME),
+                input,
+                caller: Caller::Owner,
+            },
+            &BridgeToolCallContext::VerifyBuild { verify_id },
+        )?;
+        Ok(())
+    }
+
+    fn on_test_request_answered(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        state: TestVerificationState,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let now_millis = Self::now_millis(turn);
+        let queued: BuildQueued = match answered {
+            Answered::Yes(Called::Output(bytes)) => {
+                match from_bytes(turn.read(&bytes), &mut Budget::new(VERIFY_DECODE_BUDGET_BYTES)) {
+                    Ok(queued) => queued,
+                    Err(error) => {
+                        return self.deliver_tests_failed(
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
+                            state.current_crate_dir,
+                            state.passed,
+                            0,
+                            text!("failed to decode unit-test request_build output: {error}"),
+                            now_millis,
+                            turn,
+                        );
+                    }
+                }
+            }
+            Answered::Yes(Called::Refused(reason)) => {
+                if is_unseeded_build_env_error(reason.as_str()) {
+                    return self.launch_verify_patch_job(
+                        meta,
+                        state.guest_build,
+                        PatchTestSummary::Skipped { reason },
+                        turn,
+                    );
+                }
+                return self.deliver_tests_failed(
+                    meta.requester,
+                    meta.request_id,
+                    meta.sender,
+                    meta.proposal.branch,
+                    state.current_crate_dir,
+                    state.passed,
+                    0,
+                    reason,
+                    now_millis,
+                    turn,
+                );
+            }
+            other => {
+                return self.launch_verify_patch_job(
+                    meta,
+                    state.guest_build,
+                    PatchTestSummary::Skipped { reason: text!("unit-test build tool unavailable: {other:?}") },
+                    turn,
+                );
+            }
+        };
+
+        let build = queued.build;
+        self.test_build_seqs.insert(build);
+        let guest_key = TreeCrateKey::new(state.guest_build.tree, state.guest_build.target.as_str());
+        self.completed_by_tree.insert(guest_key, state.guest_build.clone());
+
+        if let Some(completed) = self.completed_by_seq.get(&build).cloned() {
+            let test_key = TreeCrateKey::new(state.guest_build.tree, completed.target.as_str());
+            self.completed_test_by_tree.insert(test_key, completed.clone());
+            return self.start_list_wasm_tests(verify_id, meta, state, completed.wasm, turn);
+        }
+        if let Some(failed) = self.failed_builds.get(&build).cloned() {
+            return self.handle_test_build_failed(meta, state, failed, turn);
+        }
+
+        self.pending_verifications
+            .insert(verify_id, PendingVerification { meta, phase: VerifyPhase::AwaitingTestBuild { state, build } });
+        self.start_head_scan(turn)
+    }
+
+    fn handle_test_build_failed(
+        &mut self,
+        meta: VerifyRequestMeta,
+        state: TestVerificationState,
+        failed: FailedBuildRecord,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if is_missing_test_harness_error(failed.detail.as_str()) {
+            return self.launch_verify_patch_job(
+                meta,
+                state.guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("base layer has no wasm32 test harness") },
+                turn,
+            );
+        }
+
+        let diagnostic = format_failed_build_diagnostic(&failed);
+        self.deliver_tests_failed(
+            meta.requester,
+            meta.request_id,
+            meta.sender,
+            meta.proposal.branch,
+            state.current_crate_dir,
+            state.passed,
+            0,
+            diagnostic,
+            Self::now_millis(turn),
+            turn,
+        )
+    }
+
+    fn start_list_wasm_tests(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        state: TestVerificationState,
+        wasm: Ref<Blob>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let revision = state.revision;
+        let Ok(input_bytes) = to_bytes(&ListTests { wasm }) else {
+            return self.launch_verify_patch_job(
+                meta,
+                state.guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("failed to encode list_tests input") },
+                turn,
+            );
+        };
+        let Ok(input) = turn.put(input_bytes) else {
+            return self.launch_verify_patch_job(
+                meta,
+                state.guest_build,
+                PatchTestSummary::Skipped { reason: Str::from_static("engine buffer full for list_tests") },
+                turn,
+            );
+        };
+        self.pending_verifications
+            .insert(verify_id, PendingVerification { meta, phase: VerifyPhase::ListingWasmTests { state, wasm } });
+        turn.to(path::<Tools>(())).ask(
+            &CallTool { revision, tool: Str::from_static(<ListTests as ToolSpec>::NAME), input, caller: Caller::Owner },
+            &BridgeToolCallContext::VerifyBuild { verify_id },
+        )?;
+        Ok(())
+    }
+
+    fn on_list_wasm_tests_answered(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        mut state: TestVerificationState,
+        wasm: Ref<Blob>,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let now_millis = Self::now_millis(turn);
+        let manifest: TestList = match answered {
+            Answered::Yes(Called::Output(bytes)) => {
+                match from_bytes(turn.read(&bytes), &mut Budget::new(VERIFY_DECODE_BUDGET_BYTES)) {
+                    Ok(list) => list,
+                    Err(error) => {
+                        return self.deliver_tests_failed(
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
+                            state.current_crate_dir,
+                            state.passed,
+                            0,
+                            text!("failed to decode list_tests output: {error}"),
+                            now_millis,
+                            turn,
+                        );
+                    }
+                }
+            }
+            Answered::Yes(Called::Refused(reason)) => {
+                if is_unhosted_test_runner_error(reason.as_str()) {
+                    return self.launch_verify_patch_job(
+                        meta,
+                        state.guest_build,
+                        PatchTestSummary::Skipped { reason },
+                        turn,
+                    );
+                }
+                return self.deliver_tests_failed(
+                    meta.requester,
+                    meta.request_id,
+                    meta.sender,
+                    meta.proposal.branch,
+                    state.current_crate_dir,
+                    state.passed,
+                    0,
+                    reason,
+                    now_millis,
+                    turn,
+                );
+            }
+            other => {
+                return self.launch_verify_patch_job(
+                    meta,
+                    state.guest_build,
+                    PatchTestSummary::Skipped { reason: text!("list_tests unavailable: {other:?}") },
+                    turn,
+                );
+            }
+        };
+
+        let mut runnable_indices = Vec::new();
+        let mut skipped_ignored = 0u32;
+        for item in manifest.tests {
+            if item.is_bench {
+                continue;
+            }
+            if item.ignore.is_ignored() {
+                skipped_ignored = skipped_ignored.saturating_add(1);
+            } else {
+                runnable_indices.push(item.index);
+            }
+        }
+
+        if runnable_indices.is_empty() {
+            state.ignored = state.ignored.saturating_add(skipped_ignored);
+            return self.advance_test_verification(verify_id, meta, state, turn);
+        }
+
+        let revision = state.revision;
+        let run_req = RunTests {
+            wasm,
+            tests: runnable_indices,
+            ignore_policy: IgnorePolicy::SkipIgnored,
+            timeout_millis: 0,
+            memory_limit_bytes: 0,
+        };
+        let Ok(input_bytes) = to_bytes(&run_req) else {
+            return self.deliver_tests_failed(
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
+                state.current_crate_dir,
+                state.passed,
+                0,
+                Str::from_static("failed to encode run_test_batch input"),
+                now_millis,
+                turn,
+            );
+        };
+        let Ok(input) = turn.put(input_bytes) else {
+            return self.deliver_tests_failed(
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
+                state.current_crate_dir,
+                state.passed,
+                0,
+                Str::from_static("engine had no room to buffer run_test_batch input"),
+                now_millis,
+                turn,
+            );
+        };
+        self.pending_verifications.insert(
+            verify_id,
+            PendingVerification { meta, phase: VerifyPhase::RunningWasmTests { state, skipped_ignored } },
+        );
+        turn.to(path::<Tools>(())).ask(
+            &CallTool { revision, tool: Str::from_static(<RunTests as ToolSpec>::NAME), input, caller: Caller::Owner },
+            &BridgeToolCallContext::VerifyBuild { verify_id },
+        )?;
+        Ok(())
+    }
+
+    fn on_run_wasm_tests_answered(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        mut state: TestVerificationState,
+        skipped_ignored: u32,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let now_millis = Self::now_millis(turn);
+        let report: TestReport = match answered {
+            Answered::Yes(Called::Output(bytes)) => {
+                match from_bytes(turn.read(&bytes), &mut Budget::new(VERIFY_DECODE_BUDGET_BYTES)) {
+                    Ok(report) => report,
+                    Err(error) => {
+                        return self.deliver_tests_failed(
+                            meta.requester,
+                            meta.request_id,
+                            meta.sender,
+                            meta.proposal.branch,
+                            state.current_crate_dir,
+                            state.passed,
+                            0,
+                            text!("failed to decode run_test_batch output: {error}"),
+                            now_millis,
+                            turn,
+                        );
+                    }
+                }
+            }
+            Answered::Yes(Called::Refused(reason)) => {
+                if is_unhosted_test_runner_error(reason.as_str()) {
+                    return self.launch_verify_patch_job(
+                        meta,
+                        state.guest_build,
+                        PatchTestSummary::Skipped { reason },
+                        turn,
+                    );
+                }
+                return self.deliver_tests_failed(
+                    meta.requester,
+                    meta.request_id,
+                    meta.sender,
+                    meta.proposal.branch,
+                    state.current_crate_dir,
+                    state.passed,
+                    0,
+                    reason,
+                    now_millis,
+                    turn,
+                );
+            }
+            other => {
+                return self.launch_verify_patch_job(
+                    meta,
+                    state.guest_build,
+                    PatchTestSummary::Skipped { reason: text!("run_test_batch unavailable: {other:?}") },
+                    turn,
+                );
+            }
+        };
+
+        let (batch_passed, batch_ignored, batch_failed, diagnostic) = summarize_test_report(&report);
+        if batch_failed > 0 {
+            return self.deliver_tests_failed(
+                meta.requester,
+                meta.request_id,
+                meta.sender,
+                meta.proposal.branch,
+                state.current_crate_dir,
+                state.passed.saturating_add(batch_passed),
+                batch_failed,
+                diagnostic,
+                now_millis,
+                turn,
+            );
+        }
+
+        state.passed = state.passed.saturating_add(batch_passed);
+        state.ignored = state.ignored.saturating_add(skipped_ignored).saturating_add(batch_ignored);
+        self.advance_test_verification(verify_id, meta, state, turn)
+    }
+
+    fn advance_test_verification(
+        &mut self,
+        verify_id: u64,
+        meta: VerifyRequestMeta,
+        mut state: TestVerificationState,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !state.remaining_crate_dirs.is_empty() {
+            state.current_crate_dir = state.remaining_crate_dirs.remove(0);
+            return self.start_next_crate_test_plan(verify_id, meta, state, turn);
+        }
+
+        let summary = if state.passed > 0 || state.ignored > 0 {
+            PatchTestSummary::Passed { passed: state.passed, ignored: state.ignored }
+        } else {
+            PatchTestSummary::NoTests
+        };
+        self.launch_verify_patch_job(meta, state.guest_build, summary, turn)
+    }
+
+    fn launch_verify_patch_job(
+        &mut self,
+        mut meta: VerifyRequestMeta,
+        completed: CompletedBuildRecord,
+        test_summary: PatchTestSummary,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let verify_id = self.alloc_verify_id();
+        meta.verify_id = verify_id;
         let patch_id = self.alloc_patch_id();
         let analyse_step = VerifyAnalyseStep::from_step(self.analyse_steps.get(&completed.build));
+        let head_tree = completed.tree;
         let job = VerifyPatchJob {
             patch_id,
-            author,
-            stage,
-            proposal: proposal.clone(),
+            author: meta.author,
+            stage: meta.stage,
+            proposal: meta.proposal.clone(),
             head_tree,
-            head_commit,
-            base_tree,
-            base_commit,
+            head_commit: meta.head_commit,
+            base_tree: meta.base_tree,
+            base_commit: meta.base_commit,
             build: completed.build,
             wasm: completed.wasm,
             crate_target: completed.target.clone(),
             analyse_step,
+            test_summary: test_summary.clone(),
             verified_at_millis: Self::now_millis(turn),
         };
         self.pending_verifications.insert(
             verify_id,
             PendingVerification {
-                verify_id,
-                requester,
-                request_id,
-                sender,
-                proposal,
-                author,
-                stage,
-                head_commit,
-                base_commit,
-                base_tree,
+                meta,
                 phase: VerifyPhase::RunningJob {
                     head_tree,
                     build: completed.build,
                     wasm: completed.wasm,
                     crate_target: completed.target,
+                    test_summary,
                 },
             },
         );
@@ -1298,6 +2110,54 @@ impl AgentBridge {
         };
         turn.to(path::<AgentBus>(())).send(&DeliverPatchVerified { target: requester, verified })?;
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "internal helper delivering TestsFailed over AgentBus")]
+    fn deliver_tests_failed(
+        &self,
+        requester: ActorPath,
+        request_id: u64,
+        sender: ActorPath,
+        branch: HeadRef,
+        crate_dir: Str,
+        passed: u32,
+        failed: u32,
+        diagnostic: Str,
+        occurred_at_millis: u64,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let verified = PatchVerified {
+            request_id,
+            sender,
+            outcome: PatchVerificationOutcome::TestsFailed {
+                branch,
+                crate_dir,
+                passed,
+                failed,
+                diagnostic,
+                occurred_at_millis,
+            },
+        };
+        turn.to(path::<AgentBus>(())).send(&DeliverPatchVerified { target: requester, verified })?;
+
+        Ok(())
+    }
+
+    fn find_inflight_test_build(&self, tree: Ref<Tree>, target: &str) -> Option<Seq> {
+        let want_key = normalize_crate_key(target);
+        for &seq in self.test_build_seqs.iter().rev() {
+            if self.completed_by_seq.contains_key(&seq) || self.failed_builds.contains_key(&seq) {
+                continue;
+            }
+            let Some(req) = self.requested_builds.get(&seq) else {
+                continue;
+            };
+            if req.tree == tree && normalize_crate_key(req.target.as_str()) == want_key {
+                return Some(seq);
+            }
+        }
+
+        None
     }
 
     fn alloc_verify_id(&mut self) -> u64 {
@@ -1333,7 +2193,7 @@ impl AgentBridge {
             normalize_crate_key(leaf)
         });
         for (&seq, req) in self.requested_builds.iter().rev() {
-            if req.tree != tree {
+            if req.tree != tree || self.test_build_seqs.contains(&seq) {
                 continue;
             }
             let Some(failed) = self.failed_builds.get(&seq) else {
@@ -1357,7 +2217,11 @@ impl AgentBridge {
             normalize_crate_key(leaf)
         });
         for (&seq, req) in self.requested_builds.iter().rev() {
-            if req.tree != tree || self.completed_by_seq.contains_key(&seq) || self.failed_builds.contains_key(&seq) {
+            if req.tree != tree
+                || self.test_build_seqs.contains(&seq)
+                || self.completed_by_seq.contains_key(&seq)
+                || self.failed_builds.contains_key(&seq)
+            {
                 continue;
             }
             if let Some(want) = &want_key
@@ -1371,9 +2235,118 @@ impl AgentBridge {
     }
 }
 
+fn is_missing_test_harness_error(detail: &str) -> bool {
+    detail.contains("no wasm32 test harness")
+}
+
+fn is_unhosted_test_runner_error(reason: &str) -> bool {
+    reason.contains("no TestExecutor")
+}
+
+fn is_unseeded_build_env_error(reason: &str) -> bool {
+    reason.contains("no base layer") || reason.contains("no toolchain") || reason.contains("no wasm32 test harness")
+}
+
+fn format_failed_build_diagnostic(failed: &FailedBuildRecord) -> Str {
+    if failed.diagnostics.as_str().trim().is_empty() {
+        return cap_text_bytes(failed.detail.as_str(), MAX_TEST_DIAGNOSTIC_BYTES);
+    }
+    let combined = format!("{}\n{}", failed.detail, failed.diagnostics);
+
+    cap_text_bytes(&combined, MAX_TEST_DIAGNOSTIC_BYTES)
+}
+
+fn summarize_test_report(report: &TestReport) -> (u32, u32, u32, Str) {
+    let mut passed = 0u32;
+    let mut ignored = 0u32;
+    let mut failed = 0u32;
+    let mut failures = String::new();
+
+    for case in &report.cases {
+        match &case.outcome {
+            TestCaseOutcome::Passed => passed = passed.saturating_add(1),
+            TestCaseOutcome::Ignored { .. } => ignored = ignored.saturating_add(1),
+            TestCaseOutcome::Failed { message } => {
+                failed = failed.saturating_add(1);
+                push_failure_line(
+                    &mut failures,
+                    case.name.as_str(),
+                    case.source_file.as_str(),
+                    case.source_line,
+                    message.as_str(),
+                );
+            }
+            TestCaseOutcome::TimedOut => {
+                failed = failed.saturating_add(1);
+                push_failure_line(
+                    &mut failures,
+                    case.name.as_str(),
+                    case.source_file.as_str(),
+                    case.source_line,
+                    "timed out",
+                );
+            }
+            TestCaseOutcome::OutOfMemory => {
+                failed = failed.saturating_add(1);
+                push_failure_line(
+                    &mut failures,
+                    case.name.as_str(),
+                    case.source_file.as_str(),
+                    case.source_line,
+                    "out of memory",
+                );
+            }
+            TestCaseOutcome::Trapped { message } => {
+                failed = failed.saturating_add(1);
+                let detail = format!("trapped ({message})");
+                push_failure_line(
+                    &mut failures,
+                    case.name.as_str(),
+                    case.source_file.as_str(),
+                    case.source_line,
+                    &detail,
+                );
+            }
+        }
+    }
+
+    (passed, ignored, failed, cap_text_bytes(&failures, MAX_TEST_DIAGNOSTIC_BYTES))
+}
+
+fn push_failure_line(out: &mut String, name: &str, file: &str, line: u32, message: &str) {
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let _ = core::fmt::Write::write_fmt(out, format_args!("{name} ({file}:{line}): {message}"));
+}
+
+fn format_test_summary_clause(summary: &PatchTestSummary) -> Str {
+    match summary {
+        PatchTestSummary::NoTests => Str::empty(),
+        PatchTestSummary::Passed { passed: 1, ignored: 0 } => Str::from_static(", 1 test passed"),
+        PatchTestSummary::Passed { passed, ignored: 0 } => text!(", {passed} tests passed"),
+        PatchTestSummary::Passed { passed: 1, ignored } => text!(", 1 test passed ({ignored} ignored)"),
+        PatchTestSummary::Passed { passed, ignored } => text!(", {passed} tests passed ({ignored} ignored)"),
+        PatchTestSummary::Skipped { .. } => Str::from_static(", tests skipped"),
+    }
+}
+
+fn cap_text_bytes(input: &str, max_bytes: usize) -> Str {
+    if input.len() <= max_bytes {
+        return Str::copy_str(input);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    text!("{}...(truncated)", &input[..end])
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DetectCrateDirDone, DetectCrateDirJob};
+    use super::{DetectCrateDirDone, DetectCrateDirJob, DetectTestCratesDone, DetectTestCratesJob};
+    use aethereal_bloomery_agent::ProposalCrateTarget;
     use aethereal_bloomery_journal::memory::Memory;
     use aethereal_bloomery_journal::{Batch, Blob, Ref, Seq, Vault};
     use aethereal_bloomery_stage::PatchTreeRef;
@@ -1490,5 +2463,27 @@ mod tests {
             }
             other @ DetectCrateDirDone::Found(_) => panic!("expected Unavailable for host-only library, got {other:?}"),
         }
+
+        let test_job = DetectTestCratesJob {
+            base_tree: PatchTreeRef::At(base_tree),
+            head_tree: shared_head,
+            fallback_crate_target: ProposalCrateTarget::AutoDetect,
+        };
+        assert_eq!(
+            block_ready(test_job.resolve_in_vault(&vault)),
+            DetectTestCratesDone::Crates(vec![text!("crates/shared-ui")]),
+            "unit-test discovery must target the edited library crate even when guest build targets downstream cdylib"
+        );
+
+        let fallback_job = DetectTestCratesJob {
+            base_tree: PatchTreeRef::Absent,
+            head_tree: shared_head,
+            fallback_crate_target: ProposalCrateTarget::CrateDir(text!("crates/desk-guest")),
+        };
+        assert_eq!(
+            block_ready(fallback_job.resolve_in_vault(&vault)),
+            DetectTestCratesDone::Crates(vec![text!("crates/desk-guest")]),
+            "absent base tree should fall back to explicit CrateDir when it holds a package manifest"
+        );
     }
 }

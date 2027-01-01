@@ -75,6 +75,7 @@ pub struct FailedBuildRecord {
     pub target: Str,
     pub failed_crate: Str,
     pub detail: Str,
+    pub diagnostics: Str,
 }
 
 /// Logical slot owned directly by [`AgentBridge`] for spawning and same-slot ADR-0076 respawn.

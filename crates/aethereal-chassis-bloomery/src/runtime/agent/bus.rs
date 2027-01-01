@@ -73,7 +73,8 @@ use hotswap::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use verify::{
-    DetectCrateCtx, DetectCrateDirDone, PendingVerification, VerifyPatchCtx, VerifyPatchJobDone, VerifyToolsListCtx,
+    DetectCrateCtx, DetectCrateDirDone, DetectTestCratesCtx, DetectTestCratesDone, PendingVerification, VerifyPatchCtx,
+    VerifyPatchJobDone, VerifyToolsListCtx,
 };
 
 /// Runtime configuration passed to [`AgentBridge`] at startup.
@@ -556,7 +557,9 @@ pub struct AgentBridge {
     published_kinds: BTreeMap<KindName, Ref<Blob>>,
     requested_builds: BTreeMap<Seq, RequestedBuildRecord>,
     completed_by_tree: BTreeMap<TreeCrateKey, CompletedBuildRecord>,
+    completed_test_by_tree: BTreeMap<TreeCrateKey, CompletedBuildRecord>,
     completed_by_seq: BTreeMap<Seq, CompletedBuildRecord>,
+    test_build_seqs: BTreeSet<Seq>,
     failed_builds: BTreeMap<Seq, FailedBuildRecord>,
     analyse_steps: aethereal_data::Ephemeral<BTreeMap<Seq, BuildAnalyseStep>>,
     pending_verifications: BTreeMap<u64, PendingVerification>,
@@ -1143,7 +1146,11 @@ impl AgentBridge {
                     };
                     let key = TreeCrateKey::new(requested.tree, completed.target.as_str());
                     self.completed_by_seq.insert(completed.build, record.clone());
-                    self.completed_by_tree.insert(key, record);
+                    if self.test_build_seqs.contains(&completed.build) {
+                        self.completed_test_by_tree.insert(key, record);
+                    } else {
+                        self.completed_by_tree.insert(key, record);
+                    }
                     self.pending_sync.builds = true;
                     self.pending_sync.reconcile = true;
                 }
@@ -1155,6 +1162,7 @@ impl AgentBridge {
                         target: failed.target,
                         failed_crate: failed.failed_crate,
                         detail: failed.detail,
+                        diagnostics: failed.diagnostics,
                     },
                 );
                 self.pending_sync.builds = true;
@@ -1538,7 +1546,9 @@ impl AgentBridge {
             published_kinds: BTreeMap::new(),
             requested_builds: BTreeMap::new(),
             completed_by_tree: BTreeMap::new(),
+            completed_test_by_tree: BTreeMap::new(),
             completed_by_seq: BTreeMap::new(),
+            test_build_seqs: BTreeSet::new(),
             failed_builds: BTreeMap::new(),
             analyse_steps: aethereal_data::Ephemeral::default(),
             pending_verifications: BTreeMap::new(),
@@ -2761,6 +2771,15 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.on_detect_crate_done(verify_id, answered, turn)
+    }
+
+    #[answer]
+    fn on_detect_test_crates(
+        &mut self,
+        (answered, DetectTestCratesCtx { verify_id }): (Answered<DetectTestCratesDone>, DetectTestCratesCtx),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_detect_test_crates_done(verify_id, answered, turn)
     }
 
     #[answer]

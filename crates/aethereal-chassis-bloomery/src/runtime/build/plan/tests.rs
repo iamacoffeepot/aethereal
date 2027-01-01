@@ -663,5 +663,160 @@ fn real_workspace_crates_plan_cleanly_in_unit_tests_mode() {
             !target.deps.iter().any(|dep| dep.extern_name == "aethereal_substrate"),
             "{crate_name} must skip host-only aethereal-substrate dev-dep on wasm32"
         );
+        assert!(
+            target.extra_args.iter().any(|arg| arg.as_str() == "-Aunfulfilled_lint_expectations"),
+            "{crate_name} must forward root [workspace.lints.rust] flags: {:?}",
+            target.extra_args
+        );
     }
+}
+
+#[test]
+fn workspace_and_local_rust_lints_forward_sorted_by_priority_while_skipping_clippy() {
+    // Catches `plan_crate_graph` dropping `[workspace.lints.rust]` inheritance, ignoring `[lints.rust]` local overrides,
+    // misordering `(priority, name)` lint flags, emitting unknown-tool `clippy` flags to plain `rustc`, or polluting
+    // crates without `[lints]`.
+    let workspace = br#"[workspace]
+members = ["crates/*"]
+
+[workspace.lints.rust]
+missing_docs = "warn"
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+unfulfilled_lint_expectations = "allow"
+dead_code = { level = "warn", priority = 2 }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+pedantic = { level = "warn", priority = -1 }
+"#;
+    let inherited_crate = br#"[package]
+name = "inherited-guest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+local-lib = { path = "../local-lib" }
+plain-lib = { path = "../plain-lib" }
+
+[lints]
+workspace = true
+"#;
+    let local_crate = br#"[package]
+name = "local-lib"
+version = "0.1.0"
+edition = "2024"
+
+[lints.rust]
+unused_variables = "allow"
+warnings = { level = "deny", priority = -2 }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(aethereal_guest)"] }
+
+[lints.clippy]
+dbg_macro = "warn"
+"#;
+    let plain_crate = br#"[package]
+name = "plain-lib"
+version = "0.1.0"
+edition = "2024"
+"#;
+    let bad_lint_crate = br#"[package]
+name = "bad-lint"
+version = "0.1.0"
+edition = "2024"
+
+[lints.rust]
+dead_code = "bogus"
+"#;
+
+    let mut store = MemoryStore::new();
+    let root = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/inherited-guest/Cargo.toml", inherited_crate),
+            ("crates/inherited-guest/src/lib.rs", b""),
+            ("crates/local-lib/Cargo.toml", local_crate),
+            ("crates/local-lib/src/lib.rs", b""),
+            ("crates/plain-lib/Cargo.toml", plain_crate),
+            ("crates/plain-lib/src/lib.rs", b""),
+            ("crates/bad-lint/Cargo.toml", bad_lint_crate),
+            ("crates/bad-lint/src/lib.rs", b""),
+        ],
+    );
+
+    let graph = planned(&store, root, "crates/inherited-guest", &[])
+        .unwrap_or_else(|why| panic!("lint workspace plans: {why}"));
+
+    let inherited = node(&graph, "inherited-guest");
+    assert_eq!(
+        inherited.extra_args,
+        [
+            text!("-Ccodegen-units=1"),
+            text!("-Cdebuginfo=0"),
+            text!("-Cstrip=symbols"),
+            text!("-Drust_2018_idioms"),
+            text!("-Wmissing_docs"),
+            text!("-Aunfulfilled_lint_expectations"),
+            text!("-Funsafe_code"),
+            text!("-Wdead_code"),
+        ],
+        "workspace rust lints must sort by (priority, name) and skip clippy"
+    );
+
+    let local = node(&graph, "local-lib");
+    assert_eq!(
+        local.extra_args,
+        [
+            text!("-Ccodegen-units=1"),
+            text!("-Cdebuginfo=0"),
+            text!("-Dwarnings"),
+            text!("-Wunexpected_cfgs"),
+            text!("--check-cfg=cfg(aethereal_guest)"),
+            text!("-Aunused_variables"),
+        ],
+        "crate-local [lints.rust] must override workspace lints, forward check-cfg, and skip clippy"
+    );
+
+    let plain = node(&graph, "plain-lib");
+    assert_eq!(
+        plain.extra_args,
+        [text!("-Ccodegen-units=1"), text!("-Cdebuginfo=0")],
+        "crate without [lints] must emit no extra lint flags"
+    );
+
+    let refused = planned(&store, root, "crates/bad-lint", &[]);
+    assert!(refused.as_ref().is_err_and(|why| why.contains("unknown level `bogus`")), "{refused:?}");
+}
+
+#[test]
+fn workspace_lints_with_only_clippy_table_emits_no_rust_lint_flags() {
+    // Catches `[lints] workspace = true` failing when `[workspace.lints]` only defines `clippy` and omits `rust`.
+    let workspace = br#"[workspace]
+members = ["crates/*"]
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+"#;
+    let member = br#"[package]
+name = "clippy-only"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+"#;
+    let mut store = MemoryStore::new();
+    let root = tree_of(
+        &mut store,
+        &[("Cargo.toml", workspace), ("crates/clippy-only/Cargo.toml", member), ("crates/clippy-only/src/lib.rs", b"")],
+    );
+
+    let graph = planned(&store, root, "crates/clippy-only", &[])
+        .unwrap_or_else(|why| panic!("clippy-only workspace plans: {why}"));
+
+    assert_eq!(
+        node(&graph, "clippy-only").extra_args,
+        [text!("-Ccodegen-units=1"), text!("-Cdebuginfo=0"), text!("-Cstrip=symbols")]
+    );
 }

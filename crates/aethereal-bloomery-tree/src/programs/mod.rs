@@ -46,9 +46,11 @@ pub use read::{
 #[cfg(feature = "vault")]
 pub use search::search_tree_in_vault;
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput, TextMatcher};
-#[cfg(feature = "vault")]
-pub use target::resolve_guest_crate_dir_in_vault;
 pub use target::{GUEST_TRIPLE, GuestTargetResolution, guest_target_spec_holds, resolve_guest_crate_dir};
+#[cfg(feature = "vault")]
+pub use target::{
+    dir_has_package_manifest_in_vault, find_edited_crate_dirs_in_vault, resolve_guest_crate_dir_in_vault,
+};
 
 use crate::{LinkTarget, Node, SymlinkTarget, TreePath};
 use aethereal_bloomery_journal::{Blob, Ref, Symbol};

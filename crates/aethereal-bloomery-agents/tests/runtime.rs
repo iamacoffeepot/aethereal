@@ -9,8 +9,8 @@ use aethereal_bloomery_agent::{
     AgentSessionId, AgentStatus, AgentToolsSnapshot, BroadcastEvent, CodeSource, CompactionPolicy, DataLink,
     DataLinkPatch, DeliverIdentity, DeliverMail, DeliverPatchVerified, DeliverTimer, DeliverTurnDone, HeadRef,
     HumanInbox, InboxEntryId, InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchProposal, PatchReviewCard,
-    PatchVerificationOutcome, PatchVerified, ReadAgentTools, SessionScope, SubscribeColonyBridge, SupervisionScope,
-    TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
+    PatchTestSummary, PatchVerificationOutcome, PatchVerified, ReadAgentTools, SessionScope, SubscribeColonyBridge,
+    SupervisionScope, TimerToken, ToolsEndpoint, TurnDone, is_human_actor_path,
 };
 use aethereal_bloomery_agents::{
     AutoReplyUpdate, AutoTriagePolicy, BuildMedic, BuildMedicConfig, ChildSpawnConfig, DefaultAgent,
@@ -1750,10 +1750,11 @@ fn default_agent_send_patch_and_human_actor_receiver_verification_and_bounce() -
 +let x = 1;
 ",
                     ),
-                    verification_summary: Str::from_static("1 file changed (+1/-0)"),
+                    verification_summary: Str::from_static("1 file changed (+1/-0), 3 tests passed"),
                     open_hotspots: 0,
                     discharged_count: 0,
                     merge_clean: true,
+                    test_summary: PatchTestSummary::Passed { passed: 3, ignored: 0 },
                     verified_at_millis: 12_000,
                 },
             },
@@ -1769,6 +1770,136 @@ fn default_agent_send_patch_and_human_actor_receiver_verification_and_bounce() -
     assert_eq!(inbox_after_pass.entries[0].title.as_str(), "Tune camera spring");
     assert_eq!(inbox_after_pass.entries[0].attachments.len(), 1);
     assert_eq!(inbox_after_pass.entries[0].attachments[0].patch, DataLinkPatch::Patch(patch_ref));
+    Ok(())
+}
+
+#[test]
+fn human_actor_bounces_failing_wasm_tests_by_patch_policy_at_zero_tokens() -> Result<(), Unheard> {
+    // Catches `PatchVerificationOutcome::TestsFailed` leaking into `HumanInbox` under `BounceFailuresToSender`,
+    // dropping test diagnostics from the bounced mail, or failing to respect `BounceAndRecord` and `RecordOnly`.
+    use aethereal_bloomery_agents::SetHumanPatchPolicy;
+
+    let mut harness = build_harness()?;
+    let bus = harness.root::<AgentBus>();
+    let probe = harness.root::<AgentsProbe>();
+
+    harness.tell(probe, &SpawnHuman { agent_id: AgentId::new(100), auto_triage: AutoTriagePolicy::Manual })?;
+    harness.tell(
+        probe,
+        &SpawnDefault { agent_id: AgentId::new(12), key: 12, note: Str::empty(), auto_reply_enabled: false },
+    )?;
+    harness.settle();
+
+    let human_actor = harness.state(probe)?.humans[0];
+    let human_path = probe_logical(HumanActor::NAME, None);
+    let default_path = probe_logical(DefaultAgent::NAME, Some(12));
+    let branch = HeadRef::DeskAgent(AgentId::new(12));
+
+    // 1. Default `BounceFailuresToSender` bounces test failure straight to sender without adding an Inbox entry.
+    harness.tell(
+        bus,
+        &DeliverPatchVerified {
+            target: human_path.clone(),
+            verified: PatchVerified {
+                request_id: 1,
+                sender: default_path.clone(),
+                outcome: PatchVerificationOutcome::TestsFailed {
+                    branch: branch.clone(),
+                    crate_dir: Str::from_static("crates/shared-ui"),
+                    passed: 2,
+                    failed: 1,
+                    diagnostic: Str::from_static("layout::wraps (src/lib.rs:42): expected 10, got 9"),
+                    occurred_at_millis: 20_000,
+                },
+            },
+        },
+    )?;
+    harness.settle();
+
+    let inbox_ask = harness.ask(human_actor, &ReadHumanActorInbox)?;
+    harness.settle();
+    let inbox1: HumanInbox = unwrap_answer(harness.answer(inbox_ask)?, "ReadHumanActorInbox");
+    assert!(inbox1.entries.is_empty(), "BounceFailuresToSender must keep HumanInbox clean: {inbox1:?}");
+
+    let rec_ask = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec1: RecordedEvents = unwrap_answer(harness.answer(rec_ask)?, "ReadRecorded");
+    assert_eq!(rec1.prompts.len(), 1);
+    assert!(
+        rec1.prompts[0].as_str().contains("layout::wraps (src/lib.rs:42): expected 10, got 9"),
+        "expected failing test diagnostic in bounced mail: {:?}",
+        rec1.prompts
+    );
+
+    // 2. `BounceAndRecord` bounces to sender AND records an Inbox entry.
+    harness.tell(human_actor, &SetHumanPatchPolicy { policy: PatchPolicy::BounceAndRecord })?;
+    harness.settle();
+    harness.tell(
+        bus,
+        &DeliverPatchVerified {
+            target: human_path.clone(),
+            verified: PatchVerified {
+                request_id: 2,
+                sender: default_path.clone(),
+                outcome: PatchVerificationOutcome::TestsFailed {
+                    branch: branch.clone(),
+                    crate_dir: Str::from_static("crates/shared-ui"),
+                    passed: 0,
+                    failed: 0,
+                    diagnostic: Str::from_static("error[E0308]: mismatched types in #[cfg(test)]"),
+                    occurred_at_millis: 21_000,
+                },
+            },
+        },
+    )?;
+    harness.settle();
+
+    let inbox_ask2 = harness.ask(human_actor, &ReadHumanActorInbox)?;
+    harness.settle();
+    let inbox2: HumanInbox = unwrap_answer(harness.answer(inbox_ask2)?, "ReadHumanActorInbox");
+    assert_eq!(inbox2.entries.len(), 1);
+    assert_eq!(inbox2.entries[0].kind, InboxEntryKind::CompileError);
+    assert!(inbox2.entries[0].title.as_str().contains("test build failed"));
+
+    let rec_ask2 = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec2: RecordedEvents = unwrap_answer(harness.answer(rec_ask2)?, "ReadRecorded");
+    assert_eq!(rec2.prompts.len(), 2, "BounceAndRecord must also bounce to sender");
+
+    // 3. `RecordOnly` records into Inbox without sending any mail to the author.
+    harness.tell(human_actor, &SetHumanPatchPolicy { policy: PatchPolicy::RecordOnly })?;
+    harness.settle();
+    harness.tell(
+        bus,
+        &DeliverPatchVerified {
+            target: human_path,
+            verified: PatchVerified {
+                request_id: 3,
+                sender: default_path,
+                outcome: PatchVerificationOutcome::TestsFailed {
+                    branch,
+                    crate_dir: Str::from_static("crates/shared-ui"),
+                    passed: 1,
+                    failed: 2,
+                    diagnostic: Str::from_static("two assertions failed"),
+                    occurred_at_millis: 22_000,
+                },
+            },
+        },
+    )?;
+    harness.settle();
+
+    let inbox_ask3 = harness.ask(human_actor, &ReadHumanActorInbox)?;
+    harness.settle();
+    let inbox3: HumanInbox = unwrap_answer(harness.answer(inbox_ask3)?, "ReadHumanActorInbox");
+    assert_eq!(inbox3.entries.len(), 2);
+    assert!(inbox3.entries[1].title.as_str().contains("2 failed"));
+
+    let rec_ask3 = harness.ask(probe, &ReadRecorded)?;
+    harness.settle();
+    let rec3: RecordedEvents = unwrap_answer(harness.answer(rec_ask3)?, "ReadRecorded");
+    assert_eq!(rec3.prompts.len(), 2, "RecordOnly must not mail the sender");
+
     Ok(())
 }
 

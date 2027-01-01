@@ -128,6 +128,61 @@ pub async fn resolve_guest_crate_dir_in_vault(
     resolve_with_source(&mut source, paths).await
 }
 
+/// Finds all unique workspace-relative package crate directories enclosing `paths` in `root` over a host [`Vault`].
+///
+/// Returned directories are sorted deterministically and only include directories whose `Cargo.toml` declares
+/// `[package]`. When no subdirectory manifest encloses `paths`, checks whether the tree root itself declares
+/// `[package]` and returns `vec![Str::empty()]` when it does.
+///
+/// # Errors
+///
+/// When reading trees or manifest blobs from `vault` fails.
+#[cfg(feature = "vault")]
+pub async fn find_edited_crate_dirs_in_vault(
+    vault: &dyn Vault,
+    root: Ref<Tree>,
+    paths: &[TreePath],
+) -> Result<Vec<Str>, FaultError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut source = VaultSource::new(vault, root);
+    let crates = find_enclosing_crates(&mut source, paths).await?;
+    if !crates.is_empty() {
+        return Ok(crates.into_keys().collect());
+    }
+    let root_dir = Str::empty();
+    let root_manifests = read_manifests_batch(&mut source, core::slice::from_ref(&root_dir)).await?;
+    if root_manifests.get(&root_dir).is_some_and(|manifest| manifest.has_package) {
+        return Ok(vec![root_dir]);
+    }
+
+    Ok(Vec::new())
+}
+
+/// Returns whether `dir` inside `root` contains a `Cargo.toml` declaring `[package]` over a host [`Vault`].
+///
+/// # Errors
+///
+/// When reading trees or manifest blobs from `vault` fails.
+#[cfg(feature = "vault")]
+pub async fn dir_has_package_manifest_in_vault(
+    vault: &dyn Vault,
+    root: Ref<Tree>,
+    dir: &str,
+) -> Result<bool, FaultError> {
+    let trimmed = dir.trim().trim_matches('/');
+    let normalized = if trimmed == "." {
+        Str::empty()
+    } else {
+        Str::copy_str(trimmed)
+    };
+    let mut source = VaultSource::new(vault, root);
+    let manifests = read_manifests_batch(&mut source, core::slice::from_ref(&normalized)).await?;
+
+    Ok(manifests.get(&normalized).is_some_and(|manifest| manifest.has_package))
+}
+
 /// Enclosing Cargo workspace root discovered above an edited library crate.
 enum WorkspaceRoot {
     /// Workspace root manifest found at `dir` (empty string when at the tree root).
