@@ -16,6 +16,7 @@ mod tests;
 
 use crate::cargo::{root, run as run_step};
 use crate::failure::Failure;
+use crate::source::walk;
 use aethereal_bloomery_build::TEST_HARNESS_CRATE_NAME;
 use aethereal_bloomery_build::repack::{
     BuildScriptOutputs, REPACK_RECIPE_VERSION, RepackCrate, RepackDep, RepackProcMacro, RepackRecipe,
@@ -684,44 +685,22 @@ fn resolve_workspace_crate_dir(
 /// normalized Rust crate names (`-` replaced by `_`) to their canonical workspace crate directories.
 fn discover_workspace_crates(canonical_root: &Path) -> BTreeMap<String, PathBuf> {
     let mut crates = BTreeMap::new();
-    let crates_root = canonical_root.join("crates");
-    if !crates_root.is_dir() {
-        return crates;
-    }
-
-    let mut stack = vec![crates_root];
-    while let Some(dir) = stack.pop() {
-        let manifest = dir.join("Cargo.toml");
-        if manifest.is_file() {
-            register_manifest_crates(&dir, &manifest, &mut crates);
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            let is_dir = meta.is_dir();
-            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
-                continue;
-            };
-            if is_dir && name != "target" && name != ".git" {
-                stack.push(path);
-            }
-        }
+    for manifest in walk::manifests(&canonical_root.join("crates")) {
+        register_manifest_crates(&manifest, &mut crates);
     }
 
     crates
 }
 
 /// Parses `manifest` for `[package].name` and `[lib].name` and registers their normalized crate names in `crates`.
-fn register_manifest_crates(dir: &Path, manifest: &Path, crates: &mut BTreeMap<String, PathBuf>) {
+fn register_manifest_crates(manifest: &Path, crates: &mut BTreeMap<String, PathBuf>) {
     let Ok(text) = fs::read_to_string(manifest) else {
         return;
     };
     let Ok(table) = text.parse::<toml::Table>() else {
+        return;
+    };
+    let Some(dir) = manifest.parent() else {
         return;
     };
     let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());

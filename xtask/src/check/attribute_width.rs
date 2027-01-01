@@ -7,9 +7,11 @@
 //! `\` line continuation, which leaves its text as it was.
 
 use crate::failure::Failure;
+use crate::source::literals::skipped_end;
+use crate::source::walk;
 use std::fs;
 use std::iter;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The directories scanned, relative to the workspace's root.
 const SCANNED: [&str; 2] = ["crates", "xtask"];
@@ -29,7 +31,7 @@ struct Overlong {
 pub fn check(root: &Path) -> Result<(), Failure> {
     let max_width = max_width(root)?;
     let mut found = Vec::new();
-    for path in SCANNED.iter().flat_map(|directory| rust_files(&root.join(directory))) {
+    for path in SCANNED.iter().flat_map(|directory| walk::rust_files(&root.join(directory))) {
         let text = fs::read_to_string(&path)?;
         let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
         found.extend(overlong(&text, max_width).into_iter().map(|Overlong { line, width }| {
@@ -54,31 +56,6 @@ fn max_width(root: &Path) -> Result<usize, Failure> {
         .as_integer()
         .and_then(|width| usize::try_from(width).ok())
         .ok_or_else(|| Failure::new(format_args!("rustfmt.toml: max_width={value} is no width")))
-}
-
-/// Every `.rs` file under `directory`, sorted, walked with a stack of its own; `target/` is build output and skipped.
-fn rust_files(directory: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut stack = vec![directory.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let skipped = entry.file_name() == "target";
-            if kind.is_dir() && !skipped {
-                stack.push(path);
-            } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
-                found.push(path);
-            }
-        }
-    }
-    found.sort();
-    found
 }
 
 /// Each line of `text` holding part of an attribute and wider than `max_width` characters, in order.
@@ -144,94 +121,6 @@ fn bracket_end(bytes: &[u8], open: usize) -> usize {
         }
     }
     bytes.len()
-}
-
-/// The end of the comment or literal starting at `cursor`, or `None` where none starts: a `'` opening a lifetime, or
-/// an `r` that is an identifier's.
-fn skipped_end(bytes: &[u8], cursor: usize) -> Option<usize> {
-    let rest = &bytes[cursor..];
-    if rest.starts_with(b"//") {
-        return Some(rest.iter().position(|byte| *byte == b'\n').map_or(bytes.len(), |newline| cursor + newline));
-    }
-    if rest.starts_with(b"/*") {
-        return Some(block_comment_end(bytes, cursor));
-    }
-    match bytes[cursor] {
-        b'"' => Some(quoted_end(bytes, cursor + 1)),
-        b'\'' => char_literal_end(bytes, cursor),
-        b'r' if !preceded_by_identifier(bytes, cursor) => raw_string_end(bytes, cursor),
-        _ => None,
-    }
-}
-
-/// The offset just past the block comment, and those nested in it, opening at `start`.
-fn block_comment_end(bytes: &[u8], start: usize) -> usize {
-    let mut depth = 0_usize;
-    let mut cursor = start;
-    while cursor < bytes.len() {
-        let rest = &bytes[cursor..];
-        if rest.starts_with(b"/*") {
-            depth += 1;
-            cursor += 2;
-        } else if rest.starts_with(b"*/") {
-            depth -= 1;
-            cursor += 2;
-            if depth == 0 {
-                return cursor;
-            }
-        } else {
-            cursor += 1;
-        }
-    }
-    bytes.len()
-}
-
-/// The offset just past a `"`-quoted literal whose body starts at `body`.
-fn quoted_end(bytes: &[u8], body: usize) -> usize {
-    let mut cursor = body;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\\' => cursor += 2,
-            b'"' => return cursor + 1,
-            _ => cursor += 1,
-        }
-    }
-    bytes.len()
-}
-
-/// The offset just past the raw string opening at `start`, or `None` where the `r` opens none (`r#ident`, or an
-/// identifier starting with `r`).
-fn raw_string_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let hashes = bytes[start + 1..].iter().take_while(|byte| **byte == b'#').count();
-    let quote = start + 1 + hashes;
-    if bytes.get(quote) != Some(&b'"') {
-        return None;
-    }
-
-    let terminator: Vec<u8> = iter::once(b'"').chain(iter::repeat_n(b'#', hashes)).collect();
-    let body = quote + 1;
-    let end = bytes[body..].windows(terminator.len()).position(|window| window == terminator.as_slice());
-    Some(end.map_or(bytes.len(), |offset| body + offset + terminator.len()))
-}
-
-/// The end of a character literal, or `None` for a lifetime: a character literal closes within a few bytes (`'x'`,
-/// `'\n'`, `'\u{1f600}'`), and a lifetime never does.
-fn char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
-    const LONGEST: usize = 12;
-    let mut cursor = start + 1;
-    if bytes.get(cursor) == Some(&b'\\') {
-        cursor += 2;
-    }
-    let limit = (start + LONGEST).min(bytes.len());
-    (cursor..limit).find(|offset| bytes[*offset] == b'\'').map(|offset| offset + 1)
-}
-
-/// Whether the byte before `index` continues an identifier; `b`, a byte string's prefix (`br"…"`), does not count.
-fn preceded_by_identifier(bytes: &[u8], index: usize) -> bool {
-    let Some(previous) = index.checked_sub(1).map(|before| bytes[before]) else {
-        return false;
-    };
-    previous != b'b' && (previous.is_ascii_alphanumeric() || previous == b'_')
 }
 
 #[cfg(test)]

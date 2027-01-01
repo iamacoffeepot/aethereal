@@ -7,9 +7,9 @@
 //! `path = …` can point a library or a binary at `tests/` or outside the package, and a symlink can alias one tree into
 //! another, leaving no text for any check to follow.
 
-use crate::affected::invariants::source;
 use crate::affected::invariants::workspace::{Members, package_root};
 use crate::affected::test_targets::TEST_DIR;
+use crate::source::walk;
 use guppy::graph::BuildTargetId;
 
 #[test]
@@ -60,7 +60,7 @@ fn no_symlink_sits_inside_a_member() {
     let members = Members::load();
     let links: Vec<String> = members
         .iter()
-        .flat_map(|package| source::walk(package_root(package)).symlinks)
+        .flat_map(|package| walk::symlinks(package_root(package)))
         .map(|link| format!("  {}", members.relative(&link)))
         .collect();
 

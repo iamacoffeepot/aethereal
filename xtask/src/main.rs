@@ -49,6 +49,9 @@ mod release;
 mod sabi_base;
 #[cfg(not(target_arch = "wasm32"))]
 mod secrets;
+#[cfg(not(target_arch = "wasm32"))]
+mod source;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod ui_invariants;
 
 #[cfg(not(target_arch = "wasm32"))]
