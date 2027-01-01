@@ -41,6 +41,50 @@ impl fmt::Display for PatchId {
     }
 }
 
+/// Attached `DomainReviewCard` (`bloomery.review.domain_card`) reference on a [`Patch`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain, Migrate)]
+#[kind(name = "bloomery.patch.review_card_ref")]
+pub enum PatchReviewCard {
+    /// No domain review card is attached to this patch.
+    #[default]
+    Absent,
+    /// Content-addressed `DomainReviewCard` (`bloomery.review.domain_card`) reference.
+    Attached(ErasedRef),
+}
+
+impl PatchReviewCard {
+    /// Attached erased journal reference when [`Self::Attached`].
+    #[must_use]
+    pub const fn erased_ref(self) -> Option<ErasedRef> {
+        match self {
+            Self::Absent => None,
+            Self::Attached(reference) => Some(reference),
+        }
+    }
+}
+
+/// Compiled candidate `.wasm` blob attached to a [`Patch`] for isolated `UiSandbox` live preview.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain, Migrate)]
+#[kind(name = "bloomery.patch.preview_wasm")]
+pub enum PatchPreviewWasm {
+    /// No candidate `.wasm` preview artifact is attached.
+    #[default]
+    Absent,
+    /// Compiled `.wasm` blob ready for sandboxed preview.
+    Blob(Ref<Blob>),
+}
+
+impl PatchPreviewWasm {
+    /// Preview `.wasm` blob reference when [`Self::Blob`].
+    #[must_use]
+    pub const fn blob_ref(self) -> Option<Ref<Blob>> {
+        match self {
+            Self::Absent => None,
+            Self::Blob(blob) => Some(blob),
+        }
+    }
+}
+
 /// Typed diff artifact targeting a branch for human review and atomic merge (Bloomery ADR-0006 §2.3).
 ///
 /// Used uniformly for application edits, Bloomery self-edits, `Human` actor edits, and `codeBranch` promotions.
@@ -64,12 +108,12 @@ pub struct Patch {
     pub diff_blob: Ref<Blob>,
     /// Journal [`Seq`] identifiers of `BuildRequested` entries verifying this patch.
     pub build_ids: Vec<Seq>,
-    /// Optional content-addressed `DomainReviewCard` (`bloomery.review.domain_card`) artifact reference.
-    pub review_card: Option<ErasedRef>,
-    /// Optional content-addressed Sabi cost and attention evidence artifact references.
+    /// Content-addressed `DomainReviewCard` (`bloomery.review.domain_card`) artifact reference.
+    pub review_card: PatchReviewCard,
+    /// Content-addressed Sabi cost and attention evidence artifact references.
     pub sabi_evidence: Vec<ErasedRef>,
-    /// Optional compiled candidate `.wasm` blob for isolated `UiSandbox` live preview.
-    pub preview_wasm: Option<Ref<Blob>>,
+    /// Compiled candidate `.wasm` blob for isolated `UiSandbox` live preview.
+    pub preview_wasm: PatchPreviewWasm,
 }
 
 /// Stable numeric identifier for one entry in [`HumanInbox`].
@@ -231,13 +275,13 @@ mod tests {
             summary: Str::from_static("Optimize audio bounce"),
             diff_blob,
             build_ids: vec![Seq::new(10), Seq::new(11)],
-            review_card: Some(evidence),
+            review_card: PatchReviewCard::Attached(evidence),
             sabi_evidence: vec![evidence],
-            preview_wasm: None,
+            preview_wasm: PatchPreviewWasm::Absent,
         };
         let patch_ref = batch.stage(&patch).expect("stage patch");
         assert_eq!(
-            patch.review_card.and_then(ErasedRef::typed::<SampleEvidence>).map(|r| r.digest()),
+            patch.review_card.erased_ref().and_then(ErasedRef::typed::<SampleEvidence>).map(|r| r.digest()),
             Some(evidence.digest())
         );
 

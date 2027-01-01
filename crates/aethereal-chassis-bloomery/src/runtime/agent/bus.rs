@@ -3,31 +3,36 @@
 //! and the fixed LLM colony tool bridge on `AcpSessions` (Bloomery ADR-0005 §2.2–2.7, ADR-0006).
 
 use super::code::{
-    CodeError, CompileFailureReport, PromotionPlan, PromotionTarget, ResolvedCodeSource, complete_code_promotion,
-    effective_code_source, nearest_code_ancestor, open_code_branch, plan_code_promotion, record_compile_failure,
-    record_good_wasm, reset_code_branch, resolve_builtin_agent_source,
+    CodeError, CompileFailureReport, DiagnosticAttachment, PromotionPlan, PromotionTarget, PromotionTargetRequest,
+    ResolvedCodeSource, complete_code_promotion, effective_code_source, nearest_code_ancestor, open_code_branch,
+    plan_code_promotion, record_compile_failure, record_good_wasm, reset_code_branch, resolve_builtin_agent_source,
 };
 #[path = "hotswap.rs"]
 mod hotswap;
 
 use super::loader::{
-    AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, DeployedAgent, UnpublishedAgentModule,
+    AGENT_JOURNAL_DECODE_BUDGET_BYTES, AgentBundleLoader, AgentPublishing, AgentSetRef, DeployedAgent,
+    UnpublishedAgentModule,
 };
 use super::policy::{CircuitBreaker, CircuitBreakerDecision, CompactionTable};
-use super::roster::{AgentRecord, AgentRoster, EphemeralArchivePolicy, RootAgentSpec, RosterError};
+use super::roster::{
+    AgentRecord, AgentRoster, CortexSession, EffortUpdate, EphemeralArchivePolicy, KnownGoodWasm, ModelSelection,
+    ModelUpdate, ProviderConstraint, RootAgentSpec, RosterError, SelectedAgent,
+};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Ended, Fault, Level, ProtocolRef, Sleep, Slept, Turn, actor, path,
 };
 use aethereal_bloomery_acp::{
     AcpSessions, AgentToolsWorker, BindSessionColony, ColonyAgentEntry, ColonyAgentSpawned, ColonyDispatcher,
     ColonyMailSent, ColonySendMail, ColonySessionScope, ColonySnapshot, ColonySpawnAgent, ColonyWorker,
-    HibernateSession, SessionColony, SessionConfig, SetSessionConfig, ThoughtLevel, UpdateColonySnapshot,
+    HibernateSession, SessionColony, SessionConfig, SetSessionConfig, UpdateColonySnapshot,
 };
 use aethereal_bloomery_agent::{
-    ACTIVE_AGENTS, AgentActor, AgentBus, AgentBusEvent, AgentControl, AgentLifetime, AgentMail, AgentSet, AgentStatus,
-    BindAgentActor, CodeSource, DataLink, DeliverControl, DeliverMail, DeliverTimer, DeliverTurnDone, HumanInbox,
-    InboxEntry, InboxEntryId, InboxEntryKind, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId, PromptRequest, Recipient,
-    SessionScope, SpawnAgentSpec, SubscribeColonyBridge, TimerToken, TurnDone,
+    ACTIVE_AGENTS, AgentActor, AgentBinding, AgentBus, AgentBusEvent, AgentControl, AgentLifetime, AgentMail, AgentSet,
+    AgentStatus, BindAgentActor, CodeSource, DataLink, DeliverControl, DeliverMail, DeliverTimer, DeliverTurnDone,
+    HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, InitialPrompt, MAX_AGENT_TOOLS_PER_AGENT, Patch, PatchId,
+    PatchPreviewWasm, PatchReviewCard, PromptRequest, Recipient, SessionScope, SpawnAgentSpec, SubscribeColonyBridge,
+    TimerToken, ToolsEndpoint, TurnDone,
 };
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested};
 use aethereal_bloomery_journal::{
@@ -220,11 +225,11 @@ pub enum ControlAgentResult {
     Refused { error: RosterError },
 }
 
-/// Command to select/focus an agent (holding any `Done` ephemeral timer) or clear selection when `None`.
+/// Command to select/focus an agent (holding any `Done` ephemeral timer) or clear selection with [`SelectedAgent::None`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.select_agent")]
 pub struct SelectAgent {
-    pub agent_id: Option<AgentId>,
+    pub selected: SelectedAgent,
 }
 
 /// Command promoting an ephemeral agent to [`AgentLifetime::Persistent`] (`Keep`).
@@ -255,10 +260,10 @@ pub enum RestoreAgentResult {
 #[kind(name = "bloomery.agent_bridge.update_model")]
 pub struct UpdateAgentModel {
     pub agent_id: AgentId,
-    /// Optional provider check; if provided and different from the locked provider, the update is refused.
-    pub provider: Option<AgentProfileName>,
-    pub model: Option<ModelId>,
-    pub effort: Option<ThoughtLevel>,
+    /// Optional locked-provider check; if `Expect(profile)` differs from the locked provider, the update is refused.
+    pub provider: ProviderConstraint,
+    pub model: ModelUpdate,
+    pub effort: EffortUpdate,
 }
 
 /// Answer to [`UpdateAgentModel`].
@@ -285,22 +290,33 @@ pub enum OpenCodeBranchResult {
     Refused { error: CodeError },
 }
 
+/// Whether a promotion request carries a pre-staged [`Ref<Patch>`] artifact for `HumanInbox`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.agent_bridge.promotion_patch_ref")]
+pub enum PromotionPatchRef {
+    /// No pre-staged [`Patch`] record; attach the diff blob directly under `Patch::KEY`.
+    #[default]
+    Unstaged,
+    /// Pre-staged [`Patch`] artifact reference in the journal.
+    Staged(Ref<Patch>),
+}
+
 /// Command promoting `agent_id`'s local `codeBranch` strictly monotonically into its nearest code-owning ancestor (or
 /// posting a typed `Patch` to `HumanInbox` targeting `engine/main` when no ancestor owns a `codeBranch`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.promote_code_branch")]
 pub struct PromoteCodeBranch {
     pub agent_id: AgentId,
-    /// Optional explicit target branch checked against the strictly monotonic ancestor invariant.
-    pub requested_target: Option<HeadRef>,
+    /// Target branch preference validated against the strictly monotonic ancestor invariant.
+    pub requested_target: PromotionTargetRequest,
     /// Concise summary used when emitting a typed `Patch` into `HumanInbox`.
     pub summary: Str,
     /// Content-addressed diff blob for the promotion patch.
     pub diff_blob: Ref<Blob>,
     /// Journal `BuildRequested` entries verifying the promoted code.
     pub build_ids: Vec<Seq>,
-    /// Optional staged [`Ref<Patch>`] link attached when targeting `HumanInbox`.
-    pub patch_ref: Option<Ref<Patch>>,
+    /// Staged [`Ref<Patch>`] link attached when targeting `HumanInbox`.
+    pub patch_ref: PromotionPatchRef,
 }
 
 /// Answer to [`PromoteCodeBranch`].
@@ -322,7 +338,7 @@ pub enum CodeBuildResult {
     /// Compilation succeeded; update last-known-good `.wasm` to `wasm`.
     Succeeded { wasm: Ref<Blob> },
     /// Compilation failed; retain last-known-good `.wasm`, mark agent `Error`, and post `CompileError` to `HumanInbox`.
-    Failed { source_branch: HeadRef, diagnostic: Str, attachment: Option<DataLink> },
+    Failed { source_branch: HeadRef, diagnostic: Str, attachment: DiagnosticAttachment },
 }
 
 /// Command reporting a `codeBranch` build outcome for `agent_id`.
@@ -396,7 +412,7 @@ pub enum CodeInheritance {
     Resolved {
         effective_source: ResolvedCodeSource,
         promotion_target: PromotionTarget,
-        last_known_good_wasm: Option<Ref<Blob>>,
+        last_known_good_wasm: KnownGoodWasm,
     },
     Refused {
         error: CodeError,
@@ -413,7 +429,7 @@ pub struct QueryColonyState;
 #[kind(name = "bloomery.agent_bridge.state_snapshot")]
 pub struct ColonyStateSnapshot {
     pub agents: Vec<AgentRecord>,
-    pub selected: Option<AgentId>,
+    pub selected: SelectedAgent,
     pub inbox: HumanInbox,
     pub deployed_agents: Vec<DeployedAgent>,
     pub published_bundle_keys: Vec<FixedStr<64>>,
@@ -479,20 +495,20 @@ impl AgentBridge {
         let mut agents = Vec::new();
         for record in self.roster.iter() {
             let (session_tools, tools, worker) = match self.offered_by_agent.get(&record.agent_id) {
-                Some(entry) if !record.archived => {
+                Some(entry) if record.is_active() => {
                     (entry.session_tools.clone(), entry.colony_tools.clone(), AgentToolsWorker::Active(entry.worker))
                 }
                 _ => (Vec::new(), Vec::new(), AgentToolsWorker::Absent),
             };
             agents.push(ColonyAgentEntry {
                 agent_id: record.agent_id,
-                parent: record.parent,
+                parent: record.lineage.parent_id(),
                 depth: record.depth,
                 archetype: record.archetype.clone(),
                 label: record.label.clone(),
                 lifetime: record.lifetime,
                 status: record.status,
-                archived: record.archived,
+                archived: record.is_archived(),
                 session_tools,
                 tools,
                 worker,
@@ -537,15 +553,15 @@ impl AgentBridge {
             agents.push(StageColonyAgent {
                 agent_id: record.agent_id,
                 label: record.label.clone(),
-                parent: record.parent,
+                parent: record.lineage.parent_id(),
                 project,
                 depth: u8::try_from(record.depth).unwrap_or(u8::MAX),
                 lifetime: record.lifetime,
                 status: record.status,
                 status_detail: record.status_detail.clone(),
-                archived: record.archived,
+                archived: record.is_archived(),
                 provider: Str::copy_str(record.provider.as_str()),
-                model: record.model.as_ref().map_or_else(Str::empty, |m| Str::copy_str(m.as_str())),
+                model: record.model.model().map_or_else(Str::empty, |m| Str::copy_str(m.as_str())),
                 code_branch: match &record.code_source {
                     CodeSource::Branch(branch) => Some(branch.clone()),
                     CodeSource::Inherit => None,
@@ -554,7 +570,7 @@ impl AgentBridge {
                 source_file,
                 tools,
                 done_deadline_millis,
-                last_known_good_wasm: record.last_known_good_wasm,
+                last_known_good_wasm: record.last_known_good_wasm.blob(),
             });
         }
 
@@ -660,16 +676,17 @@ impl AgentBridge {
 
     fn append_human_mail_to_inbox(
         &mut self,
-        sender_id: Option<AgentId>,
+        sender: AgentBinding,
         mail: &AgentMail,
         turn: &Turn<'_, Self>,
     ) -> InboxEntryId {
-        let kind = if mail.attachments.iter().any(|link| link.patch.is_some()) {
+        let kind = if mail.attachments.iter().any(|link| link.patch.is_patch()) {
             InboxEntryKind::Patch
         } else {
             InboxEntryKind::Message
         };
-        let title = sender_id
+        let title = sender
+            .agent_id()
             .and_then(|id| self.roster.get(id))
             .map_or_else(|| Str::from_static("Agent message"), |record| record.label.clone());
         let id = self.alloc_inbox_entry_id();
@@ -701,7 +718,7 @@ impl AgentBridge {
             .on(|moved: HeadMoved| {
                 if moved.symbol == ACTIVE_AGENTS.symbol() {
                     if let Some(agent_set_ref) = moved.to.typed::<AgentSet>() {
-                        self.loader.latest_agent_set = Some(agent_set_ref);
+                        self.loader.latest_agent_set = AgentSetRef::At(agent_set_ref);
                     }
                     return;
                 }
@@ -762,13 +779,13 @@ impl AgentBridge {
         if self.loader.publishing == AgentPublishing::Underway {
             return Ok(());
         }
-        let Some(target) = self.loader.latest_agent_set else {
+        let AgentSetRef::At(target) = self.loader.latest_agent_set else {
             return Ok(());
         };
-        if self.loader.loaded_agent_set == Some(target) {
+        if self.loader.loaded_agent_set == AgentSetRef::At(target) {
             return Ok(());
         }
-        self.loader.loaded_agent_set = Some(target);
+        self.loader.loaded_agent_set = AgentSetRef::At(target);
         self.loader.agent_set_generation = self.loader.agent_set_generation.saturating_add(1);
         let generation = self.loader.agent_set_generation;
         self.loader.pending_bundles_remaining = 0;
@@ -828,7 +845,7 @@ impl AgentBridge {
                     Some(record) => (record.depth, record.lifetime),
                     None => (0, AgentLifetime::Ephemeral),
                 };
-                if let Some(prompt_text) = initial_prompt {
+                if let InitialPrompt::Text(prompt_text) = initial_prompt {
                     self.cortex_requests
                         .push(CortexRequest::Prompt { agent_id, request: PromptRequest::new(prompt_text) });
                 }
@@ -1020,7 +1037,7 @@ impl AgentBridge {
         let Some(sender_record) = self.roster.get(request.sender) else {
             return Ok(ColonyMailSent::Refused { reason: text!("unknown sender agent {}", request.sender) });
         };
-        if sender_record.archived || sender_record.status == AgentStatus::Paused {
+        if sender_record.is_archived() || sender_record.status == AgentStatus::Paused {
             return Ok(ColonyMailSent::Refused {
                 reason: text!("sender agent {} is paused or archived", request.sender),
             });
@@ -1034,14 +1051,14 @@ impl AgentBridge {
 
         match request.recipient {
             Recipient::Human => {
-                self.append_human_mail_to_inbox(Some(request.sender), &mail, turn);
+                self.append_human_mail_to_inbox(AgentBinding::Bound(request.sender), &mail, turn);
                 Ok(ColonyMailSent::Delivered)
             }
             Recipient::Agent(target) => {
                 let Some(target_record) = self.roster.get(target) else {
                     return Ok(ColonyMailSent::Refused { reason: text!("unknown target agent {target}") });
                 };
-                if target_record.archived {
+                if target_record.is_archived() {
                     return Ok(ColonyMailSent::Refused { reason: text!("target agent {target} is archived") });
                 }
 
@@ -1124,7 +1141,7 @@ impl AgentBridge {
     #[tell]
     fn select_agent(&mut self, cmd: SelectAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let now_millis = Self::now_millis(turn);
-        if let Ok(Some((released, deadline_millis))) = self.roster.select_agent(cmd.agent_id, now_millis) {
+        if let Ok(Some((released, deadline_millis))) = self.roster.select_agent(cmd.selected, now_millis) {
             self.schedule_ephemeral_sweep(released, deadline_millis, turn)?;
         }
         Ok(())
@@ -1162,18 +1179,19 @@ impl AgentBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<UpdateAgentModelResult, Fault> {
         if let Err(error) =
-            self.roster.update_model_and_effort(cmd.agent_id, cmd.provider.as_ref(), cmd.model.clone(), cmd.effort)
+            self.roster.update_model_and_effort(cmd.agent_id, &cmd.provider, cmd.model.clone(), cmd.effort)
         {
             return Ok(UpdateAgentModelResult::Refused { error });
         }
 
-        let session = self.roster.get(cmd.agent_id).and_then(|record| record.session.clone());
-        if let Some(session) = session {
-            if let Some(model) = cmd.model {
+        if let Some(CortexSession::Attached(session)) =
+            self.roster.get(cmd.agent_id).map(|record| record.session.clone())
+        {
+            if let ModelUpdate::Set(model) = cmd.model {
                 let set = SetSessionConfig { session: session.clone(), config: SessionConfig::Model(model) };
                 turn.to(path::<AcpSessions>(())).send(&set)?;
             }
-            if let Some(effort) = cmd.effort {
+            if let EffortUpdate::Set(effort) = cmd.effort {
                 let set = SetSessionConfig { session, config: SessionConfig::ThoughtLevel(effort) };
                 turn.to(path::<AcpSessions>(())).send(&set)?;
             }
@@ -1207,7 +1225,7 @@ impl AgentBridge {
         cmd: PromoteCodeBranch,
         turn: &mut Turn<'_, Self>,
     ) -> Result<PromoteCodeBranchResult, Fault> {
-        let plan = match plan_code_promotion(&self.roster, cmd.agent_id, cmd.requested_target.as_ref()) {
+        let plan = match plan_code_promotion(&self.roster, cmd.agent_id, &cmd.requested_target) {
             Ok(plan) => plan,
             Err(error) => return Ok(PromoteCodeBranchResult::Refused { error }),
         };
@@ -1222,8 +1240,10 @@ impl AgentBridge {
                 let patch_id = self.alloc_patch_id();
                 let inbox_entry_id = self.alloc_inbox_entry_id();
                 let link = match cmd.patch_ref {
-                    Some(patch_ref) => DataLink::for_patch(patch_ref, cmd.diff_blob, cmd.summary.clone()),
-                    None => DataLink::for_kind::<Patch>(cmd.diff_blob, cmd.summary.clone()),
+                    PromotionPatchRef::Staged(patch_ref) => {
+                        DataLink::for_patch(patch_ref, cmd.diff_blob, cmd.summary.clone())
+                    }
+                    PromotionPatchRef::Unstaged => DataLink::for_kind::<Patch>(cmd.diff_blob, cmd.summary.clone()),
                 };
                 let body = text!(
                     "Promote `{}` into `{}` (patch {patch_id}, {} verifying build(s)).",
@@ -1338,7 +1358,8 @@ impl AgentBridge {
                     spec.archetype = kind;
                 }
                 if !model.is_empty() {
-                    spec.model = ModelId::parse(model.as_str()).ok();
+                    spec.model = ModelId::parse(model.as_str())
+                        .map_or(ModelSelection::ProviderDefault, ModelSelection::Explicit);
                 }
                 if let Ok(agent_id) = self.roster.spawn_root(spec) {
                     self.project_by_agent.insert(agent_id, project);
@@ -1386,7 +1407,8 @@ impl AgentBridge {
             }
             StageColonyAction::SelectAgent { agent_id } => {
                 let now_millis = Self::now_millis(turn);
-                if let Ok(Some((released, deadline_millis))) = self.roster.select_agent(agent_id, now_millis) {
+                let selected = SelectedAgent::from_option(agent_id);
+                if let Ok(Some((released, deadline_millis))) = self.roster.select_agent(selected, now_millis) {
                     self.schedule_ephemeral_sweep(released, deadline_millis, turn)?;
                 }
                 self.publish_colony_snapshot(turn)?;
@@ -1405,7 +1427,7 @@ impl AgentBridge {
                 if diff_text.as_str().trim().is_empty() {
                     return Ok(());
                 }
-                if let Ok(plan) = plan_code_promotion(&self.roster, agent_id, None) {
+                if let Ok(plan) = plan_code_promotion(&self.roster, agent_id, &PromotionTargetRequest::Automatic) {
                     let target = plan.target.clone();
                     let source_branch = plan.source_branch.clone();
                     let already_pending = self.patches.iter().any(|existing| {
@@ -1426,9 +1448,9 @@ impl AgentBridge {
                                 summary: summary.clone(),
                                 diff_blob,
                                 build_ids,
-                                review_card: None,
+                                review_card: PatchReviewCard::Absent,
                                 sabi_evidence: Vec::new(),
-                                preview_wasm: None,
+                                preview_wasm: PatchPreviewWasm::Absent,
                             };
                             let label = text!("Patch #{}", patch_id.raw());
                             let link = DataLink::for_kind::<Patch>(diff_blob, label);
@@ -1564,7 +1586,8 @@ impl AgentBridge {
             Ok(target) => target,
             Err(error) => return Ok(CodeInheritance::Refused { error }),
         };
-        let last_known_good_wasm = self.roster.get(query.agent_id).and_then(|record| record.last_known_good_wasm);
+        let last_known_good_wasm =
+            self.roster.get(query.agent_id).map_or(KnownGoodWasm::None, |record| record.last_known_good_wasm);
 
         Ok(CodeInheritance::Resolved { effective_source, promotion_target, last_known_good_wasm })
     }
@@ -1589,7 +1612,7 @@ impl AgentBridge {
     fn on_bus_event(&mut self, event: AgentBusEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match event {
             AgentBusEvent::Registered { actor, agent_id, .. } => {
-                let resolved = agent_id.or_else(|| self.roster.find_by_actor_path(&actor));
+                let resolved = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor));
                 if let Some(id) = resolved {
                     let _ = self.roster.bind_actor(id, actor.clone());
                     if let Some(tools) = self.offered_by_path.get(&actor).cloned() {
@@ -1600,7 +1623,7 @@ impl AgentBridge {
                 Ok(())
             }
             AgentBusEvent::PromptRequested { actor, agent_id, request } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 let _ = self.roster.report_status(id, AgentStatus::Thinking, Str::empty(), Self::now_millis(turn));
@@ -1608,43 +1631,46 @@ impl AgentBridge {
                 self.publish_colony_snapshot(turn)
             }
             AgentBusEvent::InterruptRequested { actor, agent_id } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 self.cortex_requests.push(CortexRequest::Interrupt { agent_id: id });
                 Ok(())
             }
             AgentBusEvent::CompactRequested { actor, agent_id } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
-                let _policy = self
-                    .roster
-                    .get(id)
-                    .map(|record| self.compaction.policy_for(record.provider(), record.model.as_ref()));
+                let _policy =
+                    self.roster.get(id).map(|record| self.compaction.policy_for(record.provider(), &record.model));
                 self.cortex_requests.push(CortexRequest::Compact { agent_id: id });
                 Ok(())
             }
             AgentBusEvent::HibernateRequested { actor, agent_id } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 let _ = self.roster.report_status(id, AgentStatus::Resting, Str::empty(), Self::now_millis(turn));
                 self.cortex_requests.push(CortexRequest::Hibernate { agent_id: id });
-                let session = self.roster.get(id).and_then(|record| record.session.clone());
-                if let Some(session) = session {
+                if let Some(CortexSession::Attached(session)) = self.roster.get(id).map(|record| record.session.clone())
+                {
                     turn.to(path::<AcpSessions>(())).send(&HibernateSession { session })?;
                 }
                 self.publish_colony_snapshot(turn)
             }
             AgentBusEvent::MailSent { actor, sender_id, recipient, mail } => {
-                let resolved_sender = sender_id.or_else(|| self.roster.find_by_actor_path(&actor));
+                let resolved_sender = match sender_id {
+                    AgentBinding::Bound(id) => AgentBinding::Bound(id),
+                    AgentBinding::Unbound => {
+                        self.roster.find_by_actor_path(&actor).map_or(AgentBinding::Unbound, AgentBinding::Bound)
+                    }
+                };
                 match recipient {
                     Recipient::Human => {
                         self.append_human_mail_to_inbox(resolved_sender, &mail, turn);
                     }
                     Recipient::Agent(target) => {
-                        if let Some(sender) = resolved_sender {
+                        if let AgentBinding::Bound(sender) = resolved_sender {
                             let decision = self.circuit_breaker.record_autonomous_hop(sender, target);
                             if let CircuitBreakerDecision::Tripped { hops, max_hops, participants } = decision {
                                 let _ = self.trigger_circuit_breaker(sender, hops, max_hops, &participants, turn)?;
@@ -1655,9 +1681,9 @@ impl AgentBridge {
                 Ok(())
             }
             AgentBusEvent::ToolsChanged { actor, agent_id, revision, session_tools, colony_tools, worker } => {
-                let resolved = agent_id.or_else(|| self.roster.find_by_actor_path(&actor));
+                let resolved = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor));
                 match worker {
-                    Some(worker_ref)
+                    ToolsEndpoint::Offered(worker_ref)
                         if Self::validate_offered_tools_with_table(&session_tools, &colony_tools, worker_ref) =>
                     {
                         turn.watch(worker_ref);
@@ -1667,21 +1693,17 @@ impl AgentBridge {
                             let is_current = self
                                 .roster
                                 .get(id)
-                                .and_then(|r| r.actor_path.as_ref())
+                                .and_then(|r| r.actor_path.actor_path())
                                 .is_none_or(|path| *path == actor);
                             if is_current {
                                 self.offered_by_agent.insert(id, entry);
                             }
                         }
                     }
-                    _ => {
+                    ToolsEndpoint::Offered(_) | ToolsEndpoint::Withdrawn => {
                         self.offered_by_path.remove(&actor);
                         if let Some(id) = resolved {
-                            let is_current = self
-                                .roster
-                                .get(id)
-                                .and_then(|r| r.actor_path.as_ref())
-                                .is_some_and(|path| *path == actor);
+                            let is_current = self.roster.get(id).is_some_and(|r| r.actor_path.matches(&actor));
                             if is_current {
                                 self.offered_by_agent.remove(&id);
                             }
@@ -1695,7 +1717,7 @@ impl AgentBridge {
                 Ok(())
             }
             AgentBusEvent::SpawnRequested { actor, parent_id, spec } => {
-                let Some(parent) = parent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(parent) = parent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 let outcome = self.handle_spawn_request(parent, spec, turn)?;
@@ -1705,7 +1727,7 @@ impl AgentBridge {
                 Ok(())
             }
             AgentBusEvent::TimerScheduled { actor, agent_id, delay_millis, token } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 let until = turn.now() + Duration::from_millis(delay_millis);
@@ -1713,7 +1735,7 @@ impl AgentBridge {
                 Ok(())
             }
             AgentBusEvent::StatusReported { actor, agent_id, status, detail } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 let now_millis = Self::now_millis(turn);
@@ -1723,7 +1745,7 @@ impl AgentBridge {
                 self.publish_colony_snapshot(turn)
             }
             AgentBusEvent::CodeSourceChanged { actor, agent_id, source } => {
-                let Some(id) = agent_id.or_else(|| self.roster.find_by_actor_path(&actor)) else {
+                let Some(id) = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor)) else {
                     return Ok(());
                 };
                 let applied = match source {
@@ -1740,11 +1762,10 @@ impl AgentBridge {
                 self.reconcile_all_agents(turn)
             }
             AgentBusEvent::Unregistered { actor, agent_id } => {
-                let resolved = agent_id.or_else(|| self.roster.find_by_actor_path(&actor));
+                let resolved = agent_id.agent_id().or_else(|| self.roster.find_by_actor_path(&actor));
                 self.offered_by_path.remove(&actor);
                 if let Some(id) = resolved {
-                    let is_current =
-                        self.roster.get(id).and_then(|r| r.actor_path.as_ref()).is_some_and(|path| *path == actor);
+                    let is_current = self.roster.get(id).is_some_and(|r| r.actor_path.matches(&actor));
                     if is_current {
                         let _ = self.roster.unbind_actor_path(&actor);
                         self.offered_by_agent.remove(&id);
@@ -1936,7 +1957,7 @@ impl AgentBridge {
                 let active = self
                     .roster
                     .get(agent_id)
-                    .is_some_and(|record| !record.archived && record.status != AgentStatus::Paused);
+                    .is_some_and(|record| record.is_active() && record.status != AgentStatus::Paused);
                 if active {
                     turn.to(path::<AgentBus>(())).send(&DeliverTimer { target: agent_id, token })?;
                 }

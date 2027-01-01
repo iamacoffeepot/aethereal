@@ -8,6 +8,7 @@
 
 use super::super::code::{ResolvedCodeSource, effective_code_source, record_good_wasm, resolve_builtin_agent_source};
 use super::super::loader::AGENT_JOURNAL_DECODE_BUDGET_BYTES;
+use super::super::roster::{AgentLineage, KnownGoodWasm};
 use super::{AgentBridge, OpeningAgentLibrary, ReadingAgents};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Origin, ProtocolRef, Refused, Spawn, Turn, path};
 use aethereal_bloomery_agent::{
@@ -145,13 +146,13 @@ impl AgentBridge {
     pub(super) fn identity_for(&self, agent_id: AgentId) -> AgentIdentity {
         let own_scope =
             self.session_scopes.get(&agent_id).copied().map_or(SessionScope::Inactive, SessionScope::Active);
-        let supervision = match self.roster.get(agent_id).and_then(|record| record.parent) {
-            Some(parent_id) => {
+        let supervision = match self.roster.get(agent_id).map(|record| record.lineage) {
+            Some(AgentLineage::Child { parent }) => {
                 let parent_scope =
-                    self.session_scopes.get(&parent_id).copied().map_or(SessionScope::Inactive, SessionScope::Active);
+                    self.session_scopes.get(&parent).copied().map_or(SessionScope::Inactive, SessionScope::Active);
                 SupervisionScope::Child { parent_scope }
             }
-            None => SupervisionScope::Root,
+            Some(AgentLineage::Root) | None => SupervisionScope::Root,
         };
         AgentIdentity { agent_id, own_scope, supervision }
     }
@@ -209,14 +210,14 @@ impl AgentBridge {
         let Some(record) = self.roster.get(agent_id).cloned() else {
             return Ok(());
         };
-        if record.archived {
+        if record.is_archived() {
             return Ok(());
         }
 
         let Ok(resolved) = effective_code_source(&self.roster, agent_id) else {
             return Ok(());
         };
-        let is_externally_bound = record.actor_path.is_some() && !self.live_actors.contains_key(&agent_id);
+        let is_externally_bound = record.actor_path.is_bound() && !self.live_actors.contains_key(&agent_id);
 
         match resolved {
             ResolvedCodeSource::EngineMain => {
@@ -229,7 +230,14 @@ impl AgentBridge {
                 let Some(actor_kind) = self.resolve_published_actor_kind(&record.archetype) else {
                     return Ok(());
                 };
-                self.spawn_and_swap_actor(agent_id, Origin::Head, &actor_kind, ActiveActorTarget::Head, None, turn)?;
+                self.spawn_and_swap_actor(
+                    agent_id,
+                    Origin::Head,
+                    &actor_kind,
+                    ActiveActorTarget::Head,
+                    KnownGoodWasm::None,
+                    turn,
+                )?;
                 Ok(())
             }
             ResolvedCodeSource::Branch { branch, .. } => {
@@ -279,7 +287,7 @@ impl AgentBridge {
 
                 // No completed build for `(branch_tree, crate)` yet: keep any existing live actor running untouched,
                 // or spawn the published baseline so the agent's tools remain live while waiting for the build.
-                if record.actor_path.is_none()
+                if !record.actor_path.is_bound()
                     && let Some(actor_kind) = self.resolve_published_actor_kind(&record.archetype)
                 {
                     self.spawn_and_swap_actor(
@@ -287,7 +295,7 @@ impl AgentBridge {
                         Origin::Head,
                         &actor_kind,
                         ActiveActorTarget::Head,
-                        None,
+                        KnownGoodWasm::None,
                         turn,
                     )?;
                 }
@@ -484,7 +492,7 @@ impl AgentBridge {
                     Origin::Locked(&module_blob),
                     &actor_kind,
                     target,
-                    Some(pending.wasm),
+                    KnownGoodWasm::Verified(pending.wasm),
                     turn,
                 )?;
                 if swapped {
@@ -513,7 +521,7 @@ impl AgentBridge {
         let Some(record) = self.roster.get(agent_id) else {
             return false;
         };
-        if record.archived {
+        if record.is_archived() {
             return false;
         }
         let Ok(ResolvedCodeSource::Branch { branch: current_branch, .. }) =
@@ -539,7 +547,7 @@ impl AgentBridge {
         origin: Origin<'_>,
         actor_kind: &KindName,
         target: ActiveActorTarget,
-        good_wasm: Option<Ref<Blob>>,
+        good_wasm: KnownGoodWasm,
         turn: &mut Turn<'_, Self>,
     ) -> Result<bool, Fault> {
         let slot = self.alloc_spawn_slot();
@@ -567,7 +575,7 @@ impl AgentBridge {
             turn.to(new_actor).send(&AgentControl::Archive)?;
             return Ok(false);
         }
-        if let Some(wasm) = good_wasm {
+        if let KnownGoodWasm::Verified(wasm) = good_wasm {
             let _ = record_good_wasm(&mut self.roster, agent_id, wasm);
         }
 

@@ -1,7 +1,7 @@
 //! Nearest-ancestor `codeBranch` inheritance, strictly monotonic promotion, and last-known-good `.wasm` rollback on
 //! self-edit compile failures (Bloomery ADR-0005 §2.6–2.7, ADR-0006 §2.2).
 
-use super::roster::AgentRoster;
+use super::roster::{AgentRoster, KnownGoodWasm};
 use aethereal_bloomery_agent::CodeSource;
 use aethereal_bloomery_agent::{
     AgentLifetime, AgentStatus, DataLink, InboxEntry, InboxEntryId, InboxEntryKind, Recipient,
@@ -62,6 +62,28 @@ impl PromotionTarget {
     }
 }
 
+/// Target branch preference when requesting a `codeBranch` promotion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.promotion_target_request")]
+pub enum PromotionTargetRequest {
+    /// Automatically target the nearest code-owning ancestor (or `HumanInbox` for `engine/main`).
+    #[default]
+    Automatic,
+    /// Explicitly request promoting into this branch (validated against the monotonic ancestor invariant).
+    Explicit(HeadRef),
+}
+
+/// Optional typed ADR-0063 data link attached to a self-edit compile failure report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_bridge.diagnostic_attachment")]
+pub enum DiagnosticAttachment {
+    /// No extra artifact link attached to the compile diagnostic.
+    #[default]
+    None,
+    /// Typed data link attached to the `CompileError` inbox entry.
+    Attached(DataLink),
+}
+
 /// Validated plan to promote `agent`'s local `codeBranch` monotonically without skipping any code-owning ancestor.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.agent_bridge.promotion_plan")]
@@ -80,8 +102,8 @@ pub struct PromotionPlan {
 pub struct CompileFailureReport {
     /// Agent that transitioned to [`AgentStatus::Error`].
     pub agent: AgentId,
-    /// Previous last-known-good `.wasm` blob kept intact (or `None` if this agent had no prior good build).
-    pub retained_wasm: Option<Ref<Blob>>,
+    /// Previous last-known-good `.wasm` blob kept intact across the compile failure.
+    pub retained_wasm: KnownGoodWasm,
     /// Typed [`InboxEntryKind::CompileError`] ready to append into `HumanInbox`.
     pub inbox_entry: InboxEntry,
 }
@@ -98,12 +120,7 @@ pub enum CodeError {
     NoLocalCodeBranch(AgentId),
     /// Caller attempted to skip over a code-owning ancestor (for example straight to `engine/main`), which would cause
     /// grandchildren to regress onto the ancestor's stale branch.
-    PromotionSkippedAncestor {
-        agent: AgentId,
-        requested_target: HeadRef,
-        required_ancestor: Option<AgentId>,
-        required_target: HeadRef,
-    },
+    PromotionSkippedAncestor { agent: AgentId, requested_target: HeadRef, required_target: PromotionTarget },
 }
 
 impl fmt::Display for CodeError {
@@ -114,22 +131,20 @@ impl fmt::Display for CodeError {
                 write!(f, "ephemeral agent {id} inherits its ancestor codeBranch and cannot open its own")
             }
             Self::NoLocalCodeBranch(id) => write!(f, "agent {id} has no local codeBranch to promote"),
-            Self::PromotionSkippedAncestor { agent, requested_target, required_ancestor, required_target } => {
-                match required_ancestor {
-                    Some(owner) => write!(
-                        f,
-                        "cannot promote agent {agent} directly to `{}`: nearest code-owning ancestor {owner} requires promotion to `{}`",
-                        requested_target.to_ref_name(),
-                        required_target.to_ref_name()
-                    ),
-                    None => write!(
-                        f,
-                        "cannot promote agent {agent} to `{}`: required target is `{}`",
-                        requested_target.to_ref_name(),
-                        required_target.to_ref_name()
-                    ),
-                }
-            }
+            Self::PromotionSkippedAncestor { agent, requested_target, required_target } => match required_target {
+                PromotionTarget::AncestorBranch { owner, branch } => write!(
+                    f,
+                    "cannot promote agent {agent} directly to `{}`: nearest code-owning ancestor {owner} requires promotion to `{}`",
+                    requested_target.to_ref_name(),
+                    branch.to_ref_name()
+                ),
+                PromotionTarget::HumanInboxEngineMain => write!(
+                    f,
+                    "cannot promote agent {agent} to `{}`: required target is `{}`",
+                    requested_target.to_ref_name(),
+                    HeadRef::EngineMain.to_ref_name()
+                ),
+            },
         }
     }
 }
@@ -168,7 +183,7 @@ pub fn effective_code_source(roster: &AgentRoster, agent_id: AgentId) -> Result<
                 return Ok(ResolvedCodeSource::Branch { owner: id, branch: branch.clone() });
             }
         }
-        cursor = record.parent;
+        cursor = record.lineage.parent_id();
     }
 
     Ok(ResolvedCodeSource::EngineMain)
@@ -181,7 +196,7 @@ pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<
         return Err(CodeError::UnknownAgent(agent_id));
     };
 
-    let mut cursor = record.parent;
+    let mut cursor = record.lineage.parent_id();
     let mut visited = BTreeSet::new();
     visited.insert(agent_id);
 
@@ -197,7 +212,7 @@ pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<
                 return Ok(PromotionTarget::AncestorBranch { owner: id, branch: branch.clone() });
             }
         }
-        cursor = ancestor.parent;
+        cursor = ancestor.lineage.parent_id();
     }
 
     Ok(PromotionTarget::HumanInboxEngineMain)
@@ -210,7 +225,7 @@ pub fn nearest_code_ancestor(roster: &AgentRoster, agent_id: AgentId) -> Result<
 pub fn plan_code_promotion(
     roster: &AgentRoster,
     agent_id: AgentId,
-    requested_target: Option<&HeadRef>,
+    requested_target: &PromotionTargetRequest,
 ) -> Result<PromotionPlan, CodeError> {
     let Some(record) = roster.get(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
@@ -220,18 +235,13 @@ pub fn plan_code_promotion(
     };
 
     let target = nearest_code_ancestor(roster, agent_id)?;
-    let required_target = target.target_head();
-    if let Some(requested) = requested_target {
-        if requested != &required_target {
-            let required_ancestor = match &target {
-                PromotionTarget::AncestorBranch { owner, .. } => Some(*owner),
-                PromotionTarget::HumanInboxEngineMain => None,
-            };
+    let required_head = target.target_head();
+    if let PromotionTargetRequest::Explicit(requested) = requested_target {
+        if requested != &required_head {
             return Err(CodeError::PromotionSkippedAncestor {
                 agent: agent_id,
                 requested_target: requested.clone(),
-                required_ancestor,
-                required_target,
+                required_target: target,
             });
         }
     }
@@ -267,7 +277,7 @@ pub fn record_good_wasm(roster: &mut AgentRoster, agent_id: AgentId, wasm: Ref<B
     let Some(record) = roster.get_mut(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
     };
-    record.last_known_good_wasm = Some(wasm);
+    record.last_known_good_wasm = KnownGoodWasm::Verified(wasm);
     if record.status == AgentStatus::Error {
         record.status = AgentStatus::Resting;
         record.status_detail = Str::empty();
@@ -287,7 +297,7 @@ pub fn record_compile_failure(
     diagnostic: Str,
     created_at_millis: u64,
     entry_id: InboxEntryId,
-    attachment: Option<DataLink>,
+    attachment: DiagnosticAttachment,
 ) -> Result<CompileFailureReport, CodeError> {
     let Some(record) = roster.get_mut(agent_id) else {
         return Err(CodeError::UnknownAgent(agent_id));
@@ -300,7 +310,7 @@ pub fn record_compile_failure(
 
     let title = text!("Compile error in {label} ({})", source_branch.to_ref_name());
     let mut attachments = Vec::new();
-    if let Some(link) = attachment {
+    if let DiagnosticAttachment::Attached(link) = attachment {
         attachments.push(link);
     }
 

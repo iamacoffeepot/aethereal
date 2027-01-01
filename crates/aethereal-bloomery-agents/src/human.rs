@@ -207,7 +207,7 @@ impl HumanActor {
 }
 
 fn classify_mail_kind(mail: &AgentMail) -> InboxEntryKind {
-    if mail.attachments.iter().any(|link| link.patch.is_some()) {
+    if mail.attachments.iter().any(|link| link.patch.is_patch()) {
         return InboxEntryKind::Patch;
     }
     if let Some(first) = mail.attachments.first() {
@@ -221,7 +221,7 @@ fn mail_title(kind: InboxEntryKind, mail: &AgentMail) -> Str {
         InboxEntryKind::Patch => mail
             .attachments
             .iter()
-            .find(|link| link.patch.is_some() && !link.label.is_empty())
+            .find(|link| link.patch.is_patch() && !link.label.is_empty())
             .map_or_else(|| Str::from_static("Patch ready for review"), |link| link.label.clone()),
         InboxEntryKind::Artifact(_) => mail
             .attachments

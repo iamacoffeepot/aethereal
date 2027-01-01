@@ -20,8 +20,8 @@ mod upgrade;
 mod viewer;
 
 pub use aethereal_bloomery_agent::{
-    AgentControl, AgentLifetime, AgentStatus, DataLink, HumanInbox, InboxEntry, InboxEntryId, InboxEntryKind, Patch,
-    PatchId, Recipient,
+    AgentControl, AgentLifetime, AgentStatus, DataLink, DataLinkPatch, HumanInbox, InboxEntry, InboxEntryId,
+    InboxEntryKind, Patch, PatchId, PatchPreviewWasm, PatchReviewCard, Recipient,
 };
 pub use aethereal_bloomery_derive::stage;
 pub use aethereal_bloomery_journal::{AgentId, AgentSessionId, HeadRef, ProjectId, StageId, SwarmRunId};
@@ -1336,9 +1336,9 @@ impl StageBus {
                 summary,
                 diff_blob: Self::queued_patch_diff_blob(queued),
                 build_ids: Vec::new(),
-                review_card: None,
+                review_card: PatchReviewCard::Absent,
                 sabi_evidence: Vec::new(),
-                preview_wasm: None,
+                preview_wasm: PatchPreviewWasm::Absent,
             };
             let cost = queued.cost.is_present().then(|| queued.cost.clone());
             let attention =
@@ -1381,7 +1381,7 @@ impl StageBus {
                     kind_key: <Patch as Kind>::KEY,
                     blob: Self::queued_patch_diff_blob(queued),
                     label: text!("Patch #{}", queued.id),
-                    patch: None,
+                    patch: DataLinkPatch::None,
                 }],
                 created_at_millis: 0,
                 read: false,
